@@ -8,7 +8,7 @@ import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dis
 import { loadMemories } from "./memory/store.js";
 import { loadPersona } from "./persona-store.js";
 import { resolveWireModel, type CliModels } from "./cli-models.js";
-import { availableModels, pinnedStepSelection, resolveDelegateSelection } from "./models.js";
+import { unattendedStepSelection } from "./models.js";
 import { enqueueOutbox } from "./outbox.js";
 import { fireDueReminders, type ReminderDelivery } from "./reminders.js";
 import { createRoutineHost, type RoutineHost, type RoutineHostDeps } from "./routine-host.js";
@@ -79,9 +79,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     dir,
     // A pinned harness refuses here, before any reservation or spawn — never a silent swap.
     selectCli: (req) => {
-      const picked = req.cli
-        ? pinnedStepSelection({ cli: req.cli, model: req.model, effort: req.effort }, deps.clis(), availableModels(deps.cliModels, deps.clis()))
-        : resolveDelegateSelection(deps.cliModels, deps.clis(), deps.getDelegateCli(), req.model, req.effort);
+      const picked = unattendedStepSelection(req, deps.cliModels, deps.clis(), deps.getDelegateCli());
       if (!picked) return undefined;
       const wire = resolveWireModel(deps.cliModels, picked.cli, picked.model, picked.effort);
       return { cli: picked.cli, ...(wire.model ? { model: wire.model } : {}), ...(wire.effort ? { effort: wire.effort } : {}) };

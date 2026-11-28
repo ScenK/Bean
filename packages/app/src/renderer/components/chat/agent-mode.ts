@@ -226,7 +226,8 @@ export function cardItemRecord(it: ChatItem): string | undefined {
     case "send":
       return cardRecord("send", it.state);
     case "routine":
-      return cardRecord("sprout draft", it.state, it.card.name);
+      // A draft that can't be saved never waits on a tap: the brain must read it as failed.
+      return cardRecord("sprout draft", it.card.problem ? "failed" : it.state, it.card.name);
     case "todo":
       return cardRecord("todo", it.state === "done" ? doneState(it.result, true) : it.state, it.todo.routine);
     case "sprout":

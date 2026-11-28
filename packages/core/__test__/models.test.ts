@@ -1,6 +1,7 @@
-import { expect, test } from "vitest";
-import { availableModels, pickEffort, pickModel, pinnedStepSelection, resolveCliModelSelection, stepAvailabilityProblem } from "../src/models.js";
+import { describe, expect, it, test } from "vitest";
+import { availableModels, pickEffort, pickModel, pinnedStepSelection, resolveCliModelSelection, stepAvailabilityProblem, unattendedStepSelection } from "../src/models.js";
 import type { CliModels } from "../src/cli-models.js";
+import type { CliName } from "../src/launcher.js";
 
 const CLI_MODELS: CliModels[] = [
   { provider: "claude", models: ["sonnet", "opus", "haiku"] },
@@ -168,4 +169,25 @@ test("effortsByCli, pickEffort, and legacy agy effortIds sprout compatibility", 
     .toEqual({ cli: "agy", model: "gemini-4-neon", effort: "high" });
   expect(stepAvailabilityProblem({ cli: "claude", model: "haiku", effort: "bogus" }, ["claude", "agy"], models))
     .toMatch(/doesn't offer effort/);
+});
+
+describe("unattendedStepSelection", () => {
+  const cliModels = [
+    { provider: "claude" as const, models: ["fable", "opus", "sonnet", "haiku"] },
+    { provider: "codex" as const, models: ["gpt-big", "gpt-small"] },
+  ];
+  const clis = ["claude", "codex"] as CliName[];
+
+  it("runs a step that names no model on its CLI's cheapest (the list's last)", () => {
+    expect(unattendedStepSelection({}, cliModels, clis, "claude")).toMatchObject({ cli: "claude", model: "haiku" });
+    expect(unattendedStepSelection({ cli: "codex" }, cliModels, clis, "claude")).toMatchObject({ cli: "codex", model: "gpt-small" });
+  });
+
+  it("keeps a model the step names", () => {
+    expect(unattendedStepSelection({ model: "opus" }, cliModels, clis, "claude")).toMatchObject({ cli: "claude", model: "opus" });
+  });
+
+  it("still refuses a pinned CLI that isn't enabled", () => {
+    expect(() => unattendedStepSelection({ cli: "codex" }, cliModels, ["claude"], "claude")).toThrow();
+  });
 });

@@ -536,6 +536,11 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
   const discord = a.transport === "discord";
   const live = a.listed?.live ?? a.existing;
   const archived = a.listed?.archived ?? [];
+  // Unattended steps default to the cheapest model; the brain escalates only when a step needs it.
+  const modelIds = [...new Set((a.cliModels ?? []).flatMap((e) => e.models))];
+  const stepModel = modelIds.length > 0
+    ? `"model"?: one of ${modelIds.join(", ")} (omit to run on the cheapest; name a stronger one only when the step needs coding or long reasoning), `
+    : "";
   // "home" = the owner's one chat with Bean (desktop + their DMs, #1068): the owner-DM destination.
   const home = '"home"?: {} (posts each result to the owner\'s chat with you, which also reaches the DMs they turned on), ';
   const sinks = desktop
@@ -557,7 +562,7 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
       '(the last day it runs), "webSearch"?: true (its chat steps may search the public web), "todoDriven"?: true ' +
       'to run once per queued todo, "steps": [{"kind": "chat", "id"?: kebab-case, "instruction": ..., "skill"?: ..., ' +
       '"route"?: {"paths": [{"when": label, "goto": target}, ...]}} or {"kind": "delegate", "skill": ..., ' +
-      '"project"?: path, "instruction": ...}], ' + sinks +
+      '"project"?: path, ' + stepModel + '"instruction": ...}], ' + sinks +
       "A watch commitment (\"tell me when X is out\", \"let me know if Y happens\") is one chat step that checks and " +
       'ends with a route: {"paths": [{"when": "found", "goto": "done"}, {"when": "nothing", "goto": "quiet"}]} — ' +
       '"done" tells the owner and ends the sprout, "quiet" ends that check without a message. Watch a feed when the ' +
@@ -1207,8 +1212,14 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       // clock, so the card shows the real date.
       parsed = withDefaultUntil(parsed, now());
       parsed = resolveSinkUsers(parsed, routineAuthoring.recipients);
-      // An invalid draft still reaches the card, which shows the reason instead of a Save button.
       const problem = chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations);
+      // An invalid draft goes back to the model to fix first; only the last round's still-invalid
+      // draft reaches the card, which shows the reason instead of a Save button.
+      if (problem && round < 2) {
+        messages.push({ role: "assistant", content, toolCalls: [routineCall] });
+        messages.push({ role: "tool", content: `error: this sprout can't be saved: ${problem}. Fix it and call propose_routine again.`, toolCallId: routineCall.id ?? routineCall.name });
+        continue;
+      }
       return card({
         proposedRoutine: {
           routine: parsed as Routine, updating: routineAuthoring.existing.some((e) => e.toLowerCase() === name.toLowerCase()), ...(problem ? { problem } : {}),

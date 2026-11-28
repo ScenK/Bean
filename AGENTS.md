@@ -246,7 +246,7 @@ helpers live in `core/src/config.ts`.
 - `~/.bean/clis.json` → optional per-provider tweaks to the repo default `.bean/clis.json`:
   `[{ "provider": "codex", "add": ["gpt-6.1-sol"], "hide": ["gpt-6-luna"] }]` adjusts the
   default list (so shipped models still arrive); `"models": [...]` replaces it outright. Read
-  live — no restart. Model strings are passed verbatim to `--model`.
+  live — no restart. Model strings are passed verbatim to `--model`. Lists run best-first: a sprout step with no model takes the last (cheapest).
   Providers are still code (`opencode`, `claude`, `codex`, `agy`) — only their model lists are config.
 - `~/.bean/skills/*.md` → one markdown file per skill. `description:` frontmatter is the
   catalog summary the model sees; otherwise the first heading is used. The full body composes the prompt.

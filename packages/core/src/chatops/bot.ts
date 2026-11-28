@@ -1185,7 +1185,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         routineCardInput(pending, routineAuthoring?.recipients ?? [], deps.roles.ownerName),
       ));
       deps.routines.proposals.setCardActivityId(pending.id, activityId);
-      recordCard(at.conversationId, "sprout draft", "pending", String(proposal.routine.name));
+      recordCard(at.conversationId, "sprout draft", proposal.problem ? "failed" : "pending", String(proposal.routine.name));
       return true;
     }
     return false;
