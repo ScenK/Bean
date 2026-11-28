@@ -183,6 +183,13 @@ describe("unattendedStepSelection", () => {
     expect(unattendedStepSelection({ cli: "codex" }, cliModels, clis, "claude")).toMatchObject({ cli: "codex", model: "gpt-small" });
   });
 
+  it("skips cheaper models that lack the step's effort", () => {
+    const withEfforts = [{ provider: "codex" as const, models: ["gpt-big", "gpt-mid", "gpt-small"], modelDetails: {
+      "gpt-big": { efforts: ["high", "xhigh"] }, "gpt-mid": { efforts: ["low", "xhigh"] }, "gpt-small": { efforts: ["low"] },
+    } }];
+    expect(unattendedStepSelection({ cli: "codex", effort: "xhigh" }, withEfforts, ["codex"], "codex")).toMatchObject({ cli: "codex", model: "gpt-mid", effort: "xhigh" });
+  });
+
   it("keeps a model the step names", () => {
     expect(unattendedStepSelection({ model: "opus" }, cliModels, clis, "claude")).toMatchObject({ cli: "claude", model: "opus" });
   });

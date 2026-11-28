@@ -285,7 +285,8 @@ export function resolveDelegateSelection(
 
 /** An unattended (sprout) delegate step's CLI/model. A pinned `cli` throws rather than swap
  * harness. A step that names no model runs on its CLI's cheapest (each list runs best-first, so
- * the last), never the premium default an interactive pick starts on. */
+ * the last — the last offering its effort, when it names one), never the premium default an
+ * interactive pick starts on. */
 export function unattendedStepSelection(
   req: { cli?: CliName; model?: string; effort?: string },
   cliModels: CliModels[],
@@ -297,6 +298,9 @@ export function unattendedStepSelection(
     : resolveDelegateSelection(cliModels, clis, delegateCli, model, req.effort);
   const picked = pick(req.model);
   if (req.model || !picked) return picked;
-  const cheapest = cliModels.find((e) => e.provider === picked.cli)?.models.at(-1);
+  // The cheapest that offers the step's effort: a step asking xhigh skips models without it.
+  const available = availableModels(cliModels, clis);
+  const cheapest = cliModels.find((e) => e.provider === picked.cli)?.models
+    .findLast((m) => !req.effort || modelEfforts(available, picked.cli, m)?.efforts.includes(req.effort) === true);
   return (cheapest && pick(cheapest)) || picked;
 }
