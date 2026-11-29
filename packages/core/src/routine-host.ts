@@ -21,7 +21,7 @@ import { todoDispatchOrigins } from "./dispatch-store.js";
 import type { RunOrigin } from "./routine-scheduler.js";
 import { namedStepId, stepGroups } from "./routine-graph.js";
 import {
-  runRoutine,
+  hasSeedsSection, runRoutine,
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult, type RoutineRunnerDeps, type RoutineRunResult,
 } from "./routine-runner.js";
 
@@ -265,7 +265,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       !result.stopped &&
       !origin &&
       holds() &&
-      (result.record.quiet === undefined || /^SEEDS[ \t]*:?[ \t]*\n[ \t]*\S/m.test(result.record.digest))
+      (result.record.quiet === undefined || hasSeedsSection(result.record.digest))
     ) {
       deps.onFeedBrainRun?.(routine, result);
     }

@@ -412,8 +412,9 @@ describe("createRoutineHost", () => {
       expect(onFeedBrainRun).toHaveBeenCalledTimes(1);
       expect((await loadNotes(dbFile(dir)))[0]?.body).toBe(REPORT);
 
-      // Quiet run without SEEDS doesn't wake Pulse; quiet run WITH a SEEDS match DOES wake Pulse.
+      // Quiet run without SEEDS (or an empty SEEDS header) doesn't wake Pulse; quiet run WITH a SEEDS match DOES wake Pulse.
       await h.deliverDigest(brain, { ...res, digest: "Checked · nothing new — quiet", record: { ...res.record, quiet: "quiet", digest: "Checked · nothing new — quiet" } });
+      await h.deliverDigest(brain, { ...res, digest: "Checked · nothing new — quiet\nSEEDS:\n   ", record: { ...res.record, quiet: "quiet", digest: "Checked · nothing new — quiet\nSEEDS:\n   " } });
       expect(onFeedBrainRun).toHaveBeenCalledTimes(1);
       await h.deliverDigest(brain, { ...res, digest: "Checked · nothing new — quiet\nSEEDS\n- [pkg] matched", record: { ...res.record, quiet: "quiet", digest: "Checked · nothing new — quiet\nSEEDS\n- [pkg] matched" } });
       expect(onFeedBrainRun).toHaveBeenCalledTimes(2);

@@ -9,6 +9,7 @@ import {
   type MindItem, type PlanOutcome, type PulsePlan,
 } from "./mind-store.js";
 import { endReason, type Routine, type RoutineState, type RunRecord } from "./routine-store.js";
+import { hasSeedsSection } from "./routine-runner.js";
 import type { Proactivity } from "./types.js";
 
 // The proactive brain's reflection pass (#1156): one tool-free model call over the opted-in
@@ -195,7 +196,7 @@ function sproutBlock(routines: Routine[], states: Record<string, RoutineState>, 
     // Keep the newest RUNS_PER_SPROUT runs PLUS any unseen non-quiet (or SEEDS-bearing) runs further
     // back so quiet overnight polls never push an actionable finding out of morning catch-up.
     const head = all.slice(0, RUNS_PER_SPROUT);
-    const tail = all.slice(RUNS_PER_SPROUT).filter((h) => fresh(h) && (h.quiet === undefined || /^SEEDS[ \t]*:?[ \t]*\n[ \t]*\S/m.test(h.digest)));
+    const tail = all.slice(RUNS_PER_SPROUT).filter((h) => fresh(h) && (h.quiet === undefined || hasSeedsSection(h.digest)));
     const runs = [...head, ...tail];
     const lines = runs.map((h) =>
       `- run startedAt=${h.startedAt} (${h.status}${h.quiet !== undefined ? `, quiet: ${clip(h.quiet, 200)}` : ""})` +

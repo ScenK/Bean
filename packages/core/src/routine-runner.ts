@@ -251,6 +251,17 @@ async function stepSeeds(deps: RoutineRunnerDeps): Promise<string> {
 const seedsSection = (output: string): string =>
   dropRouteLine(output).match(/^[ \t]*SEEDS[ \t]*:?[ \t]*\n(?:.*\S.*(?:\n|$))+/m)?.[0].trim() ?? "";
 
+/** True when `digest` contains a `SEEDS` header line followed by at least one non-blank line.
+ * Linear line scan — no regex backtracking on untrusted digest text (CodeQL js/polynomial-redos). */
+export function hasSeedsSection(digest: string): boolean {
+  const lines = digest.split(/\r?\n/);
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const head = lines[i]!.trim();
+    if ((head === "SEEDS" || head === "SEEDS:") && lines[i + 1]!.trim() !== "") return true;
+  }
+  return false;
+}
+
 /** Relevance-selected memories for one step, rendered. Fresh per step so a memory saved
  * mid-run (any surface) reaches the next step. A load failure degrades to none and logs only
  * the error class — never memory text. */
