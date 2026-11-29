@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { killPendingGroups } from "../src/kill-tree.js";
 import { claudeTurnSummary, liveSessionCommand, userTurnLine, startLiveSession, LIVE_SESSION_IDLE_MS, RESUME_REJECTED, type TurnSummary } from "../src/live-session.js";
 import { withCliRules } from "../src/agent-rules.js";
@@ -10,7 +10,15 @@ import { withCliRules } from "../src/agent-rules.js";
 // `ps`, and the SIGKILL backstop is swept after each test, so no real process group is signalled.
 const ps = vi.hoisted(() => ({ out: "" }));
 vi.mock("node:child_process", async (orig) => ({ ...(await orig<typeof import("node:child_process")>()), execFileSync: () => ps.out }));
-afterEach(() => { ps.out = ""; killPendingGroups(); });
+// Every test runs with process.kill mocked (a test's own spy reuses this one), and the SIGKILL sweep
+// runs under a fresh mock after a test restored its spy: no real process group is ever signalled.
+beforeEach(() => { vi.spyOn(process, "kill").mockImplementation(() => true); });
+afterEach(() => {
+  ps.out = "";
+  vi.spyOn(process, "kill").mockImplementation(() => true);
+  killPendingGroups();
+  vi.mocked(process.kill).mockRestore();
+});
 
 describe("liveSessionCommand", () => {
   it("builds the multi-turn stream-json claude invocation with permissions bypassed and the browser on", () => {
