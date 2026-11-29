@@ -98,3 +98,16 @@ safety-tray-tahoe-placement.md). `reveal()` (tray click on a hidden bean, second
 does not reload. Evidence lines go to `~/.bean/logs/avatar.log` (allowlisted fields only; never
 URLs/paths/task text). Known gap: the avatar can't be shown over a fullscreen app. No automatic
 recovery — keep it click-only.
+
+**Idle and hover share one window; hover is gated by distance.** Without bubbles, idle uses hover's
+300×120 `dragBloomLayout` strip (bean right-inset), so hover ↔ idle never resizes. On macOS a resize
+that moves the window's origin shows the stale frame for a beat, which flicked the bean sideways
+(waiting for the renderer's `resize` before re-pinning did not help). Since the window is wider
+than the proximity zone, the renderer enters hover only within the 120px square around the bean and
+never over the bubble stack. Cost: the transparent strip left of the bean blocks clicks behind it.
+The expanded capsule stays 176px (the user rejected widening it: too much empty space on the left),
+so its hints must fit ~100px of monospace text ("drop anything...", not "drop anything here"). The 216px
+tile column is right-aligned to the capsule via `--bean-box-right` (`drag-bloom.css`).
+Tiles opened above the bean hug its end of the list (`.bean-tiles-above .bean-tile-stack { margin-top: auto }`),
+so drop hit-testing measures from the stack's own rect, not the scroll list's. The capsule text is
+`flex: 1` so a hint swap ("drop to chat") never shifts its left edge.

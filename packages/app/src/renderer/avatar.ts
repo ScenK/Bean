@@ -170,7 +170,11 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
   // Bubbles right-align with the bean (272px wide, right edge 32px past its center — the tail at
   // right:22 then points at it) and end 36px from its center, where the hover capsule begins.
   // Near the top of the screen main flips them below the bean (bubblesBelow).
+  // Where the bean sits in the window (main reports it with every layout); starts at the idle center.
+  const beanAt = { x: AVATAR_SIZE.width / 2, y: AVATAR_SIZE.height / 2 };
   const placeBubbles = (x: number, y: number, below = false, stackMax?: number): void => {
+    beanAt.x = x;
+    beanAt.y = y;
     bubbles.classList.toggle("bean-bubbles--below", below);
     taskBubbles.setLayout(below, stackMax);
     // Near the left screen edge the clamped window leaves the bean < 240px from its left side:
@@ -194,6 +198,8 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     el.style.left = `${x + RIGHT_INSET}px`;
     el.style.right = "auto";
     el.style.top = `${y}px`;
+    document.documentElement.style.setProperty("--bean-box-right", `${x + RIGHT_INSET}px`);
+    document.documentElement.classList.toggle("bean-tiles-above", tilesAbove);
     document.documentElement.style.setProperty("--bean-tiles-top", tilesAbove ? "8px" : `${y + 64}px`);
     document.documentElement.style.setProperty("--bean-tiles-bottom", tilesAbove ? `calc(100% - ${y - 64}px)` : "8px");
     el.style.transform = "translate(-100%, -50%)";
@@ -240,19 +246,28 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     if (mode === "drag") collapse();
   });
 
-  // ── Proximity: cursor enters/leaves the (transparent) avatar window ───────
-  // The window itself is the proximity zone; growing to the box on enter and back on leave gives
-  // natural hysteresis (enter at the small 120px window, leave at the wider box window) so it
-  // doesn't flicker at the boundary. A short guard after enter ignores any resize-induced leave.
-  // ponytail: window-sized proximity, not the mockup's 230px radius — a true radius would need
-  // main-process cursor polling. Swap in polling if the zone feels too tight.
+  // ── Proximity: cursor nears the bean / leaves the (transparent) avatar window ───────
+  // Idle and hover share one window (main), wider than the proximity zone: hover starts within a
+  // 120px square around the bean, never over the bubble stack (reaching for a bubble isn't reaching
+  // for the bean), and ends when the pointer leaves the window — the hysteresis that keeps the
+  // boundary from flickering. A short guard after enter ignores a stray leave.
   let hoverEnterAt = 0;
-  document.documentElement.addEventListener("mouseenter", () => {
-    if (mode === "hover") { cancelCollapse(); expandBox("drop anything here"); return; } // re-grab mid-collapse
-    if (mode !== "normal") return;
+  const nearBean = (e: MouseEvent): boolean => {
+    if (Math.abs(e.clientX - beanAt.x) > AVATAR_SIZE.width / 2 || Math.abs(e.clientY - beanAt.y) > AVATAR_SIZE.height / 2) return false;
+    const r = bubbles.getBoundingClientRect();
+    if (r.height === 0) return true;
+    return bubbles.classList.contains("bean-bubbles--below") ? e.clientY < r.top : e.clientY > r.bottom;
+  };
+  const enterHover = (e: MouseEvent): void => {
+    if (mode !== "normal" || !nearBean(e)) return;
     hoverEnterAt = Date.now();
     setMode("hover");
+  };
+  document.documentElement.addEventListener("mouseenter", (e) => {
+    if (mode === "hover") { cancelCollapse(); expandBox("drop anything..."); return; } // re-grab mid-collapse
+    enterHover(e);
   });
+  document.documentElement.addEventListener("mousemove", enterHover);
   document.documentElement.addEventListener("mouseleave", () => {
     if (mode !== "hover") return;
     if (Date.now() - hoverEnterAt < 150) return;
@@ -439,7 +454,7 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     if (collapseTimer !== undefined) { positionBox(p.x, p.y, p.tilesAbove); return; }
     if (mode === "hover") {
       positionBox(p.x, p.y, p.tilesAbove);
-      expandBox("drop anything here");
+      expandBox("drop anything...");
       return;
     }
     if (mode === "menu") {
@@ -451,10 +466,12 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     }
     if (mode !== "drag") return;
     positionBox(p.x, p.y, p.tilesAbove);
-    expandBox("drop anything here");
+    expandBox("drop anything...");
     renderPetals();
     requestAnimationFrame(() => bloom.classList.add("bean-drag-bloom--open"));
   });
+  // Take the idle strip now, so the first hover doesn't resize the window either.
+  setMode("normal");
 
   const setHover = (index: number | undefined, overBox = false): void => {
     if (hoverIndex === index && boxHovered === overBox) return;
@@ -462,7 +479,7 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     boxHovered = overBox;
     const on = index !== undefined || overBox;
     setBoxHovering(on); // bean brightens + box glows while a tile OR the box itself is targeted
-    setHint(overBox ? "drop to chat" : on ? "release to drop" : "drop anything here");
+    setHint(overBox ? "drop to chat" : on ? "release to drop" : "drop anything...");
     bloom.querySelectorAll<HTMLElement>(".bean-petal").forEach((node) =>
       node.classList.toggle("bean-petal--active", Number(node.dataset.index) === index));
   };
@@ -480,7 +497,7 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
       // window shrinks out from under the still-held drag, and the eventual drop can land
       // outside the resized window — leaving the avatar wedged in drag mode (the freeze bug).
       cancelCollapse();
-      expandBox("drop anything here");
+      expandBox("drop anything...");
       bloom.classList.add("bean-drag-bloom--open");
       return;
     }
@@ -509,8 +526,10 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     if (!list) return undefined;
     const rect = list.getBoundingClientRect();
     if (!pointInRect(e.clientX, e.clientY, rect)) return undefined;
+    // The stack's own top already folds in scrollTop and the bottom-hugging offset (tiles above).
+    const stack = list.querySelector<HTMLElement>(".bean-tile-stack")?.getBoundingClientRect() ?? rect;
     return nearestPetalIndex(e.clientX - rect.left - list.clientWidth / 2,
-      e.clientY - rect.top + list.scrollTop, petalPositions, 130);
+      e.clientY - stack.top, petalPositions, 130);
   };
 
   let lastAutoScroll = 0;
@@ -578,7 +597,7 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     dragWatchdog.arm();
     if (collapseTimer === undefined) return; // bloom is alive — its own handlers manage hover state
     cancelCollapse();
-    expandBox("drop anything here");
+    expandBox("drop anything...");
     bloom.classList.add("bean-drag-bloom--open");
   });
   document.addEventListener("drop", (e) => {

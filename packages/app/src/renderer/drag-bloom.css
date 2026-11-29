@@ -138,14 +138,19 @@
   position: absolute;
   top: var(--bean-tiles-top, 108px);
   bottom: var(--bean-tiles-bottom, 8px);
-  left: 12px;
-  right: 12px;
+  /* Centered on the 216px tiles, whose right edge then meets the capsule's (--bean-box-right, set
+     by avatar.ts); 6px each side is the tiles' max-width slack. Narrows at the screen's left edge. */
+  left: max(4px, calc(var(--bean-box-right, 234px) - 222px));
+  right: calc(100% - var(--bean-box-right, 234px) - 6px);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-app-region: no-drag;
 }
-.bean-tile-stack { position: relative; }
+.bean-tile-scroll { display: flex; flex-direction: column; }
+.bean-tile-stack { position: relative; flex-shrink: 0; }
+/* Tiles above the bean hug its end of the list, as they do below it (no slack between tile and capsule). */
+.bean-tiles-above .bean-tile-stack { margin-top: auto; }
 .bean-tile-stack .bean-petal { max-width: calc(100% - 12px); }
 .bean-menu--open .bean-tile-scroll,
 .bean-drag-bloom--open .bean-tile-scroll { pointer-events: auto; }

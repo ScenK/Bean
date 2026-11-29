@@ -2,13 +2,13 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserWindow } from "electron";
 
-const { ipc, displays } = vi.hoisted(() => ({ ipc: new Map<string, (...args: any[]) => void>(), displays: { work: { x: 0, y: 0, width: 1440, height: 900 } } }));
+const { ipc, displays } = vi.hoisted(() => ({ ipc: new Map<string, (...args: any[]) => void>(), displays: { work: { x: 0, y: 0, width: 1440, height: 900 }, cursor: { x: 700, y: 400 } } }));
 vi.mock("electron", () => ({
   ipcMain: { on: (key: string, fn: (...args: any[]) => void) => ipc.set(key, fn), removeListener: (key: string) => ipc.delete(key) },
   screen: Object.assign(new EventEmitter(), {
     getDisplayNearestPoint: () => ({ workArea: displays.work }),
     getDisplayMatching: () => ({ workArea: displays.work }),
-    getCursorScreenPoint: () => ({ x: 700, y: 400 }),
+    getCursorScreenPoint: () => displays.cursor,
   }),
 }));
 import { screen } from "electron";
@@ -35,16 +35,18 @@ function fixture(hooks: AvatarRecoveryHooks = {}, url = "file:///avatar.html") {
 }
 const reloadListeners = (wc: EventEmitter) =>
   ["did-finish-load", "did-fail-load", "render-process-gone"].reduce((n, e) => n + wc.listenerCount(e), 0);
-beforeEach(() => { vi.useFakeTimers(); displays.work = { x: 0, y: 0, width: 1440, height: 900 }; });
+beforeEach(() => { vi.useFakeTimers(); displays.work = { x: 0, y: 0, width: 1440, height: 900 }; displays.cursor = { x: 700, y: 400 }; });
 afterEach(() => { vi.useRealTimers(); screen.removeAllListeners(); ipc.clear(); });
 
 test("expanded edge layout collapses to its idle anchor, including after manual movement", () => {
   const { win, mode } = fixture();
+  mode("normal"); // the renderer takes the idle strip at boot
   const idle = win.getBounds();
   mode("menu");
   mode("normal");
   expect(win.getBounds()).toEqual(idle);
   mode("hover");
+  expect(win.getBounds()).toEqual(idle); // hover ↔ idle never resizes: a resize flicks the bean on macOS
   ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, -100, -100);
   mode("normal");
   expect(win.getBounds()).toEqual({ ...idle, x: idle.x - 100, y: idle.y - 100 });
@@ -57,7 +59,7 @@ test("native OS movement updates the collapse anchor without a setBounds loop", 
   const b = win.getBounds();
   win.setBounds({ ...b, x: b.x - 50, y: b.y - 50 });
   mode("normal");
-  expect(win.getBounds()).toMatchObject({ x: 650, y: 650 });
+  expect(win.getBounds()).toMatchObject({ x: b.x - 50, y: b.y - 50 });
   expect(win.setBounds.mock.calls.length).toBeLessThan(6);
   win.emit("closed");
 });
@@ -67,12 +69,26 @@ test("display removal resets drag state and anchors without unhiding the avatar"
   mode("drag");
   displays.work = { x: -800, y: 0, width: 800, height: 600 };
   screen.emit("display-removed", {}, {});
-  expect(win.getBounds()).toEqual({ x: -120, y: 480, width: 120, height: 120 });
+  const reset = win.getBounds();
+  expect(reset.x + reset.width).toBe(0); // clamped onto the remaining display
   expect(win.webContents.send).toHaveBeenCalledWith(IPC.avatarReset);
   expect(win.show).not.toHaveBeenCalled();
   mode("hover");
   mode("normal");
-  expect(win.getBounds().x).toBe(-120);
+  expect(win.getBounds()).toEqual(reset);
+  win.emit("closed");
+});
+
+test("a move after display recovery survives the next hover (idle anchor rebased to the bean)", () => {
+  const { win, mode } = fixture();
+  mode("normal");
+  displays.work = { x: -800, y: 0, width: 800, height: 600 };
+  screen.emit("display-removed", {}, {});
+  const beanX = () => win.getBounds().x + (win.webContents.send.mock.calls.findLast((c) => c[0] === IPC.avatarDragLayout)![1] as { x: number }).x;
+  const before = beanX();
+  ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, -100, 0);
+  mode("hover");
+  expect(beanX()).toBe(before - 100); // the bean stays where the move left it
   win.emit("closed");
 });
 
@@ -119,9 +135,11 @@ test("manual moves clamp applied bounds and do not strand the collapse anchor", 
 });
 
 test("status bubbles grow the idle window upward around a fixed bean, then collapse back", () => {
-  const { win } = fixture();
+  const { win, mode } = fixture();
+  mode("normal");
   const idle = win.getBounds();
-  const bean = { x: idle.x + 60, y: idle.y + 60 };
+  const at = win.webContents.send.mock.lastCall![1] as { x: number; y: number };
+  const bean = { x: idle.x + at.x, y: idle.y + at.y };
   const height = (h: number) => ipc.get(IPC.setAvatarStatusHeight)!({ sender: win.webContents }, h);
   height(200);
   const grown = win.getBounds();
@@ -149,6 +167,23 @@ test("hover keeps the bubble side when the stack grows near the screen top; norm
   win.emit("closed");
 });
 
+test("a stack growing under the pointer keeps its side in normal mode too (expanding a bubble, #966)", () => {
+  const { win, mode } = fixture();
+  ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, 0, -600); // bean at y=160
+  const height = (h: number) => ipc.get(IPC.setAvatarStatusHeight)!({ sender: win.webContents }, h);
+  const side = () => win.webContents.send.mock.lastCall?.[1]?.bubblesBelow;
+  height(100);
+  expect(side()).toBe(false);
+  const b = win.getBounds();
+  displays.cursor = { x: b.x + 100, y: b.y + 20 }; // on the stack, never hovering the bean
+  height(200); // would flip below the bean under the pointer
+  expect(side()).toBe(false);
+  displays.cursor = { x: 0, y: 0 };
+  mode("normal");
+  expect(side()).toBe(true);
+  win.emit("closed");
+});
+
 test("bring back replays the current jobs after the reload and ignores old-document IPC meanwhile", () => {
   let jobs = ["a"];
   const replayed: string[][] = [];
@@ -169,7 +204,7 @@ test("bring back replays the current jobs after the reload and ignores old-docum
   win.webContents.emit("did-finish-load");
   expect(controls.reloading()).toBe(false);
   expect(replayed).toEqual([["a", "b"]]);
-  expect(win.webContents.send).toHaveBeenCalledWith(IPC.avatarDragLayout, { x: 60, y: 60 });
+  expect(win.webContents.send).toHaveBeenCalledWith(IPC.avatarDragLayout, expect.objectContaining({ tilesAbove: false }));
   expect(reloadListeners(win.webContents)).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
   expect(log).toHaveBeenCalledWith("bring-back", expect.objectContaining({ statusHeight: 200, crashed: false }));

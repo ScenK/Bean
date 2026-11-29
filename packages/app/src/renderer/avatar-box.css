@@ -39,6 +39,7 @@
 .bean-box-text {
   display: flex;
   flex-direction: column;
+  flex: 1; /* fill the box so the text starts at its left padding: a hint swap never shifts it */
   min-width: 0;
   white-space: nowrap;
   overflow: hidden; /* text is clipped to the (shrinking) box, never spilling past it */
