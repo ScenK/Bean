@@ -2,13 +2,13 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserWindow } from "electron";
 
-const { ipc, displays } = vi.hoisted(() => ({ ipc: new Map<string, (...args: any[]) => void>(), displays: { work: { x: 0, y: 0, width: 1440, height: 900 } } }));
+const { ipc, displays } = vi.hoisted(() => ({ ipc: new Map<string, (...args: any[]) => void>(), displays: { work: { x: 0, y: 0, width: 1440, height: 900 }, cursor: { x: 700, y: 400 } } }));
 vi.mock("electron", () => ({
   ipcMain: { on: (key: string, fn: (...args: any[]) => void) => ipc.set(key, fn), removeListener: (key: string) => ipc.delete(key) },
   screen: Object.assign(new EventEmitter(), {
     getDisplayNearestPoint: () => ({ workArea: displays.work }),
     getDisplayMatching: () => ({ workArea: displays.work }),
-    getCursorScreenPoint: () => ({ x: 700, y: 400 }),
+    getCursorScreenPoint: () => displays.cursor,
   }),
 }));
 import { screen } from "electron";
@@ -35,7 +35,7 @@ function fixture(hooks: AvatarRecoveryHooks = {}, url = "file:///avatar.html") {
 }
 const reloadListeners = (wc: EventEmitter) =>
   ["did-finish-load", "did-fail-load", "render-process-gone"].reduce((n, e) => n + wc.listenerCount(e), 0);
-beforeEach(() => { vi.useFakeTimers(); displays.work = { x: 0, y: 0, width: 1440, height: 900 }; });
+beforeEach(() => { vi.useFakeTimers(); displays.work = { x: 0, y: 0, width: 1440, height: 900 }; displays.cursor = { x: 700, y: 400 }; });
 afterEach(() => { vi.useRealTimers(); screen.removeAllListeners(); ipc.clear(); });
 
 test("expanded edge layout collapses to its idle anchor, including after manual movement", () => {
@@ -76,6 +76,19 @@ test("display removal resets drag state and anchors without unhiding the avatar"
   mode("hover");
   mode("normal");
   expect(win.getBounds()).toEqual(reset);
+  win.emit("closed");
+});
+
+test("a move after display recovery survives the next hover (idle anchor rebased to the bean)", () => {
+  const { win, mode } = fixture();
+  mode("normal");
+  displays.work = { x: -800, y: 0, width: 800, height: 600 };
+  screen.emit("display-removed", {}, {});
+  const beanX = () => win.getBounds().x + (win.webContents.send.mock.calls.findLast((c) => c[0] === IPC.avatarDragLayout)![1] as { x: number }).x;
+  const before = beanX();
+  ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, -100, 0);
+  mode("hover");
+  expect(beanX()).toBe(before - 100); // the bean stays where the move left it
   win.emit("closed");
 });
 
@@ -149,6 +162,23 @@ test("hover keeps the bubble side when the stack grows near the screen top; norm
   height(200); // would flip below the bean under the pointer
   expect(side()).toBe(false);
   expect(win.webContents.send).toHaveBeenLastCalledWith(IPC.avatarDragLayout, expect.objectContaining({ stackMax: 120 }));
+  mode("normal");
+  expect(side()).toBe(true);
+  win.emit("closed");
+});
+
+test("a stack growing under the pointer keeps its side in normal mode too (expanding a bubble, #966)", () => {
+  const { win, mode } = fixture();
+  ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, 0, -600); // bean at y=160
+  const height = (h: number) => ipc.get(IPC.setAvatarStatusHeight)!({ sender: win.webContents }, h);
+  const side = () => win.webContents.send.mock.lastCall?.[1]?.bubblesBelow;
+  height(100);
+  expect(side()).toBe(false);
+  const b = win.getBounds();
+  displays.cursor = { x: b.x + 100, y: b.y + 20 }; // on the stack, never hovering the bean
+  height(200); // would flip below the bean under the pointer
+  expect(side()).toBe(false);
+  displays.cursor = { x: 0, y: 0 };
   mode("normal");
   expect(side()).toBe(true);
   win.emit("closed");

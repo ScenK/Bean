@@ -47,7 +47,9 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
     try { win.setBounds(bounds); lastBounds = win.getBounds(); }
     finally { placing = false; }
   };
-  const setMode = (next: AvatarMode): void => {
+  // `keepSide`: the bubbles stay on their side of the bean, so a stack that grows under the pointer
+  // (hover, or a bubble the pointer is expanding) never flips away from it (#966).
+  const setMode = (next: AvatarMode, keepSide = next === "hover"): void => {
     stopPoll();
     const cur = win.getBounds();
     const center = anchor ?? { x: cur.x + cur.width / 2, y: cur.y + cur.height / 2 };
@@ -56,7 +58,7 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
     if ((next === "normal" || next === "hover") && statusHeight > 0) {
       // The bean isn't at the window's center here, so keep the anchor for the eventual collapse.
       anchor = center;
-      const layout = statusLayout(center, statusHeight, work, next === "hover" ? bubblesBelow : undefined);
+      const layout = statusLayout(center, statusHeight, work, keepSide ? bubblesBelow : undefined);
       bubblesBelow = layout.bean.bubblesBelow;
       place(layout.bounds);
       win.webContents.send(IPC.avatarDragLayout, layout.bean);
@@ -67,6 +69,9 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
       // the window's origin, so a hover ↔ idle resize flicked the bean sideways. Same bounds, no resize.
       const layout = dragBloomLayout(center, avatarSizeForMode(next === "normal" ? "hover" : next), work);
       place(layout.bounds);
+      // Idle keeps the anchor (the bean isn't centered), so rebase it to where the bean actually is:
+      // a stale, off-display anchor would undo the next move on hover. Menu/drag keep the original.
+      if (next === "normal") anchor = { x: lastBounds.x + layout.bean.x, y: lastBounds.y + layout.bean.y };
       win.webContents.send(IPC.avatarDragLayout, layout.bean);
     }
     if (next === "hover" || next === "menu") {
@@ -114,7 +119,10 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
     const next = Math.max(0, Math.round(h));
     if (next === statusHeight) return;
     statusHeight = next;
-    if (current === "normal" || current === "hover") setMode(current);
+    if (current !== "normal" && current !== "hover") return;
+    const p = screen.getCursorScreenPoint();
+    const b = win.getBounds();
+    setMode(current, current === "hover" || (p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height));
   };
   ipcMain.on(IPC.moveWindowBy, move);
   ipcMain.on(IPC.setAvatarMode, changeMode);
