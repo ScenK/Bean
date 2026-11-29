@@ -108,3 +108,6 @@ never over the bubble stack. Cost: the transparent strip left of the bean blocks
 The expanded capsule stays 176px (the user rejected widening it: too much empty space on the left),
 so its hints must fit ~100px of monospace text ("drop anything...", not "drop anything here"). The 216px
 tile column is right-aligned to the capsule via `--bean-box-right` (`drag-bloom.css`).
+Tiles opened above the bean hug its end of the list (`.bean-tiles-above .bean-tile-stack { margin-top: auto }`),
+so drop hit-testing measures from the stack's own rect, not the scroll list's. The capsule text is
+`flex: 1` so a hint swap ("drop to chat") never shifts its left edge.

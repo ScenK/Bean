@@ -199,6 +199,7 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     el.style.right = "auto";
     el.style.top = `${y}px`;
     document.documentElement.style.setProperty("--bean-box-right", `${x + RIGHT_INSET}px`);
+    document.documentElement.classList.toggle("bean-tiles-above", tilesAbove);
     document.documentElement.style.setProperty("--bean-tiles-top", tilesAbove ? "8px" : `${y + 64}px`);
     document.documentElement.style.setProperty("--bean-tiles-bottom", tilesAbove ? `calc(100% - ${y - 64}px)` : "8px");
     el.style.transform = "translate(-100%, -50%)";
@@ -525,8 +526,10 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     if (!list) return undefined;
     const rect = list.getBoundingClientRect();
     if (!pointInRect(e.clientX, e.clientY, rect)) return undefined;
+    // The stack's own top already folds in scrollTop and the bottom-hugging offset (tiles above).
+    const stack = list.querySelector<HTMLElement>(".bean-tile-stack")?.getBoundingClientRect() ?? rect;
     return nearestPetalIndex(e.clientX - rect.left - list.clientWidth / 2,
-      e.clientY - rect.top + list.scrollTop, petalPositions, 130);
+      e.clientY - stack.top, petalPositions, 130);
   };
 
   let lastAutoScroll = 0;

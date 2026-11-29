@@ -147,7 +147,10 @@
   overscroll-behavior: contain;
   -webkit-app-region: no-drag;
 }
-.bean-tile-stack { position: relative; }
+.bean-tile-scroll { display: flex; flex-direction: column; }
+.bean-tile-stack { position: relative; flex-shrink: 0; }
+/* Tiles above the bean hug its end of the list, as they do below it (no slack between tile and capsule). */
+.bean-tiles-above .bean-tile-stack { margin-top: auto; }
 .bean-tile-stack .bean-petal { max-width: calc(100% - 12px); }
 .bean-menu--open .bean-tile-scroll,
 .bean-drag-bloom--open .bean-tile-scroll { pointer-events: auto; }
