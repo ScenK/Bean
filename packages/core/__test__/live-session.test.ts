@@ -1,9 +1,16 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { killPendingGroups } from "../src/kill-tree.js";
 import { claudeTurnSummary, liveSessionCommand, userTurnLine, startLiveSession, LIVE_SESSION_IDLE_MS, RESUME_REJECTED, type TurnSummary } from "../src/live-session.js";
 import { withCliRules } from "../src/agent-rules.js";
+
+// killTree's `ps` snapshot (kill-tree.ts): no descendants unless a test sets one. Never the real
+// `ps`, and the SIGKILL backstop is swept after each test, so no real process group is signalled.
+const ps = vi.hoisted(() => ({ out: "" }));
+vi.mock("node:child_process", async (orig) => ({ ...(await orig<typeof import("node:child_process")>()), execFileSync: () => ps.out }));
+afterEach(() => { ps.out = ""; killPendingGroups(); });
 
 describe("liveSessionCommand", () => {
   it("builds the multi-turn stream-json claude invocation with permissions bypassed and the browser on", () => {
@@ -135,6 +142,24 @@ describe("startLiveSession", () => {
     f.emit("close", null);
     expect(exitErr).toBeUndefined();
     killSpy.mockRestore();
+  });
+
+  it("stop() reaps a tool the agent backgrounded in its own group: SIGTERM now, SIGKILL after 5s even once claude closed", () => {
+    vi.useFakeTimers();
+    const f = fakeChild();
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    const exits: (Error | undefined)[] = [];
+    const handle = startLiveSession({ projectPath: "/p", prompt: "go" }, { onOutput: () => {}, onTurnComplete: () => {}, onExit: (e) => exits.push(e) }, () => f.child);
+    ps.out = "4242 1 4242\n900 4242 900\n901 900 900\n"; // e.g. a test Electron and its helper
+    handle.stop();
+    expect(killSpy).toHaveBeenCalledWith(-4242, "SIGTERM");
+    expect(killSpy).toHaveBeenCalledWith(-900, "SIGTERM");
+    f.emit("close", null);
+    expect(exits).toEqual([undefined]);
+    vi.advanceTimersByTime(5_000);
+    expect(killSpy).toHaveBeenCalledWith(-900, "SIGKILL");
+    killSpy.mockRestore();
+    vi.useRealTimers();
   });
 
   it("a non-zero exit without stop() reports an error", () => {

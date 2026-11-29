@@ -239,6 +239,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   - Spawn invariants for every per-turn CLI: stdin `ignore` (**opencode blocks forever on an open
     stdin pipe**), `detached`, env `PWD=projectPath` (opencode prefers an inherited `PWD` over the
     spawn cwd, #247).
+  - Stop: claude (`live-session.ts`) also SIGTERMs every group of its tree + `escalateKill`: a tool it
+    backgrounds (a dev server, a test Electron) sits in its own group and a plain group kill on End
+    orphaned it.
   - Stop: codex SIGINTs its own group; agy and opencode SIGTERM every group of their tree (both reap
     tools on neither signal — agy 1.5.14 probed in #1079; agy's conversation stays resumable). Both then `escalateKill` the snapshotted groups after 5s, deliberately not
     cancelled on close (#246). Unit tests that stop a session must mock `execFileSync` (the `ps`

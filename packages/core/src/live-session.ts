@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { BEAN_GIT_IDENTITY, claudeTailLine, claudeText, sessionIdOf } from "./delegate.js";
 import { withCliRules } from "./agent-rules.js";
 import { spawnEnv } from "./spawn-env.js";
+import { escalateKill, killTree } from "./kill-tree.js";
 
 /** CLIs that can host a live session, claude first (the default engine): claude (one long-lived
  * stream-json process), codex, opencode and agy (one spawn per turn, turn-live-session.ts). */
@@ -138,6 +139,11 @@ const defaultLiveSpawn: LiveSessionSpawnFn = (command, args, cwd) =>
 
 export const LIVE_SESSION_IDLE_MS = 30 * 60_000;
 
+// A tool the agent backgrounds (a dev server, a test Electron) runs in its own process group, so a
+// plain group kill on End orphaned it. Signal every descendant's group, with a SIGKILL backstop that
+// outlives the CLI's own exit (kill-tree.ts), as the other live-session CLIs do.
+const stopLiveTree = (pid: number): void => escalateKill(killTree(pid, "SIGTERM"));
+
 export function startLiveSession(
   req: LiveSessionRequest,
   cbs: LiveSessionCallbacks,
@@ -162,15 +168,6 @@ export function startLiveSession(
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const kill = (c: ChildProcess, signal: NodeJS.Signals): void => {
-    try {
-      if (typeof c.pid === "number") process.kill(-c.pid, signal);
-      else c.kill(signal);
-    } catch {
-      c.kill(signal);
-    }
-  };
-
   const settle = (err?: Error): void => {
     if (exited) return;
     exited = true;
@@ -184,8 +181,9 @@ export function startLiveSession(
     stopping = true;
     const c = child;
     if (!c) { settle(); return; } // never spawned: nothing to wait for
-    kill(c, "SIGTERM");
-    killTimer = setTimeout(() => kill(c, "SIGKILL"), 5_000);
+    if (typeof c.pid === "number") { stopLiveTree(c.pid); return; }
+    c.kill("SIGTERM");
+    killTimer = setTimeout(() => c.kill("SIGKILL"), 5_000);
   };
 
   const resetIdle = (): void => {
