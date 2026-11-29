@@ -48,6 +48,8 @@ export interface RoutineWiringDeps {
   notify?: RoutineHostDeps["notify"];
   onHomePost?: RoutineHostDeps["onHomePost"];
   homeDms?: RoutineHostDeps["homeDms"];
+  /** The active Seeds a `feedBrain` sprout's steps check against (#1172); absent = none. */
+  seeds?: RoutineHostDeps["seeds"];
   /** The scheduler lease (safety-one-scheduler-per-data-dir): gates every automatic fire. */
   canSchedule: () => boolean;
   alarm: NonNullable<RoutineSchedulerDeps["alarm"]>;
@@ -101,6 +103,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     // Household-shared only: routines never see a member's private facts.
     // The owner's own automation: shared rows from every channel, never a private one.
     memories: () => loadMemories(db, null, { allSources: true }),
+    ...(deps.seeds ? { seeds: deps.seeds } : {}),
     rankByMeaning: deps.rankByMeaning,
     holdsLease: deps.canSchedule,
     ...(deps.onStatus ? { onStatus: deps.onStatus } : {}),

@@ -145,6 +145,9 @@ const announcementText = (to: Proactivity): string =>
 
 const RUNS_PER_SPROUT = 8;
 const DIGEST_MAX = 600;
+/** A run the pulse hasn't seen yet is read (nearly) whole (#1172): its SEEDS section and item list are
+ * what settles a seed, and a 600-char clip cut them off. Older runs stay short. */
+const NEW_DIGEST_MAX = 6000;
 const EXCERPT_MAX = 300;
 const MEMORY_MAX = 80;
 const TURNS_MAX = 30;
@@ -169,7 +172,10 @@ const PULSE_SYSTEM = [
   "Rules: a seed is something the owner would want followed up (a deadline, an open question, a",
   "change worth knowing). Keep at most 10 active; prefer fewer. Reuse a seed's id instead of adding",
   "a near-duplicate. Mark a seed done only when the data shows it happened (the owner said so, or a",
-  "later run shows it resolved); expired when it no longer matters. Never re-add something the owner",
+  "later run shows it resolved); expired when it no longer matters. A sprout run's SEEDS section says",
+  "what it found for each seed by [key]: when it settles one, mark it done or reword it to the next",
+  "step, and tell the owner what came in; \"not it\" or \"unclear\" keeps it. Seeds the owner planted",
+  "(no source sprout) wait as long as they still matter — don't expire one just for being quiet. Never re-add something the owner",
   "let go. Post only when there is something genuinely useful and new to say, and never repeat a",
   "recent check-in; otherwise post null. No confirm cards, links you weren't given, or promises to act.",
 ].join("\n");
@@ -188,9 +194,10 @@ function sproutBlock(routines: Routine[], states: Record<string, RoutineState>, 
       seen.add(k);
       return true;
     }).slice(0, RUNS_PER_SPROUT);
+    const fresh = (h: RunRecord): boolean => lastPulseAt !== undefined && h.startedAt > lastPulseAt;
     const lines = runs.map((h) =>
       `- run startedAt=${h.startedAt} (${h.status}${h.quiet !== undefined ? `, quiet: ${clip(h.quiet, 200)}` : ""})` +
-        `${lastPulseAt && h.startedAt > lastPulseAt ? " NEW" : ""}: ${clip(h.digest, DIGEST_MAX) || "(no digest)"}`,
+        `${fresh(h) ? " NEW" : ""}: ${clip(h.digest, fresh(h) ? NEW_DIGEST_MAX : DIGEST_MAX) || "(no digest)"}`,
     );
     return [`[sprout "${r.name.replace(/["\n]/g, " ")}"]${r.enabled ? "" : " (paused)"} last run ${local(runs[0]?.startedAt)}`,
       ...(lines.length > 0 ? lines : ["- no runs yet"])].join("\n");

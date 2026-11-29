@@ -74,6 +74,8 @@ export interface ChatHandlerDeps {
   mainLog?: (mountId: string | undefined) => ConversationStore | undefined;
   /** The active Seeds this chat (mount) sees (#1157): Home only, none when the dial is off. */
   seeds?: (mountId: string | undefined) => Promise<MindItem[]>;
+  /** The plant_seed tool for this chat (mount) (#1172): Home only; offered on typed turns. */
+  seedTool?: (mountId: string | undefined) => ActionTool | undefined;
 }
 
 /** Appends a shell's keyed turns to the main log; a key already there appends nothing. */
@@ -144,7 +146,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const readTools = work && deps.loadRoutines
       ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile })
       : [];
-    const actions = [...(deps.actions ?? []), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools];
+    // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
+    const seedTool = req.source === "typed" ? deps.seedTool?.(mountId) : undefined;
+    const actions = [...(deps.actions ?? []), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [seedTool] : [])];
     const log = deps.mainLog?.(mountId);
     let history: ChatTurn[];
     let gapMarker: string | undefined;

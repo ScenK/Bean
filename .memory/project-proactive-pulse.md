@@ -62,3 +62,15 @@
 - Discuss prefills the composer in place (never `runPushedPrompt`, which opens a task chat from Home).
 - "Crossed off from your reply" = `done` with `reconciledAt === updatedAt` (the pulse's write); shown
   once per `id:version`, remembered in localStorage.
+
+## Seeds are the one follow-up list (#1172)
+
+- `plant_seed` (core `plantSeedTool` over `plantMindItem`): the owner's "keep an eye on / follow up"
+  lands in Seeds at once. Offered on Home typed turns (host `seedTool`, never a loopback or skill
+  prompt) and the owner's own 1:1 DM (bot `deps.plantSeed`). The owner's write: no version check,
+  `reconciled_at` unset, a dismissed/done topic comes back; same active key = reword; cap refuses.
+- A `feedBrain` sprout's steps get the active Seeds runtime-only, appended to the memories block
+  (`stepSeeds` in `routine-runner.ts`), asking for a leading `SEEDS` report section — the sprout
+  checks with its own tools; there's no rule list (the Butler's ledger was the anti-pattern: rules
+  the owner couldn't see that matched nothing). The pulse reads runs it hasn't seen up to
+  `NEW_DIGEST_MAX` (older ones stay at 600) and settles seeds from that section.

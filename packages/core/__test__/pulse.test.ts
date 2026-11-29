@@ -251,3 +251,19 @@ describe("loadRoutineStates strict", () => {
     await expect(loadRoutineStates(f, true)).rejects.toThrow();
   });
 });
+
+describe("runProactivePulse — a new run is read whole (#1172)", () => {
+  it("reads an unseen run's digest past the 600-char clip; a run it already saw stays clipped", async () => {
+    await runProactivePulse(deps()); // lastPulseAt = 27th 10:00
+    const old = `OLD ${"o".repeat(800)} OLD-TAIL`;
+    const fresh = `SEEDS\n- [github-refund] matched ${"x".repeat(2000)} NEW-TAIL`;
+    const d = deps({
+      now: () => at(27, 14),
+      loadRoutineStates: async () => ({ mail: { history: [run(at(27, 12), fresh), run(at(27, 8), old)] } }) as Record<string, RoutineState>,
+    });
+    await runProactivePulse(d);
+    const text = userText(d.chat);
+    expect(text).toContain("NEW-TAIL");
+    expect(text).not.toContain("OLD-TAIL");
+  });
+});
