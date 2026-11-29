@@ -728,7 +728,7 @@ export function ChatPanel({
         {showSeeds ? (
           <span class="bean-seeds-anchor">
             <button
-              type="button" class="bean-seeds-chip" data-seeds-toggle aria-expanded={seedsOpen} aria-haspopup="dialog"
+              type="button" class={`bean-seeds-chip${activeSeeds(seeds.items).length > 0 ? " bean-seeds-chip--live" : ""}`} data-seeds-toggle aria-expanded={seedsOpen} aria-haspopup="dialog"
               title={`What ${beanName} is keeping an eye on`} onClick={() => setSeedsOpen((o) => !o)}
             >
               {activeSeeds(seeds.items).length > 0 ? `Seeds · ${activeSeeds(seeds.items).length}` : "Seeds"}

@@ -956,10 +956,28 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 /* Seeds (#1159): Home's header chip and its popover. */
 .bean-seeds-anchor { display: inline-flex; }
 .bean-seeds-chip {
-  height: 22px; padding: 0 9px; border: 1px solid var(--bean-border); border-radius: 999px;
-  background: var(--bean-surface-2); color: var(--bean-text); font: inherit; font-size: 11.5px; cursor: pointer;
+  /* Gray while idle; green (the orb's "done" ink, AA in both themes) once seeds are active. */
+  --seed-c: var(--bean-text-dim); --seed-ink: var(--bean-text);
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 22px; margin-left: 8px; padding: 0 9px 0 8px; border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--seed-c) 18%, var(--bean-border));
+  background: color-mix(in oklab, var(--seed-c) 6%, var(--bean-surface));
+  color: var(--bean-text-dim); font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer;
+  transition: background 120ms, border-color 120ms, color 120ms;
 }
-.bean-seeds-chip[aria-expanded="true"], .bean-seeds-chip:hover { border-color: var(--bean-control-border); }
+/* The dot: hollow while there's nothing to watch, filled once seeds are active. */
+.bean-seeds-chip::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box;
+  border: 1.5px solid var(--seed-c);
+}
+.bean-seeds-chip--live { --seed-c: var(--bean-orb-check-ink); --seed-ink: var(--bean-orb-check-ink); color: var(--seed-ink); }
+.bean-seeds-chip--live::before { background: var(--seed-c); }
+.bean-seeds-chip:hover, .bean-seeds-chip[aria-expanded="true"] {
+  color: var(--seed-ink);
+  border-color: color-mix(in oklab, var(--seed-c) 45%, var(--bean-border));
+  background: color-mix(in oklab, var(--seed-c) 14%, var(--bean-surface));
+}
+.bean-seeds-chip:focus-visible { outline: 2px solid var(--seed-c); outline-offset: 2px; }
 .bean-seeds-pop {
   /* Fixed under the header (32px drag band + 40px meta), right-aligned: never past the window edge. */
   position: fixed; top: 76px; right: 12px; z-index: 20; width: min(320px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto;
