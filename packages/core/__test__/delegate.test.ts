@@ -858,6 +858,15 @@ describe("plan (read-only) mode", () => {
     second.emit("close", 0);
   });
 
+  it("claude: an API refusal printed as the final message reaches the error", () => {
+    const child = new FakeChild();
+    const { cbs, errors } = collect();
+    runDelegate({ cli: "claude", projectPath: "/p", prompt: "go" }, cbs, vi.fn(() => asChild(child)));
+    child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "result", is_error: true, result: "Fable 5.2 requires usage credits." }) + "\n"));
+    child.emit("close", 1);
+    expect(errors[0]).toBe("claude exited with code 1 - Fable 5.2 requires usage credits.");
+  });
+
   it("codex: a failed plan run is an error, not a resume retry", () => {
     const child = new FakeChild();
     const spawnFn = vi.fn((_c: string, _a: string[], _cwd: string) => asChild(child));

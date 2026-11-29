@@ -587,7 +587,8 @@ export function runDelegate(
         callbacks.onOutput(notice.trim());
         return;
       }
-      const tail = req.cli === "agy" ? agyFailure ?? "" : stderrBuf.trim().split("\n").slice(-5).join("\n");
+      // claude prints an API refusal (credits, rate limit) as its final message, not on stderr.
+      const tail = req.cli === "agy" ? agyFailure ?? "" : stderrBuf.trim().split("\n").slice(-5).join("\n") || (finalMessage() ?? "").trim().slice(-500);
       settle(() => callbacks.onError(new Error(`${command} exited with code ${code}${tail ? ` - ${tail}` : ""}`), finalMessage()));
     });
   };

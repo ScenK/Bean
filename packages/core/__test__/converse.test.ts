@@ -1208,6 +1208,31 @@ describe("propose_routine", () => {
     expect(res.proposedRoutine?.problem).toMatch(/not a valid 5-field cron/);
   });
 
+  it("hands an invalid draft back to the model, which fixes it in the same turn", async () => {
+    const drafts = [{ ...routine, cron: "7am" }, routine];
+    const seen: string[] = [];
+    const deps: ConverseDeps = { model: "m", chat: async ({ messages }) => {
+      const last = messages[messages.length - 1];
+      if (last?.role === "tool") seen.push(String(last.content));
+      return { content: "", toolCalls: [{ name: "propose_routine", args: { json: JSON.stringify(drafts.shift()) } }] };
+    } };
+    const res = await conv({ latestUserText: "x", deps, routineAuthoring: authoring });
+    expect(seen[0]).toMatch(/can't be saved: .*not a valid 5-field cron/);
+    expect(res.proposedRoutine).toEqual({ routine, updating: false });
+  });
+
+  it("offers a step model, cheapest by default, only when models are configured", async () => {
+    const descs: string[] = [];
+    const deps: ConverseDeps = { model: "m", chat: async ({ tools }) => {
+      descs.push((tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "");
+      return { content: "", toolCalls: [] };
+    } };
+    await conv({ latestUserText: "x", deps, routineAuthoring: authoring });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...authoring, cliModels: [{ provider: "claude", models: ["opus", "haiku"] }] } });
+    expect(descs[0]).not.toContain('"model"?');
+    expect(descs[1]).toContain('"model"?: one of opus, haiku (omit to run on the cheapest');
+  });
+
   it("never DMs someone outside the household, and never takes command steps", async () => {
     const stranger = { ...routine, sinks: { chatops: [{ transport: "discord", user: "999" }] } };
     expect((await conv({ latestUserText: "x", deps: call(JSON.stringify(stranger)), routineAuthoring: authoring })).proposedRoutine?.problem)
