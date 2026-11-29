@@ -40,11 +40,13 @@ afterEach(() => { vi.useRealTimers(); screen.removeAllListeners(); ipc.clear(); 
 
 test("expanded edge layout collapses to its idle anchor, including after manual movement", () => {
   const { win, mode } = fixture();
+  mode("normal"); // the renderer takes the idle strip at boot
   const idle = win.getBounds();
   mode("menu");
   mode("normal");
   expect(win.getBounds()).toEqual(idle);
   mode("hover");
+  expect(win.getBounds()).toEqual(idle); // hover ↔ idle never resizes: a resize flicks the bean on macOS
   ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, -100, -100);
   mode("normal");
   expect(win.getBounds()).toEqual({ ...idle, x: idle.x - 100, y: idle.y - 100 });
@@ -57,7 +59,7 @@ test("native OS movement updates the collapse anchor without a setBounds loop", 
   const b = win.getBounds();
   win.setBounds({ ...b, x: b.x - 50, y: b.y - 50 });
   mode("normal");
-  expect(win.getBounds()).toMatchObject({ x: 650, y: 650 });
+  expect(win.getBounds()).toMatchObject({ x: b.x - 50, y: b.y - 50 });
   expect(win.setBounds.mock.calls.length).toBeLessThan(6);
   win.emit("closed");
 });
@@ -67,12 +69,13 @@ test("display removal resets drag state and anchors without unhiding the avatar"
   mode("drag");
   displays.work = { x: -800, y: 0, width: 800, height: 600 };
   screen.emit("display-removed", {}, {});
-  expect(win.getBounds()).toEqual({ x: -120, y: 480, width: 120, height: 120 });
+  const reset = win.getBounds();
+  expect(reset.x + reset.width).toBe(0); // clamped onto the remaining display
   expect(win.webContents.send).toHaveBeenCalledWith(IPC.avatarReset);
   expect(win.show).not.toHaveBeenCalled();
   mode("hover");
   mode("normal");
-  expect(win.getBounds().x).toBe(-120);
+  expect(win.getBounds()).toEqual(reset);
   win.emit("closed");
 });
 
@@ -119,9 +122,11 @@ test("manual moves clamp applied bounds and do not strand the collapse anchor", 
 });
 
 test("status bubbles grow the idle window upward around a fixed bean, then collapse back", () => {
-  const { win } = fixture();
+  const { win, mode } = fixture();
+  mode("normal");
   const idle = win.getBounds();
-  const bean = { x: idle.x + 60, y: idle.y + 60 };
+  const at = win.webContents.send.mock.lastCall![1] as { x: number; y: number };
+  const bean = { x: idle.x + at.x, y: idle.y + at.y };
   const height = (h: number) => ipc.get(IPC.setAvatarStatusHeight)!({ sender: win.webContents }, h);
   height(200);
   const grown = win.getBounds();
@@ -169,7 +174,7 @@ test("bring back replays the current jobs after the reload and ignores old-docum
   win.webContents.emit("did-finish-load");
   expect(controls.reloading()).toBe(false);
   expect(replayed).toEqual([["a", "b"]]);
-  expect(win.webContents.send).toHaveBeenCalledWith(IPC.avatarDragLayout, { x: 60, y: 60 });
+  expect(win.webContents.send).toHaveBeenCalledWith(IPC.avatarDragLayout, expect.objectContaining({ tilesAbove: false }));
   expect(reloadListeners(win.webContents)).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
   expect(log).toHaveBeenCalledWith("bring-back", expect.objectContaining({ statusHeight: 200, crashed: false }));

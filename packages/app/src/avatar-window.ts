@@ -60,16 +60,12 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
       bubblesBelow = layout.bean.bubblesBelow;
       place(layout.bounds);
       win.webContents.send(IPC.avatarDragLayout, layout.bean);
-    } else if (next === "normal") {
-      bubblesBelow = undefined;
-      const bounds = clampAvatarBounds({ x: center.x - AVATAR_SIZE.width / 2, y: center.y - AVATAR_SIZE.height / 2, ...AVATAR_SIZE }, work);
-      anchor = undefined;
-      place(bounds);
-      win.webContents.send(IPC.avatarDragLayout, { x: bounds.width / 2, y: bounds.height / 2 });
     } else {
       bubblesBelow = undefined;
       anchor = center;
-      const layout = dragBloomLayout(center, avatarSizeForMode(next), work);
+      // Idle shares hover's strip: macOS shows the stale frame for a beat after a resize that moves
+      // the window's origin, so a hover ↔ idle resize flicked the bean sideways. Same bounds, no resize.
+      const layout = dragBloomLayout(center, avatarSizeForMode(next === "normal" ? "hover" : next), work);
       place(layout.bounds);
       win.webContents.send(IPC.avatarDragLayout, layout.bean);
     }
