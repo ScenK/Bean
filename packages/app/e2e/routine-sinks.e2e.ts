@@ -69,13 +69,12 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
     }).toBe(true);
 
     await win.locator(".bean-routines-row", { hasText: "dm-only" }).click();
-    await expect(win.getByLabel("Post to your chat with Bean", { exact: true })).toBeChecked();
-    await expect(win.getByLabel(QUIET)).toBeChecked();
-    await expect(win.getByText("Post to Discord (DM)")).toHaveCount(0); // owner DMs are Settings' toggle now
-    await win.getByLabel("Drop the post to your chat with Bean if unread after this many minutes").fill("60");
+    await expect(win.getByLabel("Let Bean watch what this finds")).toBeChecked();
+    await expect(win.getByLabel(QUIET)).toHaveCount(0);
+    await expect(win.getByText("Post to Discord (DM)")).toHaveCount(0); // owner DMs folded into feedBrain
     await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect.poll(async () => (JSON.parse(await readFile(dmOnly, "utf8")) as { sinks: unknown }).sinks)
-      .toEqual({ home: { ttlMinutes: 60 }, chatopsOnlyOnProblems: true });
+    await expect.poll(async () => JSON.parse(await readFile(dmOnly, "utf8")) as { feedBrain?: boolean; sinks: unknown })
+      .toMatchObject({ feedBrain: true, sinks: {} });
 
     await win.locator(".bean-routines-row", { hasText: "feed-watch" }).click();
     await win.getByRole("button", { name: "Open in editor" }).click(); // never run → review view first
@@ -206,19 +205,16 @@ test("routines: chat sinks show and edit several channels per transport", async 
   }
 });
 
-/** "Post to your chat with Bean" (#962, #1001): ticking saves `sinks.home`, the minutes field sets `ttlMinutes`
- * (an invalid value is refused with a message, the file untouched), the enabled and todo-driven
- * flips keep it, and unticking removes it while the other sinks stay. */
-test("routines: Post to Home chat round-trips sinks.home and its unread timeout", async () => {
+/** "Let Bean watch what this finds" (`feedBrain`): ticking saves `feedBrain: true`, shows Home +
+ * owner-DM copy hint and footer, survives enabled/todo-driven flips, and unticking removes it. */
+test("routines: Let Bean watch what this finds round-trips feedBrain", async () => {
   const home = await makeBeanHome();
   const file = join(home.homeDir, ".bean", "routines", "homey.json");
   await writeFile(file, JSON.stringify({
     name: "homey", enabled: false, cron: "0 6 * * *", sinks: { note: true },
     steps: [{ kind: "chat", instruction: "check the build" }],
   }), "utf8");
-  const saved = async (): Promise<Record<string, unknown>> =>
-    (JSON.parse(await readFile(file, "utf8")) as { sinks: Record<string, unknown> }).sinks;
-  const ttl = "Drop the post to your chat with Bean if unread after this many minutes";
+  const saved = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
 
   const app = await launchBean({ HOME: home.homeDir });
   try {
@@ -230,46 +226,31 @@ test("routines: Post to Home chat round-trips sinks.home and its unread timeout"
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("routines")),
     ]);
     await win.locator(".bean-routines-row", { hasText: "homey" }).click();
-    await expect(win.getByLabel(ttl)).toHaveCount(0);
-    await win.getByLabel("Post to your chat with Bean", { exact: true }).check();
-    await expect(win.locator(".bean-routines-home-dms")).toHaveText("Also sent to your Discord DM (Settings › Chat bots)");
-    await expect(win.locator(".bean-routines-digest-line")).toContainText("Posts a brief to your chat with Bean and your Discord DM and a digest to your Daily Dashboard");
+    await expect(win.getByText("Post to your chat with Bean")).toHaveCount(0);
+    await win.getByLabel("Let Bean watch what this finds").check();
+    // Fixture starts with proactivity off: the editor warns that Check-ins are off in Settings.
+    await expect(win.locator(".bean-routines-home-dms")).toContainText("Check-ins are off in Settings");
+    // Turn proactivity on via Settings IPC and refocus to verify the Home + Discord DM copy hint branch too.
+    await win.evaluate(() => (window as unknown as { bean: { saveConfig: (u: unknown) => Promise<void> } }).bean.saveConfig({ proactivity: "medium" }));
+    await win.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(win.locator(".bean-routines-home-dms")).toContainText("Check-ins go to your chat with Bean and your Discord DM");
+    await expect(win.locator(".bean-routines-digest-line")).toContainText("feeds Bean's Seeds");
     await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect.poll(saved).toEqual({ note: true, home: {} });
-    // Edit only once the save has settled, or its late "Saved ✓" lands on the edited draft.
+    await expect.poll(saved).toMatchObject({ feedBrain: true, sinks: { note: true } });
     await expect(win.getByRole("button", { name: "Saved ✓" })).toBeVisible();
-
-    await win.getByLabel(ttl).fill("0");
-    await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect(win.locator(".bean-status--error")).toContainText("ttlMinutes must be a whole number");
-    expect(await saved()).toEqual({ note: true, home: {} });
-
-    await win.getByLabel(ttl).fill("45");
-    await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect.poll(saved).toEqual({ note: true, home: { ttlMinutes: 45 } });
-    await expect(win.getByRole("button", { name: "Saved ✓" })).toBeVisible();
-
-    // Malformed keyboard input ("-" reads as "" with badInput) is refused, never saved as "keep".
-    await win.getByLabel(ttl).selectText();
-    await win.keyboard.type("-");
-    await expect(win.getByLabel(ttl)).toBeFocused();
-    await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect(win.locator(".bean-status--error")).toContainText("ttlMinutes must be a whole number");
-    expect(await saved()).toEqual({ note: true, home: { ttlMinutes: 45 } });
-    await win.getByLabel(ttl).fill("45");
 
     await win.getByRole("switch").click();
-    await expect.poll(async () => (JSON.parse(await readFile(file, "utf8")) as { enabled: boolean }).enabled).toBe(true);
+    await expect.poll(async () => (await saved()).enabled).toBe(true);
     await win.getByRole("button", { name: "⚡ Todo-driven" }).click();
-    await expect.poll(async () => (JSON.parse(await readFile(file, "utf8")) as { todoDriven?: boolean }).todoDriven).toBe(true);
-    expect(await saved()).toEqual({ note: true, home: { ttlMinutes: 45 } });
+    await expect.poll(async () => (await saved()).todoDriven).toBe(true);
+    expect((await saved()).feedBrain).toBe(true);
 
     await win.reload();
     await win.locator(".bean-routines-row", { hasText: "homey" }).click();
-    await expect(win.getByLabel(ttl)).toHaveValue("45");
-    await win.getByLabel("Post to your chat with Bean", { exact: true }).uncheck();
+    await expect(win.getByLabel("Let Bean watch what this finds")).toBeChecked();
+    await win.getByLabel("Let Bean watch what this finds").uncheck();
     await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect.poll(saved).toEqual({ note: true });
+    await expect.poll(async () => "feedBrain" in (await saved())).toBe(false);
   } finally {
     await app.close();
     await home.cleanup();

@@ -136,10 +136,10 @@ export function describeSinks(
       : s.channel === undefined ? `DM ${ownerName}`
         : s.channel === channelId ? (s.transport === "teams" ? "This chat" : "This channel")
           : s.transport === "teams" ? s.channel : `<#${s.channel}>`);
-  if (r.sinks.home) out.unshift(home.charAt(0).toUpperCase() + home.slice(1));
+  if (r.feedBrain || r.sinks.home) out.unshift(`Seeds & check-ins (${home})`);
   if (r.sinks.note) out.push("Saved as a note");
   if (r.sinks.notify) out.push("Desktop notification");
-  return out.length > 0 ? out : ["Nowhere — results are only kept in the run history"];
+  return out.length > 0 ? out : ["Dashboard only (run history)"];
 }
 
 /** Schedule pitfalls worth a heads-up on the card: a day-of-month step (e.g. every 3rd day) restarts on
@@ -225,7 +225,11 @@ export function routineDraftCard(
     ...base,
     ...(r.description ? { ask: clip(r.description, 300) } : {}),
     commitment: routesToDone(r),
-    how: [describeSchedule(r), ...r.steps.map(describeStep), ...(r.webSearch ? ["Searches the public web"] : [])],
+    how: [
+      describeSchedule(r),
+      ...r.steps.map(describeStep),
+      ...(r.webSearch ? ["Searches the public web"] : []),
+    ],
     tellYou: describeSinks(r, [], "you", undefined, home),
     ...(stops ? { stops } : {}),
   };

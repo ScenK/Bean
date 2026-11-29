@@ -18,14 +18,10 @@ import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type
 import { DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkAliasProblems, usesGates, type Routine, type RoutineChatopsSink } from "./routine-store.js";
 import { listDestinations } from "./destinations.js";
 import { todoDispatchOrigins } from "./dispatch-store.js";
-import { homePostBody, insertHomePost } from "./home-posts.js";
-import { postTurnKey } from "./main-conversation.js";
-import { postTurn } from "./prompt.js";
-import { sinkRecipients } from "./watch-io.js";
 import type { RunOrigin } from "./routine-scheduler.js";
 import { namedStepId, stepGroups } from "./routine-graph.js";
 import {
-  runRoutine,
+  hasSeedsSection, runRoutine,
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult, type RoutineRunnerDeps, type RoutineRunResult,
 } from "./routine-runner.js";
 
@@ -68,16 +64,14 @@ export interface RoutineHostDeps {
   rankByMeaning?: RoutineRunnerDeps["rankByMeaning"];
   onStatus?: (e: RoutineHostStatus) => void;
   /** Desktop notification sink; absent = `sinks.notify` is skipped. `target` names the run, so a
-   * click can open it (other hosts ignore it). */
-  notify?: (msg: { title: string; body: string; target?: { routine: string; startedAt: string }; home?: true }) => Promise<void>;
+   * click can open it in Dashboard (other hosts ignore it). */
+  notify?: (msg: { title: string; body: string; target?: { routine: string; startedAt: string } }) => Promise<void>;
   newId?: () => string;
-  /** The scheduler lease: only its holder writes `sinks.home` posts. Absent = held. */
+  /** The scheduler lease: only its holder wakes Pulse on `feedBrain` runs. Absent = held. */
   holdsLease?: () => boolean;
-  /** A `sinks.home` post was just inserted (#961): the host recounts its bubble. */
-  onHomePost?: () => void;
-  /** Config `homeDiscordDm` / `homeTeamsDm` (#1067), read per delivery: each Home post also goes
-   * to the owner's DM on that bot. Absent = never. */
-  homeDms?: () => { discord: boolean; teams: boolean };
+  /** Called after a `feedBrain: true` run finishes with new findings (or a quiet run carrying a
+   * `SEEDS` match) so the host can wake the proactive brain right away. */
+  onFeedBrainRun?: (routine: Routine, result: RoutineRunResult) => void;
 }
 
 export interface RoutineHost {
@@ -262,7 +256,20 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
    * so a chat sink resolving there is skipped. A drain covers many todos: then a conversation
    * counts only when every todo of the run was dispatched from it. */
   const deliverDigest = async (routine: Routine, result: RoutineRunResult, brief = false, origin?: RunOrigin): Promise<string | undefined> => {
-    // A route chose "quiet": recorded only — no note, Home post, chatops or notification. The
+    const holds = (): boolean => deps.holdsLease?.() ?? true;
+    // Wake the proactive brain as soon as a `feedBrain` run finishes with something to reflect on
+    // (any non-quiet run, or a quiet run whose digest carries a non-empty SEEDS section). Skip runs
+    // dispatched from chat (`origin` set): the asking chat already gets that result directly.
+    if (
+      routine.feedBrain === true &&
+      !result.stopped &&
+      !origin &&
+      holds() &&
+      (result.record.quiet === undefined || hasSeedsSection(result.record.digest))
+    ) {
+      deps.onFeedBrainRun?.(routine, result);
+    }
+    // A route chose "quiet": recorded only — no note, chatops or notification. The
     // record keeps it; a chat that asked for a brief gets the one-line "nothing new".
     if (result.record.quiet !== undefined) return brief ? result.digest : undefined;
     if (routine.sinks.note) {
@@ -285,45 +292,12 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       // Unresolved: sinkProblems already marked the run; never fall back to the owner's DM.
       return "error" in resolved ? [] : [{ sink, channel: resolved.channel }];
     });
-    const holds = (): boolean => deps.holdsLease?.() ?? true;
-    const home = routine.sinks.home !== undefined && holds() ? routine.sinks.home : undefined;
-    // The Home post's owner-DM copies (#1067): a chat sink like the others — muted when quiet,
-    // skipped where the run was dispatched from, an ending still asked there.
-    const dms = home && !quiet ? deps.homeDms?.() : undefined;
-    const phone = (["discord", "teams"] as const).filter((t) => dms?.[t]);
     // An ending's "keep watching?" goes to every chat sink, the asking chat's too: its dispatch
     // notice carries only the result, and only the scheduler's elected owner delivers an ending.
-    const asked = (targets.length > 0 || phone.length > 0) && result.ending === undefined ? askedFrom(result, origin) : [];
+    const asked = targets.length > 0 && result.ending === undefined ? askedFrom(result, origin) : [];
     const kept = targets.filter((t) => !asked.some((o) => sameChatTarget(o, t)));
-    let posted: string | undefined;
-    const phoneSent = new Set<"discord" | "teams">();
     const chatBody = kept.length > 0 || brief ? await chatSinkBody(routine, result) : result.digest;
-    if (home) {
-      // chatopsVerbatim is chatops' rule: Home still gets the brief (a second call only then).
-      const homeBody = (kept.length > 0 || brief) && routine.sinks.chatopsVerbatim !== true ? chatBody : await chatSinkBody(routine, result, false);
-      // Re-checked after the brief's await: a lease lost meanwhile belongs to the new holder.
-      if (holds()) {
-        posted = insertHomePost(dbFile(dir), {
-          sprout: routine.name, body: homeBody, ...(home.ttlMinutes !== undefined ? { ttlMinutes: home.ttlMinutes } : {}),
-        }, newId);
-        deps.onHomePost?.();
-        const reach = phone.length > 0 ? await sinkRecipients(dir) : {};
-        for (const transport of phone) {
-          // Unreachable (no owner set / owner's chat unknown) = nothing enqueued, never a retry pile.
-          if (!reach[transport] || asked.some((o) => sameChatTarget(o, { sink: { transport }, channel: undefined }))) continue;
-          await enqueueOutbox(outboxDir(dir), {
-            transport, title: `Sprout: ${routine.name}`, sprout: routine.name,
-            body: postTurn({ sprout: routine.name, text: homePostBody(homeBody) }),
-            displayBody: `**Sprout: ${routine.name}**\n\n${routine.sinks.chatopsVerbatim === true ? result.digest : homeBody}`,
-            context: true, mainTurnKey: postTurnKey(posted),
-          }, newId);
-          phoneSent.add(transport);
-        }
-      }
-    }
     for (const { sink, channel } of kept) {
-      // The phone copy already went to this owner DM: an owner-DM chat sink would repeat it.
-      if (channel === undefined && phoneSent.has(sink.transport) && (sink.transport === "teams" || sink.user === undefined)) continue;
       await enqueueOutbox(outboxDir(dir), {
         transport: sink.transport, channel, userId: sink.user,
         title: `Sprout: ${routine.name}`, sprout: routine.name,
@@ -340,8 +314,6 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       await deps.notify({
         title: `Sprout: ${routine.name}`, body: result.digest,
         target: { routine: routine.name, startedAt: result.record.startedAt },
-        // Posted to Home too: the banner opens Home (#961), where the post waits, not the Dashboard.
-        ...(posted ? { home: true as const } : {}),
       });
     }
     return brief ? chatBody : undefined;

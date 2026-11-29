@@ -19,12 +19,12 @@ const PATH_LABELS: { key: keyof ConfigView["paths"]; label: string }[] = [
   { key: "persona", label: "Persona" },
 ];
 
-// The proactivity dial (#1158): how often Bean checks in on its own. Caps mirror core `PULSE_DAILY_CAP`.
+// The proactivity dial (#1158): how often Bean checks in on its own (mirrors core `PULSE_POST_COOLDOWN_MINUTES`).
 const PROACTIVITY_OPTIONS: { value: Proactivity; label: string }[] = [
   { value: "off", label: "Only when you ask" },
-  { value: "low", label: "Now and then (up to 1/day)" },
-  { value: "medium", label: "Keeps you posted (up to 3/day)" },
-  { value: "high", label: "Thinks out loud (up to 6/day)" },
+  { value: "low", label: "Now and then (at most every 2h)" },
+  { value: "medium", label: "Keeps you posted (at most every 30m)" },
+  { value: "high", label: "Active (at most every 15m)" },
 ];
 
 const CHATOPS_BOTS: { key: ChatopsBot; label: string }[] = [
@@ -81,11 +81,8 @@ export function SettingsWindow() {
   // Whether those DMs can be reached; undefined over SSH (not a remote op), so no hint there.
   const [recipients, setRecipients] = useState<SinkRecipients | undefined>(undefined);
   const beanName = usePersonaName();
-  // Shows the level the pulse runs at (auto-backoff's when it lowered the dial); sent only once the
-  // owner picks one, since that choice also ends the backoff — an unrelated save must not.
   const [proactivity, setProactivity] = useState<Proactivity>("medium");
   const [proactivityEdited, setProactivityEdited] = useState(false);
-  const [loweredAt, setLoweredAt] = useState<string | undefined>(undefined);
   const [gitName, setGitName] = useState("");
   const [gitEmail, setGitEmail] = useState("");
   const [detectedClis, setDetectedClis] = useState<CliName[]>([]);
@@ -137,8 +134,7 @@ export function SettingsWindow() {
       setGitEmail(c.gitEmail ?? "");
       setDisabledClis(c.disabledClis);
       // An older core has no dial: keep the default shown (it's never sent unless picked).
-      setProactivity(c.proactivityLowered?.to ?? c.proactivity ?? "medium");
-      setLoweredAt(c.proactivityLowered?.at);
+      setProactivity(c.proactivity ?? "medium");
       setPaths(c.paths);
       setLoaded(true);
     }, () => {});
@@ -178,7 +174,7 @@ export function SettingsWindow() {
       await window.bean.saveConfig(patch);
       if (apiKeyEdited) { setApiKeySet(apiKey.trim() !== ""); setApiKeyEdited(false); }
       setHomeDmsEdited(false);
-      if (proactivityEdited) { setProactivityEdited(false); setLoweredAt(undefined); }
+      if (proactivityEdited) setProactivityEdited(false);
       setSave("saved");
     } catch (err) {
       setSave("error");
@@ -369,10 +365,7 @@ export function SettingsWindow() {
               >
                 {PROACTIVITY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
-              <span class="bean-routines-sink-hint">
-                Never between 10 PM and 7 AM.
-                {loweredAt && !proactivityEdited ? ` Lowered automatically · ${new Date(loweredAt).toLocaleDateString()}` : ""}
-              </span>
+              <span class="bean-routines-sink-hint">Never between 10 PM and 7 AM.</span>
             </div>
           </div>
           {handoff ? <div class="bean-settings-row">
@@ -419,13 +412,13 @@ export function SettingsWindow() {
               </div>,
               s.running && s.endpoint ? <EndpointRow key={`${key}-endpoint`} endpoint={s.endpoint} /> : null,
               <div key={`${key}-home-dm`} class="bean-settings-row bean-settings-home-dm">
-                <label class="bean-chatops-row" title={`Each sprout post in your chat with ${beanName} is also sent to your ${label} DM, so it reaches your phone.`}>
+                <label class="bean-chatops-row" title={`Each check-in in your chat with ${beanName} is also sent to your ${label} DM, so it reaches your phone.`}>
                   <input
                     type="checkbox"
                     checked={homeDms[key]}
                     onChange={(e) => { setHomeDms({ ...homeDms, [key]: (e.target as HTMLInputElement).checked }); setHomeDmsEdited(true); setSave("idle"); }}
                   />
-                  <span class="bean-chatops-label">Also DM me sprout posts from my chat with {beanName}</span>
+                  <span class="bean-chatops-label">Also DM me check-ins from my chat with {beanName}</span>
                 </label>
                 {recipients && dmProblem(key, recipients)
                   ? <span class="bean-routines-sink-hint bean-settings-home-dm-hint">Can't reach your {label} DM yet: {dmProblem(key, recipients)}</span>

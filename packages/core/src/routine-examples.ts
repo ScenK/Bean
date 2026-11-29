@@ -132,6 +132,28 @@ export const ROUTINE_EXAMPLES: RoutineExample[] = [
       sinks: { notify: true },
     },
   },
+  {
+    key: "inbox-triage",
+    label: "Inbox triage",
+    blurb: "weekdays at 9, 1 & 5: scan mail read-only → report what needs attention, stay quiet otherwise, feed Seeds",
+    routine: {
+      name: "inbox-triage",
+      description: "Scan recent mail read-only for replies, deadlines, and open loops, and feed Bean's Seeds",
+      enabled: false,
+      cron: "0 9,13,17 * * 1-5",
+      feedBrain: true,
+      steps: [
+        {
+          kind: "delegate",
+          id: "scan",
+          skill: "email-triage",
+          instruction: "Check mail that arrived since the previous check (on Monday morning, cover since Friday evening). Surface anything needing a reply, decision, deadline, or follow-up with concrete facts and a suggested next step. Choose report when there is something worth surfacing, or nothing when nothing needs attention.",
+          route: { paths: [{ when: "report", goto: "end" }, { when: "nothing", goto: "quiet" }] },
+        },
+      ],
+      sinks: {},
+    },
+  },
 ];
 
 /** A fresh copy of an example, renamed `<name>-2`, `-3`, … when the name is taken — saving

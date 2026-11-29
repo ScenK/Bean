@@ -63,10 +63,18 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const other = proposal.problem ? undefined : clash(name, routines);
       const checked = other ? { ...proposal, problem: `a sprout named "${other}" already exists — pick another name` } : proposal;
       const replaces = draftReplaces(name, routines, now());
+      // Apply inherited fields before building the card so the card always matches what Save writes.
+      const prior = routines.find((r) => r.name === name);
+      const inherited: Routine = {
+        ...checked.routine,
+        ...(prior?.projects && checked.routine.projects === undefined ? { projects: prior.projects } : {}),
+        ...(prior?.feedBrain && checked.routine.feedBrain === undefined ? { feedBrain: true as const } : {}),
+      };
+      const shown = checked.problem ? checked : { ...checked, routine: inherited };
       const id = deps.newId();
-      pending.set(id, { routine: checked.routine, replaces, prior: snapshot(name, routines), ...(checked.problem ? { problem: checked.problem } : {}) });
+      pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), ...(shown.problem ? { problem: shown.problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
-      return routineDraftCard(id, checked, replaces, homeDestination(deps.personaName?.() ?? "Bean", deps.homeDms?.()));
+      return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", deps.homeDms?.()));
     },
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
      * the draft, its end date, and the sprout it replaces (its state and its whole definition). */

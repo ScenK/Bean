@@ -395,57 +395,37 @@ describe("createRoutineHost", () => {
       expect(calls).toHaveLength(0);
     });
 
-    it("a home sink inserts one post holding the brief, even with no chat sink; no home sink inserts nothing", async () => {
-      const onHomePost = vi.fn();
-      const { h, calls, notify } = briefHost({ onHomePost });
+    it("never broadcasts sprout posts to Home; wakes Pulse via onFeedBrainRun for feedBrain runs (non-quiet or quiet with SEEDS)", async () => {
+      const onFeedBrainRun = vi.fn();
+      const { h, calls, notify } = briefHost({ onFeedBrainRun });
       const res = await h.runOneRoutine(routine([{ kind: "chat", instruction: "check" }]));
       await h.deliverDigest(routine([{ kind: "chat", instruction: "check" }], { sinks: { note: true, notify: true } }), res);
       expect(listPendingHomePosts(dbFile(dir))).toEqual([]);
       expect(calls).toHaveLength(0);
-      expect(onHomePost).not.toHaveBeenCalled();
-      expect(notify).toHaveBeenLastCalledWith(expect.not.objectContaining({ home: true }));
-      await h.deliverDigest(routine([{ kind: "chat", instruction: "check" }], { sinks: { note: true, notify: true, home: { ttlMinutes: 30 } } }), res);
-      const posts = listPendingHomePosts(dbFile(dir));
-      expect(posts).toHaveLength(1);
-      expect(posts[0]).toMatchObject({ sprout: "r", body: BRIEF });
-      expect(Date.parse(posts[0]!.expiresAt!) - Date.parse(posts[0]!.createdAt)).toBe(30 * 60_000);
-      expect(calls).toHaveLength(1);
-      expect(await posted()).toEqual([]);
-      expect((await loadNotes(dbFile(dir)))[0]?.body).toBe(REPORT);
-      // #961: the host recounts its bubble, and the banner opens Home, where the post waits.
-      expect(onHomePost).toHaveBeenCalledTimes(1);
-      expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ body: REPORT, home: true }));
-    });
+      expect(onFeedBrainRun).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ body: REPORT }));
 
-    it("chatopsVerbatim keeps the digest for chatops, but Home still gets the brief", async () => {
-      const { h, calls } = briefHost();
-      const r = routine([{ kind: "chat", instruction: "check" }], { sinks: { chatops: [{ transport: "discord" }], chatopsVerbatim: true, home: {} } });
-      await h.deliverDigest(r, await h.runOneRoutine(r));
-      expect((await posted()).map((m) => m.body)).toEqual([REPORT]);
-      expect(listPendingHomePosts(dbFile(dir)).map((p) => p.body)).toEqual([BRIEF]);
-      expect(calls).toHaveLength(1);
-    });
-
-    it("a lease lost while the brief is written inserts no home post", async () => {
-      let held = true;
-      const { h } = briefHost({ holdsLease: () => held });
-      const r = routine([{ kind: "chat", instruction: "check" }], { sinks: { home: {} } });
-      const res = await h.runOneRoutine(r);
-      const { h: losing } = briefHost({
-        holdsLease: () => held,
-        converse: async () => { held = false; return { content: BRIEF, toolCalls: [] }; },
-      });
-      await losing.deliverDigest(r, res);
+      // A feedBrain run wakes Pulse right away, leaves Home posts to Pulse, and still delivers note/notify.
+      const brain = routine([{ kind: "chat", instruction: "check" }], { feedBrain: true, sinks: { note: true, notify: true } });
+      await h.deliverDigest(brain, res);
       expect(listPendingHomePosts(dbFile(dir))).toEqual([]);
-      held = true;
-      await h.deliverDigest(r, res);
-      expect(listPendingHomePosts(dbFile(dir))).toHaveLength(1);
+      expect(onFeedBrainRun).toHaveBeenCalledTimes(1);
+      expect((await loadNotes(dbFile(dir)))[0]?.body).toBe(REPORT);
+
+      // Quiet run without SEEDS (or an empty SEEDS header) doesn't wake Pulse; quiet run WITH a SEEDS match DOES wake Pulse.
+      await h.deliverDigest(brain, { ...res, digest: "Checked · nothing new — quiet", record: { ...res.record, quiet: "quiet", digest: "Checked · nothing new — quiet" } });
+      await h.deliverDigest(brain, { ...res, digest: "Checked · nothing new — quiet\nSEEDS:\n   ", record: { ...res.record, quiet: "quiet", digest: "Checked · nothing new — quiet\nSEEDS:\n   " } });
+      expect(onFeedBrainRun).toHaveBeenCalledTimes(1);
+      await h.deliverDigest(brain, { ...res, digest: "Checked · nothing new — quiet\nSEEDS\n- [pkg] matched", record: { ...res.record, quiet: "quiet", digest: "Checked · nothing new — quiet\nSEEDS\n- [pkg] matched" } });
+      expect(onFeedBrainRun).toHaveBeenCalledTimes(2);
     });
 
-    it("a host without the scheduler lease writes no home post", async () => {
-      const { h } = briefHost({ holdsLease: () => false });
-      const r = routine([{ kind: "chat", instruction: "check" }], { sinks: { home: {} } });
+    it("a host without the scheduler lease never wakes Pulse on feedBrain runs", async () => {
+      const onFeedBrainRun = vi.fn();
+      const { h } = briefHost({ holdsLease: () => false, onFeedBrainRun });
+      const r = routine([{ kind: "chat", instruction: "check" }], { feedBrain: true, sinks: {} });
       await h.deliverDigest(r, await h.runOneRoutine(r));
+      expect(onFeedBrainRun).not.toHaveBeenCalled();
       expect(listPendingHomePosts(dbFile(dir))).toEqual([]);
     });
 
@@ -460,65 +440,6 @@ describe("createRoutineHost", () => {
       await expect(h.deliverDigest(r, { ...res, record: { ...res.record, status: "failed" } }, true)).resolves.toBe(res.digest);
       await expect(h.deliverDigest(r, res)).resolves.toBeUndefined();
       expect(calls).toHaveLength(1);
-    });
-
-    describe("Home posts to the owner's DM (#1067)", () => {
-      const reachable = (teams: boolean): void => {
-        writeFileSync(join(dir, "discord.json"), JSON.stringify({ ownerId: "o1" }));
-        writeFileSync(join(dir, "teams.json"), JSON.stringify({ ownerId: "o2" }));
-        writeFileSync(join(dir, "teams-conversations.json"), JSON.stringify(
-          teams ? { a: { conversation: { conversationType: "personal" }, user: { id: "o2" } } } : {}));
-      };
-      const latestPost = () => listPendingHomePosts(dbFile(dir)).at(-1)!;
-      const r = routine([{ kind: "chat", instruction: "check" }], { sinks: { home: {} } });
-
-      it("off = no phone message; on = one per reachable transport, the post's turn under its key; an owner-DM sink isn't repeated", async () => {
-        let dms = { discord: false, teams: false };
-        const { h } = briefHost({ homeDms: () => dms });
-        const res = await h.runOneRoutine(r);
-        reachable(false);
-        await h.deliverDigest(r, res);
-        expect(await posted()).toEqual([]);
-        dms = { discord: true, teams: true };
-        await h.deliverDigest(r, res);
-        const sent = await posted();
-        expect(sent.map((m) => m.transport)).toEqual(["discord"]); // the owner's Teams chat isn't known: none enqueued
-        expect(sent[0]).toMatchObject({
-          body: postTurn({ sprout: "r", text: BRIEF }), displayBody: `**Sprout: r**\n\n${BRIEF}`, context: true, mainTurnKey: `post:${latestPost().id}`, sprout: "r",
-        });
-        expect(sent[0]).not.toHaveProperty("channel");
-        expect(sent[0]).not.toHaveProperty("userId");
-        reachable(true);
-        // An owner-DM chat sink on a transport the copy went to is dropped; a channel sink isn't.
-        const withSinks = routine(r.steps, { sinks: { home: {}, chatops: [{ transport: "discord" }, { transport: "discord", channel: "c1" }] } });
-        await h.deliverDigest(withSinks, res);
-        expect((await posted()).map((m) => [m.transport, m.channel, m.mainTurnKey])).toEqual(expect.arrayContaining([
-          ["discord", undefined, `post:${latestPost().id}`], ["teams", undefined, `post:${latestPost().id}`], ["discord", "c1", undefined],
-        ]));
-        expect(listPendingHomePosts(dbFile(dir))).toHaveLength(3); // every post stays unread
-      });
-
-      it("chatopsVerbatim shows the full digest; the main-log body stays the post's brief", async () => {
-        const { h } = briefHost({ homeDms: () => ({ discord: true, teams: false }) });
-        reachable(false);
-        const v = routine(r.steps, { sinks: { home: {}, chatopsVerbatim: true } });
-        await h.deliverDigest(v, await h.runOneRoutine(v));
-        expect((await posted()).map((m) => [m.body, m.displayBody])).toEqual([[postTurn({ sprout: "r", text: BRIEF }), `**Sprout: r**\n\n${REPORT}`]]);
-      });
-
-      it("a quiet run and a run dispatched from that DM skip the phone leg; an ending is still asked there", async () => {
-        const { h } = briefHost({ homeDms: () => ({ discord: true, teams: true }) });
-        reachable(true);
-        const q = routine(r.steps, { sinks: { home: {}, chatopsOnlyOnProblems: true } });
-        const res = await h.runOneRoutine(q);
-        await h.deliverDigest(q, res);
-        expect(await posted()).toEqual([]);
-        expect(listPendingHomePosts(dbFile(dir))).toHaveLength(1); // Home is never muted
-        await h.deliverDigest(r, res, false, { transport: "discord" });
-        expect((await posted()).map((m) => m.transport)).toEqual(["teams"]);
-        await h.deliverDigest(q, { ...res, ending: "done" }, false, { transport: "discord" });
-        expect((await posted()).map((m) => m.transport).sort()).toEqual(["discord", "teams"]);
-      });
     });
   });
 

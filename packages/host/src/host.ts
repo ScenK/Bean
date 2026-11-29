@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, sinkRecipients, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkAliasProblems, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
-  activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, loadPulseState, clearPulseBackoff, type Proactivity,
+  activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
@@ -35,7 +35,7 @@ import {
 import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { startMemoryDigest } from "./memory-digest.js";
-import { PULSE_LIVE, startPulse } from "./pulse.js";
+import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder } from "./routine-builder.js";
@@ -278,6 +278,7 @@ export async function createHost(deps: HostDeps) {
   let homeBubble: ReturnType<typeof createHomeBubble> | undefined;
   // Routine host + scheduler (core routine-wiring.ts), on the same resolved login-shell PATH
   // spawn as delegate-tasks (safety-packaged-app-path-detection).
+  let pulseHandle: PulseHandle | undefined;
   const routines = createRoutineWiring({
     dir,
     builtinDir: projectDir,
@@ -289,18 +290,17 @@ export async function createHost(deps: HostDeps) {
     clis: enabledClis,
     cliModels,
     getDelegateCli: () => runtime.getDelegateCli(),
-    // Seeds ride feedBrain sprouts' steps (#1172); none while the dial is off.
-    seeds: async () => activeSeeds(db, runtime.getProactivity()),
+    // Seeds ride feedBrain sprouts' steps (#1172); undefined while the dial is off (skips planting hint too).
+    seeds: async () => (runtime.getProactivity() === "off" ? undefined : activeSeeds(db, runtime.getProactivity())),
     path: resolvedPath,
     spawnFn: resolvedPathSpawnFn(resolvedPath),
     tools: actionTools,
     onStatus: routineBubbles.onStatus,
-    notify: async ({ target, home, ...msg }) => {
-      const meta = home ? { open: "home" } : target ? { open: "dashboard", target } : undefined;
+    notify: async ({ target, ...msg }) => {
+      const meta = target ? { open: "dashboard", target } : undefined;
       if (deps.notification.available()) await deps.notification.send({ ...msg, ...(meta ? { meta } : {}) });
     },
-    onHomePost: () => homeBubble?.refresh(),
-    homeDms: () => runtime.getHomeDms(),
+    onFeedBrainRun: () => pulseHandle?.wake(),
     canSchedule: () => schedulerLease.held() && !updating, // fails closed past the last good renewal
     alarm: (routine, error) => {
       if (deps.notification.available()) {
@@ -628,17 +628,7 @@ export async function createHost(deps: HostDeps) {
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
 
-  // Auto-backoff as Settings shows it: only while it still applies to the dial (pulse.ts `effectiveProactivity`).
-  const loweredView = (): Pick<ConfigView, "proactivityLowered"> => {
-    const l = loadPulseState(db).lowered;
-    return l && l.from === runtime.getProactivity() ? { proactivityLowered: { to: l.to, at: l.at } } : {};
-  };
-  // The owner turned the dial (#1158): their choice ends any auto-backoff and its unanswered streak —
-  // even when they picked the level they had, which `lowered.from` alone would keep lowered.
-  const applyConfig = async (update: ConfigUpdate): Promise<void> => {
-    await runtime.apply(update);
-    if (update.proactivity !== undefined) clearPulseBackoff(db);
-  };
+  const applyConfig = (update: ConfigUpdate): Promise<void> => runtime.apply(update);
   const getConfig = (): ConfigView => ({
     openaiApiKey: runtime.getApiKey(),
     model: runtime.getModel(),
@@ -654,7 +644,6 @@ export async function createHost(deps: HostDeps) {
     gitName: runtime.getGitName(),
     gitEmail: runtime.getGitEmail(),
     proactivity: runtime.getProactivity(),
-    ...loweredView(),
     apiKeySet: runtime.getApiKey() !== "",
     paths: { config: cfgPath, skills: skillsDir(dir), projects: projectsFile(dir), persona: personaFile(dir) },
   });
@@ -785,24 +774,27 @@ export async function createHost(deps: HostDeps) {
     enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
   }));
 
-  // The proactive brain (#1157): one pass per the dial's cadence, under the scheduler lease.
-  if (PULSE_LIVE) deps.onQuit(startPulse({
-    dbFile: db,
-    canRun: () => schedulerLease.held() && !updating,
-    proactivity,
-    pulse: (dial, signal) => runProactivePulse({
-      chat: runtime.converse, model: runtime.getModel(), dbFile: db, proactivity: dial,
-      loadRoutines: () => loadRoutines(routinesPath),
-      loadRoutineStates: () => loadRoutineStates(routineStateFile(dir), true),
-      ownerSubjectIds: () => ownerSubjectIds(db, dir),
-      signal,
-    }),
-    name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    onHomePost: () => homeBubble?.refresh(),
-    homeDms: () => runtime.getHomeDms(),
-    reach: () => sinkRecipients(dir),
-    enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
-  }));
+  // The proactive brain (#1157): daytime heartbeat + event wake on `feedBrain` runs, under the lease.
+  if (PULSE_LIVE) {
+    pulseHandle = startPulse({
+      dbFile: db,
+      canRun: () => schedulerLease.held() && !updating,
+      proactivity,
+      pulse: (dial, signal) => runProactivePulse({
+        chat: runtime.converse, model: runtime.getModel(), dbFile: db, proactivity: dial,
+        loadRoutines: () => loadRoutines(routinesPath),
+        loadRoutineStates: () => loadRoutineStates(routineStateFile(dir), true),
+        ownerSubjectIds: () => ownerSubjectIds(db, dir),
+        signal,
+      }),
+      name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+      onHomePost: () => homeBubble?.refresh(),
+      homeDms: () => runtime.getHomeDms(),
+      reach: () => sinkRecipients(dir),
+      enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
+    });
+    deps.onQuit(() => pulseHandle?.stop());
+  }
 
   return {
     handlers,

@@ -534,6 +534,7 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
   const people = a.recipients.map((p) => `${p.name} (${p.id})`).join(", ");
   const desktop = a.transport === "desktop";
   const discord = a.transport === "discord";
+  const allowHome = desktop || a.home === true;
   const live = a.listed?.live ?? a.existing;
   const archived = a.listed?.archived ?? [];
   // Unattended steps default to the cheapest model; the brain escalates only when a step needs it.
@@ -541,13 +542,13 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
   const stepModel = modelIds.length > 0
     ? `"model"?: one of ${modelIds.join(", ")} (omit to run on the cheapest; name a stronger one only when the step needs coding or long reasoning), `
     : "";
-  // "home" = the owner's one chat with Bean (desktop + their DMs, #1068): the owner-DM destination.
-  const home = '"home"?: {} (posts each result to the owner\'s chat with you, which also reaches the DMs they turned on), ';
   const sinks = desktop
-    ? `"sinks": {${home}"note"?: true, "notify"?: true (desktop notification)}}. Deliver to home unless the owner ` +
-      "asks for somewhere else. "
-    : `"sinks": {${a.home ? home : ""}"chatops"?: [{"transport": "${a.transport}", ` + (discord ? '"user": id or ' : "") +
-      '"channel": id}], "note"?: true}}. ' + (a.home ? 'For "send it to me", use home. ' : "") +
+    ? '"sinks": {"note"?: true, "notify"?: true (desktop notification)}}. ' +
+      'For personal sprouts the owner wants you to keep an eye on or report back about, set "feedBrain": true ' +
+      "(your reflection pass updates Seeds and checks in with them in Home right after a run; leave it off for work/team sprouts). "
+    : `"sinks": {"chatops"?: [{"transport": "${a.transport}", ` + (discord ? '"user": id or ' : "") +
+      '"channel": id}], "note"?: true}}. ' +
+      (a.home ? 'For "tell me" / personal monitoring, set "feedBrain": true so you watch its runs, track Seeds, and check in with the owner. ' : "") +
       (discord ? `"user" DMs one of: ${people || "nobody else"}; ` : "") + '"channel" posts in a channel' +
       (a.channelId ? ` (this chat's channel id is ${a.channelId})` : "") + ". ";
   return {
@@ -559,7 +560,9 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
       '(e.g. "0 7 * * 1-5" = weekdays 7:00; for "every N days" pick weekdays, e.g. "0 9 * * 1,4", since a ' +
       'day-of-month step like */3 restarts on the 1st) or "watch": {"kind": "feed", "url": RSS/Atom feed URL} ' +
       '(each new feed item runs the steps once, so a feed watch needs "todoDriven": true), "until"?: "YYYY-MM-DD" ' +
-      '(the last day it runs), "webSearch"?: true (its chat steps may search the public web), "todoDriven"?: true ' +
+      '(the last day it runs), "webSearch"?: true (its chat steps may search the public web), ' +
+      (allowHome ? '"feedBrain"?: true (lets you plant and follow up Seeds from its runs), ' : "") +
+      '"todoDriven"?: true ' +
       'to run once per queued todo, "steps": [{"kind": "chat", "id"?: kebab-case, "instruction": ..., "skill"?: ..., ' +
       '"route"?: {"paths": [{"when": label, "goto": target}, ...]}} or {"kind": "delegate", "skill": ..., ' +
       '"project"?: path, ' + stepModel + '"instruction": ...}], ' + sinks +
@@ -572,7 +575,13 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
       "route. A public page that blocks bots or renders with JavaScript (carrier or registration tracking, many " +
       'retail and bank pages) needs a delegate step with "skill": "browser-read", with the same route; tell the ' +
       "owner it needs Chrome open on the Mac running Bean, and mention a notification email or official API " +
-      "instead when one exists. Put the owner's " +
+      "instead when one exists." +
+      (allowHome
+        ? " For monitoring or triaging the owner's email or inbox, use a delegate step with " +
+          '"skill": "email-triage" — routed {"paths": [{"when": "report", "goto": "end"}, {"when": "nothing", "goto": "quiet"}]} ' +
+          'for an ongoing scan (or found→done / nothing→quiet for a one-off watch), and set "feedBrain": true so its runs feed Seeds.'
+        : "") +
+      " Put the owner's " +
       "own words and today's date in description. Set until only to an end the owner named — with none, it stops " +
       `after ${COMMITMENT_DAYS} days. Command steps and command watches can't be set up from chat. ` +
       (live.length > 0 ? `Existing sprouts: ${live.join(", ")}. ` : "") +

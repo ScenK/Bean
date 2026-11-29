@@ -468,8 +468,8 @@ describe("chat handler sprout runs", () => {
   };
 
   it("names Home after the persona plus its DM copies on the card (#1069)", async () => {
-    const res = await handlerFor([{ ...daily, enabled: true, sinks: { home: {} } }], "daily", undefined, "Mr. Bean").run();
-    expect(res.sproutRun).toMatchObject({ resultsTo: "this chat, your chat with Mr. Bean and your Teams DM" });
+    const res = await handlerFor([{ ...daily, enabled: true, feedBrain: true, sinks: {} }], "daily", undefined, "Mr. Bean").run();
+    expect(res.sproutRun).toMatchObject({ resultsTo: "this chat, your chat with Mr. Bean and your Teams DM (Seeds & check-ins)" });
   });
 
   it("freezes the action onto a card", async () => {

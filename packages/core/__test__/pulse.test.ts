@@ -8,14 +8,13 @@ import { appendMemories } from "../src/memory/store.js";
 import { MAIN_CONVERSATION_ID } from "../src/main-conversation.js";
 import { applyPulsePlan, getMindItem, listMindItems, resolveMindItem } from "../src/mind-store.js";
 import {
-  PULSE_INTRO, clearPulseBackoff, effectiveProactivity, isQuietHours, loadPulseState, notePulsePosted, runProactivePulse,
+  PULSE_INTRO, isQuietHours, loadPulseState, notePulsePosted, runProactivePulse,
   type PulseDeps,
 } from "../src/pulse.js";
 import { draftHome } from "../src/chatops/bot.js";
 import { briefToRoutine, parseBrief, type BriefContext } from "../src/routine-brief.js";
 import { describeRoutineError, loadRoutineStates, type Routine, type RoutineState } from "../src/routine-store.js";
 import type { ConvoMsg } from "../src/converse.js";
-import type { Proactivity } from "../src/types.js";
 
 let dir: string;
 let file: string;
@@ -160,17 +159,44 @@ describe("runProactivePulse — when to post", () => {
     expect([at(27, 21, 59), at(27, 22), at(28, 6, 59), at(28, 7)].map(isQuietHours)).toEqual([false, true, true, false]);
   });
 
-  it("posts nothing in quiet hours or past the daily cap; prefixes the intro only the first time", async () => {
+  it("posts nothing in quiet hours or inside the post cooldown, while still updating Seeds; prefixes intro once", async () => {
     expect((await runProactivePulse(deps({ chat: post(), now: () => at(27, 23) }))).postBlocked).toBe("quiet-hours");
-    const first = await runProactivePulse(deps({ chat: post() }));
+    const first = await runProactivePulse(deps({ chat: post(), now: () => at(27, 9) }));
     expect(first.post).toBe(`${PULSE_INTRO}\n\nYour passport renewal is coming up.`);
-    notePulsePosted(file, at(27, 10));
-    expect((await runProactivePulse(deps({ chat: post(), now: () => at(27, 11) }))).post).toBe("Your passport renewal is coming up.");
-    for (const h of [8, 9, 10]) insertHomePost(file, { sprout: "bean", body: "x", kind: "pulse" }, undefined, () => at(27, h));
-    const capped = await runProactivePulse(deps({ chat: post(), now: () => at(27, 12) }));
-    expect(capped).toMatchObject({ postBlocked: "daily-cap" });
-    expect(capped.post).toBeUndefined();
-    expect((await runProactivePulse(deps({ chat: post(), proactivity: "high", now: () => at(27, 12) }))).post).toBeDefined();
+    notePulsePosted(file, at(27, 9));
+
+    // Inside low's 2h cooldown with a fresh run: post is blocked, Seeds still update, never lowers the dial.
+    const freshRun = (h: number, m: number) => ({
+      mail: { history: [{ startedAt: at(27, h, m - 1).toISOString(), finishedAt: at(27, h, m).toISOString(), status: "ok" as const, digest: "new bill", steps: [] }] },
+    });
+    const withinLow = await runProactivePulse(deps({
+      proactivity: "low",
+      now: () => at(27, 9, 45),
+      loadRoutineStates: async () => freshRun(9, 44),
+      chat: reply({ seeds: [{ topicKey: "bill", text: "Power bill due Friday" }], resolve: [], post: "Should be blocked" }),
+    }));
+    expect(withinLow).toMatchObject({ level: "low", postBlocked: "cooldown" });
+    expect(withinLow.post).toBeUndefined();
+    expect(listMindItems(file).map((s) => s.topicKey)).toEqual(["bill"]);
+
+    // Once low's 2h cooldown passes, it posts again (never muted for the rest of the day).
+    const afterLow = await runProactivePulse(deps({ proactivity: "low", chat: post(), now: () => at(27, 11, 1) }));
+    expect(afterLow.postBlocked).toBeUndefined();
+    expect(afterLow.post).toBe("Your passport renewal is coming up.");
+
+    // Medium's 30m cooldown vs high's 15m cooldown (with a new run so idle-skip doesn't short-circuit).
+    notePulsePosted(file, at(27, 11, 1));
+    expect((await runProactivePulse(deps({ proactivity: "medium", loadRoutineStates: async () => freshRun(11, 19), chat: post(), now: () => at(27, 11, 20) }))).postBlocked).toBe("cooldown");
+    expect((await runProactivePulse(deps({ proactivity: "high", loadRoutineStates: async () => freshRun(11, 19), chat: post(), now: () => at(27, 11, 20) }))).post).toBe("Your passport renewal is coming up.");
+    expect((await runProactivePulse(deps({ proactivity: "medium", loadRoutineStates: async () => freshRun(11, 31), chat: post(), now: () => at(27, 11, 32) }))).post).toBe("Your passport renewal is coming up.");
+  });
+
+  it("never silently steps down the owner's chosen proactivity level across unanswered check-ins", async () => {
+    for (let i = 0; i < 5; i++) notePulsePosted(file, at(27, 8 + i));
+    const r = await runProactivePulse(deps({ proactivity: "high", chat: post(), now: () => at(27, 14) }));
+    expect(r.level).toBe("high");
+    expect(r.post).toBe("Your passport renewal is coming up.");
+    expect(loadPulseState(file)).toMatchObject({ introduced: true });
   });
 
   it("off never calls the model", async () => {
@@ -178,45 +204,93 @@ describe("runProactivePulse — when to post", () => {
     expect(await runProactivePulse(d)).toEqual({ level: "off", skipped: "off" });
     expect(d.chat).not.toHaveBeenCalled();
   });
-});
 
-describe("auto-backoff", () => {
-  const nudge = (n: number) => { for (let i = 0; i < n; i++) notePulsePosted(file, at(27, 8, i)); };
-
-  it("3 unanswered check-ins step down one level, announced; floor is low; a dial change ends it", async () => {
-    nudge(3);
-    const r = await runProactivePulse(deps({ proactivity: "medium" }));
-    expect(r).toMatchObject({ level: "low", lowered: { from: "medium", to: "low" } });
-    expect(r.announcement).toMatch(/quieter/);
-    expect(loadPulseState(file).unanswered).toBe(0);
-    nudge(3);
-    const again = await runProactivePulse(deps({ proactivity: "medium" }));
-    expect(again.level).toBe("low");
-    expect(again.lowered).toBeUndefined();
-    // The owner moved the dial: the override no longer applies.
-    expect(effectiveProactivity("high" as Proactivity, loadPulseState(file))).toBe("high");
-    clearPulseBackoff(file);
-    expect(loadPulseState(file).lowered).toBeUndefined();
+  it("flags sprout seeds planted/resolved after lastPostAt, annotates ended sprouts, includes pending pulse posts, and keeps overnight runs past 8 quiet polls", async () => {
+    notePulsePosted(file, at(27, 9));
+    // Unread pending pulse post in home_posts (Home closed, DM copies off) must still appear as Bean:
+    insertHomePost(file, { sprout: "Bean", body: "Already told you about passport", kind: "pulse" }, () => "p-unread", () => at(27, 9));
+    applyPulsePlan(file, { upserts: [{ topicKey: "old-seed", text: "already discussed", sourceSprout: "mail" }], resolve: [] }, at(27, 8));
+    applyPulsePlan(file, { upserts: [{ topicKey: "new-seed", text: "planted during cooldown", sourceSprout: "mail" }], resolve: [] }, at(27, 9, 20));
+    applyPulsePlan(file, { upserts: [{ topicKey: "owner-seed", text: "owner planted in chat" }], resolve: [] }, at(27, 9, 25));
+    openDb(file).prepare("INSERT INTO chatops_turns (conversation_id, seq, role, content, created_at, surface, turn_key) VALUES (?, 1, 'assistant', 'my check-in', ?, 'desktop', 'post:p1')")
+      .run(MAIN_CONVERSATION_ID, at(27, 9).toISOString());
+    openDb(file).prepare("INSERT INTO chatops_turns (conversation_id, seq, role, content, created_at, surface, turn_key) VALUES (?, 2, 'user', 'legacy digest', ?, 'desktop', 'post:p2')")
+      .run(MAIN_CONVERSATION_ID, at(27, 9, 1).toISOString());
+    const seen: ConvoMsg[] = [];
+    const expiredRoutine: Routine = { ...routine("watch-album", { feedBrain: true }), enabled: false, until: "2026-11-26" };
+    const quietRun = (m: number) => ({ startedAt: at(27, 10, m).toISOString(), finishedAt: at(27, 10, m + 1).toISOString(), status: "ok" as const, quiet: "nothing", digest: "nothing", steps: [] });
+    const overnightHit = { startedAt: at(27, 9, 5).toISOString(), finishedAt: at(27, 9, 6).toISOString(), status: "ok" as const, digest: "OVERNIGHT_URGENT_EMAIL", steps: [] };
+    await runProactivePulse(deps({
+      loadRoutines: async () => [expiredRoutine, routine("mail", { feedBrain: true })],
+      loadRoutineStates: async () => ({ mail: { history: [...Array.from({ length: 8 }, (_, i) => quietRun(50 - i * 5)), overnightHit] } }),
+      now: () => at(27, 12),
+      chat: async ({ messages }) => {
+        seen.push(...messages);
+        return {
+          content: JSON.stringify({
+            seeds: [{ topicKey: "specific-mail", text: "Reply to Bob", evidence: "bob@example.com — Q4 budget", sprout: "mail", startedAt: overnightHit.startedAt }],
+            resolve: [],
+            post: null,
+          }),
+          toolCalls: [],
+        };
+      },
+    }));
+    const text = seen.map((m) => m.content).join("\n");
+    expect(text).toContain("ended on 2026-11-26");
+    expect(text).toContain("key=new-seed: planted during cooldown (new since last check-in)");
+    expect(text).not.toContain("key=old-seed: already discussed (new since last check-in)");
+    expect(text).not.toContain("key=owner-seed: owner planted in chat (new since last check-in)");
+    expect(text).toContain("Bean: my check-in");
+    expect(text).toContain("Bean: Already told you about passport");
+    expect(text).toContain("sprout post: legacy digest");
+    expect(text).toContain("OVERNIGHT_URGENT_EMAIL");
+    expect(listMindItems(file).find((s) => s.topicKey === "specific-mail")?.excerpt).toBe("bob@example.com — Q4 budget");
   });
 
-  it("an owner reply or a seed action resets the streak", async () => {
-    nudge(3);
-    openDb(file).prepare("INSERT INTO chatops_turns (conversation_id, seq, role, content, created_at, surface, turn_key) VALUES (?, 1, 'user', 'thanks!', ?, 'discord', NULL)")
-      .run(MAIN_CONVERSATION_ID, at(27, 9).toISOString());
-    expect((await runProactivePulse(deps())).lowered).toBeUndefined();
-    expect(loadPulseState(file).unanswered).toBe(0);
+  it("skips the model call when idle (no sprouts/seeds, or nothing changed within the idle recheck window)", async () => {
+    const idle = deps({ loadRoutines: async () => [], loadRoutineStates: async () => ({}) });
+    expect(await runProactivePulse(idle)).toEqual({ level: "medium", skipped: "idle" });
+    expect(idle.chat).not.toHaveBeenCalled();
 
-    nudge(3);
-    applyPulsePlan(file, { upserts: [{ topicKey: "a", text: "a" }], resolve: [] }, at(27, 7));
-    resolveMindItem(file, listMindItems(file)[0]!.id, "done", undefined, at(27, 9));
-    expect((await runProactivePulse(deps())).lowered).toBeUndefined();
+    // After a pass with nothing new < 2h later, periodic check skips the LLM; after 2h it rechecks.
+    const first = deps({ now: () => at(27, 10) });
+    await runProactivePulse(first);
+    expect(first.chat).toHaveBeenCalledTimes(1);
+    const soon = deps({ now: () => at(27, 10, 30) });
+    expect(await runProactivePulse(soon)).toEqual({ level: "medium", skipped: "idle" });
+    expect(soon.chat).not.toHaveBeenCalled();
+    const later = deps({ now: () => at(27, 12, 1) });
+    await runProactivePulse(later);
+    expect(later.chat).toHaveBeenCalledTimes(1);
   });
 
-  it("a drained sprout post in the log is not an owner reply", async () => {
-    nudge(3);
-    openDb(file).prepare("INSERT INTO chatops_turns (conversation_id, seq, role, content, created_at, surface, turn_key) VALUES (?, 1, 'user', 'digest', ?, 'desktop', 'post:p1')")
-      .run(MAIN_CONVERSATION_ID, at(27, 9).toISOString());
-    expect((await runProactivePulse(deps())).lowered).toEqual({ from: "medium", to: "low" });
+  it("preserves unpostedSince across cooldown so catch-up keeps 6000-char digest and flags needsCatchup even with 0 seed changes", async () => {
+    notePulsePosted(file, at(27, 9));
+    const longDigest = `HEADER ${"x".repeat(900)} REFUND_AMOUNT_$420_ARRIVED`;
+    const run = { startedAt: at(27, 9, 10).toISOString(), finishedAt: at(27, 9, 11).toISOString(), status: "ok" as const, digest: longDigest, steps: [] };
+    // Pass during cooldown (0 seed changes): still flags needsCatchup and preserves unpostedSince.
+    const blocked = await runProactivePulse(deps({
+      proactivity: "medium",
+      now: () => at(27, 9, 12),
+      loadRoutineStates: async () => ({ mail: { history: [run] } }),
+      chat: reply({ seeds: [], resolve: [], post: "blocked" }),
+    }));
+    expect(blocked).toMatchObject({ postBlocked: "cooldown", needsCatchup: true });
+    // After cooldown expires: catch-up pass still sees the full 6000-char digest past char 600.
+    let catchupPrompt = "";
+    const catchup = await runProactivePulse(deps({
+      proactivity: "medium",
+      now: () => at(27, 9, 31),
+      loadRoutineStates: async () => ({ mail: { history: [run] } }),
+      chat: async ({ messages }) => {
+        catchupPrompt = messages.map((m) => m.content).join("\n");
+        return { content: JSON.stringify({ seeds: [], resolve: [], post: "Your $420 refund arrived." }), toolCalls: [] };
+      },
+    }));
+    expect(catchupPrompt).toContain("REFUND_AMOUNT_$420_ARRIVED");
+    expect(catchup.post).toBe("Your $420 refund arrived.");
+    expect(loadPulseState(file).unpostedSince).toBeUndefined();
   });
 });
 

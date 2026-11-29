@@ -3443,17 +3443,16 @@ describe("owner routines from chat (#285)", () => {
     expect(effects.posted.at(-1)).not.toContain("/p/bean");
   });
 
-  test("Routine.projects and sinks.home survive disable/enable and an owner's chat replacement", async () => {
-    const home = { ttlMinutes: 30 };
-    const h = setup(routineJson, [{ ...(routineJson as Routine), projects: ["/w/app", "/w/gone"], sinks: { ...(routineJson as Routine).sinks, home } }]);
+  test("Routine.projects survives disable/enable and an owner's chat replacement", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine), projects: ["/w/app", "/w/gone"] }]);
     const effects = fx();
     await h.bot.onMessage({ ...msg, text: "disable mia-summary" }, effects);
     await h.bot.onMessage({ ...msg, text: "enable mia-summary" }, effects);
-    expect(h.store[0]).toMatchObject({ enabled: true, projects: ["/w/app", "/w/gone"], sinks: { home } });
+    expect(h.store[0]).toMatchObject({ enabled: true, projects: ["/w/app", "/w/gone"] });
     await h.bot.onMessage({ ...msg, text: "weekday 7am summary to Mia" }, effects);
     const card = effects.cards.at(-1) as { proposalId: string };
     await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
-    expect(h.store).toEqual([{ ...routineJson, projects: ["/w/app", "/w/gone"], sinks: { ...(routineJson as Routine).sinks, home } }]);
+    expect(h.store).toEqual([{ ...routineJson, projects: ["/w/app", "/w/gone"] }]);
   });
 
   test("an owner's replacement card refuses once the sprout was edited after it was posted (#982)", async () => {
@@ -3467,8 +3466,8 @@ describe("owner routines from chat (#285)", () => {
     expect(effects.posted.at(-1)).toMatch(/"mia-summary" changed since this card/);
   });
 
-  test("an owner's channel replacement never sets or changes sinks.home, whatever the draft carries", async () => {
-    const drafted = { ...routineJson, sinks: { ...routineJson.sinks, home: { ttlMinutes: 5 } } };
+  test("an owner's channel replacement never sets feedBrain or sinks.home, whatever the draft carries", async () => {
+    const drafted = { ...routineJson, feedBrain: true, sinks: { ...routineJson.sinks, home: { ttlMinutes: 5 } } };
     const replace = async (existing: Routine): Promise<Routine | undefined> => {
       const h = setup(drafted, [existing]);
       const effects = fx();
@@ -3477,27 +3476,27 @@ describe("owner routines from chat (#285)", () => {
       return h.store[0];
     };
     const saved = routineJson as Routine;
-    expect((await replace({ ...saved, sinks: { ...saved.sinks, home: { ttlMinutes: 30 } } }))?.sinks.home).toEqual({ ttlMinutes: 30 });
-    expect((await replace(saved))?.sinks).toEqual(routineJson.sinks);
+    expect((await replace(saved))).toEqual(routineJson);
+    expect((await replace({ ...saved, feedBrain: true }))?.feedBrain).toBe(true);
   });
-  // #1070: Home is the owner's own chat with Bean — only the owner's draft in their 1:1 may set it.
+  // Only the owner's draft in their 1:1 may set feedBrain (legacy owner-DM / home sinks fold into it).
   const sendToMe = { ...routineJson, sinks: { chatops: [{ transport: "discord" }] } };
   const ownerDm = { ...msg, direct: true, text: "send me a weekday 7am summary" };
   const dmTap = (beanAction: string, proposalId: string, fromId = "u1") => ({ conversationId: "c1", fromId, fromName: fromId, direct: true, value: { beanAction, proposalId } });
 
-  test("the owner's 1:1 \"send it to me\" draft saves with home: {} and the card names the chat (#1070)", async () => {
+  test("the owner's 1:1 \"send it to me\" draft folds into feedBrain: true and the card names Seeds & check-ins", async () => {
     const h = setup(sendToMe);
     h.deps.routines!.homeDms = async () => ({ discord: true, teams: false });
     const effects = fx();
     await h.bot.onMessage(ownerDm, effects);
     expect(h.offered[0]).toContain("propose_routine");
     const card = effects.cards[0] as { proposalId: string; sinks: string[] };
-    expect(card.sinks).toEqual(["Your chat with Bean and your Discord DM"]);
+    expect(card.sinks).toEqual(["Seeds & check-ins (your chat with Bean and your Discord DM)"]);
     await h.bot.onCardAction(dmTap("save-routine", card.proposalId), effects);
-    expect(h.store).toEqual([{ ...routineJson, sinks: { home: {} } }]);
+    expect(h.store).toEqual([{ ...routineJson, feedBrain: true, sinks: {} }]);
   });
 
-  test("the owner's 1:1 replacement keeps the saved home when the draft omits it, and takes a drafted one (#1070)", async () => {
+  test("the owner's 1:1 replacement sets feedBrain when drafted and clears it when omitted", async () => {
     const replace = async (drafted: unknown, existing: Routine): Promise<Routine | undefined> => {
       const h = setup(drafted, [existing]);
       const effects = fx();
@@ -3505,9 +3504,9 @@ describe("owner routines from chat (#285)", () => {
       await h.bot.onCardAction(dmTap("save-routine", (effects.cards.at(-1) as { proposalId: string }).proposalId), effects);
       return h.store[0];
     };
-    const saved = { ...(routineJson as Routine), sinks: { home: { ttlMinutes: 30 } } };
-    expect((await replace(routineJson, saved))?.sinks).toEqual({ ...routineJson.sinks, home: { ttlMinutes: 30 } });
-    expect((await replace({ ...routineJson, sinks: { home: { ttlMinutes: 5 } } }, saved))?.sinks).toEqual({ home: { ttlMinutes: 5 } });
+    const saved = { ...(routineJson as Routine), feedBrain: true, sinks: {} };
+    expect((await replace({ ...routineJson, feedBrain: true, sinks: {} }, saved))?.feedBrain).toBe(true);
+    expect((await replace(routineJson, saved))?.feedBrain).toBeUndefined();
   });
 
   test("channel drafts, admin drafts and a non-DM tap never set home, nor an owner-DM sink that would fold into it (#1070)", async () => {

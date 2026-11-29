@@ -202,7 +202,7 @@ test("a failed owner-DM toggle migration shows the keys to set by hand, even wit
 
 // #1158: Settings shows an auto-backoff only while it applies, and the owner's dial pick ends it —
 // even a pick of the level they already had; an unrelated save leaves it alone.
-test("the proactivity dial is live, and picking it ends an auto-backoff", async () => {
+test("the proactivity dial is live and persists across config saves", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
   const quit: (() => void)[] = [];
   const host = await createHost({
@@ -211,21 +211,13 @@ test("the proactivity dial is live, and picking it ends an auto-backoff", async 
     isChatClient: () => false, onQuit: (fn) => quit.push(fn), firstAutoMemory: async () => false,
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
   });
-  const db = join(dir, "bean.db");
   try {
     expect(host.handlers.getConfig()).toMatchObject({ proactivity: "medium" });
-    expect(host.handlers.getConfig().proactivityLowered).toBeUndefined();
-    const at = "2026-11-20T10:00:00.000Z";
-    updatePulseState(db, (s) => ({ ...s, unanswered: 2, lowered: { from: "medium", to: "low", at } }));
-    expect(host.handlers.getConfig().proactivityLowered).toEqual({ to: "low", at });
-
     await host.handlers.applyConfig({ model: "gpt-5" });
-    expect(loadPulseState(db).lowered).toBeDefined();
+    expect(host.handlers.getConfig().proactivity).toBe("medium");
 
-    await host.handlers.applyConfig({ proactivity: "medium" });
-    expect(loadPulseState(db)).toMatchObject({ unanswered: 0 });
-    expect(loadPulseState(db).lowered).toBeUndefined();
-    expect(host.handlers.getConfig().proactivityLowered).toBeUndefined();
+    await host.handlers.applyConfig({ proactivity: "high" });
+    expect(host.handlers.getConfig().proactivity).toBe("high");
 
     await host.handlers.applyConfig({ proactivity: "off" });
     expect(host.handlers.getConfig().proactivity).toBe("off");

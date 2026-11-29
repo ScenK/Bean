@@ -33,7 +33,7 @@ describe("desktop sprout drafts (#982)", () => {
   test("Save turns a scheduled draft on; the renderer hands back only the id", async () => {
     const s = setup();
     const card = await s.propose(cron);
-    expect(card).toMatchObject({ id: "d1", name: "album", stops: "Dec 20, 2026, or sooner if found", tellYou: ["Your chat with Bean"] });
+    expect(card).toMatchObject({ id: "d1", name: "album", stops: "Dec 20, 2026, or sooner if found", tellYou: ["Seeds & check-ins (your chat with Bean)"] });
     expect(await s.h.save("d1")).toEqual({ ok: true, name: "album" });
     expect(s.store).toEqual([cron]);
     expect(await s.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
@@ -81,11 +81,12 @@ describe("desktop sprout drafts (#982)", () => {
     expect(s.store).toEqual([{ ...cron, projects: ["/p/app"] }]);
   });
 
-  test("a replacement keeps the owner's Seeds opt-in (#1158)", async () => {
+  test("a replacement keeps the owner's Seeds opt-in (#1158) and shows it on the card before Save", async () => {
     const s = setup([{ ...cron, enabled: false, until: "2026-10-01", feedBrain: true }]);
-    await s.propose(cron);
+    const card = await s.propose({ ...cron, sinks: {} });
+    expect(card.tellYou).toEqual(["Seeds & check-ins (your chat with Bean)"]);
     expect(await s.h.save("d1")).toMatchObject({ ok: true });
-    expect(s.store).toEqual([{ ...cron, feedBrain: true }]);
+    expect(s.store).toEqual([{ ...cron, sinks: {}, feedBrain: true }]);
   });
 
   test("Save re-checks the replace target, the end date and the draft itself", async () => {

@@ -1285,6 +1285,27 @@ describe("propose_routine", () => {
     }
   });
 
+  it("steers email/inbox sprouts to email-triage and exposes feedBrain only on desktop and owner 1:1", async () => {
+    const capture = async (routineAuthoring: RoutineAuthoring): Promise<string> => {
+      let desc = "";
+      const deps: ConverseDeps = { model: "m", chat: async ({ tools }) => {
+        desc = (tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "";
+        return { content: "", toolCalls: [] };
+      } };
+      await conv({ latestUserText: "x", deps, routineAuthoring });
+      return desc;
+    };
+    const desktop = await capture({ transport: "desktop", existing: [], recipients: [] });
+    const ownerDm = await capture({ ...authoring, home: true });
+    const channel = await capture({ ...authoring, channelId: "c1" });
+    for (const t of [desktop, ownerDm]) {
+      expect(t).toContain('"skill": "email-triage"');
+      expect(t).toContain('"feedBrain"?: true');
+    }
+    expect(channel).not.toContain("email-triage");
+    expect(channel).not.toContain("feedBrain");
+  });
+
   it("posts only in the channel it was drafted in — any other id could be a stranger's DM channel", async () => {
     const posting = (channel: string) => JSON.stringify({ ...routine, sinks: { chatops: [{ transport: "discord", channel }] } });
     const here = { ...authoring, channelId: "c1" };
@@ -1319,10 +1340,10 @@ describe("propose_routine", () => {
     expect(texts[0]).toContain('"transport": "discord", "user": id or "channel": id');
     expect(texts[1]).toContain('"transport": "teams", "channel": id');
     expect(texts[1]).not.toContain('"user"');
-    // Home only in the owner's own 1:1 (#1070); no surface describes an owner-DM chat sink.
-    expect(texts[0]).not.toContain('"home"');
-    expect(texts[2]).toContain('"home"?: {}');
-    expect(texts[2]).toContain('For "send it to me", use home.');
+    // feedBrain only in the owner's own 1:1 / desktop (no legacy sinks.home broadcast sink).
+    expect(texts[0]).not.toContain("feedBrain");
+    expect(texts[2]).toContain('"feedBrain"?: true');
+    expect(texts[2]).not.toContain('"home"?: {}');
     for (const t of texts) expect(t).not.toMatch(/DMs the owner/);
     for (const t of texts) expect(t).toMatch(/every N days.*weekdays/);
   });
@@ -1371,8 +1392,9 @@ describe("propose_routine", () => {
         expect(t).not.toContain("ttlMinutes");
         expect(t).not.toMatch(/"kind": "command"/);
       }
-      expect(desk).toContain('"home"?: {}');
-      expect(discord).not.toContain("home");
+      expect(desk).toContain('"feedBrain"?: true');
+      expect(desk).not.toContain('"home"?: {}');
+      expect(discord).not.toContain("feedBrain");
     });
 
     it("lists live names and the archived set; the spec bytes change only when those do", async () => {

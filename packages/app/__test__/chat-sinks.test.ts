@@ -40,15 +40,11 @@ describe("cleanChatSinks", () => {
       .toEqual({ notify: true });
   });
 
-  it("keeps the Home sink untouched, with or without chat sinks", () => {
-    const home = { ttlMinutes: 15 };
-    expect(cleanChatSinks({ chatops: [{ transport: "teams", channel: " " }], chatopsVerbatim: true, home }).home).toBe(home);
-    expect(cleanChatSinks({ chatops: [{ transport: "teams" }], home }).home).toBe(home);
-  });
-
-  it("keeps the only-on-problems and verbatim rules while Home is set (#1068: they govern its DM copy)", () => {
-    expect(cleanChatSinks({ chatops: [{ transport: "teams", channel: " " }], chatopsOnlyOnProblems: true, chatopsVerbatim: true, home: {} }))
-      .toEqual({ chatopsOnlyOnProblems: true, chatopsVerbatim: true, home: {} });
+  it("strips legacy sinks.home and drops orphaned chatops flags when no chat sinks remain", () => {
+    expect(cleanChatSinks({ chatops: [{ transport: "teams", channel: " " }], chatopsOnlyOnProblems: true, chatopsVerbatim: true, home: { ttlMinutes: 15 }, notify: true }))
+      .toEqual({ notify: true });
+    expect(cleanChatSinks({ chatops: [{ transport: "teams", channel: "111" }], chatopsVerbatim: true, home: {} }))
+      .toEqual({ chatops: [{ transport: "teams", channel: "111" }], chatopsVerbatim: true });
   });
 });
 
@@ -71,21 +67,7 @@ describe("destinations", () => {
       "Discord DM to user u1",
       "Teams conversation 19:abc@thread.v2",
     ]);
-    expect(off).toEqual(["no note", "no desktop notification", "no post to your chat with Bean"]);
-  });
-
-  it("names the main conversation after the persona", () => {
-    expect(destinations({ home: { ttlMinutes: 30 } }, undefined).on).toEqual(["Posted to your chat with Bean"]);
-  });
-
-  it("names Home's enabled DM copies and flags one that can't be reached (#1069)", () => {
-    const dms = { discord: true, teams: true };
-    expect(destinations({ home: {} }, { discord: 1, teams: 0 }, "Mr. Bean", dms).on).toEqual([
-      "Posted to your chat with Mr. Bean and your Discord and Teams DMs",
-      "Teams DM copy — dropped: no ownerId in teams.json, or you haven't DMed the bot yet",
-    ]);
-    // Over SSH there are no recipients: the wording stays, no reachability line.
-    expect(destinations({ home: {} }, undefined, "Bean", { discord: true, teams: false }).on).toEqual(["Posted to your chat with Bean and your Discord DM"]);
+    expect(off).toEqual(["no note", "no desktop notification"]);
   });
 });
 
