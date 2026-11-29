@@ -7,7 +7,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import {
   MIND_ACTIVE_CAP, applyPulsePlan, countPulsePostsToday, getMindItem, listMindItems, ownerTouchedSeedSince,
-  resolveMindItem, undoMindItem,
+  plantMindItem, plantSeedTool, resolveMindItem, undoMindItem,
 } from "../src/mind-store.js";
 
 let dir: string;
@@ -102,5 +102,36 @@ describe("mind store", () => {
     insertHomePost(file, { sprout: "bean", body: "today", kind: "pulse" }, newId, () => day(27, 8));
     insertHomePost(file, { sprout: "digest", body: "a sprout" }, newId, () => day(27, 9));
     expect(countPulsePostsToday(file, day(27, 15))).toBe(1);
+  });
+});
+
+describe("plantMindItem — the owner's own seeds (#1172)", () => {
+  beforeEach(() => { n = 0; });
+
+  it("adds an owner seed with no pulse provenance, rewords the active one with its key, and refuses at the cap", () => {
+    const first = plantMindItem(file, { topicKey: "refund", text: "watch the GitHub refund" }, day(27), newId);
+    expect("added" in first && first.added).toMatchObject({ topicKey: "refund", status: "active", version: 1 });
+    expect(getMindItem(file, "m0")?.reconciledAt).toBeUndefined();
+    const again = plantMindItem(file, { topicKey: "refund", text: "watch the GitHub refund #5039269" }, day(28), newId);
+    expect("updated" in again && again.updated).toMatchObject({ id: "m0", text: "watch the GitHub refund #5039269", version: 2 });
+    expect(listMindItems(file)).toHaveLength(1);
+    for (let i = 1; i < MIND_ACTIVE_CAP; i++) plantMindItem(file, { topicKey: `t${i}`, text: `t${i}` }, day(28), newId);
+    expect(plantMindItem(file, { topicKey: "one-more", text: "x" }, day(28), newId)).toEqual({ full: true });
+  });
+
+  it("brings back a topic the owner once let go — their word, unlike the pulse", () => {
+    plantMindItem(file, { topicKey: "refund", text: "a" }, day(27), newId);
+    resolveMindItem(file, "m0", "dismissed", undefined, day(27, 13));
+    const back = plantMindItem(file, { topicKey: "refund", text: "b" }, day(28), newId);
+    expect("added" in back && back.added.id).toBe("m1");
+  });
+
+  it("plant_seed reports what happened and refuses bad args or a dial that's off", async () => {
+    const tool = plantSeedTool(async (s) => plantMindItem(file, s, day(27), newId));
+    expect(tool.spec.name).toBe("plant_seed");
+    expect(await tool.run({ topicKey: "refund", text: "watch it" })).toBe("seed planted: watch it");
+    expect(await tool.run({ topicKey: "refund", text: "watch it closely" })).toBe("existing seed reworded: watch it closely");
+    expect(await tool.run({ text: "no key" })).toMatch(/^error/);
+    expect(await plantSeedTool(async () => "off").run({ topicKey: "a", text: "b" })).toMatch(/Seeds are off/);
   });
 });

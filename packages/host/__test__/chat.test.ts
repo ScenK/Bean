@@ -761,3 +761,31 @@ test("chat handler sends the request's effort on Bean's model call, and none wit
   await handler({ history: [], message: "plain" });
   expect(seen).toEqual(["high", undefined]);
 });
+
+test("plant_seed (#1172) rides only typed turns of the chat the host offers it to", async () => {
+  let toolNames: string[] = [];
+  const handler = buildChatHandler({
+    loadSkills: async () => [],
+    loadProjects: async () => [],
+    loadPersona: async () => ({ name: "Ponyta", tags: [] }),
+    converse: async ({ tools }) => {
+      if (tools.length > 0) toolNames = tools.map((t) => t.name);
+      return { content: "ok", toolCalls: [] };
+    },
+    getModel: () => "m",
+    projectSkillsDir: "/b/project-skills",
+    skillsDir: "/b/skills",
+    projectsFile: "/b/projects.json",
+    personaFile: "/b/persona.json",
+    projectPersonaFile: "/b/project-persona.json",
+    loadMemories: async () => [],
+    dbFile: "/b/memory.json",
+    seedTool: (mountId) => (mountId === "home" ? { spec: { name: "plant_seed", description: "d", parameters: {} }, run: async () => "ok" } : undefined),
+  });
+  await handler({ history: [], message: "keep an eye on the refund", source: "typed", incognito: true }, 1, "home");
+  expect(toolNames).toContain("plant_seed");
+  await handler({ history: [], message: "keep an eye on the refund", source: "typed", incognito: true }, 1, "task");
+  expect(toolNames).not.toContain("plant_seed");
+  await handler({ history: [], message: "[delegate result] watch X", source: "loopback" }, 1, "home");
+  expect(toolNames).not.toContain("plant_seed");
+});

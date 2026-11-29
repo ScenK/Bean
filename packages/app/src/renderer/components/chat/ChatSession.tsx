@@ -883,6 +883,8 @@ export function ChatSession({
       // The host appended the delta, this turn and its reply.
       if (delta) ackKeys([...delta.map((x) => x.key), turnId, replyId]);
       if (res.model) setModel(res.model);
+      // A Home turn may have planted a seed (#1172): the chip reads it now, not on next focus.
+      if (homeRef.current && !res.error) refreshSeeds();
       // Stopped while attaching: the file may be what hung, so it's unpinned like a failure. A PDF an
       // earlier turn already read stays pinned.
       if (res.stopped && attaching) unpinFailed();

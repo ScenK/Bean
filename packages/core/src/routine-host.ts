@@ -64,6 +64,7 @@ export interface RoutineHostDeps {
   loadSkills: () => Promise<Skill[]>;
   /** The recall set chat/delegate steps may draw on — the host decides. */
   memories: () => Promise<Memory[]>;
+  seeds?: RoutineRunnerDeps["seeds"];
   rankByMeaning?: RoutineRunnerDeps["rankByMeaning"];
   onStatus?: (e: RoutineHostStatus) => void;
   /** Desktop notification sink; absent = `sinks.notify` is skipped. `target` names the run, so a
@@ -184,6 +185,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
         tools: [...deps.tools, saveNoteTool],
         findSkill: (name) => skills.find((s) => s.name === name),
         memories: deps.memories,
+        ...(deps.seeds ? { seeds: deps.seeds } : {}),
         rankByMeaning: deps.rankByMeaning,
         recordAttempt: (a) => {
           recordStepAttempt(dbFile(dir), a);

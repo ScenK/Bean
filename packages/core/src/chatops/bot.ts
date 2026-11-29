@@ -18,7 +18,7 @@ import {
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
-import type { MindItem } from "../mind-store.js";
+import { plantSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
 import type { SproutTriggerClient } from "./sprout-bridge.js";
@@ -252,6 +252,8 @@ export interface TeamsBotDeps {
   /** The main conversation's active Seeds (#1157), read per turn — none when the dial is off. Shown
    * to the owner's own 1:1 DM only, as read-only data. Absent = never. */
   seeds?: () => Promise<MindItem[]>;
+  /** Backs plant_seed in the owner's own 1:1 (#1172); "off" while the dial hides Seeds. */
+  plantSeed?: (seed: { topicKey: string; text: string }) => Promise<PlantOutcome | "off">;
   /** Active chat-bridged agent sessions; while a channel is bound, its messages bypass converse. */
   liveSessions: LiveSessionRegistry;
   /** Where a steer's images are staged for the agent to read by path, one subdir per
@@ -2813,7 +2815,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const result = await converse({
           ...converseBase,
           seeds,
-          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools],
+          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && deps.plantSeed ? [plantSeedTool(deps.plantSeed)] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

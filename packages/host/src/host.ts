@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, sinkRecipients, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkAliasProblems, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
-  activeSeeds, runProactivePulse, loadPulseState, clearPulseBackoff, type Proactivity,
+  activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, loadPulseState, clearPulseBackoff, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
@@ -289,6 +289,8 @@ export async function createHost(deps: HostDeps) {
     clis: enabledClis,
     cliModels,
     getDelegateCli: () => runtime.getDelegateCli(),
+    // Seeds ride feedBrain sprouts' steps (#1172); none while the dial is off.
+    seeds: async () => activeSeeds(db, runtime.getProactivity()),
     path: resolvedPath,
     spawnFn: resolvedPathSpawnFn(resolvedPath),
     tools: actionTools,
@@ -528,6 +530,9 @@ export async function createHost(deps: HostDeps) {
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
+    seedTool: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
+      ? plantSeedTool(async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)))
+      : undefined),
     loadMemories, appendMemories, deleteMemories,
     ownerSubjectIds: () => ownerSubjectIds(db, dir),
     converse: runtime.converse,

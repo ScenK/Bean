@@ -573,6 +573,51 @@ describe("routine memories", () => {
   });
 });
 
+describe("routine seeds (#1172)", () => {
+  const seedItem = { id: "s1", topicKey: "github-refund", text: "SEEDLINE GitHub refund #5039269", status: "active" as const, version: 1, createdAt: "x", updatedAt: "x" };
+
+  it("a feedBrain sprout's steps get the Seeds runtime-only with the SEEDS report ask; others get none", async () => {
+    const reqs: Parameters<RoutineRunnerDeps["delegate"]>[0][] = [];
+    const dep = baseDeps(async () => ({ content: "digest", toolCalls: [] }), {
+      seeds: async () => [seedItem],
+      delegate: async (req) => { reqs.push(req); return "ok"; },
+    });
+    const res = await runRoutine({ ...routine([{ kind: "delegate", skill: "s", instruction: "go" }]), feedBrain: true }, dep);
+    expect(reqs[0]!.memories).toContain("[github-refund] SEEDLINE GitHub refund #5039269");
+    expect(reqs[0]!.memories).toContain("`SEEDS` section");
+    expect(reqs[0]!.instruction).toBe("go");
+    expect(JSON.stringify(res.record)).not.toContain("SEEDLINE");
+    await runRoutine(routine([{ kind: "delegate", skill: "s", instruction: "go" }]), dep);
+    expect(reqs[1]!.memories).toBeUndefined();
+  });
+
+  it("a feedBrain step that routes quiet keeps its SEEDS section in the (undelivered) digest", async () => {
+    const step = { kind: "delegate" as const, id: "check", skill: "s", instruction: "go",
+      route: { paths: [{ when: "report", goto: "end" }, { when: "quiet", goto: "quiet" }] } };
+    const said = "Nothing urgent.\n\nSEEDS\n- [github-refund] matched: human reply on #5039269, Nov 28\nROUTE: quiet";
+    const dep = baseDeps(async () => ({ content: "digest", toolCalls: [] }), { seeds: async () => [seedItem], delegate: async () => said });
+    const res = await runRoutine({ ...routine([step]), feedBrain: true }, dep);
+    expect(res.record.quiet).toBe("Nothing urgent.");
+    expect(res.record.digest).toContain("[github-refund] matched: human reply on #5039269");
+    expect(res.record.digest).not.toContain("ROUTE");
+    const plain = await runRoutine(routine([step]), dep);
+    expect(plain.record.digest).not.toContain("github-refund");
+  });
+
+  it("a failing seeds read degrades to none and the step still runs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reqs: Parameters<RoutineRunnerDeps["delegate"]>[0][] = [];
+    const res = await runRoutine({ ...routine([{ kind: "delegate", skill: "s", instruction: "go" }]), feedBrain: true },
+      baseDeps(async () => ({ content: "digest", toolCalls: [] }), {
+        seeds: async () => { throw new Error("db"); },
+        delegate: async (req) => { reqs.push(req); return "ok"; },
+      }));
+    expect(res.record.status).toBe("ok");
+    expect(reqs[0]!.memories).toBeUndefined();
+    warn.mockRestore();
+  });
+});
+
 describe("pinned coding agent", () => {
   it("passes the step's cli to the adapter; a pinned-but-disabled cli fails the step and spawns nothing", async () => {
     const spawned: string[] = [];
