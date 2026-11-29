@@ -194,7 +194,8 @@ function sproutBlock(routines: Routine[], states: Record<string, RoutineState>, 
       seen.add(k);
       return true;
     }).slice(0, RUNS_PER_SPROUT);
-    const fresh = (h: RunRecord): boolean => lastPulseAt !== undefined && h.startedAt > lastPulseAt;
+    // Unseen = finished after the last pass (a run that straddled it wasn't seen whole); all on the first.
+    const fresh = (h: RunRecord): boolean => lastPulseAt === undefined || h.finishedAt > lastPulseAt;
     const lines = runs.map((h) =>
       `- run startedAt=${h.startedAt} (${h.status}${h.quiet !== undefined ? `, quiet: ${clip(h.quiet, 200)}` : ""})` +
         `${fresh(h) ? " NEW" : ""}: ${clip(h.digest, fresh(h) ? NEW_DIGEST_MAX : DIGEST_MAX) || "(no digest)"}`,

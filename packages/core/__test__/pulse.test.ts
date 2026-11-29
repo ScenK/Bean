@@ -266,4 +266,15 @@ describe("runProactivePulse — a new run is read whole (#1172)", () => {
     expect(text).toContain("NEW-TAIL");
     expect(text).not.toContain("OLD-TAIL");
   });
+
+  it("reads every run whole on the first pass, and a run that straddled the last pass counts as unseen", async () => {
+    const long = (tag: string) => `${"x".repeat(1000)} ${tag}`;
+    const first = deps({ loadRoutineStates: async () => ({ mail: { history: [run(at(27, 8), long("FIRST-TAIL"))] } }) as Record<string, RoutineState> });
+    await runProactivePulse(first); // lastPulseAt = 27th 10:00
+    expect(userText(first.chat)).toContain("FIRST-TAIL");
+    const straddled = { ...run(at(27, 9, 55), long("STRADDLE-TAIL")), finishedAt: at(27, 10, 5).toISOString() };
+    const d = deps({ now: () => at(27, 14), loadRoutineStates: async () => ({ mail: { history: [straddled] } }) as Record<string, RoutineState> });
+    await runProactivePulse(d);
+    expect(userText(d.chat)).toContain("STRADDLE-TAIL");
+  });
 });

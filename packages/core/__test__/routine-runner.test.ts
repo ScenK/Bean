@@ -591,6 +591,19 @@ describe("routine seeds (#1172)", () => {
     expect(reqs[1]!.memories).toBeUndefined();
   });
 
+  it("a feedBrain step that routes quiet keeps its SEEDS section in the (undelivered) digest", async () => {
+    const step = { kind: "delegate" as const, id: "check", skill: "s", instruction: "go",
+      route: { paths: [{ when: "report", goto: "end" }, { when: "quiet", goto: "quiet" }] } };
+    const said = "Nothing urgent.\n\nSEEDS\n- [github-refund] matched: human reply on #5039269, Nov 28\nROUTE: quiet";
+    const dep = baseDeps(async () => ({ content: "digest", toolCalls: [] }), { seeds: async () => [seedItem], delegate: async () => said });
+    const res = await runRoutine({ ...routine([step]), feedBrain: true }, dep);
+    expect(res.record.quiet).toBe("Nothing urgent.");
+    expect(res.record.digest).toContain("[github-refund] matched: human reply on #5039269");
+    expect(res.record.digest).not.toContain("ROUTE");
+    const plain = await runRoutine(routine([step]), dep);
+    expect(plain.record.digest).not.toContain("github-refund");
+  });
+
   it("a failing seeds read degrades to none and the step still runs", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const reqs: Parameters<RoutineRunnerDeps["delegate"]>[0][] = [];

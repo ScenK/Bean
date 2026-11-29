@@ -70,7 +70,8 @@
   prompt) and the owner's own 1:1 DM (bot `deps.plantSeed`). The owner's write: no version check,
   `reconciled_at` unset, a dismissed/done topic comes back; same active key = reword; cap refuses.
 - A `feedBrain` sprout's steps get the active Seeds runtime-only, appended to the memories block
-  (`stepSeeds` in `routine-runner.ts`), asking for a leading `SEEDS` report section — the sprout
+  (`stepSeeds` in `routine-runner.ts`), asking for a trailing `SEEDS` report section (before the
+  ROUTE line — a leading one became the quiet gist); a quiet pass keeps it in the undelivered digest — the sprout
   checks with its own tools; there's no rule list (the Butler's ledger was the anti-pattern: rules
-  the owner couldn't see that matched nothing). The pulse reads runs it hasn't seen up to
-  `NEW_DIGEST_MAX` (older ones stay at 600) and settles seeds from that section.
+  the owner couldn't see that matched nothing). The pulse reads runs that finished after its
+  last pass (all on the first) up to `NEW_DIGEST_MAX` (older ones stay at 600) and settles seeds from that section.
