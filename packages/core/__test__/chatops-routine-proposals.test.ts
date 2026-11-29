@@ -156,13 +156,13 @@ describe("desktop drafts (#982)", () => {
     route: { paths: [{ when: "found", goto: "done" }, { when: "nothing", goto: "quiet" }] } };
   const draft: Routine = {
     name: "album", description: "tell me when it's out", enabled: true, cron: "0 9 * * *", webSearch: true, until: "2026-12-20",
-    steps: [check], sinks: { home: {} },
+    feedBrain: true, steps: [check], sinks: {},
   };
 
   test("the card says what it watches for, how, where it tells you and when it stops", () => {
     const card = routineDraftCard("d1", { routine: draft, updating: false }, undefined, homeDestination("Pip"));
     expect(card).toMatchObject({
-      id: "d1", name: "album", ask: "tell me when it's out", commitment: true, tellYou: ["Your chat with Pip"],
+      id: "d1", name: "album", ask: "tell me when it's out", commitment: true, tellYou: ["Seeds & check-ins (your chat with Pip)"],
       stops: "Dec 20, 2026, or sooner if found",
     });
     expect(card.how[0]).toMatch(/^Every day at 9:00 AM/);
@@ -170,8 +170,15 @@ describe("desktop drafts (#982)", () => {
     expect(card.replaces).toBeUndefined();
     // The same Home wording as the run card and the Sprouts footer (#1069, #1070).
     expect(routineDraftCard("d3", { routine: draft, updating: false }, undefined, homeDestination("Pip", { discord: true, teams: false })).tellYou)
-      .toEqual(["Your chat with Pip and your Discord DM"]);
+      .toEqual(["Seeds & check-ins (your chat with Pip and your Discord DM)"]);
     expect(routineDraftCard("d2", { routine: draft, updating: true, problem: "bad" }, "live")).toMatchObject({ problem: "bad", how: [], replaces: "live" });
+    const plainCard = routineDraftCard("d4", { routine: { ...draft, feedBrain: false }, updating: false }, undefined, homeDestination("Pip"));
+    expect(plainCard.tellYou).toEqual(["Dashboard only (run history)"]);
+    const chatopsBrain = routineCardInput({
+      id: "p1", conversationId: "dm", proposedBy: "Owner", byOwner: true,
+      proposal: { routine: draft, updating: false }, home: homeDestination("Pip"),
+    }, [], "Owner");
+    expect(chatopsBrain.sinks).toEqual(["Seeds & check-ins (your chat with Pip)"]);
   });
 
   test("what a draft replaces follows the saved sprout's state", () => {

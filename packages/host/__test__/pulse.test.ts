@@ -6,7 +6,7 @@ import {
   applyPulsePlan, dbFile, getMindItem, listPendingHomePosts, loadPulseState, updatePulseState,
   type OutboxMessage, type Proactivity, type PulseResult,
 } from "@bean/core";
-import { deliverPulsePost, runPulseIfDue, type PulseLoopDeps } from "../src/pulse.js";
+import { deliverPulsePost, runPulseIfDue, startPulse, type PulseLoopDeps, type PulseMemo } from "../src/pulse.js";
 import { buildSeedHandlers } from "../src/handlers.js";
 
 let dir: string;
@@ -37,9 +37,9 @@ function setup(result: PulseResult = { level: "medium", post: "How did the denti
     },
     ...over,
   };
-  return { h, sent, deps, check: () => runPulseIfDue(deps, memo, new AbortController().signal) };
+  return { h, sent, deps, check: (opts?: { force?: boolean }) => runPulseIfDue(deps, memo, new AbortController().signal, opts) };
 }
-let memo = { lastTry: 0 };
+let memo: PulseMemo = { lastTry: 0 };
 beforeEach(() => { memo = { lastTry: 0 }; });
 
 describe("deliverPulsePost (#1157)", () => {
@@ -59,18 +59,61 @@ describe("runPulseIfDue (#1157)", () => {
     expect(h.passes).toBe(1);
     expect(listPendingHomePosts(file)).toHaveLength(1);
     expect(sent).toHaveLength(1);
-    expect(loadPulseState(file)).toMatchObject({ unanswered: 1, introduced: true });
-    h.now = new Date(NOON.getTime() + 60 * 60_000); // medium = every 3h
+    expect(loadPulseState(file)).toMatchObject({ introduced: true, lastPostAt: NOON.toISOString() });
+    h.now = new Date(NOON.getTime() + 15 * 60_000); // medium = every 30m
     expect(await check()).toBe("not-due");
-    h.now = new Date(NOON.getTime() + 181 * 60_000);
+    h.now = new Date(NOON.getTime() + 31 * 60_000);
     await check();
     expect(h.passes).toBe(2);
   });
 
-  test("a failing pass waits out the cadence too", async () => {
+  test("a forced event wake bypasses the cadence, enforces minWakeSpacingMs, and respects quiet hours", async () => {
+    const { h, check } = setup();
+    await check();
+    expect(h.passes).toBe(1);
+    h.now = new Date(NOON.getTime() + 60_000); // within 3m min wake spacing
+    expect(await check({ force: true })).toBe("not-due");
+    h.now = new Date(NOON.getTime() + 4 * 60_000); // past 3m spacing, still inside 30m cadence
+    expect(await check()).toBe("not-due");
+    await check({ force: true });
+    expect(h.passes).toBe(2);
+    h.now = new Date(2026, 10, 27, 23);
+    expect(await check({ force: true })).toBe("quiet-hours");
+    expect(h.passes).toBe(2);
+  });
+
+  test("lowering the dial mid-pass enforces the new stricter cooldown before delivery", async () => {
+    const { h, sent, check } = setup({ level: "high", post: "Quick update" });
+    h.dial = "high";
+    await check(); // posts at NOON
+    expect(sent).toHaveLength(1);
+    h.now = new Date(NOON.getTime() + 20 * 60_000); // past High 15m, inside Low 120m
+    h.during = () => { h.dial = "low"; };
+    await check();
+    expect(sent).toHaveLength(1); // blocked by Low's 2h cooldown
+  });
+
+  test("startPulse().wake() debounces event wakes and runs a forced pass right away", async () => {
+    const { h, deps } = setup();
+    const handle = startPulse({ ...deps, wakeDebounceMs: 10, minWakeSpacingMs: 0 });
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      expect(h.passes).toBe(1);
+      h.now = new Date(NOON.getTime() + 60_000);
+      handle.wake();
+      handle.wake(); // debounced into one pass
+      await new Promise((r) => setTimeout(r, 40));
+      expect(h.passes).toBe(2);
+    } finally {
+      handle.stop();
+    }
+  });
+
+  test("a failing pass waits out the cadence too, and blocks immediate forced retries", async () => {
     const { h, check } = setup(undefined, { pulse: async () => { h.passes++; throw new Error("no key"); } });
     await expect(check()).rejects.toThrow("no key");
     expect(await check()).toBe("not-due");
+    expect(await check({ force: true })).toBe("not-due");
     expect(h.passes).toBe(1);
   });
 
@@ -95,26 +138,9 @@ describe("runPulseIfDue (#1157)", () => {
       memo = { lastTry: 0 };
       await check();
       expect(sent).toEqual([]);
-      expect(loadPulseState(file).unanswered).toBe(0);
+      expect(loadPulseState(file).lastPostAt).toBeUndefined();
       expect(listPendingHomePosts(file).filter((p) => p.kind === "pulse")).toHaveLength(0);
     }
-  });
-
-  test("the step-down notice is posted but never counted; a dial change mid-pass drops it", async () => {
-    const lowered: PulseResult = { level: "low", lowered: { from: "medium", to: "low" }, announcement: "I'll keep quieter." };
-    const a = setup(lowered);
-    await a.check();
-    expect(listPendingHomePosts(file).map((p) => p.body)).toEqual(["I'll keep quieter."]);
-    expect(loadPulseState(file).unanswered).toBe(0);
-
-    await rm(dir, { recursive: true, force: true });
-    dir = await mkdtemp(join(tmpdir(), "bean-pulse-"));
-    file = dbFile(dir);
-    memo = { lastTry: 0 };
-    const b = setup(lowered, { dbFile: file });
-    b.h.during = () => { b.h.dial = "high"; };
-    await b.check();
-    expect(listPendingHomePosts(file)).toEqual([]);
   });
 });
 
@@ -124,14 +150,12 @@ describe("seed handlers (#1157)", () => {
     return out.added[0]!;
   };
 
-  test("resolve is version-checked, resets the backoff streak, and Undo brings it back", () => {
+  test("resolve is version-checked and Undo brings it back", () => {
     const h = buildSeedHandlers({ dbFile: file, now: () => NOON });
     const id = seed();
-    updatePulseState(file, (s) => ({ ...s, unanswered: 2 }));
     expect(() => h.resolve(id, "done", 99)).toThrow("changed");
     const done = h.resolve(id, "done", 1);
     expect(done).toMatchObject({ status: "done", version: 2 });
-    expect(loadPulseState(file).unanswered).toBe(0);
     expect(h.resolve(id, "done", 2)).toBeUndefined(); // already closed
     expect(() => h.undo(id, 1)).toThrow("changed");
     expect(h.undo(id, 2)).toMatchObject({ status: "active", version: 3 });

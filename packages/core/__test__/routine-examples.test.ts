@@ -102,4 +102,23 @@ describe("example flows run as described", () => {
     expect(r.ran).toEqual(["review"]);
     expect(r.status).toBe("needs-attention");
   });
+
+  it("inbox triage: feeds Seeds (no Home broadcast sink), reports items on report, stays quiet on nothing", async () => {
+    const inbox = example("inbox-triage");
+    expect(inbox.feedBrain).toBe(true);
+    expect(inbox.sinks).toEqual({});
+    const depsFor = (output: string): RoutineRunnerDeps => ({
+      model: "gpt-test", tools: [], now: () => new Date("2026-10-13T09:00:00Z"),
+      findSkill: (name) => ({ name, description: "", body: `# ${name}` }) as never,
+      chat: async () => ({ content: "digest", toolCalls: [] }),
+      delegate: async () => ({ output, cli: "claude" }),
+    });
+    const reported = await runRoutine({ ...inbox, enabled: true }, depsFor("Invoice due Friday.\nROUTE: report"));
+    expect(reported.record.status).toBe("ok");
+    expect(reported.record.quiet).toBeUndefined();
+    expect(reported.digest).toContain("Invoice due Friday.");
+    const quiet = await runRoutine({ ...inbox, enabled: true }, depsFor("No actionable emails.\nROUTE: nothing"));
+    expect(quiet.record.status).toBe("ok");
+    expect(quiet.record.quiet).toBe("No actionable emails.");
+  });
 });

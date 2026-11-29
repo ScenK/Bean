@@ -1,7 +1,13 @@
-# Home posts (`home_posts`, `sinks.home`)
+# Home posts (`home_posts`; `sinks.home` retired)
+
+> **Update:** Sprout broadcast posts (`sinks.home`) are retired. `home_posts` + owner-DM copies
+> (`homeDiscordDm`/`homeTeamsDm`) are now written solely by Bean's proactive Pulse (`deliverPulsePost`,
+> `kind: "pulse"`). Legacy `sinks.home` and bare owner-DM chat sinks fold into `feedBrain: true` in
+> `normalizeRoutine` (which wakes Pulse immediately on new findings via `onFeedBrainRun`). The Home
+> thread drain, bubble, unread dot, and jump-down pill below stay unchanged.
 
 Epic #958 (Home chat). Story #959 is the core half; #960 the Home thread and its drain; #961 the
-unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor controls.
+unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor controls (now `feedBrain` only).
 
 - `sinks.home: { ttlMinutes? }` on a sprout → `deliverDigest` inserts **one** `home_posts` row per
   delivered run (core `home-posts.ts`). The body is the chat brief (`chatSinkBody`), built even when

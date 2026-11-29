@@ -7,7 +7,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import {
   MIND_ACTIVE_CAP, applyPulsePlan, countPulsePostsToday, getMindItem, listMindItems, ownerTouchedSeedSince,
-  plantMindItem, plantSeedTool, resolveMindItem, undoMindItem,
+  plantMindItem, plantSeedTool, resolveMindItem, seedsData, undoMindItem,
 } from "../src/mind-store.js";
 
 let dir: string;
@@ -102,6 +102,12 @@ describe("mind store", () => {
     insertHomePost(file, { sprout: "bean", body: "today", kind: "pulse" }, newId, () => day(27, 8));
     insertHomePost(file, { sprout: "digest", body: "a sprout" }, newId, () => day(27, 9));
     expect(countPulsePostsToday(file, day(27, 15))).toBe(1);
+  });
+
+  it("seedsData includes excerpt evidence so Home can act on a seed", () => {
+    applyPulsePlan(file, { upserts: [{ topicKey: "contract", text: "Alice Q4 renewal", sourceSprout: "inbox-triage", excerpt: "alice@acme.com: confirm 25 seats by Fri" }], resolve: [] }, day(27), newId);
+    const block = seedsData(listMindItems(file, { now: day(27) }));
+    expect(block).toContain('[contract] Alice Q4 renewal (from sprout "inbox-triage") — alice@acme.com: confirm 25 seats by Fri');
   });
 });
 

@@ -534,7 +534,7 @@ export function ReviewPane(props: {
 
   const every = watch.everyMinutes ?? 15;
   const items = preview.items ?? [];
-  const dest = destinations(routine.sinks, recipients, beanName, props.homeDms);
+  const dest = destinations(routine.sinks, recipients, beanName);
   const stepProblems = stepProblemsText(routine.steps, props.clis, props.models, props.disabledSkills);
 
   return (
@@ -616,7 +616,7 @@ export function ReviewPane(props: {
         <div class="bean-field-label">4 · SENDS TO</div>
         <ul class="bean-rb-dest">
           {dest.on.map((d) => <li key={d} class="bean-rb-dest-on">{d}</li>)}
-          {dest.on.length === 0 ? <li class="bean-rb-dest-on">Nowhere — results stay in run history</li> : null}
+          {dest.on.length === 0 ? <li class="bean-rb-dest-on">Dashboard only — open in editor to turn on &ldquo;Let {beanName} watch what this finds&rdquo; for Seeds &amp; check-ins</li> : null}
           {dest.off.length > 0 ? <li class="bean-rb-dest-off">{dest.off.join(" · ")}</li> : null}
         </ul>
       </div>

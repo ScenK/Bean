@@ -335,16 +335,14 @@ export interface TeamsBotDeps {
   };
 }
 
-/** Home is the owner's own chat with Bean: only the owner's draft in their 1:1 (`ownerDm`) may set
- * it, and its owner-DM chat sinks become Home (#1070). Elsewhere a draft loses `home` and any
- * owner-DM chat sink, which would fold into Home on save (#1068), and `feedBrain` — the owner's
- * personal pulse reads what that sprout finds (#1156). */
+/** Only the owner's draft in their 1:1 (`ownerDm`) may set `feedBrain` (Bean's proactive brain
+ * reads what that sprout finds and checks in via Home + owner DMs); any legacy `sinks.home` or
+ * owner-DM chat sink folds into `feedBrain: true` there and is stripped everywhere else. */
 export function draftHome(r: Routine, ownerDm: boolean): Routine {
-  if (ownerDm) return { ...r, sinks: foldOwnerDmSinks(r.sinks) };
+  const { sinks, folded } = foldOwnerDmSinks(r.sinks);
+  if (ownerDm) return { ...r, ...(folded && r.feedBrain === undefined ? { feedBrain: true as const } : {}), sinks };
   const { feedBrain: _feedBrain, ...routine } = r;
-  const { home: _home, chatops, ...rest } = r.sinks;
-  const kept = chatops?.filter((c) => !isOwnerDmSink(c));
-  return { ...routine, sinks: { ...rest, ...(kept && kept.length > 0 ? { chatops: kept } : {}) } };
+  return { ...routine, sinks };
 }
 
 const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
@@ -2032,11 +2030,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     try {
       if (createOnly) await r.create(routine);
       else {
-        // Replacing a sprout keeps its display-only "Listed under", and a draft without Home keeps the
-        // saved Home sink.
-        const next = saved?.projects && routine.projects === undefined ? { ...routine, projects: saved.projects } : routine;
-        const home = next.sinks.home ?? saved?.sinks.home;
-        await r.save(home ? { ...next, sinks: { ...next.sinks, home } } : next);
+        // Replacing a sprout keeps its display-only "Listed under", and from a non-DM channel keeps
+        // any existing `feedBrain` opt-in (since channel drafts can't express it).
+        const withProjects = saved?.projects && routine.projects === undefined ? { ...routine, projects: saved.projects } : routine;
+        const next = action.direct !== true && saved?.feedBrain && withProjects.feedBrain === undefined
+          ? { ...withProjects, feedBrain: true as const }
+          : withProjects;
+        await r.save(next);
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") await fail(nameTaken(name));

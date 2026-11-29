@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, TodoItem, WatchWindow } from "@bean/core";
+import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, TodoItem, WatchWindow } from "@bean/core";
 import { nextRun, parseCron } from "@bean/core/cron";
 import { watchWindowText } from "@bean/core/watch-window";
-import { homeDestination, homeDmNames, sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
+import { homeDmNames, sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
@@ -244,8 +244,9 @@ export function RoutinesPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
   // Named chat destinations for the sink pickers (Settings → ChatOps owns naming them).
   const [chatDestinations, setChatDestinations] = useState<DestinationView[]>([]);
-  // Settings' per-bot "DM me sprout posts" (#1067); undefined = unknown, so the hint stays out.
+  // Settings' per-bot "DM me check-ins" (#1067); undefined = unknown, so the hint stays out.
   const [homeDms, setHomeDms] = useState<HomeDms | undefined>(undefined);
+  const [proactivity, setProactivity] = useState<Proactivity>("medium");
   const reloadDestinations = async (): Promise<void> => {
     setChatDestinations(await window.bean.destinationsList().catch(() => []));
   };
@@ -294,7 +295,10 @@ export function RoutinesPanel() {
         .then(([sk, pr]) => { setSkills(sk); setProjects(pr); });
       // Also re-read on focus: a toggle flipped in Settings shows here straight away.
       void window.bean.getConfig()
-        .then((c) => setHomeDms({ discord: c.homeDiscordDm === true, teams: c.homeTeamsDm === true }), () => {});
+        .then((c) => {
+          setHomeDms({ discord: c.homeDiscordDm === true, teams: c.homeTeamsDm === true });
+          setProactivity(c.proactivity ?? "medium");
+        }, () => {});
     };
     load();
     window.addEventListener("focus", load);
@@ -621,26 +625,20 @@ export function RoutinesPanel() {
   if (draft.sinks.note) sinkTargets.push("your Daily Dashboard");
   const chatTargetList = chatTargets(draft.sinks.chatops);
   const stepless = draft.steps.length === 0;
-  // Home's owner-DM copies (#1067) obey only-on-problems like the chat sinks; Home itself gets every run.
-  const dmCopies = draft.sinks.home ? homeDmNames(homeDms) : "";
+  const dmCopies = draft.feedBrain ? homeDmNames(homeDms) : "";
   // Inert on a notify-only watch (deliverDigest ignores it there), so the footer doesn't claim it.
-  const quiet = (chatTargetList.length > 0 || dmCopies !== "") && draft.sinks.chatopsOnlyOnProblems === true && !(draft.watch && stepless);
+  const quiet = chatTargetList.length > 0 && draft.sinks.chatopsOnlyOnProblems === true && !(draft.watch && stepless);
   // The chat brief sums up only ok runs with steps: never under only-on-problems, never stepless.
   const brief = chatTargetList.length > 0 && !draft.sinks.chatopsVerbatim && !quiet && !stepless;
-  if (quiet) sinkTargets.push(`${[...chatTargetList, ...(dmCopies ? [dmCopies] : [])].join(" and ")} only when a run needs you`);
+  if (quiet) sinkTargets.push(`${chatTargetList.join(" and ")} only when a run needs you`);
   else if (!brief) sinkTargets.push(...chatTargetList);
-  // No chat sink left = the only-on-problems and verbatim rules have nothing to govern; drop them
-  // (kept while Home is set: they govern its owner-DM copy, #1068).
+  // No chat sink left = the only-on-problems and verbatim rules have nothing to govern; drop them.
   const setChatops = (chatops: RoutineChatopsSink[]): void => {
-    const { chatops: _c, ...kept } = draft.sinks;
-    const { chatopsOnlyOnProblems: _q, chatopsVerbatim: _v, ...rest } = kept;
-    setDraft({ ...draft, sinks: chatops.length > 0 ? { ...draft.sinks, chatops } : draft.sinks.home ? kept : rest });
+    const { chatops: _c, chatopsOnlyOnProblems: _q, chatopsVerbatim: _v, ...rest } = draft.sinks;
+    setDraft({ ...draft, sinks: chatops.length > 0 ? { ...draft.sinks, chatops } : rest });
   };
   if (draft.sinks.notify) sinkTargets.push("a desktop notification");
-  // Home always gets the brief (chatopsVerbatim and only-on-problems govern only its DM copies), except a
-  // stepless run, which has nothing to brief and posts the digest.
   const briefTargets = brief ? [...chatTargetList] : [];
-  if (draft.sinks.home) (stepless ? sinkTargets : briefTargets).push(homeDestination(beanName, quiet ? undefined : homeDms));
 
   const routineRow = (sectionKey: string, { routine: r, also, problems }: SproutRow) => sectionKey === ARCHIVED ? (
     <div
@@ -1364,18 +1362,7 @@ export function RoutinesPanel() {
             />
             Send a desktop notification
           </label>
-          <label class="bean-routines-sink-row">
-            <input
-              type="checkbox"
-              checked={draft.sinks.home !== undefined}
-              onChange={(e) => {
-                const { home: _h, ...rest } = draft.sinks;
-                setDraft({ ...draft, sinks: (e.target as HTMLInputElement).checked ? { ...rest, home: {} } : rest });
-              }}
-            />
-            <span class="bean-routines-sink-name">Post to your chat with {beanName}</span>
-          </label>
-          {/* Independent of the Home sink (#1158): a sprout can feed Seeds without posting every run. */}
+          {/* One Home relationship: feed Bean's proactive brain (Seeds & check-ins), never raw sprout broadcasts. */}
           <label class="bean-routines-sink-row bean-routines-feed-brain">
             <input
               type="checkbox"
@@ -1385,41 +1372,19 @@ export function RoutinesPanel() {
                 setDraft((e.target as HTMLInputElement).checked ? { ...rest, feedBrain: true } : rest);
               }}
             />
-            <span class="bean-routines-sink-name">Let {beanName} plant seeds from what this finds</span>
-            <span class="bean-routines-sink-hint">Leave work sprouts off.</span>
+            <span class="bean-routines-sink-name">Let {beanName} watch what this finds</span>
+            <span class="bean-routines-sink-hint">Seeds &amp; check-ins · leave work sprouts off.</span>
           </label>
-          {draft.sinks.home && homeDms ? (
+          {draft.feedBrain && proactivity === "off" ? (
+            <div class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-sink-hint bean-routines-home-dms" role="note">
+              Check-ins are off in Settings — {beanName} won&apos;t plant Seeds or check in until you turn them on.
+            </div>
+          ) : draft.feedBrain && homeDms ? (
             <div class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-sink-hint bean-routines-home-dms">
               {dmCopies
-                ? `Also sent to ${dmCopies}${quiet ? " when a run needs you" : ""} (Settings › Chat bots)`
-                : "To get these on your phone too, turn on a DM copy in Settings › Chat bots"}
+                ? `Check-ins go to your chat with ${beanName} and ${dmCopies} (Settings › Chat bots). Full runs stay in Dashboard.`
+                : `Check-ins go to your chat with ${beanName}. Full runs stay in Dashboard.`}
             </div>
-          ) : null}
-          {draft.sinks.home ? (
-            <label class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-home-ttl">
-              Drop if unread after
-              {/* An invalid number stays in the draft so the save is refused with core's message
-                  (describeRoutineError), never silently replaced by the last valid value. */}
-              <input
-                type="number"
-                min={1}
-                step={1}
-                class="bean-routines-pill-input"
-                aria-label={`Drop the post to your chat with ${beanName} if unread after this many minutes`}
-                // NaN = malformed text the user is still typing: leave the field's text alone.
-                value={Number.isNaN(draft.sinks.home.ttlMinutes) ? undefined : draft.sinks.home.ttlMinutes ?? ""}
-                onInput={(e) => {
-                  const input = e.target as HTMLInputElement;
-                  const v = input.value.trim();
-                  // Malformed text ("-", "1e") reads as "" with badInput set: keep it invalid (NaN),
-                  // never as blank, or it would silently drop the expiry.
-                  const ttlMinutes = input.validity.badInput ? Number.NaN : v === "" ? undefined : Number(v);
-                  setDraft({ ...draft, sinks: { ...draft.sinks, home: ttlMinutes === undefined ? {} : { ttlMinutes } } });
-                }}
-              />
-              min
-              <span class="bean-routines-sink-hint">blank = keep until read</span>
-            </label>
           ) : null}
           {(["discord", "teams"] as const).map((transport) => {
             const label = transport === "discord" ? "Discord" : "Teams";
@@ -1473,9 +1438,8 @@ export function RoutinesPanel() {
               A new Teams conversation needs one @mention of the bot before Bean can post there. A bad id shows up as a DM notice to you after retries.
             </div>
           ) : null}
-          {/* Hidden for notify-only watches: their fires are always "ok", so the rule would mute them.
-              Shown with Home too: it mutes Home's DM copies (#1068), never the post in the chat. */}
-          {((draft.sinks.chatops?.length ?? 0) > 0 || draft.sinks.home) && !notifyOnly ? (
+          {/* Hidden for notify-only watches: their fires are always "ok", so the rule would mute them. */}
+          {(draft.sinks.chatops?.length ?? 0) > 0 && !notifyOnly ? (
             <label class="bean-routines-sink-row bean-routines-only-on-problems">
               <input
                 type="checkbox"
@@ -1508,10 +1472,12 @@ export function RoutinesPanel() {
           <span class="bean-routines-digest-line">
             <span class="bean-routines-bean-chip" />
             {briefTargets.length > 0
-              ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}</span>
+              ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
               : sinkTargets.length > 0
-                ? <>Posts a digest to <b>{sinkTargets.join(", ")}</b></>
-                : "No digest sink — results stay in run history."}
+                ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
+                : draft.feedBrain
+                  ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
+                  : "No digest sink — results stay in Dashboard."}
           </span>
           <span class="bean-skills-spacer" />
           {selected && !notifyOnly ? (

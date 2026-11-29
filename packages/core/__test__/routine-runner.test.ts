@@ -604,6 +604,25 @@ describe("routine seeds (#1172)", () => {
     expect(plain.record.digest).not.toContain("github-refund");
   });
 
+  it("a feedBrain sprout gets the planting hint even with 0 active seeds; off (undefined) gets none", async () => {
+    const reqs: Parameters<RoutineRunnerDeps["delegate"]>[0][] = [];
+    const emptyDep = baseDeps(async () => ({ content: "digest", toolCalls: [] }), {
+      seeds: async () => [],
+      delegate: async (req) => { reqs.push(req); return "ok"; },
+    });
+    await runRoutine({ ...routine([{ kind: "delegate", skill: "s", instruction: "go" }]), feedBrain: true }, emptyDep);
+    expect(reqs[0]!.memories).toContain("reflection pass reads this run");
+    expect(reqs[0]!.memories).not.toContain("`SEEDS` section");
+    await runRoutine(routine([{ kind: "delegate", skill: "s", instruction: "go" }]), emptyDep);
+    expect(reqs[1]!.memories).toBeUndefined();
+    const offDep = baseDeps(async () => ({ content: "digest", toolCalls: [] }), {
+      seeds: async () => undefined,
+      delegate: async (req) => { reqs.push(req); return "ok"; },
+    });
+    await runRoutine({ ...routine([{ kind: "delegate", skill: "s", instruction: "go" }]), feedBrain: true }, offDep);
+    expect(reqs[2]!.memories).toBeUndefined();
+  });
+
   it("a failing seeds read degrades to none and the step still runs", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const reqs: Parameters<RoutineRunnerDeps["delegate"]>[0][] = [];

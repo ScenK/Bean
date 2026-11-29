@@ -31,12 +31,13 @@ describe("planSproutRun", () => {
     } });
     const paused = planSproutRun({ ...schedule, enabled: false, sinks: { chatops: [{ transport: "discord" }, { transport: "discord", channel: "c" }], notify: true } }, 0, true);
     expect(paused).toMatchObject({ plan: { paused: true, resultsTo: "this chat, Discord, a desktop notification" } });
-    expect(planSproutRun({ ...schedule, sinks: { note: true, home: {} } }, 0, true)).toMatchObject({ plan: { resultsTo: "this chat, a note, your chat with Bean" } });
+    expect(planSproutRun({ ...schedule, feedBrain: true, sinks: { note: true } }, 0, true))
+      .toMatchObject({ plan: { resultsTo: "this chat, a note, your chat with Bean (Seeds & check-ins)" } });
   });
   it("names Home as the chat with Bean plus its enabled DM copies (#1069)", () => {
-    const home = { ...schedule, sinks: { home: {} } };
+    const home = { ...schedule, feedBrain: true };
     expect(planSproutRun(home, 0, true, homeDestination("Mr. Bean", { discord: true, teams: false })))
-      .toMatchObject({ plan: { resultsTo: "this chat, your chat with Mr. Bean and your Discord DM" } });
+      .toMatchObject({ plan: { resultsTo: "this chat, your chat with Mr. Bean and your Discord DM (Seeds & check-ins)" } });
     expect(homeDestination("Bean", { discord: true, teams: true })).toBe("your chat with Bean and your Discord and Teams DMs");
     expect(homeDestination("Bean", { discord: false, teams: false })).toBe("your chat with Bean");
   });
@@ -50,7 +51,7 @@ describe("planSproutRun", () => {
       action: "check", actionLine: "Checks https://x.test/rss now, even outside its window", queuesNew: true,
     } });
     // A check's result doesn't come back to the chat, so its card doesn't say it does.
-    expect(planSproutRun(notifyWatch, 0, true)).toMatchObject({ plan: { action: "check", actionLine: "Checks its command now", queuesNew: false, resultsTo: "the run history only" } });
+    expect(planSproutRun(notifyWatch, 0, true)).toMatchObject({ plan: { action: "check", actionLine: "Checks its command now", queuesNew: false, resultsTo: "Dashboard only" } });
     expect(planSproutRun(queueWatch, 2, true)).toMatchObject({ plan: { action: "run", actionLine: "Works through 2 queued todos" } });
     expect(planSproutRun({ ...queueWatch, enabled: false }, 0, true)).toEqual({ blocked: "off" });
     expect(planSproutRun({ ...queueWatch, enabled: false }, 0, false)).toEqual({ blocked: "review" });

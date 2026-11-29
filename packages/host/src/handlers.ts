@@ -1,5 +1,5 @@
 import {
-  getMindItem, listMindItems, resolveMindItem, undoMindItem, updatePulseState, type DismissReason, type MindItem,
+  getMindItem, listMindItems, resolveMindItem, undoMindItem, type DismissReason, type MindItem,
   foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, skillUsage,
   type SkillProposal, type ProposalOutcome, type Project, type LegacyProject, type Skill, type Persona, type Routine, type TodoItem,
 } from "@bean/core";
@@ -179,14 +179,12 @@ export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
   return {
     /** Active seeds, plus the ones closed in the last week (the "Crossed off" line and its Undo). */
     list: (): MindItem[] => listMindItems(deps.dbFile, { recentDays: 7, now: now() }),
-    /** Undefined = it wasn't active (already closed). Answers a check-in: resets the backoff streak. */
+    /** Undefined = it wasn't active (already closed). */
     resolve: (id: unknown, status: unknown, version: unknown, reason?: unknown): MindItem | undefined => {
       if (status !== "done" && status !== "dismissed") throw new Error("malformed seed request");
       if (reason !== undefined && (status !== "dismissed" || (reason !== "not-interested" && reason !== "wrong"))) throw new Error("malformed seed request");
       if (seen(id, version)?.status !== "active") return undefined;
-      const item = resolveMindItem(deps.dbFile, id as string, status, reason as DismissReason | undefined, now());
-      if (item) updatePulseState(deps.dbFile, (s) => ({ ...s, unanswered: 0 }));
-      return item;
+      return resolveMindItem(deps.dbFile, id as string, status, reason as DismissReason | undefined, now());
     },
     /** Back to active; undefined = it wasn't closed. */
     undo: (id: unknown, version: unknown): MindItem | undefined => {

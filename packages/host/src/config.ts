@@ -17,9 +17,6 @@ export interface ConfigView {
   gitEmail: string;
   /** The dial as the owner set it (#1158). */
   proactivity: Proactivity;
-  /** Auto-backoff is holding the pulse below the dial (#1157): the level it runs at and since when
-   * (ISO). Read-only; any dial change from Settings ends it. */
-  proactivityLowered?: { to: Proactivity; at: string };
   /** Whether a key is saved — a remote shell gets `openaiApiKey: ""` (#812), never the key itself. */
   apiKeySet: boolean;
   paths: { config: string; skills: string; projects: string; persona: string };

@@ -46,8 +46,7 @@ export interface RoutineWiringDeps {
   tools: ActionTool[];
   onStatus?: RoutineHostDeps["onStatus"];
   notify?: RoutineHostDeps["notify"];
-  onHomePost?: RoutineHostDeps["onHomePost"];
-  homeDms?: RoutineHostDeps["homeDms"];
+  onFeedBrainRun?: RoutineHostDeps["onFeedBrainRun"];
   /** The active Seeds a `feedBrain` sprout's steps check against (#1172); absent = none. */
   seeds?: RoutineHostDeps["seeds"];
   /** The scheduler lease (safety-one-scheduler-per-data-dir): gates every automatic fire. */
@@ -108,8 +107,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     holdsLease: deps.canSchedule,
     ...(deps.onStatus ? { onStatus: deps.onStatus } : {}),
     ...(deps.notify ? { notify: deps.notify } : {}),
-    ...(deps.onHomePost ? { onHomePost: deps.onHomePost } : {}),
-    ...(deps.homeDms ? { homeDms: deps.homeDms } : {}),
+    ...(deps.onFeedBrainRun ? { onFeedBrainRun: deps.onFeedBrainRun } : {}),
   });
   const watchPoll = { fetchText, exec: execWatchCommand(deps.path) };
   const poll = (w: RoutineWatch): Promise<WatchItem[]> => pollWatch(w, watchPoll);

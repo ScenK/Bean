@@ -11,19 +11,24 @@
 - `mind_items.version` bumps on every write; pulse writes carry the snapshot's version, owner
   Done / Let it go / Undo don't — so the owner always wins. `reconciled_at` = the pulse's last write;
   `updated_at > reconciled_at` means the owner touched it (counts as answering a check-in).
-- Auto-backoff never rewrites `config.proactivity`: `memory_meta.pulseState.lowered = {from, to}`
-  applies only while the dial still reads `from`, so any owner dial change ends it. The host
-  calls `notePulsePosted` after delivering a check-in — not for the backoff announcement.
-- Quiet hours (22:00–07:00 local) and the daily cap (`home_posts.kind = 'pulse'` since local
-  midnight) gate only the post; Seeds still update.
+- No auto-backoff: Bean never silently downgrades the owner's `config.proactivity` dial (being
+  away or busy shouldn't silently turn down settings).
+- Quiet hours (22:00–07:00 local) and per-level post cooldown (`PULSE_POST_COOLDOWN_MINUTES`:
+  `low: 120m / medium: 30m / high: 15m` since `lastPostAt`) gate only the check-in post; Seeds
+  still update immediately on every event wake or heartbeat, and items accumulated during a
+  cooldown surface together on the next eligible pass.
 
 ## Host scheduler and delivery (#1157)
 
-- `@bean/host` `pulse.ts`: `startPulse` checks every 10 min under the scheduler lease (`canRun` =
-  lease held, no core update); a pass is due per `PULSE_CADENCE_MINUTES[effective level]` since
-  `lastPulseAt` or the last failed try (in-memory, so a failing pass never retries faster). No pass
-  in quiet hours at all — a step-down notice would be lost with the post. Lease, dial and quiet
-  hours are re-checked after the model call; a dial change mid-pass drops the step-down notice.
+- `@bean/host` `pulse.ts`: `startPulse` returns `{ stop, wake }`, checks every 1 min under the
+  scheduler lease (`canRun` = lease held, no core update); daytime cadence is `low: 60m / medium:
+  30m / high: 15m` (`PULSE_CADENCE_MINUTES`), paired with post cooldown `low: 120m / medium: 30m /
+  high: 15m` (`PULSE_POST_COOLDOWN_MINUTES`, replacing daily caps so a busy morning never mutes the
+  rest of the day). In addition to the timer, any `feedBrain: true` sprout run with new findings
+  (or a quiet run carrying a `SEEDS` section) triggers `onFeedBrainRun` → `pulse.wake()` (5s
+  debounce, `force: true` bypasses cadence while still respecting lease, dial, quiet hours, post
+  cooldown, and a 5m failure backoff; a wake during an in-flight pass queues one follow-up pass).
+  Lease, dial and quiet hours are re-checked after the model call.
   `PULSE_LIVE` was flipped on with the Settings dial (#1158). The e2e `makeBeanHome` fixture sets
   `proactivity: "off"`: a boot pass outside quiet hours takes the first queued stub reply (CI's UTC
   clock hit it; a late-night local run didn't) — test a pulse spec with `TZ` pinned to daytime.
@@ -37,7 +42,7 @@
 - Seeds ride Home turns (host, the mount pinned to Home) and the owner's own 1:1 DM (bot `deps.seeds`)
   as one fenced user-role message after the recall (`seedsData`); none when the dial is off.
 - Host `handlers.seeds` (`list`/`resolve`/`undo`) carry the version the owner saw and throw on a
-  mismatch; `resolve` resets the unanswered streak. IPC `listSeeds`/`resolveSeed`/`undoSeed` (#1158)
+  mismatch. IPC `listSeeds`/`resolveSeed`/`undoSeed` (#1158)
   are local only — not in `REMOTE_OPS` (tested).
 - The renderer keeps `postKind: "pulse"` on a Home `post` item (chat-thread `normalizeItem`, in step
   with host `postShape`): a plain Bean bubble captioned `{name} noticed · <time>`, never batched, an
@@ -45,13 +50,12 @@
 
 ## Settings dial and Sprouts opt-in (#1158)
 
-- Settings shows the level the pulse runs at (`ConfigView.proactivityLowered.to` while a backoff
-  applies, with "Lowered automatically · <date>") and sends `proactivity` only once the owner picks
-  it: host `applyConfig` calls `clearPulseBackoff` whenever the patch carries `proactivity` — even the
-  level already saved, which `lowered.from` alone would keep lowered. An unrelated save must not.
-- The Sprouts editor's "Let {name} plant seeds…" writes `Routine.feedBrain`, independent of
-  `sinks.home`. A desktop chat replacement keeps the saved `feedBrain: true` (like `projects`); a
-  chatops replacement still drops it (owner re-ticks it) — non-owner drafts must never carry it.
+- Settings shows the owner's chosen `proactivity` level directly (no auto-backoff), with labels
+  mirroring `PULSE_POST_COOLDOWN_MINUTES`, and sends `proactivity` only once edited.
+- The Sprouts editor's "Let {name} watch what this finds" writes `Routine.feedBrain` (the one Home
+  control since `sinks.home` was retired). A desktop chat replacement keeps the saved `feedBrain: true`
+  (like `projects`); a chatops replacement still drops it unless drafted in the owner's 1:1 —
+  non-owner drafts must never carry it.
 
 ## Home Seeds UI (#1159)
 
@@ -69,9 +73,22 @@
   lands in Seeds at once. Offered on Home typed turns (host `seedTool`, never a loopback or skill
   prompt) and the owner's own 1:1 DM (bot `deps.plantSeed`). The owner's write: no version check,
   `reconciled_at` unset, a dismissed/done topic comes back; same active key = reword; cap refuses.
-- A `feedBrain` sprout's steps get the active Seeds runtime-only, appended to the memories block
-  (`stepSeeds` in `routine-runner.ts`), asking for a trailing `SEEDS` report section (before the
-  ROUTE line — a leading one became the quiet gist); a quiet pass keeps it in the undelivered digest — the sprout
-  checks with its own tools; there's no rule list (the Butler's ledger was the anti-pattern: rules
-  the owner couldn't see that matched nothing). The pulse reads runs that finished after its
-  last pass (all on the first) up to `NEW_DIGEST_MAX` (older ones stay at 600) and settles seeds from that section.
+- A `feedBrain` sprout's steps get a runtime-only planting hint (concrete facts + suggested next step,
+  never acting) whenever Seeds are active — even with 0 active seeds — plus the active Seeds block and
+  `SEEDS` report ask when any exist (`stepSeeds` in `routine-runner.ts`; `deps.seeds()` returns
+  `undefined` when the proactivity dial is off so nothing is injected then). A quiet pass keeps its
+  `SEEDS` section in the undelivered digest — the sprout checks with its own tools; there's no rule list
+  (the Butler's ledger was the anti-pattern: rules the owner couldn't see that matched nothing). The pulse
+  reads runs that finished after its last pass (all on the first) up to `NEW_DIGEST_MAX` (older ones stay
+  at 600) and settles seeds from that section. Check-ins may suggest one concrete next step and ask if the
+  owner wants help, never acting on their own.
+- Built-in `.bean/skills/email-triage.md` (visible terminal skill, `quick-launch: false`, read-only,
+  thread-checked, connector-agnostic, `FAILED:` loud) + `inbox-triage` example in `routine-examples.ts`
+  (`feedBrain: true`, `sinks: {}`, quiet route). `propose_routine` exposes `feedBrain` only on desktop
+  and owner 1:1 (no `sinks.home`; `draftHome` strips `feedBrain` elsewhere and folds legacy `sinks.home`
+  / owner-DM sinks into `feedBrain: true` in owner 1:1), steers email/inbox drafts to `email-triage` +
+  `feedBrain: true`, and confirm cards show `Seeds & check-ins (<homeDestination>)`.
+- Sprout broadcast sink (`sinks.home`) retired: Pulse (`deliverPulsePost`) is Home's sole writer;
+  raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
+  Legacy `sinks.home` and bare owner-DM chat sinks still pass validation and fold into `feedBrain: true`
+  in `normalizeRoutine` so existing `~/.bean/routines/*.json` migrate seamlessly.

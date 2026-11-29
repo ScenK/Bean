@@ -64,9 +64,9 @@ describe("save/load/delete routines", () => {
   });
 });
 
-describe("owner-DM sinks fold into Home (#1068)", () => {
+describe("legacy owner-DM and Home sinks fold into feedBrain", () => {
   const raw = async (dir: string, r: Routine): Promise<void> => writeFile(join(dir, `${r.name}.json`), JSON.stringify(r), "utf8");
-  it("drops owner-DM sinks, adds home, keeps TTL, flags and every other chat sink; idempotent", async () => {
+  it("drops owner-DM and home sinks, sets feedBrain: true, keeps other chat sinks and their flags; drops orphaned chatops flags; idempotent", async () => {
     const dir = await tmp();
     await raw(dir, routine({ name: "mixed", sinks: {
       chatops: [{ transport: "discord" }, { transport: "discord", channel: "c1" }, { transport: "teams" }, { transport: "discord", user: "u1" }, { transport: "teams", alias: "ops" }],
@@ -75,16 +75,21 @@ describe("owner-DM sinks fold into Home (#1068)", () => {
     await raw(dir, routine({ name: "only-dm", sinks: { chatops: [{ transport: "teams" }], chatopsOnlyOnProblems: true } }));
     await raw(dir, routine({ name: "untouched", sinks: { chatops: [{ transport: "discord", channel: "c1" }], chatopsVerbatim: true } }));
     const [mixed, onlyDm, untouched] = await loadRoutines(dir);
+    expect(mixed!.feedBrain).toBe(true);
     expect(mixed!.sinks).toEqual({
       chatops: [{ transport: "discord", channel: "c1" }, { transport: "discord", user: "u1" }, { transport: "teams", alias: "ops" }],
-      chatopsOnlyOnProblems: true, chatopsVerbatim: true, note: true, home: { ttlMinutes: 30 },
+      chatopsOnlyOnProblems: true, chatopsVerbatim: true, note: true,
     });
-    expect(onlyDm!.sinks).toEqual({ chatopsOnlyOnProblems: true, home: {} });
+    expect(onlyDm!.feedBrain).toBe(true);
+    expect(onlyDm!.sinks).toEqual({});
+    expect(untouched!.feedBrain).toBeUndefined();
     expect(untouched!.sinks).toEqual({ chatops: [{ transport: "discord", channel: "c1" }], chatopsVerbatim: true });
     // Persisted on the next save; loading that again changes nothing.
     for (const r of [mixed!, onlyDm!, untouched!]) await saveRoutine(dir, r);
     expect(await loadRoutines(dir)).toEqual([mixed, onlyDm, untouched]);
-    expect(JSON.parse(await readFile(join(dir, "only-dm.json"), "utf8")).sinks).toEqual({ chatopsOnlyOnProblems: true, home: {} });
+    const savedOnlyDm = JSON.parse(await readFile(join(dir, "only-dm.json"), "utf8")) as Routine;
+    expect(savedOnlyDm.feedBrain).toBe(true);
+    expect(savedOnlyDm.sinks).toEqual({});
   });
   it("ownerDmSinkTransports reads the raw files: each surface once, valid routines only", async () => {
     expect(ownerDmSinkTransports("/nonexistent/nowhere")).toEqual([]);
@@ -125,12 +130,19 @@ describe("Routine.projects (display only)", () => {
     await writeFile(join(dir, "morning-triage.json"), JSON.stringify(routine({ projects: [] })));
     expect(await loadRoutines(dir)).toEqual([routine()]);
   });
-  it("validates the home sink and round-trips it", async () => {
+  it("accepts legacy home sink on load: folds personal into feedBrain, preserves notify for feedBrain:false or project sprouts", async () => {
     const dir = await tmp();
     await saveRoutine(dir, routine({ sinks: { home: { ttlMinutes: 30 } } }));
-    expect((await loadRoutines(dir))[0]?.sinks).toEqual({ home: { ttlMinutes: 30 } });
-    await saveRoutine(dir, routine({ sinks: { home: {} } }));
-    expect((await loadRoutines(dir))[0]?.sinks).toEqual({ home: {} });
+    expect((await loadRoutines(dir))[0]).toMatchObject({ feedBrain: true, sinks: {} });
+    await saveRoutine(dir, routine({ feedBrain: false, sinks: { home: {} } }));
+    expect((await loadRoutines(dir))[0]).toMatchObject({ feedBrain: false, sinks: { notify: true } });
+    await saveRoutine(dir, routine({
+      steps: [{ kind: "delegate", skill: "s", project: "/work/repo", instruction: "check" }],
+      sinks: { home: {} },
+    }));
+    const work = (await loadRoutines(dir))[0]!;
+    expect(work.feedBrain).toBeUndefined();
+    expect(work.sinks).toEqual({ notify: true });
     for (const home of [true, null, [], { ttlMinutes: 0 }, { ttlMinutes: 1.5 }, { ttlMinutes: "5" }, { ttlMinutes: 200000000000 }]) {
       expect(describeRoutineError({ ...routine(), sinks: { home } })).toMatch(/home sink/);
     }
@@ -199,7 +211,7 @@ describe("isValidRoutine", () => {
   it("chatopsVerbatim: boolean validates and survives a save; non-boolean is rejected", async () => {
     expect(describeRoutineError(routine({ sinks: { chatopsVerbatim: "yes" } } as never))).toMatch(/chatopsVerbatim must be true or false/);
     const dir = await tmp();
-    const r = routine({ sinks: { chatops: [{ transport: "discord" }], chatopsVerbatim: true } });
+    const r = routine({ sinks: { chatops: [{ transport: "discord", channel: "c1" }], chatopsVerbatim: true } });
     expect(isValidRoutine(r)).toBe(true);
     await saveRoutine(dir, r);
     expect((await loadRoutines(dir))[0]?.sinks.chatopsVerbatim).toBe(true);

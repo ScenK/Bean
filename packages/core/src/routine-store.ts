@@ -590,20 +590,38 @@ export function todoRunHint(r: Routine, now: Date): string {
 /** No channel, user or destination name: the owner's DM on that surface. */
 export const isOwnerDmSink = (c: RoutineChatopsSink): boolean => c.channel === undefined && c.user === undefined && c.alias === undefined;
 
-/** Owner-DM chat sinks fold into Home (#1068): the phone copy is the per-bot `homeDiscordDm` /
- * `homeTeamsDm` setting now. Other chat sinks, TTL and flags are kept (`chatopsOnlyOnProblems` mutes
- * the phone leg, `chatopsVerbatim` its display); idempotent. */
-export function foldOwnerDmSinks(s: RoutineSinks): RoutineSinks {
+/** Legacy owner-DM chat sinks and `sinks.home` broadcast sinks fold into `feedBrain` (Bean's Pulse
+ * is now Home's sole voice — no mechanical sprout posts in Home). Drops orphaned chatops flags when
+ * no chatops sinks remain; idempotent. */
+export function foldOwnerDmSinks(s: RoutineSinks): { sinks: RoutineSinks; folded: boolean } {
+  const hasDm = s.chatops?.some(isOwnerDmSink) ?? false;
+  const hasHome = s.home !== undefined;
+  if (!hasDm && !hasHome) return { sinks: s, folded: false };
   const chatops = s.chatops?.filter((c) => !isOwnerDmSink(c));
-  if (!chatops || chatops.length === s.chatops?.length) return s;
-  const { chatops: _, ...rest } = s;
-  return { ...rest, ...(chatops.length > 0 ? { chatops } : {}), home: s.home ?? {} };
+  const { home: _home, chatops: _chatops, chatopsOnlyOnProblems, chatopsVerbatim, ...rest } = s;
+  const keptChatops = chatops && chatops.length > 0 ? {
+    chatops,
+    ...(chatopsOnlyOnProblems !== undefined ? { chatopsOnlyOnProblems } : {}),
+    ...(chatopsVerbatim !== undefined ? { chatopsVerbatim } : {}),
+  } : {};
+  return { sinks: { ...rest, ...keptChatops }, folded: true };
 }
 
-/** `projects: []` is stored as absent; owner-DM sinks become Home (persisted on the next save). */
+/** `projects: []` is stored as absent; legacy `sinks.home` / owner-DM sinks fold into `feedBrain: true`
+ * for personal sprouts (or `notify: true` when `feedBrain` was explicitly `false` or the sprout targets
+ * a code project and had no other delivery sink, so nothing silently loses delivery or leaks Seeds). */
 function normalizeRoutine(r: Routine): Routine {
-  const sinks = foldOwnerDmSinks(r.sinks);
-  const out = sinks === r.sinks ? r : { ...r, sinks };
+  const { sinks, folded } = foldOwnerDmSinks(r.sinks);
+  const hasOtherSink = Boolean(sinks.note || sinks.notify || (sinks.chatops && sinks.chatops.length > 0));
+  const hasProject = r.steps.some((s) => s.kind === "delegate" && Boolean(s.project));
+  let out: Routine = r;
+  if (folded) {
+    if (r.feedBrain === false || (r.feedBrain === undefined && hasProject)) {
+      out = { ...r, sinks: hasOtherSink ? sinks : { ...sinks, notify: true } };
+    } else {
+      out = { ...r, feedBrain: true, sinks };
+    }
+  }
   if (out.projects?.length !== 0) return out;
   const { projects: _, ...rest } = out;
   return rest;
