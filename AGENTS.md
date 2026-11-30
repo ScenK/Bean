@@ -38,10 +38,8 @@ macOS Electron app or headless as `bean-core`. The **desktop shell** (`@bean/app
 is the avatar and its windows, attached to a local core in-process or to a remote `bean-core` over
 SSH. Double-click the avatar (or drop a URL on it) → chat in
 the ChatWindow → `converse()` builds a system prompt from persona/skills/projects/memories and
-may propose a run (skill + project + instruction) → user reviews/confirms in a ProposalCard →
-Bean writes a temp shell script and opens it in Terminal.app (or launches `zed` directly for
-open mode). Bean does not stream or track the launched process's output. The exception is
-**delegation**: `converse()` can also propose a delegate run (`propose_delegate`) — a headless
+may propose a run of a `target: chat` skill (confirmed in a ProposalCard, run on Bean's own model
+in the same chat) or a **delegate** run (`propose_delegate`) — a headless
 `claude -p` / `opencode run` / `codex exec` process that Bean spawns, streams, and cancels via core's `delegate.ts` +
 `@bean/host`'s `delegate-tasks.ts`, with the result fed back into the chat when it finishes.
 

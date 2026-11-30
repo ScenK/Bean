@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatItem } from "../../shared/chat-types.js";
-import type { PickableModel } from "../../shared/ProposalCard.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { AgentAvatar } from "../../shared/AgentAvatar.js";
-import type { CliName, Project } from "@bean/core";
+import type { AvailableModel, CliName, Project } from "@bean/core";
 import { effortLabel, normalizeModelSelection, pickEffort, pickModel, resolveCliModelSelection } from "@bean/core/models";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { FOLLOW_UP_MAX } from "@bean/core/delegate-grant";
@@ -64,7 +63,7 @@ export function DelegateCard({
   /** Settings' delegate CLI preference ("" = auto) — with the remembered model, picks the default CLI. */
   delegateCli?: string;
   /** Configured models annotated with which enabled CLIs support each; the menu lists the chosen CLI's. */
-  modelOptions?: PickableModel[];
+  modelOptions?: AvailableModel[];
   /** The project picker's rows (ChatPanel lists the skill's assigned projects first). "No project —
    * scratch" is always offered alongside them. */
   projectOptions?: Project[];

@@ -239,7 +239,7 @@ export function RoutinesPanel() {
   const [saving, setSaving] = useState(false);
   const [savedName, setSavedName] = useState<string | undefined>(undefined);
   // Catalogs that back the per-step skill / project / model pickers (same sources the
-  // ProposalCard/DelegateCard chips use).
+  // DelegateCard chips use).
   const [skills, setSkills] = useState<Skill[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   // Named chat destinations for the sink pickers (Settings → ChatOps owns naming them).

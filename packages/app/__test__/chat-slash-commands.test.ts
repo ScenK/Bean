@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { availableModels, resolveDelegateSelection, type CliModels, type CliName, type Project, type Skill } from "@bean/core";
 import {
-  resolveSlash, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
+  isLocalPath, resolveSlash, skillPrefill, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
 } from "../src/renderer/components/chat/slash-commands.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 
@@ -24,6 +24,32 @@ const catalogs: SlashCatalogs = {
 };
 
 describe("slash commands", () => {
+  it("slugs any script's letters and digits, ASCII unchanged; qualified /skill: beats an agent alias", () => {
+    expect(slugify("代码 审查")).toBe("代码-审查");
+    expect(slugify("Café Notes 2")).toBe("café-notes-2");
+    expect(slugify("!!")).toBe("");
+    const c: SlashCatalogs = { agents: [], skills: [skill("代码 审查"), skill("claude"), skill("codex")] };
+    expect(resolveSlash("/skill:代码-审查 hi", "bean", c)).toEqual({ kind: "skill", name: "代码 审查", rest: "hi" });
+    // An alias whose CLI isn't installed still parses as the agent bare — never qualified.
+    expect(resolveSlash("/codex", "bean", c)).toEqual({ kind: "agent", name: "codex", rest: "" });
+    expect(resolveSlash("/skill:codex x", "bean", c)).toEqual({ kind: "skill", name: "codex", rest: "x" });
+  });
+
+  it("a skill drop's prefill: qualified command, param as-is, trailing space; a remote core leaves out local paths", () => {
+    expect(skillPrefill({ kind: "skill", skill: "Review Code" }, true)).toEqual({ text: "/skill:review-code ", refused: false });
+    expect(skillPrefill({ kind: "skill", skill: "claude", param: "https://x.test/a b" }, false))
+      .toEqual({ text: "/skill:claude https://x.test/a b ", refused: false });
+    expect(skillPrefill({ kind: "skill", skill: "deploy", param: "/Users/me/a.md" }, true)).toEqual({ text: "/skill:deploy /Users/me/a.md ", refused: false });
+    for (const p of ["/Users/me/a.md", "~/a.md", "C:\\x\\a.md", "c:/x", "\\\\srv\\share", "file:///a"]) {
+      expect(isLocalPath(p)).toBe(true);
+      expect(skillPrefill({ kind: "skill", skill: "deploy", param: p }, false)).toEqual({ text: "/skill:deploy ", refused: true });
+    }
+    expect(skillPrefill({ kind: "skill", skill: "deploy", param: "ship the docs" }, false)).toEqual({ text: "/skill:deploy ship the docs ", refused: false });
+    expect(skillPrefill({ kind: "skill", skill: "!!" }, true)).toBeUndefined();
+    const { text } = skillPrefill({ kind: "skill", skill: "deploy", param: "https://x.test" }, true)!;
+    expect(slashToken(text, text.length)).toBe("");
+  });
+
   it("slugs names with spaces and mixed case", () => {
     expect(slugify("  Review Code! ")).toBe("review-code");
     expect(resolveSlash("/review-code fix the diff", "bean", catalogs)).toEqual({ kind: "skill", name: "Review Code", rest: "fix the diff" });

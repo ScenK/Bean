@@ -1,5 +1,5 @@
 import type {
-  RouteSuggestion, ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
+  ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason,
 } from "@bean/core";
@@ -84,9 +84,6 @@ declare global {
       getPendingDroppedUrl(): Promise<ChatDrop | undefined>;
       onDashboardTarget(cb: (t: DashboardTarget) => void): void;
       getPendingDashboardTarget(): Promise<DashboardTarget | undefined>;
-      proposeRun(suggestion: RouteSuggestion): void;
-      getPendingPlan(): Promise<RouteSuggestion | undefined>;
-      onProposeRun(cb: (suggestion: RouteSuggestion) => void): void;
       moveWindowBy(dx: number, dy: number): void;
       resizeWindowToContent(height: number): void;
       setAvatarMode(mode: AvatarMode): void;
@@ -112,8 +109,6 @@ declare global {
       onChatShowSynced(cb: () => void): void;
       /** The synced chat this (just opened) chat window should start on; consumed by the call. */
       getPendingChatSynced(): Promise<{ surface: "discord" | "teams"; conversationId: string } | undefined>;
-      /** The plan for a URL dropped on a skill tile (show it with proposeRun). */
-      planDrop(skillName: string, droppedUrl: string): Promise<RouteSuggestion>;
       runInChat(prompt: string, label: string, noteSlug?: string, here?: boolean): void;
       getPendingChatPrompt(): Promise<{ prompt: string; label: string; noteSlug?: string; here?: boolean } | undefined>;
       onChatPrompt(cb: (p: { prompt: string; label: string; noteSlug?: string; here?: boolean }) => void): void;

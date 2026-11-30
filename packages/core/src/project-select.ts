@@ -2,9 +2,9 @@ import type { Project } from "./types.js";
 
 // Shared resolution order for "which project owns this skill", used by every surface that
 // needs to pick a project for a skill name without the user explicitly choosing one
-// (drag-drop-onto-petal, the Skills panel's Run, the chat's /skill). Keeping this in one place
-// is the fix for a real bug: drop-plan.ts and the Skills panel used to duplicate slightly
-// different fallback chains, so the same skill could land in different projects.
+// (the chat's /skill, delegate cards). Keeping this in one place is the fix for a real bug: two
+// surfaces used to duplicate slightly different fallback chains, so the same skill could land in
+// different projects.
 //
 // The first project (file order) whose `skills` lists the name. No match = undefined: an
 // unlinked skill runs in the scratch workspace, never silently in whichever project is listed first.

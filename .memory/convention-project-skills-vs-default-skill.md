@@ -15,8 +15,7 @@ in several projects' lists. It is set from the Skills panel's per-project checkb
 - **One resolver:** "which project owns this skill" is `bestProjectForSkill()`
   (`core/src/project-select.ts`, also the node-free `@bean/core/project-select` subpath for the
   renderer): the first project in **file order** whose `skills` lists it, else `undefined`
-  (scratch workspace; never `projects[0]` — #586). Drop-plan, the Skills panel's Run, the chat's
-  `/skill`, and the avatar's "best guess" all go through it. Don't re-derive it; don't feed it
+  (scratch workspace; never `projects[0]` — #586). The chat's `/skill` and the avatar's "best guess" all go through it. Don't re-derive it; don't feed it
   `projectsByName()` (display order only).
 - **Gotcha already hit once:** code that rebuilds a `Project` from an edit form
   (`ProjectsPanel.tsx`'s `saveEdit`) must carry over the original `skills` — it isn't in the form.

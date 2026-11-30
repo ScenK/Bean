@@ -1,22 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Project, RouteSuggestion, Skill } from "@bean/core";
+import type { Project, Skill } from "@bean/core";
 import { parseFrontmatter, setFrontmatter } from "@bean/core/frontmatter";
-import { bestProjectForSkill } from "@bean/core/project-select";
-import { composePrompt } from "@bean/core/prompt";
 import { skillSection, type SkillSection } from "@bean/core/usage-sections";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { ProposalsInbox, type ProposalLists } from "./ProposalsInbox.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
-
-/** The Run button's Plan-card seed. No linked project → projectPath omitted, so the card opens
- * on "no project" (scratch). Same composePrompt() the drag-drop-onto-petal flow uses, so both
- * paths hand the agent an identically-shaped prompt (skill body, "## Task" only with guidance). */
-export function runForSkill(skill: Skill, projects: Project[]): RouteSuggestion {
-  const projectPath = bestProjectForSkill(skill.name, projects)?.path;
-  return { skillName: skill.name, ...(projectPath ? { projectPath } : {}), composedPrompt: composePrompt(skill, ""), confidence: 1 };
-}
 
 type Mode = "view" | "edit" | "add" | "proposals";
 
@@ -74,11 +64,12 @@ function loadOpenSections(): SkillSection[] {
   return ["skills"];
 }
 
-export function SkillsPanel({
-  onRunSkill = () => {},
-}: {
-  onRunSkill?: (run: RouteSuggestion) => void;
-}) {
+/** Open in new chat: a new chat with `/skill:<slug> ` in the composer, for either target — the
+ * composer's `/` flow decides where it runs. */
+export const openSkillInChat = (skill: Skill): Promise<void> =>
+  window.bean.openComponent("chat", { kind: "skill", skill: skill.name });
+
+export function SkillsPanel() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.skills.listFolded");
   const [projects, setProjects] = useState<Project[]>([]);
@@ -302,12 +293,12 @@ export function SkillsPanel({
     return "Add `target: terminal` (run in opencode) or `target: chat` (reply in Bean's chat) to the frontmatter — Bean needs it to route the skill.";
   };
 
-  // A disabled skill is off everywhere, and "everywhere" includes this panel's own Run button.
+  // A disabled skill is off everywhere, and "everywhere" includes this panel's own Open in new chat.
   const canRun = selectedSkill?.enabled !== false;
 
   const runSkill = (): void => {
     if (!selectedSkill || selectedSkill.enabled === false) return;
-    onRunSkill(runForSkill(selectedSkill, projects));
+    void openSkillInChat(selectedSkill);
   };
 
   return (
@@ -467,7 +458,7 @@ export function SkillsPanel({
                 title={selectedSkill.enabled === false ? "Skill is disabled — switch it on to run it" : undefined}
                 onClick={runSkill}
               >
-                Run skill
+                Open in new chat
               </button>
               <button type="button" class="bean-btn bean-btn--ghost" onClick={startEdit}>
                 Edit .md

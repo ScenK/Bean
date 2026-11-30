@@ -1,5 +1,5 @@
 export type Theme = "hearth" | "graphite";
-export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "plan" | "settings" | "about" | "routines" | "dashboard" | "cores";
+export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "settings" | "about" | "routines" | "dashboard" | "cores";
 /** Windows that need no core: with none attached, every other kind opens the Add a core panel instead. */
 export const SHELL_ONLY_KINDS: readonly ComponentKind[] = ["about", "cores"];
 
@@ -35,8 +35,11 @@ export interface DashboardTarget { routine: string; startedAt?: string }
 /** An image or PDF file dropped on the avatar, forwarded to chat. `data` (base64) is absent when the
  * avatar didn't read it — unattachable, so the chat only needs type/size to say why. */
 export interface DroppedImage { path: string; mimeType: string; size: number; data?: string }
-/** What a drop on the avatar hands the chat: a path/URL as text, or image/PDF files to attach. */
-export type ChatDrop = string | DroppedImage[];
+/** A skill to open in a new chat as `/skill:<slug> [param] ` in the composer (avatar petal drop, the
+ * Skills panel's Open in new chat). */
+export interface SkillDrop { kind: "skill"; skill: string; param?: string }
+/** What a drop on the avatar hands the chat: a path/URL as text, image/PDF files to attach, or a skill. */
+export type ChatDrop = string | DroppedImage[] | SkillDrop;
 
 export type { ConfigView, ConfigUpdate, CoreUpdateStatus, RemoteUpdateResult } from "@bean/host";
 export interface AppInfo {
@@ -113,8 +116,6 @@ export const IPC = {
   getPendingDroppedUrl: "bean:get-pending-dropped-url",
   dashboardTarget: "bean:dashboard-target",
   getPendingDashboardTarget: "bean:get-pending-dashboard-target",
-  proposeRun: "bean:propose-run",
-  getPendingPlan: "bean:get-pending-plan",
   moveWindowBy: "bean:move-window-by",
   resizeWindowToContent: "bean:resize-window-to-content",
   setAvatarMode: "bean:set-avatar-mode",
@@ -136,8 +137,6 @@ export const IPC = {
   openChatSynced: "bean:open-chat-synced",
   chatShowSynced: "bean:chat-show-synced",
   getPendingChatSynced: "bean:get-pending-chat-synced",
-  // avatar → main: the plan for a skill tile a URL was dropped on (shown via proposeRun).
-  planDrop: "bean:plan-drop",
   getConfig: "bean:get-config",
   saveConfig: "bean:save-config",
   getAppInfo: "bean:get-app-info",

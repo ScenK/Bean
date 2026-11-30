@@ -340,6 +340,21 @@ describe("ChatWindow Home", () => {
     expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
   });
 
+  // #1178: a skill petal drop / Open in new chat lands as `/skill:<slug> <param> `, focused, in a task chat.
+  it("a skill drop prefills the qualified /skill: command, focused, outside the main conversation", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await click(homeRow());
+    await act(async () => { listeners.onComponentDroppedUrl!({ kind: "skill", skill: "Review Code", param: "https://example.com/a" }); });
+    await flush();
+    expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
+    const composer = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    expect(composer.value).toBe("/skill:review-code https://example.com/a ");
+    expect(document.activeElement).toBe(composer);
+    expect(composer.selectionStart).toBe(composer.value.length);
+    expect(shownChat().querySelector(".bean-slash-menu")).toBeNull();
+  });
+
   // #1001: the main conversation is the avatar's default, never where a pushed task or a drop lands.
   it("on the main conversation, a pushed prompt (even Add to current chat) and a dropped URL open a task chat", async () => {
     bean.chatThreadGet!.mockResolvedValue(homeThread([]));
