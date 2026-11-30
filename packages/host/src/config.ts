@@ -11,8 +11,6 @@ export interface ConfigView {
   disabledClis: string[];
   webSearch: boolean;
   autoMemory: boolean;
-  homeDiscordDm: boolean;
-  homeTeamsDm: boolean;
   gitName: string;
   gitEmail: string;
   /** The dial as the owner set it (#1158). */
@@ -32,8 +30,6 @@ export interface ConfigFields {
   disabledClis: string[];
   webSearch: boolean;
   autoMemory: boolean;
-  homeDiscordDm: boolean;
-  homeTeamsDm: boolean;
   gitName: string;
   gitEmail: string;
   proactivity: Proactivity;

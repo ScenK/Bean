@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { sharedBotDeps } from "../src/chatops/bot-deps.js";
 import { BEAN_GIT_IDENTITY } from "../src/agent-rules.js";
 import { configFile, loadConfig, outboxDir } from "../src/config.js";
@@ -40,4 +40,34 @@ test("a bot process commits as the configured identity", async () => {
   } finally {
     Object.assign(BEAN_GIT_IDENTITY, saved);
   }
+});
+
+test("an owner-DM exchange is enqueued, silent, to the other bot's owner DM only when it's reachable (#1188)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-bot-deps-mirror-"));
+  writeFileSync(configFile(dir), JSON.stringify({ openaiApiKey: "sk-test" }));
+  const config = await loadConfig(configFile(dir), dir);
+  const files = () => { try { return readdirSync(outboxDir(dir)).filter((f) => f.endsWith(".json")); } catch { return []; } };
+  const discord = sharedBotDeps({ dir, builtinDir: dir, surface: "discord", config });
+  const teams = sharedBotDeps({ dir, builtinDir: dir, surface: "teams", config });
+
+  // Neither the Teams owner DM nor Discord is configured: nothing to reach, nothing enqueued.
+  discord.onOwnerExchange!("done", "Great.");
+  await new Promise((r) => setTimeout(r, 50));
+  expect(files()).toEqual([]);
+
+  writeFileSync(join(dir, "teams.json"), JSON.stringify({ ownerId: "29:owner" }));
+  writeFileSync(join(dir, "teams-conversations.json"), JSON.stringify({
+    "a:dm": { conversation: { id: "a:dm", conversationType: "personal" }, user: { id: "29:owner" }, bot: { id: "28:bot" } },
+  }));
+  discord.onOwnerExchange!("done", "Great.");
+  await vi.waitFor(() => expect(files()).toHaveLength(1));
+  const msg = JSON.parse(readFileSync(join(outboxDir(dir), files()[0]!), "utf8"));
+  expect(msg).toMatchObject({ transport: "teams", mirror: true, body: "> 📱 **You, on Discord**\n> done\n\nGreat." });
+  expect(msg).not.toHaveProperty("channel");
+  expect(msg).not.toHaveProperty("context");
+
+  // The Teams bot targets Discord, which still has no owner: nothing more.
+  teams.onOwnerExchange!("hi", "");
+  await new Promise((r) => setTimeout(r, 50));
+  expect(files()).toHaveLength(1);
 });

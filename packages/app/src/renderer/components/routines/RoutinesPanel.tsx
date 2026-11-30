@@ -293,12 +293,11 @@ export function RoutinesPanel() {
     const load = (): void => {
       void Promise.all([window.bean.listSkills(), window.bean.listProjects()])
         .then(([sk, pr]) => { setSkills(sk); setProjects(pr); });
-      // Also re-read on focus: a toggle flipped in Settings shows here straight away.
-      void window.bean.getConfig()
-        .then((c) => {
-          setHomeDms({ discord: c.homeDiscordDm === true, teams: c.homeTeamsDm === true });
-          setProactivity(c.proactivity ?? "medium");
-        }, () => {});
+      // Also re-read on focus: a dial or bot set up meanwhile shows here straight away.
+      void window.bean.getConfig().then((c) => setProactivity(c.proactivity ?? "medium"), () => {});
+      // Check-ins reach every reachable owner DM (#1184); unknown over SSH (not a remote op) = no line.
+      void window.bean.routinesSinkRecipients()
+        .then((r) => setHomeDms({ discord: (r.discord ?? 0) > 0, teams: (r.teams ?? 0) > 0 }), () => {});
     };
     load();
     window.addEventListener("focus", load);
@@ -855,7 +854,6 @@ export function RoutinesPanel() {
             models={models}
             projects={projects}
             disabledSkills={disabledSkills}
-            homeDms={homeDms}
             onDiscard={() => void remove()}
             onOpenEditor={() => setEditorFor(savedRoutine.name)}
             onEnabled={(note) => { void refresh().then(() => { setEditorFor(savedRoutine.name); setNotice(note); }); }}
@@ -1382,7 +1380,7 @@ export function RoutinesPanel() {
           ) : draft.feedBrain && homeDms ? (
             <div class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-sink-hint bean-routines-home-dms">
               {dmCopies
-                ? `Check-ins go to your chat with ${beanName} and ${dmCopies} (Settings › Chat bots). Full runs stay in Dashboard.`
+                ? `Check-ins go to your chat with ${beanName} and ${dmCopies}. Full runs stay in Dashboard.`
                 : `Check-ins go to your chat with ${beanName}. Full runs stay in Dashboard.`}
             </div>
           ) : null}

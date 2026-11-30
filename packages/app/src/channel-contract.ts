@@ -37,7 +37,7 @@ const persona = shape({ name: str, tags: arr(str) });
 const configUpdate = shape({
   openaiApiKey: opt(str), model: opt(str), terminalApp: opt(str), editorApp: opt(str), delegateCli: opt(str),
   systemControls: opt(bool), disabledClis: opt(arr(str)),
-  webSearch: opt(bool), autoMemory: opt(bool), homeDiscordDm: opt(bool), homeTeamsDm: opt(bool), gitName: opt(str), gitEmail: opt(str),
+  webSearch: opt(bool), autoMemory: opt(bool), gitName: opt(str), gitEmail: opt(str),
   proactivity: opt(oneOf(...PROACTIVITY_LEVELS)),
 });
 const noteDraft = shape({ title: str, body: str, project: opt(str), source: opt(oneOf("chat", "manual")), slug: opt(str) });
@@ -53,7 +53,7 @@ const liveStart = shape({
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const threadSave = shape({ id: str, title: str, items: list, noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
-const deskContinue = shape({ channelId: str, title: str, sessionId: opt(str) });
+const deskContinue = shape({ channelId: str, title: str, sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str) });
 const watch = either(
   shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(obj) }),
   shape({ kind: oneOf("command"), command: str, everyMinutes: opt(num), window: opt(obj) }),

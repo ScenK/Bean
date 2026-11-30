@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { loadChatopsOwners } from "./chatops/catalog.js";
 import { safeFetch } from "./safe-fetch.js";
 import { spawnEnv } from "./spawn-env.js";
+import type { HomeDms } from "./sprout-trigger.js";
 import type { WatchPollDeps } from "./watch.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
@@ -81,4 +82,10 @@ export async function sinkRecipients(dir: string): Promise<{ discord?: number; t
     ...(discord && typeof discord === "object" ? { discord: owner("discord") ? 1 : 0 } : {}),
     ...(teams && typeof teams === "object" ? { teams: ownerDmRefs(teams, teamsOwner).length } : {}),
   };
+}
+
+/** The owner DMs Bean's Home posts are copied to (#1184): every one `sinkRecipients` can reach. */
+export async function reachableHomeDms(dir: string): Promise<HomeDms> {
+  const r = await sinkRecipients(dir);
+  return { discord: (r.discord ?? 0) > 0, teams: (r.teams ?? 0) > 0 };
 }

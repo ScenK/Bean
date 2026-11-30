@@ -23,7 +23,7 @@ import { sendChunks } from "./chunk.js";
 import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
-import { openContinueThread, ownerOnly } from "./desk-continue.js";
+import { openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
 import { deliverOutboxDm } from "./outbox-dm.js";
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
 import { discordConfigFile, loadDiscordConfig } from "./discord-config.js";
@@ -748,6 +748,7 @@ process.on("message", (raw) => {
       return {
         threadId: thread.id, mention: `<@${ownerId}>`,
         fx: { ...effectsFor(thread), post: async (text: string) => { await thread.send(ownerOnly(ownerId, text)); } },
+        quiet: quietPost((o) => thread.send(o), chunkGroups),
       };
     };
     bot.onDeskContinue(cont, openThread, (r) => parentDeskAck(cont.requestId, r))

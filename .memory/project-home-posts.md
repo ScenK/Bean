@@ -1,8 +1,10 @@
 # Home posts (`home_posts`; `sinks.home` retired)
 
-> **Update:** Sprout broadcast posts (`sinks.home`) are retired. `home_posts` + owner-DM copies
-> (`homeDiscordDm`/`homeTeamsDm`) are now written solely by Bean's proactive Pulse (`deliverPulsePost`,
-> `kind: "pulse"`). Legacy `sinks.home` and bare owner-DM chat sinks fold into `feedBrain: true` in
+> **Update:** Sprout broadcast posts (`sinks.home`) are retired. `home_posts` + owner-DM copies are
+> now written solely by Bean's proactive Pulse (`deliverPulsePost`, `kind: "pulse"`), which copies
+> each post to **every reachable owner DM** — no toggle since #1184 (`homeDiscordDm`/`homeTeamsDm`
+> deleted; an old `config.json` still loads and loses the keys on its next save; an old shell's save
+> carrying them passes the guards and is ignored). Legacy `sinks.home` and bare owner-DM chat sinks fold into `feedBrain: true` in
 > `normalizeRoutine` (which wakes Pulse immediately on new findings via `onFeedBrainRun`). The Home
 > thread drain, bubble, unread dot, and jump-down pill below stay unchanged.
 
@@ -27,12 +29,13 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
 
 ## Owner-DM copy (#1067)
 
-- Config `homeDiscordDm` / `homeTeamsDm` (default off, read live via runtime config, both config
-  guards; Settings › Chat bots toggles, #1069 — sent in the save patch only once edited): each Home post also goes to the owner's DM on that bot. Only when the
-  post was inserted, the transport is reachable (`sinkRecipients` > 0 — else nothing is enqueued),
-  and like any chat sink: muted by `chatopsOnlyOnProblems` (an ending still goes), skipped when the
+- Since #1184 there is no config: a post goes to every owner DM `sinkRecipients` reports reachable
+  (> 0; else nothing is enqueued, never a retry pile). Reachability is the one source for the DM names
+  too: `reachableHomeDms` (core `watch-io.ts`) feeds `homeDestination` on desktop, bots and the drafter;
+  the Sprouts panel reads `routinesSinkRecipients`. (History, #1067: per-bot toggles, also gating the
+  retired sprout posts: muted by `chatopsOnlyOnProblems`, skipped when the
   run was dispatched from that DM. An owner-DM chatops sink on that transport is dropped for the run
-  (no second copy).
+  (no second copy).)
 - Outbox `body` = `postTurn` of the capped post body (`homePostBody`), `displayBody` = the brief (the
   full digest under `chatopsVerbatim`), `mainTurnKey` = `post:<id>`. The bot's `appendDelivery`
   writes it after the cutover as the drain does (user role, surface `desktop`, that key), so phone
@@ -45,27 +48,17 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   sinks kept. `chatopsOnlyOnProblems`/`chatopsVerbatim` survive while `home` is set (they govern the
   phone copy) — the renderer's `cleanChatSinks` and the panel's `setChatops` keep them then too. A file is rewritten only on its
   next normal save.
-- One-shot toggle migration (`migrateOwnerDmSinks`, home-posts.ts) at every lease take, first thing
-  in the host's `startScheduler`: marker `memory_meta` `homeDmSinksMigratedAt` present → nothing.
-  Else it reads the **raw** files synchronously (load already folded them; a scheduler tick could
-  re-save one), turns on `homeDiscordDm`/`homeTeamsDm` for each surface found via `runtime.apply`
-  (a patch; Settings sends the toggles only once edited, so an open window's later save keeps them), then writes the marker. A failed
-  config write = no marker, retried at the next lease take; a toggle turned off later stays off.
-  The failure also shows the owner the exact keys to set by hand — a sticky `sprouts:home-dm` error
-  bubble (kind `bot`: a `routine` bubble navigates instead of expanding; kept until clicked away) plus a notification, which may be unavailable or fail: the retry is best-effort,
-  since a sprout saved meanwhile no longer names its owner DM on disk. Don't gate the scheduler or
-  sprout saves on it — a missing phone copy is the owner's to fix, no sprouts at all is worse.
-- Known gap (deferred P2): a standby host started before the holder migrated keeps `false` toggles in
-  its runtime config after taking the lease (runtime config isn't re-read across hosts sharing a data
-  dir, and `apply` would write its other stale fields over the file). Restart that host.
+- The one-shot toggle migration (#1068: `migrateOwnerDmSinks`, marker `homeDmSinksMigratedAt`, the
+  `sprouts:home-dm` failure bubble) is deleted with the toggles (#1184); an old marker row is inert.
 
 ## Desktop wording (#1069)
 
 - `homeDestination(beanName, dms)` / `homeDmNames` (`@bean/core/sprout-trigger`) is the one wording
   for where a Home post lands — run card (`planSproutRun`'s `home` arg; desktop and bots pass the
-  persona name and the live toggles), Sprouts footer, builder review. The editor has no owner-DM
+  persona name and the reachable owner DMs), Sprouts footer, builder review. The editor has no owner-DM
   boxes; only-on-problems shows with Home too (it mutes the DM copies, never the chat post).
-  Settings' reachability hint comes from `routinesSinkRecipients` — not a remote op, so none over SSH.
+  Settings › Chat bots shows only a reachability hint per bot ("Your chat with <name> can't reach your
+  <bot> DM yet: …", from `routinesSinkRecipients`) — not a remote op, so none over SSH.
 
 ## Home thread (#960, continuous since #976)
 

@@ -3,7 +3,7 @@ import { ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type PinnedPdf } from "../../shared/chat-types.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import {
-  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
+  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
@@ -1973,8 +1973,8 @@ export function ChatSession({
     if (continuingRef.current) return "Already continuing.";
     const l = liveRef.current;
     const request = window.bean.deskContinue(
-      l?.sessionId ? { channelId, title, sessionId: l.sessionId }
-        : { channelId, title, history: handoffItems(sinceSummary(itemsRef.current)), summary: modelHistory(itemsRef.current).summary },
+      l?.sessionId ? { channelId, title, sessionId: l.sessionId, ...lastExchange(itemsRef.current, l.agent) }
+        : { channelId, title, history: handoffItems(sinceSummary(itemsRef.current)), summary: modelHistory(itemsRef.current).summary, ...lastExchange(itemsRef.current) },
       mountId,
     ).catch((err: unknown) => ({ failed: err instanceof Error ? err.message : String(err) }));
     continuingRef.current = request;

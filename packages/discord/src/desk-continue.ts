@@ -1,4 +1,7 @@
+import type { ChunkGroups } from "@bean/core";
 import { ChannelType, PermissionFlagsBits, ThreadAutoArchiveDuration, type MessageCreateOptions } from "discord.js";
+import { sendChunks } from "./chunk.js";
+import { mirrorSend, type MirrorSend } from "./outbox-dm.js";
 
 /** The slice of a fetched channel `openContinueThread` reads (a discord.js GuildText channel fits). */
 export interface ThreadHome<T> {
@@ -23,3 +26,8 @@ export async function openContinueThread<T>(
  * or another user's mention). */
 export const ownerOnly = (ownerId: string, content: string): MessageCreateOptions =>
   ({ content, allowedMentions: { users: [ownerId] } });
+
+/** The continue excerpt's send (#1189): quoted words of the owner's and the agent's, so nothing in
+ * it may ping — no mention parsed, no notification buzz. */
+export const quietPost = (send: (o: MirrorSend) => Promise<{ id: string }>, groups: Pick<ChunkGroups, "record">) =>
+  async (text: string): Promise<void> => { await sendChunks(text, (chunk) => send(mirrorSend(chunk)), groups); };

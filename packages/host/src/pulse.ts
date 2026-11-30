@@ -24,22 +24,19 @@ export interface PulseDelivery {
   name: () => string;
   /** A post landed: the host recounts the avatar's Home bubble. */
   onHomePost: () => void;
-  /** Config `homeDiscordDm` / `homeTeamsDm`, read per delivery. */
-  homeDms: () => { discord: boolean; teams: boolean };
   /** core `sinkRecipients`: which owner DMs are reachable (0 / absent = not). */
   reach: () => Promise<{ discord?: number; teams?: number }>;
   enqueue: (msg: Omit<OutboxMessage, "id" | "createdAt">) => Promise<string>;
 }
 
-/** Bean's check-in as a Home post (`kind: "pulse"`) and its owner-DM copies: no `Sprout:` title, the
- * same `post:<id>` main-log key as the drain, logged as Bean's turn on either path. Returns the post id. */
+/** Bean's check-in as a Home post (`kind: "pulse"`) and a copy to every reachable owner DM (#1184):
+ * no `Sprout:` title, the same `post:<id>` main-log key as the drain, logged as Bean's turn on either
+ * path. Returns the post id. */
 export async function deliverPulsePost(d: PulseDelivery, text: string): Promise<string> {
   const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse" });
   d.onHomePost();
-  const dms = d.homeDms();
-  const phone = (["discord", "teams"] as const).filter((t) => dms[t]);
-  const reach = phone.length > 0 ? await d.reach() : {};
-  for (const transport of phone) {
+  const reach = await d.reach();
+  for (const transport of ["discord", "teams"] as const) {
     // Unreachable (no owner set / owner's chat unknown) = nothing enqueued, never a retry pile.
     if (!reach[transport]) continue;
     try {

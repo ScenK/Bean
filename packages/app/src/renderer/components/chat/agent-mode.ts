@@ -190,15 +190,34 @@ export function placeSummary(items: ChatItem[], owners: readonly string[], summa
 
 export { postTurn };
 
+/** Renderer copy of core's MAX_DISPLAY_CHARS (a longer `display` is dropped host-side). */
+const DM_DISPLAY_CHARS = 20_000;
+const DM_CUT = "\n…(full text on your Mac)";
+
+/** What the owner's DMs show for a Home item once it lands on the main log (#1187): a live agent's
+ * final in full under its name, a card's outcome line (not while it waits on a tap). Typed turns and
+ * Bean's replies mirror host-side (#1186), so they carry none. */
+function dmDisplay(it: ChatItem, content: string): string | undefined {
+  if (it.kind === "reply") {
+    if (!isLiveAgent(it.agent)) return undefined;
+    const full = `**${AGENT_NAMES[it.agent]}**\n${it.text.trim()}`;
+    return full.length > DM_DISPLAY_CHARS ? `${full.slice(0, DM_DISPLAY_CHARS - DM_CUT.length)}${DM_CUT}` : full;
+  }
+  if (it.kind === "user" || ("state" in it && it.state === "pending")) return undefined;
+  return content;
+}
+
 /** Home's turns for the main log (#997), each keyed for the host's dedupe: a user turn or a reply by
  * its item id (the host appends Bean's own turn under the same id), a card by its id + record — each
  * state is one more line, as chatops records outcomes. Posts drain host-side; summaries never ride. */
 export function keyedTurns(items: ChatItem[]): KeyedTurn[] {
   return items.flatMap((it) => {
     if (it.kind === "post" || it.kind === "summary" || it.kind === "dm") return [];
-    return chatTurns([it]).flatMap((t): KeyedTurn[] => (t.role === "user" || t.role === "assistant"
-      ? [{ key: it.kind === "user" || it.kind === "reply" ? it.id : `${it.id}:${t.content}`, role: t.role, content: t.content }]
-      : []));
+    return chatTurns([it]).flatMap((t): KeyedTurn[] => {
+      if (t.role !== "user" && t.role !== "assistant") return [];
+      const display = dmDisplay(it, t.content);
+      return [{ key: it.kind === "user" || it.kind === "reply" ? it.id : `${it.id}:${t.content}`, role: t.role, content: t.content, ...(display ? { display } : {}) }];
+    });
   });
 }
 
@@ -251,6 +270,15 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
     if (it.kind !== "reply" || it.streaming) return [];
     return [{ role: "reply", text: it.text, ...(isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];
   });
+}
+
+/** Continue in Discord's excerpt (#1189): the owner's last ask and the last finished reply —
+ * `agent`'s in agent mode, Bean's otherwise. */
+export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
+  const handed = handoffItems(items);
+  const ask = handed.findLast((h) => h.role === "user");
+  const final = handed.findLast((h) => h.role === "reply" && h.agent === agent);
+  return { ...(ask ? { lastAsk: ask.text } : {}), ...(final ? { lastFinal: final.text } : {}) };
 }
 
 export const IMAGE_NOT_HANDED = "[image attached — not handed over]";

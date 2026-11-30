@@ -196,15 +196,15 @@ describe("clicks survive a re-rendering stack (#1093)", () => {
 });
 
 test("a standalone failure (kind bot) expands to show its detail instead of navigating (#1068)", () => {
-  const { box, open } = mount([job("sprouts:home-dm", {
+  const { box, open } = mount([job("bot:failed", {
     kind: "bot", name: "Sprouts", state: "failed", steps: undefined, step: undefined,
-    line: "Couldn't turn on DM copies", detail: 'Set "homeTeamsDm": true in config.json',
+    line: "Couldn't start the Teams bot", detail: 'Check teams.json',
   })]);
-  const el = (): HTMLElement => box.querySelector<HTMLElement>('.bean-bubble[data-id="sprouts:home-dm"]')!;
+  const el = (): HTMLElement => box.querySelector<HTMLElement>('.bean-bubble[data-id="bot:failed"]')!;
   expect(el().getAttribute("aria-expanded")).toBe("false");
-  open("sprouts:home-dm");
+  open("bot:failed");
   expect(el().getAttribute("aria-expanded")).toBe("true");
-  expect(el().querySelector(".bean-bubble-note")?.textContent).toBe('Set "homeTeamsDm": true in config.json');
+  expect(el().querySelector(".bean-bubble-note")?.textContent).toBe('Check teams.json');
 });
 
 describe("liveBadgeAgent", () => {

@@ -14,23 +14,24 @@ import { loadModelMemory, saveModelMemory } from "../model-memory.js";
 import { saveNoteImage } from "../note-images.js";
 import { archiveNote, restoreNoteOutcome, saveNote, searchNotes } from "../note-store.js";
 import { makeOpenAIEmbed, makeOpenAIImageGen } from "../openai-chat.js";
-import { enqueueOutbox } from "../outbox.js";
+import { enqueueOutbox, outboxErrorLine } from "../outbox.js";
 import { loadPersona } from "../persona-store.js";
 import { loadProjects } from "../project-registry.js";
 import { createRoutine, isArchived, loadRoutines, memberTodoEligible, resolveTodoRoutine, saveRoutine } from "../routine-store.js";
 import { loadLayeredSkills, saveSkill } from "../skill-library.js";
 import { addTodo, cancelPendingTodo, listOpenTodos, pendingTodoCount, queueTodoDispatch } from "../todo-store.js";
+import { reachableHomeDms, sinkRecipients } from "../watch-io.js";
 import type { BeanConfig } from "../types.js";
 import { parentActivitySink } from "./activity.js";
 import type { TeamsBotDeps } from "./bot.js";
 import { ConversationCatalog, ownerSubjectIds } from "./catalog.js";
 import { makeChatter } from "./chatter.js";
 import { makeAway } from "./away.js";
+import { quoteBlock, quoteWithReply } from "./quote-block.js";
 import { NoteArchiveProposalStore } from "./note-archive-proposals.js";
 import { NoteProposalStore } from "./note-proposals.js";
 import { RoutineProposalStore } from "./routine-proposals.js";
 import { SendProposalStore } from "./send-proposals.js";
-import { readHomeDms } from "./sprout-bridge.js";
 import { SkillProposalStore } from "./skill-proposals.js";
 import { TodoProposalStore } from "./todo-proposals.js";
 
@@ -47,7 +48,7 @@ export type SharedBotDeps = Pick<TeamsBotDeps,
   | "skillProposals" | "saveSkill"
   | "appendMemories" | "deleteMemories" | "shareMemory" | "autoMemoryEnabled"
   | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "imageGen"
-  | "catalog" | "mainLog" | "chatter" | "away" | "reminders" | "send"
+  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send"
 > & {
   routines: Omit<NonNullable<TeamsBotDeps["routines"]>, "recipients" | "sprouts">;
 };
@@ -118,6 +119,16 @@ export function sharedBotDeps(opts: {
     catalog: new ConversationCatalog(db, transport),
     // Read per use: the cutover (#999) switches a running bot over with no restart.
     mainLog: { surface: transport, cutover: () => mainCutover(db) },
+    // Cross-DM mirror (#1188): the other bot's owner DM, when sinkRecipients can reach it. No
+    // `channel` (that bot resolves its own owner), no `context` (the main log holds the turn already).
+    onOwnerExchange: (said, reply) => {
+      const other = transport === "discord" ? "teams" : "discord";
+      const header = { emoji: "📱", label: `You, on ${transport === "discord" ? "Discord" : "Teams"}` };
+      const body = reply ? quoteWithReply(header, said, reply) : quoteBlock(header, said);
+      void sinkRecipients(dir)
+        .then((reach) => (reach[other] ? enqueue({ transport: other, body, mirror: true }) : undefined))
+        .catch((err: unknown) => console.error(`bean: cross-DM mirror to ${other} failed:`, outboxErrorLine(err)));
+    },
     chatter: makeChatter({ dbPath: db, surface: transport }),
     away: makeAway({ dbPath: db, surface: transport }),
     // Fired by the desktop app's reminder loop into the outbox; each bot's drain delivers them.
@@ -137,7 +148,7 @@ export function sharedBotDeps(opts: {
       // No channel = the owner's DM.
       notifyOwner: async (body) => { await enqueue({ transport, body }); },
       destinations: () => listDestinations(db, transport),
-      homeDms: () => readHomeDms(dir),
+      homeDms: () => reachableHomeDms(dir),
       proposals: new RoutineProposalStore(),
     },
   };

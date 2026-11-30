@@ -25,9 +25,12 @@ export type DeskResume = { type: "desk-resume"; requestId: string; conversationI
 /** App → bot (#695): open a thread in a Discord channel and carry a desktop chat into it. Plain
  * chat carries `tail` (the recent turns, quoted as context; `count` = how many) and agent mode
  * carries the CLI session to move over. The owner is never named — it is the bot's config owner. */
-export type DeskContinueBody =
+/** `lastAsk` / `lastFinal` (#1189): the owner's last ask and the last finished reply, posted in the
+ * thread as a visible excerpt (never fed to the CLI). Each at most `MAX_EXCERPT_FIELD`. */
+export type DeskExcerpt = { lastAsk?: string; lastFinal?: string };
+export type DeskContinueBody = DeskExcerpt & (
   | { mode: "chat"; channelId: string; title: string; tail: string; count: number }
-  | { mode: "agent"; channelId: string; title: string; sessionId: string };
+  | { mode: "agent"; channelId: string; title: string; sessionId: string });
 export type DeskContinue = { type: "desk-continue"; requestId: string } & DeskContinueBody;
 export type DeskAckResult = { ok: true } | { refused: DeskRefusal };
 /** A desk-continue's answer: the thread it opened, or `partial` = the thread exists but a later step
@@ -47,6 +50,8 @@ export const MAX_CONTINUE_TITLE = 100;
 /** The carried tail: host's CARRY_CHARS plus its summary and separator lines. */
 export const MAX_CONTINUE_TAIL = 42_000;
 const MAX_CONTINUE_COUNT = 200;
+/** One excerpt field's wire cap; the app trims to it, the bot trims further to its post budget. */
+export const MAX_EXCERPT_FIELD = 4000;
 
 const fields = (v: unknown, type: string): Record<string, unknown> | undefined => {
   if (typeof v !== "object" || v === null) return undefined;
@@ -76,7 +81,14 @@ export function parseDeskContinue(v: unknown): DeskContinue | undefined {
   const o = fields(v, "desk-continue");
   if (!o || !id(o.requestId) || !id(o.channelId)) return undefined;
   if (typeof o.title !== "string" || !o.title.trim() || o.title.length > MAX_CONTINUE_TITLE) return undefined;
-  const base = { type: "desk-continue" as const, requestId: o.requestId, channelId: o.channelId, title: o.title.trim() };
+  const excerpt: DeskExcerpt = {};
+  for (const k of ["lastAsk", "lastFinal"] as const) {
+    const t = o[k];
+    if (t === undefined) continue;
+    if (typeof t !== "string" || t.length > MAX_EXCERPT_FIELD) return undefined;
+    if (t.trim()) excerpt[k] = t;
+  }
+  const base = { type: "desk-continue" as const, requestId: o.requestId, channelId: o.channelId, title: o.title.trim(), ...excerpt };
   if (o.mode === "chat" && o.sessionId === undefined) {
     if (typeof o.tail !== "string" || !o.tail.trim() || o.tail.length > MAX_CONTINUE_TAIL) return undefined;
     if (!Number.isInteger(o.count) || (o.count as number) < 1 || (o.count as number) > MAX_CONTINUE_COUNT) return undefined;

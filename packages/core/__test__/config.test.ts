@@ -75,7 +75,7 @@ test("saveConfig writes only persisted config fields (no beanDir)", async () => 
   const file = join(dir, "config.json");
   await saveConfig(file, { openaiApiKey: "sk-x", model: "m", terminalApp: "" });
   const parsed = JSON.parse(await readFile(file, "utf8"));
-  expect(Object.keys(parsed).sort()).toEqual(["autoMemory", "delegateCli", "disabledClis", "editorApp", "gitEmail", "gitName", "homeDiscordDm", "homeTeamsDm", "imageModel", "model", "openaiApiKey", "systemControls", "terminalApp", "webSearch"]);
+  expect(Object.keys(parsed).sort()).toEqual(["autoMemory", "delegateCli", "disabledClis", "editorApp", "gitEmail", "gitName", "imageModel", "model", "openaiApiKey", "systemControls", "terminalApp", "webSearch"]);
 });
 
 test("loads config and defaults terminalApp to empty string", async () => {
@@ -162,13 +162,16 @@ test("a retired routineDigestContext key (#1066) still loads and is gone after t
   expect(JSON.parse(await readFile(file, "utf8"))).not.toHaveProperty("routineDigestContext");
 });
 
-test("homeDiscordDm/homeTeamsDm (#1067) default off, round-trip, and survive a save that omits them", async () => {
+test("the retired Home DM toggles (#1184) still load, and drop out on the next save", async () => {
   const file = join(dir, "config.json");
+  await writeFile(file, JSON.stringify({ openaiApiKey: "sk-x", model: "m", homeDiscordDm: true, homeTeamsDm: false }), "utf8");
+  const cfg = await loadConfig(file, "/b");
+  expect(cfg.model).toBe("m");
+  expect(cfg).not.toHaveProperty("homeDiscordDm");
   await saveConfig(file, { openaiApiKey: "sk-x", model: "m" });
-  expect(await loadConfig(file, "/b")).toMatchObject({ homeDiscordDm: false, homeTeamsDm: false });
-  await saveConfig(file, { openaiApiKey: "sk-x", model: "m", homeTeamsDm: true });
-  await saveConfig(file, { openaiApiKey: "sk-x", model: "m" });
-  expect(await loadConfig(file, "/b")).toMatchObject({ homeDiscordDm: false, homeTeamsDm: true });
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  expect(saved).not.toHaveProperty("homeDiscordDm");
+  expect(saved).not.toHaveProperty("homeTeamsDm");
 });
 
 test("webSearch defaults off, round-trips, and survives a save that omits it", async () => {

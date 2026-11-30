@@ -21,8 +21,6 @@ export interface RuntimeConfig {
   getDisabledClis: () => string[];
   getWebSearch: () => boolean;
   getAutoMemory: () => boolean;
-  /** Home posts also go to the owner's DM on that bot (#1067), read per delivery. */
-  getHomeDms: () => { discord: boolean; teams: boolean };
   getGitName: () => string;
   getGitEmail: () => string;
   /** The proactivity dial (#1158), live. */
@@ -47,8 +45,6 @@ export function createRuntimeConfig(
   let disabledClis = initial.disabledClis;
   let webSearch = initial.webSearch;
   let autoMemory = initial.autoMemory;
-  let homeDiscordDm = initial.homeDiscordDm;
-  let homeTeamsDm = initial.homeTeamsDm;
   let gitName = initial.gitName;
   let gitEmail = initial.gitEmail;
   let proactivity = initial.proactivity;
@@ -77,7 +73,6 @@ export function createRuntimeConfig(
     getDisabledClis: () => disabledClis,
     getWebSearch: () => webSearch,
     getAutoMemory: () => autoMemory,
-    getHomeDms: () => ({ discord: homeDiscordDm, teams: homeTeamsDm }),
     getGitName: () => gitName,
     getGitEmail: () => gitEmail,
     getProactivity: () => proactivity,
@@ -91,7 +86,7 @@ export function createRuntimeConfig(
   async function applyNow(patch: ConfigUpdate): Promise<void> {
     const update: ConfigFields = {
       openaiApiKey: apiKey, model, terminalApp, editorApp, delegateCli, systemControls,
-      disabledClis, webSearch, autoMemory, homeDiscordDm, homeTeamsDm, gitName, gitEmail, proactivity,
+      disabledClis, webSearch, autoMemory, gitName, gitEmail, proactivity,
     };
     for (const [k, v] of Object.entries(patch)) if (v !== undefined && Object.hasOwn(update, k)) (update as unknown as Record<string, unknown>)[k] = v;
     const nextConverseClient = update.openaiApiKey ? deps.makeConverse(update.openaiApiKey) : null;
@@ -106,8 +101,6 @@ export function createRuntimeConfig(
     disabledClis = update.disabledClis;
     webSearch = update.webSearch;
     autoMemory = update.autoMemory;
-    homeDiscordDm = update.homeDiscordDm;
-    homeTeamsDm = update.homeTeamsDm;
     gitName = update.gitName;
     gitEmail = update.gitEmail;
     proactivity = update.proactivity;
