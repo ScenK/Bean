@@ -479,8 +479,9 @@ app.whenReady().then(async () => {
     const noCore = !host && !remote && !SHELL_ONLY_KINDS.includes(requested);
     const kind = noCore ? "cores" : requested;
     const payload = noCore ? undefined : requestedPayload;
-    const droppedUrl = typeof payload === "string" || Array.isArray(payload) ? payload : undefined;
-    const target = typeof payload === "object" && !Array.isArray(payload) && kind === "dashboard" ? payload : undefined;
+    // A chat payload is a ChatDrop by now (openComponentPayload checks it per kind).
+    const droppedUrl = kind === "chat" ? payload as ChatDrop | undefined : undefined;
+    const target = kind === "dashboard" ? payload as DashboardTarget | undefined : undefined;
     const existing = componentWindows.get(kind);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();

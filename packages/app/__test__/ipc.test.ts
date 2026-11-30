@@ -410,6 +410,19 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("dashboard", [img])).toBeUndefined();
   });
 
+  test("openComponent chat payload accepts a skill drop, rejects malformed ones", () => {
+    expect(openComponentPayload("chat", { kind: "skill", skill: "deploy" })).toEqual({ kind: "skill", skill: "deploy" });
+    expect(openComponentPayload("chat", { kind: "skill", skill: "deploy", param: "https://x.test", extra: 1 }))
+      .toEqual({ kind: "skill", skill: "deploy", param: "https://x.test" });
+    expect(openComponentPayload("chat", { kind: "skill", skill: "" })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "skill", skill: "  " })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "skill", skill: 1 })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "skill", skill: "deploy", param: 1 })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "note", skill: "deploy" })).toBeUndefined();
+    expect(openComponentPayload("chat", null)).toBeUndefined();
+    expect(openComponentPayload("dashboard", { kind: "skill", skill: "deploy" })).toBeUndefined();
+  });
+
   test("a notification click opens the run, the Routines panel, or Chat", () => {
     expect(notificationOpens({ open: "dashboard", target: { routine: "r", startedAt: at } })).toEqual({ kind: "dashboard", target: { routine: "r", startedAt: at } });
     expect(notificationOpens({ open: "dashboard", target: { routine: 1 } })).toEqual({ kind: "dashboard" });

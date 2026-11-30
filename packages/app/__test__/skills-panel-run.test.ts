@@ -1,16 +1,17 @@
-import { expect, test } from "vitest";
-import type { Project, Skill } from "@bean/core";
-import { runForSkill } from "../src/renderer/components/skills/SkillsPanel.js";
+// @vitest-environment jsdom
+import { expect, test, vi } from "vitest";
+import type { Skill } from "@bean/core";
+import { openSkillInChat } from "../src/renderer/components/skills/SkillsPanel.js";
 
-const skill: Skill = { name: "deploy", description: "d", body: "BODY" };
-const p = (name: string, extra: Partial<Project> = {}): Project => ({ name, path: `/p/${name}`, ...extra });
-
-test("Run on an unlinked skill opens the Plan card with no project (scratch), even with projects configured", () => {
-  expect(runForSkill(skill, [p("a"), p("b"), p("c")])).not.toHaveProperty("projectPath");
-  expect(runForSkill(skill, [])).not.toHaveProperty("projectPath");
-});
-
-test("Run on a linked skill picks its project", () => {
-  expect(runForSkill(skill, [p("a"), p("b", { skills: ["deploy"] })]).projectPath).toBe("/p/b");
-  expect(runForSkill(skill, [p("a", { skills: ["other"] }), p("b", { skills: ["deploy"] }), p("c", { skills: ["deploy"] })]).projectPath).toBe("/p/b");
+test("Open in new chat hands the chat the skill by name, whatever its target", async () => {
+  const openComponent = vi.fn(async () => {});
+  (window as unknown as { bean: unknown }).bean = { openComponent };
+  for (const target of ["terminal", "chat"] as const) {
+    const skill: Skill = { name: "Review Code", description: "d", body: "BODY", target };
+    await openSkillInChat(skill);
+  }
+  expect(openComponent.mock.calls).toEqual([
+    ["chat", { kind: "skill", skill: "Review Code" }],
+    ["chat", { kind: "skill", skill: "Review Code" }],
+  ]);
 });

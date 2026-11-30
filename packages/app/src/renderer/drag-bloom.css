@@ -111,26 +111,6 @@
   padding: 2px 6px;
 }
 
-.bean-reading {
-  position: absolute;
-  left: 50%;
-  bottom: 34px;
-  transform: translateX(-50%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font: 12px ui-monospace, monospace;
-  color: var(--bean-text);
-  background: var(--bean-surface);
-  border: 1px solid var(--bean-border);
-  border-radius: 999px;
-  padding: 6px 12px;
-  z-index: 9;
-}
-.bean-reading--open { opacity: 1; }
 .bean-petal-badge--end { position: absolute; top: 10px; right: 10px; }
 
 /* Clip only the list, keeping the capsule and its glow outside the scroll viewport. */

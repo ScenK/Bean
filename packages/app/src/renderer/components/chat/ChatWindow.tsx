@@ -177,9 +177,9 @@ export function ChatWindow() {
     setSyncedShown(undefined);
     const api = shownApi();
     // First, every time: a refusal's own error row makes the chat non-blank, so a later check would miss it.
-    if (api?.draft()) { api.error("Send or clear your draft first, then drop it again — a drop starts its own task chat."); return; }
+    if (api?.draft()) { api.error("Send or clear your draft first, then try again — a drop starts its own task chat."); return; }
     if (!api || (!api.home() && api.blank())) { setDroppedUrl(u); return; }
-    if (api.switching()) { api.error("Bean is still switching chats — drop it again in a moment."); return; }
+    if (api.switching()) { api.error("Bean is still switching chats — try again in a moment."); return; }
     pendingPromptRef.current = undefined; // a pushed prompt whose switch was refused or cancelled
     pendingDropRef.current = u;
     api.open("new");

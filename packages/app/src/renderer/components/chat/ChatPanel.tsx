@@ -20,7 +20,7 @@ import {
 } from "./agent-mode.js";
 import { dividerLabel, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { SECTION_TITLES, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
+import { SECTION_TITLES, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
@@ -560,10 +560,21 @@ export function ChatPanel({
     const el = inputRef.current;
     if (!prefillUrl || !el) return;
     if (Array.isArray(prefillUrl)) { attachDropped(prefillUrl); return; }
-    // A file dropped on the avatar arrives as its path; a URL still goes in.
-    if (!localPaths && !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl)) { setImageError(localPathHint); return; }
+    let text: string;
+    if (typeof prefillUrl === "object") {
+      const pre = skillPrefill(prefillUrl, localPaths);
+      if (!pre) { setImageError(`"${prefillUrl.skill}" has no letters or digits to make a /skill: command from — rename the skill.`); return; }
+      if (pre.refused) setImageError(localPathHint);
+      text = pre.text;
+      // The menu state of an earlier `/` would otherwise take Enter.
+      setSlashText("");
+    } else {
+      // A file dropped on the avatar arrives as its path; a URL still goes in.
+      if (!localPaths && !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl)) { setImageError(localPathHint); return; }
+      text = `${prefillUrl} `;
+    }
     // Prepend so a drop never clobbers whatever the user was already typing.
-    el.value = el.value ? `${prefillUrl} ${el.value}` : `${prefillUrl} `;
+    el.value = `${text}${el.value}`;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
     resizeInput();

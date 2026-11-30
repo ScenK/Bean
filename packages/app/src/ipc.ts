@@ -68,11 +68,17 @@ const isDroppedImage = (v: unknown): v is DroppedImage => {
     && (data === undefined || (typeof data === "string" && data.length === Math.ceil(size / 3) * 4));
 };
 
-/** `openComponent`'s second argument, by kind: a dropped URL or images only for chat, a run target
- * only for the dashboard; anything else is dropped. */
+/** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a run
+ * target only for the dashboard; anything else is dropped. */
 export function openComponentPayload(kind: ComponentKind, payload: unknown): ChatDrop | DashboardTarget | undefined {
   if (kind === "chat") {
     if (typeof payload === "string") return payload;
+    if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
+      const { kind: k, skill, param } = payload as Record<string, unknown>;
+      if (k !== "skill" || typeof skill !== "string" || !skill.trim()) return undefined;
+      if (param === undefined) return { kind: "skill", skill };
+      return typeof param === "string" ? { kind: "skill", skill, param } : undefined;
+    }
     return Array.isArray(payload) && payload.length > 0 && payload.every(isDroppedImage) ? payload : undefined;
   }
   if (kind === "dashboard") return parseDashboardTarget(payload);

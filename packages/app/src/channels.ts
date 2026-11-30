@@ -35,8 +35,11 @@ export interface DashboardTarget { routine: string; startedAt?: string }
 /** An image or PDF file dropped on the avatar, forwarded to chat. `data` (base64) is absent when the
  * avatar didn't read it — unattachable, so the chat only needs type/size to say why. */
 export interface DroppedImage { path: string; mimeType: string; size: number; data?: string }
-/** What a drop on the avatar hands the chat: a path/URL as text, or image/PDF files to attach. */
-export type ChatDrop = string | DroppedImage[];
+/** A skill to open in a new chat as `/skill:<slug> [param] ` in the composer (avatar petal drop, the
+ * Skills panel's Open in new chat). */
+export interface SkillDrop { kind: "skill"; skill: string; param?: string }
+/** What a drop on the avatar hands the chat: a path/URL as text, image/PDF files to attach, or a skill. */
+export type ChatDrop = string | DroppedImage[] | SkillDrop;
 
 export type { ConfigView, ConfigUpdate, CoreUpdateStatus, RemoteUpdateResult } from "@bean/host";
 export interface AppInfo {

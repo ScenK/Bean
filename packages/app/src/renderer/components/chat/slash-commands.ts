@@ -5,6 +5,7 @@ import { skillSection } from "@bean/core/usage-sections";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import type { AgentId } from "../../shared/chat-types.js";
 import { parseSlash } from "./agent-mode.js";
+import type { SkillDrop } from "../../../channels.js";
 
 // The composer's `/` commands — pure, so they test without a DOM. A bare `/name` resolves agents >
 // skills; `/skill:` picks a skill. Names are matched by slug (real skill names are file basenames
@@ -58,8 +59,24 @@ export type SlashResolution =
 const MENU_ORDER: SlashKind[] = ["skill", "agent"];
 export const SECTION_TITLES: Record<SlashKind, string> = { agent: "Switch to", skill: "Skills" };
 
+// Letters and digits of any script, so a CJK name keeps a slug; ASCII slugs are unchanged.
 export const slugify = (name: string): string =>
-  name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  name.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
+
+/** A file on the shell's machine a remote core can't open: Unix `/…`, `~/…`, a Windows drive or UNC
+ * path, a `file:` URL. */
+export const isLocalPath = (s: string): boolean => /^(?:\/|~\/|[a-z]:[\\/]|\\\\|file:)/i.test(s.trim());
+
+/** The composer text a skill drop (avatar petal, Skills panel) opens with: always the qualified
+ * `/skill:<slug>` so an agent alias never takes it, then the param as-is, then a space. On a remote
+ * core a local-path param is left out (`refused`). undefined = the name has no slug to command. */
+export function skillPrefill(drop: SkillDrop, localPaths: boolean): { text: string; refused: boolean } | undefined {
+  const slug = slugify(drop.skill);
+  if (!slug) return undefined;
+  const param = drop.param?.trim();
+  const refused = !!param && !localPaths && isLocalPath(param);
+  return { text: param && !refused ? `/skill:${slug} ${param} ` : `/skill:${slug} `, refused };
+}
 
 /** Every runnable entry for the mode: agents and skills. A skill's caption names where it runs, in one
  * shape: agent mode `→ <Agent>` (any target runs in the live session); Bean mode `→ <CLI> · <project>`
