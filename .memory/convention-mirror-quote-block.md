@@ -19,3 +19,9 @@ outbox message per transport `sinkRecipients` reaches, header "🖥 You, at the 
 turns only (other sources: the reply alone), raw `req.message`, never the log text. No `context`
 and no `channel` — the owner DM's history *is* the main log, so `context` would double the row.
 Incognito and non-Home chats never mirror; enqueue failures are logged, never fail the turn.
+
+Card outcomes and live finals (#1187) ride the shell's keyed delta / save as `KeyedTurn.display`:
+the DM text (a live final in full under `**<agent>**`, a card's record line; none while a card is
+`pending`, none on typed turns or Bean's replies — those mirror above). `checkKeyedTurns` keeps it
+only as a string ≤ `MAX_DISPLAY_CHARS` (else drops it; the turn still lands); it never reaches the
+log. `appendDelta` returns the displays of newly stored turns, so a re-sent key mirrors nothing.

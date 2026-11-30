@@ -23,7 +23,7 @@ import {
 } from "@bean/core";
 import { buildActionTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
-import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler } from "./chat.js";
+import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
 import { createDelegateTasks, resolvedPathSpawnFn } from "./delegate-tasks.js";
@@ -499,6 +499,7 @@ export async function createHost(deps: HostDeps) {
   const proactivity = (): Promise<Proactivity> => Promise.resolve(runtime.getProactivity());
   // The main conversation's log (#997): read per request, so the cutover (#999) switches it on live.
   let mainStore: ConversationStore | undefined;
+  const homeMirror: HomeMirror = { reach: () => sinkRecipients(dir), enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID) };
   const mainLog = (): ConversationStore | undefined => {
     if (!mainCutover(db)) return undefined;
     return (mainStore ??= new ConversationStore(db));
@@ -507,7 +508,7 @@ export async function createHost(deps: HostDeps) {
     ...paths,
     // `threads` is built just below; a turn only runs after both exist.
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
-    mirror: { reach: () => sinkRecipients(dir), enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID) },
+    mirror: homeMirror,
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
     seedTool: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
@@ -551,6 +552,7 @@ export async function createHost(deps: HostDeps) {
     dbFile: db, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
     renameDesktopChatGroup, listDesktopChats, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
+    mirror: homeMirror,
     onDrained: () => homeBubble?.refresh(),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
   });

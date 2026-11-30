@@ -23,21 +23,28 @@ export function mainCutover(file: string): boolean {
 export const CHAT_GAP_MS = 3 * 60 * 60 * 1000;
 
 /** A desktop turn for the main log: `key` is the renderer's stable item id (plus a card's state), so
- * a re-sent delta appends once. Posts and pulled DM rows never ride as one. */
-export interface KeyedTurn { key: string; role: "user" | "assistant"; content: string }
+ * a re-sent delta appends once. Posts and pulled DM rows never ride as one. `display` (#1187) is what
+ * the owner's DMs show when the turn is newly stored (a live final in full, a card's outcome line) —
+ * never written to model history. */
+export interface KeyedTurn { key: string; role: "user" | "assistant"; content: string; display?: string }
 
 // A card key carries its record line (catalog names only), so this is roomy.
 const MAX_KEY = 1000;
+/** A `display` past this is dropped (the turn still lands); the DM senders chunk anything shorter. */
+export const MAX_DISPLAY_CHARS = 20_000;
 
 /** A shell's delta, checked: an array (else throws) of keyed user/assistant turns. A malformed entry
- * or an over-long key is dropped, not fatal — one bad card line must not stop Home from saving. */
+ * or an over-long key is dropped, not fatal — one bad card line must not stop Home from saving. A
+ * non-string, empty or oversized `display` is dropped alone. */
 export function checkKeyedTurns(v: unknown): KeyedTurn[] {
   if (v === undefined) return [];
   if (!Array.isArray(v)) throw new Error("malformed chat turns");
   return v.flatMap((t): KeyedTurn[] => {
     const o = t as Partial<KeyedTurn> | null;
-    return o && typeof o.key === "string" && o.key && o.key.length <= MAX_KEY && typeof o.content === "string"
-      && (o.role === "user" || o.role === "assistant") ? [{ key: o.key, role: o.role, content: o.content }] : [];
+    if (!(o && typeof o.key === "string" && o.key && o.key.length <= MAX_KEY && typeof o.content === "string"
+      && (o.role === "user" || o.role === "assistant"))) return [];
+    const display = typeof o.display === "string" && o.display.trim() && o.display.length <= MAX_DISPLAY_CHARS ? o.display : undefined;
+    return [{ key: o.key, role: o.role, content: o.content, ...(display ? { display } : {}) }];
   });
 }
 
