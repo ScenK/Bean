@@ -1,6 +1,6 @@
 import { ChannelType, PermissionFlagsBits, ThreadAutoArchiveDuration } from "discord.js";
 import { expect, test } from "vitest";
-import { openContinueThread, ownerOnly } from "../src/desk-continue.js";
+import { openContinueThread, ownerOnly, quietPost } from "../src/desk-continue.js";
 
 const me = { id: "bot" };
 const home = (type: ChannelType, perms: bigint[]) => {
@@ -38,4 +38,11 @@ test("no fallback: a non-text channel or a missing permission throws without cre
 test("the first post may ping the owner only, whatever the text holds", () => {
   expect(ownerOnly("u1", "<@u1> hi @everyone <@u2> <@&r1>"))
     .toEqual({ content: "<@u1> hi @everyone <@u2> <@&r1>", allowedMentions: { users: ["u1"] } });
+});
+
+test("the continue excerpt is sent with no mention parsed and no buzz (#1189)", async () => {
+  const sent: object[] = [];
+  await quietPost(async (o) => { sent.push(o); return { id: "m1" }; }, { record: () => {} })("> 🖥 **Scen**\n> ping <@u2>");
+  expect(sent).toEqual([expect.objectContaining({ content: "> 🖥 **Scen**\n> ping <@u2>", allowedMentions: { parse: [] } })]);
+  expect(sent[0]).toHaveProperty("flags");
 });

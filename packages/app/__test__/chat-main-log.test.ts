@@ -20,4 +20,21 @@ describe("keyedTurns", () => {
     const saved = keyedTurns([{ ...items[2], state: "saved" } as ChatItem]);
     expect(saved[0]!.key).not.toBe(out[2]!.key);
   });
+
+  it("#1187: a live final carries its full text as `display`; a settled card its outcome line; pending cards and Bean's turns none", () => {
+    const long = "y".repeat(5000);
+    const out = keyedTurns([
+      { kind: "user", id: "u1", text: "hi", source: "typed" },
+      { kind: "reply", id: "r1", text: "hello" },
+      { kind: "reply", id: "r2", text: ` ${long} `, agent: "claude" },
+      { kind: "reply", id: "r3", text: "partial", agent: "claude", streaming: true },
+      { kind: "note", id: "n1", note: { title: "T", body: "B" }, state: "pending" },
+      { kind: "note", id: "n2", note: { title: "T", body: "B" }, state: "saved" },
+    ] as ChatItem[]);
+    expect(out.map((t) => t.display)).toEqual([undefined, undefined, `**Claude Code**\n${long}`, undefined, "[card: note — saved]"]);
+    expect(out[2]!.content.length).toBeLessThan(long.length); // the model view stays capped
+    const huge = keyedTurns([{ kind: "reply", id: "r4", text: "z".repeat(30_000), agent: "codex" } as ChatItem]);
+    expect(huge[0]!.display!.length).toBe(20_000);
+    expect(huge[0]!.display).toMatch(/…\(full text on your Mac\)$/);
+  });
 });

@@ -76,10 +76,13 @@ export interface ChatHandlerDeps {
   seedTool?: (mountId: string | undefined) => ActionTool | undefined;
   /** Mirrors a Home turn newly on the main log into every reachable owner DM (#1186): core
    * `sinkRecipients` (0 / absent = not reachable) and this core's own outbox. */
-  mirror?: {
-    reach: () => Promise<{ discord?: number; teams?: number }>;
-    enqueue: (msg: Omit<OutboxMessage, "id" | "createdAt">) => Promise<string>;
-  };
+  mirror?: HomeMirror;
+}
+
+/** Core `sinkRecipients` (0 / absent = not reachable) and this core's own outbox (#1186). */
+export interface HomeMirror {
+  reach: () => Promise<{ discord?: number; teams?: number }>;
+  enqueue: (msg: Omit<OutboxMessage, "id" | "createdAt">) => Promise<string>;
 }
 
 /** How a Home exchange reads in an owner DM (#1186): the owner's typed words quoted (images as a
@@ -91,7 +94,7 @@ export function homeMirrorBody(said: string | undefined, reply: string | undefin
   return reply || undefined;
 }
 
-async function mirrorToDms(mirror: NonNullable<ChatHandlerDeps["mirror"]>, body: string): Promise<void> {
+async function mirrorToDms(mirror: HomeMirror, body: string): Promise<void> {
   try {
     const reach = await mirror.reach();
     for (const transport of ["discord", "teams"] as const) {
@@ -106,11 +109,17 @@ async function mirrorToDms(mirror: NonNullable<ChatHandlerDeps["mirror"]>, body:
   }
 }
 
-/** Appends a shell's keyed turns to the main log; a key already there appends nothing. */
-function appendDelta(log: ConversationStore, turns: readonly KeyedTurn[]): void {
-  for (const t of turns) {
-    log.append(MAIN_CONVERSATION_ID, { role: t.role, content: t.content }, { surface: "desktop", turnKey: desktopTurnKey(t.key) });
-  }
+/** Appends a shell's keyed turns to the main log; a key already there appends nothing. Returns the
+ * `display` of each newly stored turn (#1187), in order — what the owner's DMs mirror, exactly once. */
+function appendDelta(log: ConversationStore, turns: readonly KeyedTurn[]): string[] {
+  return turns.flatMap((t) => {
+    const fresh = log.append(MAIN_CONVERSATION_ID, { role: t.role, content: t.content }, { surface: "desktop", turnKey: desktopTurnKey(t.key) });
+    return fresh && t.display ? [t.display] : [];
+  });
+}
+
+async function mirrorAll(mirror: HomeMirror | undefined, bodies: readonly string[]): Promise<void> {
+  if (mirror) for (const body of bodies) await mirrorToDms(mirror, body);
 }
 
 /** The chat's live task grant as converse() is offered it (chat-sessions); the name is looked up here. */
@@ -187,7 +196,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       const delta = checkKeyedTurns(req.delta);
       const last = log.lastTurnAt(MAIN_CONVERSATION_ID);
       if (last !== undefined && arrived.getTime() - Date.parse(last) >= CHAT_GAP_MS) gapMarker = gapMarkerLine(arrived);
-      appendDelta(log, delta);
+      const shown = appendDelta(log, delta);
+      if (req.incognito !== true) await mirrorAll(deps.mirror, shown);
       // The desktop budget (#975) on the log, before the model sees it (core boundMainLog).
       history = await boundMainLog(log, { chat: deps.converse, model: deps.getModel() }, signal);
     } else {
@@ -386,6 +396,8 @@ export interface ChatThreadHandlerDeps {
   mainLog?: () => ConversationStore | undefined;
   /** A save drained Home posts (#961): the host recounts its bubble. */
   onDrained?: () => void;
+  /** Mirrors a saved card outcome / live final newly on the main log into the owner DMs (#1187). */
+  mirror?: HomeMirror;
   /** The persona's name: the main conversation's title (#1001) and the cutover's status line (#1000). */
   personaName?: () => string;
   now?: () => Date;
@@ -552,7 +564,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const at = now();
       const noteSlug = opts.keepNote ? deps.getDesktopChat(deps.dbFile, o.id)?.noteSlug ?? null : o.noteSlug ?? null;
       const chat = { id: o.id, title: o.title, itemsJson, noteSlug };
-      if (log) appendDelta(log, turns);
+      // The save stays synchronous; mirrorToDms logs its own failures, never throws.
+      if (log) void mirrorAll(deps.mirror, appendDelta(log, turns));
       // Home posts (#960) drain with the save that holds them: the `post` items in this transcript
       // whose ids were handed to this chat with this thread — never another chat's, never a guess.
       const mine = handed.get(key);

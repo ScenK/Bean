@@ -50,7 +50,7 @@ import type { ConversationStore } from "./conversation.js";
 import type { ChatopsSurface, ConversationCatalog, ConversationPlace } from "./catalog.js";
 import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
 import { MAX_DESK_TEXT, type DeskAckResult, type DeskContinueBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
-import { quoteBlock } from "./quote-block.js";
+import { deskExcerpt, quoteBlock } from "./quote-block.js";
 import { boundMainLog, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
 import type { NoteProposalStore } from "./note-proposals.js";
@@ -245,6 +245,10 @@ export interface TeamsBotDeps {
    * real 1:1 DM keeps its model history in the main conversation's log, tagged `surface`. Absent =
    * never (every DM keeps its own history). */
   mainLog?: { surface: ChatopsSurface; cutover: () => boolean };
+  /** Cross-DM mirror (#1188): an owner `direct` turn on the main log and Bean's reply to it (`""` =
+   * no reply to show), paired in the invocation that answered it — never re-read from history. The
+   * dep copies it into the other surface's owner DM and owns its errors (fire and forget). */
+  onOwnerExchange?: (said: string, reply: string) => void;
   cards: CardBuilders;
   /** Gates the system_control action tool, same as main.ts's desktop wiring. */
   systemControlsEnabled: () => boolean;
@@ -450,13 +454,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * fallback — a failure refuses `thread-failed` with nothing written) and returns its effects and
    * the owner's mention. The thread is catalogued as the configured owner's, a plain chat's tail is
    * saved once as a framed user-role turn (no memory capture), and a first post mentions the owner.
+   * The request's `lastAsk` / `lastFinal` (#1189) follow as a quoted excerpt through `quiet` (no
+   * mention parsed) — before any session starts, never sent to the CLI; a failed excerpt only logs.
    * Agent mode (#696) moves an idle desktop CLI session in: a `delegate_runs` row for this surface
    * makes the thread its only owner, then it resumes restricted to the owner under a kept live card.
    * `ack` once: ok + threadId, `partial` + threadId when a step after the thread failed (the reason
    * is posted there; never a fresh session), or a refusal. */
   onDeskContinue: (
     req: DeskContinueBody,
-    openThread: (ownerId: string) => Promise<{ threadId: string; fx: BotEffects; mention: string }>,
+    openThread: (ownerId: string) => Promise<{ threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void> }>,
     ack: (r: DeskContinueResult) => void,
   ) => Promise<void>;
 } {
@@ -1449,7 +1455,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // `partial` — never a fresh session; once moved, recovery is the thread's Continue live.
   async function moveDeskSession(
     catalog: ConversationCatalog, run: DelegateRunRow & { cli: LiveCli },
-    t: { threadId: string; title: string; ownerId: string; fx: BotEffects; mention: string },
+    t: { threadId: string; title: string; ownerId: string; fx: BotEffects; mention: string; excerpt: () => Promise<void> },
   ): Promise<DeskContinueResult> {
     const { threadId, ownerId, fx } = t;
     const place: ConversationPlace = { kind: "thread", title: t.title };
@@ -1465,6 +1471,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     } catch (err) {
       return partial(stays, err);
     }
+    await t.excerpt();
     // One owner at a time: this surface's row becomes the session's newest, so the desktop's
     // lookup refuses it and a plain (chatops) lookup resolves it here. The desktop check is redone
     // right before the write with no await between, so a concurrent move of the same session
@@ -2533,16 +2540,26 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         if (!liveClis().includes(found.run.cli)) return ack({ refused: "cli-missing" });
         run = { ...found.run, cli: found.run.cli };
       }
-      let thread: { threadId: string; fx: BotEffects; mention: string };
+      let thread: { threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void> };
       try {
         thread = await openThread(ownerId);
       } catch (err) {
         console.warn("bean: desk continue thread failed:", err instanceof Error ? err.name : "error");
         return ack({ refused: "thread-failed" });
       }
-      const { threadId, fx, mention } = thread;
+      const { threadId, fx, mention, quiet } = thread;
+      // The last exchange (#1189), its own message after the header: a failure here costs only the excerpt.
+      const excerpt = async (): Promise<void> => {
+        try {
+          const finalBy = run ? run.cli : (await deps.loadPersona().catch(() => undefined))?.name || "Bean";
+          const text = deskExcerpt(req, deps.roles.ownerName, finalBy);
+          if (text) await quiet(text);
+        } catch (err) {
+          console.warn("bean: desk continue excerpt failed:", err instanceof Error ? err.name : "error");
+        }
+      };
       // `run` is always set in agent mode (checked above).
-      if (req.mode === "agent") return ack(run ? await moveDeskSession(catalog, run, { threadId, title: req.title, ownerId, fx, mention }) : { partial: true, threadId });
+      if (req.mode === "agent") return ack(run ? await moveDeskSession(catalog, run, { threadId, title: req.title, ownerId, fx, mention, excerpt }) : { partial: true, threadId });
       try {
         catalog.upsert({ conversationId: threadId, place: { kind: "thread", title: req.title }, ownerId });
         deps.conversations.append(threadId, { role: "user", content: formatCarriedBlock(req.tail, req.count) });
@@ -2552,6 +2569,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         console.warn("bean: desk continue step failed:", err instanceof Error ? err.name : "error");
         return ack({ partial: true, threadId });
       }
+      await excerpt();
       ack({ ok: true, threadId });
     },
 
@@ -2844,6 +2862,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           appendHistory(msg.conversationId, { role: "assistant", content: reply }, hid);
           // The owner talking to Bean while away here: a reminder, kept out of history.
           await fx.reply(isOwner && deps.away?.get().on ? `${reply}\n\n${awayReminder(deps.away)}` : reply);
+        }
+        // The owner's main-log exchange shows in the other owner DM too (#1188). Ambient / replied-to
+        // blocks, the away reminder and a card's lead-in (v1: its card isn't mirrored) stay here.
+        if (ownerDm && hid === MAIN_CONVERSATION_ID && deps.mainLog) {
+          const where = deps.mainLog.surface === "teams" ? "Teams" : "Discord";
+          const said = [msg.text, ...(msg.images?.length ? [`🖼 image (in ${where})`] : [])].filter((l) => l.trim()).join("\n");
+          if (said) deps.onOwnerExchange?.(said, reply === CARD_LEAD ? "" : reply);
         }
         // Drains (splices) the collector so a later pass — the chat-target follow-up below
         // shares this same tool instance — never re-sends already-delivered images.
