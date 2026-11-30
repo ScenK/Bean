@@ -745,7 +745,8 @@ test("chat history: a full Home opens, scrolls and saves in time; a long-running
     const shown = chat.locator(".bean-chat:not([hidden])");
     let t = Date.now();
     await chat.locator(".bean-chat-sidebar-home .bean-chat-sidebar-open").click();
-    await expect(shown.locator(".bean-bubble").last()).toContainText("499:");
+    // Same 15 s as the openMs ceiling below: a slow runner takes >5 s to render the 2 MB Home (#1202).
+    await expect(shown.locator(".bean-bubble").last()).toContainText("499:", { timeout: 15_000 });
     timings.openMs = Date.now() - t;
     // 20 jumps top to bottom, one frame each: the mean frame time.
     const scrollFrameMs = (): Promise<number> => chat.evaluate(async () => {
