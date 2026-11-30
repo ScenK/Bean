@@ -35,8 +35,6 @@ export interface ChatHandlerDeps {
   delegateAvailable?: () => boolean;
   /** Offer propose_live_session (the hand-off card) to this chat — per request, by sender + mount. */
   liveSessionAvailable?: (clientId: ClientId, mountId: string) => boolean;
-  /** Whether this chat's client can take a Terminal.app hand-off (core `runAvailable`); default yes. */
-  runAvailable?: (clientId: ClientId) => boolean;
   /** Config `webSearch`, read per chat request so a Settings toggle applies without restart. */
   webSearch?: () => boolean;
   /** Its scratch workspace hosts delegates that aren't about a project (main.ts creates it). */
@@ -200,7 +198,6 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       todoRoutines,
       sproutCatalog: deps.sproutFacts ? routines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],
       webSearch: deps.webSearch?.() ?? false,
-      runAvailable: clientId === undefined || (deps.runAvailable?.(clientId) ?? true),
       sendAvailable: deps.proposeSend !== undefined,
       ...(drafts ? { routineAuthoring: drafts.authoring(allRoutines) } : {}),
       ...(active ? { activeSession: {

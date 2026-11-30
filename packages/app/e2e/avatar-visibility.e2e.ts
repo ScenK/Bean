@@ -96,9 +96,9 @@ test("long drag lists scroll and dropping selects the visible skill after scroll
     const last = page.locator("#bean-drag-bloom .bean-petal").last();
     const skill = await last.locator(".bean-petal-name").textContent();
     await app.evaluate(({ ipcMain }) => {
-      ipcMain.removeHandler("bean:plan-drop");
-      // Never resolves: the test only needs the picked skill, not the plan window.
-      ipcMain.handle("bean:plan-drop", (_e, name) => { (globalThis as any).pickedSkill = name; return new Promise(() => {}); });
+      ipcMain.removeHandler("bean:open-component");
+      // The test only needs what the petal hands the chat, not the chat window.
+      ipcMain.handle("bean:open-component", (_e, kind, payload) => { (globalThis as any).opened = { kind, payload }; });
     });
     await last.evaluate((el) => {
       const rect = el.getBoundingClientRect();
@@ -107,7 +107,8 @@ test("long drag lists scroll and dropping selects the visible skill after scroll
       el.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: rect.x + rect.width / 2,
         clientY: rect.y + rect.height / 2, dataTransfer }));
     });
-    await expect.poll(() => app.evaluate(() => (globalThis as any).pickedSkill)).toBe(skill);
+    await expect.poll(() => app.evaluate(() => (globalThis as any).opened))
+      .toEqual({ kind: "chat", payload: { kind: "skill", skill, param: "https://example.com" } });
   } finally { await app.close(); await home.cleanup(); }
 });
 

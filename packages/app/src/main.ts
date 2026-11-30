@@ -18,9 +18,9 @@ import {
   scratchDir, outboxDir, claimOutbox, ackOutbox,
   listChatopsConversations, chatopsConversationTurns, loadChatopsOwners, listDestinations,
 } from "@bean/core";
-import type { RouteSuggestion, Transport } from "@bean/core";
+import type { Transport } from "@bean/core";
 import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./windows.js";
-import { registerIpc, registerShellIpc, buildPlanStore, buildDroppedUrlStore, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload } from "./ipc.js";
+import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload } from "./ipc.js";
 import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, saveCoreChoice, sshArgs, type CoreChoice } from "./core-store.js";
@@ -466,7 +466,7 @@ app.whenReady().then(async () => {
     }, () => resolve("kept")));
   };
   const coreStatus = (): CoreStatus => (remote ? remote.status() : host ? { kind: "local" } : { kind: "none" });
-  // Same drop-race fix as planStore below: a URL dropped on the avatar can reach a chat window
+  // Drop-race fix: a URL dropped on the avatar can reach a chat window
   // whose renderer hasn't mounted (and subscribed to componentDroppedUrl) yet, silently losing
   // the push. droppedUrlStore.get() is stashed alongside every push so the renderer can pull it
   // on mount instead.
@@ -479,8 +479,9 @@ app.whenReady().then(async () => {
     const noCore = !host && !remote && !SHELL_ONLY_KINDS.includes(requested);
     const kind = noCore ? "cores" : requested;
     const payload = noCore ? undefined : requestedPayload;
-    const droppedUrl = typeof payload === "string" || Array.isArray(payload) ? payload : undefined;
-    const target = typeof payload === "object" && !Array.isArray(payload) && kind === "dashboard" ? payload : undefined;
+    // A chat payload is a ChatDrop by now (openComponentPayload checks it per kind).
+    const droppedUrl = kind === "chat" ? payload as ChatDrop | undefined : undefined;
+    const target = kind === "dashboard" ? payload as DashboardTarget | undefined : undefined;
     const existing = componentWindows.get(kind);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
@@ -572,20 +573,8 @@ app.whenReady().then(async () => {
     openComponent("chat");
     push.send(mountId, IPC.showChatMount, mountId);
   });
-  // "Run skill" (Skills panel) is the only caller of window.bean.proposeRun() — it opens the
-  // single-purpose Plan popup (just the proposal card), not the multi-turn Chat window.
-  // The plan is both stored (pulled by the fresh window on mount — race-proof) and pushed
-  // (updates an already-open window). See buildPlanStore for why the pull path exists.
-  const planStore = buildPlanStore();
-  const proposeRun = (suggestion: RouteSuggestion): void => {
-    planStore.set(suggestion);
-    openComponent("plan");
-    const plan = componentWindows.get("plan");
-    if (plan) sendToWindow(plan, IPC.proposeRun, suggestion);
-  };
-
   // Chat-target skill runs: stash the composed prompt (pull-on-mount, same race fix as
-  // planStore) and open/focus the chat window; an already-mounted chat also gets the push.
+  // droppedUrlStore) and open/focus the chat window; an already-mounted chat also gets the push.
   const chatPromptStore = buildChatPromptStore();
   const interruptedRunStore = buildInterruptedRunStore();
   const pendingUpdateStore = buildPendingUpdateStore();
@@ -841,12 +830,11 @@ app.whenReady().then(async () => {
       pendingUpdateStore,
       cleanupExtractedBundle: (extractedAppPath: string) => cleanupExtractedBundle(extractedAppPath),
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
-      getCurrentTheme, setCurrentTheme, proposeRun,
+      getCurrentTheme, setCurrentTheme,
       // Opening chat from the avatar always lands on the main conversation (#1001); a drop still opens its chat.
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined ? openChatHome() : openComponent(kind, payload)),
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
-      getPendingPlan: planStore.get,
       getPendingDroppedUrl: droppedUrlStore.get,
       getPendingDashboardTarget: () => { const t = pendingDashboardTarget; pendingDashboardTarget = undefined; return t; },
       runInChat,

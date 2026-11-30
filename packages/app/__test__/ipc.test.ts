@@ -1,9 +1,8 @@
 import { describe, expect, it, test, vi } from "vitest";
 import {
-  buildThemeHandlers, buildLaunchHandler, buildPlanStore, buildDroppedUrlStore, buildChatPromptStore,
+  buildThemeHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
   buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, openComponentPayload, notificationOpens,
 } from "../src/ipc.js";
-import type { RouteSuggestion } from "@bean/core";
 import type { LaunchSpawnFn } from "@bean/core";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -58,24 +57,7 @@ test("launch handler forwards getTerminalApp() into launchInTerminal's terminalA
   expect(spawnLaunch).toHaveBeenCalledWith("open", expect.arrayContaining(["-a", "/Applications/Warp.app"]));
 });
 
-test("plan store lets a late subscriber pull the pending plan (drop race fix)", () => {
-  const store = buildPlanStore();
-  const run: RouteSuggestion = { skillName: "review-code", projectPath: "/work/api", composedPrompt: "go", confidence: 0 };
-
-  // No plan proposed yet: a window that opens first sees nothing.
-  expect(store.get()).toBeUndefined();
-
-  // main stores the plan the instant it's computed, before the fresh window's
-  // renderer has even loaded — the exact timing that used to drop the push message.
-  store.set(run);
-
-  // The renderer mounts later and pulls it: no race, it's there.
-  expect(store.get()).toBe(run);
-  // Consumed once so a reopened plan window can't replay a stale proposal.
-  expect(store.get()).toBeUndefined();
-});
-
-test("dropped-url store lets a late subscriber pull the pending drop (same drop-race fix as the plan store)", () => {
+test("dropped-url store lets a late subscriber pull the pending drop (drop race fix)", () => {
   const store = buildDroppedUrlStore();
 
   // No drop yet: a window that opens first sees nothing.
@@ -408,6 +390,19 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("chat", [{ ...img, size: "3" }])).toBeUndefined();
     expect(openComponentPayload("chat", [{ ...img, data: 1 }])).toBeUndefined();
     expect(openComponentPayload("dashboard", [img])).toBeUndefined();
+  });
+
+  test("openComponent chat payload accepts a skill drop, rejects malformed ones", () => {
+    expect(openComponentPayload("chat", { kind: "skill", skill: "deploy" })).toEqual({ kind: "skill", skill: "deploy" });
+    expect(openComponentPayload("chat", { kind: "skill", skill: "deploy", param: "https://x.test", extra: 1 }))
+      .toEqual({ kind: "skill", skill: "deploy", param: "https://x.test" });
+    expect(openComponentPayload("chat", { kind: "skill", skill: "" })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "skill", skill: "  " })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "skill", skill: 1 })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "skill", skill: "deploy", param: 1 })).toBeUndefined();
+    expect(openComponentPayload("chat", { kind: "note", skill: "deploy" })).toBeUndefined();
+    expect(openComponentPayload("chat", null)).toBeUndefined();
+    expect(openComponentPayload("dashboard", { kind: "skill", skill: "deploy" })).toBeUndefined();
   });
 
   test("a notification click opens the run, the Routines panel, or Chat", () => {

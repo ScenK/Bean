@@ -549,8 +549,6 @@ export async function createHost(deps: HostDeps) {
     liveSessionAvailable: (clientId, mountId) => isChatClient(clientId)
       && enabledClis().some(isLiveCli) && liveTasks.canStart({ clientId, mountId }),
     webSearch: () => runtime.getWebSearch(),
-    // A remote shell has no Terminal.app of ours to hand off to (#812): terminal skills become delegates.
-    runAvailable: (clientId) => !attachments.isClient(clientId),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
     homeDms: () => runtime.getHomeDms(),

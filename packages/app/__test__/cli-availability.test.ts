@@ -42,7 +42,6 @@ describe("CLI availability invalidation wiring", () => {
   test("every already-open desktop consumer subscribes through the shared availability hook", () => {
     for (const path of [
       "src/renderer/components/chat/ChatWindow.tsx",
-      "src/renderer/components/plan/PlanWindow.tsx",
       "src/renderer/components/projects/ProjectsPanel.tsx",
       "src/renderer/components/routines/RoutinesPanel.tsx",
     ]) {

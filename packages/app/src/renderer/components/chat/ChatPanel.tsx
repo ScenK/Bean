@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren, type RefObject } from "preact";
-import { ProposalCard, type PickableModel } from "../../shared/ProposalCard.js";
+import { ProposalCard } from "../../shared/ProposalCard.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { NoteCard } from "./NoteCard.js";
 import { SkillCard } from "./SkillCard.js";
@@ -20,13 +20,13 @@ import {
 } from "./agent-mode.js";
 import { dividerLabel, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { SECTION_TITLES, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
+import { SECTION_TITLES, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
-import type { CliName, ImageAttachment, LiveCli, LinkedNote, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
+import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
@@ -197,10 +197,10 @@ export function ChatPanel({
   refill?: { text: string };
   // The note this chat continues from (header chip; ✕ unlinks so saves become new notes).
   linkedNote?: LinkedNote;
-  // Run-choice data for ProposalCard/DelegateCard's project/model/CLI pickers.
+  // Run-choice data for DelegateCard's project/model/CLI pickers.
   clis: CliName[];
   projects: Project[];
-  runModels: PickableModel[];
+  runModels: AvailableModel[];
   lastUsedModels: Record<string, string>;
   lastUsedEfforts?: Record<string, string>;
   // Full current skill list — SkillCard uses it to live-recompute "replaces existing"
@@ -223,12 +223,7 @@ export function ChatPanel({
   onImagePreview: (n: number, preview: string) => void;
   /** Writes a pasted/dragged image to a private temp file; its path. */
   onStageImage: (img: ImageAttachment) => Promise<string>;
-  onConfirm: (
-    id: string,
-    editedPrompt: string,
-    run: RouteSuggestion,
-    choice: { cli?: CliName; projectPath?: string; model?: string; effort?: string },
-  ) => void;
+  onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
   onNoteSave: (id: string, edited: ProposedNote, asNew: boolean, images?: string[]) => void;
   onNoteDismiss: (id: string) => void;
@@ -560,10 +555,21 @@ export function ChatPanel({
     const el = inputRef.current;
     if (!prefillUrl || !el) return;
     if (Array.isArray(prefillUrl)) { attachDropped(prefillUrl); return; }
-    // A file dropped on the avatar arrives as its path; a URL still goes in.
-    if (!localPaths && !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl)) { setImageError(localPathHint); return; }
+    let text: string;
+    if (typeof prefillUrl === "object") {
+      const pre = skillPrefill(prefillUrl, localPaths);
+      if (!pre) { setImageError(`"${prefillUrl.skill}" has no letters or digits to make a /skill: command from — rename the skill.`); return; }
+      if (pre.refused) setImageError(localPathHint);
+      text = pre.text;
+      // The menu state of an earlier `/` would otherwise take Enter.
+      setSlashText("");
+    } else {
+      // A file dropped on the avatar arrives as its path; a URL still goes in.
+      if (!localPaths && !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl)) { setImageError(localPathHint); return; }
+      text = `${prefillUrl} `;
+    }
     // Prepend so a drop never clobbers whatever the user was already typing.
-    el.value = el.value ? `${prefillUrl} ${el.value}` : `${prefillUrl} `;
+    el.value = `${text}${el.value}`;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
     resizeInput();
@@ -1092,19 +1098,12 @@ export function ChatPanel({
             );
           }
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
-          // Same "assigned skills, else every project" fallback PlanWindow uses for its picker.
-          const assigned = projects.filter((p) => p.skills?.includes(it.run.skillName));
           return (
             <ProposalCard
               key={it.id}
               run={it.run}
               state={it.state}
-              cliOptions={clis}
-              projectOptions={assigned.length > 0 ? assigned : projects}
-              modelOptions={runModels}
-              lastUsedModel={lastUsedModels[it.run.skillName]}
-              lastUsedEffort={lastUsedEfforts?.[it.run.skillName]}
-              onConfirm={(edited, choice) => onConfirm(it.id, edited, it.run, choice)}
+              onConfirm={(edited) => onConfirm(it.id, edited, it.run)}
               onCancel={() => onCancel(it.id)}
             />
           );

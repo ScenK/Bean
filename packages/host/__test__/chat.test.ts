@@ -4,7 +4,7 @@ import { buildMemoryHandlers } from "../src/memory.js";
 import { formatSummaryBlock, type ChatTurn, type Project, type Skill, type Persona, type Memory } from "@bean/core";
 
 test("chat handler wires skills/projects/persona into converse", async () => {
-  const skills: Skill[] = [{ name: "review-code", description: "r", body: "BODY" }];
+  const skills: Skill[] = [{ name: "review-code", description: "r", body: "BODY", target: "chat" }];
   const projects: Project[] = [{ name: "api", path: "/work/api" }];
   const handler = buildChatHandler({
     loadSkills: async () => skills,
@@ -68,10 +68,11 @@ test("chat handler offers the desktop hand-off only to a chat that can open a li
   expect(toolNames).not.toContain("propose_live_session");
 });
 
-test("a client without a Terminal hand-off (a remote shell, #812) gets no terminal skill in propose_run", async () => {
+test("propose_run offers only chat-target skills, for every client (#1177)", async () => {
   let toolNames: string[] = [];
+  let skills: Skill[] = [{ name: "review-code", description: "r", body: "BODY" }];
   const handler = buildChatHandler({
-    loadSkills: async () => [{ name: "review-code", description: "r", body: "BODY" }],
+    loadSkills: async () => skills,
     loadProjects: async () => [{ name: "api", path: "/work/api" }],
     loadPersona: async () => ({ name: "Ponyta", tags: [] }),
     converse: async ({ tools }) => {
@@ -86,12 +87,12 @@ test("a client without a Terminal hand-off (a remote shell, #812) gets no termin
     projectPersonaFile: "/b/project-persona.json",
     loadMemories: async () => [],
     dbFile: "/b/memory.json",
-    runAvailable: (clientId) => clientId !== -1,
   });
   await handler({ history: [], message: "review it" }, 7, "m1");
-  expect(toolNames).toContain("propose_run");
-  await handler({ history: [], message: "review it" }, -1, "m1");
   expect(toolNames).not.toContain("propose_run");
+  skills = [{ name: "summarize", description: "s", body: "BODY", target: "chat" }];
+  await handler({ history: [], message: "summarize it" }, 7, "m1");
+  expect(toolNames).toContain("propose_run");
 });
 
 test("chat handler rejects bad images in main before converse runs (#733)", async () => {

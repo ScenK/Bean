@@ -272,15 +272,14 @@ export function gapMarkerLine(at: Date): string {
   return `[— ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())} ${zone} —]`;
 }
 
-// runAvailable=false (chatops: Discord/Teams) — no terminal exists there, so propose_run
-// is only offered for `target: chat` skills (which run on Bean's own model, no agent
-// harness); everything else routes to propose_delegate.
+// propose_run is only ever offered for `target: chat` skills (they run on Bean's own model, no
+// agent harness); `target: terminal` skills always route to propose_delegate.
 // delegateOffered mirrors whether propose_delegate is in this request's tools — the hand-off
 // rule must not promise an agent that isn't there (desktop with no enabled CLI).
 // webSearch splits "the web" into public vs private: public lookups Bean searches itself; the
 // user's own systems are stated as never being on the public web (a fact, not a prohibition),
 // so the model doesn't search, find nothing, and guess. Flag off = today's wording, verbatim.
-const behaviorInstructions = (runAvailable: boolean, delegateOffered: boolean, webSearch = false, desktop = false): string =>
+const behaviorInstructions = (delegateOffered: boolean, webSearch = false, desktop = false): string =>
   // Routing is decided by Bean's OWN closed capability set, not by guessing what the
   // delegated harness can do — that set (MCP servers, auth, skills) is invisible from here.
   // See .memory/convention-route-by-own-capabilities.md.
@@ -326,14 +325,10 @@ const behaviorInstructions = (runAvailable: boolean, delegateOffered: boolean, w
   "topic). Call propose_delegate directly — don't ask the user in chat text whether " +
   "you should delegate first; the card Bean shows afterward is the confirmation step. " +
   (delegateOffered ? "Never say you cannot access a repository or external system — hand off instead. " : "") +
-  (runAvailable
-    ? "Use propose_run instead when the user wants to watch or continue the " +
-      "work in their own terminal. Both are confirm-first via the card shown after you " +
-      "propose — not by asking permission in chat text."
-    : "There is no terminal here. If you are given a propose_run tool, its skills run " +
-      "directly in this chat — call it for those. Any other request to run, launch, or " +
-      "kick off work is a propose_delegate call. Delegates are confirm-first via the card " +
-      "shown after you propose — not by asking permission in chat text.") +
+  "If you are given a propose_run tool, its skills run directly in this chat — call it for " +
+  "those. Any other request to run, launch, or kick off work is a propose_delegate call. " +
+  "Delegates are confirm-first via the card shown after you propose — not by asking permission " +
+  "in chat text." +
 " Durable facts from a chat are remembered automatically afterward. If you are given the remember " +
   "and forget_memory tools, call remember only when the user's latest message explicitly asks you " +
   "to remember something, and forget_memory only when it asks you to forget something (any " +
@@ -344,8 +339,8 @@ const behaviorInstructions = (runAvailable: boolean, delegateOffered: boolean, w
   "If you are given a propose_todo tool, use it when the user wants a sprout to take a task — " +
   "now or queued for later; the card's Run now / Queue is the confirmation. " +
   // Chatops runs a propose_run skill in-line with no card, so no lead-in for it there; the desktop
-  // shows a card even without a terminal (a remote client).
-  "Whenever you call a propose_* tool" + (runAvailable || desktop ? "" : " other than propose_run") +
+  // shows a card for it.
+  "Whenever you call a propose_* tool" + (desktop ? "" : " other than propose_run") +
   ", also write one short, natural sentence leading into the card — don't restate what the card shows.";
   
 
@@ -605,13 +600,11 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
 // known values. This stops the model from emitting a display label or bare name
 // (e.g. "bean (/path)" or "bean") where an exact project path is required — which
 // converse()'s validation would otherwise silently drop, killing the confirm card.
-function proposeRunTool(skills: Skill[], projects: Project[], inChatOnly = false): ToolSpec {
+function proposeRunTool(skills: Skill[], projects: Project[]): ToolSpec {
   return {
     name: "propose_run",
     description:
-      (inChatOnly
-        ? "Run one of these skills right here in this chat — no terminal or background agent involved. "
-        : "Propose running one skill, optionally on one project. ") +
+      "Run one of these skills right here in this chat — no terminal or background agent involved. " +
       "Use exactly one of the allowed " +
       "skill and project values (a project value is that project's path); omit project when the " +
       "user wants to run without one (a scratch workspace, e.g. for a URL-only task).",
@@ -806,8 +799,6 @@ export interface ConverseInput {
   liveSessionHost?: "channel" | "desktop";
   availableClis?: CliName[];
   models?: AvailableModel[]; // configured models (clis.json) for the propose_delegate enum; [] = no model param offered
-  /** false where confirming a run couldn't execute anything (chatops — no desktop, no terminal). */
-  runAvailable?: boolean;
   todoRoutines?: string[];
   /** Offer propose_sprout_run over these sprouts (desktop; headless chatops owner). Empty/absent = not offered. */
   sproutCatalog?: SproutCatalogEntry[];
@@ -903,7 +894,6 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     liveSessionHost = "channel",
     availableClis = [],
     models = [],
-    runAvailable = true,
     todoRoutines = [],
     sproutCatalog = [],
     webSearch = false,
@@ -928,7 +918,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   const delegateOffered = delegateAvailable && (projects.length > 0 || scratchPath !== undefined);
   const systemParts = [
     composePersonaPrompt(persona),
-    behaviorInstructions(runAvailable, delegateOffered, webSearch, liveSessionHost === "desktop"),
+    behaviorInstructions(delegateOffered, webSearch, liveSessionHost === "desktop"),
     catalog(skills, projects),
   ];
   if (speaker !== undefined) systemParts.push(SHARED_CHAT_NOTE);
@@ -991,15 +981,15 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
 
   // No skills means propose_run could never validly fire; project is optional (no-project /
   // scratch workspace runs) so an empty projects list no longer excludes the tool.
-  // Without a terminal (chatops), only `target: chat` skills are runnable via propose_run —
-  // they execute on Bean's own model; terminal skills there go through propose_delegate.
-  const runnableSkills = runAvailable ? skills : skills.filter((s) => s.target === "chat");
+  // Only `target: chat` skills are runnable via propose_run — they execute on Bean's own model;
+  // terminal skills go through propose_delegate.
+  const runnableSkills = skills.filter((s) => s.target === "chat");
   // Live-capable detected CLIs; a caller that didn't pass availableClis means claude (as before).
   const detectedLive = availableClis.filter(isLiveCli);
   const liveClis: LiveCli[] = detectedLive.length > 0 ? detectedLive : ["claude"];
   const desktopLive = liveSessionHost === "desktop";
   const tools = [
-    ...(runnableSkills.length > 0 ? [proposeRunTool(runnableSkills, projects, !runAvailable)] : []),
+    ...(runnableSkills.length > 0 ? [proposeRunTool(runnableSkills, projects)] : []),
     ...(delegateOffered
       ? [proposeDelegateTool(skills, projects, availableClis, models, scratchPath !== undefined, activeSession !== undefined)]
       : []),
@@ -1068,9 +1058,9 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       // named something outside the enum, which we still treat as invalid.
       const project = args.project === undefined ? undefined : projects.find((p) => p.path === args.project);
       if (!skill || (args.project !== undefined && !project)) {
-        reject(call, runAvailable
-          ? "unknown skill or project."
-          : "propose_run is not available here; terminal skills run via propose_delegate.");
+        reject(call, skill
+          ? "unknown project."
+          : "propose_run only runs chat skills; terminal skills run via propose_delegate.");
         continue;
       }
       const instruction = typeof args.instruction === "string" ? args.instruction : latestUserText;

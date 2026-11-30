@@ -45,7 +45,7 @@ test("no core attached: boots without a data directory and shows Add a core", as
     await expect(cores.locator(".bean-cores-row", { hasText: "me@box · bean" }).getByRole("button", { name: "Use" })).toBeVisible();
 
     // Every core window lands on that same panel; only About opens on its own.
-    for (const kind of ["chat", "skills", "persona", "projects", "notes", "plan", "settings", "routines", "dashboard"]) {
+    for (const kind of ["chat", "skills", "persona", "projects", "notes", "settings", "routines", "dashboard"]) {
       await avatar.evaluate((k) => (window as unknown as Bean).bean.openComponent(k), kind);
     }
     expect(app.windows()).toHaveLength(2);

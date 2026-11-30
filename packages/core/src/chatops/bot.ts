@@ -986,7 +986,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
         latestUserText: o.turn,
         delegateAvailable: offered !== undefined, ...(offered ? { scratchPath: deps.scratchPath } : {}), availableClis: detected, models: availableModels(deps.cliModels, detected),
-        runAvailable: false, noteAvailable: false, skillAuthoringAvailable: false, liveSessionAvailable: false,
+        noteAvailable: false, skillAuthoringAvailable: false, liveSessionAvailable: false,
         roleNote: [roleLine(role, deps.roles, actor.scopeId), note].filter(Boolean).join("\n\n"),
         ...(offered ? { activeSession: {
           cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction,
@@ -1079,7 +1079,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file }),
         history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
         latestUserText: sproutFailureAsk(n.sprout),
-        delegateAvailable: false, runAvailable: false, noteAvailable: false, liveSessionAvailable: false,
+        delegateAvailable: false, noteAvailable: false, liveSessionAvailable: false,
         skillAuthoringAvailable: can(role, "skillWrites"), availableClis: detected, models: availableModels(deps.cliModels, detected),
         sproutCatalog: sprouts ? target.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],
         ...(routineAuthoring ? { routineAuthoring } : {}),
@@ -2781,8 +2781,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             ...(isOwner ? (running ? { running } : {}) : { viewer: msg.fromId }),
           }));
         }
-        // runAvailable=false: propose_run is never offered here — confirming one couldn't
-        // execute anything from Teams/Discord; propose_delegate is the only run path.
+        // propose_run only offers `target: chat` skills (run in-line here); propose_delegate is the
+        // only path for terminal skills.
         // The tool list is built from the role (action tools run inside converse(), so leaving
         // them out is their gate); proposals are re-checked against the role below.
         // read_sprout / read_skill / run_history: owner only — step instructions and skill bodies are theirs.
@@ -2806,7 +2806,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           roleNote: roleLine(role, deps.roles, scopeId),
           availableClis: detected,
           models: availableModels(deps.cliModels, detected),
-          runAvailable: false,
           todoRoutines,
           webSearch: deps.webSearchEnabled?.() ?? false,
           speaker: msg.fromName,

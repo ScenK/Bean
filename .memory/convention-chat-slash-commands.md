@@ -5,7 +5,7 @@ are easy to break:
 
 - **Parse only in `ChatWindow.onComposerSend`.** Loopbacks, pushed chat prompts, skill prompts
   and Save to notes call `sendMessage` directly — a `/skill` in their text must never run.
-- **Match by slug** (`slugify`): skill names are file basenames with spaces. Bare `/name`
+- **Match by slug** (`slugify`, letters/digits of any script — a CJK name keeps its slug): skill names are file basenames with spaces. Bare `/name`
   resolves agents > skills; `/skill:` picks a skill. **No sprouts** (#635) — ask Bean to run one
   (`propose_sprout_run` card); `/sprout:x` is plain text. Two entries of one
   kind sharing a slug are an error row, never a silent pick — a menu pick runs the row's
@@ -35,3 +35,8 @@ are easy to break:
   Enter's repeats never send, and arrows/Esc pass through when the menu has no rows.
 - **The menu leaves out sprout-step skills** (`skillSection` = `sprout-steps`) — display only;
   `resolveSlash` still runs one typed in full. Captions share one shape: `→ <where>`.
+- **Avatar petal drops and the Skills panel's Open in new chat (#1178)** don't run anything: they
+  send `openComponent("chat", { kind: "skill", skill, param? })` and the chat's `takeDrop` puts
+  `/skill:<slug> <param> ` in a task chat's composer (`skillPrefill`) — always the qualified form,
+  since `parseSlash` takes a bare agent alias even for an uninstalled CLI. On a remote core only a
+  local-path `param` is left out (`isLocalPath`, with `localPathHint`); the command stays.

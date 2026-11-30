@@ -62,10 +62,9 @@ const orbSlot = document.getElementById("bean-orb");
 const hint = document.querySelector<HTMLElement>(".bean-box-hint");
 const menu = document.getElementById("bean-menu");
 const bloom = document.getElementById("bean-drag-bloom");
-const reading = document.getElementById("bean-reading");
 const bubbles = document.getElementById("bean-bubbles");
 
-if (el && orbSlot && hint && bloom && reading && bubbles) {
+if (el && orbSlot && hint && bloom && bubbles) {
   (el.style as unknown as { webkitAppRegion: string }).webkitAppRegion = "no-drag";
 
   const orb = createOrb(orbSlot, { size: 48 });
@@ -410,16 +409,8 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
         name: s.name,
         desc: s.description,
         badge: s.name === suggested ? '<span class="bean-petal-badge">best</span>' : "",
-        run: (url: string) => {
-          reading.classList.add("bean-reading--open");
-          window.bean.planDrop(s.name, url).then(
-            (plan) => window.bean.proposeRun(plan),
-            (err: unknown) => console.error("bean: drop plan failed", err),
-          );
-          // ponytail: fixed cosmetic delay standing in for a real "reading the page" step;
-          // swap for a real fetch/summarize call if that ever gets built.
-          setTimeout(() => reading.classList.remove("bean-reading--open"), 700);
-        },
+        // A new chat with `/skill:<slug> <url> ` in the composer — the `/` flow runs it from there.
+        run: (url: string) => void window.bean.openComponent("chat", { kind: "skill", skill: s.name, param: url }),
       }));
     } else {
       // No skills configured — fall back to the quick actions so dragging still lands somewhere.

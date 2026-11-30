@@ -19,7 +19,7 @@ const defaultIsExecutable = (p: string): boolean => {
   }
 };
 
-/** Which of Bean's supported CLIs are on PATH — drives the Plan window's CLI picker.
+/** Which of Bean's supported CLIs are on PATH — drives every CLI picker and availability check.
  * Sync PATH scan, no child processes — cheap enough to re-run at every resolution. */
 export function detectClis(
   pathEnv: string = process.env.PATH ?? "",

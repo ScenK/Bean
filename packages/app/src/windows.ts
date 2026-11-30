@@ -9,9 +9,7 @@ const preload = join(here, "preload.cjs");
 const renderer = (name: string) => join(here, "renderer", `${name}.html`);
 
 // First-open sizes; after that each kind reopens at its own remembered size. The list-and-detail
-// panels share the Dashboard's size; the Plan window is a compact confirm card, not a dashboard,
-// so it gets its own size (roomy enough for a full composed prompt — skill body + instruction +
-// dropped URL — without immediately needing to resize).
+// panels share the Dashboard's size.
 const PANEL_SIZE: Size = { width: 1200, height: 780 };
 const COMPONENT_WINDOW_SIZE: Record<ComponentKind, Size> = {
   chat: { width: 820, height: 760 },
@@ -19,7 +17,6 @@ const COMPONENT_WINDOW_SIZE: Record<ComponentKind, Size> = {
   persona: { width: 420, height: 560 },
   projects: PANEL_SIZE,
   notes: PANEL_SIZE,
-  plan: { width: 640, height: 620 },
   settings: { width: 560, height: 680 },
   about: { width: 420, height: 380 },
   routines: PANEL_SIZE,
@@ -36,7 +33,6 @@ const COMPONENT_WINDOW_TITLE: Record<ComponentKind, string> = {
   persona: "Persona",
   projects: "Projects",
   notes: "Notes",
-  plan: "Plan",
   settings: "Settings",
   about: "About Bean",
   routines: "Sprouts",

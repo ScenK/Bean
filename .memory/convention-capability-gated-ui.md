@@ -12,8 +12,8 @@ local core is assumed to have them until its handshake answers.
 - **Settings saves a patch** (`ConfigUpdate = Partial<ConfigFields>`, `runtime.apply` merges): only the
   fields the window shows, and the key only once edited — an omitted key is kept. Don't go back to
   sending the whole form; a remote `getConfig` returns `openaiApiKey: ""`.
-- **Desktop `runAvailable`** is per client: `createHost` passes `!attachments.isClient(c)`, so a remote
-  chat gets no terminal skill in `propose_run` and routes to a delegate ([safety-chatops-no-propose-run](safety-chatops-no-propose-run.md)).
+- No chat (local or remote) gets a terminal skill in `propose_run` — those route to a delegate
+  ([safety-chatops-no-propose-run](safety-chatops-no-propose-run.md)).
 - Delegate cards on a remote core say where they run and that they stop 30 min after a disconnect.
 - New host-bound UI: gate it with `useCapabilities().has(...)` and extend `remote-core.e2e.ts`'s
   capability test.
