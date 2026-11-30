@@ -4,5 +4,11 @@
     "file": "home-arrival.e2e.ts",
     "issue": 1021,
     "since": "2026-11-21"
+  },
+  {
+    "title": "chat history: a full Home opens, scrolls and saves in time; a long-running mount stays bounded",
+    "file": "chat-history.e2e.ts",
+    "issue": 1202,
+    "since": "2026-11-30"
   }
 ]
