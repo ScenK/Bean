@@ -5,33 +5,38 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   ConversationStore, deleteDesktopChat, formatSummaryBlock, getDesktopChat, groupDesktopChats, HOME_THREAD_ID, insertHomePost, listDesktopChats,
-  listPendingHomePosts, MAIN_CONVERSATION_ID, renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, saveDesktopChatDraining,
+  listPendingHomePosts, MAIN_CONVERSATION_ID, MAX_DISPLAY_CHARS, renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, saveDesktopChatDraining,
   starDesktopChat, type ChatMessage,
 } from "@bean/core";
 import { buildChatHandler, buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
 
 // Home on the main conversation's log (#997), over a real bean.db: dark until the cutover marker.
-function setup() {
+function setup(reach: { discord?: number; teams?: number } = {}) {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-main-")), "bean.db");
   const flags = { cutover: false };
   let store: ConversationStore | undefined;
   const mainLog = (): ConversationStore | undefined => (flags.cutover ? (store ??= new ConversationStore(dbFile)) : undefined);
+  const sent: { transport: string; body: string; mirror?: true; context?: boolean; channel?: string }[] = [];
+  const mirror = { reach: async () => reach, enqueue: async (m: (typeof sent)[number]) => { sent.push(m); return "id"; } };
   const threads = buildChatThreadHandlers({
     dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
     renameDesktopChatGroup, listDesktopChats, listPendingHomePosts: (f) => listPendingHomePosts(f), saveDesktopChatDraining, mainLog,
-    personaName: () => "Pip",
+    personaName: () => "Pip", mirror,
   });
   const seen: ChatMessage[][] = [];
+  const replies = { next: "reply" };
   const chat = buildChatHandler({
     loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
     loadMemories: async () => [], appendMemories: async () => {}, deleteMemories: async () => [],
-    converse: async ({ messages }) => { seen.push(messages); return { content: "reply", toolCalls: [] }; },
+    converse: async ({ messages }) => { seen.push(messages); return { content: replies.next, toolCalls: [] }; },
     getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
+    mirror,
   });
   const log = () => new ConversationStore(dbFile).history(MAIN_CONVERSATION_ID);
-  return { dbFile, flags, threads, chat, seen, log };
+  return { dbFile, flags, threads, chat, seen, log, sent, replies };
 }
+const IMAGE = { data: "AAAA", mimeType: "image/png" };
 const said = (msgs: ChatMessage[]): string[] => msgs.filter((m) => m.role !== "system").map((m) => String(m.content));
 
 describe("Home on the main log", () => {
@@ -171,5 +176,121 @@ describe("Home on the main log", () => {
     // Another chat (not holding Home) is refused.
     threads.get("b", "6c1b2a9e-0f0e-4d6a-9b7c-1d2e3f4a5b6c");
     await expect(threads.mainSince("b", 0)).rejects.toThrow(/main conversation/);
+  });
+});
+
+describe("Home mirrored to the owner DMs (#1186)", () => {
+  const home = (reach: { discord?: number; teams?: number } = { discord: 1, teams: 2 }) => {
+    const ctx = setup(reach);
+    ctx.flags.cutover = true;
+    ctx.threads.get("a", HOME_TARGET);
+    return ctx;
+  };
+
+  it("a typed turn: one silent, history-free message per reachable DM — the quote, a blank line, the reply", async () => {
+    const { chat, sent } = home();
+    await chat({ history: [], message: "hi *there*", source: "typed", turnId: "t1" }, 1, "a");
+    expect(sent.map((m) => m.transport)).toEqual(["discord", "teams"]);
+    for (const m of sent) {
+      expect(m).toEqual({ transport: m.transport, body: "> 🖥 **You, at the desk**\n> hi \\*there\\*\n\nreply", mirror: true });
+    }
+  });
+
+  it("a re-sent turn key enqueues nothing", async () => {
+    const { chat, sent } = home();
+    await chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "a");
+    await chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "a");
+    expect(sent).toHaveLength(2);
+  });
+
+  it("unreachable transports, incognito and non-Home chats enqueue nothing", async () => {
+    const none = home({ discord: 0 });
+    await none.chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "a");
+    expect(none.sent).toEqual([]);
+    const { chat, sent } = home();
+    await chat({ history: [], message: "secret", source: "typed", incognito: true, turnId: "t1" }, 1, "a");
+    await chat({ history: [], message: "elsewhere", source: "typed", turnId: "t2" }, 1, "b");
+    expect(sent).toEqual([]);
+  });
+
+  it("a loopback turn mirrors only the reply; an empty reply mirrors the quote alone; images are a placeholder", async () => {
+    const { chat, sent, replies } = home({ discord: 1 });
+    await chat({ history: [], message: "[delegate finished]", source: "loopback", turnId: "t1" }, 1, "a");
+    expect(sent.map((m) => m.body)).toEqual(["reply"]);
+    replies.next = "";
+    await chat({ history: [], message: "", source: "typed", turnId: "t2", images: [IMAGE] }, 1, "a");
+    expect(sent[1]?.body).toBe("> 🖥 **You, at the desk**\n> 🖼 image (on your Mac)");
+  });
+
+  it("the quote is the raw message, never the log's gap marker", async () => {
+    const { dbFile, chat, sent } = home({ discord: 1 });
+    new ConversationStore(dbFile).append(MAIN_CONVERSATION_ID, { role: "user", content: "old" });
+    new DatabaseSync(dbFile).prepare("UPDATE chatops_turns SET created_at = ?").run(new Date(Date.now() - 4 * 3600_000).toISOString());
+    const res = await chat({ history: [], message: "back", source: "typed", turnId: "t1" }, 1, "a");
+    expect(res.gapMarker).toBeTruthy();
+    expect(sent[0]?.body).toBe("> 🖥 **You, at the desk**\n> back\n\nreply");
+  });
+
+  it("an enqueue failure never fails the turn", async () => {
+    const dbFile = join(mkdtempSync(join(tmpdir(), "bean-main-")), "bean.db");
+    const store = new ConversationStore(dbFile);
+    const chat = buildChatHandler({
+      loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
+      loadMemories: async () => [], appendMemories: async () => {}, deleteMemories: async () => [],
+      converse: async () => ({ content: "reply", toolCalls: [] }),
+      getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
+      mainLog: () => store,
+      mirror: { reach: async () => ({ discord: 1 }), enqueue: async () => { throw new Error("disk full"); } },
+    });
+    await expect(chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "a")).resolves.toMatchObject({ reply: "reply" });
+  });
+});
+
+describe("Home card outcomes and live finals mirrored to the owner DMs (#1187)", () => {
+  const home = () => {
+    const ctx = setup({ discord: 1, teams: 1 });
+    ctx.flags.cutover = true;
+    ctx.threads.get("a", HOME_TARGET);
+    return ctx;
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const final = { key: "r1", role: "assistant" as const, content: "[Claude Code] done", display: "**Claude Code**\ndone, in full" };
+
+  it("a saved turn with `display` mirrors once per DM; the log keeps the model text", async () => {
+    const { threads, sent, log } = home();
+    threads.save("a", { id: HOME_THREAD_ID, title: "Home", items: [], turns: [final] });
+    await tick();
+    expect(sent).toEqual([
+      { transport: "discord", body: "**Claude Code**\ndone, in full", mirror: true },
+      { transport: "teams", body: "**Claude Code**\ndone, in full", mirror: true },
+    ]);
+    expect(log()).toEqual([{ role: "assistant", content: "[Claude Code] done" }]);
+  });
+
+  it("a chat delta's `display` mirrors before the turn's own exchange", async () => {
+    const { chat, sent } = home();
+    const card = { key: "c1:[card: note — saved]", role: "assistant" as const, content: "[card: note — saved]", display: "[card: note — saved]" };
+    await chat({ history: [], message: "hi", source: "typed", turnId: "t1", delta: [card] }, 1, "a");
+    expect(sent.filter((m) => m.transport === "discord").map((m) => m.body)).toEqual(["[card: note — saved]", expect.stringContaining("hi")]);
+  });
+
+  it("no `display`, a re-sent key or an incognito turn enqueues nothing", async () => {
+    const { threads, chat, sent } = home();
+    threads.save("a", { id: HOME_THREAD_ID, title: "Home", items: [], turns: [{ key: "c1", role: "assistant", content: "[card: note — pending]" }] });
+    threads.save("a", { id: HOME_THREAD_ID, title: "Home", items: [], turns: [final] });
+    await tick();
+    expect(sent).toHaveLength(2);
+    threads.save("a", { id: HOME_THREAD_ID, title: "Home", items: [], turns: [final] });
+    await chat({ history: [], message: "", turnId: "t1", incognito: true, delta: [{ ...final, key: "r2" }] }, 1, "a");
+    await tick();
+    expect(sent).toHaveLength(2);
+  });
+
+  it("an oversized `display` is dropped and the turn still lands", async () => {
+    const { threads, sent, log } = home();
+    threads.save("a", { id: HOME_THREAD_ID, title: "Home", items: [], turns: [{ ...final, display: "x".repeat(MAX_DISPLAY_CHARS + 1) }] });
+    await tick();
+    expect(sent).toEqual([]);
+    expect(log()).toEqual([{ role: "assistant", content: "[Claude Code] done" }]);
   });
 });
