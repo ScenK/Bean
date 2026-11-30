@@ -33,7 +33,6 @@ async function ask(text: string): Promise<{ searched: boolean; delegated: boolea
     deps: { model, chat: makeOpenAIConverseWithClient(client as never) },
     delegateAvailable: true,
     scratchPath: "/tmp/bean-scratch",
-    runAvailable: false,
     webSearch: true,
   });
   return { searched, delegated: res.proposedDelegate !== undefined, reply: res.reply };

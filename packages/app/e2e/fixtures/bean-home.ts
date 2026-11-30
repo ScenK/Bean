@@ -16,8 +16,8 @@ interface BeanHomeOptions {
 
 /**
  * Creates a throwaway `~/.bean` fixture: a fake config, one fixture project, and two user skills
- * — a `target: chat` skill (draft-reply) and a terminal skill (review-pr) for the proposal-flow
- * tests. They live here, not in the repo's built-in `.bean/skills`, so pruning built-ins never
+ * — a `target: chat` skill (draft-reply) for the proposal-flow test and a terminal skill (review-pr)
+ * for the delegate / slash-command tests. They live here, not in the repo's built-in `.bean/skills`, so pruning built-ins never
  * breaks e2e.
  */
 export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanHome> {

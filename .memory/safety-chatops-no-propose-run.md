@@ -1,17 +1,17 @@
-# safety: chatops propose_run is chat-target-only
+# safety: propose_run is chat-target-only (every surface)
 
-`propose_run` for a terminal skill launches Terminal.app — which doesn't exist in
-Discord/Teams; `bot.ts` used to answer any `proposedRun` with a "needs the desktop app"
-dead end. Which tool the model picked was phrasing-dependent ("run X" → propose_run,
+`propose_run` for a terminal skill used to launch Terminal.app — which doesn't exist in
+Discord/Teams or on a remote core; `bot.ts` used to answer any `proposedRun` with a "needs the
+desktop app" dead end. Which tool the model picked was phrasing-dependent ("run X" → propose_run,
 "investigate X" → propose_delegate), so the same skill silently worked or failed by wording.
 
-The fix (2026-07): `converse()` takes a `runAvailable` flag (default `true`, desktop
-unchanged). When `false` (chatops), propose_run is offered — and validated — only for
-`target: chat` skills, which the bot then executes on Bean's own model by resending the
-composed prompt through the same conversation (mirroring ChatWindow's `confirmProposal`,
-no confirm card, no delegate CLI). Terminal-target skills are excluded from the tool's
-enum entirely; run/launch phrasing routes to `propose_delegate` via the behavior
-instructions. A stray terminal-skill propose_run is dropped by converse's validation.
+The fix (2026-07, chatops via a `runAvailable` flag; #1177 retired the flag so it holds
+everywhere, local desktop included): `converse()` offers — and validates — propose_run only for
+`target: chat` skills, which run on Bean's own model (desktop: a card; chatops: in-line through
+the same conversation, no card, no delegate CLI). Terminal-target skills are excluded from the
+tool's enum entirely; run/launch phrasing routes to `propose_delegate` via the behavior
+instructions. A stray terminal-skill propose_run is refused by converse's validation and fed back
+as a tool error pointing at propose_delegate.
 
-**Don't re-add terminal skills to chatops propose_run** unless the bots grow a real
-handler; the `DESKTOP_ONLY` branch left in `bot.ts` is an unreachable backstop.
+**Don't re-add terminal skills to propose_run**; the `DESKTOP_ONLY` branch left in `bot.ts` is an
+unreachable backstop.

@@ -6,10 +6,12 @@ import { composePersonaPrompt, DEFAULT_PERSONA, type Persona } from "../src/pers
 import { availableModels } from "../src/models.js";
 import type { Project, Skill } from "../src/types.js";
 
+// Chat-target so propose_run offers them (terminal skills only ever go through propose_delegate).
 const skills: Skill[] = [
-  { name: "review-code", description: "review a diff", body: "REVIEW BODY" },
-  { name: "write-tests", description: "write tests", body: "TESTS BODY" },
+  { name: "review-code", description: "review a diff", body: "REVIEW BODY", target: "chat" },
+  { name: "write-tests", description: "write tests", body: "TESTS BODY", target: "chat" },
 ];
+const terminalSkills: Skill[] = [{ name: "review-code", description: "review a diff", body: "REVIEW BODY" }];
 const projects: Project[] = [
   { name: "api", path: "/work/api", skills: ["review-code"] },
   { name: "bean", path: "/dev/bean" },
@@ -182,7 +184,7 @@ test("no propose_run tool is offered when there are no skills", async () => {
   expect(captured.map((t) => t.name)).toEqual(["propose_note", "propose_skill"]);
 });
 
-test("runAvailable=false (chatops) offers propose_run only for chat-target skills", async () => {
+test("propose_run offers only chat-target skills", async () => {
   const mixed = [
     { name: "review-code", description: "review a diff", body: "REVIEW BODY", target: "terminal" as const },
     { name: "summarize", description: "summarize content", body: "SUM BODY", target: "chat" as const },
@@ -192,14 +194,14 @@ test("runAvailable=false (chatops) offers propose_run only for chat-target skill
     model: "m",
     chat: async ({ tools }) => { captured = tools; return { content: "hi", toolCalls: [] }; },
   };
-  await conv({ latestUserText: "summarize this", skills: mixed, deps, delegateAvailable: true, runAvailable: false });
+  await conv({ latestUserText: "summarize this", skills: mixed, deps, delegateAvailable: true });
   expect(captured.map((t) => t.name)).toEqual(["propose_run", "propose_delegate", "propose_note", "propose_skill"]);
   const props = (captured[0]!.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
   expect(props.skill?.enum).toEqual(["summarize"]);
   expect(captured[0]!.description).toContain("right here in this chat");
 });
 
-test("runAvailable=false with no chat-target skills drops propose_run and rejects stray calls", async () => {
+test("no chat-target skills drops propose_run and rejects stray calls", async () => {
   let captured: ToolSpec[] = [];
   const deps: ConverseDeps = {
     model: "m",
@@ -209,7 +211,7 @@ test("runAvailable=false with no chat-target skills drops propose_run and reject
       return { content: "hi", toolCalls: [{ name: "propose_run", args: { skill: "review-code", instruction: "x" } }] };
     },
   };
-  const res = await conv({ latestUserText: "run review-code on api", deps, delegateAvailable: true, runAvailable: false });
+  const res = await conv({ latestUserText: "run review-code on api", skills: terminalSkills, deps, delegateAvailable: true });
   expect(captured.map((t) => t.name)).toEqual(["propose_delegate", "propose_note", "propose_skill"]);
   expect(res.proposedRun).toBeUndefined();
 });
@@ -220,12 +222,12 @@ test("a rejected proposal call with empty content is fed back as a tool error so
     model: "m",
     chat: async ({ messages }) => {
       seen.push(messages);
-      // Round 1: silent hallucinated propose_run (chatops offers no propose_run for terminal skills).
+      // Round 1: silent hallucinated propose_run (propose_run never offers terminal skills).
       if (seen.length === 1) return { content: "", toolCalls: [{ id: "c1", name: "propose_run", args: { skill: "review-code", instruction: "x" } }] };
       return { content: "I can run that as a delegate task — want me to?", toolCalls: [] };
     },
   };
-  const res = await conv({ latestUserText: "run the standup", deps, delegateAvailable: true, runAvailable: false });
+  const res = await conv({ latestUserText: "run the standup", skills: terminalSkills, deps, delegateAvailable: true });
   expect(res.proposedRun).toBeUndefined();
   expect(res.reply).toBe("I can run that as a delegate task — want me to?");
   const tail = seen[1]!.slice(-2);
@@ -539,12 +541,22 @@ test("a proposal with no sentence gets CARD_LEAD; one with a sentence keeps it; 
 test("chatops leaves propose_run (an in-line chat skill) out of the lead-in rule; desktop never does", async () => {
   const systems: string[] = [];
   const deps: ConverseDeps = { model: "m", chat: async ({ messages }) => { systems.push(messages[0]!.content); return { content: "ok", toolCalls: [] }; } };
-  await conv({ latestUserText: "hi", deps, runAvailable: false });
-  await conv({ latestUserText: "hi", deps, runAvailable: true });
-  await conv({ latestUserText: "hi", deps, runAvailable: false, liveSessionHost: "desktop" }); // a remote desktop client
+  await conv({ latestUserText: "hi", deps });
+  await conv({ latestUserText: "hi", deps, liveSessionHost: "desktop" });
   expect(systems[0]).toContain("Whenever you call a propose_* tool other than propose_run, also write");
   expect(systems[1]).toContain("Whenever you call a propose_* tool, also write");
-  expect(systems[2]).toContain("Whenever you call a propose_* tool, also write");
+});
+
+test("the run instructions never mention an external terminal", async () => {
+  const systems: string[] = [];
+  const deps: ConverseDeps = { model: "m", chat: async ({ messages }) => { systems.push(messages[0]!.content); return { content: "ok", toolCalls: [] }; } };
+  await conv({ latestUserText: "hi", deps, delegateAvailable: true });
+  await conv({ latestUserText: "hi", deps, delegateAvailable: true, liveSessionHost: "desktop" });
+  for (const s of systems) {
+    expect(s).not.toContain("There is no terminal here");
+    expect(s).not.toContain("their own terminal");
+    expect(s).toContain("Any other request to run, launch, or kick off work is a propose_delegate call");
+  }
 });
 
 test("a plain reply with no proposal is never given the card lead", async () => {
