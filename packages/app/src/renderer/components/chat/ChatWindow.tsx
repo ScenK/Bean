@@ -233,11 +233,10 @@ export function ChatWindow() {
       }
     });
     // Pull any URL dropped before this window's renderer finished mounting — the push below
-    // (onComponentDroppedUrl) can arrive first and gets silently dropped, same race
-    // getPendingPlan fixes for the Plan window.
+    // (onComponentDroppedUrl) can arrive first and gets silently dropped.
     window.bean.getPendingDroppedUrl().then((u) => { if (u) takeDrop(u); });
     window.bean.onComponentDroppedUrl(takeDrop);
-    // A pushed prompt (Plan, Dashboard, Notes). main stores it and also pushes it; both paths claim
+    // A pushed prompt (Dashboard, Notes). main stores it and also pushes it; both paths claim
     // the one stored copy, so a prompt this window already ran can't replay at its next open.
     const claimPrompt = (): void => { window.bean.getPendingChatPrompt().then((p) => { if (p) runPushedPrompt(p); }, () => {}); };
     claimPrompt();

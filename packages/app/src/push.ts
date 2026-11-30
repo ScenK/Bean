@@ -31,7 +31,6 @@ export const PUSH_ROUTES = {
   [IPC.dashboardTarget]: "window",
   [IPC.chatShowHome]: "window",
   [IPC.chatShowSynced]: "window",
-  [IPC.proposeRun]: "window",
   [IPC.chatPrompt]: "window",
   [IPC.interruptedRunNotice]: "window",
   [IPC.reviewBeforeClose]: "window",

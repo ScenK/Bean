@@ -34,6 +34,10 @@ dropped URL) losslessly into the generated shell script — verified in
 as a flag — `launchCommand()` guards opencode (`--prompt=` as one token) and codex (`--`); the
 claude prompt is still a bare positional.
 
+**Callers (#1179):** only the Projects window's Open in Terminal / Open in Editor (`IPC.launch`,
+`terminalHandoff`). Skill runs never hand off any more — terminal skills go through a delegate
+([safety-chatops-no-propose-run](safety-chatops-no-propose-run.md)).
+
 **Scope update:** this convention covers Terminal launches (`launchInTerminal`) only. The
 delegate subsystem ([convention-delegate-loopback](convention-delegate-loopback.md)) is the
 deliberate exception: headless runs that Bean spawns, streams, and tracks. Don't merge the

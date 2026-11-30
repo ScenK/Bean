@@ -1631,14 +1631,9 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   font-size: 12px;
   color: var(--bean-error);
 }
-.bean-card-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 
-/* ChipMenu: the click-a-chip-to-open-a-floating-menu pattern used by ProposalCard's project
- * and model pickers (2a/3a) and DelegateCard's model chip. */
+/* ChipMenu: the click-a-chip-to-open-a-floating-menu pattern used by DelegateCard's project
+ * and model chips, the agent pill and the sprout steps editor. */
 .bean-chip-menu { position: relative; display: inline-flex; }
 .bean-chip-menu-trigger {
   display: inline-flex;
@@ -1662,8 +1657,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-chip-menu-sub { font: 500 11px ui-monospace, monospace; color: var(--bean-text-dim); }
 .bean-chip-menu-panel {
   /* fixed (not absolute): its position is computed in JS from the trigger's screen rect
-   * (ChipMenu.tsx) so it isn't clipped by an ancestor's overflow:hidden/auto (bean-dashboard,
-   * bean-plan) the way an absolutely-positioned descendant would be. */
+   * (ChipMenu.tsx) so it isn't clipped by an ancestor's overflow:hidden/auto (bean-dashboard)
+   * the way an absolutely-positioned descendant would be. */
   position: fixed;
   z-index: 20;
   min-width: 260px;
@@ -1722,16 +1717,6 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 }
 .bean-chip-menu-row--on .bean-chip-menu-badge { color: var(--bean-accent-text); background: var(--bean-accent-ink); }
 .bean-chip-menu-divider { height: 1px; background: var(--bean-border); margin: 5px 4px; }
-.bean-chip-menu-url-seed {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  background: color-mix(in oklch, var(--bean-accent) 9%, transparent);
-  border: 1px solid color-mix(in oklch, var(--bean-accent) 35%, transparent);
-  border-radius: 10px;
-  padding: 9px 10px;
-  margin-top: 4px;
-}
 .bean-chip-menu-hint { font-size: 11px; line-height: 1.4; color: var(--bean-text-dim); }
 /* Effort segmented control inside the combined Model + Effort popover. */
 .bean-effort-section { display: flex; flex-direction: column; gap: 6px; padding: 2px 4px 2px; }
@@ -1934,34 +1919,6 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 }
 .bean-browse-row { display: flex; gap: 8px; }
 .bean-browse-row .bean-input--boxed { flex: 1; }
-
-/* --- plan window --- */
-.bean-plan {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 24px;
-  overflow: auto;
-}
-.bean-plan-header {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font: 600 12px ui-monospace, monospace;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--bean-text-dim);
-}
-.bean-plan-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 4px;
-  background: var(--bean-accent);
-}
-.bean-plan-lead { font-size: 14px; color: var(--bean-text); }
-/* Roomier than the inline chat card — the plan window is dedicated to this one prompt. */
-.bean-plan .bean-card-prompt { min-height: 260px; }
 
 /* --- settings --- */
 .bean-settings {

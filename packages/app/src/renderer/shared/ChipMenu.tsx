@@ -5,7 +5,7 @@ const GAP = 6; // matches the old CSS's `top: calc(100% + 6px)`
 const VIEWPORT_MARGIN = 8;
 
 // Reusable "click a chip, a floating menu opens below it" popover — the project and model
-// pickers in ProposalCard both open one of these instead of the old always-visible chip row.
+// pickers in DelegateCard both open one of these instead of the old always-visible chip row.
 export function ChipMenu({
   chipLabel,
   chipClass,
@@ -25,7 +25,7 @@ export function ChipMenu({
   const panelRef = useRef<HTMLDivElement>(null);
   // Screen-space position, computed from the trigger's rect rather than left to CSS
   // `position: absolute` — the plan/chat windows clip an absolutely-positioned descendant
-  // that overflows a scrolling/overflow:hidden ancestor (bean-dashboard, bean-plan), which cut
+  // that overflows a scrolling/overflow:hidden ancestor (bean-dashboard), which cut
   // off the model menu once it had enough rows to not fit below the chip. `position: fixed`
   // escapes that clipping (its containing block is the viewport, not those ancestors).
   const [pos, setPos] = useState<{ top: number; left: number; openUp: boolean; maxHeight: number } | undefined>(undefined);

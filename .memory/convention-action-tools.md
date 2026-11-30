@@ -14,10 +14,8 @@ itself in the host (first ones: `set_reminder`/`list_reminders` over
 
 **Chat-target skills** build on this: a skill with `target: chat` frontmatter runs in Bean's
 own chat instead of the terminal. `Skill.target` → copied onto `RouteSuggestion.target` by
-`converse()`/`planForDroppedSkill()` → both confirm sites branch on it (ChatWindow's
-`confirmProposal` sends the prompt into the same conversation; PlanWindow calls
-`window.bean.runInChat`, which stores the prompt in `buildChatPromptStore()` — same
-pull-on-mount race fix as the plan/dropped-url stores — and opens the chat). The transcript
+`converse()` → ChatSession's `confirmProposal` sends the prompt into the same conversation
+(the only confirm site; a restored card without `target: chat` stays inert, #1179). The transcript
 shows a collapsed `▶ <skill>` label (`ChatItem.display`) while the model gets the full
 prompt. `fetch_url` (host `action-tools.ts`, backed by core's pure `extractPageText()`) is the action tool
 that lets chat-target skills actually read dropped URLs. Built-in content skills

@@ -1,5 +1,5 @@
 export type Theme = "hearth" | "graphite";
-export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "plan" | "settings" | "about" | "routines" | "dashboard" | "cores";
+export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "settings" | "about" | "routines" | "dashboard" | "cores";
 /** Windows that need no core: with none attached, every other kind opens the Add a core panel instead. */
 export const SHELL_ONLY_KINDS: readonly ComponentKind[] = ["about", "cores"];
 
@@ -116,8 +116,6 @@ export const IPC = {
   getPendingDroppedUrl: "bean:get-pending-dropped-url",
   dashboardTarget: "bean:dashboard-target",
   getPendingDashboardTarget: "bean:get-pending-dashboard-target",
-  proposeRun: "bean:propose-run",
-  getPendingPlan: "bean:get-pending-plan",
   moveWindowBy: "bean:move-window-by",
   resizeWindowToContent: "bean:resize-window-to-content",
   setAvatarMode: "bean:set-avatar-mode",
@@ -139,8 +137,6 @@ export const IPC = {
   openChatSynced: "bean:open-chat-synced",
   chatShowSynced: "bean:chat-show-synced",
   getPendingChatSynced: "bean:get-pending-chat-synced",
-  // avatar → main: the plan for a skill tile a URL was dropped on (shown via proposeRun).
-  planDrop: "bean:plan-drop",
   getConfig: "bean:get-config",
   saveConfig: "bean:save-config",
   getAppInfo: "bean:get-app-info",

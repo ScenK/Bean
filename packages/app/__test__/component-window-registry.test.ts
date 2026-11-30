@@ -7,10 +7,10 @@ test("forgets a component window as soon as it starts closing", () => {
   const win = new EventEmitter() as EventEmitter & { isDestroyed: () => boolean };
   win.isDestroyed = () => false;
 
-  trackComponentWindow(windows, "plan", win);
+  trackComponentWindow(windows, "notes", win);
   win.emit("close");
 
-  expect(windows.has("plan")).toBe(false);
+  expect(windows.has("notes")).toBe(false);
 });
 
 test("sendToWindow skips destroyed windows", () => {

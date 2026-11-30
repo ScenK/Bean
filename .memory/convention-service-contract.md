@@ -17,8 +17,7 @@ field's type, optional ones in `opt(…)`, unlisted fields pass through — not 
 preload's types exactly; optional trailing args are `opt(…)`.
 
 Split a channel whose handler does both host and shell work rather than classifying it twice. The
-chat-mount checks (`chats.key`) are authorization, not shell work. #807 split the avatar's drop
-plan: `planDrop` (core, returns the plan) + the shell's `proposeRun` (shows it).
+chat-mount checks (`chats.key`) are authorization, not shell work.
 
 The handshake (`IPC.handshake`, `@bean/host` `buildHandshake`/`checkHandshake`) carries
 `CONTRACT_VERSION`, the core version, platform and capabilities; bump `CONTRACT_VERSION` on any

@@ -54,10 +54,9 @@ purely visual (`pointer-events: none`) and hit-tested by math, not by being sepa
 targets, because a fragmented/zero-size target is exactly what broke the bubble menu buttons
 before.
 
-**A Plan window's confirm hands off, it doesn't have its own console.** A chat-target skill goes
-through `window.bean.runInChat` → `main.ts`'s `runInChat` (stashes the prompt in `chatPromptStore`
-for pull-on-mount, then `openComponent("chat")`); a terminal skill goes to `launch`. The Plan window
-then closes rather than growing a second, duplicate console view.
+**No Plan window (#1179).** Skill tiles and the Skills panel open a task chat with a `/skill:`
+prefill (#1178); the separate Plan popup, its `planDrop`/`proposeRun` channels and its store are
+deleted. Don't bring back a second confirm window — the chat's cards are the one confirm surface.
 
 **Avatar visibility and edge placement (2026-09):** `avatar-window.ts` owns mode, original idle
 anchor, cursor polling, native movement, and display recovery. Main loads the renderer only
