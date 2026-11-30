@@ -205,7 +205,9 @@ export function codexTailLine(event: unknown): string | undefined {
   if (e?.type !== "item.completed" || !e.item) return undefined;
   const item = e.item;
   if (item.type === "agent_message") return typeof item.text === "string" && item.text.trim() ? item.text.trim() : undefined;
-  if (item.type === "reasoning") return undefined;
+  // `error` items are codex's non-fatal warnings (e.g. deprecated config keys); real failures
+  // arrive as `turn.failed` / `error` events.
+  if (item.type === "reasoning" || item.type === "error") return undefined;
   if (item.type === "command_execution" && typeof item.command === "string") return `▸ ${item.command}`;
   return typeof item.type === "string" ? `▸ ${item.type}` : undefined;
 }
