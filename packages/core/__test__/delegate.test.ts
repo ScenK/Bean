@@ -290,6 +290,7 @@ describe("codexTailLine", () => {
   it("ignores item.started, reasoning items, and turn events", () => {
     expect(codexTailLine({ type: "item.started", item: { type: "command_execution", command: "x" } })).toBeUndefined();
     expect(codexTailLine({ type: "item.completed", item: { type: "reasoning" } })).toBeUndefined();
+    expect(codexTailLine({ type: "item.completed", item: { type: "error", message: "`[features].x` is deprecated" } })).toBeUndefined();
     expect(codexTailLine({ type: "turn.completed", usage: {} })).toBeUndefined();
     expect(codexTailLine({ type: "thread.started", thread_id: "t" })).toBeUndefined();
   });
