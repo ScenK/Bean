@@ -28,11 +28,16 @@ Tool results use the OpenAI `tool_call_id` protocol: `converse()` preserves the 
 tool-call turn, appends one `role: "tool"` result per executed action, and
 `openai-chat.ts` translates Bean's camelCase internal shape to OpenAI's snake_case API
 shape. Reminders fire from a 30s poll (`fireDueReminders`, core `routine-wiring.ts`'s
-`startReminderLoop`, started by `createHost` under the scheduler lease) via the host's notification sink.
+`startReminderLoop`, started by `createHost` under the scheduler lease). **Desktop Home and every
+owner DM are one channel:** an untargeted reminder (set in the desktop chat or the owner's own DM)
+fires via core `deliverUntargeted` as the desktop notification plus a DM on each reachable owner DM
+(`sinkRecipients`, not gated by the Home-DM check-in toggles); headless, `notification` is already an
+owner DM, so it's only the fallback when no DM copy goes out.
 
 **Chatops reminders (#282, Teams #344).** Discord and Teams members+ get `set_reminder`/`list_reminders`/
 `cancel_reminder` (`chatops/reminder-tools.ts`); the receipt's Cancel button carries the id.
-`Reminder.target` (DM → `userId`, channel → `channelId`) and `setBy` are stamped from the
+`Reminder.target` (owner's DM → none, the main channel above; a member's DM → `userId`; channel →
+`channelId`) and `setBy` are stamped from the
 ingress, never model args; non-owners list/cancel only their own. Targeted reminders go out
 via the outbox; a malformed target fails loudly (never the owner's DM). Teams targets are
 always `{ transport: "teams", channelId: <full ingress conversation id> }` — its outbox

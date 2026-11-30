@@ -4,8 +4,9 @@ import { cancelReminder, loadReminders, updateReminders, type Reminder, type Rem
 
 export interface ReminderToolDeps {
   file: string;
-  /** From the authenticated ingress (Discord DM → the speaker, else this conversation), never the model. */
-  target: ReminderTarget;
+  /** From the authenticated ingress, never the model: absent = the owner's own DM, which is the owner's
+   * main channel (desktop + every owner DM); else a member's Discord DM → the speaker, or this conversation. */
+  target?: ReminderTarget;
   /** The speaker's platform id. */
   setBy: string;
   /** The owner lists and cancels anyone's; everyone else only their own. */
@@ -30,13 +31,16 @@ export function reminderInConversation(target: unknown, transport: string, conve
 export function makeReminderTools(deps: ReminderToolDeps): { tools: ActionTool[]; set: Reminder[] } {
   const set: Reminder[] = [];
   const mine = (r: Reminder): boolean => deps.isOwner || r.setBy === deps.setBy;
-  const here = (target: unknown): boolean => deps.direct || reminderInConversation(target, deps.target.transport, deps.conversationId);
+  const here = (target: unknown): boolean =>
+    deps.direct || (deps.target !== undefined && reminderInConversation(target, deps.target.transport, deps.conversationId));
   const tools: ActionTool[] = [
     {
       spec: {
         name: "set_reminder",
-        description: "Set a reminder at a specific time. It is delivered where it was asked for: " +
-          "this conversation (DM, group chat or channel thread).",
+        description: deps.target === undefined
+          ? "Set a reminder at a specific time. It reaches the user on the desktop and in every DM they have with you."
+          : "Set a reminder at a specific time. It is delivered where it was asked for: " +
+            "this conversation (DM, group chat or channel thread).",
         parameters: {
           type: "object",
           properties: {
@@ -51,7 +55,7 @@ export function makeReminderTools(deps: ReminderToolDeps): { tools: ActionTool[]
         if (typeof text !== "string" || !text.trim() || typeof at !== "string" || Number.isNaN(Date.parse(at))) {
           return "error: set_reminder needs { text, at } with `at` a valid ISO 8601 timestamp";
         }
-        const r: Reminder = { id: randomUUID(), text: text.trim().slice(0, 1000), at, target: deps.target, setBy: deps.setBy };
+        const r: Reminder = { id: randomUUID(), text: text.trim().slice(0, 1000), at, ...(deps.target ? { target: deps.target } : {}), setBy: deps.setBy };
         await updateReminders(deps.file, (all) => { all.push(r); });
         set.push(r);
         return `reminder saved for ${at} (id ${r.id})`;

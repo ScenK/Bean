@@ -14,7 +14,7 @@ import {
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, migrateOwnerDmSinks, detectTools,
-  fetchText, createRoutineWiring, startReminderLoop, sinkRecipients, ownerSubjectIds, listDestinations, destinationLabel,
+  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkAliasProblems, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, type Proactivity,
@@ -120,7 +120,7 @@ export async function createHost(deps: HostDeps) {
   deps.onQuit(clisWatch.stop);
 
   // Chatops reminders (a `target`) go to the outbox for their bot (Discord / Teams) to deliver; untargeted
-  // ones stay desktop notifications.
+  // ones (set in Home or an owner DM) go to the desktop and every reachable owner DM.
   const reminderFailed = (r: Reminder, err: unknown): void => {
     console.error("bean: reminder delivery failed", r.id, err);
     const why = err instanceof Error ? err.message : String(err);
@@ -159,7 +159,11 @@ export async function createHost(deps: HostDeps) {
   startReminderLoop({
     dir, canRun: schedulerLease.held,
     untargeted: (r) => {
-      void deliver({ body: r.text }, [deps.notification]).then((outcomes) => {
+      void deliverUntargeted(r, {
+        reach: () => sinkRecipients(dir),
+        enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
+        notification: deps.notification, notificationIsDm: deps.headless !== undefined,
+      }).then((outcomes) => {
         for (const o of outcomes) if (!o.ok) reminderFailed(r, `${o.name}: ${o.error instanceof Error ? o.error.message : String(o.error)}`);
       });
     },

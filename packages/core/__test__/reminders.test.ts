@@ -2,7 +2,8 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { dueReminders, loadReminders, saveReminders, type Reminder } from "../src/reminders.js";
+import { deliverUntargeted, dueReminders, loadReminders, saveReminders, type Reminder } from "../src/reminders.js";
+import type { Transport } from "../src/deliver.js";
 
 const r = (over: Partial<Reminder> = {}): Reminder => ({
   id: "1", text: "stretch", at: "2026-07-03T10:00:00.000Z", ...over,
@@ -98,4 +99,25 @@ test("fireDueReminders: targeted → outbox (DM or channel), untargeted → desk
   ]);
   expect(failed).toEqual(["bad", "both", "null", "teamsUser", "teamsBoth", "teamsEmpty", "slack"]);
   expect((await loadReminders(file)).every((x) => x.firedAt)).toBe(true);
+});
+
+test("deliverUntargeted: desktop notification plus every reachable owner DM; headless DMs once", async () => {
+  const run = async (reach: { discord?: number; teams?: number } | Error, notificationIsDm: boolean) => {
+    const notified: string[] = [];
+    const queued: object[] = [];
+    const notification: Transport = { name: "notification", available: () => true, send: (m) => { notified.push(m.body); } };
+    const outcomes = await deliverUntargeted(r(), {
+      reach: async () => { if (reach instanceof Error) throw reach; return reach; },
+      enqueue: async (m) => { queued.push(m); }, notification, notificationIsDm,
+    });
+    return { notified, queued, ok: outcomes.every((o) => o.ok) };
+  };
+  expect(await run({ discord: 1, teams: 0 }, false)).toEqual({
+    notified: ["stretch"], queued: [{ transport: "discord", title: "⏰ Reminder", body: "stretch" }], ok: true,
+  });
+  // Headless: `notification` is itself an owner DM — not a second copy.
+  expect(await run({ discord: 1 }, true)).toMatchObject({ notified: [], queued: [{ transport: "discord" }] });
+  expect(await run({}, true)).toMatchObject({ notified: ["stretch"], queued: [] });
+  // An unreadable reach still notifies.
+  expect(await run(new Error("bad owners"), false)).toMatchObject({ notified: ["stretch"], queued: [] });
 });

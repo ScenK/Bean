@@ -2092,13 +2092,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
 
   // Cancel button on a reminder receipt: same idempotent, no-proposal-store shape as Forget.
   // `setBy` set = only that person's reminder (non-owners); checked inside the locked update.
-  async function handleCancelReminder(reminderId: string | undefined, actor: string, fromId: string, conversationId: string, setBy: string | undefined, fx: BotEffects): Promise<void> {
+  async function handleCancelReminder(reminderId: string | undefined, actor: string, fromId: string, conversationId: string, setBy: string | undefined, direct: boolean, fx: BotEffects): Promise<void> {
     if (!reminderId || !deps.reminders) return;
     const res = await cancelReminder(deps.reminders.file, reminderId, setBy);
     // Echo the text only into the conversation it belongs to (or the setter's own DM).
     const t = res.target as { userId?: unknown } | undefined;
+    // Untargeted = the owner's main channel: its text is echoed only in the owner's (setBy unset) own DM.
     const here = reminderInConversation(res.target, deps.reminders.transport, conversationId) ||
-      (typeof t?.userId === "string" && t.userId === fromId);
+      (typeof t?.userId === "string" && t.userId === fromId) || (res.target === undefined && setBy === undefined && direct);
     if (res.outcome === "cancelled") await fx.post(here ? `Reminder cancelled (by ${actor}): ${res.text ?? ""}` : `Reminder cancelled (by ${actor}).`);
     else await fx.post(res.outcome === "forbidden"
       ? "Only whoever set that reminder (or the owner) can cancel it."
@@ -2750,14 +2751,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           categorize: ownerDm,
           classifier: { chat: deps.chat, model: deps.model },
         });
-        // Delivery goes where it was asked: a Discord DM → this speaker's DM, anything else
-        // (every Teams conversation, a Discord channel) → this conversation's full ingress id.
+        // Delivery goes where it was asked: the owner's DM → no target (the owner's main channel: desktop
+        // + every owner DM); a member's Discord DM → their DM; anything else (a Teams conversation, a
+        // Discord channel) → this conversation's full ingress id.
         const reminderTools = deps.reminders && can(role, "reminders")
           ? makeReminderTools({
               file: deps.reminders.file,
-              target: deps.reminders.transport === "teams"
-                ? { transport: "teams", channelId: msg.conversationId }
-                : msg.direct ? { transport: "discord", userId: msg.fromId } : { transport: "discord", channelId: msg.conversationId },
+              ...(ownerDm ? {} : {
+                target: deps.reminders.transport === "teams"
+                  ? { transport: "teams" as const, channelId: msg.conversationId }
+                  : msg.direct ? { transport: "discord" as const, userId: msg.fromId } : { transport: "discord" as const, channelId: msg.conversationId },
+              }),
               setBy: msg.fromId, isOwner, direct: msg.direct, conversationId: msg.conversationId,
             })
           : undefined;
@@ -3090,7 +3094,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "cancel-reminder") {
         // proposalId carries the reminder id here (the surfaces' generic id slot).
-        await handleCancelReminder(proposalId, action.fromName, action.fromId, action.conversationId, role === "owner" ? undefined : action.fromId, fx);
+        await handleCancelReminder(proposalId, action.fromName, action.fromId, action.conversationId, role === "owner" ? undefined : action.fromId, action.direct === true, fx);
         return;
       }
       if (beanAction === "resume-live") {
