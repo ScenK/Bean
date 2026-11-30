@@ -22,6 +22,7 @@ import { dividerLabel, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-
 import { usePersonaName } from "../../shared/persona-name.js";
 import { SECTION_TITLES, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
+import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
@@ -302,7 +303,8 @@ export function ChatPanel({
   const pty = caps.has("pty");
   const localPaths = caps.has("pathOpen");
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
-  useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty });
+  const [filePreview, setFilePreview] = useState<string | null>(null);
+  useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   // FileReader is async — a submit racing an unfinished read would send the text without its
@@ -1323,6 +1325,7 @@ export function ChatPanel({
         shortcutRef={terminalShortcut}
       /> : null}
       {preview ? <ImagePreview image={preview} onClose={() => setPreview(null)} /> : null}
+      {filePreview ? <FilePreview raw={filePreview} mountId={mountId} onSelectFile={setFilePreview} onClose={() => setFilePreview(null)} /> : null}
     </div>
   );
 }

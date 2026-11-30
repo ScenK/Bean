@@ -1,5 +1,5 @@
 import { useMemo } from "preact/hooks";
-import { marked } from "marked";
+import { Marked } from "marked";
 import DOMPurify from "dompurify";
 
 // Only images Bean itself resolved into an inline raster data: URL may render. Any other
@@ -7,11 +7,18 @@ import DOMPurify from "dompurify";
 // exfiltration beacon a fetched page or search result can plant via model output (#183).
 // It becomes its alt text plus, for http(s), a plain link the user can open on purpose.
 const INLINE_IMAGE = /^data:image\/(png|jpeg|webp)[;,]/i;
+const LOCAL_FILE_URI = /^file:\/\/(?:localhost)?\//i;
 // isSupported is false only without a DOM (node-env tests importing ChatWindow); every renderer has one.
 if (DOMPurify.isSupported) DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.nodeName !== "IMG") {
     // <video>/<audio>/<source>/<input type=image> fetch their src on display too.
-    if (node instanceof Element) node.removeAttribute("src");
+    if (node instanceof Element) {
+      node.removeAttribute("src");
+      const href = node.getAttribute("href");
+      if (href && /^file:/i.test(href) && (node.nodeName !== "A" || !LOCAL_FILE_URI.test(href))) {
+        node.removeAttribute("href");
+      }
+    }
     return;
   }
   const img = node as HTMLImageElement;
@@ -28,6 +35,30 @@ if (DOMPurify.isSupported) DOMPurify.addHook("afterSanitizeAttributes", (node) =
   img.replaceWith(replacement);
 });
 
+// Dedicated Marked instance with GFM autolinks capped at ASCII so bare URLs stop before
+// adjacent CJK prose or fullwidth punctuation (e.g. `https://example.com/1（说明）`).
+const md = new Marked({ async: false, gfm: true, breaks: true });
+md.use({
+  tokenizer: {
+    url(src) {
+      const cap = this.rules.inline.url.exec(src);
+      if (!cap) return undefined;
+      if (cap[2] === "@") return false; // email autolinks already match ASCII-only hosts
+      const nonAscii = /[^\x21-\x7e]/.exec(cap[0]);
+      if (!nonAscii) return false; // pure ASCII: defer to marked's built-in handler
+      let raw = cap[0].slice(0, nonAscii.index);
+      let prev: string;
+      do {
+        prev = raw;
+        raw = this.rules.inline._backpedal.exec(raw)?.[0] ?? "";
+      } while (prev !== raw);
+      if (!raw || /^(?:https?:\/\/|ftp:\/\/|www\.)$/i.test(raw)) return undefined;
+      const href = cap[1] === "www." ? `http://${raw}` : raw;
+      return { type: "link", raw, text: raw, href, tokens: [{ type: "text", raw, text: raw }] };
+    },
+  },
+});
+
 // Real markdown (marked) sanitized with DOMPurify — model output is untrusted input to an
 // Electron renderer, so raw HTML never lands in the DOM unsanitized. The config closes the
 // other auto-fetch channels besides <img src>: CSS url()s (style), srcset, video posters, and
@@ -36,21 +67,30 @@ const PURIFY = {
   USE_PROFILES: { html: true },
   FORBID_TAGS: ["style"],
   FORBID_ATTR: ["style", "srcset", "sizes", "poster", "background"],
+  // Same as DOMPurify's default safe URI list plus `file:` (narrowed to local `<a href="file:///">` in the hook above).
+  ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
 };
 export function renderMarkdown(text: string): string {
-  return DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }), PURIFY);
+  return DOMPurify.sanitize(md.parse(text, { async: false }), PURIFY);
 }
 
 export function Markdown({ text, onToggleTask }: { text: string; onToggleTask?: (index: number) => void }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
-  const handleClick = onToggleTask
-    ? (e: MouseEvent) => {
-        const target = e.target as HTMLElement;
-        if (target.tagName !== "INPUT" || (target as HTMLInputElement).type !== "checkbox") return;
-        const boxes = Array.from((e.currentTarget as HTMLElement).querySelectorAll('input[type="checkbox"]'));
-        onToggleTask(boxes.indexOf(target));
-      }
-    : undefined;
+  const handleClick = (e: MouseEvent): void => {
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest?.("a[href]");
+    if (anchor) {
+      const href = anchor.getAttribute("href") ?? "";
+      // Non-http(s) anchors (e.g. `file:///`, relative paths) must never navigate the renderer window;
+      // callers like `useCmdLinks` or `FilePreview` still receive the bubbled event to preview/open them.
+      if (!/^https?:\/\//i.test(href)) e.preventDefault();
+      return;
+    }
+    if (onToggleTask && target && target.tagName === "INPUT" && (target as HTMLInputElement).type === "checkbox") {
+      const boxes = Array.from((e.currentTarget as HTMLElement).querySelectorAll('input[type="checkbox"]'));
+      onToggleTask(boxes.indexOf(target));
+    }
+  };
   return (
     <div
       class="bean-md"

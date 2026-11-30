@@ -2999,6 +2999,198 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   left: 0;
   margin-top: 10px;
 }
+
+/* Chat file preview modal: matches .bean-image-preview's native <dialog> chrome, sized generously for code. */
+.bean-file-preview {
+  width: min(92vw, 960px);
+  height: min(86vh, 760px);
+  max-width: 96vw;
+  max-height: 92vh;
+  padding: 0;
+  border: 1px solid var(--bean-border);
+  border-radius: 12px;
+  background: var(--bean-surface);
+  color: var(--bean-text);
+  overflow: hidden;
+}
+.bean-file-preview::backdrop {
+  background: rgb(0 0 0 / 0.6);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+.bean-file-preview-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 12px 14px 10px;
+  box-sizing: border-box;
+  min-height: 0;
+}
+.bean-file-preview-header {
+  flex: none;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--bean-border);
+  margin-bottom: 10px;
+}
+.bean-file-preview-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bean-file-preview-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--bean-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bean-file-preview-badge {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--bean-accent) 16%, transparent);
+  color: var(--bean-accent-text);
+}
+.bean-file-preview-meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--bean-text-dim);
+}
+.bean-file-preview-tabs {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bean-surface-2);
+  border: 1px solid var(--bean-border);
+}
+.bean-file-preview-tab {
+  border: none;
+  background: none;
+  color: var(--bean-text-dim);
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.bean-file-preview-tab--active {
+  background: var(--bean-surface);
+  color: var(--bean-text);
+  font-weight: 500;
+}
+.bean-file-preview-path {
+  margin-top: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--bean-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bean-file-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bean-surface-2);
+  border: 1px solid var(--bean-border);
+}
+.bean-file-preview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--bean-text-dim);
+  font-size: 13px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.bean-file-preview-image-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.bean-file-preview-md {
+  padding: 16px 20px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.bean-file-preview-code-wrap {
+  min-width: 100%;
+  padding: 8px 0;
+}
+.bean-file-preview-code {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+.bean-file-preview-line--hit {
+  background: color-mix(in oklch, var(--bean-accent) 14%, transparent);
+}
+.bean-file-preview-line--hit .bean-file-preview-ln {
+  color: var(--bean-accent-text);
+  box-shadow: inset 2px 0 0 var(--bean-accent-text);
+}
+.bean-file-preview-ln {
+  width: 1%;
+  min-width: 3.2em;
+  padding: 0 12px 0 10px;
+  text-align: right;
+  vertical-align: top;
+  color: var(--bean-text-dim);
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+}
+.bean-file-preview-src {
+  padding: 0 16px 0 4px;
+  white-space: pre;
+  color: var(--bean-text);
+}
+/* Syntax highlighting tokens mapped to Bean's contrast-verified ANSI/text palette. */
+.bean-file-preview-code .hljs-comment,
+.bean-file-preview-code .hljs-quote,
+.bean-file-preview-code .hljs-meta { color: var(--bean-text-dim); }
+.bean-file-preview-code .hljs-keyword,
+.bean-file-preview-code .hljs-selector-tag,
+.bean-file-preview-code .hljs-doctag,
+.bean-file-preview-code .hljs-formula { color: var(--bean-ansi-magenta); }
+.bean-file-preview-code .hljs-string,
+.bean-file-preview-code .hljs-regexp,
+.bean-file-preview-code .hljs-addition,
+.bean-file-preview-code .hljs-attribute { color: var(--bean-ansi-green); }
+.bean-file-preview-code .hljs-number,
+.bean-file-preview-code .hljs-literal,
+.bean-file-preview-code .hljs-symbol,
+.bean-file-preview-code .hljs-bullet { color: var(--bean-ansi-yellow); }
+.bean-file-preview-code .hljs-title,
+.bean-file-preview-code .hljs-section,
+.bean-file-preview-code .hljs-name { color: var(--bean-ansi-blue); }
+.bean-file-preview-code .hljs-type,
+.bean-file-preview-code .hljs-built_in,
+.bean-file-preview-code .hljs-class .hljs-title,
+.bean-file-preview-code .hljs-title.class_ { color: var(--bean-ansi-cyan); }
+.bean-file-preview-code .hljs-attr,
+.bean-file-preview-code .hljs-variable,
+.bean-file-preview-code .hljs-template-variable,
+.bean-file-preview-code .hljs-property { color: var(--bean-ansi-bright-blue); }
+.bean-file-preview-code .hljs-deletion,
+.bean-file-preview-code .hljs-tag { color: var(--bean-ansi-red); }
+.bean-file-preview-code .hljs-strong { font-weight: 600; }
+.bean-file-preview-code .hljs-emphasis { font-style: italic; }
 .bean-chat-pending-images {
   display: flex;
   gap: 6px;

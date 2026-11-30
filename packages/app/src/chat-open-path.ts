@@ -1,22 +1,15 @@
-import { basename, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, extname } from "node:path";
+import { CHAT_PATH_LIMIT, parseChatFileRef } from "@bean/host";
 
 // Cmd+click on a path printed in the chat (#779). The text is untrusted model/CLI output, so every
 // check lives here in main; the renderer only sends the raw token. See .memory/safety-chat-open-path.md.
 
-export const PATH_LIMIT = 4096;
-const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-const LINE_SUFFIX = /:\d+(?::\d+)?$/;
+export const PATH_LIMIT = CHAT_PATH_LIMIT;
 
 /** The absolute path a Cmd+clicked token names, or undefined (refused). `project` = main's own
- * record of the chat's live-session project; without it only absolute and `~/` paths resolve. */
+ * record of the chat's live-session project; without it only absolute, `~/` and local `file:///` paths resolve. */
 export function chatPathTarget(raw: unknown, project: string | undefined, home: string): string | undefined {
-  if (typeof raw !== "string" || raw.length > PATH_LIMIT || /\p{Cc}/u.test(raw)) return undefined;
-  const p = raw.trim().replace(LINE_SUFFIX, "");
-  if (!p || SCHEME.test(p)) return undefined;
-  if (p === "~" || p.startsWith("~/")) return resolve(join(home, p.slice(1)));
-  if (p.startsWith("~")) return undefined; // ~user is never expanded
-  if (isAbsolute(p)) return resolve(p);
-  return project ? resolve(project, p) : undefined;
+  return parseChatFileRef(raw, project, home)?.path;
 }
 
 export type OpenAction = "finder" | "reveal" | "editor";

@@ -171,6 +171,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId) => h.chat.liveResume(c, mountId, sessionId), str, str),
+  chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
   getModel: op((h) => h.getModel()),
   // Read-only (#1001): the main conversation and the Home bubble are named after the persona.
   getPersona: op((h) => h.persona.get()),

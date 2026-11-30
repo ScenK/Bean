@@ -567,6 +567,7 @@ export async function createHost(deps: HostDeps) {
   deps.onQuit(() => homeBubble?.stop());
   const sessions = createChatSessions({
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push,
+    secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,
     refuseStart,
     track,

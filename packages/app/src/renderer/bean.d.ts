@@ -58,6 +58,8 @@ declare global {
       /** A Cmd+clicked path from the chat: main validates and resolves it, then opens a directory in
        * Finder, a file in the configured editor, or reveals it. Invalid or missing = ignored. */
       chatOpenPath(raw: string, mountId: string): void;
+      /** Read-only preview for a clicked `file://` or path link in the chat (works on remote cores too). */
+      chatPreviewFile(raw: string, mountId: string): Promise<import("../channels.js").ChatFilePreview>;
       onTerminalEvent(cb: (e: TerminalEvent) => void): void;
       availableClis(): Promise<CliName[]>;
       detectedClis(): Promise<CliName[]>;

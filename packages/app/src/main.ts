@@ -87,7 +87,10 @@ const openExternally = (url: string): boolean => {
 };
 app.on("web-contents-created", (_e, contents) => {
   contents.setWindowOpenHandler(({ url }) => { openExternally(url); return { action: "deny" }; });
-  contents.on("will-navigate", (e, url) => { if (openExternally(url)) e.preventDefault(); });
+  // Never let renderer-initiated navigation replace a Bean window (e.g. a local `file:///` link in Markdown).
+  contents.on("will-navigate", (e, url) => {
+    if (openExternally(url) || url !== contents.getURL()) e.preventDefault();
+  });
 });
 
 app.whenReady().then(async () => {

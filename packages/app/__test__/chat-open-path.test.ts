@@ -5,22 +5,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatPathTarget, chooseOpen, openChatPath, PATH_LIMIT, type OpenPathDeps } from "../src/chat-open-path.js";
 import { classifyLink, linkAt, rootedPaths } from "../src/renderer/components/chat/chat-links.js";
+import { highlightLines, splitHighlightedLines } from "../src/renderer/components/chat/highlight.js";
 
 const HOME = "/Users/me";
 
 describe("chatPathTarget", () => {
-  it("resolves absolute, ~/ and (with a project) relative paths, stripping a :line[:col] suffix", () => {
+  it("resolves absolute, ~/, local file:/// and (with a project) relative paths, stripping :line[:col] and #L ranges", () => {
     expect(chatPathTarget("/tmp/a.md", undefined, HOME)).toBe("/tmp/a.md");
     expect(chatPathTarget(" /tmp/x/../a.md:12:3 ", undefined, HOME)).toBe("/tmp/a.md");
     expect(chatPathTarget("~/notes/a.md:7", undefined, HOME)).toBe("/Users/me/notes/a.md");
     expect(chatPathTarget("~", undefined, HOME)).toBe(HOME);
     expect(chatPathTarget("src/a.ts", "/proj", HOME)).toBe("/proj/src/a.ts");
     expect(chatPathTarget("../other/b.ts", "/proj", HOME)).toBe("/other/b.ts"); // outside the project is allowed
+    expect(chatPathTarget("file:///Users/me/a.ts#L10-L20", undefined, HOME)).toBe("/Users/me/a.ts");
+    expect(chatPathTarget("file://localhost/Users/me/My%20File.ts#L5", undefined, HOME)).toBe("/Users/me/My File.ts");
   });
 
-  it("refuses schemes, ~user, control characters, oversize input, non-strings and relative paths with no project", () => {
+  it("refuses remote file:// hosts, other schemes, ~user, control characters, oversize input, non-strings and relative paths with no project", () => {
     for (const bad of [
-      "file:///etc/passwd", "javascript:alert(1)", "vscode://file/x", "mailto:a@b.c", "~root/.ssh", "/tmp/a\nb", "/tmp/\x00",
+      "file://evil.example/etc/passwd", "file:relative.ts", "javascript:alert(1)", "vscode://file/x", "mailto:a@b.c", "~root/.ssh", "/tmp/a\nb", "/tmp/\x00",
       `/${"a".repeat(PATH_LIMIT)}`, "", "  ", 42, undefined, null,
     ]) {
       expect(chatPathTarget(bad, "/proj", HOME)).toBeUndefined();
@@ -128,5 +131,22 @@ describe("chat link tokens", () => {
     expect(rootedPaths(row).map((t) => t.value)).toEqual(["/Users/me/app", "~/x.log", "/tmp/b", "/tmp/c"]);
     const [t] = rootedPaths(row);
     expect(row.slice(t!.start, t!.end)).toBe("/Users/me/app");
+  });
+});
+
+describe("file preview syntax highlighting", () => {
+  it("balances multi-line span tags across line breaks", () => {
+    const lines = splitHighlightedLines('<span class="hljs-comment">/* a\nb */</span>');
+    expect(lines).toEqual([
+      '<span class="hljs-comment">/* a</span>',
+      '<span class="hljs-comment">b */</span>',
+    ]);
+  });
+
+  it("highlights known code extensions and escapes unknown extensions", () => {
+    const ts = highlightLines("const x = 1;\n", "a.ts", ".ts");
+    expect(ts[0]).toContain("hljs-keyword");
+    const unknown = highlightLines("<script>alert(1)</script>", "a.unknown", ".unknown");
+    expect(unknown).toEqual(["&lt;script&gt;alert(1)&lt;/script&gt;"]);
   });
 });

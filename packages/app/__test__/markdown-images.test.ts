@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { h, render } from "preact";
 import { expect, test } from "vitest";
-import { renderMarkdown } from "../src/renderer/shared/Markdown.js";
+import { Markdown, renderMarkdown } from "../src/renderer/shared/Markdown.js";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 
@@ -38,4 +39,43 @@ test("no other markup can auto-fetch a remote resource on display", () => {
   ].join("\n"));
   expect(html).toContain(`<img src="${PNG}"`);
   expect(html).not.toContain("evil.example");
+});
+
+test("local file:/// anchors keep their href; remote file:// hosts and file:// images are stripped", () => {
+  expect(renderMarkdown("[a.ts](file:///Users/me/a.ts#L10-L20)")).toContain('href="file:///Users/me/a.ts#L10-L20"');
+  expect(renderMarkdown("[a.ts](file://localhost/Users/me/a.ts)")).toContain('href="file://localhost/Users/me/a.ts"');
+  expect(renderMarkdown("[bad](file://evil.example/share/a.ts)")).not.toContain("href=");
+  expect(renderMarkdown("![img](file:///Users/me/a.png)")).not.toContain("<img");
+});
+
+test("clicking a non-http(s) anchor inside Markdown prevents default navigation", () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  try {
+    render(h(Markdown, { text: "[report](file:///tmp/report.html) and [web](https://example.com)" }), host);
+    const links = host.querySelectorAll("a[href]");
+    const fileClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    links[0]!.dispatchEvent(fileClick);
+    expect(fileClick.defaultPrevented).toBe(true);
+
+    const webClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+    links[1]!.dispatchEvent(webClick);
+    expect(webClick.defaultPrevented).toBe(false);
+  } finally {
+    render(null, host);
+    host.remove();
+  }
+});
+
+test("bare GFM autolinks stop before adjacent CJK text or fullwidth punctuation", () => {
+  const pr = renderMarkdown("PR：https://github.com/ScenK/Bean/pull/1196（分支 `feat`）");
+  expect(pr).toContain('<a href="https://github.com/ScenK/Bean/pull/1196">https://github.com/ScenK/Bean/pull/1196</a>（分支');
+
+  const sentence = renderMarkdown("看这里https://example.com/a_(b)。还有https://example.com/c，以及https://example.com/d的说明");
+  expect(sentence).toContain('<a href="https://example.com/a_(b)">https://example.com/a_(b)</a>。');
+  expect(sentence).toContain('<a href="https://example.com/c">https://example.com/c</a>，');
+  expect(sentence).toContain('<a href="https://example.com/d">https://example.com/d</a>的说明');
+
+  // Explicit Markdown links with Unicode paths are unaffected.
+  expect(renderMarkdown("[维基](https://zh.wikipedia.org/wiki/北京)")).toContain('href="https://zh.wikipedia.org/wiki/');
 });
