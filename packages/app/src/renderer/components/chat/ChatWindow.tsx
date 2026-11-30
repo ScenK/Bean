@@ -257,6 +257,9 @@ export function ChatWindow() {
     // The Home bubble, the avatar with posts pending, or a sprout banner: show Home.
     window.bean.getPendingChatHome().then((h) => { if (h) openThreadRef.current("home"); }, () => {});
     window.bean.onChatShowHome(() => openThreadRef.current("home"));
+    // A bot live session's bubble: show that Discord/Teams conversation.
+    window.bean.getPendingChatSynced().then((t) => { if (t) openSyncedRef.current(t.conversationId, t.surface); }, () => {});
+    window.bean.onChatShowSynced((t) => openSyncedRef.current(t.conversationId, t.surface));
     // An avatar bubble's click: show the chat that owns that task, the way a sidebar pick would.
     window.bean.onShowChatMount((mountId) => {
       // An idle owner may be evicted by now (a finished task's bubble outlives it): its thread reopens.
@@ -347,12 +350,13 @@ export function ChatWindow() {
   // Continue in Discord's switch (and a continued chat's Open thread): the thread's catalog row may be
   // newer than the sidebar list, so it's re-read first. A row the listing doesn't have (the owner
   // changed, or the bot hasn't catalogued it) leaves the desktop chat shown.
-  const openSynced = (conversationId: string): void => {
-    const key = syncedKey({ surface: "discord", conversationId });
+  const openSynced = (conversationId: string, surface: "discord" | "teams" = "discord"): void => {
+    const key = syncedKey({ surface, conversationId });
     window.bean.syncedChatList().then((c) => {
       setSynced(c ?? []);
       if (!(c ?? []).some((r) => syncedKey(r) === key)) {
-        shownApi()?.error("That Discord thread isn't in the sidebar — check that the Discord bot's owner is still you.");
+        const name = surface === "teams" ? "Teams" : "Discord";
+        shownApi()?.error(`That ${name} conversation isn't in the sidebar — only the ${name} bot owner's own chats are.`);
         return;
       }
       setOverlayOpen(false);
@@ -363,6 +367,8 @@ export function ChatWindow() {
   // The mount-once listeners above need the current render's openThread (it reads synced/activeId).
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
+  const openSyncedRef = useRef(openSynced);
+  openSyncedRef.current = openSynced;
   useNewShortcut(() => openThreadRef.current("new"), busy);
   // Control+` folds/unfolds the shown chat's terminal, Cmd+T / Cmd+1…4 / Cmd+Shift+[ ] drive its
   // tabs, Cmd/Ctrl+F opens (or refocuses) find — capture phase, so they win over the shell's own

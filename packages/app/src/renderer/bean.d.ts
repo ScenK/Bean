@@ -106,6 +106,11 @@ declare global {
       onChatShowHome(cb: () => void): void;
       /** Whether this (just opened) chat window should start on Home; consumed by the call. */
       getPendingChatHome(): Promise<boolean>;
+      /** Open the chat window on a Discord/Teams synced chat (a bot live session bubble's click). */
+      openChatSynced(surface: "discord" | "teams", conversationId: string): void;
+      onChatShowSynced(cb: (t: { surface: "discord" | "teams"; conversationId: string }) => void): void;
+      /** The synced chat this (just opened) chat window should start on; consumed by the call. */
+      getPendingChatSynced(): Promise<{ surface: "discord" | "teams"; conversationId: string } | undefined>;
       /** The plan for a URL dropped on a skill tile (show it with proposeRun). */
       planDrop(skillName: string, droppedUrl: string): Promise<RouteSuggestion>;
       runInChat(prompt: string, label: string, noteSlug?: string, here?: boolean): void;

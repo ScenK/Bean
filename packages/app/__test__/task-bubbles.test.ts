@@ -83,6 +83,25 @@ test("the stack holds still under the pointer: a vanished memory bubble's click 
   expect(ids()).toEqual(["delegate:1", "memory:batch"]);
 });
 
+test("a bot live session bubble opens its synced chat; a finished one is dismissed by the click", () => {
+  const box = document.createElement("div");
+  document.body.append(box);
+  const onChat = vi.fn(), onSynced = vi.fn(), onDismiss = vi.fn();
+  const b = createTaskBubbles(box, () => {}, onDismiss, () => {}, () => {}, onChat, () => {}, () => {}, onSynced);
+  const synced = { surface: "discord" as const, conversationId: "c1" };
+  b.update([job("discord:live:c1", { kind: "delegate", steps: undefined, synced })]);
+  const bubble = (): HTMLElement => box.querySelector<HTMLElement>('.bean-bubble[data-id="discord:live:c1"]')!;
+  expect(bubble().title).toBe("Open chat");
+  bubble().click();
+  expect(onSynced).toHaveBeenCalledExactlyOnceWith(synced);
+  expect(onDismiss).not.toHaveBeenCalled();
+  b.update([job("discord:live:c1", { kind: "delegate", steps: undefined, synced, state: "failed" })]);
+  bubble().click();
+  expect(onDismiss).toHaveBeenCalledWith("discord:live:c1");
+  expect(onSynced).toHaveBeenCalledTimes(2);
+  expect(onChat).not.toHaveBeenCalled();
+});
+
 test("a frozen stack's Stop counts runs that started under the pointer and still shows Stopping", () => {
   const { box, b, open } = mount([job("routine:r:1", { routine: "r" })]);
   open("routine:r:1");

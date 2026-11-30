@@ -552,6 +552,19 @@ app.whenReady().then(async () => {
     if (chat.webContents.isLoading()) pendingHome = true;
     sendToWindow(chat, IPC.chatShowHome, undefined);
   };
+  // A bot live session bubble's click: the chat window on that synced chat — pushed to an open
+  // window, pulled by one still loading (same race fix as Home).
+  let pendingSynced: { surface: "discord" | "teams"; conversationId: string } | undefined;
+  ipcMain.on(IPC.openChatSynced, (_e, surface: unknown, conversationId: unknown) => {
+    if ((surface !== "discord" && surface !== "teams") || typeof conversationId !== "string") return;
+    openComponent("chat");
+    const chat = componentWindows.get("chat");
+    if (!chat || chat.isDestroyed()) return; // no core: Add a core opened instead
+    const target = { surface: surface as "discord" | "teams", conversationId };
+    if (chat.webContents.isLoading()) pendingSynced = target;
+    sendToWindow(chat, IPC.chatShowSynced, target);
+  });
+  ipcMain.handle(IPC.getPendingChatSynced, () => { const t = pendingSynced; pendingSynced = undefined; return t; });
   // A live/delegate bubble's click: bring up the chat window on the chat that owns the task. A
   // freshly opened window has no such mount (its tasks died with the old one), so it just opens.
   ipcMain.on(IPC.openChatMount, (_e, mountId: unknown) => {

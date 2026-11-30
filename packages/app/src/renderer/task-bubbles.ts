@@ -8,6 +8,7 @@ import type { DashboardTarget } from "../channels.js";
 // so a misclick can't lose data. A finished routine likewise: one click dismisses it and opens that
 // run in the Dashboard, whose card is the lasting record of a failure. A chat's delegate or live
 // session opens that chat (dismissing it once finished) — the chat shows its detail and output.
+// A bot's live session opens its Discord/Teams conversation as a synced chat the same way.
 // The Home bubble (#961) opens Home and never dismisses: only draining the posts clears it.
 // A running sprout's expanded detail carries the one control: Stop. It sits beside the bubble's
 // <button> (a button can't nest one), overlaid on room reserved in the detail.
@@ -59,7 +60,7 @@ const iconKey = (j: TaskJob): keyof typeof ICONS => (j.state === "running" || j.
 
 const opensRun = (j: TaskJob): boolean => j.kind === "routine" && j.state !== "running";
 // A chat's delegate or live session: the chat is where you answer it ("Waiting for you").
-const opensChat = (j: TaskJob): boolean => (j.kind === "live" || j.kind === "delegate") && j.mountId !== undefined;
+const opensChat = (j: TaskJob): boolean => (j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.synced !== undefined);
 
 function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh: boolean, now: number, stop?: string): string {
   const running = j.state === "running";
@@ -122,6 +123,7 @@ export function createTaskBubbles(
   onOpenChat: (mountId: string) => void = () => {},
   onStop: (routine: string) => void = () => {},
   onOpenHome: () => void = () => {},
+  onOpenSynced: (synced: NonNullable<TaskJob["synced"]>) => void = () => {},
 ) {
   let jobs: TaskJob[] = []; // what's rendered
   let latest: TaskJob[] = []; // what main last sent
@@ -265,9 +267,10 @@ export function createTaskBubbles(
       onOpenRun(job.runStartedAt ? { routine: job.name, startedAt: job.runStartedAt } : { routine: job.name });
       return;
     }
-    if (job?.mountId && opensChat(job)) {
+    if (job && opensChat(job)) {
       if (job.state !== "running") { dismiss(id); render(); } // finished: the chat holds the result now
-      onOpenChat(job.mountId);
+      if (job.mountId) onOpenChat(job.mountId);
+      else if (job.synced) onOpenSynced(job.synced);
       return;
     }
     if (openId === id && jobs.find((j) => j.id === id)?.state === "failed") dismiss(id);
