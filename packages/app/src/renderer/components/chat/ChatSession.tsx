@@ -1143,7 +1143,7 @@ export function ChatSession({
     if (res.handedOver > 0) {
       const row: ChatItem = {
         kind: "status", id: newId(), tone: "info",
-        text: `Handed over ${res.handedOver} message${res.handedOver === 1 ? "" : "s"}`,
+        text: `Handed over ${res.handedOver} message${res.handedOver === 1 ? "" : "s"} → ${AGENT_NAMES[agent]}`,
         details: handoffLines(history, res.handedOver),
       };
       setItems((prev) => {
