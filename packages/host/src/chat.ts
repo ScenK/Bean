@@ -43,7 +43,7 @@ export interface ChatHandlerDeps {
   /** A sprout's pending todos and whether its watch is seeded — enables propose_sprout_run. */
   sproutFacts?: (routine: Routine) => Promise<{ pending: number; seeded: boolean }>;
   /** The run card names the owner DMs a Home post is copied to (#1069); absent = none. */
-  homeDms?: () => HomeDms;
+  homeDms?: () => Promise<HomeDms>;
   /** Enables background_work (#924): the sprouts' state file, the live run counts, and the chat
    * threads this chat (mount) dispatched from. */
   backgroundWork?: {
@@ -216,7 +216,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       result.routineDraft = await drafts.propose(result.proposedRoutine);
       delete result.proposedRoutine;
     }
-    if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, deps.homeDms?.()));
+    if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()));
     if (result.proposedTodo && deps.todoAhead) {
       try { result.proposedTodo = { ...result.proposedTodo, ahead: deps.todoAhead(result.proposedTodo.routine) }; } catch { /* the card just omits it */ }
     }

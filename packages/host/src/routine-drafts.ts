@@ -22,7 +22,7 @@ export interface RoutineDraftDeps {
   /** The persona's name: a Home sink reads "Your chat with <name>" on the card (#1001). */
   personaName?: () => string;
   /** The owner DMs a Home post is copied to, named on the card too (#1069). */
-  homeDms?: () => HomeDms;
+  homeDms?: () => Promise<HomeDms>;
   now?: () => Date;
 }
 
@@ -74,7 +74,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const id = deps.newId();
       pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), ...(shown.problem ? { problem: shown.problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
-      return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", deps.homeDms?.()));
+      return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()));
     },
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
      * the draft, its end date, and the sprout it replaces (its state and its whole definition). */

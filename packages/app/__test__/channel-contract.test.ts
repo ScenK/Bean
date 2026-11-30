@@ -94,7 +94,7 @@ describe("service contract (#807)", () => {
     };
     call(IPC.saveConfig, config)();
     call(IPC.saveConfig, { routineDigestContext: true })(); // retired key from an older peer (#1066): passes, ignored
-    call(IPC.saveConfig, { homeDiscordDm: true, homeTeamsDm: false })(); // #1067
+    call(IPC.saveConfig, { homeDiscordDm: true, homeTeamsDm: false })(); // an older shell's retired keys (#1184) pass
     call(IPC.saveConfig, {})(); // a patch (#812): changes nothing, keeps the key
     call(IPC.saveProjects, [{ name: "bean", path: "/p", skills: ["a"] }])();
     call(IPC.chat, { history: [{ role: "user", content: "x" }], message: "hi" }, "m")();

@@ -215,11 +215,11 @@ test("routines: Let Bean watch what this finds round-trips feedBrain", async () 
     steps: [{ kind: "chat", instruction: "check the build" }],
   }), "utf8");
   const saved = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  // An owner set on Discord: that DM is reachable, so check-ins are copied there (#1184).
+  await writeFile(join(home.homeDir, ".bean", "discord.json"), JSON.stringify({ botToken: "t", ownerId: "u1" }));
 
   const app = await launchBean({ HOME: home.homeDir });
   try {
-    // The fixture's review-queue DMs the owner: the #1068 migration turns on the Discord DM copy.
-    await expect.poll(async () => (JSON.parse(await readFile(join(home.homeDir, ".bean", "config.json"), "utf8")) as { homeDiscordDm?: boolean }).homeDiscordDm).toBe(true);
     const avatar = await app.firstWindow();
     const [win] = await Promise.all([
       app.waitForEvent("window"),

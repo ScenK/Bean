@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   appendRunRecord, createRoutine, deleteRoutine, describeRoutineError, isValidRoutine, loadRoutines,
-  loadRoutineStates, ownerDmSinkTransports, resolveTodoRoutine, todoRunHint, saveRoutine, saveRoutineStates, type Routine, type RunRecord,
+  loadRoutineStates, resolveTodoRoutine, todoRunHint, saveRoutine, saveRoutineStates, type Routine, type RunRecord,
 } from "../src/routine-store.js";
 
 const routine = (over: Partial<Routine> = {}): Routine => ({
@@ -90,17 +90,6 @@ describe("legacy owner-DM and Home sinks fold into feedBrain", () => {
     const savedOnlyDm = JSON.parse(await readFile(join(dir, "only-dm.json"), "utf8")) as Routine;
     expect(savedOnlyDm.feedBrain).toBe(true);
     expect(savedOnlyDm.sinks).toEqual({});
-  });
-  it("ownerDmSinkTransports reads the raw files: each surface once, valid routines only", async () => {
-    expect(ownerDmSinkTransports("/nonexistent/nowhere")).toEqual([]);
-    const dir = await tmp();
-    await raw(dir, routine({ name: "a", sinks: { chatops: [{ transport: "teams" }, { transport: "discord", channel: "c" }] } }));
-    await raw(dir, routine({ name: "b", sinks: { chatops: [{ transport: "teams" }] } }));
-    await raw(dir, routine({ name: "c", sinks: { chatops: [{ transport: "discord", user: "u1" }] } }));
-    await writeFile(join(dir, "bad.json"), JSON.stringify({ name: "bad", sinks: { chatops: [{ transport: "discord" }] } }), "utf8");
-    expect(ownerDmSinkTransports(dir)).toEqual(["teams"]);
-    await raw(dir, routine({ name: "d", sinks: { chatops: [{ transport: "discord" }] } }));
-    expect(ownerDmSinkTransports(dir)).toEqual(["discord", "teams"]);
   });
 });
 

@@ -101,7 +101,7 @@ export {
   appendRunRecord, chatRoutineProblem, createRoutine, deleteRoutine, describeRoutineError, isValidRoutine, loadRoutines, watchEveryMinutes, DEFAULT_WATCH_MINUTES,
   loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine, todoRunHint, saveRoutineStates, usesGates,
   resolveSinkAlias, sinkAliasProblems, untilTime, untilLabel, hasEnded, isArchived, isExpired, endReason, endedView, ARCHIVE_GRACE_DAYS,
-  routesToDone, withDefaultUntil, stopsLabel, draftNames, COMMITMENT_DAYS, isOwnerDmSink, ownerDmSinkTransports,
+  routesToDone, withDefaultUntil, stopsLabel, draftNames, COMMITMENT_DAYS, isOwnerDmSink,
 } from "./routine-store.js";
 export type {
   Routine, RoutineChatopsSink, RoutineSinks, RoutineState, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,

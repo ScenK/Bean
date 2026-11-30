@@ -12,7 +12,7 @@ export function sproutTriggerAction(routine: Routine, pendingCount: number): "ru
   return routine.steps.length > 0 && routine.todoDriven && pendingCount > 0 ? "run" : "check";
 }
 
-/** The per-bot "Home posts also go to the owner's DM" settings (#1067). */
+/** Which owner DMs are reachable, so a Home post is copied there (#1184: always, no toggle). */
 export interface HomeDms { discord: boolean; teams: boolean }
 
 /** The owner DMs a Home post is copied to: "your Discord DM", "your Discord and Teams DMs", or "". */

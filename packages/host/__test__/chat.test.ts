@@ -463,7 +463,7 @@ describe("chat handler sprout runs", () => {
       loadMemories: async () => [], dbFile: "/b/bean.db",
       loadRoutines: async () => routines,
       sproutFacts: async () => facts,
-      homeDms: () => ({ discord: false, teams: true }),
+      homeDms: async () => ({ discord: false, teams: true }),
     });
     return { run: () => handler({ history: [], message: "run it" }), tools: () => seenTools };
   };

@@ -26,7 +26,7 @@ function setup(result: PulseResult = { level: "medium", post: "How did the denti
   const h = { dial: "medium" as Proactivity, lease: true, now: NOON, passes: 0, bumps: 0, during: (): void => {} };
   const deps: PulseLoopDeps = {
     dbFile: file, name: () => "Pip", onHomePost: () => { h.bumps++; },
-    homeDms: () => ({ discord: true, teams: true }), reach: async () => ({ discord: 1, teams: 0 }),
+    reach: async () => ({ discord: 1, teams: 0 }),
     enqueue: async (m) => { sent.push(m); return "id"; },
     canRun: () => h.lease, proactivity: async () => h.dial, now: () => h.now,
     pulse: async () => {
@@ -43,7 +43,7 @@ let memo: PulseMemo = { lastTry: 0 };
 beforeEach(() => { memo = { lastTry: 0 }; });
 
 describe("deliverPulsePost (#1157)", () => {
-  test("a pulse Home post plus a prefix-free DM copy to each reachable owner DM, keyed like the drain", async () => {
+  test("a pulse Home post plus a prefix-free DM copy to each reachable owner DM (none to an unreachable one), keyed like the drain", async () => {
     const { deps, sent, h } = setup();
     const id = await deliverPulsePost(deps, "How did the dentist go?");
     expect(listPendingHomePosts(file)).toEqual([expect.objectContaining({ id, sprout: "Pip", body: "How did the dentist go?", kind: "pulse" })]);

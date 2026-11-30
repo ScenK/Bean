@@ -20,6 +20,7 @@ import { loadProjects } from "../project-registry.js";
 import { createRoutine, isArchived, loadRoutines, memberTodoEligible, resolveTodoRoutine, saveRoutine } from "../routine-store.js";
 import { loadLayeredSkills, saveSkill } from "../skill-library.js";
 import { addTodo, cancelPendingTodo, listOpenTodos, pendingTodoCount, queueTodoDispatch } from "../todo-store.js";
+import { reachableHomeDms } from "../watch-io.js";
 import type { BeanConfig } from "../types.js";
 import { parentActivitySink } from "./activity.js";
 import type { TeamsBotDeps } from "./bot.js";
@@ -30,7 +31,6 @@ import { NoteArchiveProposalStore } from "./note-archive-proposals.js";
 import { NoteProposalStore } from "./note-proposals.js";
 import { RoutineProposalStore } from "./routine-proposals.js";
 import { SendProposalStore } from "./send-proposals.js";
-import { readHomeDms } from "./sprout-bridge.js";
 import { SkillProposalStore } from "./skill-proposals.js";
 import { TodoProposalStore } from "./todo-proposals.js";
 
@@ -137,7 +137,7 @@ export function sharedBotDeps(opts: {
       // No channel = the owner's DM.
       notifyOwner: async (body) => { await enqueue({ transport, body }); },
       destinations: () => listDestinations(db, transport),
-      homeDms: () => readHomeDms(dir),
+      homeDms: () => reachableHomeDms(dir),
       proposals: new RoutineProposalStore(),
     },
   };

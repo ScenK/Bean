@@ -9,12 +9,12 @@ import {
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox,
   answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
-  loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, deliver, loadRoutines, saveRoutine,
+  loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   deleteRoutine, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
-  deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, migrateOwnerDmSinks, detectTools,
-  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, ownerSubjectIds, listDestinations, destinationLabel,
+  deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
+  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkAliasProblems, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, type Proactivity,
@@ -176,7 +176,7 @@ export async function createHost(deps: HostDeps) {
   if (!existsSync(cfgPath)) await saveConfig(cfgPath, { openaiApiKey: "", model: "gpt-4o-mini", terminalApp: "", editorApp: "", delegateCli: "", systemControls: false });
   const cfg = await loadConfig(cfgPath, dir);
   const runtime = createRuntimeConfig(
-    { openaiApiKey: cfg.openaiApiKey, model: cfg.model, terminalApp: cfg.terminalApp, editorApp: cfg.editorApp, delegateCli: cfg.delegateCli, systemControls: cfg.systemControls, disabledClis: cfg.disabledClis, webSearch: cfg.webSearch, autoMemory: cfg.autoMemory, homeDiscordDm: cfg.homeDiscordDm, homeTeamsDm: cfg.homeTeamsDm, gitName: cfg.gitName, gitEmail: cfg.gitEmail, proactivity: cfg.proactivity },
+    { openaiApiKey: cfg.openaiApiKey, model: cfg.model, terminalApp: cfg.terminalApp, editorApp: cfg.editorApp, delegateCli: cfg.delegateCli, systemControls: cfg.systemControls, disabledClis: cfg.disabledClis, webSearch: cfg.webSearch, autoMemory: cfg.autoMemory, gitName: cfg.gitName, gitEmail: cfg.gitEmail, proactivity: cfg.proactivity },
     {
       makeConverse: makeOpenAIConverse,
       makeRankByMeaning: (key) => makeRankByMeaning(db, makeOpenAIEmbed(key)),
@@ -421,32 +421,7 @@ export async function createHost(deps: HostDeps) {
       .then((r) => { if (r === "changed") console.warn("bean: main conversation cutover deferred to the next boot: Home was open or a history changed mid-fold"); })
       .catch((err: unknown) => console.error("bean: main conversation cutover failed", err));
   };
-  // Owner-DM sinks fold into Home on load (#1068); once per data dir the surfaces they named get
-  // their "Home posts also go to this DM" toggle. Called first: it reads the raw sprout files
-  // synchronously, before a scheduler tick can re-save one already folded.
-  // A failed config write is shown to the owner with the keys to set by hand: the retry at the next
-  // lease take is best-effort (a sprout saved meanwhile no longer names its owner DM on disk).
-  const migrateHomeDms = (): void => {
-    void migrateOwnerDmSinks(routinesPath, db, (ts) => runtime.apply({
-      ...(ts.includes("discord") ? { homeDiscordDm: true } : {}),
-      ...(ts.includes("teams") ? { homeTeamsDm: true } : {}),
-    }).catch((err: unknown) => {
-      const keys = ts.map((t) => `"${t === "discord" ? "homeDiscordDm" : "homeTeamsDm"}": true`).join(" and ");
-      const why = err instanceof Error ? err.message : String(err);
-      const fix = `Set ${keys} in config.json to keep getting them in your DM.`;
-      // A sticky bubble (kept until clicked away) plus a notification, which may be unavailable or fail.
-      // Kind `bot`, not `routine`: a finished routine bubble navigates to its run instead of expanding.
-      taskStatus.error("sprouts:home-dm", {
-        kind: "bot", name: "Sprouts", line: "Couldn't turn on DM copies of posts to your chat", detail: `${fix} (${why})`,
-      });
-      void deliver({
-        title: "Sprouts now post to your chat with Bean",
-        body: `Sprouts that DMed you now post to your chat with Bean, but turning on their phone copy failed (${why}). ${fix}`,
-      }, [deps.notification]);
-      throw err;
-    })).catch((err: unknown) => console.error("bean: owner-DM sink migration failed; retried at the next lease take", err));
-  };
-  startScheduler = () => { migrateHomeDms(); void routines.start(); cutover(); };
+  startScheduler = () => { void routines.start(); cutover(); };
   stopScheduler = () => routineScheduler.stop();
   if (schedulerLeaseHeld) startScheduler();
   deps.onQuit(() => routineScheduler.stop());
@@ -511,7 +486,7 @@ export async function createHost(deps: HostDeps) {
     enableWatch: (name, until) => routineScheduler.enableWatch(name, false, until),
     cliModels: () => cliModels, destinations: () => listDestinations(db), newId: randomUUID,
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
-    homeDms: () => runtime.getHomeDms(),
+    homeDms: () => reachableHomeDms(dir),
   });
   // The running turn per chat (mount id), so image progress can find its bubble.
   const chatTurnIds = new Map<string, string>();
@@ -551,7 +526,7 @@ export async function createHost(deps: HostDeps) {
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
-    homeDms: () => runtime.getHomeDms(),
+    homeDms: () => reachableHomeDms(dir),
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },
     proposeSend: sends.propose,
@@ -641,8 +616,6 @@ export async function createHost(deps: HostDeps) {
     disabledClis: runtime.getDisabledClis(),
     webSearch: runtime.getWebSearch(),
     autoMemory: runtime.getAutoMemory(),
-    homeDiscordDm: runtime.getHomeDms().discord,
-    homeTeamsDm: runtime.getHomeDms().teams,
     gitName: runtime.getGitName(),
     gitEmail: runtime.getGitEmail(),
     proactivity: runtime.getProactivity(),
@@ -791,7 +764,6 @@ export async function createHost(deps: HostDeps) {
       }),
       name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
       onHomePost: () => homeBubble?.refresh(),
-      homeDms: () => runtime.getHomeDms(),
       reach: () => sinkRecipients(dir),
       enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
     });
