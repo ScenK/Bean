@@ -1,5 +1,5 @@
 import { useMemo } from "preact/hooks";
-import { marked } from "marked";
+import { Marked } from "marked";
 import DOMPurify from "dompurify";
 
 // Only images Bean itself resolved into an inline raster data: URL may render. Any other
@@ -35,6 +35,30 @@ if (DOMPurify.isSupported) DOMPurify.addHook("afterSanitizeAttributes", (node) =
   img.replaceWith(replacement);
 });
 
+// Dedicated Marked instance with GFM autolinks capped at ASCII so bare URLs stop before
+// adjacent CJK prose or fullwidth punctuation (e.g. `https://example.com/1（说明）`).
+const md = new Marked({ async: false, gfm: true, breaks: true });
+md.use({
+  tokenizer: {
+    url(src) {
+      const cap = this.rules.inline.url.exec(src);
+      if (!cap) return undefined;
+      if (cap[2] === "@") return false; // email autolinks already match ASCII-only hosts
+      const nonAscii = /[^\x21-\x7e]/.exec(cap[0]);
+      if (!nonAscii) return false; // pure ASCII: defer to marked's built-in handler
+      let raw = cap[0].slice(0, nonAscii.index);
+      let prev: string;
+      do {
+        prev = raw;
+        raw = this.rules.inline._backpedal.exec(raw)?.[0] ?? "";
+      } while (prev !== raw);
+      if (!raw || /^(?:https?:\/\/|ftp:\/\/|www\.)$/i.test(raw)) return undefined;
+      const href = cap[1] === "www." ? `http://${raw}` : raw;
+      return { type: "link", raw, text: raw, href, tokens: [{ type: "text", raw, text: raw }] };
+    },
+  },
+});
+
 // Real markdown (marked) sanitized with DOMPurify — model output is untrusted input to an
 // Electron renderer, so raw HTML never lands in the DOM unsanitized. The config closes the
 // other auto-fetch channels besides <img src>: CSS url()s (style), srcset, video posters, and
@@ -44,10 +68,10 @@ const PURIFY = {
   FORBID_TAGS: ["style"],
   FORBID_ATTR: ["style", "srcset", "sizes", "poster", "background"],
   // Same as DOMPurify's default safe URI list plus `file:` (narrowed to local `<a href="file:///">` in the hook above).
-  ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+  ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|file):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
 };
 export function renderMarkdown(text: string): string {
-  return DOMPurify.sanitize(marked.parse(text, { async: false, gfm: true, breaks: true }), PURIFY);
+  return DOMPurify.sanitize(md.parse(text, { async: false }), PURIFY);
 }
 
 export function Markdown({ text, onToggleTask }: { text: string; onToggleTask?: (index: number) => void }) {

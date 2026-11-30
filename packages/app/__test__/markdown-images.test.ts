@@ -66,3 +66,16 @@ test("clicking a non-http(s) anchor inside Markdown prevents default navigation"
     host.remove();
   }
 });
+
+test("bare GFM autolinks stop before adjacent CJK text or fullwidth punctuation", () => {
+  const pr = renderMarkdown("PR：https://github.com/ScenK/Bean/pull/1196（分支 `feat`）");
+  expect(pr).toContain('<a href="https://github.com/ScenK/Bean/pull/1196">https://github.com/ScenK/Bean/pull/1196</a>（分支');
+
+  const sentence = renderMarkdown("看这里https://example.com/a_(b)。还有https://example.com/c，以及https://example.com/d的说明");
+  expect(sentence).toContain('<a href="https://example.com/a_(b)">https://example.com/a_(b)</a>。');
+  expect(sentence).toContain('<a href="https://example.com/c">https://example.com/c</a>，');
+  expect(sentence).toContain('<a href="https://example.com/d">https://example.com/d</a>的说明');
+
+  // Explicit Markdown links with Unicode paths are unaffected.
+  expect(renderMarkdown("[维基](https://zh.wikipedia.org/wiki/北京)")).toContain('href="https://zh.wikipedia.org/wiki/');
+});
