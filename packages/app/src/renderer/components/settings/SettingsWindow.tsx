@@ -349,7 +349,7 @@ export function SettingsWindow() {
           </div>
           <div class="bean-settings-row">
             <span class="bean-settings-row-label">Check-ins</span>
-            <div class="bean-settings-row-control bean-settings-proactivity" title={`How often ${beanName} checks in on its own in your chat, from what your opted-in sprouts find.`}>
+            <div class="bean-settings-row-control bean-settings-proactivity" title={`How often ${beanName} checks in on its own in your chat, from what your opted-in sprouts find. At every level but Off, today's schedule overview and a heads-up 10 minutes before each meeting arrive on time — overnight too for meetings you accepted or organize.`}>
               <select
                 class="bean-input"
                 value={proactivity}
@@ -357,7 +357,7 @@ export function SettingsWindow() {
               >
                 {PROACTIVITY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
-              <span class="bean-routines-sink-hint">Never between 10 PM and 7 AM.</span>
+              <span class="bean-routines-sink-hint">Meeting heads-ups arrive on time; other check-ins stay quiet 10 PM–7 AM.</span>
             </div>
           </div>
           {handoff ? <div class="bean-settings-row">

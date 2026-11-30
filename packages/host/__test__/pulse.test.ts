@@ -3,10 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyPulsePlan, dbFile, getMindItem, listPendingHomePosts, loadPulseState, updatePulseState,
-  type OutboxMessage, type Proactivity, type PulseResult,
+  applyPulsePlan, claimDueScheduleNudge, dbFile, getMindItem, listPendingHomePosts, loadPulseSchedule, loadPulseState,
+  reconcilePulseSchedule, updatePulseState, type DeliverMessage, type OutboxMessage, type Proactivity, type PulseResult,
 } from "@bean/core";
-import { deliverPulsePost, runPulseIfDue, startPulse, type PulseLoopDeps, type PulseMemo } from "../src/pulse.js";
+import {
+  deliverPulsePost, runDueScheduleNudges, runPulseIfDue, startPulse, type PulseLoopDeps, type PulseMemo, type WakeReason,
+} from "../src/pulse.js";
 import { buildSeedHandlers } from "../src/handlers.js";
 
 let dir: string;
@@ -23,11 +25,13 @@ const NOON = new Date(2026, 10, 27, 12);
 
 function setup(result: PulseResult = { level: "medium", post: "How did the dentist go?" }, over: Partial<PulseLoopDeps> = {}) {
   const sent: Omit<OutboxMessage, "id" | "createdAt">[] = [];
-  const h = { dial: "medium" as Proactivity, lease: true, now: NOON, passes: 0, bumps: 0, during: (): void => {} };
+  const notes: DeliverMessage[] = [];
+  const h = { dial: "medium" as Proactivity, lease: true, now: NOON, passes: 0, bumps: 0, during: (): void => {}, reach: { discord: 1, teams: 0 } };
   const deps: PulseLoopDeps = {
     dbFile: file, name: () => "Pip", onHomePost: () => { h.bumps++; },
-    reach: async () => ({ discord: 1, teams: 0 }),
+    reach: async () => h.reach,
     enqueue: async (m) => { sent.push(m); return "id"; },
+    notification: { name: "desktop", available: () => true, send: (m) => { notes.push(m); } },
     canRun: () => h.lease, proactivity: async () => h.dial, now: () => h.now,
     pulse: async () => {
       h.passes++;
@@ -37,7 +41,7 @@ function setup(result: PulseResult = { level: "medium", post: "How did the denti
     },
     ...over,
   };
-  return { h, sent, deps, check: (opts?: { force?: boolean }) => runPulseIfDue(deps, memo, new AbortController().signal, opts) };
+  return { h, sent, notes, deps, check: (opts?: { force?: boolean; reason?: WakeReason }) => runPulseIfDue(deps, memo, new AbortController().signal, opts) };
 }
 let memo: PulseMemo = { lastTry: 0 };
 beforeEach(() => { memo = { lastTry: 0 }; });
@@ -45,7 +49,8 @@ beforeEach(() => { memo = { lastTry: 0 }; });
 describe("deliverPulsePost (#1157)", () => {
   test("a pulse Home post plus a prefix-free DM copy to each reachable owner DM (none to an unreachable one), keyed like the drain", async () => {
     const { deps, sent, h } = setup();
-    const id = await deliverPulsePost(deps, "How did the dentist go?");
+    const { id, dms } = await deliverPulsePost(deps, "How did the dentist go?");
+    expect(dms).toBe(1);
     expect(listPendingHomePosts(file)).toEqual([expect.objectContaining({ id, sprout: "Pip", body: "How did the dentist go?", kind: "pulse" })]);
     expect(h.bumps).toBe(1);
     expect(sent).toEqual([{ transport: "discord", body: "How did the dentist go?", context: true, mainTurnKey: `post:${id}`, kind: "pulse" }]);
@@ -78,8 +83,13 @@ describe("runPulseIfDue (#1157)", () => {
     await check({ force: true });
     expect(h.passes).toBe(2);
     h.now = new Date(2026, 10, 27, 23);
-    expect(await check({ force: true })).toBe("quiet-hours");
+    const posts = listPendingHomePosts(file).length;
+    expect(await check({ force: true, reason: "catchup" })).toBe("quiet-hours");
     expect(h.passes).toBe(2);
+    // A feedBrain run is still read overnight (schedule changes), but nothing is posted.
+    await check({ force: true, reason: "feed-brain" });
+    expect(h.passes).toBe(3);
+    expect(listPendingHomePosts(file)).toHaveLength(posts);
   });
 
   test("lowering the dial mid-pass enforces the new stricter cooldown before delivery", async () => {
@@ -141,6 +151,101 @@ describe("runPulseIfDue (#1157)", () => {
       expect(loadPulseState(file).lastPostAt).toBeUndefined();
       expect(listPendingHomePosts(file).filter((p) => p.kind === "pulse")).toHaveLength(0);
     }
+  });
+});
+
+describe("schedule heads-ups (#1208)", () => {
+  const block = (start: Date, participation: "accepted" | "tentative" = "accepted") => reconcilePulseSchedule(file, [{
+    id: "cal:dr", sprout: "cal", startedAt: start.toISOString(), start: start.toISOString(),
+    end: new Date(start.getTime() + 60 * 60_000).toISOString(), title: "Design review", participation,
+  }], new Date(start.getTime() - 2 * 60 * 60_000));
+  const noonPlus = (m: number): Date => new Date(NOON.getTime() + m * 60_000);
+
+  test("due at T−10: a TTL'd Home post + DM + local notification, inside the cooldown, without touching lastPostAt", async () => {
+    const { h, sent, notes, deps } = setup();
+    updatePulseState(file, (s) => ({ ...s, lastPostAt: noonPlus(-5).toISOString() }));
+    block(noonPlus(10));
+    h.now = noonPlus(-1);
+    expect(await runDueScheduleNudges(deps)).toBe(0);
+    h.now = NOON;
+    expect(await runDueScheduleNudges(deps)).toBe(1);
+    const [post] = listPendingHomePosts(file);
+    expect(post).toMatchObject({ kind: "pulse", body: expect.stringContaining("In 10 min: Design review") });
+    expect(Date.parse(post!.expiresAt!) - Date.parse(post!.createdAt)).toBe(70 * 60_000); // until the block ends
+    expect(sent).toHaveLength(1);
+    expect(notes).toEqual([{ title: "In 10 min: Design review", body: expect.stringContaining("Design review"), meta: { open: "home" } }]);
+    expect(loadPulseState(file).lastPostAt).toBe(noonPlus(-5).toISOString());
+    expect(await runDueScheduleNudges(deps)).toBe(0); // once
+  });
+
+  test("fires overnight for accepted events; never with the dial off or without the lease", async () => {
+    const night = new Date(2026, 10, 27, 23);
+    for (const flip of ["off", "lease"] as const) {
+      const { h, deps } = setup();
+      block(new Date(night.getTime() + 10 * 60_000));
+      h.now = night;
+      if (flip === "off") h.dial = "off"; else h.lease = false;
+      expect(await runDueScheduleNudges(deps)).toBe(0);
+      await rm(dir, { recursive: true, force: true });
+      dir = await mkdtemp(join(tmpdir(), "bean-pulse-"));
+      file = dbFile(dir);
+    }
+    const { h, deps } = setup();
+    block(new Date(night.getTime() + 10 * 60_000));
+    h.now = night;
+    h.dial = "low";
+    expect(await runDueScheduleNudges(deps)).toBe(1);
+  });
+
+  test("headless: the notification is an owner DM — skipped when a DM copy went out, the fallback when none did", async () => {
+    const { h, notes, deps } = setup(undefined, { notificationIsDm: true });
+    block(noonPlus(10));
+    await runDueScheduleNudges(deps);
+    expect(notes).toEqual([]);
+    reconcilePulseSchedule(file, [{ id: "cal:b", sprout: "cal", startedAt: NOON.toISOString(), start: noonPlus(200).toISOString(), end: noonPlus(230).toISOString(), title: "Later", participation: "accepted" }], NOON);
+    h.reach = { discord: 0, teams: 0 };
+    h.now = noonPlus(190);
+    await runDueScheduleNudges(deps);
+    expect(notes).toHaveLength(1);
+  });
+
+  test("a heads-up is not held up by an in-flight pass", async () => {
+    let release = (): void => {};
+    const { h, sent, deps } = setup(undefined, {
+      pulse: () => new Promise((r) => { release = () => r({ level: "medium" }); }),
+    });
+    block(noonPlus(10));
+    const handle = startPulse(deps);
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      expect(sent).toHaveLength(1); // the pass is still running
+      expect(h.passes).toBe(0);
+    } finally {
+      release();
+      handle.stop();
+    }
+  });
+
+  test("today's schedule overview bypasses the cooldown once a day and doesn't start a new one", async () => {
+    const { h, sent, check } = setup({ level: "medium", post: "Today: design review at 2.", includesMorningSchedule: true, outcome: { added: [], updated: [], resolved: [], conflicts: [] } });
+    updatePulseState(file, (s) => ({ ...s, lastPostAt: noonPlus(-5).toISOString() }));
+    await check({ force: true, reason: "feed-brain" });
+    expect(sent).toHaveLength(1);
+    expect(loadPulseSchedule(file).briefedDay).toBe("2026-11-27");
+    expect(loadPulseState(file)).toMatchObject({ lastPostAt: noonPlus(-5).toISOString(), introduced: true });
+    h.now = noonPlus(4);
+    memo = { lastTry: 0 };
+    await check({ force: true, reason: "feed-brain" });
+    expect(sent).toHaveLength(1); // already briefed today
+  });
+
+  test("a check-in during T−15..T−0 covers the block's chat nudge but still raises one notification", async () => {
+    const { sent, notes, check } = setup();
+    block(noonPlus(12));
+    await check();
+    expect(sent).toHaveLength(1); // the check-in itself
+    expect(notes).toEqual([expect.objectContaining({ title: "In 12 min: Design review", meta: { open: "home" } })]);
+    expect(claimDueScheduleNudge(file, noonPlus(2))).toBeUndefined();
   });
 });
 
