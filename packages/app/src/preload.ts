@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { IPC, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult } from "./channels.js";
 import type {
-  RouteSuggestion, ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
+  ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason,
 } from "@bean/core";
@@ -77,10 +77,6 @@ contextBridge.exposeInMainWorld("bean", {
   onDashboardTarget: (cb: (t: DashboardTarget) => void) =>
     ipcRenderer.on(IPC.dashboardTarget, (_e, t: DashboardTarget) => cb(t)),
   getPendingDashboardTarget: (): Promise<DashboardTarget | undefined> => ipcRenderer.invoke(IPC.getPendingDashboardTarget),
-  proposeRun: (suggestion: RouteSuggestion): void => ipcRenderer.send(IPC.proposeRun, suggestion),
-  getPendingPlan: (): Promise<RouteSuggestion | undefined> => ipcRenderer.invoke(IPC.getPendingPlan),
-  onProposeRun: (cb: (suggestion: RouteSuggestion) => void) =>
-    ipcRenderer.on(IPC.proposeRun, (_e, suggestion: RouteSuggestion) => cb(suggestion)),
   moveWindowBy: (dx: number, dy: number): void => ipcRenderer.send(IPC.moveWindowBy, dx, dy),
   resizeWindowToContent: (height: number): void => ipcRenderer.send(IPC.resizeWindowToContent, height),
   setAvatarMode: (mode: AvatarMode): void => ipcRenderer.send(IPC.setAvatarMode, mode),
@@ -103,8 +99,6 @@ contextBridge.exposeInMainWorld("bean", {
   openChatSynced: (surface: string, conversationId: string): void => ipcRenderer.send(IPC.openChatSynced, surface, conversationId),
   onChatShowSynced: (cb: () => void) => ipcRenderer.on(IPC.chatShowSynced, () => cb()),
   getPendingChatSynced: (): Promise<{ surface: string; conversationId: string } | undefined> => ipcRenderer.invoke(IPC.getPendingChatSynced),
-  planDrop: (skillName: string, droppedUrl: string): Promise<RouteSuggestion> =>
-    ipcRenderer.invoke(IPC.planDrop, skillName, droppedUrl),
   runInChat: (prompt: string, label: string, noteSlug?: string, here?: boolean): void =>
     ipcRenderer.send(IPC.runInChat, { prompt, label, noteSlug, here }),
   getPendingChatPrompt: (): Promise<{ prompt: string; label: string; noteSlug?: string; here?: boolean } | undefined> =>

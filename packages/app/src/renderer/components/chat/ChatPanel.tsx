@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren, type RefObject } from "preact";
-import { ProposalCard, type PickableModel } from "../../shared/ProposalCard.js";
+import { ProposalCard } from "../../shared/ProposalCard.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { NoteCard } from "./NoteCard.js";
 import { SkillCard } from "./SkillCard.js";
@@ -26,7 +26,7 @@ import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./i
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
-import type { CliName, ImageAttachment, LiveCli, LinkedNote, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
+import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
@@ -197,10 +197,10 @@ export function ChatPanel({
   refill?: { text: string };
   // The note this chat continues from (header chip; ✕ unlinks so saves become new notes).
   linkedNote?: LinkedNote;
-  // Run-choice data for ProposalCard/DelegateCard's project/model/CLI pickers.
+  // Run-choice data for DelegateCard's project/model/CLI pickers.
   clis: CliName[];
   projects: Project[];
-  runModels: PickableModel[];
+  runModels: AvailableModel[];
   lastUsedModels: Record<string, string>;
   lastUsedEfforts?: Record<string, string>;
   // Full current skill list — SkillCard uses it to live-recompute "replaces existing"
@@ -223,12 +223,7 @@ export function ChatPanel({
   onImagePreview: (n: number, preview: string) => void;
   /** Writes a pasted/dragged image to a private temp file; its path. */
   onStageImage: (img: ImageAttachment) => Promise<string>;
-  onConfirm: (
-    id: string,
-    editedPrompt: string,
-    run: RouteSuggestion,
-    choice: { cli?: CliName; projectPath?: string; model?: string; effort?: string },
-  ) => void;
+  onConfirm: (id: string, editedPrompt: string, run: RouteSuggestion) => void;
   onCancel: (id: string) => void;
   onNoteSave: (id: string, edited: ProposedNote, asNew: boolean, images?: string[]) => void;
   onNoteDismiss: (id: string) => void;
@@ -1103,19 +1098,12 @@ export function ChatPanel({
             );
           }
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
-          // Same "assigned skills, else every project" fallback PlanWindow uses for its picker.
-          const assigned = projects.filter((p) => p.skills?.includes(it.run.skillName));
           return (
             <ProposalCard
               key={it.id}
               run={it.run}
               state={it.state}
-              cliOptions={clis}
-              projectOptions={assigned.length > 0 ? assigned : projects}
-              modelOptions={runModels}
-              lastUsedModel={lastUsedModels[it.run.skillName]}
-              lastUsedEffort={lastUsedEfforts?.[it.run.skillName]}
-              onConfirm={(edited, choice) => onConfirm(it.id, edited, it.run, choice)}
+              onConfirm={(edited) => onConfirm(it.id, edited, it.run)}
               onCancel={() => onCancel(it.id)}
             />
           );

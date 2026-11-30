@@ -1,6 +1,6 @@
 import {
-  launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel, planForDroppedSkill,
-  type Project, type RouteSuggestion, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
+  launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
+  type Project, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
   type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest,
 } from "@bean/core";
 import {
@@ -24,22 +24,10 @@ const execFileAsync = promisify(execFile);
 
 export { IPC };
 
-// Holds the plan proposed for the (possibly not-yet-loaded) Plan window so its renderer can
-// *pull* it on mount via an invoke, instead of racing a pushed `propose-run` message that gets
-// silently dropped when it arrives before the renderer subscribes. get() consumes the value so a
-// reopened Plan window can't replay a stale proposal. See .memory for the drop-race writeup.
-export function buildPlanStore(): { set: (run: RouteSuggestion) => void; get: () => RouteSuggestion | undefined } {
-  let pending: RouteSuggestion | undefined;
-  return {
-    set: (run) => { pending = run; },
-    get: () => { const r = pending; pending = undefined; return r; },
-  };
-}
-
-// Same drop-race fix as buildPlanStore, for a URL dropped on the avatar and routed to chat:
-// the push (IPC.componentDroppedUrl) can arrive before a fresh chat window's renderer has
+// Drop-race fix for a URL dropped on the avatar and routed to chat: the push (IPC.componentDroppedUrl) can arrive before a fresh chat window's renderer has
 // mounted and subscribed, and gets silently dropped. The renderer pulls this on mount in
 // addition to subscribing to the push, so an already-open window still gets the live update.
+// get() consumes the value so a reopened window can't replay a stale drop.
 export function buildDroppedUrlStore(): { set: (drop: ChatDrop) => void; get: () => ChatDrop | undefined } {
   let pending: ChatDrop | undefined;
   return {
@@ -98,14 +86,14 @@ export function notificationOpens(meta: Record<string, unknown> | undefined): { 
   return { kind: "chat" };
 }
 
-// A chat-target skill run confirmed in the Plan popup: the composed prompt to auto-send in
+// A prompt pushed to chat (Dashboard, Notes): the prompt to auto-send in
 // the chat window, plus a short label the transcript shows instead of the full prompt.
 // noteSlug present = "Continue in chat" from a note: the chat links to that note (header chip;
 // saving defaults to updating it in place). here = "Add to current chat": the chat on screen takes it
 // (whoever it's talking to); otherwise a used chat on screen leaves for a new one.
 export interface ChatPromptPayload { prompt: string; label: string; noteSlug?: string; here?: boolean; }
 
-// Same drop-race fix as buildPlanStore/buildDroppedUrlStore, for the prompt handed to a chat
+// Same drop-race fix as buildDroppedUrlStore, for the prompt handed to a chat
 // window that may not have mounted yet: pull-on-mount + consume-on-get.
 export function buildChatPromptStore(): { set: (p: ChatPromptPayload) => void; get: () => ChatPromptPayload | undefined } {
   let pending: ChatPromptPayload | undefined;
@@ -289,8 +277,6 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   /** Dialogs, Finder, the browser and window sizing — Electron, injected (app/src/shell-ops.ts). */
   shell: ShellOps;
   openComponent: (kind: ComponentKind, payload?: ChatDrop | DashboardTarget) => void;
-  proposeRun: (suggestion: RouteSuggestion) => void;
-  getPendingPlan: () => RouteSuggestion | undefined;
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
   /** The chat window on Home (#961), and whether a mounting one should start there. */
@@ -581,10 +567,6 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.resolveSeed, (_e, id: unknown, status: unknown, version: unknown, reason?: unknown) => seeds.resolve(id, status, version, reason));
   ipcMain.handle(IPC.undoSeed, (_e, id: unknown, version: unknown) => seeds.undo(id, version));
 
-  // Core half of a drop on a skill tile: the plan, from the host's skills and projects. The avatar
-  // shows it through the shell's proposeRun.
-  ipcMain.handle(IPC.planDrop, async (_e, skillName: string, droppedUrl: string) =>
-    planForDroppedSkill(skillName, droppedUrl, await host.listSkills(), await host.listProjects()));
 }
 
 /** The shell's own channels: theme, updates, About, opening windows and their pull-on-mount stores. */
@@ -605,8 +587,6 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.on(IPC.openUpdateReleasePage, () => updateHandlers.openReleasesPage());
 
   ipcMain.handle(IPC.openComponent, (_e, kind: ComponentKind, payload?: unknown) => deps.openComponent(kind, openComponentPayload(kind, payload)));
-  ipcMain.on(IPC.proposeRun, (_e, suggestion: RouteSuggestion) => deps.proposeRun(suggestion));
-  ipcMain.handle(IPC.getPendingPlan, () => deps.getPendingPlan());
   ipcMain.handle(IPC.getPendingDroppedUrl, () => deps.getPendingDroppedUrl());
   ipcMain.handle(IPC.getPendingDashboardTarget, () => deps.getPendingDashboardTarget());
   ipcMain.on(IPC.openChatHome, () => deps.openChatHome());

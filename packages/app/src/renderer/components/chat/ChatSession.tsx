@@ -920,13 +920,6 @@ export function ChatSession({
         }
         if (res.proposedRun) {
           next.push({ kind: "proposal", id: newId(), run: res.proposedRun, state: "pending" });
-          const skillName = res.proposedRun.skillName;
-          void window.bean.getModelMemory(skillName).then((modelId) => {
-            if (modelId) setLastUsedModels((prev) => ({ ...prev, [skillName]: modelId }));
-          });
-          void window.bean.getModelMemory(`effort:${skillName}`).then((eff) => {
-            if (eff) setLastUsedEfforts((prev) => ({ ...prev, [skillName]: eff }));
-          });
         }
         if (res.proposedNote) {
           // Offer the images from the chat's latest turn that had any (chatops does the same).
@@ -1382,35 +1375,14 @@ export function ChatSession({
     else if (e.reason === "ended") row(`${name} session ended (idle for 30 min, or it exited). /${e.agent} starts a fresh one with this chat.`, "info");
   };
 
-  const confirmProposal = (
-    id: string,
-    editedPrompt: string,
-    run: RouteSuggestion,
-    choice: { cli?: CliName; projectPath?: string; model?: string; effort?: string },
-  ): void => {
-    const inChat = run.target === "chat";
-    if (!inChat && !choice.cli) return;
+  // Only a `target: chat` run confirms; ProposalCard keeps any other (restored) one inert.
+  const confirmProposal = (id: string, editedPrompt: string, run: RouteSuggestion): void => {
+    if (run.target !== "chat") return;
     setItems((prev) => [
       ...prev.map((it) => (it.id === id && it.kind === "proposal" ? { ...it, state: "confirmed" as const } : it)),
-      { kind: "status", id: newId(), text: inChat ? "Running here…" : "Handed off to Terminal.", tone: "done" },
+      { kind: "status", id: newId(), text: "Running here…", tone: "done" },
     ]);
-    if (choice.model) void window.bean.setModelMemory(run.skillName, choice.model);
-    if (choice.effort) {
-      void window.bean.setModelMemory(`effort:${run.skillName}`, choice.effort);
-      setLastUsedEfforts((prev) => ({ ...prev, [run.skillName]: choice.effort! }));
-    }
-    if (!inChat) rememberProject(choice.projectPath ?? "");
-    if (inChat) {
-      void sendMessage(editedPrompt, `▶ ${run.skillName}`, false, undefined, "skill");
-      return;
-    }
-    window.bean.launch({
-      mode: choice.cli!,
-      projectPath: choice.projectPath ?? "",
-      prompt: editedPrompt,
-      model: choice.model,
-      ...(choice.effort ? { effort: choice.effort } : {}),
-    });
+    void sendMessage(editedPrompt, `▶ ${run.skillName}`, false, undefined, "skill");
   };
 
   const cancelProposal = (id: string): void => {

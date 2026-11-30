@@ -13,5 +13,9 @@ tool's enum entirely; run/launch phrasing routes to `propose_delegate` via the b
 instructions. A stray terminal-skill propose_run is refused by converse's validation and fed back
 as a tool error pointing at propose_delegate.
 
+The desktop `ProposalCard` is chat-only too (#1179): no CLI/project/model pickers, no `launch`
+branch in `confirmProposal`. A restored `desktop_chats` proposal without `target: chat` (pre-#1177
+Terminal launches) renders inert/Expired — never re-read a missing `target` as chat.
+
 **Don't re-add terminal skills to propose_run**; the `DESKTOP_ONLY` branch left in `bot.ts` is an
 unreachable backstop.

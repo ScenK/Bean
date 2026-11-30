@@ -1,7 +1,7 @@
 import type { AvailableModel, CliName } from "@bean/core";
 import { effortLabel, modelEfforts, shortEffortLabel } from "@bean/core/models";
 
-/** Shared Model + Effort popover body used by the chat composer pill, DelegateCard, ProposalCard,
+/** Shared Model + Effort popover body used by the chat composer pill, DelegateCard
  * and Sprouts StepsEditor. Model rows sit on top; when the active model offers reasoning efforts
  * on the active CLI, a compact segmented effort bar sits right below so both can be set in one open. */
 export function ModelEffortMenu({
