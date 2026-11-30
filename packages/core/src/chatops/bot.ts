@@ -245,6 +245,10 @@ export interface TeamsBotDeps {
    * real 1:1 DM keeps its model history in the main conversation's log, tagged `surface`. Absent =
    * never (every DM keeps its own history). */
   mainLog?: { surface: ChatopsSurface; cutover: () => boolean };
+  /** Cross-DM mirror (#1188): an owner `direct` turn on the main log and Bean's reply to it (`""` =
+   * no reply to show), paired in the invocation that answered it — never re-read from history. The
+   * dep copies it into the other surface's owner DM and owns its errors (fire and forget). */
+  onOwnerExchange?: (said: string, reply: string) => void;
   cards: CardBuilders;
   /** Gates the system_control action tool, same as main.ts's desktop wiring. */
   systemControlsEnabled: () => boolean;
@@ -2844,6 +2848,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           appendHistory(msg.conversationId, { role: "assistant", content: reply }, hid);
           // The owner talking to Bean while away here: a reminder, kept out of history.
           await fx.reply(isOwner && deps.away?.get().on ? `${reply}\n\n${awayReminder(deps.away)}` : reply);
+        }
+        // The owner's main-log exchange shows in the other owner DM too (#1188). Ambient / replied-to
+        // blocks, the away reminder and a card's lead-in (v1: its card isn't mirrored) stay here.
+        if (ownerDm && hid === MAIN_CONVERSATION_ID && deps.mainLog) {
+          const where = deps.mainLog.surface === "teams" ? "Teams" : "Discord";
+          const said = [msg.text, ...(msg.images?.length ? [`🖼 image (in ${where})`] : [])].filter((l) => l.trim()).join("\n");
+          if (said) deps.onOwnerExchange?.(said, reply === CARD_LEAD ? "" : reply);
         }
         // Drains (splices) the collector so a later pass — the chat-target follow-up below
         // shares this same tool instance — never re-sends already-delivered images.

@@ -5525,6 +5525,60 @@ describe("owner DMs share the main conversation's history (#998)", () => {
   });
 });
 
+describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
+  function mirrorBots(opts: { ownerId?: string; teamsOwnerId?: string; memberIds?: string[]; cutover?: boolean; converseResult?: ConverseResult } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bot-mirror-"));
+    const file = dbFile(dir);
+    if (opts.cutover !== false) openDb(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, "now");
+    const make = (surface: "discord" | "teams", ownerId: string) => {
+      const mirrored: Array<[string, string]> = [];
+      const { deps } = makeDeps({
+        converseResult: opts.converseResult ?? { reply: "ok" },
+        conversations: new ConversationStore(file),
+        catalog: new ConversationCatalog(file, surface),
+        roles: makeRoles({ dbPath: file, surface, ownerId, memberIds: opts.memberIds, ownerName: "Scen" }),
+        mainLog: { surface, cutover: () => mainCutover(file) },
+        onOwnerExchange: (said, reply) => { mirrored.push([said, reply]); },
+      });
+      return { file, mirrored, bot: buildTeamsBot(deps) };
+    };
+    return { discord: make("discord", opts.ownerId ?? "u1"), teams: make("teams", opts.teamsOwnerId ?? "aad-1") };
+  }
+  const ownerDm = { conversationId: "d1", text: "done with the dentist", fromId: "u1", fromName: "Scen", direct: true };
+  const teamsOwnerDm = { conversationId: "a:dm", text: "and the invoice?", fromId: "29:abc", fromAltId: "aad-1", fromName: "Scen", direct: true };
+
+  test("an owner DM turn on the main log hands over the typed words and Bean's reply, on either surface", async () => {
+    const m = mirrorBots();
+    await m.discord.bot.onMessage({ ...ownerDm, images: [pic] }, fx());
+    await m.teams.bot.onMessage(teamsOwnerDm, fx());
+    expect(m.discord.mirrored).toEqual([["done with the dentist\n🖼 image (in Discord)", "ok"]]);
+    expect(m.teams.mirrored).toEqual([["and the invoice?", "ok"]]);
+  });
+
+  test("a card's lead-in isn't mirrored; the owner's words still are", async () => {
+    const m = mirrorBots({ converseResult: { ...delegateResult, reply: CARD_LEAD } });
+    await m.discord.bot.onMessage(ownerDm, fx());
+    expect(m.discord.mirrored).toEqual([["done with the dentist", ""]]);
+  });
+
+  test("never for a member's DM, a channel, before the cutover, a changed owner or a Teams alias that isn't the owner", async () => {
+    const member = mirrorBots({ memberIds: ["m1"] });
+    await member.discord.bot.onMessage({ conversationId: "d2", text: "hi", fromId: "m1", fromName: "Sam", direct: true }, fx());
+    await member.discord.bot.onMessage({ ...ownerDm, conversationId: "ch1", direct: false }, fx());
+    expect(member.discord.mirrored).toEqual([]);
+    const before = mirrorBots({ cutover: false });
+    await before.discord.bot.onMessage(ownerDm, fx());
+    expect(before.discord.mirrored).toEqual([]);
+    const changed = mirrorBots({ ownerId: "u2", memberIds: ["u1"] });
+    new ConversationCatalog(changed.discord.file, "discord").upsert({ conversationId: "d1", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
+    await changed.discord.bot.onMessage(ownerDm, fx());
+    expect(changed.discord.mirrored).toEqual([]);
+    const alias = mirrorBots({ teamsOwnerId: "aad-2", memberIds: ["29:abc"] });
+    await alias.teams.bot.onMessage(teamsOwnerDm, fx());
+    expect(alias.teams.mirrored).toEqual([]);
+  });
+});
+
 describe("appendDelivery (#998)", () => {
   const setup = (cutover: boolean) => {
     const file = dbFile(mkdtempSync(join(tmpdir(), "bean-delivery-")));
