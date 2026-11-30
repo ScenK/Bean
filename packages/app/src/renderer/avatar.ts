@@ -145,6 +145,7 @@ if (el && orbSlot && hint && bloom && reading && bubbles) {
     (mountId) => window.bean.openChatMount(mountId),
     (routine) => void window.bean.routineStop(routine),
     () => window.bean.openChatHome(),
+    (s) => window.bean.openChatSynced(s.surface, s.conversationId),
   );
   // When the last job ends the orb rests in "done" for a beat before going back to listening.
   let wasRunning = false;

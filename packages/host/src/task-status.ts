@@ -2,6 +2,7 @@
 // delegate tasks, routine runs, chat turns — plus failures, so a glance says Bean is alive or
 // broken. Main owns the list and pushes the whole thing on every change.
 import type { LiveCli, RoutineHostStatus } from "@bean/core";
+import type { ChatopsBot } from "./chatops-servers.js";
 
 export interface TaskJob {
   id: string;
@@ -26,6 +27,8 @@ export interface TaskJob {
   runStartedAt?: string;
   /** The desktop chat (mount id) that owns a delegate or live session — what its click opens. */
   mountId?: string;
+  /** The Discord/Teams conversation a bot's live session runs in — its click opens that synced chat. */
+  synced?: { surface: ChatopsBot; conversationId: string };
   /** A sprout run's own name, from the host's start event (`name` may be a todo's text) — what its
    * Stop stops. */
   routine?: string;

@@ -39,3 +39,11 @@ it("a stopped bot closes only its own running jobs", () => {
     ["bot:discord", "failed", "crashed"],
   ]);
 });
+
+it("a bot live session's bubble carries its conversation, so its click opens that synced chat", () => {
+  const s = createTaskStatus(() => {});
+  applyChatopsActivity(s, "discord", { type: "live", phase: "start", id: "c1", name: "api" });
+  expect(s.list()).toMatchObject([{ id: "discord:live:c1", synced: { surface: "discord", conversationId: "c1" } }]);
+  applyChatopsActivity(s, "discord", { type: "live", phase: "failed", id: "c1", name: "api" });
+  expect(s.list()).toMatchObject([{ state: "failed", synced: { surface: "discord", conversationId: "c1" } }]);
+});

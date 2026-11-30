@@ -132,6 +132,10 @@ export const IPC = {
   openChatHome: "bean:open-chat-home",
   chatShowHome: "bean:chat-show-home",
   getPendingChatHome: "bean:get-pending-chat-home",
+  // A bot live session's bubble: open the chat window on that Discord/Teams synced chat (same push + pull as Home).
+  openChatSynced: "bean:open-chat-synced",
+  chatShowSynced: "bean:chat-show-synced",
+  getPendingChatSynced: "bean:get-pending-chat-synced",
   // avatar → main: the plan for a skill tile a URL was dropped on (shown via proposeRun).
   planDrop: "bean:plan-drop",
   getConfig: "bean:get-config",

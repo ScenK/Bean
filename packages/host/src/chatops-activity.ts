@@ -22,7 +22,7 @@ export function applyChatopsActivity(status: TaskStatus, bot: ChatopsBot, e: Cha
     return;
   }
   if (e.type === "live") {
-    if (e.phase === "start") status.upsert(id, { kind: "delegate", name: `${e.name} · live`, line: `Live session on ${surface}`, startedAt, state: "running" });
+    if (e.phase === "start") status.upsert(id, { kind: "delegate", name: `${e.name} · live`, line: `Live session on ${surface}`, startedAt, state: "running", synced: { surface: bot, conversationId: e.id } });
     else if (e.phase === "failed") status.finish(id, "failed", `Session died — details in ${surface}`);
     else status.finish(id, "done", "Session ended");
     return;
