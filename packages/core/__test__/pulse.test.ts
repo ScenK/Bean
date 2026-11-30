@@ -8,9 +8,10 @@ import { appendMemories } from "../src/memory/store.js";
 import { MAIN_CONVERSATION_ID } from "../src/main-conversation.js";
 import { applyPulsePlan, getMindItem, listMindItems, resolveMindItem } from "../src/mind-store.js";
 import {
-  PULSE_INTRO, isQuietHours, loadPulseState, notePulsePosted, runProactivePulse,
+  PULSE_INTRO, loadPulseState, notePulsePosted, runProactivePulse,
   type PulseDeps,
 } from "../src/pulse.js";
+import { isQuietHours } from "../src/pulse-schedule.js";
 import { draftHome } from "../src/chatops/bot.js";
 import { briefToRoutine, parseBrief, type BriefContext } from "../src/routine-brief.js";
 import { describeRoutineError, loadRoutineStates, type Routine, type RoutineState } from "../src/routine-store.js";

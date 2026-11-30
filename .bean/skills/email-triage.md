@@ -24,6 +24,8 @@ What to surface (and what to skip):
   passive CC noise unless the task asks for them.
 - Surface items that matter:
   1. **Needs a reply or decision** from the user.
+     A meeting invitation the user hasn't responded to counts here (RSVP needed) even when it
+     asks no explicit question.
   2. **Deadline, schedule, or commitment** approaching or changed (meetings, travel, bills due,
      renewals, expirations).
   3. **Waiting on someone else** — updates or replies on an open thread the user is tracking.

@@ -1,3 +1,4 @@
+import { localDay } from "./chatops/turn-cap.js";
 import { openDb } from "./db.js";
 import type { ConverseDeps, ConvoMsg } from "./converse.js";
 import { listPendingHomePosts } from "./home-posts.js";
@@ -8,6 +9,9 @@ import {
   applyPulsePlan, listMindItems,
   type MindItem, type PlanOutcome, type PulsePlan,
 } from "./mind-store.js";
+import {
+  isQuietHours, loadPulseSchedule, parseScheduleEvents, reconcilePulseSchedule, scheduleDigest,
+} from "./pulse-schedule.js";
 import { endReason, type Routine, type RoutineState, type RunRecord } from "./routine-store.js";
 import { hasSeedsSection } from "./routine-runner.js";
 import type { Proactivity } from "./types.js";
@@ -28,9 +32,6 @@ export const PULSE_CADENCE_MINUTES: Record<Proactivity, number> = { off: 0, low:
 /** When nothing changed since the last pass (no new runs, turns, or seed writes), skip periodic
  * model calls until this many minutes have elapsed so time-based deadlines still get checked. */
 export const PULSE_IDLE_RECHECK_MINUTES = 120;
-
-/** 22:00–07:00 local time: no check-in is posted (seeds may still change). */
-export const isQuietHours = (d: Date): boolean => d.getHours() >= 22 || d.getHours() < 7;
 
 /** The seeds a main-conversation turn sees (#1157): the active ones, none when the dial is off. */
 export const activeSeeds = (file: string, dial: Proactivity): MindItem[] =>
@@ -131,6 +132,8 @@ export interface PulseResult {
   /** True when a cooldown-blocked pass processed new work that should be revisited at cooldown end. */
   needsCatchup?: true;
   historyUnavailable?: true;
+  /** The post carries today's schedule overview (the host records it via `markMorningBriefPosted`). */
+  includesMorningSchedule?: true;
 }
 
 export const PULSE_INTRO = "(This is me checking in on my own — I'll do it now and then. Turn it down or off any time in Settings.)";
@@ -160,7 +163,9 @@ const PULSE_SYSTEM = [
   "You have no tools. Reply with one JSON object only:",
   '{"seeds":[{"id":"<only to reword an existing seed: its id; omit for a new seed>","topicKey":"<short-kebab-key>","text":"<one line in Bean\'s voice>","evidence":"<optional short concrete detail from the run for this seed: sender, subject, date, or key fact>","sprout":"<source sprout name>","startedAt":"<source run startedAt>"}],',
   ' "resolve":[{"id":"<seed id>","status":"done|expired"}],',
-  ' "post":"<one short, warm, plain-text check-in for the owner, or null>"}',
+  ' "post":"<one short, warm, plain-text check-in for the owner, or null>",',
+  ' "includesMorningSchedule":<true only when post includes today\'s schedule overview>,',
+  ' "events":[{"key":"<the calendar item\'s stable id or a short-kebab-key>","sprout":"<source sprout name>","startedAt":"<source run startedAt>","start":"<ISO 8601 with offset>","end":"<ISO 8601 with offset>","title":"<short title>","participation":"accepted|organizer|tentative|needs-action","status":"scheduled|cancelled","context":"<optional one line: place, who, or a related seed>"}]}',
   "Rules: a seed is something the owner would want followed up (a deadline, an open question, a",
   "change worth knowing). Keep at most 10 active; prefer fewer. Reuse a seed's id instead of adding",
   "a near-duplicate. Mark a seed done only when the data shows it happened (the owner said so, or a",
@@ -175,6 +180,14 @@ const PULSE_SYSTEM = [
   "recent check-in or sprout post already in the conversation; otherwise post null. When a check-in",
   "raises something actionable, you may suggest one concrete next step and ask if the owner wants",
   "you to help — never promise to act on your own, and never emit confirm cards or links you weren't given.",
+  "Schedule: today's schedule from a NEW sprout run is not a seed. When the overview for today is not",
+  "posted yet, give a concise overview of it once in your check-in and set includesMorningSchedule to",
+  "true. Do surface unanswered invitations (RSVP needed), reschedules, cancellations and conflicts; plant",
+  "or update a seed only while an RSVP or conflict decision is open — never for a routine meeting.",
+  "For every timed event a NEW run reports starting within the next 24 hours, add an events entry",
+  "(copy the times with their offset and the participation status the run gives; status cancelled for a",
+  "cancelled one; omit events you can't time). Bean's tracked schedule below is reminded separately:",
+  "don't restate a block already reminded, and fold a block starting within 15 minutes into a check-in.",
 ].join("\n");
 
 const fenced = (label: string, body: string): ConvoMsg =>
@@ -257,6 +270,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   const memories = (await loadMemories(file, await deps.ownerSubjectIds(), { now: now.getTime() })).slice(-MEMORY_MAX);
   const turns = recentMainTurns(file, TURNS_MAX, now);
   const seeds = listMindItems(file, { recentDays: RECENT_SEED_DAYS, now });
+  const schedule = loadPulseSchedule(file);
   const active = new Map(seeds.filter((s) => s.status === "active").map((s) => [s.id, s]));
 
   // Nothing to reflect on at all (no feedBrain sprouts and no seeds): skip without advancing lastPulseAt
@@ -299,6 +313,8 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     fenced("The recent conversation with the owner (Home and their DMs), oldest first",
       turns.map((t) => `[${t.created_at}] ${turnLabel(t)}: ${clip(t.content, TURN_TEXT_MAX)}`).join("\n") || "(none yet)"),
     fenced("Seeds — Bean's working list (active, then recently closed)", seeds.map((s) => seedLine(s, state.lastPostAt)).join("\n") || "(empty)"),
+    fenced(`Bean's tracked schedule, next 24 hours (today's overview ${schedule.briefedDay === localDay(now) ? "already posted" : "not posted yet"})`,
+      scheduleDigest(schedule, now)),
   ];
 
   const res = await deps.chat({ model: deps.model, messages, tools: [], webSearch: false, ...(deps.signal ? { signal: deps.signal } : {}) });
@@ -336,6 +352,15 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     }
   }
   result.outcome = applyPulsePlan(file, plan, now);
+  // Events only from a run this pass hasn't seen before: an older run re-read later must not undo a
+  // reschedule or bring back a cancelled event. History unreadable = schedule untouched.
+  if (states) {
+    const freshRun = (sprout: unknown, startedAt: unknown): { sprout: string; startedAt: string } | undefined => {
+      const src = runOf(sprout, startedAt);
+      return src && (lastPulseAt === undefined || src.run.finishedAt > lastPulseAt) ? { sprout: src.sprout, startedAt: src.run.startedAt } : undefined;
+    };
+    reconcilePulseSchedule(file, parseScheduleEvents(reply.events, freshRun, now), now);
+  }
   const hasUnpostedWork = Boolean(
     hasNewRun || hasExpired ||
     result.outcome.added.length > 0 || result.outcome.updated.length > 0 || result.outcome.resolved.length > 0,
@@ -351,6 +376,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   if (!result.postBlocked && str(reply.post)) {
     const post = reply.post.trim().slice(0, POST_MAX);
     result.post = state.introduced ? post : `${PULSE_INTRO}\n\n${post}`;
+    if (reply.includesMorningSchedule === true) result.includesMorningSchedule = true;
   }
   return result;
 }
