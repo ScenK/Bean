@@ -365,12 +365,15 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     hasNewRun || hasExpired ||
     result.outcome.added.length > 0 || result.outcome.updated.length > 0 || result.outcome.resolved.length > 0,
   );
+  // History unreadable: keep the watermark, so the runs this pass couldn't read stay NEW (their events
+  // and findings aren't lost) once .state.json reads again.
+  const watermark = (s: PulseState): string | undefined => (states ? at : s.lastPulseAt);
   if (result.postBlocked) {
     const mark = hasUnpostedWork ? (state.unpostedSince ?? lastPulseAt ?? state.lastPostAt ?? "1970-01-01T00:00:00.000Z") : state.unpostedSince;
-    updatePulseState(file, (s) => ({ ...s, lastPulseAt: at, ...(mark ? { unpostedSince: mark } : {}) }));
+    updatePulseState(file, (s) => ({ ...s, lastPulseAt: watermark(s), ...(mark ? { unpostedSince: mark } : {}) }));
     if (result.postBlocked === "cooldown" && mark) result.needsCatchup = true;
   } else {
-    updatePulseState(file, ({ unpostedSince: _u, ...s }) => ({ ...s, lastPulseAt: at }));
+    updatePulseState(file, ({ unpostedSince: _u, ...s }) => ({ ...s, lastPulseAt: watermark(s) }));
   }
 
   if (!result.postBlocked && str(reply.post)) {

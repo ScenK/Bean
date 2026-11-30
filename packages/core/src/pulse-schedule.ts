@@ -61,6 +61,7 @@ const HORIZON_AHEAD_MS = 24 * 60 * MIN;
 /** Past events are dropped an hour after they end. */
 const RETENTION_MS = 60 * MIN;
 const STORED_MAX = 100;
+const KEY_MAX = 200;
 const TITLE_MAX = 120;
 const CONTEXT_MAX = 200;
 const PARTICIPATION = new Set<string>(["accepted", "organizer", "tentative"]);
@@ -90,8 +91,9 @@ export function parseScheduleEvents(
     if (typeof e !== "object" || e === null) continue;
     const v = e as Record<string, unknown>;
     const src = runOf(v.sprout, v.startedAt);
-    if (!src || !str(v.key)) continue;
-    const id = `${src.sprout}:${clip(v.key, 120)}`;
+    // The key is the event's identity: an over-long one is dropped, not clipped into a collision.
+    if (!src || !str(v.key) || v.key.trim().length > KEY_MAX) continue;
+    const id = `${src.sprout}:${v.key.trim()}`;
     const participation = typeof v.participation === "string" ? v.participation.trim().toLowerCase() : "";
     const status = typeof v.status === "string" ? v.status.trim().toLowerCase() : "scheduled";
     if (status === "cancelled" || status === "canceled" || participation === "needs-action") {

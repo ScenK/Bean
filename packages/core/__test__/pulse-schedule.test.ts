@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb } from "../src/db.js";
 import { MIND_ACTIVE_CAP, applyPulsePlan, listMindItems } from "../src/mind-store.js";
-import { runProactivePulse, updatePulseState, type PulseDeps } from "../src/pulse.js";
+import { loadPulseState, runProactivePulse, updatePulseState, type PulseDeps } from "../src/pulse.js";
 import {
   claimDueScheduleNudge, loadPulseSchedule, markImminentBlocksCovered, markMorningBriefPosted,
   parseScheduleEvents, reconcilePulseSchedule, type ScheduleInput,
@@ -24,7 +24,7 @@ const ev = (key: string, start: Date, end: Date, extra: Partial<ScheduleInput> =
 const claimAt = (now: Date) => claimDueScheduleNudge(file, now);
 
 describe("parseScheduleEvents — validation", () => {
-  const now = at(27, 10);
+  const now = new Date("2026-11-27T16:00:00Z"); // 10:00 at -06:00, whatever the runner's TZ
   const runOf = (sprout: unknown, startedAt: unknown) => (sprout === "cal" && startedAt === RUN ? { sprout: "cal", startedAt: RUN } : undefined);
   const base = { key: "k", sprout: "cal", startedAt: RUN, start: "2026-11-27T12:00:00-06:00", end: "2026-11-27T12:30:00-06:00", title: "Sync", participation: "accepted" };
 
@@ -45,6 +45,7 @@ describe("parseScheduleEvents — validation", () => {
       { ...base, participation: "maybe" },
       { ...base, participation: undefined },
       { ...base, key: "" },
+      { ...base, key: "k".repeat(201) }, // over-long: dropped, never clipped into another event's id
       "not an object",
     ];
     expect(parseScheduleEvents(bad, runOf, now)).toEqual([]);
@@ -196,5 +197,15 @@ describe("runProactivePulse — events", () => {
       now: () => at(27, 12, 30),
     }));
     expect(loadPulseSchedule(file).events.map((e) => e.id)).toEqual(["cal:keep"]);
+  });
+
+  it("a failed history read keeps the watermark, so the recovered pass still takes those runs' events", async () => {
+    const r = await runProactivePulse(deps({ seeds: [], resolve: [], post: null, events: [event()] }, {
+      loadRoutineStates: async () => { throw new Error("bad json"); },
+    }));
+    expect(r.historyUnavailable).toBe(true);
+    expect(loadPulseState(file).lastPulseAt).toBeUndefined();
+    await runProactivePulse(deps({ seeds: [], resolve: [], post: null, events: [event()] }, { now: () => at(27, 10, 5) }));
+    expect(loadPulseSchedule(file).events.map((e) => e.id)).toEqual(["cal:dr"]);
   });
 });
