@@ -440,7 +440,7 @@ describe("ChatWindow agent mode", () => {
     expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", projectPath: "/p", ask: "fix X" }), expect.any(String));
     expect(bean.liveStart!.mock.calls[0]![0].history.map((h: { text: string }) => h.text)).toEqual(["hi bean", "on it"]);
     await live({ type: "started", projectPath: "/scratch", handedOver: 2 });
-    expect(root.textContent).toContain("Handed over 2 messages");
+    expect(root.textContent).toContain("Handed over 2 messages → Claude Code");
     for (let i = 1; i <= TAIL_LINES + 2; i++) await live({ type: "output", line: `▸ step_${i}` });
     expect(root.querySelector(".bean-agent-tail summary")?.textContent).toBe(`${TAIL_LINES + 2} steps`);
     const pre = root.querySelector(".bean-agent-tail pre")?.textContent ?? "";
