@@ -272,6 +272,15 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
   });
 }
 
+/** Continue in Discord's excerpt (#1189): the owner's last ask and the last finished reply —
+ * `agent`'s in agent mode, Bean's otherwise. */
+export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
+  const handed = handoffItems(items);
+  const ask = handed.findLast((h) => h.role === "user");
+  const final = handed.findLast((h) => h.role === "reply" && h.agent === agent);
+  return { ...(ask ? { lastAsk: ask.text } : {}), ...(final ? { lastFinal: final.text } : {}) };
+}
+
 export const IMAGE_NOT_HANDED = "[image attached — not handed over]";
 /** A Bean-mode PDF turn in the handoff: the name only, never its path or bytes. */
 export const pdfNotHanded = (name: string): string => `[PDF attached: ${name} — not handed over]`;

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, parseDeskAck, parseDeskContinue, parseDeskResume, parseDeskSaved, parseDeskTurn } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, parseDeskAck, parseDeskContinue, parseDeskResume, parseDeskSaved, parseDeskTurn } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -58,6 +58,18 @@ test("parseDeskContinue keeps one mode's fields and drops mixed, oversized or ma
     { ...chat, channelId: "" }, { ...chat, requestId: "r".repeat(201) },
     { ...agent, sessionId: "../etc" }, { ...agent, sessionId: undefined },
   ]) expect(parseDeskContinue(bad)).toBeUndefined();
+});
+
+test("parseDeskContinue takes the excerpt in both modes, drops a blank one, and refuses an oversized one (#1189)", () => {
+  const chat = { type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: "Plans", tail: "> User: hi", count: 1 };
+  const agent = { type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: "0b5c6f1e-1111-4222-8333-444455556666" };
+  const max = "x".repeat(MAX_EXCERPT_FIELD);
+  for (const req of [chat, agent]) {
+    expect(parseDeskContinue({ ...req, lastAsk: "ask", lastFinal: max })).toMatchObject({ lastAsk: "ask", lastFinal: max });
+    expect(parseDeskContinue({ ...req, lastAsk: "  " })).not.toHaveProperty("lastAsk");
+    expect(parseDeskContinue({ ...req, lastFinal: `${max}x` })).toBeUndefined();
+    expect(parseDeskContinue({ ...req, lastAsk: 3 })).toBeUndefined();
+  }
 });
 
 test("parseDeskAck keeps a thread id and a partial outcome, and nothing else", () => {

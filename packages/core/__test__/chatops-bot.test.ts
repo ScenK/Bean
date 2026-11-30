@@ -4318,14 +4318,18 @@ describe("desk continue (#695)", () => {
     const bot = buildTeamsBot(deps);
     const thread = fx();
     const opened: string[] = [];
-    const open = async (owner: string) => { opened.push(owner); return { threadId: "th1", fx: thread, mention: `<@${owner}>` }; };
+    const quiet: string[] = [];
+    const open = async (owner: string) => {
+      opened.push(owner);
+      return { threadId: "th1", fx: thread, mention: `<@${owner}>`, quiet: async (t: string) => { quiet.push(t); } };
+    };
     const run = async (req: object, openThread: typeof open = open) => {
       const acks: object[] = [];
       await bot.onDeskContinue(req as never, openThread, (r) => acks.push(r));
       return acks;
     };
     const chat = { mode: "chat", channelId: "c1", title: "Trip plans", tail: "User: where to?\nBean: Lisbon", count: 2 };
-    return { file, bot, catalog, conversations, prompts, captures: () => captures, thread, opened, run, chat };
+    return { file, bot, catalog, conversations, prompts, captures: () => captures, thread, opened, quiet, run, chat };
   }
 
   test("an unset owner is refused before any thread is opened", async () => {
@@ -4363,7 +4367,26 @@ describe("desk continue (#695)", () => {
   test("a step after the thread fails → partial with the thread id", async () => {
     const c = contBot();
     const broken = { ...c.thread, post: async () => { throw new Error("Missing Access"); } };
-    expect(await c.run(c.chat, async () => ({ threadId: "th1", fx: broken, mention: "<@u1>" }))).toEqual([{ partial: true, threadId: "th1" }]);
+    expect(await c.run(c.chat, async () => ({ threadId: "th1", fx: broken, mention: "<@u1>", quiet: async () => {} }))).toEqual([{ partial: true, threadId: "th1" }]);
+  });
+
+  test("the last exchange is its own quiet post after the header, under the persona's name (#1189)", async () => {
+    const c = contBot();
+    expect(await c.run({ ...c.chat, lastAsk: "where to? @everyone", lastFinal: "Lisbon" })).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(c.thread.posted).toEqual(["<@u1> Continued from Bean desktop · 2 messages carried over"]);
+    expect(c.quiet).toHaveLength(1);
+    expect(c.quiet[0]).toContain("> 🖥 **Scen**\n> where to? @\u200beveryone");
+    expect(c.quiet[0]).toMatch(/> 🤖 \*\*\S+\*\*\n> Lisbon$/);
+    // Display only: the excerpt never becomes a history turn.
+    expect(chatopsConversationTurns(c.file, "th1")).toHaveLength(1);
+  });
+
+  test("no excerpt fields → no excerpt post; a failed excerpt still acks ok", async () => {
+    const c = contBot();
+    await c.run(c.chat);
+    expect(c.quiet).toEqual([]);
+    const failing = async (owner: string) => ({ threadId: "th1", fx: c.thread, mention: `<@${owner}>`, quiet: async () => { throw new Error("Missing Access"); } });
+    expect(await c.run({ ...c.chat, lastAsk: "hi" }, failing)).toEqual([{ ok: true, threadId: "th1" }]);
   });
 
   test("the continued thread takes desk turns and the next turn sees the tail as quoted context", async () => {
@@ -4409,13 +4432,18 @@ describe("desk continue, agent mode (#696)", () => {
     const bot = buildTeamsBot(deps);
     const thread = fx();
     const opened: string[] = [];
-    const run = async (sessionId = "sess-1") => {
+    // Each excerpt with how many sessions had started when it was posted.
+    const quiet: { text: string; started: number; posts: number }[] = [];
+    const run = async (sessionId = "sess-1", excerpt: { lastAsk?: string; lastFinal?: string } = {}) => {
       const acks: object[] = [];
-      await bot.onDeskContinue({ mode: "agent", channelId: "c1", title: "Login fix", sessionId },
-        async (owner) => { opened.push(owner); return { threadId: "th1", fx: thread, mention: `<@${owner}>` }; }, (r) => acks.push(r));
+      await bot.onDeskContinue({ mode: "agent", channelId: "c1", title: "Login fix", sessionId, ...excerpt },
+        async (owner) => {
+          opened.push(owner);
+          return { threadId: "th1", fx: thread, mention: `<@${owner}>`, quiet: async (text: string) => { quiet.push({ text, started: reqs.length, posts: thread.posted.length }); } };
+        }, (r) => acks.push(r));
       return acks;
     };
-    return { file, catalog, liveSessions, reqs, cbs, thread, opened, run, lookup };
+    return { file, catalog, liveSessions, reqs, cbs, thread, opened, quiet, run, lookup };
   }
 
   test("a non-desktop or unknown session id is refused before any thread is created", async () => {
@@ -4469,6 +4497,17 @@ describe("desk continue, agent mode (#696)", () => {
     await vi.waitFor(() => expect(a.thread.updates.at(-1)).toEqual({
       id: "act-1", card: expect.objectContaining({ outcome: "ended", resumeLiveId: "sess-1" }),
     }));
+  });
+
+  test("the last exchange is posted after the header and before the session starts, under the CLI's name (#1189)", async () => {
+    const a = agentBot();
+    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
+    const long = `${"a".repeat(3000)}`;
+    expect(await a.run("sess-1", { lastAsk: "fix login", lastFinal: long })).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(a.quiet).toHaveLength(1);
+    expect(a.quiet[0]).toMatchObject({ started: 0, posts: 1 });
+    expect(a.quiet[0]?.text).toMatch(/^> 🖥 \*\*Scen\*\*\n> fix login\n\n> 🤖 \*\*claude\*\*\n> a+…\(full text on your Mac\)$/);
+    expect(a.reqs).toEqual([expect.objectContaining({ prompt: "" })]);
   });
 
   test("two concurrent moves of one session start it once; the stale one is partial", async () => {

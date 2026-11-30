@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_CONTINUE_TAIL, type DeskContinueBody, type DeskContinueResult, type Destination } from "@bean/core";
+import { MAX_CONTINUE_TAIL, MAX_EXCERPT_FIELD, type DeskContinueBody, type DeskContinueResult, type Destination } from "@bean/core";
 import { buildDeskContinueHandler } from "../src/desk-continue.js";
 import { buildCarryTail, type LiveHandover } from "@bean/host";
 
@@ -57,6 +57,18 @@ describe("desk-continue handler", () => {
     expect(h.handover).toHaveBeenCalledWith(A, "s1");
     expect(h.sent).toEqual([{ mode: "agent", channelId: "c1", title: "t", sessionId: "cli-1" }]);
     expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("the last exchange rides along in both modes, cut to the wire cap; non-text or blank fields are dropped (#1189)", async () => {
+    const h = harness();
+    const long = "f".repeat(MAX_EXCERPT_FIELD + 50);
+    await h.handler(A, false, { channelId: "c1", title: "t", sessionId: "s1", lastAsk: "fix it", lastFinal: long });
+    await h.handler(A, false, { channelId: "c1", title: "t", history, lastAsk: 7, lastFinal: "  " });
+    await h.handler(A, false, { channelId: "c1", title: "t", history, lastFinal: "Sure" });
+    expect(h.sent[0]).toMatchObject({ mode: "agent", lastAsk: "fix it", lastFinal: "f".repeat(MAX_EXCERPT_FIELD) });
+    expect(h.sent[1]).not.toHaveProperty("lastAsk");
+    expect(h.sent[1]).not.toHaveProperty("lastFinal");
+    expect(h.sent[2]).toMatchObject({ mode: "chat", lastFinal: "Sure" });
   });
 
   it("a refused hand-over (busy session) sends nothing; a failed send still releases the hold", async () => {

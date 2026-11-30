@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { QUOTE_MAX, QUOTE_TRIMMED, quoteBlock, quoteWithReply } from "../src/chatops/quote-block.js";
+import { EXCERPT_ASK_MAX, EXCERPT_BUDGET, QUOTE_MAX, QUOTE_TRIMMED, deskExcerpt, quoteBlock, quoteWithReply } from "../src/chatops/quote-block.js";
 
 const h = { emoji: "🖥", label: "Scen" };
 
@@ -31,5 +31,26 @@ describe("quoteBlock", () => {
 
   test("the reply follows a blank line, outside the quote", () => {
     expect(quoteWithReply(h, "hi", "**hello** back")).toBe("> 🖥 **Scen**\n> hi\n\n**hello** back");
+  });
+});
+
+describe("deskExcerpt (#1189)", () => {
+  const quoted = (block: string): number => block.split("\n").slice(1).map((l) => l.slice(2)).join("\n").replace(QUOTE_TRIMMED, "").length;
+
+  test("a long ask and a long final each keep their part within the budget", () => {
+    const out = deskExcerpt({ lastAsk: "q".repeat(5000), lastFinal: "f".repeat(5000) }, "Scen", "claude") ?? "";
+    const [ask, final] = out.split("\n\n");
+    expect(ask).toMatch(/^> 🖥 \*\*Scen\*\*\n> q+/);
+    expect(final).toMatch(/^> 🤖 \*\*claude\*\*\n> f+/);
+    expect(quoted(ask ?? "")).toBe(EXCERPT_ASK_MAX);
+    expect(quoted(ask ?? "") + quoted(final ?? "")).toBe(EXCERPT_BUDGET);
+  });
+
+  test("a short ask leaves the rest of the budget to the final; either part alone; neither → undefined", () => {
+    const out = deskExcerpt({ lastAsk: "hi", lastFinal: "f".repeat(5000) }, "Scen", "Bean") ?? "";
+    expect(quoted(out.split("\n\n")[1] ?? "")).toBe(EXCERPT_BUDGET - 2);
+    expect(deskExcerpt({ lastFinal: "done" }, "Scen", "Bean")).toBe("> 🤖 **Bean**\n> done");
+    expect(deskExcerpt({ lastAsk: "hi", lastFinal: " " }, "Scen", "Bean")).toBe("> 🖥 **Scen**\n> hi");
+    expect(deskExcerpt({}, "Scen", "Bean")).toBeUndefined();
   });
 });

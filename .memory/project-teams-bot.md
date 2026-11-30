@@ -90,6 +90,11 @@ Bean has two chat adapters over one shared brain:
   `live_session_id`), a live card posted and kept (its idle end offers Continue live), and the
   session resumes restricted with the config owner as starter. Any failure after the thread exists
   posts the reason there and acks `partial`; it never starts fresh — recovery is Continue live.
+  **Excerpt** (#1189): both modes may carry `lastAsk` / `lastFinal` (the renderer's `lastExchange`:
+  last ask + last finished reply of the agent, or Bean's in chat mode; ≤ `MAX_EXCERPT_FIELD` each).
+  After the header and before any session starts, `deskExcerpt` quotes them (ask ≤ 400, both ≤ 1,800
+  chars, trimmed separately) through the surface's `quiet` send (`allowedMentions: { parse: [] }`).
+  Display only — never a history turn or CLI input; a failed excerpt just logs.
   **Desktop side** (#697, `app/src/desk-continue.ts`, IPC `deskContinue`): the chat header's Continue in
   Discord (`ContinueDiscord.tsx`) picks a labelled Discord `channel` destination (last pick in
   `localStorage`); main re-checks it against `listDestinations`, refuses off-the-record chats, and
