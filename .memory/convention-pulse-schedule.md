@@ -11,3 +11,12 @@ they don't count toward `MIND_ACTIVE_CAP` or wait on the check-in cooldown. The 
 - Every write is a `BEGIN IMMEDIATE` read-modify-write; a reschedule keeps `nudgedForStartAt` only
   while `start` is unchanged. Started events (`start <= now`) never fire — no late nudges after sleep.
 - History unreadable (`historyUnavailable`) → the schedule isn't touched that pass.
+
+**Host delivery (#1208, `host/src/pulse.ts`).** `runDueScheduleNudges` runs on every 60s tick and after
+every pass, on its own flag — never behind the pass's `running`, never behind quiet hours or the
+check-in cooldown, and it never calls `notePulsePosted`. Each heads-up = TTL'd Home post + owner DMs
++ local `notification` (`open: "home"`); headless `notification` is an owner DM, so it's sent only
+when no DM copy went out (same rule as `deliverUntargeted`). Overnight, only `feed-brain` wakes run a
+pass (to ingest schedule changes); heartbeats and cooldown catch-ups don't. Today's overview gets
+past the cooldown once per local day (core asks for overview-only then) and starts no cooldown
+unless the pass also changed Seeds.

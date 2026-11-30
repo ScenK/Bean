@@ -283,6 +283,9 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     result.postBlocked = "cooldown";
   }
 
+  // Today's schedule overview may go out once per local day even inside the cooldown (#1208).
+  const morningOpen = result.postBlocked === "cooldown" && schedule.briefedDay !== localDay(now);
+
   const lastPulseAt = state.lastPulseAt;
   const freshSince = state.unpostedSince && lastPulseAt
     ? (state.unpostedSince < lastPulseAt ? state.unpostedSince : lastPulseAt)
@@ -304,7 +307,9 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     {
       role: "user",
       content: `Now: ${now.toString()}. Last check-in: ${local(state.lastPostAt)}. ` +
-        (result.postBlocked ? "A check-in can't be posted this time — set post to null." : "A check-in may be posted if it's worth it.") +
+        (!result.postBlocked ? "A check-in may be posted if it's worth it."
+          : morningOpen ? "Only today's schedule overview may be posted this time (set includesMorningSchedule true) — otherwise set post to null."
+          : "A check-in can't be posted this time — set post to null.") +
         (states ? "" : " Sprout history couldn't be read this time — don't mark anything done or expired."),
     },
     fenced("What Bean's personal sprouts found (newest run first)", states ? sproutBlock(routines, states, freshSince, now) : "(unavailable)"),
@@ -376,10 +381,11 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     updatePulseState(file, ({ unpostedSince: _u, ...s }) => ({ ...s, lastPulseAt: watermark(s) }));
   }
 
-  if (!result.postBlocked && str(reply.post)) {
+  const morning = reply.includesMorningSchedule === true;
+  if ((!result.postBlocked || (morningOpen && morning)) && str(reply.post)) {
     const post = reply.post.trim().slice(0, POST_MAX);
     result.post = state.introduced ? post : `${PULSE_INTRO}\n\n${post}`;
-    if (reply.includesMorningSchedule === true) result.includesMorningSchedule = true;
+    if (morning) result.includesMorningSchedule = true;
   }
   return result;
 }

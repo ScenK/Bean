@@ -208,4 +208,17 @@ describe("runProactivePulse — events", () => {
     await runProactivePulse(deps({ seeds: [], resolve: [], post: null, events: [event()] }, { now: () => at(27, 10, 5) }));
     expect(loadPulseSchedule(file).events.map((e) => e.id)).toEqual(["cal:dr"]);
   });
+
+  it("inside the cooldown, only today's first schedule overview gets through (#1208)", async () => {
+    updatePulseState(file, (s) => ({ ...s, lastPostAt: at(27, 9, 50).toISOString(), introduced: true }));
+    const d = deps({ seeds: [], resolve: [], post: "Today: design review at 2.", includesMorningSchedule: true, events: [] });
+    const res = await runProactivePulse(d);
+    expect(res).toMatchObject({ postBlocked: "cooldown", post: "Today: design review at 2.", includesMorningSchedule: true });
+    const user = ((d.chat as ReturnType<typeof vi.fn>).mock.calls[0]![0].messages as ConvoMsg[])[1]!.content;
+    expect(user).toContain("Only today's schedule overview may be posted");
+    // Not a schedule overview, or today's already went out: still blocked.
+    expect((await runProactivePulse(deps({ seeds: [], resolve: [], post: "Hi", events: [] }, { now: () => at(27, 10, 5) }))).post).toBeUndefined();
+    markMorningBriefPosted(file, at(27, 10, 6));
+    expect((await runProactivePulse(deps({ seeds: [], resolve: [], post: "Today again", includesMorningSchedule: true, events: [] }, { now: () => at(27, 10, 10) }))).post).toBeUndefined();
+  });
 });

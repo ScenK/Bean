@@ -1,6 +1,7 @@
 import {
-  PULSE_CADENCE_MINUTES, PULSE_POST_COOLDOWN_MINUTES, homePostBody, insertHomePost, isQuietHours, loadPulseState, notePulsePosted,
-  outboxErrorLine, postTurnKey, type OutboxMessage, type Proactivity, type PulseResult,
+  PULSE_CADENCE_MINUTES, PULSE_POST_COOLDOWN_MINUTES, claimDueScheduleNudge, homePostBody, insertHomePost, isQuietHours,
+  loadPulseSchedule, loadPulseState, localDay, markImminentBlocksCovered, markMorningBriefPosted, notePulsePosted,
+  outboxErrorLine, postTurnKey, updatePulseState, type OutboxMessage, type Proactivity, type PulseResult, type Transport,
 } from "@bean/core";
 
 // The proactive brain's scheduler (#1157): core's `runProactivePulse` on the level's cadence, under
@@ -31,22 +32,26 @@ export interface PulseDelivery {
 
 /** Bean's check-in as a Home post (`kind: "pulse"`) and a copy to every reachable owner DM (#1184):
  * no `Sprout:` title, the same `post:<id>` main-log key as the drain, logged as Bean's turn on either
- * path. Returns the post id. */
-export async function deliverPulsePost(d: PulseDelivery, text: string): Promise<string> {
-  const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse" });
+ * path. Returns the post id and how many DM copies were enqueued. */
+export async function deliverPulsePost(
+  d: PulseDelivery, text: string, opts?: { ttlMinutes?: number },
+): Promise<{ id: string; dms: number }> {
+  const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse", ...(opts?.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}) });
   d.onHomePost();
-  const reach = await d.reach();
+  const reach = await d.reach().catch(() => ({} as { discord?: number; teams?: number }));
+  let dms = 0;
   for (const transport of ["discord", "teams"] as const) {
     // Unreachable (no owner set / owner's chat unknown) = nothing enqueued, never a retry pile.
     if (!reach[transport]) continue;
     try {
       await d.enqueue({ transport, body: homePostBody(text), context: true, mainTurnKey: postTurnKey(id), kind: "pulse" });
+      dms++;
     } catch (err) {
       // One DM failing must not cost the other its copy; Home already has the post.
       console.error(`bean: pulse DM copy enqueue failed (${transport}):`, outboxErrorLine(err));
     }
   }
-  return id;
+  return { id, dms };
 }
 
 export interface PulseLoopDeps extends PulseDelivery {
@@ -54,6 +59,10 @@ export interface PulseLoopDeps extends PulseDelivery {
   canRun: () => boolean;
   /** The Settings dial, read per check; unreadable = off. */
   proactivity: () => Promise<Proactivity>;
+  /** Desktop notification for schedule heads-ups; absent = none. */
+  notification?: Transport;
+  /** Headless: `notification` is itself an owner DM, so it's only the fallback when no DM copy went out. */
+  notificationIsDm?: boolean;
   /** One reflection pass at this dial (core `runProactivePulse`). */
   pulse: (dial: Proactivity, signal: AbortSignal) => Promise<PulseResult>;
   now?: () => Date;
@@ -67,20 +76,52 @@ export type PulseCheck = "standby" | "off" | "quiet-hours" | "not-due" | PulseRe
 
 export interface PulseMemo { lastTry: number; lastFail?: number }
 
+/** What forced a pass: a `feedBrain` sprout finishing (may ingest schedule changes overnight) or a
+ * cooldown catch-up (daytime only, like the heartbeat). */
+export type WakeReason = "feed-brain" | "catchup";
+
+/** A schedule heads-up's local notification (opens Home), skipped when it would repeat a DM copy. */
+async function notifySchedule(deps: PulseLoopDeps, n: { title: string; body: string }, dms: number): Promise<void> {
+  const t = deps.notification;
+  if (!t || !t.available() || (deps.notificationIsDm && dms > 0)) return;
+  try {
+    await t.send({ title: n.title, body: n.body, meta: { open: "home" } });
+  } catch (err) {
+    console.error("bean: schedule notification failed", err);
+  }
+}
+
+/** Delivers every due schedule heads-up (#1208): claimed once in core, posted to Home + owner DMs with
+ * a TTL to the block's end, plus a local notification. Independent of the check-in cooldown and of
+ * quiet hours (core limits overnight to accepted/organizer events) — and never advances `lastPostAt`. */
+export async function runDueScheduleNudges(deps: PulseLoopDeps): Promise<number> {
+  const now = (): Date => deps.now?.() ?? new Date();
+  let sent = 0;
+  while (deps.canRun() && (await deps.proactivity()) !== "off") {
+    const nudge = claimDueScheduleNudge(deps.dbFile, now());
+    if (!nudge) break;
+    const { dms } = await deliverPulsePost(deps, `${nudge.title}\n${nudge.body}`, { ttlMinutes: nudge.ttlMinutes });
+    await notifySchedule(deps, nudge, dms);
+    sent++;
+  }
+  return sent;
+}
+
 /** Runs a pass when one is due (or forced by a `feedBrain` sprout finishing) and delivers what it
  * says. `memo.lastFail` spaces a failing pass out so retries and event wakes never tight-loop. */
 export async function runPulseIfDue(
   deps: PulseLoopDeps,
   memo: PulseMemo,
   signal: AbortSignal,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; reason?: WakeReason },
 ): Promise<PulseCheck> {
   const now = (): Date => deps.now?.() ?? new Date();
   if (!deps.canRun()) return "standby";
   const dial = await deps.proactivity();
   if (dial === "off") return "off";
-  // No pass overnight: nothing could be posted, and a step-down notice would be lost with it.
-  if (isQuietHours(now())) return "quiet-hours";
+  // No heartbeat or catch-up pass overnight (nothing could be posted); a feedBrain run still gets read
+  // so overnight schedule changes reach the heads-up track — core blocks the check-in itself.
+  if (isQuietHours(now()) && !(opts?.force && opts.reason === "feed-brain")) return "quiet-hours";
   const state = loadPulseState(deps.dbFile);
   if (opts?.force) {
     if (memo.lastFail !== undefined && now().getTime() - memo.lastFail < FAIL_BACKOFF_MS) return "not-due";
@@ -107,9 +148,18 @@ export async function runPulseIfDue(
   const latestPostAt = loadPulseState(deps.dbFile).lastPostAt;
   const latestPostMs = latestPostAt ? Date.parse(latestPostAt) : Number.NaN;
   const blockedNow = Number.isFinite(latestPostMs) && now().getTime() - latestPostMs < PULSE_POST_COOLDOWN_MINUTES[dialNow] * 60_000;
-  if (result.post && !blockedNow) {
-    await deliverPulsePost(deps, result.post);
-    notePulsePosted(deps.dbFile, now());
+  // Today's schedule overview goes out once per local day even inside the cooldown.
+  const morning = result.includesMorningSchedule === true && loadPulseSchedule(deps.dbFile).briefedDay !== localDay(now());
+  if (result.post && (!blockedNow || morning)) {
+    const { dms } = await deliverPulsePost(deps, result.post);
+    if (morning) markMorningBriefPosted(deps.dbFile, now());
+    const o = result.outcome;
+    const ambient = Boolean(o && o.added.length + o.updated.length + o.resolved.length > 0);
+    // A schedule-only overview doesn't start the check-in cooldown; anything else does.
+    if (!morning || ambient) notePulsePosted(deps.dbFile, now());
+    else updatePulseState(deps.dbFile, (s) => ({ ...s, introduced: true }));
+    // The check-in covered a block starting within 15 min: no separate chat nudge, one notification.
+    for (const n of markImminentBlocksCovered(deps.dbFile, now())) await notifySchedule(deps, n, dms);
   }
   return result;
 }
@@ -117,14 +167,16 @@ export async function runPulseIfDue(
 export interface PulseHandle { stop: () => void; wake: () => void }
 
 /** Checks now and every minute after, one pass at a time, plus `wake()` for event-driven passes
- * right after a `feedBrain` sprout finishes. Returns `{ stop, wake }`. */
+ * right after a `feedBrain` sprout finishes. Due schedule heads-ups are checked on every tick and
+ * after every pass, never waiting on an in-flight pass. Returns `{ stop, wake }`. */
 export function startPulse(deps: PulseLoopDeps): PulseHandle {
   const memo: PulseMemo = { lastTry: 0 };
   const ctl = new AbortController();
   const debounceMs = deps.wakeDebounceMs ?? WAKE_DEBOUNCE_MS;
   const minSpaceMs = deps.minWakeSpacingMs ?? MIN_WAKE_SPACING_MS;
   let running = false;
-  let pendingWake = false;
+  let nudging = false;
+  let pendingWake: WakeReason | undefined;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
   let cooldownTimer: ReturnType<typeof setTimeout> | undefined;
   const now = (): Date => deps.now?.() ?? new Date();
@@ -137,42 +189,57 @@ export function startPulse(deps: PulseLoopDeps): PulseHandle {
     if (cooldownTimer) clearTimeout(cooldownTimer);
     cooldownTimer = setTimeout(() => {
       cooldownTimer = undefined;
-      run(true);
+      run("catchup");
     }, Math.min(waitMs, 24 * 60 * 60_000));
   };
-  const run = (force: boolean): void => {
+  const nudges = (): void => {
+    if (ctl.signal.aborted || nudging) return;
+    nudging = true;
+    runDueScheduleNudges(deps)
+      .catch((err: unknown) => { if (!ctl.signal.aborted) console.error("bean: schedule heads-up failed", err); })
+      .finally(() => { nudging = false; });
+  };
+  /** `reason` = a forced pass; absent = the heartbeat. */
+  const run = (reason?: WakeReason): void => {
     if (ctl.signal.aborted) return;
     if (running) {
-      if (force) pendingWake = true;
+      // A feedBrain wake outranks a catch-up: it may run overnight.
+      if (reason && pendingWake !== "feed-brain") pendingWake = reason;
       return;
     }
     running = true;
-    runPulseIfDue(deps, memo, ctl.signal, force ? { force: true } : undefined)
+    runPulseIfDue(deps, memo, ctl.signal, reason ? { force: true, reason } : undefined)
       .then((res) => { if (!ctl.signal.aborted) scheduleCooldownCatchup(res); })
       .catch((err: unknown) => { if (!ctl.signal.aborted) console.error("bean: proactive pulse failed", err); })
       .finally(() => {
         running = false;
+        nudges();
         if (pendingWake && !ctl.signal.aborted) {
-          pendingWake = false;
-          wake();
+          const next = pendingWake;
+          pendingWake = undefined;
+          wakeFor(next);
         }
       });
   };
-  const wake = (): void => {
+  let timerReason: WakeReason | undefined;
+  const wakeFor = (want: WakeReason): void => {
     if (ctl.signal.aborted) return;
+    const reason = wakeTimer && timerReason === "feed-brain" ? "feed-brain" : want;
+    timerReason = reason;
     const waitMs = memo.lastTry > 0
       ? Math.max(debounceMs, memo.lastTry + minSpaceMs - now().getTime())
       : debounceMs;
     if (wakeTimer) clearTimeout(wakeTimer);
     wakeTimer = setTimeout(() => {
       wakeTimer = undefined;
-      run(true);
+      run(reason);
     }, waitMs);
   };
-  run(false);
-  const timer = setInterval(() => run(false), CHECK_EVERY_MS);
+  const tick = (): void => { nudges(); run(); };
+  tick();
+  const timer = setInterval(tick, CHECK_EVERY_MS);
   return {
-    wake,
+    wake: () => wakeFor("feed-brain"),
     stop: () => {
       clearInterval(timer);
       if (wakeTimer) clearTimeout(wakeTimer);

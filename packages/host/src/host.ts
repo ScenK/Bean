@@ -770,6 +770,8 @@ export async function createHost(deps: HostDeps) {
       onHomePost: () => homeBubble?.refresh(),
       reach: () => sinkRecipients(dir),
       enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
+      // Schedule heads-ups (#1208); headless `notification` is an owner DM, so only a fallback there.
+      notification: deps.notification, notificationIsDm: deps.headless !== undefined,
     });
     deps.onQuit(() => pulseHandle?.stop());
   }
