@@ -50,6 +50,7 @@ import type { ConversationStore } from "./conversation.js";
 import type { ChatopsSurface, ConversationCatalog, ConversationPlace } from "./catalog.js";
 import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
 import { MAX_DESK_TEXT, type DeskAckResult, type DeskContinueBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
+import { quoteBlock } from "./quote-block.js";
 import { boundMainLog, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
 import type { NoteProposalStore } from "./note-proposals.js";
@@ -426,7 +427,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * notice's thread. Never reruns anything. Once per delivery id; never rejects. */
   onSproutFailure: (n: { conversationId: string; deliveryId: string; sprout: string; direct: boolean; scopeId?: string }, fx: BotEffects) => Promise<void>;
   /** A turn the owner typed at the desktop (desk ingress, chatops/desk.ts). Checks the catalog,
-   * posts the `🖥 (desk):` echo, then runs it as the owner's turn — or steers the running live
+   * posts the desk echo (a `quoteBlock`), then runs it as the owner's turn — or steers the running live
    * session. `ack` is called exactly once, as soon as the turn is accepted or refused (before the
    * turn's work); the promise settles when the turn is done. `effects` resolves the platform's
    * proactive effects for the conversation, and is only called once the request is eligible. */
@@ -2473,16 +2474,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (deskInFlight >= MAX_DESK_IN_FLIGHT) return ack({ refused: "bot-busy" });
       deskInFlight++;
       try {
-        // The echo shows the channel who spoke; it's a platform post, never a history turn.
+        // The echo shows the channel who spoke (by name — shared channels see it too); it's a
+        // platform post, never a history turn.
+        const fromName = deps.roles.ownerName;
         let target: { fx: BotEffects; scopeId?: string };
         try {
           target = await effects();
-          await target.fx.post(`🖥 (desk): ${text}`);
+          await target.fx.post(quoteBlock({ emoji: "🖥", label: `${fromName} · from the desk` }, text));
         } catch (err) {
           console.warn("bean: desk echo failed:", err instanceof Error ? err.name : "error");
           return ack({ refused: "post-failed" });
         }
-        const fromName = deps.roles.ownerName;
         const direct = row.kind === "dm";
         const msg: IncomingMessage = {
           conversationId: conv, text, ...owner, fromName, direct,

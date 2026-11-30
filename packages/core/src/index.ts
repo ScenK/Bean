@@ -82,6 +82,7 @@ export * from "./chatops/away.js";
 export * from "./chatops/away-prepare.js";
 export * from "./chatops/ambient-capture.js";
 export * from "./chatops/chunk-groups.js";
+export * from "./chatops/quote-block.js";
 export * from "./chatops/reminder-tools.js";
 export * from "./chatops/todo-tools.js";
 export { parseCron, isValidCron, nextRun } from "./cron.js";
