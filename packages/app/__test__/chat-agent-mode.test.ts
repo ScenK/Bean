@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import type { ChatTurn, LiveCli } from "@bean/core";
 import {
   AGENT_FINAL_CHARS, TAIL_LINES, applyLiveEvent, consumeLive, canContinueLive, chatHeader, chatTurns, handoffLines, liveModelKey, liveProjectKey, offerAgent, offerLaunch,
-  parseSlash, turnFooter, validModel, validProject, handoffItems, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
+  parseSlash, turnFooter, validModel, validProject, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
 } from "../src/renderer/components/chat/agent-mode.js";
 import { slashMenu } from "../src/renderer/components/chat/slash-commands.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
@@ -325,6 +325,19 @@ describe("agent-mode image labels", () => {
   it("hand-off marks earlier Bean-mode image turns", () => {
     expect(handoffItems([{ kind: "user", id: "u", text: "what is this", images: ["data:image/png;base64,AA"] }]))
       .toEqual([{ role: "user", text: `what is this\n${IMAGE_NOT_HANDED}` }]);
+  });
+
+  it("lastExchange takes the last ask and the last finished reply of the mode's speaker (#1189)", () => {
+    const items: ChatItem[] = [
+      { kind: "user", id: "1", text: "plan" },
+      { kind: "reply", id: "2", text: "Bean's plan" },
+      { kind: "user", id: "3", text: "fix it" },
+      { kind: "reply", id: "4", text: "fixed", agent: "claude" },
+      { kind: "reply", id: "5", text: "still typ", agent: "claude", streaming: true },
+    ];
+    expect(lastExchange(items, "claude")).toEqual({ lastAsk: "fix it", lastFinal: "fixed" });
+    expect(lastExchange(items)).toEqual({ lastAsk: "fix it", lastFinal: "Bean's plan" });
+    expect(lastExchange([])).toEqual({});
   });
 
   it("hand-off marks earlier Bean-mode PDF turns by name only", () => {

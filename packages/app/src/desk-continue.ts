@@ -1,4 +1,4 @@
-import { MAX_CONTINUE_TITLE, type DeskContinueBody, type DeskContinueResult, type Destination } from "@bean/core";
+import { MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, type DeskContinueBody, type DeskExcerpt, type DeskContinueResult, type Destination } from "@bean/core";
 import { buildCarryTail, type LiveHandover, type LiveOwner } from "@bean/host";
 
 // Continue in Discord (#697): the desktop side of desk-continue (core chatops/desk.ts, bot side #695/#696).
@@ -8,7 +8,8 @@ import { buildCarryTail, type LiveHandover, type LiveOwner } from "@bean/host";
 
 /** What the renderer sends. `sessionId` = Bean's own id of this chat's live session (agent mode). */
 /** `summary` = the plain chat's latest summary, carried when its older messages don't fit. */
-export interface DeskContinueRequest { channelId: string; title: string; history?: unknown; summary?: unknown; sessionId?: string }
+/** `lastAsk` / `lastFinal` = the visible transcript's last exchange, posted in the thread (#1189). */
+export interface DeskContinueRequest { channelId: string; title: string; history?: unknown; summary?: unknown; sessionId?: string; lastAsk?: unknown; lastFinal?: unknown }
 
 /** The bot's ack, or why there was none. */
 export type DeskContinueReply = DeskContinueResult | { failed: string };
@@ -21,6 +22,16 @@ export interface DeskContinueDeps {
 }
 
 const failed = (failed: string): DeskContinueReply => ({ failed });
+
+/** The excerpt fields that are text, cut to the wire cap (the bot trims further to its budget). */
+export function excerptOf(req: Partial<DeskContinueRequest>): DeskExcerpt {
+  const out: DeskExcerpt = {};
+  for (const k of ["lastAsk", "lastFinal"] as const) {
+    const t = req[k];
+    if (typeof t === "string" && t.trim()) out[k] = t.slice(0, MAX_EXCERPT_FIELD);
+  }
+  return out;
+}
 
 export function buildDeskContinueHandler(deps: DeskContinueDeps) {
   // Mounts with a request in flight: a double click sends one.
@@ -40,14 +51,14 @@ export function buildDeskContinueHandler(deps: DeskContinueDeps) {
         const held = await deps.handover(owner, req.sessionId);
         if ("error" in held) return failed(held.error);
         try {
-          return await deps.deskContinue({ mode: "agent", channelId: channel.conversationId, title, sessionId: held.cliId });
+          return await deps.deskContinue({ mode: "agent", channelId: channel.conversationId, title, sessionId: held.cliId, ...excerptOf(req) });
         } finally {
           held.release();
         }
       }
       const { tail, count } = buildCarryTail(req.history, req.summary);
       if (count === 0) return failed("Nothing to carry over yet.");
-      return await deps.deskContinue({ mode: "chat", channelId: channel.conversationId, title, tail, count });
+      return await deps.deskContinue({ mode: "chat", channelId: channel.conversationId, title, tail, count, ...excerptOf(req) });
     } catch (err) {
       return failed(err instanceof Error ? err.message : String(err));
     } finally {
