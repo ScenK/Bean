@@ -3153,6 +3153,20 @@ test("reminders: the owner's DM sets an untargeted (main-channel) reminder; the 
   expect(b).toMatchObject({ setBy: "u1", target: { transport: "discord", channelId: "c1" } });
 });
 
+test("reminders: cancelling an owner-DM reminder echoes its text only in the owner's DM", async () => {
+  const h = await reminderHousehold("teams");
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("u1", true, "remind me to take out the bins"), fx());
+  await bot.onMessage(h.say("u1", true, "remind me to take out the bins"), fx());
+  const [a, b] = await h.load();
+  const inChannel = fx();
+  await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "u1", direct: false, value: { beanAction: "cancel-reminder", proposalId: a!.id } }, inChannel);
+  expect(inChannel.posted).toEqual(["Reminder cancelled (by u1)."]);
+  const inDm = fx();
+  await bot.onCardAction({ conversationId: "dm-u1", fromId: "u1", fromName: "u1", direct: true, value: { beanAction: "cancel-reminder", proposalId: b!.id } }, inDm);
+  expect(inDm.posted).toEqual(["Reminder cancelled (by u1): take out the bins"]);
+});
+
 test("reminders: guests get no reminder tools", async () => {
   const h = await reminderHousehold();
   await buildTeamsBot(h.deps).onMessage(h.say("stranger", false, "remind me to take out the bins"), fx());

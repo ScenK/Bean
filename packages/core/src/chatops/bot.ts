@@ -2092,14 +2092,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
 
   // Cancel button on a reminder receipt: same idempotent, no-proposal-store shape as Forget.
   // `setBy` set = only that person's reminder (non-owners); checked inside the locked update.
-  async function handleCancelReminder(reminderId: string | undefined, actor: string, fromId: string, conversationId: string, setBy: string | undefined, fx: BotEffects): Promise<void> {
+  async function handleCancelReminder(reminderId: string | undefined, actor: string, fromId: string, conversationId: string, setBy: string | undefined, direct: boolean, fx: BotEffects): Promise<void> {
     if (!reminderId || !deps.reminders) return;
     const res = await cancelReminder(deps.reminders.file, reminderId, setBy);
     // Echo the text only into the conversation it belongs to (or the setter's own DM).
     const t = res.target as { userId?: unknown } | undefined;
-    // Untargeted = the owner's main channel: its text is echoed to the owner (setBy unset) only.
+    // Untargeted = the owner's main channel: its text is echoed only in the owner's (setBy unset) own DM.
     const here = reminderInConversation(res.target, deps.reminders.transport, conversationId) ||
-      (typeof t?.userId === "string" && t.userId === fromId) || (res.target === undefined && setBy === undefined);
+      (typeof t?.userId === "string" && t.userId === fromId) || (res.target === undefined && setBy === undefined && direct);
     if (res.outcome === "cancelled") await fx.post(here ? `Reminder cancelled (by ${actor}): ${res.text ?? ""}` : `Reminder cancelled (by ${actor}).`);
     else await fx.post(res.outcome === "forbidden"
       ? "Only whoever set that reminder (or the owner) can cancel it."
@@ -3094,7 +3094,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "cancel-reminder") {
         // proposalId carries the reminder id here (the surfaces' generic id slot).
-        await handleCancelReminder(proposalId, action.fromName, action.fromId, action.conversationId, role === "owner" ? undefined : action.fromId, fx);
+        await handleCancelReminder(proposalId, action.fromName, action.fromId, action.conversationId, role === "owner" ? undefined : action.fromId, action.direct === true, fx);
         return;
       }
       if (beanAction === "resume-live") {
