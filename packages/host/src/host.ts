@@ -507,6 +507,7 @@ export async function createHost(deps: HostDeps) {
     ...paths,
     // `threads` is built just below; a turn only runs after both exist.
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
+    mirror: { reach: () => sinkRecipients(dir), enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID) },
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
     seedTool: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID

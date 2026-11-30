@@ -6,7 +6,7 @@ import {
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
-  mainSince, homeMainCursor, setHomeMainCursor, type MainSince,
+  mainSince, homeMainCursor, setHomeMainCursor, type MainSince, quoteBlock, quoteWithReply, outboxErrorLine, type OutboxMessage,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -74,6 +74,36 @@ export interface ChatHandlerDeps {
   seeds?: (mountId: string | undefined) => Promise<MindItem[]>;
   /** The plant_seed tool for this chat (mount) (#1172): Home only; offered on typed turns. */
   seedTool?: (mountId: string | undefined) => ActionTool | undefined;
+  /** Mirrors a Home turn newly on the main log into every reachable owner DM (#1186): core
+   * `sinkRecipients` (0 / absent = not reachable) and this core's own outbox. */
+  mirror?: {
+    reach: () => Promise<{ discord?: number; teams?: number }>;
+    enqueue: (msg: Omit<OutboxMessage, "id" | "createdAt">) => Promise<string>;
+  };
+}
+
+/** How a Home exchange reads in an owner DM (#1186): the owner's typed words quoted (images as a
+ * placeholder), then Bean's reply. Undefined = nothing new to show. */
+export function homeMirrorBody(said: string | undefined, reply: string | undefined): string | undefined {
+  const header = { emoji: "🖥", label: "You, at the desk" };
+  if (said !== undefined && reply) return quoteWithReply(header, said, reply);
+  if (said !== undefined) return quoteBlock(header, said);
+  return reply || undefined;
+}
+
+async function mirrorToDms(mirror: NonNullable<ChatHandlerDeps["mirror"]>, body: string): Promise<void> {
+  try {
+    const reach = await mirror.reach();
+    for (const transport of ["discord", "teams"] as const) {
+      if (!reach[transport]) continue;
+      // No `context`: the DM's history is the main log, which already holds this turn.
+      try { await mirror.enqueue({ transport, body, mirror: true }); } catch (err) {
+        console.error(`bean: Home mirror enqueue failed (${transport}):`, outboxErrorLine(err));
+      }
+    }
+  } catch (err) {
+    console.error("bean: Home mirror skipped:", outboxErrorLine(err));
+  }
 }
 
 /** Appends a shell's keyed turns to the main log; a key already there appends nothing. */
@@ -237,10 +267,15 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         ...(req.images?.length ? ["[image attached]"] : []),
         ...(documents ?? []).map((d) => `[PDF attached: ${d.filename}]`),
       ].join("\n");
-      log.append(MAIN_CONVERSATION_ID, { role: "user", content: said }, { surface: "desktop", turnKey: desktopTurnKey(key) });
-      if (result.reply.trim()) {
-        log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: result.reply }, { surface: "desktop", turnKey: desktopTurnKey(`${key}:reply`) });
-      }
+      const userNew = log.append(MAIN_CONVERSATION_ID, { role: "user", content: said }, { surface: "desktop", turnKey: desktopTurnKey(key) });
+      const replyNew = result.reply.trim() !== ""
+        && log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: result.reply }, { surface: "desktop", turnKey: desktopTurnKey(`${key}:reply`) });
+      // Newly stored = exactly once (a re-sent turn key stores nothing). Raw text, not the log's (no gap marker).
+      const typed = userNew && req.source === "typed"
+        ? [req.message, ...(req.images?.length ? ["🖼 image (on your Mac)"] : [])].filter((l) => l.trim()).join("\n")
+        : undefined;
+      const body = deps.mirror && req.incognito !== true ? homeMirrorBody(typed, replyNew ? result.reply : undefined) : undefined;
+      if (body) await mirrorToDms(deps.mirror!, body);
     }
     return result;
   };

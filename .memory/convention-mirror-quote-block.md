@@ -12,3 +12,10 @@ An outbox message with `mirror: true` is delivered silently: Discord sends every
 `SuppressNotifications` + `allowedMentions: { parse: [] }` (`outbox-dm.ts` `mirrorSend`); Teams
 already posts plain text with no mention entities, so it needs nothing. Escaping and the send
 flags are two separate layers — keep both.
+
+Home → owner DMs (#1186): the host chat handler mirrors a Home turn only when its main-log
+`append` returned `true` (a re-sent turn key stores and mirrors nothing): one `mirror: true`
+outbox message per transport `sinkRecipients` reaches, header "🖥 You, at the desk" on typed
+turns only (other sources: the reply alone), raw `req.message`, never the log text. No `context`
+and no `channel` — the owner DM's history *is* the main log, so `context` would double the row.
+Incognito and non-Home chats never mirror; enqueue failures are logged, never fail the turn.
