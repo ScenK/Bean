@@ -191,6 +191,10 @@ button, input, textarea, select, a {
   width: 100%;
   -webkit-app-region: no-drag;
 }
+/* An unsaved draft held hidden (#1197): a badge + one-line preview inside the button, in its own ink. */
+.bean-chat-sidebar-new-draft { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-width: 0; font-weight: 400; }
+.bean-chat-sidebar-new-draft .bean-chat-sidebar-badge { color: inherit; border-color: currentColor; }
+.bean-chat-sidebar-new-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bean-chat-sidebar-bar { flex: none; display: flex; flex-direction: column; gap: 6px; -webkit-app-region: no-drag; }
 .bean-chat-sidebar-bar .bean-chat-sidebar-rename { flex: none; margin: 0; }
 .bean-chat-sidebar-bar-count { font: 600 11px ui-monospace, SFMono-Regular, monospace; color: var(--bean-text-dim); }

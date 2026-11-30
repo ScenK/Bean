@@ -11,6 +11,8 @@ export const SURFACE_NAMES = { discord: "Discord", teams: "Teams" } as const;
 
 /** Sidebar/header key for a synced chat — never a UUID, so it can't collide with a desktop thread. */
 export const syncedKey = (l: { surface: string; conversationId: string }): string => `${l.surface}:${l.conversationId}`;
+/** A switch target that's a synced chat's key, not a desktop thread id or a ChatWindow keyword. */
+export const isSyncedKey = (target: string): boolean => /^(discord|teams):/.test(target);
 
 /** The kind chip: DM, a thread's name, `#channel`, a Teams post's title — `· archived` for what
  * `/new` left behind, else `· live` while a session runs. */
@@ -73,19 +75,23 @@ interface Props {
   onWorking: (working: boolean) => void;
   /** `/new` archived this conversation's earlier history into another sidebar entry. */
   hasArchive: boolean;
+  /** The reply typed here before a switch away (#1197): the shell keeps it for this window's lifetime. */
+  draft?: string;
+  onDraft: (text: string) => void;
 }
 
 /** A Discord/Teams conversation shown in the chat window: its stored transcript, and desk turns
  * sent through the bot. Never saved to desktop history, no incognito, no memory capture — the
  * bot keeps its own (see .memory/project-desktop-chat-history.md → "Synced chats"). */
-export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive }: Props) {
+export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive, draft = "", onDraft }: Props) {
   const mountId = useMemo(() => crypto.randomUUID(), []);
   const surface = SURFACE_NAMES[listing.surface];
   const [rows, setRows] = useState<SyncedChatRow[]>([]);
   // Sent, not yet in the transcript: shown as pending bubbles. `seen` = matching lines at send time.
   const [pending, setPending] = useState<Array<{ id: number; text: string; seen: number }>>([]);
   const [errors, setErrors] = useState<Array<{ id: number; text: string }>>([]);
-  const [text, setText] = useState("");
+  const [text, setTextState] = useState(draft);
+  const setText = (v: string): void => { setTextState(v); onDraft(v); };
   // Continue live sent, waiting for the bot's `live start` (listing.live) or a refusal. The ref
   // stops a second click before the re-render.
   const [opening, setOpening] = useState(false);

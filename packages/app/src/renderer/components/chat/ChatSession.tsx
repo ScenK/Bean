@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ChatPanel, type StopTarget } from "./ChatPanel.js";
+import { isSyncedKey } from "./SyncedChat.js";
 import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type PinnedPdf } from "../../shared/chat-types.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import {
@@ -30,7 +31,7 @@ import type { CloseTurn } from "@bean/host";
 // Leaving an off-the-record chat discards it, so a running delegate, live session or terminal command
 // asks Keep/Stop first (`switchTo` = the pick). Any other chat with work stays mounted, hidden. `null` = no card.
 // Window close asks in the shell (ChatWindow), across every chat.
-type LeaveFlow = { switchTo: string; title: string } | null;
+type LeaveFlow = { switchTo: string; title: string; stop: string } | null;
 
 // Transcript handed to rememberOnClose — see chatTurns (typed agent steering is citable; agent finals are context).
 // Nothing typed since this window loaded = nothing new to remember (a restored chat's turns were
@@ -242,9 +243,6 @@ export interface ChatSessionApi {
   runPrompt: (p: ChatPrompt) => void;
   /** Nothing said, staged or saved yet: a pushed prompt can start here instead of in a new chat. */
   blank: () => boolean;
-  /** Something unsent that leaving would lose: images or a PDF staged but not sent, or composer text
-   * with no saved thread, in a chat the leave evicts or discards (one kept mounted keeps its draft). */
-  draft: () => boolean;
   /** Not continued in Discord (that leaves the chat read-only). */
   writable: () => boolean;
   notices: (notices: InterruptedRunNotice[]) => void;
@@ -303,6 +301,11 @@ export interface ChatSessionProps {
   onSwitch: (target: string, keep: boolean) => void;
   /** A hidden chat evicted itself (sweep): the shell unmounts it. */
   onEvicted: () => void;
+  /** The mount holding the window's one unsaved-draft slot (#1197), if any. */
+  draftSlot: () => string | undefined;
+  /** This chat parks its unsaved draft in that slot (+ New task chat's preview), or, undefined,
+   * gives the slot up if it holds it. */
+  onDraftSlot: (preview: string | undefined) => void;
   /** Receipts that landed after this thread's chat was switched away — shown again on restore. */
   takeLateReceipts: (threadId: string) => Array<Array<{ id: string; text: string; category?: string }>>;
   /** The app-spawned Discord bot is running (Continue in Discord needs it). */
@@ -314,7 +317,7 @@ export interface ChatSessionProps {
 /** One chat inside the chat window. A switch evicts it — final save, close-time memory, release —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
 export function ChatSession({
-  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onTerminal, onUnread, onSwitch, onEvicted, takeLateReceipts, discordBot, onOpenSynced,
+  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, onOpenSynced,
 }: ChatSessionProps) {
   const [items, setItems] = useState<ChatItem[]>([]);
   // A rolling summary (#975) is model history only: the panel (and so Find and its rows) never sees it.
@@ -355,6 +358,7 @@ export function ChatSession({
     }
     if (on && !unsavableRef.current) {
       unsavableRef.current = true;
+      onDraftSlot(undefined); // off the record: never held behind + New task chat
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = undefined;
       removedNoticeRef.current = newId();
@@ -1770,9 +1774,10 @@ export function ChatSession({
   // A Continue in Discord request awaiting the bot's ack: the chat stays mounted and a close waits
   // for it, so a thread the bot opens always gets its pointer saved here.
   const continuingRef = useRef<Promise<unknown> | undefined>(undefined);
-  // An unsent draft in a saved thread counts too: kept mounted, it comes back with its text and agent
-  // pick. A threadless or unsavable chat has no sidebar row to return to, so its draft doesn't hold it.
-  const hasWork = (): boolean => (threadRef.current !== undefined && !unsavableRef.current && (composerRef.current?.value.trim() ?? "") !== "")
+  // An unsent draft counts too (#1197): kept mounted, it comes back with its text, attachments and
+  // agent pick — a saved thread's through its sidebar row, an unsaved chat's only while it holds the
+  // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to.
+  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || busyRef.current || queuedSendsRef.current.length > 0 || liveRef.current !== undefined
     || continuingRef.current !== undefined
     || shellRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
@@ -1838,42 +1843,52 @@ export function ChatSession({
     onSwitch(target, false);
   };
 
-  // No thread, no transcript, no staged PDF, no restore in flight: New chat has nothing to leave, and
-  // a pushed prompt can start here (a staged PDF would ride along with it).
-  const untouched = (): boolean => !threadRef.current && itemsRef.current.length === 0 && !pdfRef.current && !restoringRef.current;
+  // Unsent: composer text, images staged or still reading, a PDF staged but not sent yet (#1197).
+  const stagedRef = useRef(0);
+  const hasDraft = (): boolean => (composerRef.current?.value.trim() ?? "") !== "" || stagedRef.current > 0
+    || (pdfRef.current !== undefined && !pdfRef.current.sent);
+  // + New task chat's one-line preview of a parked draft.
+  const draftPreview = (): string => (composerRef.current?.value.trim().split("\n")[0] ?? "").slice(0, 80)
+    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? "📄 PDF" : "");
+  const holdsSlot = (): boolean => draftSlot() === mountId && !unsavableRef.current;
+
+  // No thread, no transcript, no draft, no restore in flight: a pushed prompt or a drop can start here.
+  const untouched = (): boolean => !threadRef.current && itemsRef.current.length === 0 && !pdfRef.current && !restoringRef.current && !hasDraft();
 
   // Discarded on leaving: off the record, or an empty chat holding a shell (no thread, so no sidebar
-  // row to come back to — kept hidden, it would be unreachable).
+  // row to come back to — kept hidden, it would be unreachable) unless a draft parks it in the slot.
   const discardsOnLeave = (): boolean =>
-    incognitoRef.current || (shellRef.current > 0 && !threadRef.current && itemsRef.current.length === 0);
-  // Unsent work a leave would lose: staged images or PDF, or composer text with no saved thread, in a
-  // chat the leave evicts or discards. One kept mounted (hasWork: a saved thread's typed draft, a
-  // running turn) comes back with its draft and attachments as they were.
-  const draft = (): boolean => ((pdfRef.current !== undefined && !pdfRef.current.sent)
-    || composerRef.current?.closest(".bean-chat")?.querySelector(".bean-chat-pending-image img") != null
-    || ((threadRef.current === undefined || unsavableRef.current) && (composerRef.current?.value.trim() ?? "") !== ""))
-    && (discardsOnLeave() || !hasWork());
+    incognitoRef.current || (shellRef.current > 0 && !threadRef.current && itemsRef.current.length === 0 && !hasDraft() && !holdsSlot());
 
-  // A sidebar row or New chat. A chat with work stays mounted, hidden; an idle one is evicted.
+  // A sidebar row, Home, a synced chat, + New task chat ("new"; "draft" = back to the parked draft) or
+  // a fresh task chat ("task": a drop or pushed prompt). A chat with work stays mounted, hidden; an
+  // idle one is evicted. A synced chat shows over this one, which stays mounted unless it's discarded.
   const open = (target: string): void => {
     if (evictingRef.current || leavingRef.current) return;
     // Home picked again (its bubble, a banner): already here, so just catch up on its posts (#961). A
     // mount still restoring Home counts as Home: the restore brings the posts.
     if (target === "home" && (homeRef.current || (restoreId === "home" && restoringRef.current))) { pullPosts(); return; }
-    if (target === "new" ? untouched() : target === threadRef.current?.id) return;
-    // Every switch (sidebar, the avatar's main conversation, a pushed prompt, a drop) stops here
-    // rather than silently dropping an unsent draft.
-    if (draft()) { addStatus("Send or clear your draft first — switching chats would lose it.", "error"); return; }
-    if (discardsOnLeave()) {
+    // New chat from an unsaved, unused one (draft or not): it already is the new chat.
+    if (target === "new" ? !threadRef.current && itemsRef.current.length === 0 && !restoringRef.current : target === threadRef.current?.id) return;
+    const overlay = isSyncedKey(target);
+    const drafted = hasDraft();
+    // An unsaved chat's draft (or a parked one's live shell) goes behind + New task chat — unless the
+    // slot already holds another chat's, which this leave would then discard (#1197).
+    const parks = !threadRef.current && !unsavableRef.current && !incognitoRef.current && (drafted || (holdsSlot() && shellRef.current > 0));
+    const collides = parks && draftSlot() !== undefined && !holdsSlot();
+    if (discardsOnLeave() || collides || (unsavableRef.current && drafted)) {
       leavingRef.current = true;
       void tasks().then((t) => {
         leavingRef.current = false;
-        const title = leaveTitle(t);
-        if (title) setLeaveFlow({ switchTo: target, title });
+        const title = leaveTitle(t) ?? (drafted ? "Leaving discards this chat and your unsent draft." : undefined);
+        if (title) setLeaveFlow({ switchTo: target, title, stop: leaveTitle(t) ? "Stop & switch" : "Leave & discard" });
+        else if (overlay) onSwitch(target, true);
         else discard(target);
       });
       return;
     }
+    if (overlay) { onSwitch(target, true); return; }
+    if (parks) { onDraftSlot(draftPreview()); onSwitch(target, true); return; }
     if (hasWork()) { onSwitch(target, true); return; }
     void (async () => {
       if (await evict()) onSwitch(target, false);
@@ -1937,7 +1952,6 @@ export function ChatSession({
     },
     runPrompt,
     blank: untouched,
-    draft,
     writable: () => !continuedTo(itemsRef.current),
     // Rendered as a `reply` (not `status`) so it enters conversation history: a later "retry" needs
     // the full instruction (notice.text) in context, not just the short bubble text (notice.display).
@@ -2019,7 +2033,7 @@ export function ChatSession({
             <div class="bean-memory-review-title">{leaveFlow.title}</div>
             <div class="bean-card-actions">
               <button type="button" class="bean-btn" onClick={() => setLeaveFlow(null)}>Keep working</button>
-              <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void stopAndDiscard()}>Stop & switch</button>
+              <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void stopAndDiscard()}>{leaveFlow.stop}</button>
             </div>
           </div>
         </div>
@@ -2030,6 +2044,7 @@ export function ChatSession({
         onHomePosts={pullPosts}
         mountId={mountId}
         inputRef={composerRef}
+        stagedRef={stagedRef}
         terminalOpen={terminalOpen}
         onToggleTerminal={toggleTerminal}
         onTerminalOpen={setTerminalOpen}

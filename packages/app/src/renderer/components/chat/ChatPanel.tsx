@@ -95,6 +95,7 @@ export function ChatPanel({
   onHomePosts,
   mountId,
   inputRef,
+  stagedRef,
   terminalOpen,
   onToggleTerminal,
   onTerminalOpen,
@@ -180,6 +181,8 @@ export function ChatPanel({
   mountId: string;
   /** The composer, owned by ChatSession: an unsent draft keeps the chat mounted on a switch. */
   inputRef: RefObject<HTMLTextAreaElement | null>;
+  /** Written each render: images staged or still reading, which an unsent draft includes (#1197). */
+  stagedRef?: { current: number };
   terminalOpen: boolean;
   onToggleTerminal: () => void;
   onTerminalOpen: (open: boolean) => void;
@@ -310,6 +313,7 @@ export function ChatPanel({
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
   const [imageReadsInFlight, setImageReadsInFlight] = useState(0);
+  if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
   // Clicked transcript image, shown full-size in the overlay. Generated images carry a `path`
   // (so they also offer "Show in Finder"); pasted/dropped ones only exist as a data URL.
   const [preview, setPreview] = useState<{ dataUrl: string; path?: string } | null>(null);

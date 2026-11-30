@@ -134,8 +134,11 @@ unmount): delegate/live events and memory/image pushes by their `mountId` tag (u
 chat), Plan-popup prompts and notices to the shown chat. A pick or New chat never closes the window.
 The chat left behind **stays mounted, hidden** (`ChatPanel hidden` → `[hidden]` CSS) while it has work
 (`hasWork`: a Bean request in flight or queued, a delegate starting/running, a live session, or unsent
-composer text in a saved, still-savable thread — that's how a draft and its agent pick survive a switch; a threadless
-or unsavable (incognito-latched) chat's draft doesn't count, it has no row to come back to), so its
+unsent draft — composer text, staged/reading images, an unsent PDF — in a saved, still-savable thread, or in the
+one threadless chat holding the window's **draft slot** (#1197): an unsaved new chat's draft parks there on any
+leave, `+ New task chat` shows a `Draft` badge + preview and goes back to it (target `draft`), and the slot frees
+once its first save lands a sidebar row (or the mount goes). A second unsaved draft, or an off-the-record /
+unsavable chat's, gets the Keep working / Leave & discard card — never an error row), so its
 loopback runs there at once; otherwise it **evicts** — final save (a failed save keeps it mounted with
 an error row), `rememberOnClose`, then the shell drops it and its unmount `chatRelease`s it (same IPC
 pipe, so main sees remember first). A pick another mount already holds is just shown; otherwise it
@@ -175,7 +178,9 @@ prefix is dropped (a DM: always; elsewhere: the configured `ownerName`, which de
 the owner's own platform display name in a thread still shows), `[live session]` finals are the
 last bound CLI's, the compaction summary is a status row, and stored context blocks (ambient,
 replied-to) are left out. The view sits **over** the current desktop chat, which stays mounted
-hidden — picking a desktop row/New chat goes back through that chat's `open()`; a dropped URL or
+hidden — opening it goes through that chat's `open()` first (#1197: an off-the-record draft or a second
+unsaved draft asks; discarded, a fresh chat mounts underneath), and so does picking a desktop row/New
+chat from it; an unsent reply is kept per synced key in window memory, pruned on a loaded listing; a dropped URL or
 Plan-popup prompt shows it again. Main tracks running live sessions from the bots' `live`
 activity (id = conversation id, cleared when a bot stops) and pushes `syncedChatEvent` (ids only)
 on that and on `saved`; the shell re-lists, re-reads the shown one, and dots the others. A desk
