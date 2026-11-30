@@ -56,6 +56,10 @@ export interface OutboxMessage {
   // A failed / needs-attention sprout run reaching the chat it was asked from or a chat sink (#1136):
   // after delivery the bot takes one diagnosis turn for the owner there. Set at enqueue, like `context`.
   diagnose?: true;
+  // Text Bean mirrors from another surface into this chat (#1185): sent silently and ping-free —
+  // Discord `SuppressNotifications` + `allowedMentions: { parse: [] }` on every chunk; Teams posts
+  // plain text, which never carries mention entities.
+  mirror?: true;
   createdAt: string; // ISO
   // Retry bookkeeping, written by nackOutbox: failed send attempts so far, and the ISO time
   // before which claimOutbox skips the file.

@@ -58,6 +58,18 @@ Without it every path below is skipped and Home runs on renderer history (#975) 
   `context` rule, keyed `delivery:<outbox id>` so a Teams fan-out to several owner DMs appends once. A Home post's phone copy
   (#1067, `OutboxMessage.mainTurnKey`) is keyed `post:<id>` instead, so it and the drain dedupe.
 
+- **Cross-DM mirror (#1188):** the owner's exchange in one DM is copied into the other bot's owner DM
+  via the bot dep `onOwnerExchange(said, reply)` — fired only for an owner `direct` turn whose `hid` is
+  `main` (so every `historyId` fail-closed case mirrors nothing), paired from the invocation's own
+  `msg.text` / `reply`, never re-read from the shared log. `sharedBotDeps` enqueues it to the *other*
+  transport only when `sinkRecipients` reaches it: `quoteBlock("📱 You, on Discord|Teams", said)` + reply,
+  `mirror: true`, no `channel` (that bot resolves its own owner) and no `context` (the log already
+  holds the turn). The receiving bot never takes a turn on it: Discord ignores its own messages, a
+  Teams proactive send has no inbound activity. Not mirrored: ambient / replied-to blocks, the away
+  reminder, live-session output, the `/new` line; images → "🖼 image (in Discord|Teams)". **Known v1
+  misses:** a proposal's lead-in (and its card) — only the owner's words go over — and a chat-target
+  run's follow-up reply. A failed enqueue is logged, never retried (no spool, like the Home mirror).
+
 ## Cutover (#999)
 
 - **Who/when:** core `runMainCutover`, called by the host each time it takes the scheduler lease
