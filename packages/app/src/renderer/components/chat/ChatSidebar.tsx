@@ -72,6 +72,9 @@ interface Props {
   homeActive: boolean;
   /** Home posts are waiting (#961): the Home row's unread dot. */
   homePending?: boolean;
+  /** An unsaved new chat's draft held hidden (#1197): + New task chat goes back to it. `terminal` = its
+   * shell is still alive. */
+  parked?: { preview: string; terminal: boolean };
   onNew: () => void;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
@@ -178,7 +181,7 @@ export function rowTime(iso: string, now: Date): string {
   return agoText(iso, now).replace("just now", "now").replace(" ago", "");
 }
 
-export function ChatSidebar({ threads, synced, activeId, busy, working, unread, live, terminal, overlay, homeActive, homePending = false, onNew, onOpen, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
+export function ChatSidebar({ threads, synced, activeId, busy, working, unread, live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
   const now = new Date();
   const beanName = usePersonaName(); // the main conversation's name (#1001)
   const seeds = useSeeds(); // the Home row's "Watching N seeds" (#1159)
@@ -621,7 +624,15 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
           </div>
         </form>
       ) : <button ref={newRef} type="button" class="bean-btn bean-chat-sidebar-new" disabled={busy} onClick={onNew}
-        title={`Separate from your chat with ${beanName}`}>+ New task chat</button>}
+        title={parked ? "Back to your unsent draft" : `Separate from your chat with ${beanName}`}>
+        + New task chat
+        {parked ? (
+          <span class="bean-chat-sidebar-new-draft">
+            <span class="bean-chat-sidebar-badge">{parked.terminal ? "Draft · >_" : "Draft"}</span>
+            {parked.preview ? <span class="bean-chat-sidebar-new-preview">{parked.preview}</span> : null}
+          </span>
+        ) : null}
+      </button>}
       <div class="bean-chat-sidebar-foot">Kept 90 days unless starred · incognito chats never kept · {MOD_LABEL}-click chats to group them</div>
     </nav>
   );

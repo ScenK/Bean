@@ -76,6 +76,33 @@ describe("ChatWindow Home", () => {
     expect(shownChat().querySelector(".bean-post-batch .bean-chat-divider + .bean-chat-row")?.textContent).toContain("late");
   });
 
+  // #1197: the unsaved-draft slot holds a new chat only until its first save gives it a sidebar row.
+  it("a parked new chat comes back from + New task chat, and its first landed save frees the slot", async () => {
+    bean.chatThreadSave!.mockImplementation(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: new Date().toISOString() }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const composer = (): HTMLTextAreaElement => shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    const newButton = (): HTMLElement => root.querySelector(".bean-chat-sidebar-new") as HTMLElement;
+    const first = bean.chatAttach!.mock.calls.at(-1)![0];
+    composer().value = "plan the move\nwith details";
+    await click(homeRow());
+    expect(root.querySelector(".bean-chat-sidebar-home--active")).not.toBeNull();
+    expect(newButton().querySelector(".bean-chat-sidebar-new-preview")?.textContent).toBe("plan the move");
+    await click(newButton());
+    expect(composer().value).toBe("plan the move\nwith details");
+    expect(bean.chatAttach!.mock.calls.filter((c) => c[0] === first)).toHaveLength(1);
+    await send("plan the move");
+    await vi.waitFor(() => expect(bean.chatThreadSave).toHaveBeenCalled());
+    await flush();
+    expect(root.querySelector(".bean-chat-sidebar-row")?.textContent).toContain("plan the move");
+    await click(homeRow());
+    expect(newButton().querySelector(".bean-chat-sidebar-badge")).toBeNull();
+    const mounts = bean.chatAttach!.mock.calls.length;
+    await click(newButton());
+    expect(bean.chatAttach!.mock.calls.length).toBe(mounts + 1);
+    expect(composer().value).toBe("");
+  });
+
   it("opens Home from the pinned row: posts appear once as one block, drain with the save, and start no turn", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
@@ -378,25 +405,40 @@ describe("ChatWindow Home", () => {
     expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
     expect((shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toContain("https://example.com/a");
 
-    // An unused task chat holding an unsent draft refuses the drop, visibly, and keeps the draft.
+    // An unused task chat's unsent draft is parked behind + New task chat (#1197): the drop opens its
+    // own chat, nothing is refused and no error row is written.
     const composer = (): HTMLTextAreaElement => shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    const newButton = (): Element => root.querySelector(".bean-chat-sidebar-new")!;
     composer().value = "half a thought";
+    const parked = bean.chatAttach!.mock.calls.at(-1)![0];
     await act(async () => { listeners.onComponentDroppedUrl!("https://example.com/c"); });
     await flush();
-    expect(composer().value).toBe("half a thought");
-    expect(shownChat().textContent).toContain("Send or clear your draft first");
-    // Dropped again: the refusal's error row made the chat non-blank, and the draft still holds it.
-    const mounts = bean.chatAttach!.mock.calls.length;
-    await act(async () => { listeners.onComponentDroppedUrl!("https://example.com/c"); });
-    await flush();
-    expect(composer().value).toBe("half a thought");
-    expect(bean.chatAttach!.mock.calls.length).toBe(mounts);
-    // Nor does the avatar's main conversation take the window off it: the draft would be lost.
+    expect(composer().value).toContain("https://example.com/c");
+    expect(root.querySelector(".bean-chat[hidden] textarea.bean-input--composer") as HTMLTextAreaElement | null).not.toBeNull();
+    expect(newButton().querySelector(".bean-chat-sidebar-badge")?.textContent).toBe("Draft");
+    expect(newButton().querySelector(".bean-chat-sidebar-new-preview")?.textContent).toBe("half a thought");
+    expect(root.textContent).not.toContain("Send or clear");
+    // The drop's chat holds a draft too (the URL), and the slot is taken: leaving it asks first.
     await act(async () => { listeners.onChatShowHome!(); });
     await flush();
-    expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
+    expect(shownChat().textContent).not.toContain("Leaving discards");
+    expect(root.querySelector(".bean-memory-review-title")?.textContent).toBe("Leaving discards this chat and your unsent draft.");
+    await click([...root.querySelectorAll(".bean-memory-review button")].find((b) => b.textContent === "Keep working"));
+    expect(root.querySelector(".bean-memory-review")).toBeNull();
+    expect(composer().value).toContain("https://example.com/c");
+    await act(async () => { listeners.onChatShowHome!(); });
+    await flush();
+    await click([...root.querySelectorAll(".bean-memory-review button")].find((b) => b.textContent === "Leave & discard"));
+    await vi.waitFor(() => expect(root.querySelector(".bean-chat-sidebar-home--active")).not.toBeNull());
+    // + New task chat goes back to the parked draft; again while it's shown changes nothing.
+    await click(newButton());
     expect(composer().value).toBe("half a thought");
-    expect(shownChat().textContent).toContain("switching chats would lose it");
+    expect(bean.chatAttach!.mock.calls.filter((c) => c[0] === parked)).toHaveLength(1);
+    expect(newButton().querySelector(".bean-chat-sidebar-badge")).toBeNull();
+    const mounts = bean.chatAttach!.mock.calls.length;
+    await click(newButton());
+    expect(composer().value).toBe("half a thought");
+    expect(bean.chatAttach!.mock.calls.length).toBe(mounts);
     composer().value = "";
 
     // A used task chat doesn't take the next drop either: it starts another one.
@@ -408,11 +450,10 @@ describe("ChatWindow Home", () => {
     expect(shownChat().textContent).not.toContain("work on a");
     expect((shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toContain("https://example.com/b");
 
-    // A saved task chat's draft with a staged image stays mounted on a switch: nothing is lost, so the
-    // avatar's main conversation opens and the chat keeps both for the way back.
+    // A saved task chat's draft that's only a staged image stays mounted on a switch (#1197): nothing is
+    // lost, so the avatar's main conversation opens and the chat keeps it for the way back.
     composer().value = "";
     await send("work on b");
-    composer().value = "with this shot";
     const paste = new Event("paste", { bubbles: true, cancelable: true });
     const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" });
     Object.defineProperty(paste, "clipboardData", { value: { items: [{ kind: "file", type: "image/png", getAsFile: () => png }] } });
@@ -422,6 +463,7 @@ describe("ChatWindow Home", () => {
     await flush();
     await vi.waitFor(() => expect(root.querySelector(".bean-chat-sidebar-home--active")).not.toBeNull());
     const kept = root.querySelector(".bean-chat[hidden] .bean-chat-pending-image img")?.closest(".bean-chat");
-    expect(kept?.querySelector<HTMLTextAreaElement>("textarea.bean-input--composer")?.value).toBe("with this shot");
+    expect(kept?.querySelector<HTMLTextAreaElement>("textarea.bean-input--composer")?.value).toBe("");
+    expect(root.querySelector(".bean-chat-sidebar-new .bean-chat-sidebar-badge")).toBeNull(); // a saved thread comes back by its row
   });
 });

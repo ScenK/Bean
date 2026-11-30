@@ -84,6 +84,67 @@ describe("ChatWindow synced chats", () => {
     expect(bean.chat).not.toHaveBeenCalled();
   });
 
+  // #1197: an unsent reply is kept per synced chat for the window's lifetime.
+  it("a typed reply survives switching away and back; a send clears it; a listing without the chat drops it", async () => {
+    const type = async (text: string): Promise<void> => {
+      composer().value = text;
+      await act(async () => { composer().dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    await mount();
+    await openRow("DM");
+    await type("half a reply");
+    await openRow("Standup");
+    expect(composer().value).toBe("");
+    await openRow("DM");
+    expect(composer().value).toBe("half a reply");
+    await send("half a reply");
+    await openRow("Standup");
+    await openRow("DM");
+    expect(composer().value).toBe("");
+
+    await type("gone soon");
+    bean.syncedChatList!.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { listeners.onSyncedChatEvent!({ surface: "teams", conversationId: "t1" }); });
+    await flush();
+    expect(composer().value).toBe("gone soon");
+    bean.syncedChatList!.mockResolvedValueOnce([post]);
+    await act(async () => { listeners.onSyncedChatEvent!({ surface: "teams", conversationId: "t1" }); });
+    await flush();
+    await act(async () => { listeners.onSyncedChatEvent!({ surface: "teams", conversationId: "t1" }); });
+    await flush();
+    await openRow("DM");
+    expect(composer().value).toBe("");
+  });
+
+  // #1197: an off-the-record draft asks before a synced chat takes the window, like any other switch.
+  it("an off-the-record draft asks first; Leave & discard shows the synced chat over a fresh one", async () => {
+    const desk = (): Element => root.querySelector(".bean-chat:not([hidden]):not(.bean-chat--synced)")!;
+    await mount();
+    const offRecord = bean.chatAttach!.mock.calls.at(-1)![0];
+    await act(async () => { (desk().querySelector(".bean-chat-incognito") as HTMLElement).click(); });
+    await flush();
+    (desk().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value = "secret";
+    await openRow("DM");
+    expect(root.querySelector(".bean-chat--synced")).toBeNull();
+    expect(root.querySelector(".bean-memory-review-title")?.textContent).toBe("Leaving discards this chat and your unsent draft.");
+    const pick = async (label: string): Promise<void> => {
+      await act(async () => { ([...root.querySelectorAll(".bean-memory-review button")].find((b) => b.textContent === label) as HTMLElement).click(); });
+      await flush();
+    };
+    await pick("Keep working");
+    expect((desk().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("secret");
+    await openRow("DM");
+    await pick("Leave & discard");
+    expect(synced().textContent).toContain("from my phone");
+    expect(bean.chatRelease).toHaveBeenCalledWith(offRecord);
+    // Onward from the synced chat: the fresh chat under it is shown, never the discarded one.
+    await act(async () => { (root.querySelector(".bean-chat-sidebar-new") as HTMLElement).click(); });
+    await flush();
+    expect(root.querySelector(".bean-chat--synced")).toBeNull();
+    expect((desk().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("");
+    expect(desk().querySelector(".bean-chat-incognito--on")).toBeNull();
+  });
+
   it("a refused or unanswered turn becomes an error row", async () => {
     bean.syncedChatSend!.mockResolvedValueOnce({ refused: "post-failed" }).mockResolvedValueOnce({ failed: "discord bot didn't answer" });
     await mount();

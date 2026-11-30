@@ -4,7 +4,7 @@ import { ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY } fro
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { ListFoldToggle } from "../../shared/ListFold.js";
-import { SyncedChat, syncedKey } from "./SyncedChat.js";
+import { isSyncedKey, SyncedChat, syncedKey } from "./SyncedChat.js";
 import { isTerminalToggle, tabShortcut } from "./TerminalPane.js";
 import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
@@ -122,6 +122,13 @@ export function ChatWindow() {
   const [syncedShown, setSyncedShownState] = useState<string | undefined>(undefined);
   const syncedRef = useRef<string | undefined>(undefined);
   const setSyncedShown = (key: string | undefined): void => { syncedRef.current = key; setSyncedShownState(key); };
+  // Unsent synced-chat replies (#1197), by synced key, for this window's lifetime.
+  const syncedDraftsRef = useRef(new Map<string, string>());
+  // The one unsaved new chat whose draft is held hidden behind + New task chat (#1197), until its first
+  // save gives it a sidebar row. Off-the-record chats never take it.
+  const [draftSlot, setDraftSlotState] = useState<{ mountId: string; preview: string } | undefined>(undefined);
+  const draftSlotRef = useRef(draftSlot);
+  const setDraftSlot = (slot: { mountId: string; preview: string } | undefined): void => { draftSlotRef.current = slot; setDraftSlotState(slot); };
   const [syncedVersion, setSyncedVersion] = useState(0);
   const [syncedWorking, setSyncedWorking] = useState<string | undefined>(undefined);
   const [bots, setBots] = useState<Record<string, boolean>>({});
@@ -166,23 +173,21 @@ export function ChatWindow() {
   // A prompt pushed from outside (Notes' Continue in chat, a Dashboard ask, a Plan run) starts its own
   // chat — never lands in the conversation on screen. An empty shown chat just takes it, and so does
   // any shown chat that can still talk for Notes' Add to current chat (`here`) — one continued in
-  // Discord is read-only. Otherwise it waits here for the New chat switch (which may first ask about
-  // an incognito chat or running work).
+  // Discord is read-only. Otherwise it waits here for the fresh-chat switch ("task", which may first
+  // ask about an incognito chat, running work or a draft the leave would discard).
   const pendingPromptRef = useRef<ChatPrompt | undefined>(undefined);
   // A drop starts a new task chat (#1001) — unless the shown one is an unused task chat with an empty
   // composer — and lands in it once the switch does (switchTo). Never into the main conversation, nor
-  // into another task. A draft the switch would lose (api.draft) refuses the drop, visibly, and stays.
+  // into another task. The chat it leaves keeps its draft the way any switch does (#1197).
   const pendingDropRef = useRef<ChatDrop | undefined>(undefined);
   const takeDrop = (u: ChatDrop): void => {
     setSyncedShown(undefined);
     const api = shownApi();
-    // First, every time: a refusal's own error row makes the chat non-blank, so a later check would miss it.
-    if (api?.draft()) { api.error("Send or clear your draft first, then try again — a drop starts its own task chat."); return; }
     if (!api || (!api.home() && api.blank())) { setDroppedUrl(u); return; }
     if (api.switching()) { api.error("Bean is still switching chats — try again in a moment."); return; }
     pendingPromptRef.current = undefined; // a pushed prompt whose switch was refused or cancelled
     pendingDropRef.current = u;
-    api.open("new");
+    api.open("task");
   };
   const runPushedPrompt = (pushed: ChatPrompt): void => {
     // A Discord/Teams chat on screen can't take it: the desktop chat under it isn't "current", so
@@ -198,11 +203,16 @@ export function ChatWindow() {
     if (api.switching()) { api.error(`Bean is still switching chats — send "${p.label}" again in a moment.`); return; }
     pendingDropRef.current = undefined; // a drop whose switch was refused or cancelled (Keep working)
     pendingPromptRef.current = p;
-    api.open("new");
+    api.open("task");
   };
 
   // The sidebar's lists and the Home count: pulled at mount and again on every attach (#1095).
-  const refreshSynced = (): void => { window.bean.syncedChatList().then((c) => setSynced(c ?? []), () => {}); };
+  // A listing that loaded drops the reply drafts of chats no longer in it; a failed one keeps them.
+  const takeSynced = (c: SyncedChatListing[]): void => {
+    setSynced(c);
+    for (const key of syncedDraftsRef.current.keys()) if (!c.some((r) => syncedKey(r) === key)) syncedDraftsRef.current.delete(key);
+  };
+  const refreshSynced = (): void => { window.bean.syncedChatList().then((c) => takeSynced(c ?? []), () => {}); };
   const pullLists = (): void => {
     window.bean.chatThreadList().then((t) => setThreads(t ?? []), () => {});
     refreshSynced();
@@ -270,6 +280,7 @@ export function ChatWindow() {
       // switch flow keys on threads; add a mount-level switch if that case shows up in use.
       const thread = sessions.get(mountId)?.threadId() ?? evictedRef.current.get(mountId);
       if (thread !== undefined) openThreadRef.current(thread);
+      else if (mountId === draftSlotRef.current?.mountId) openThreadRef.current("new"); // its parked draft
       else if (mountId === shownRef.current) { setOverlayOpen(false); setSyncedShown(undefined); } // not saved yet, but on screen
     });
   }, []);
@@ -303,6 +314,7 @@ export function ChatWindow() {
   const dropMount = (mountId: string): void => {
     const thread = sessions.get(mountId)?.threadId();
     if (thread !== undefined) evictedRef.current.set(mountId, thread);
+    if (draftSlotRef.current?.mountId === mountId) setDraftSlot(undefined);
     setMounts((prev) => prev.filter((m) => m.mountId !== mountId));
     setWorking(({ [mountId]: _, ...rest }) => rest);
     setLive(({ [mountId]: _, ...rest }) => rest);
@@ -311,27 +323,36 @@ export function ChatWindow() {
   // The shown chat left for `target` (kept mounted, or evicted). A pick another mounted chat already
   // holds is shown as is; otherwise it mounts fresh (restoring the thread). Then every other hidden
   // chat that's idle now evicts itself. `home` = Home (#960); `incognito` = a new chat that
-  // starts off the record (Home's incognito control — Home itself never goes off the record).
+  // starts off the record (Home's incognito control — Home itself never goes off the record); `task` =
+  // a new chat taking the pending drop or pushed prompt; `draft` = the chat holding the draft slot. A
+  // synced key shows that chat over the one left, or over a fresh one when that was discarded.
   const switchTo = (from: string, target: string, keep: boolean): void => {
     if (!keep) dropMount(from);
-    const fresh = target === "new" || target === "incognito";
-    const prompt = target === "new" ? pendingPromptRef.current : undefined;
-    pendingPromptRef.current = undefined;
-    if (target === "new" && pendingDropRef.current !== undefined) setDroppedUrl(pendingDropRef.current);
-    pendingDropRef.current = undefined;
-    const held = fresh ? undefined
+    const overlay = isSyncedKey(target);
+    setUnread((prev) => { const u = new Set(prev); u.delete(target); return u; });
+    if (overlay) {
+      setSyncedShown(target);
+      if (keep) return;
+    }
+    const slot = target === "draft" ? draftSlotRef.current?.mountId : undefined;
+    const held = slot !== undefined ? sessions.get(slot)
+      : overlay || target === "new" || target === "task" || target === "incognito" || target === "draft" ? undefined
       : [...sessions.values()].find((s) => s.mountId !== from && (target === "home" ? s.home() : s.threadId() === target));
+    const restore = overlay || held || ["new", "task", "incognito", "draft"].includes(target) ? undefined : target;
+    const prompt = target === "task" ? pendingPromptRef.current : undefined;
+    pendingPromptRef.current = undefined;
+    if (target === "task" && pendingDropRef.current !== undefined) setDroppedUrl(pendingDropRef.current);
+    pendingDropRef.current = undefined;
     const next = held?.mountId ?? crypto.randomUUID();
     if (!held) {
       setMounts((prev) => [...prev, {
-        mountId: next, ...(target === "new" ? { prompt } : target === "incognito" ? { incognito: true as const } : { restoreId: target }),
+        mountId: next, ...(restore !== undefined ? { restoreId: restore } : target === "incognito" ? { incognito: true as const } : { prompt }),
       }]);
     }
     setShown(next);
-    setActiveId(fresh ? undefined : target === "home" ? held?.threadId() : target);
+    setActiveId(target === "home" ? held?.threadId() : restore ?? held?.threadId());
     setHomeActive(target === "home" || held?.home() === true);
     setBusy(false);
-    setUnread((prev) => { const u = new Set(prev); u.delete(target); return u; });
     for (const s of sessions.values()) if (s.mountId !== next && s.mountId !== from) s.sweep();
   };
 
@@ -339,16 +360,23 @@ export function ChatWindow() {
     pendingPromptRef.current = undefined; // a pushed prompt waiting on a leave card the user cancelled
     pendingDropRef.current = undefined;
     setOverlayOpen(false);
+    const api = shownApi();
     if (synced.some((c) => syncedKey(c) === target)) {
+      // From another synced chat the desktop chat under it was already left; otherwise it decides.
+      if (syncedRef.current === undefined && api) { api.open(target); return; }
       setSyncedShown(target);
       setUnread((prev) => { const u = new Set(prev); u.delete(target); return u; });
       return;
     }
     const fromSynced = syncedRef.current !== undefined;
     setSyncedShown(undefined);
+    // + New task chat with an unsaved draft parked: back to it — already on screen, nothing to do.
+    const slot = draftSlotRef.current?.mountId;
+    if (target === "new" && slot === shownRef.current) return;
+    const to = target === "new" && slot !== undefined ? "draft" : target;
     // The desktop chat under a synced one is already the pick — just show it again.
-    if (fromSynced && target !== "new" && target === activeId) return;
-    shownApi()?.open(target);
+    if (fromSynced && to !== "new" && to === activeId) return;
+    api?.open(to);
   };
   // Continue in Discord's switch (and a continued chat's Open thread): the thread's catalog row may be
   // newer than the sidebar list, so it's re-read first. A row the listing doesn't have (the owner
@@ -358,7 +386,7 @@ export function ChatWindow() {
   const openSynced = (conversationId: string, surface: "discord" | "teams" = "discord", fromBubble = false): void => {
     const key = syncedKey({ surface, conversationId });
     window.bean.syncedChatList().then((c) => {
-      setSynced(c ?? []);
+      takeSynced(c ?? []);
       if (!(c ?? []).some((r) => syncedKey(r) === key)) {
         if (fromBubble) { openThreadRef.current("home"); return; }
         shownApi()?.error("That Discord thread isn't in the sidebar — check that the Discord bot's owner is still you.");
@@ -369,6 +397,12 @@ export function ChatWindow() {
       setUnread((prev) => { const u = new Set(prev); u.delete(key); return u; });
     }, () => {});
   };
+  // Its first save landed (#1197): the parked chat has a sidebar row now, so the slot frees up.
+  useEffect(() => {
+    const slot = draftSlotRef.current;
+    const thread = slot && sessions.get(slot.mountId)?.threadId();
+    if (thread !== undefined && threads.some((t) => t.id === thread)) setDraftSlot(undefined);
+  }, [threads]);
   // The mount-once listeners above need the current render's openThread (it reads synced/activeId).
   const openThreadRef = useRef(openThread);
   openThreadRef.current = openThread;
@@ -459,6 +493,7 @@ export function ChatWindow() {
           homeActive={homeActive && !syncedListing}
           homePending={homePending}
           busy={busy}
+          parked={draftSlot && (draftSlot.mountId !== shown || syncedListing) ? { preview: draftSlot.preview, terminal: shells.has(draftSlot.mountId) } : undefined}
           working={new Set([...Object.values(working), ...(syncedWorking ? [syncedWorking] : [])])}
           unread={unread}
           live={new Set(Object.values(live))}
@@ -505,6 +540,11 @@ export function ChatWindow() {
           onOpenSynced={openSynced}
           onSwitch={(target, keep) => switchTo(mountId, target, keep)}
           onEvicted={() => dropMount(mountId)}
+          draftSlot={() => draftSlotRef.current?.mountId}
+          onDraftSlot={(preview) => {
+            if (preview !== undefined) setDraftSlot({ mountId, preview });
+            else if (draftSlotRef.current?.mountId === mountId) setDraftSlot(undefined);
+          }}
         />
       ))}
       {syncedListing ? (
@@ -514,6 +554,12 @@ export function ChatWindow() {
           botRunning={bots[syncedListing.surface] === true}
           version={syncedVersion}
           hasArchive={synced.some((c) => c.surface === syncedListing.surface && c.archivedFrom === syncedListing.conversationId)}
+          draft={syncedDraftsRef.current.get(syncedKey(syncedListing))}
+          onDraft={(text) => {
+            const key = syncedKey(syncedListing);
+            if (text === "") syncedDraftsRef.current.delete(key);
+            else syncedDraftsRef.current.set(key, text);
+          }}
           onWorking={(w) => {
             const key = syncedKey(syncedListing);
             setSyncedWorking((prev) => (w ? key : prev === key ? undefined : prev));
