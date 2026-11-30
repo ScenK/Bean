@@ -12,7 +12,7 @@ export function buildActionTools(deps: { remindersFile: string; dbFile: string; 
     {
       spec: {
         name: "set_reminder",
-        description: "Set a desktop-notification reminder for the user at a specific time.",
+        description: "Set a reminder for the user at a specific time. It reaches them as a desktop notification and in their Discord/Teams DM with you.",
         parameters: {
           type: "object",
           properties: {

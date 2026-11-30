@@ -1,5 +1,6 @@
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { deliver, type DeliverOutcome, type Transport } from "./deliver.js";
 import type { OutboxMessage } from "./outbox.js";
 
 /** Where a chatops reminder goes: Discord — the setter's DM (`userId`) or the channel it was
@@ -16,7 +17,8 @@ export interface Reminder {
   text: string;
   at: string; // ISO 8601 timestamp
   firedAt?: string;
-  /** Absent = a desktop reminder (fires as a notification). */
+  /** Absent = the owner's main channel (set in Home or an owner DM): fires everywhere the owner is
+   * (deliverUntargeted). Present = only the conversation it was set in. */
   target?: ReminderTarget;
   /** Platform id of whoever set it (chatops only) — members list and cancel only their own. */
   setBy?: string;
@@ -155,4 +157,26 @@ export async function fireDueReminders(file: string, now: Date, d: ReminderDeliv
       d.failed(r, err);
     }
   }
+}
+
+/** An untargeted reminder: the owner's main channel — desktop Home and every chatops DM are one
+ * channel, so it fires as the desktop `notification` plus a DM on each reachable owner DM.
+ * `notificationIsDm` (headless: `notification` is itself an owner DM) = only the fallback when no
+ * DM copy goes out. An unreadable reach is no DMs, never a lost notification. */
+export async function deliverUntargeted(r: Reminder, d: {
+  reach: () => Promise<{ discord?: number; teams?: number }>;
+  enqueue: ReminderDelivery["enqueue"];
+  notification: Transport;
+  notificationIsDm: boolean;
+}): Promise<DeliverOutcome[]> {
+  const reach = await d.reach().catch(() => ({} as { discord?: number; teams?: number }));
+  const dms = (["discord", "teams"] as const).filter((t) => reach[t]);
+  const transports: Transport[] = [
+    ...dms.map((transport): Transport => ({
+      name: transport, available: () => true,
+      send: async (m) => { await d.enqueue({ transport, title: "⏰ Reminder", body: m.body }); },
+    })),
+    ...(d.notificationIsDm && dms.length > 0 ? [] : [d.notification]),
+  ];
+  return deliver({ title: "⏰ Reminder", body: r.text }, transports);
 }

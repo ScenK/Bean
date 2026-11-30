@@ -2097,8 +2097,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const res = await cancelReminder(deps.reminders.file, reminderId, setBy);
     // Echo the text only into the conversation it belongs to (or the setter's own DM).
     const t = res.target as { userId?: unknown } | undefined;
+    // Untargeted = the owner's main channel: its text is echoed to the owner (setBy unset) only.
     const here = reminderInConversation(res.target, deps.reminders.transport, conversationId) ||
-      (typeof t?.userId === "string" && t.userId === fromId);
+      (typeof t?.userId === "string" && t.userId === fromId) || (res.target === undefined && setBy === undefined);
     if (res.outcome === "cancelled") await fx.post(here ? `Reminder cancelled (by ${actor}): ${res.text ?? ""}` : `Reminder cancelled (by ${actor}).`);
     else await fx.post(res.outcome === "forbidden"
       ? "Only whoever set that reminder (or the owner) can cancel it."
@@ -2750,14 +2751,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           categorize: ownerDm,
           classifier: { chat: deps.chat, model: deps.model },
         });
-        // Delivery goes where it was asked: a Discord DM → this speaker's DM, anything else
-        // (every Teams conversation, a Discord channel) → this conversation's full ingress id.
+        // Delivery goes where it was asked: the owner's DM → no target (the owner's main channel: desktop
+        // + every owner DM); a member's Discord DM → their DM; anything else (a Teams conversation, a
+        // Discord channel) → this conversation's full ingress id.
         const reminderTools = deps.reminders && can(role, "reminders")
           ? makeReminderTools({
               file: deps.reminders.file,
-              target: deps.reminders.transport === "teams"
-                ? { transport: "teams", channelId: msg.conversationId }
-                : msg.direct ? { transport: "discord", userId: msg.fromId } : { transport: "discord", channelId: msg.conversationId },
+              ...(ownerDm ? {} : {
+                target: deps.reminders.transport === "teams"
+                  ? { transport: "teams" as const, channelId: msg.conversationId }
+                  : msg.direct ? { transport: "discord" as const, userId: msg.fromId } : { transport: "discord" as const, channelId: msg.conversationId },
+              }),
               setBy: msg.fromId, isOwner, direct: msg.direct, conversationId: msg.conversationId,
             })
           : undefined;

@@ -3142,6 +3142,17 @@ test("reminders: a DM one targets the setter, a channel one the channel; the rec
   expect(dm.cards[0]).toMatchObject({ kind: "reminder", reminderId: a!.id, text: "take out the bins" });
 });
 
+test("reminders: the owner's DM sets an untargeted (main-channel) reminder; the owner in a channel targets it", async () => {
+  const h = await reminderHousehold();
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("u1", true, "remind me to take out the bins"), fx());
+  await bot.onMessage(h.say("u1", false, "remind me to take out the bins"), fx());
+  const [a, b] = await h.load();
+  expect(a).toMatchObject({ setBy: "u1" });
+  expect(a!.target).toBeUndefined();
+  expect(b).toMatchObject({ setBy: "u1", target: { transport: "discord", channelId: "c1" } });
+});
+
 test("reminders: guests get no reminder tools", async () => {
   const h = await reminderHousehold();
   await buildTeamsBot(h.deps).onMessage(h.say("stranger", false, "remind me to take out the bins"), fx());
