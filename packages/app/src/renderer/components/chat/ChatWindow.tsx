@@ -258,8 +258,12 @@ export function ChatWindow() {
     window.bean.getPendingChatHome().then((h) => { if (h) openThreadRef.current("home"); }, () => {});
     window.bean.onChatShowHome(() => openThreadRef.current("home"));
     // A bot live session's bubble: show that Discord/Teams conversation.
-    window.bean.getPendingChatSynced().then((t) => { if (t) openSyncedRef.current(t.conversationId, t.surface); }, () => {});
-    window.bean.onChatShowSynced((t) => openSyncedRef.current(t.conversationId, t.surface));
+    // Mount and push both claim the one stored target, so it opens exactly once whichever runs first.
+    const claimSynced = (): void => {
+      window.bean.getPendingChatSynced().then((t) => { if (t) openSyncedRef.current(t.conversationId, t.surface, true); }, () => {});
+    };
+    claimSynced();
+    window.bean.onChatShowSynced(claimSynced);
     // An avatar bubble's click: show the chat that owns that task, the way a sidebar pick would.
     window.bean.onShowChatMount((mountId) => {
       // An idle owner may be evicted by now (a finished task's bubble outlives it): its thread reopens.
@@ -350,13 +354,15 @@ export function ChatWindow() {
   // Continue in Discord's switch (and a continued chat's Open thread): the thread's catalog row may be
   // newer than the sidebar list, so it's re-read first. A row the listing doesn't have (the owner
   // changed, or the bot hasn't catalogued it) leaves the desktop chat shown.
-  const openSynced = (conversationId: string, surface: "discord" | "teams" = "discord"): void => {
+  // `fromBubble`: a bot live session's bubble. After the main-conversation cutover the owner's DM
+  // isn't a sidebar row — its turns are Home's — so an unlisted one opens Home instead of an error.
+  const openSynced = (conversationId: string, surface: "discord" | "teams" = "discord", fromBubble = false): void => {
     const key = syncedKey({ surface, conversationId });
     window.bean.syncedChatList().then((c) => {
       setSynced(c ?? []);
       if (!(c ?? []).some((r) => syncedKey(r) === key)) {
-        const name = surface === "teams" ? "Teams" : "Discord";
-        shownApi()?.error(`That ${name} conversation isn't in the sidebar — only the ${name} bot owner's own chats are.`);
+        if (fromBubble) { openThreadRef.current("home"); return; }
+        shownApi()?.error("That Discord thread isn't in the sidebar — check that the Discord bot's owner is still you.");
         return;
       }
       setOverlayOpen(false);

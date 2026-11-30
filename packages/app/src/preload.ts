@@ -101,8 +101,7 @@ contextBridge.exposeInMainWorld("bean", {
   onChatShowHome: (cb: () => void) => ipcRenderer.on(IPC.chatShowHome, () => cb()),
   getPendingChatHome: (): Promise<boolean> => ipcRenderer.invoke(IPC.getPendingChatHome),
   openChatSynced: (surface: string, conversationId: string): void => ipcRenderer.send(IPC.openChatSynced, surface, conversationId),
-  onChatShowSynced: (cb: (t: { surface: string; conversationId: string }) => void) =>
-    ipcRenderer.on(IPC.chatShowSynced, (_e, t: { surface: string; conversationId: string }) => cb(t)),
+  onChatShowSynced: (cb: () => void) => ipcRenderer.on(IPC.chatShowSynced, () => cb()),
   getPendingChatSynced: (): Promise<{ surface: string; conversationId: string } | undefined> => ipcRenderer.invoke(IPC.getPendingChatSynced),
   planDrop: (skillName: string, droppedUrl: string): Promise<RouteSuggestion> =>
     ipcRenderer.invoke(IPC.planDrop, skillName, droppedUrl),

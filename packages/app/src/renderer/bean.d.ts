@@ -108,7 +108,8 @@ declare global {
       getPendingChatHome(): Promise<boolean>;
       /** Open the chat window on a Discord/Teams synced chat (a bot live session bubble's click). */
       openChatSynced(surface: "discord" | "teams", conversationId: string): void;
-      onChatShowSynced(cb: (t: { surface: "discord" | "teams"; conversationId: string }) => void): void;
+      /** A synced chat is pending for this window: claim it with getPendingChatSynced. */
+      onChatShowSynced(cb: () => void): void;
       /** The synced chat this (just opened) chat window should start on; consumed by the call. */
       getPendingChatSynced(): Promise<{ surface: "discord" | "teams"; conversationId: string } | undefined>;
       /** The plan for a URL dropped on a skill tile (show it with proposeRun). */
