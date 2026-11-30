@@ -4318,14 +4318,18 @@ describe("desk continue (#695)", () => {
     const bot = buildTeamsBot(deps);
     const thread = fx();
     const opened: string[] = [];
-    const open = async (owner: string) => { opened.push(owner); return { threadId: "th1", fx: thread, mention: `<@${owner}>` }; };
+    const quiet: string[] = [];
+    const open = async (owner: string) => {
+      opened.push(owner);
+      return { threadId: "th1", fx: thread, mention: `<@${owner}>`, quiet: async (t: string) => { quiet.push(t); } };
+    };
     const run = async (req: object, openThread: typeof open = open) => {
       const acks: object[] = [];
       await bot.onDeskContinue(req as never, openThread, (r) => acks.push(r));
       return acks;
     };
     const chat = { mode: "chat", channelId: "c1", title: "Trip plans", tail: "User: where to?\nBean: Lisbon", count: 2 };
-    return { file, bot, catalog, conversations, prompts, captures: () => captures, thread, opened, run, chat };
+    return { file, bot, catalog, conversations, prompts, captures: () => captures, thread, opened, quiet, run, chat };
   }
 
   test("an unset owner is refused before any thread is opened", async () => {
@@ -4363,7 +4367,26 @@ describe("desk continue (#695)", () => {
   test("a step after the thread fails → partial with the thread id", async () => {
     const c = contBot();
     const broken = { ...c.thread, post: async () => { throw new Error("Missing Access"); } };
-    expect(await c.run(c.chat, async () => ({ threadId: "th1", fx: broken, mention: "<@u1>" }))).toEqual([{ partial: true, threadId: "th1" }]);
+    expect(await c.run(c.chat, async () => ({ threadId: "th1", fx: broken, mention: "<@u1>", quiet: async () => {} }))).toEqual([{ partial: true, threadId: "th1" }]);
+  });
+
+  test("the last exchange is its own quiet post after the header, under the persona's name (#1189)", async () => {
+    const c = contBot();
+    expect(await c.run({ ...c.chat, lastAsk: "where to? @everyone", lastFinal: "Lisbon" })).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(c.thread.posted).toEqual(["<@u1> Continued from Bean desktop · 2 messages carried over"]);
+    expect(c.quiet).toHaveLength(1);
+    expect(c.quiet[0]).toContain("> 🖥 **Scen**\n> where to? @\u200beveryone");
+    expect(c.quiet[0]).toMatch(/> 🤖 \*\*\S+\*\*\n> Lisbon$/);
+    // Display only: the excerpt never becomes a history turn.
+    expect(chatopsConversationTurns(c.file, "th1")).toHaveLength(1);
+  });
+
+  test("no excerpt fields → no excerpt post; a failed excerpt still acks ok", async () => {
+    const c = contBot();
+    await c.run(c.chat);
+    expect(c.quiet).toEqual([]);
+    const failing = async (owner: string) => ({ threadId: "th1", fx: c.thread, mention: `<@${owner}>`, quiet: async () => { throw new Error("Missing Access"); } });
+    expect(await c.run({ ...c.chat, lastAsk: "hi" }, failing)).toEqual([{ ok: true, threadId: "th1" }]);
   });
 
   test("the continued thread takes desk turns and the next turn sees the tail as quoted context", async () => {
@@ -4409,13 +4432,18 @@ describe("desk continue, agent mode (#696)", () => {
     const bot = buildTeamsBot(deps);
     const thread = fx();
     const opened: string[] = [];
-    const run = async (sessionId = "sess-1") => {
+    // Each excerpt with how many sessions had started when it was posted.
+    const quiet: { text: string; started: number; posts: number }[] = [];
+    const run = async (sessionId = "sess-1", excerpt: { lastAsk?: string; lastFinal?: string } = {}) => {
       const acks: object[] = [];
-      await bot.onDeskContinue({ mode: "agent", channelId: "c1", title: "Login fix", sessionId },
-        async (owner) => { opened.push(owner); return { threadId: "th1", fx: thread, mention: `<@${owner}>` }; }, (r) => acks.push(r));
+      await bot.onDeskContinue({ mode: "agent", channelId: "c1", title: "Login fix", sessionId, ...excerpt },
+        async (owner) => {
+          opened.push(owner);
+          return { threadId: "th1", fx: thread, mention: `<@${owner}>`, quiet: async (text: string) => { quiet.push({ text, started: reqs.length, posts: thread.posted.length }); } };
+        }, (r) => acks.push(r));
       return acks;
     };
-    return { file, catalog, liveSessions, reqs, cbs, thread, opened, run, lookup };
+    return { file, catalog, liveSessions, reqs, cbs, thread, opened, quiet, run, lookup };
   }
 
   test("a non-desktop or unknown session id is refused before any thread is created", async () => {
@@ -4469,6 +4497,17 @@ describe("desk continue, agent mode (#696)", () => {
     await vi.waitFor(() => expect(a.thread.updates.at(-1)).toEqual({
       id: "act-1", card: expect.objectContaining({ outcome: "ended", resumeLiveId: "sess-1" }),
     }));
+  });
+
+  test("the last exchange is posted after the header and before the session starts, under the CLI's name (#1189)", async () => {
+    const a = agentBot();
+    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
+    const long = `${"a".repeat(3000)}`;
+    expect(await a.run("sess-1", { lastAsk: "fix login", lastFinal: long })).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(a.quiet).toHaveLength(1);
+    expect(a.quiet[0]).toMatchObject({ started: 0, posts: 1 });
+    expect(a.quiet[0]?.text).toMatch(/^> 🖥 \*\*Scen\*\*\n> fix login\n\n> 🤖 \*\*claude\*\*\n> a+…\(full text on your Mac\)$/);
+    expect(a.reqs).toEqual([expect.objectContaining({ prompt: "" })]);
   });
 
   test("two concurrent moves of one session start it once; the stale one is partial", async () => {
@@ -5522,6 +5561,60 @@ describe("owner DMs share the main conversation's history (#998)", () => {
     const nothing = fx();
     await none.discord.bot.onMessage({ ...ownerDm, text: "/continue" }, nothing);
     expect(nothing.posted).toEqual(["There's no agent session to continue here."]);
+  });
+});
+
+describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
+  function mirrorBots(opts: { ownerId?: string; teamsOwnerId?: string; memberIds?: string[]; cutover?: boolean; converseResult?: ConverseResult } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bot-mirror-"));
+    const file = dbFile(dir);
+    if (opts.cutover !== false) openDb(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, "now");
+    const make = (surface: "discord" | "teams", ownerId: string) => {
+      const mirrored: Array<[string, string]> = [];
+      const { deps } = makeDeps({
+        converseResult: opts.converseResult ?? { reply: "ok" },
+        conversations: new ConversationStore(file),
+        catalog: new ConversationCatalog(file, surface),
+        roles: makeRoles({ dbPath: file, surface, ownerId, memberIds: opts.memberIds, ownerName: "Scen" }),
+        mainLog: { surface, cutover: () => mainCutover(file) },
+        onOwnerExchange: (said, reply) => { mirrored.push([said, reply]); },
+      });
+      return { file, mirrored, bot: buildTeamsBot(deps) };
+    };
+    return { discord: make("discord", opts.ownerId ?? "u1"), teams: make("teams", opts.teamsOwnerId ?? "aad-1") };
+  }
+  const ownerDm = { conversationId: "d1", text: "done with the dentist", fromId: "u1", fromName: "Scen", direct: true };
+  const teamsOwnerDm = { conversationId: "a:dm", text: "and the invoice?", fromId: "29:abc", fromAltId: "aad-1", fromName: "Scen", direct: true };
+
+  test("an owner DM turn on the main log hands over the typed words and Bean's reply, on either surface", async () => {
+    const m = mirrorBots();
+    await m.discord.bot.onMessage({ ...ownerDm, images: [pic] }, fx());
+    await m.teams.bot.onMessage(teamsOwnerDm, fx());
+    expect(m.discord.mirrored).toEqual([["done with the dentist\n🖼 image (in Discord)", "ok"]]);
+    expect(m.teams.mirrored).toEqual([["and the invoice?", "ok"]]);
+  });
+
+  test("a card's lead-in isn't mirrored; the owner's words still are", async () => {
+    const m = mirrorBots({ converseResult: { ...delegateResult, reply: CARD_LEAD } });
+    await m.discord.bot.onMessage(ownerDm, fx());
+    expect(m.discord.mirrored).toEqual([["done with the dentist", ""]]);
+  });
+
+  test("never for a member's DM, a channel, before the cutover, a changed owner or a Teams alias that isn't the owner", async () => {
+    const member = mirrorBots({ memberIds: ["m1"] });
+    await member.discord.bot.onMessage({ conversationId: "d2", text: "hi", fromId: "m1", fromName: "Sam", direct: true }, fx());
+    await member.discord.bot.onMessage({ ...ownerDm, conversationId: "ch1", direct: false }, fx());
+    expect(member.discord.mirrored).toEqual([]);
+    const before = mirrorBots({ cutover: false });
+    await before.discord.bot.onMessage(ownerDm, fx());
+    expect(before.discord.mirrored).toEqual([]);
+    const changed = mirrorBots({ ownerId: "u2", memberIds: ["u1"] });
+    new ConversationCatalog(changed.discord.file, "discord").upsert({ conversationId: "d1", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
+    await changed.discord.bot.onMessage(ownerDm, fx());
+    expect(changed.discord.mirrored).toEqual([]);
+    const alias = mirrorBots({ teamsOwnerId: "aad-2", memberIds: ["29:abc"] });
+    await alias.teams.bot.onMessage(teamsOwnerDm, fx());
+    expect(alias.teams.mirrored).toEqual([]);
   });
 });
 

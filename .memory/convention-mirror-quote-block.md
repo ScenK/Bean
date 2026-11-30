@@ -25,3 +25,6 @@ the DM text (a live final in full under `**<agent>**`, a card's record line; non
 `pending`, none on typed turns or Bean's replies — those mirror above). `checkKeyedTurns` keeps it
 only as a string ≤ `MAX_DISPLAY_CHARS` (else drops it; the turn still lands); it never reaches the
 log. `appendDelta` returns the displays of newly stored turns, so a re-sent key mirrors nothing.
+
+Owner DM → the other owner DM (#1188): header "📱 You, on Discord|Teams", same `mirror: true`, no
+`context` / `channel` rule — details in [project-main-conversation-log](project-main-conversation-log.md).
