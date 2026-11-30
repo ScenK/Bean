@@ -41,7 +41,7 @@ export interface SkillDrop { kind: "skill"; skill: string; param?: string }
 /** What a drop on the avatar hands the chat: a path/URL as text, image/PDF files to attach, or a skill. */
 export type ChatDrop = string | DroppedImage[] | SkillDrop;
 
-export type { ConfigView, ConfigUpdate, CoreUpdateStatus, RemoteUpdateResult } from "@bean/host";
+export type { ChatFileLineRange, ChatFilePreview, ConfigView, ConfigUpdate, CoreUpdateStatus, RemoteUpdateResult } from "@bean/host";
 export interface AppInfo {
   version: string;
   author: string;
@@ -84,6 +84,7 @@ export const IPC = {
   terminalRunning: "bean:terminal-running",
   terminalOpenLink: "bean:terminal-open-link",
   chatOpenPath: "bean:chat-open-path",
+  chatPreviewFile: "bean:chat-preview-file",
   terminalEvent: "bean:terminal-event",
   availableClis: "bean:available-clis",
   detectedClis: "bean:detected-clis",

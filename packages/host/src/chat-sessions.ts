@@ -4,9 +4,10 @@ import {
   type ChatRequest, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TriggerResult,
 } from "@bean/core";
 import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted } from "./chat.js";
+import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
 import type { createLiveTasks, LiveOwner } from "./live-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
@@ -23,7 +24,11 @@ export interface ChatSessionsDeps {
     cancelMount: (mountId: string) => void;
     busy: (sessionId: string) => boolean;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds">;
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & {
+    projectOf?: (mountId: string) => string | undefined;
+  };
+  /** Config/secret file paths that `previewFile` must never read. */
+  secretPaths?: readonly string[];
   push: HostPush;
   /** Called as a chat (mount) turn starts; the returned fn is called when it ends (with the failure, if any). */
   onChatTurn?: (mountId: string) => (error?: string) => void;
@@ -470,6 +475,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       // Never two writers on one session: a delegate (a continuation, even still starting) holds it.
       if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
       return o ? deps.liveTasks.resume(o, sessionId) : { error: NOT_LIVE };
+    },
+    /** Read-only file preview for a clicked `file://` or path link in a chat mount. */
+    previewFile: (client: ClientId, mountId: unknown, raw: unknown): Promise<ChatFilePreview> => {
+      const k = key(client, mountId);
+      return readChatFilePreview(raw, deps.liveTasks.projectOf?.(k), homedir(), { secretPaths: deps.secretPaths });
     },
   };
 }

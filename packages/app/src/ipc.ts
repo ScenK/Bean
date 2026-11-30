@@ -420,6 +420,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
       openInEditor: (app, p) => execFileAsync("/usr/bin/open", ["-a", app, p]),
     });
   });
+  ipcMain.handle(IPC.chatPreviewFile, (e, raw: unknown, mountId: unknown) => host.chat.previewFile(e.sender.id, mountId, raw));
   ipcMain.handle(IPC.availableClis, () => host.availableClis());
   ipcMain.handle(IPC.detectedClis, () => host.detectedClis());
   ipcMain.handle(IPC.availableModels, () => host.models());

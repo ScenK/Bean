@@ -303,14 +303,16 @@ describe("chat thread IPC", () => {
     liveTasks.projectOf.mockImplementation((m: string) => (m === A ? proj : undefined));
     emit(IPC.chatOpenPath, other, proj, A); // not the chat window
     emit(IPC.chatOpenPath, chat, proj, B); // a mount this window doesn't own
-    emit(IPC.chatOpenPath, chat, `file://${proj}`, A); // a URI scheme
+    emit(IPC.chatOpenPath, chat, `vscode://file${proj}`, A); // a disallowed URI scheme
+    emit(IPC.chatOpenPath, chat, `file://evil.example${proj}`, A); // remote file:// host
     emit(IPC.chatOpenPath, chat, join(proj, "missing.md"), A); // missing = no-op
     await settle();
     expect([reveal.mock.calls.length, openPath.mock.calls.length]).toEqual([0, 0]);
     emit(IPC.chatOpenPath, chat, `${proj}:3`, A);
     emit(IPC.chatOpenPath, chat, ".", A); // relative, against the live project
+    emit(IPC.chatOpenPath, chat, `file://${proj}`, A); // local file:/// URL
     // openChatPath is fire-and-forget (realpath + stat): poll, a fixed sleep flakes on a busy runner.
-    await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[proj], [proj]]));
+    await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[proj], [proj], [proj]]));
     expect(liveTasks.projectOf.mock.calls.every(([m]) => m === A)).toBe(true);
     // A file with no editor set is revealed, never opened.
     const { writeFileSync } = await import("node:fs");

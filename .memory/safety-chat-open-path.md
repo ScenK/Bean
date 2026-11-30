@@ -4,15 +4,21 @@ Desktop chat Cmd+click (#779): `renderer/components/chat/chat-links.ts` finds th
 under the pointer at click time (no Markdown rewriting; inline `<code>` = its whole text); URLs go
 to `terminalOpenLink`, paths to `chatOpenPath`. The printed text is untrusted model/CLI output, so:
 
-- **All validation is in main** (`app/src/chat-open-path.ts`): sender must own the mount, length
-  cap, no control chars, no URI scheme, only `~/` expands, `:line[:col]` stripped, missing = no-op.
+- **All validation is in main/host** (`host/src/chat-file-preview.ts` `parseChatFileRef`, wrapped by `app/src/chat-open-path.ts`):
+  sender must own the mount, length cap, no control chars, local `file:///` / `file://localhost/` only (non-local `file://host/...`
+  and all other URI schemes refused), `~/` only, `:line[:col]` and `#Lstart[-Lend]` parsed/stripped, missing = no-op.
   The renderer never supplies a working directory — a relative path resolves only against
   the host's `liveProjectOf(mount)` (`host/src/live-tasks.ts` `projectOf`) (kept past the session, cleared on release,
   disabled once one chat ran sessions in two projects).
+- **In-chat preview (`chatPreviewFile`, core channel + `REMOTE_OPS`):** plain click on a local `file:///` `<a href>`
+  opens `FilePreview` (native `<dialog>`); Cmd+click still routes to `chatOpenPath`. The host refuses Bean's secret
+  config files (`config.json`, `discord.json`, `teams.json`, checked after `realpath`), caps text reads at 512 KB and
+  raster images (`png`/`jpeg`/`webp`) at 8 MB, and never auto-executes anything.
 - **A directory with an extension is only revealed** (`.app`, `.xcodeproj`): a click never launches a bundle.
   Dispatch runs on the `realpath`, so an extensionless symlink to a bundle is revealed too.
 - **Editor guard:** files open via `execFile("/usr/bin/open", ["-a", editorApp, abs])`; if `editorApp`
   is unset, Terminal/iTerm or the configured `terminalApp`, the file is revealed instead
   (`open -a Terminal x.sh` would run it). A failed launch reveals; never the default app.
-- A non-http(s) `<a href>` in the chat never navigates (main's `will-navigate` only catches
-  http(s)); with Cmd it is routed as a path.
+- A non-http(s) `<a href>` anywhere never navigates (`Markdown.tsx` prevents default and `main.ts`'s `will-navigate`
+  blocks any URL other than `contents.getURL()`); in chat/preview, plain click on local `file:///` previews via
+  `chatPreviewFile`, Cmd+click routes to `chatOpenPath`.

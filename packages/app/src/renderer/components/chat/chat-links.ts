@@ -100,11 +100,18 @@ export function hitAt(root: HTMLElement, x: number, y: number): Hit | undefined 
 
 const decode = (s: string): string => { try { return decodeURI(s); } catch { return s; } };
 const HIGHLIGHT = "bean-link";
+const isFileHref = (href: string): boolean => /^file:\/\/(?:localhost)?\//i.test(href);
+const hrefTarget = (href: string): string => (/^file:/i.test(href) ? href : decode(href));
 
 /** Cmd+click opens the hovered URL/path; while Cmd is held the hovered token is underlined (CSS
- * Custom Highlight API) and the cursor is a pointer. A non-http(s) anchor never navigates the window.
+ * Custom Highlight API) and the cursor is a pointer. A non-http(s) anchor never navigates the window:
+ * plain click on a local `file:///` link opens the in-chat preview (`onPreview`), Cmd+click opens via `chatOpenPath`.
  * `allow` follows the core's capabilities (#812): a remote core opens neither paths nor (no pty) URLs. */
-export function useCmdLinks(ref: { current: HTMLElement | null }, mountId: string, allow = { paths: true, urls: true }): void {
+export function useCmdLinks(
+  ref: { current: HTMLElement | null },
+  mountId: string,
+  allow: { paths: boolean; urls: boolean; onPreview?: (raw: string) => void } = { paths: true, urls: true },
+): void {
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
@@ -137,7 +144,11 @@ export function useCmdLinks(ref: { current: HTMLElement | null }, mountId: strin
         const href = a.getAttribute("href") ?? "";
         if (/^https?:\/\//i.test(href)) return; // main hands these to the browser
         e.preventDefault();
-        if (modKey(e) && allow.paths) window.bean.chatOpenPath(decode(href), mountId);
+        if (modKey(e)) {
+          if (allow.paths) window.bean.chatOpenPath(hrefTarget(href), mountId);
+        } else if (allow.onPreview && isFileHref(href)) {
+          allow.onPreview(hrefTarget(href));
+        }
         return;
       }
       if (!modKey(e)) return;
@@ -164,5 +175,5 @@ export function useCmdLinks(ref: { current: HTMLElement | null }, mountId: strin
       window.removeEventListener("blur", clear);
       clear();
     };
-  }, [mountId, allow.paths, allow.urls]);
+  }, [mountId, allow.paths, allow.urls, allow.onPreview]);
 }

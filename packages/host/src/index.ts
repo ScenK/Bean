@@ -4,6 +4,7 @@ export * from "./action-tools.js";
 export * from "./attachments.js";
 export * from "./bots.js";
 export * from "./chat.js";
+export * from "./chat-file-preview.js";
 export * from "./chat-sessions.js";
 export * from "./chatops-servers.js";
 export * from "./config.js";
