@@ -377,6 +377,7 @@ export async function createHost(deps: HostDeps) {
     trigger: withDispatch(triggerSprout, { file: db, surface: bot, deliver: routines.deliverDispatches }),
     file: db,
     runTodo: runTodoNow,
+    extend: (name, until) => handlers.routines.extend(name, until),
   });
   // background_work's live counts (#924), for desktop chats and the bots: none on a standby host,
   // whose scheduler isn't the one running sprouts.
@@ -536,8 +537,9 @@ export async function createHost(deps: HostDeps) {
     actions: actionTools,
     remindersFile: remindersFile(dir),
     // set_sprout_enabled (#1234): Home only, through the Sprouts panel's own save (per-sprout lane, restore rules).
+    // A new end date (#1236) commits through routines.extend: the scheduler's lane, enableWatch, rebase.
     sproutSwitch: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
-      ? (r) => handlers.routines.save(r) : undefined),
+      ? { save: (r) => handlers.routines.save(r), extend: (name, until) => handlers.routines.extend(name, until) } : undefined),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
     // A live CLI is enabled and this chat could open a session now (#478, cap #517).
@@ -681,6 +683,7 @@ export async function createHost(deps: HostDeps) {
       runningCount: (name) => routineScheduler.runningCount(name),
       withSprout: routineScheduler.withSprout,
       rebase: (name) => routineScheduler.rebase(name),
+      held: () => schedulerLease.held(),
       queueCounts: async (name) => {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
@@ -706,7 +709,7 @@ export async function createHost(deps: HostDeps) {
         pollFailures: (name) => routineScheduler.pollFailures(name),
         checkNow: (name) => routineScheduler.checkNow(name),
         previewWatch: routines.pollWatch,
-        enableWatch: (name, queueExisting, until) => routineScheduler.enableWatch(name, queueExisting, until),
+        enableWatch: (name, queueExisting, until, expect) => routineScheduler.enableWatch(name, queueExisting, until, expect),
         sinkRecipients: () => sinkRecipients(dir),
         draftBrief: async (sentence, previous) => {
           const [skills, projects] = await Promise.all([loadSkills(), loadProjects(projectsFile(dir))]);

@@ -3666,6 +3666,30 @@ describe("owner routines from chat (#285)", () => {
     expect(results[0]).toMatch(/^seed done: \[parcel\] Watching the parcel — the sprout "mia-summary" that raised it is still on/);
   });
 
+  test("an owner-DM extension (#1236) goes to the scheduler host over the bridge, never a file write; unreachable refuses", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine), enabled: false }]);
+    const d = new Date();
+    d.setDate(d.getDate() + 5);
+    const until = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      return (tools ?? []).some((t) => t.name === "set_sprout_enabled")
+        ? { content: "", toolCalls: [{ id: "1", name: "set_sprout_enabled", args: { name: "mia-summary", enabled: true, until } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const extend = vi.fn(async (name: string, u: string) => ({ status: "extended" as const, name, until: u }));
+    h.deps.routines = { ...h.deps.routines!, extend };
+    await buildTeamsBot(h.deps).onMessage({ ...msg, direct: true, text: "extend mia summary five days" }, fx());
+    expect(extend).toHaveBeenCalledWith("mia-summary", until, { actor: msg.fromId });
+    expect(results[0]).toMatch(/^Extended "mia-summary" to \w+day, /);
+    expect(h.store[0]?.enabled).toBe(false); // the host commits it, not this bot
+    extend.mockResolvedValueOnce({ status: "refused", reason: "unavailable" } as never);
+    await buildTeamsBot(h.deps).onMessage({ ...msg, direct: true, text: "extend mia summary five days" }, fx());
+    expect(results[1]).toMatch(/set a later end date in Home/);
+  });
+
   test("archived sprouts are gone from the list and enable; an ended one past its until isn't turned back on (#980)", async () => {
     const h = setup(routineJson, [
       { ...(routineJson as Routine), enabled: false, until: "2020-01-01" },

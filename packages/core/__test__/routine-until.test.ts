@@ -472,6 +472,28 @@ describe("restore (enableWatch)", () => {
     expect(t.routine("w")).toMatchObject({ enabled: false, until: "2026-12-01" });
   });
 
+  it("an extension (#1236) commits only if the decided definition held through the poll and the lease is still ours", async () => {
+    const expired = watchQueue({ until: "2026-12-01" }); // still on past its end: expiry not yet committed
+    const ok = setup([expired]);
+    await ok.sched.enableWatch("w", false, "2027-01-31", expired);
+    expect(ok.routine("w")).toMatchObject({ enabled: true, until: "2027-01-31" });
+    for (const meanwhile of [{ enabled: false }, { enabled: false, until: FOUND_AT }]) { // a pause / a done ending
+      let releasePoll: () => void = () => {};
+      const t = setup([expired], { pollWatch: vi.fn(async () => { await new Promise<void>((res) => { releasePoll = res; }); return [{ id: "x", text: "x" }]; }) });
+      const extend = t.sched.enableWatch("w", false, "2027-01-31", expired);
+      await vi.waitFor(() => expect(t.deps.pollWatch).toHaveBeenCalled());
+      t.setRoutines([{ ...expired, ...meanwhile }]);
+      releasePoll();
+      await expect(extend).rejects.toThrow(/changed while I was checking/);
+      expect(t.routine("w")).toMatchObject(meanwhile);
+      expect(t.seeded).toEqual([]);
+    }
+    let held = true;
+    const lost = setup([expired], { canSchedule: () => held, pollWatch: vi.fn(async () => { held = false; return []; }) });
+    await expect(lost.sched.enableWatch("w", false, "2027-01-31", expired)).rejects.toThrow(/isn't running sprouts right now/);
+    expect(lost.routine("w")).toEqual(expired);
+  });
+
   it("null clears the end date", async () => {
     const t = setup([watchQueue({ enabled: false, until: "2026-12-01" })]);
     await t.sched.enableWatch("w", false, null);
