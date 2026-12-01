@@ -6,7 +6,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { dbFile } from "../src/config.js";
 import {
   appendMemories, claimDreamLease, deleteMemories, dreamDetails, getMemoryMeta, loadMemories, restoreDreamRun,
-  updateMemory, updateMemoryCategory, type DreamDigest,
+  shareMemory, updateMemory, updateMemoryCategory, type DreamDigest,
 } from "../src/memory/store.js";
 import { maybeDream, planDream } from "../src/memory/dream.js";
 import { MEMORY_TEXT_MAX } from "../src/memory/extract.js";
@@ -350,4 +350,64 @@ test("a dream merge and its undo keep kind", async () => {
   expect((await loadMemories(file)).find((x) => x.text === "Chose a 24-hour veto for Bean triage")?.kind).toBe("decision");
   expect(await restoreDreamRun(file, digest.runId)).toEqual({ restored: 1, skipped: 0 });
   expect((await loadMemories(file)).find((x) => x.id === "a")).toEqual({ ...m("a", "Chose a 24-hour veto"), kind: "decision" });
+});
+
+test("owner-private rows dream in their own pools, never a member's; a merge keeps its subject and undo restores it (#1215)", async () => {
+  const own = (id: string, subjectId: string): Memory => ({ ...m(id, `fact ${id}`), subjectId });
+  // Five new member rows alone never make a dream due.
+  await appendMemories(file, ["m1", "m2", "m3", "m4", "m5"].map((id) => own(id, "member")));
+  const bodies: string[] = [];
+  const chat: ConverseDeps["chat"] = async ({ messages }) => {
+    const body = String(messages[1]!.content);
+    bodies.push(body);
+    return { content: "", toolCalls: body.includes("[o1]") ? [{ name: "merge_memories", args: { ids: ["o1", "o2"], mergedText: "facts o1 and o2" } }] : [] };
+  };
+  // planDream itself never merges across subjects, whatever the proposal says.
+  const cross = planDream([m("s1", "fact s1"), own("o1", "bean:owner"), own("l1", "disc-owner")],
+    { merges: [{ ids: ["s1", "o1"], mergedText: "x" }, { ids: ["o1", "l1"], mergedText: "y" }], drops: [] }, "r", "2026-09-01T00:00:00.000Z");
+  expect(cross.groups).toEqual([]);
+  const ownerIds = async () => ["bean:owner", "disc-owner"];
+  expect(await maybeDream({ ...deps(chat), ownerIds })).toBeUndefined();
+  expect(bodies).toHaveLength(0);
+
+  await appendMemories(file, [m("s1", "fact s1"), m("s2", "fact s2"), own("o1", "bean:owner"), own("o2", "bean:owner"), own("l1", "disc-owner")]);
+  const digest = (await maybeDream({ ...deps(chat), ownerIds }))!;
+  expect(digest.merged).toBe(1);
+  // One call per pool: shared, the owner subject, the legacy owner id — no member row in any.
+  expect(bodies).toHaveLength(3);
+  expect(bodies.some((b) => b.includes("[m1]"))).toBe(false);
+  expect(bodies.map((b) => ["[s1]", "[o1]", "[l1]"].filter((id) => b.includes(id)).length)).toEqual([1, 1, 1]);
+  const after = await loadMemories(file);
+  expect(after.find((x) => x.text === "facts o1 and o2")?.subjectId).toBe("bean:owner");
+  expect(after.map((x) => x.id)).toEqual(expect.arrayContaining(["s1", "l1", "m1"]));
+
+  expect(await restoreDreamRun(file, digest.runId)).toEqual({ restored: 1, skipped: 0 });
+  const rows = new Map((await loadMemories(file)).map((x) => [x.id, x]));
+  expect([rows.get("o1")?.subjectId, rows.get("o2")?.subjectId]).toEqual(["bean:owner", "bean:owner"]);
+});
+
+test("a row shared mid-dream aborts the run; a merged row shared since is kept by undo (#1215)", async () => {
+  const own = (id: string): Memory => ({ ...m(id, `fact ${id}`), subjectId: "bean:owner" });
+  await appendMemories(file, ["a", "b", "c", "d", "e"].map(own));
+  const ownerIds = async () => ["bean:owner"];
+  const merge = [{ name: "merge_memories", args: { ids: ["a", "b"], mergedText: "facts a and b" } }];
+  expect(await maybeDream({ ...deps(chatCalling(merge, async () => { await shareMemory(file, "a", ["bean:owner"]); })), ownerIds })).toBeUndefined();
+  expect(await texts()).toEqual(["fact a", "fact b", "fact c", "fact d", "fact e"]);
+
+  const cdMerge = [{ name: "merge_memories", args: { ids: ["c", "d"], mergedText: "facts c and d" } }];
+  const digest = (await maybeDream({ ...deps(chatCalling(cdMerge)), ownerIds }))!;
+  const cd = (await loadMemories(file)).find((x) => x.text === "facts c and d")!;
+  expect(await shareMemory(file, cd.id, ["bean:owner"])).toBe(1); // the user's newer decision
+  expect(await restoreDreamRun(file, digest.runId)).toEqual({ restored: 0, skipped: 1 });
+  expect((await loadMemories(file)).find((x) => x.id === cd.id)?.subjectId).toBeUndefined();
+});
+
+test("keepNewerThanMs leaves recent rows out of the run", async () => {
+  await appendMemories(file, [...five(), m("fresh", "fact fresh", new Date(T0 - 60_000).toISOString())]);
+  const bodies: string[] = [];
+  const chat: ConverseDeps["chat"] = async ({ messages }) => { bodies.push(String(messages[1]!.content)); return { content: "", toolCalls: [] }; };
+  await maybeDream({ ...deps(chat), keepNewerThanMs: 60 * 60_000 });
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toContain("[a]");
+  expect(bodies[0]).not.toContain("[fresh]");
 });

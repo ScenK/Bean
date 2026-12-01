@@ -15,7 +15,7 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   const host = await createHost({
     dir, builtinDir: dir, push, onJobs: vi.fn(),
     notification: { name: "notification", available: () => false, send: vi.fn() },
-    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn), firstAutoMemory: async () => false,
+    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
   });
   try {
@@ -54,7 +54,7 @@ test("a headless host rebases missed sprouts with a notice", async () => {
   const host = await createHost({
     dir, builtinDir: dir, push: vi.fn(), onJobs,
     notification: { name: "owner", available: () => true, send },
-    isChatClient: () => false, onQuit: (fn) => quit.push(fn), firstAutoMemory: async () => false,
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
     headless: { onLeaseLost: vi.fn() },
   });
@@ -79,7 +79,7 @@ test("a remote shell's grace expiry leaves the scheduler and local chats alone",
   const host = await createHost({
     dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
     notification: { name: "notification", available: () => false, send: vi.fn() },
-    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn), firstAutoMemory: async () => false,
+    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
   });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -109,7 +109,7 @@ test("a closed update latch refuses new chat turns, delegates, live sessions and
   const host = await createHost({
     dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
     notification: { name: "notification", available: () => false, send: vi.fn() },
-    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn), firstAutoMemory: async () => false,
+    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
   });
   try {
@@ -145,7 +145,7 @@ test("the proactivity dial is live and persists across config saves", async () =
   const host = await createHost({
     dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
     notification: { name: "notification", available: () => false, send: vi.fn() },
-    isChatClient: () => false, onQuit: (fn) => quit.push(fn), firstAutoMemory: async () => false,
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn),
     bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
   });
   try {

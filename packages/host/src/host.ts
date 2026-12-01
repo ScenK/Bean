@@ -62,8 +62,6 @@ export interface HostDeps {
   isChatClient: (clientId: ClientId) => boolean;
   /** Registers a synchronous teardown for the shell's quit. */
   onQuit: (fn: () => void) => void;
-  /** True only the first time memory saves itself (the one-time heads-up), then false. */
-  firstAutoMemory: () => Promise<boolean>;
   /** Shell-owned per-chat state to drop with a released chat (the desktop's terminals). */
   onChatRelease?: (mountId: string) => void;
   /** The Discord and Teams bots, which the host supervises and autostarts (#805). */
@@ -430,7 +428,9 @@ export async function createHost(deps: HostDeps) {
   // The digest goes to a bubble + Persona only, never into a transcript (it would be
   // re-extracted as a "fact").
   const checkDream = async (pendingIds: () => string[]): Promise<void> => {
-    const dream = await maybeDream({ dbFile: db, chat: runtime.converse, model: runtime.getModel(), exclude: pendingIds });
+    const dream = await maybeDream({
+      dbFile: db, chat: runtime.converse, model: runtime.getModel(), exclude: pendingIds, ownerIds: () => ownerSubjectIds(db, dir),
+    });
     if (!dream) return;
     const parts = [
       dream.merged ? `merged ${dream.merged}` : "", dream.rewritten ? `rewrote ${dream.rewritten}` : "",
@@ -457,19 +457,8 @@ export async function createHost(deps: HostDeps) {
     getModel: runtime.getModel,
     dbFile: db,
     projectsFile: projectsFile(dir),
-    onTurnBatch: (pendingIds) => {
+    onMemoryBatch: (pendingIds) => {
       checkDream(pendingIds).catch((err) => console.error("memory dream failed:", err));
-    },
-    onMemoryBatch: (batch, pendingIds) => {
-      void (async () => {
-        const first = await deps.firstAutoMemory();
-        const id = "memory:batch";
-        taskStatus.upsert(id, { kind: "memory", name: "Memory", startedAt: Date.now(), state: "running" });
-        taskStatus.finish(id, "done", first
-          ? "I remember things automatically now · click to review or turn off"
-          : `🧠 Remembered ${batch.length} · click to review`);
-        await checkDream(pendingIds);
-      })().catch((err) => console.error("memory bubble/dream failed:", err));
     },
     onMemoryFailure: () => taskStatus.error("memory:error", { kind: "memory", name: "Memory", line: "Couldn't update memory" }),
   });

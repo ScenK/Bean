@@ -631,7 +631,6 @@ app.whenReady().then(async () => {
   // the OS prompt only appears the first time a Notification is actually constructed/shown —
   // so fire one once, ever (tracked via notificationPermissionFile), rather than on every launch.
   const notifPermissionPath = notificationPermissionFile(app.getPath("userData"));
-  const memoryNoticePath = join(app.getPath("userData"), "auto-memory-notice.json");
   void (async () => {
     if (!Notification.isSupported()) return;
     if (await hasRequestedNotificationPermission(notifPermissionPath)) return;
@@ -664,11 +663,6 @@ app.whenReady().then(async () => {
         onQuit: onQuitTeardown,
         // One-time heads-up the first time memory saves itself (same one-shot flag-file shape as the
         // notification-permission prompt).
-        firstAutoMemory: async () => {
-          const first = !(await hasRequestedNotificationPermission(memoryNoticePath));
-          if (first) await markNotificationPermissionRequested(memoryNoticePath);
-          return first;
-        },
         onChatRelease: (mountId) => { void terminalTasks?.stopMount(mountId); }, // never rejects; the entry is held until the shell is gone
         bots: {
           root: app.isPackaged ? process.resourcesPath : dirname(projectBeanDir()),

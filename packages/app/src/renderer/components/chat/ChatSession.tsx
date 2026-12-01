@@ -233,7 +233,7 @@ export interface ChatSessionApi {
   home: () => boolean;
   /** Its thread was renamed in the sidebar: the stored title, for Continue in Discord. */
   renamed: (title: string) => void;
-  /** A per-turn "Memory updated" receipt for this chat (the shell routes by mount and thread). */
+  /** An automatic memory receipt for this chat — only an older core (before #1214) still pushes one. */
   memoryUpdated: (saved: Array<{ id: string; text: string; category?: string }>) => void;
   imageProgress: () => void;
   /** A bot wrote the main log (#1000): Home pulls the owner's DM rows. */
@@ -334,8 +334,8 @@ export function ChatSession({
     return () => window.bean.chatRelease(mountId);
   }, []);
   // Off the record: per window (a new chat starts off). Read at close, and mirrored to main so it
-  // also stops per-turn captures still in flight. Facts captured before it was switched on stay
-  // saved — their "Memory updated" rows keep Undo.
+  // also stops episodes still in flight. Facts captured before it was switched on stay saved —
+  // Persona's "Just remembered" keeps their Undo.
   const [incognito, setIncognito] = useState(false);
   const incognitoRef = useRef(false);
   incognitoRef.current = incognito;
@@ -409,7 +409,7 @@ export function ChatSession({
   const evictingRef = useRef(false);
   const [evicting, setEvicting] = useState(false);
   useEffect(() => onBusy(evicting), [evicting]);
-  // Facts undone from a "Memory updated" row or forgotten by forget_memory — handed to close
+  // Facts undone from a (legacy) memory row or forgotten by forget_memory — handed to close
   // catch-up so it won't re-save them.
   const rejectedMemoriesRef = useRef<string[]>([]);
   const [linkedNote, setLinkedNote] = useState<LinkedNote | undefined>(undefined);

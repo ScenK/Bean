@@ -21,20 +21,19 @@ and from un-addressed channel/thread chatter (#463, household-shared).
   The stored title is a capture-time snapshot; Persona's list (`buildMemoryHandlers().list`)
   shows the destination's current name instead (Settings alias, else platform name) when one exists.
 
-- **DM auto-capture** (`captureDm` in `bot.ts`): after a DM reply, core's per-turn
-  `extractMemories(..., { latestTurn: true })` runs with the speaker's `typedText` as the one new
-  line (never the audio transcript; prior history rides along as context) — still per turn, see
-  [project-episode-memory](project-episode-memory.md). Gated
-  by `can(role, "memory")` (so guests, even with `allowGuestDms`, never capture), a non-failed
-  turn, and a turn that used neither `remember` nor `forget_memory` (a "forget that I live in X"
-  turn must not re-save X). Rows are saved with `subjectId` = speaker (always private); the batch
-  gets one plain `rememberedLine` ("Got it, <name> — I'll remember that…"): no fact text, no
-  card, no buttons (the old Forget/Share card felt noisy and repeated itself). Captures run on one serialized chain so each
-  sees the last one's rows; `onMessage`'s `finally` awaits it because Teams' `postCard` rides the
-  turn's `context`, which is revoked once the handler returns — don't detach it.
+- **DM auto-capture** (`makeDmEpisodes` in `chatops/dm-episodes.ts`, #1213): each DM turn joins a
+  per-(conversation, speaker) episode written after a 10-min lull (60 min max) or at `/new` — see
+  [project-episode-memory](project-episode-memory.md). Only the speaker's `typedText` is citable
+  (never the audio transcript). Gated by `can(role, "memory")` (so guests, even with
+  `allowGuestDms`, never capture), a non-failed turn and `autoMemory`. A `remember` /
+  `forget_memory` turn rides as context only, and what it forgot is passed as already known (a
+  "forget that I live in X" turn must not re-save X). Rows are saved with `subjectId` = speaker
+  (always private) and **no receipt at all** (the old "Got it, <name> — I'll remember that…" line
+  is gone; explicit remember/forget replies stay). Episodes run on one serialized chain;
+  `onMessage` never awaits them.
 - **Live steering capture (#861):** the owner's typed text steered into a live session is scoped
-  by the adapter's `direct` flag: a DM goes through `captureDm` (private to the owner,
-  categorized); a channel/thread goes through `AmbientCapture.steer` (shared, no category, shared-row
+  by the adapter's `direct` flag: a DM joins the owner's DM episode (private to the owner,
+  categorized; the agent's last result rides as context); a channel/thread goes through `AmbientCapture.steer` (shared, no category, shared-row
   dedupe, `source_id` = `<surface>:<scopeId>` — the parent channel for a thread — and `source_title`
   from `msg.channelName`), under that scope's `memory off` (re-checked before the insert) and the
   same daily caps as channel capture, on the same chain. No `scopeId` (Teams' targeted personal

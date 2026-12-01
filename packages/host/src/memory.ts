@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ChatRequest, ChatTurn, ConverseDeps, ConverseResult, DreamDigest, ExtractResult, Memory, Project,
+import {
+  OWNER_SUBJECT, type ChatRequest, type ChatTurn, type ConverseDeps, type ConverseResult, type DreamDigest, type ExtractResult,
+  type Memory, type Project, type RecallScope,
 } from "@bean/core";
 
 export interface MemoryHandlerDeps {
-  loadMemories: (file: string) => Promise<Memory[]>;
+  /** No subject = every row (Persona's admin view); extraction reads the owner's scope. */
+  loadMemories: (file: string, subject?: string[] | null, scope?: RecallScope) => Promise<Memory[]>;
   // Every write is insert-only or per-row: auto-remember, a chatops bot, and the Persona panel
   // can all write at once, and a whole-list replace would silently drop one of them
   // (.memory/safety-memory-append-vs-replace.md).
@@ -25,15 +27,13 @@ export interface MemoryHandlerDeps {
   getModel: () => string;
   /** Config `autoMemory`, read per close so a Settings toggle applies without restart. */
   autoMemory: () => boolean;
-  /** A non-empty auto-remember batch landed — main shows the avatar bubble (and checks dream).
-   * `pendingIds` reads the batch whose Undo is live *now* (a later close may have replaced it). */
-  onMemoryBatch?: (batch: Memory[], pendingIds: () => string[]) => void;
+  /** A non-empty automatic batch landed (idle or close) — the host checks dream. Silent (#1214):
+   * no bubble, no chat row; Persona's "Just remembered · Undo" is the receipt. `pendingIds` reads
+   * the ids whose Undo is live *now* (a later batch may have replaced it). */
+  onMemoryBatch?: (pendingIds: () => string[]) => void;
   /** A close-time save broke (model call or store) — main shows a sticky failure bubble, so
    * "broken" no longer looks like "nothing worth saving". */
   onMemoryFailure?: () => void;
-  /** A chat that went quiet saved something — main checks dream (no bubble: the chat's
-   * "Memory updated" row is the receipt). */
-  onTurnBatch?: (pendingIds: () => string[]) => void;
   getLastDream: (file: string) => Promise<DreamDigest | undefined>;
   restoreDreamRun: (file: string, runId: string) => Promise<{ restored: number; skipped: number }>;
   dreamDetails: (file: string, runId: string) => Promise<{ before: string[]; after?: string }[]>;
@@ -56,7 +56,7 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
   let lastBatch: MemoryBatch | undefined;
   // Per chat (mount id — see buildChatMounts), dropped at its close or release: typed turns an
   // earlier episode already covered (a later one sees them as context only), and the ids those
-  // episodes saved — still undoable from the chat's "Memory updated" rows, so dream leaves them alone.
+  // episodes saved — pending while the chat is open, so dream leaves them alone.
   // `incognito` = the chat's live 🕶 chip (a request's flag is a send-time snapshot); `queue`
   // runs episodes one at a time so the close catch-up sees what the last idle one covered.
   // `forgotten` = texts this chat's forget tool removed: every episode sees them as already
@@ -86,13 +86,14 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     return p;
   };
   const asKnown = (texts: string[]): Memory[] => [...new Set(texts)].map((text): Memory => ({ id: "", text, createdAt: "" }));
-  const pendingIds = (): string[] => [...(lastBatch?.ids ?? []), ...[...windows.values()].flatMap((w) => w.ids)];
+  const pendingIds = (): string[] => [...new Set([...(lastBatch?.ids ?? []), ...[...windows.values()].flatMap((w) => w.ids)])];
   // Turns an earlier episode covered ride as context: not new, so never what a memory is about.
   const uncovered = (transcript: CloseTurn[], w: ChatWindowState | undefined): ChatTurn[] =>
     transcript.map(({ id, ...t }): ChatTurn => (id && w?.turns.has(id) ? { ...t, source: undefined } : t));
   const extract = async (transcript: ChatTurn[], extra: Memory[]): Promise<Memory[]> => {
     const [existing, projects] = await Promise.all([
-      deps.loadMemories(deps.dbFile),
+      // Shared + the owner's subjects only (#1215): a member's private DM rows never reach the prompt.
+      (deps.ownerSubjectIds?.() ?? Promise.resolve([OWNER_SUBJECT])).then((ids) => deps.loadMemories(deps.dbFile, ids, { allSources: true })),
       deps.loadProjects(deps.projectsFile),
     ]);
     const { candidates, rejected, failed } = await deps.extractMemories(
@@ -104,7 +105,7 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     if (failed) throw new Error("auto-remember: extraction model call failed");
     const at = new Date().toISOString();
     return candidates.map((c) => ({
-      id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, ...(c.category ? { category: c.category } : {}),
+      id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, subjectId: OWNER_SUBJECT, ...(c.category ? { category: c.category } : {}),
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     }));
   };
@@ -122,7 +123,7 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
       lastBatch = prevBatch;
       throw err;
     }
-    deps.onMemoryBatch?.(batch, pendingIds);
+    deps.onMemoryBatch?.(pendingIds);
     return batch;
   };
   return {
@@ -162,13 +163,21 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
       const run = w.queue.then(async (): Promise<Memory[]> => {
         if (offRecord()) return [];
         const batch = await extract(uncovered(transcript, w), asKnown(w.forgotten));
-        // Closed or released meanwhile: its receipt row is unreachable, so nothing is written
-        // here and nothing is marked covered — a close catch-up reviews these turns itself.
+        // Closed or released meanwhile: nothing is written here and nothing is marked covered — a close catch-up reviews these turns itself.
         if (offRecord() || windows.get(key) !== w) return [];
         if (batch.length > 0) {
-          w.ids.push(...batch.map((m) => m.id)); // pending before the insert, same as the close batch
-          await deps.appendMemories(deps.dbFile, batch);
-          deps.onTurnBatch?.(pendingIds);
+          // Persona's "Just remembered · Undo" batch (#1214: no chat row any more), pending before
+          // the insert like the close batch; a failed insert restores the previous Undo.
+          const prevBatch = lastBatch;
+          lastBatch = { ids: batch.map((m) => m.id), at: batch[0]!.createdAt };
+          w.ids.push(...lastBatch.ids);
+          try {
+            await deps.appendMemories(deps.dbFile, batch);
+          } catch (err) {
+            lastBatch = prevBatch;
+            throw err;
+          }
+          deps.onMemoryBatch?.(pendingIds);
         }
         for (const id of ids) w.turns.add(id);
         return batch;

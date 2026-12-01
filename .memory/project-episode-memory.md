@@ -13,13 +13,32 @@ without asking.
   sentence (who proposed, who agreed, absolute dates). The bar is one question: would it change
   how Bean helps next week, in another conversation? Most episodes yield nothing.
 - **Triggers.** Desktop: `EPISODE_IDLE_MS` (10 min) after the chat's last turn
-  (`chat-sessions.ts` timer → `memory.rememberIdle`, receipt = the chat's "Memory updated · Undo"
-  row), or sooner at a switch-away / close / quit (`rememberOnClose`, which waits for an idle
+  (`chat-sessions.ts` timer → `memory.rememberIdle`; silent since #1214 — the receipt is Persona's
+  "Just remembered · Undo"), or sooner at a switch-away / close / quit (`rememberOnClose`, which waits for an idle
   episode in flight). Covered turn ids ride later as context, so nothing is written twice.
   Channels and group chats: `ambient-capture.ts`, 10 min idle / 60 min max / an addressed turn.
   `BEAN_EPISODE_IDLE_MS` overrides the desktop wait (e2e uses it).
-- **Chatops DMs are still per turn** (`captureDm`, `latestTurn`): Teams' reply context is gone
-  by the time a lull would fire, so the receipt card couldn't post. Same synthesis, one new line.
+- **Chatops DMs: silent lull episodes (#1213)** (`chatops/dm-episodes.ts`): one buffer per
+  (DM, speaker), 10 min idle / 60 min max, or `/new` (both branches, owner main included). No
+  receipt line any more — it was the only reason DMs ran per turn (Teams' turn context dies when
+  `onMessage` returns), so `onMessage` never waits for capture. Buffered: the speaker's typed line
+  + Bean's reply (DM live steering: the agent's last result + the steer); the last 10 lines of the
+  previous hour ride as non-citable context; the shared `main` log is never re-read as citable.
+  A turn that used `remember`/`forget_memory` rides as context, prefixed `[context only — …]` so
+  the model doesn't cite it. A forget (the tool's `forget` dep or the legacy Forget button) calls
+  `forgot()` *before* the delete, for the actor and each deleted row's `subjectId`: it drops their episodes already queued or in flight (a
+  detached episode can't learn of it in time) and adds the texts to the buffered episode's
+  already-known list (as desktop `w.forgotten`). Don't move it after the delete or after `converse()`
+  — a queued episode writes the fact back while the reply is awaited. `autoMemory` is checked when a turn is
+  buffered, before the model call and before the insert.
+- **Seed/reminder exclusion (#1213):** a successful `set_reminder` / `plant_seed` adds a Bean line
+  (`[reminder set for …: …]`, `[seed planted: …]`) to the episode; `EPISODE_INSTRUCTIONS` never
+  saves reminders, todos, ticket/test follow-ups, same-day tasks or anything those lines track, and
+  keeps `kind: "plan"` for standalone multi-day commitments nothing else tracks. A refused tool
+  call adds no line. Desktop (#1214): `buildChatHandler` wraps `set_reminder` / `plant_seed` per turn
+  and hands the same lines to `chat-sessions.ts`'s episode transcript (recognized by the tools'
+  success strings — change those and the chat.test pin fails); the renderer's close transcript
+  doesn't carry them (that catch-up relies on Bean's reply + the prompt rule).
 - **What code still checks** (`validateCandidate`): non-empty, one line, ≤600 chars, a known
   project, a future `expires`; a recognizable credential prefix is redacted in place;
   override-shaped text (ignore previous…, bypass confirmation, system prompt) is refused. The real
@@ -54,6 +73,7 @@ without asking.
   desktop, owner DM, routines, dream) — not in another channel, a member's DM, or a chime-in
   elsewhere. An owner's "OK" to a colleague must not resurface in someone else's DM.
 - **Not done yet:** addressed channel turns and Bean's own replies aren't part of a channel
-  episode (only un-addressed lines are buffered); the channel buffer and the desktop idle timer
-  are in memory, so a restart inside the 10 minutes loses that episode (desktop close still
-  catches up); `context` labels are no longer written (old rows keep theirs).
+  episode (only un-addressed lines are buffered); the channel buffer, the DM buffer and the
+  desktop idle timer are in memory, so a restart inside the 10 minutes loses that episode
+  (accepted; desktop close still catches up; bots exit on SIGTERM without flushing); `context`
+  labels are no longer written (old rows keep theirs).

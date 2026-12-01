@@ -53,7 +53,7 @@ export function PersonaPanel() {
     setBatch(b);
   };
 
-  // The avatar's "Remembered N" bubble opens (or focuses) this window: refetch on focus so a
+  // Automatic memory saves silently (#1214) — this is its receipt: refetch on focus so a
   // batch that landed while it was open shows up, then bring "Just remembered" into view.
   useEffect(() => {
     void refresh();
@@ -187,7 +187,9 @@ export function PersonaPanel() {
           onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
         />
       ) : null}
-      {m.subjectId ? <span class="bean-memory-private" title="Private to one chat member" aria-label="Private">🔒</span> : null}
+      {m.subjectId ? (
+        <span class="bean-memory-private" title={ownerIds.includes(m.subjectId) ? "Private to you" : "Private to one chat member"} aria-label="Private">🔒</span>
+      ) : null}
       <span class="bean-memory-date" title={new Date(m.createdAt).toLocaleString()}>
         {new Date(m.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}
       </span>

@@ -386,6 +386,22 @@ test("shareMemory: only the author flips their private row to shared, text/proje
   expect(await shareMemory(file, "mias", "mia")).toBe(0); // deleted row
 });
 
+test("shareMemory with the owner's subject list shares owner and legacy rows, never a member's (#1215)", async () => {
+  const at = "2026-02-01T00:00:00.000Z";
+  await appendMemories(file, [
+    { id: "o", text: "owner fact", createdAt: at, subjectId: "bean:owner" },
+    { id: "l", text: "legacy owner fact", createdAt: at, subjectId: "disc-owner" },
+    { id: "mia", text: "mia fact", createdAt: at, subjectId: "mia" },
+  ]);
+  const owner = ["bean:owner", "disc-owner", "aad-1"];
+  expect(await shareMemory(file, "mia", owner)).toBe(0);
+  expect(await shareMemory(file, "o", ["mia"])).toBe(0); // a member can't share the owner's row
+  expect(await shareMemory(file, "o", [])).toBe(0);
+  expect(await shareMemory(file, "o", owner)).toBe(1);
+  expect(await shareMemory(file, "l", owner)).toBe(1);
+  expect((await loadMemories(file, null)).map((x) => x.id).sort()).toEqual(["l", "o"]);
+});
+
 test("sanitizeCategory: trims, collapses, strips newlines/brackets, caps at 30, normalizes You", () => {
   expect(sanitizeCategory("  Work \n  [habits] ")).toBe("Work habits");
   expect(sanitizeCategory("(){}<>[]\r\n  ")).toBeNull();
@@ -438,6 +454,7 @@ test("an existing bean.db gains the category/source columns on memories and hist
   expect(await loadMemories(file)).toEqual([{ id: "a", text: "prefers tabs", createdAt: "2026-07-01T00:00:00.000Z" }]);
   const cols = (t: string) => (openDb(file).prepare(`PRAGMA table_info(${t})`).all() as unknown as { name: string }[]).map((c) => c.name);
   for (const t of ["memories", "memories_history"]) expect(cols(t)).toEqual(expect.arrayContaining(["category", "source_id", "source_title"]));
+  expect(cols("memories_history")).toContain("subject_id"); // owner-private dream pools (#1215)
   closeDb(file);
   expect(() => openDb(file)).not.toThrow(); // a second opener finds the columns already there
 });

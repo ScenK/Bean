@@ -279,8 +279,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         if (m.ok) { offered = g; turnNote = followUpNote((m.grant.followUps ?? 0) + 1); } else turnNote = followUpRefusedNote(m.reason);
       }
       try {
+        const tracked: string[] = [];
         const result = await deps.chat(req, client, k, turn.ctl.signal, offered
-          ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote);
+          ? { cli: offered.grant.cli, projectPath: offered.grant.projectPath, lastInstruction: offered.instruction } : undefined, turnNote, tracked);
         if (result.proposedDelegate?.continue) {
           if (offered && !result.stopped && mounts.holder(k) !== undefined) await continueDelegate(k, result, offered.grant, follow);
           else { const { continue: _c, ...plain } = result.proposedDelegate; result.proposedDelegate = plain; }
@@ -293,15 +294,15 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         if (!result.error && mounts.holder(k) !== undefined && !req.incognito && !deps.memory.isIncognito(k)) {
           const t = transcripts.get(k) ?? { turns: [], typed: false };
           t.turns.push({ role: "user", content: req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
-          t.turns.push({ role: "assistant", content: result.reply });
+          t.turns.push({ role: "assistant", content: result.reply }, ...tracked.map((content): CloseTurn => ({ role: "assistant", content })));
           t.turns.splice(0, t.turns.length - TRANSCRIPT_TURNS);
           t.typed ||= req.source === "typed";
           transcripts.set(k, t);
         }
         // Memory is written per episode, not per turn: once this chat has been quiet for
         // EPISODE_IDLE_MS (a close or a switch away gets there first), everything since the last
-        // episode is reviewed in one pass. The receipt row is tagged with its chat, which may no
-        // longer be the visible one.
+        // episode is reviewed in one pass. Silent (#1214): no chat row, no bubble — the saved batch
+        // is Persona's "Just remembered · Undo".
         // A turn that isn't typed (a delegate result) restarts a wait already running.
         const watching = idle.has(k);
         unwatch(k);
@@ -310,11 +311,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
             idle.delete(k);
             const t = transcripts.get(k);
             if (!t?.typed) return;
-            deps.memory.rememberIdle(k, [...t.turns]).then((batch) => {
-              if (batch.length > 0) {
-                deps.push(k, "memory", { saved: batch.map(({ id, text, category }) => ({ id, text, category })), mountId: k });
-              }
-            }).catch((err) => console.error("idle memory episode failed:", err));
+            deps.memory.rememberIdle(k, [...t.turns]).catch((err) => console.error("idle memory episode failed:", err));
           }, idleMs);
           timer.unref?.();
           idle.set(k, timer);

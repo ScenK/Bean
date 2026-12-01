@@ -30,7 +30,7 @@ import { cancelReminder } from "../reminders.js";
 import { availableModels } from "../models.js";
 import type { Skill, Project } from "../types.js";
 import type { Persona } from "../persona.js";
-import type { Memory } from "../memory/memory.js";
+import { OWNER_SUBJECT, type Memory } from "../memory/memory.js";
 import type { RecallScope } from "../memory/store.js";
 import type { CliName } from "../launcher.js";
 import { cliOffersModel, resolveWireModel, type CliModels } from "../cli-models.js";
@@ -73,6 +73,7 @@ import {
   type Capability, type Role, type Roles,
 } from "./roles.js";
 import { makeAmbientCapture, type AmbientLine } from "./ambient-capture.js";
+import { makeDmEpisodes } from "./dm-episodes.js";
 import { awayLine, awayRefusal, awayReminder, awaySuggestion, parseAwayCommand, runAwayCommand, type Away } from "./away.js";
 import { makeAwayPrepare } from "./away-prepare.js";
 import { NOT_CHATTY, formatMuteEnd, makeChimeIn, parseChatterCommand, type Chatter, type ChatterCommand, type ChimeInFx } from "./chatter.js";
@@ -232,11 +233,16 @@ export interface TeamsBotDeps {
   /** Idempotent per-id delete (remember card's Forget button, forget_memory tool). `subject`
    * set = only that speaker's private rows may go (non-owners); absent = any row (the owner). */
   deleteMemories: (ids: string[], subject?: string) => Promise<string[]>;
-  /** Share button on a private receipt: only the row's author (`actor`) can make it household-shared. */
-  shareMemory: (id: string, actor: string) => Promise<number>;
+  /** Share button on a private receipt: only the row's author (`actor`; the owner's list of
+   * subjects, a member's own id) can make it household-shared. */
+  shareMemory: (id: string, actor: string | readonly string[]) => Promise<number>;
+  /** Checks the dream pass after a DM episode saved rows (core `maybeDream`; never throws). Absent = never. */
+  dream?: (llm: { chat: ConverseDeps["chat"]; model: string }) => Promise<unknown>;
   /** Config `autoMemory`, read per turn (no restart): gates DM auto-capture only, never the
    * explicit remember/forget tools. Absent = off. */
   autoMemoryEnabled?: () => Promise<boolean>;
+  /** DM episode lull timers (#1213); tests inject one to fire them. Default setTimeout. */
+  setTimer?: (fn: () => void, ms: number) => () => void;
   conversations: ConversationStore;
   /** The owner's continuable conversations (owner DMs, owner-started live sessions) for the
    * desktop. Omit = nothing catalogued. */
@@ -397,10 +403,8 @@ interface RunActor { id: string; altId?: string; scopeId?: string; name: string 
 const FOLLOW_UP_REPLIED = "Follow-up skipped — you replied, so I'll go with that instead.";
 const FOLLOW_UP_CAPPED = "Follow-up skipped — daily limit reached.";
 
-/** The one-line note after a DM auto-capture: friendly, no fact text, no buttons. */
-export function rememberedLine(name: string): string {
-  return `Got it, ${name.trim() || "friend"} — I'll remember that for next time.`;
-}
+/** Marks a DM turn already handled by remember/forget_memory: context in its episode, never a source. */
+const EXPLICIT_CONTEXT = "[context only — already handled by remember/forget, not a memory source]";
 
 export function buildTeamsBot(deps: TeamsBotDeps): {
   onMessage: (msg: IncomingMessage, fx: BotEffects) => Promise<void>;
@@ -550,37 +554,19 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
   }
 
-  // DM auto-capture (#462): after the reply, the latest typed turn's facts are saved private to
-  // the speaker, with one short "got it" line (no card, no fact text). Captures run one at a time so each
-  // sees what the last one saved; never rejects. ponytail: one chain for every DM; per-speaker
-  // chains if capture latency ever queues up.
-  let captureChain: Promise<void> = Promise.resolve();
-  // `owner` = the owner's own DM: facts keep the model's English category (#648); a member's don't.
-  // No `fx` = no receipt (live steering, #861: a line would interrupt the agent's thread).
-  function captureDm(
-    speakerId: string, speakerName: string, recall: string | string[], transcript: ChatTurn[], projects: Project[], fx: BotEffects | undefined, owner: boolean,
-  ): Promise<void> {
-    return captureChain = captureChain.then(async () => {
-      if (!(await deps.autoMemoryEnabled?.())) return;
-      const { candidates, rejected, failed } = await extractMemories(
-        transcript, await deps.loadMemories(recall, { allSources: owner }), projects, { chat: deps.chat, model: deps.model }, { latestTurn: true, categorize: owner, member: !owner },
-      );
-      // Counts only — a rejected candidate's text may be exactly what validation refused to keep.
-      if (rejected > 0) console.warn(`[memory] DM capture rejected ${rejected} candidate(s)`);
-      if (failed) throw new Error("extraction model call failed");
-      // Re-checked right before the insert: autoMemory switched off during the call wins.
-      if (candidates.length === 0 || !(await deps.autoMemoryEnabled?.())) return;
-      const at = new Date().toISOString();
-      const batch: Memory[] = candidates.map((c) => ({
-        id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, subjectId: speakerId,
-        ...(owner && c.category ? { category: c.category } : {}),
-        ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
-      }));
-      await deps.appendMemories(batch);
-      if (fx) await fx.post(rememberedLine(speakerName));
-    }).catch((err: unknown) => {
-      console.error(`[memory] DM capture failed: ${err instanceof Error ? err.message : String(err)}`);
-    });
+  // DM auto-capture (#462, #1213): a silent episode per (DM, speaker) after a 10-min lull, saved
+  // private to the speaker. No receipt, and onMessage never waits for it.
+  const dmEpisodes = makeDmEpisodes({
+    chat: deps.chat, model: deps.model, loadMemories: deps.loadMemories, appendMemories: deps.appendMemories,
+    loadProjects: deps.loadProjects, autoMemoryEnabled: deps.autoMemoryEnabled, ...(deps.setTimer ? { setTimer: deps.setTimer } : {}),
+    onError: (err) => console.error(`[memory] DM capture failed: ${err instanceof Error ? err.message : String(err)}`),
+    onSaved: () => { void deps.dream?.({ chat: deps.chat, model: deps.model }); },
+  });
+  // Before a delete: the actor's and each row's owner's DM episodes may no longer write these back
+  // (an owner forgetting a member's fact must stop the member's buffered episode too).
+  function forgetInEpisodes(actorId: string, rows: Memory[]): void {
+    const texts = rows.map((m) => m.text);
+    for (const id of new Set([actorId, ...rows.flatMap((m) => m.subjectId ?? [])])) dmEpisodes.forgot(id, texts);
   }
   // Each live session's last steer and last turn result (#857), in the order they happened, so a
   // steer that answers the agent's question is captured with that question as non-citable
@@ -2077,20 +2063,23 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // Forget button on a remembered card (no longer posted; old cards in chat history still work). The id rides the button itself and delete is
   // idempotent, so no proposal store: a second tap (or a stale card) just says so.
   // A member forgets only their own private facts; the owner (`subject` undefined) forgets any.
-  async function handleForget(memoryId: string | undefined, actor: string, subject: string | undefined, fx: BotEffects): Promise<void> {
+  async function handleForget(memoryId: string | undefined, actor: string, actorId: string, subject: string | undefined, fx: BotEffects): Promise<void> {
     if (!memoryId) return;
-    const text = (await deps.loadMemories()).find((m) => m.id === memoryId)?.text;
+    const row = (await deps.loadMemories()).find((m) => m.id === memoryId);
+    const text = row?.text;
+    forgetInEpisodes(actorId, row ? [row] : []); // before the delete, as forget_memory
     const gone = await deps.deleteMemories([memoryId], subject);
     if (gone.length > 0) await fx.post(`Forgot (by ${actor}): ${text ?? "that fact"}`);
     else await fx.post(text === undefined ? "Already forgotten." : "Only the owner can forget shared facts or another member's.");
   }
 
   // Share button on a private remembered card. Same id-in-the-button, no-proposal-store shape as
-  // Forget; the SQL only flips the tapper's own private row, so the owner gets no bypass either.
+  // Forget; the SQL only flips the tapper's own private row, so the owner gets no bypass over a
+  // member's either. The owner's own rows are `OWNER_SUBJECT` or (legacy) their platform ids.
   // The reply text comes from the stored row, never the card payload.
-  async function handleShare(memoryId: string | undefined, actor: string, actorId: string, fx: BotEffects): Promise<void> {
+  async function handleShare(memoryId: string | undefined, actor: string, actorIds: readonly string[], fx: BotEffects): Promise<void> {
     if (!memoryId) return;
-    if (await deps.shareMemory(memoryId, actorId) === 0) {
+    if (await deps.shareMemory(memoryId, actorIds) === 0) {
       await fx.post("Nothing changed — already shared or forgotten.");
       return;
     }
@@ -2335,6 +2324,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
     if (cmd === "new") {
       if (!(await permitted("fresh", "start a fresh conversation"))) return true;
+      // A pending DM episode is written now, before either branch below (never awaited).
+      dmEpisodes.end(conv);
       // Ends this conversation's task grant even where the history doesn't reset (the owner's DM),
       // and counts the reset there too, so a run confirmed before it can't grant once it settles.
       const held = grants.get(conv);
@@ -2595,8 +2586,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // Set once the message reaches converse(); the finally reports the turn's end.
       let turnId: string | undefined;
       let turnFailed = false;
-      // DM auto-capture runs beside the rest of the turn; the finally awaits it because Teams'
-      // postCard rides this turn's context, which dies when onMessage returns.
+      // A channel live-steering capture, awaited by the finally (DM capture is a lull episode instead).
       let capture: Promise<void> | undefined;
       // Any addressed message ends the lull wait and drops an in-flight chime-in here.
       chimeIn?.cancel(msg.conversationId);
@@ -2649,16 +2639,20 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             return;
           }
           // What the owner types to an agent is their own words too (a co-driver's steering is
-          // never captured), scoped by where it was typed (#861): a DM saves private like an owner
-          // DM turn; a channel or thread saves shared under that channel's memory switch and caps.
+          // never captured), scoped by where it was typed (#861): a DM joins the owner's DM episode
+          // (#1213: the agent's last result as context; the previous steer is already buffered); a
+          // channel or thread saves shared under that channel's memory switch and caps.
           // No receipt card either way — the row shows up in the next digest.
           const steered = msg.typedText ?? msg.text;
           if (speakerRole(msg).role === "owner" && steered.trim()) {
             const transcript: ChatTurn[] = [...context, { role: "user", content: steered, source: "typed" }];
             if (msg.direct) {
-              capture = captureDm(
-                msg.fromId, msg.fromName, [msg.fromId, ...(await deps.ownerSubjectIds?.() ?? [])], transcript, await deps.loadProjects(), undefined, true,
-              );
+              if (await deps.autoMemoryEnabled?.()) {
+                dmEpisodes.add({
+                  conversationId: conv, speakerId: msg.fromId, owner: true, recall: [msg.fromId, OWNER_SUBJECT, ...(await deps.ownerSubjectIds?.() ?? [])],
+                  turns: transcript.filter((t) => t.role !== "user" || t.source === "typed"),
+                });
+              }
             } else if (msg.scopeId && channelCapture) {
               capture = channelCapture.steer(msg.scopeId, msg.channelName, transcript, await deps.loadProjects());
             }
@@ -2695,7 +2689,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // channel is recalled in that channel and in the owner's DMs only — never in another
         // channel or a member's DM.
         const recall = !msg.direct ? null
-          : isOwner ? [msg.fromId, ...(await deps.ownerSubjectIds?.() ?? [])] : msg.fromId;
+          : isOwner ? [msg.fromId, OWNER_SUBJECT, ...(await deps.ownerSubjectIds?.() ?? [])] : msg.fromId;
         const recallScope = msg.direct ? { allSources: isOwner }
           : msg.scopeId ? { source: `${deps.chatter?.surface ?? ""}:${msg.scopeId}` } : {};
         const [skills, projects, persona, memories, modelMemory, todoRoutines] = await Promise.all([
@@ -2766,8 +2760,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // Sending by name: the owner's real DM only — never a shared chat, a member's DM or a targeted pick.
         const sendHere = ownerDm && deps.send !== undefined && deps.cards.sendCard !== undefined;
         const memoryTools = makeMemoryTools({
-          append: deps.appendMemories, forget: (ids) => deps.deleteMemories(ids, isOwner ? undefined : msg.fromId),
-          memories, projects, latestUserText: typed, ...(scope === "private" ? { subjectId: msg.fromId } : {}),
+          append: deps.appendMemories,
+          // Before the delete (#1213): no queued DM episode may write the fact back while it, or the
+          // reply after it, is awaited; the texts become the buffered episode's already-known list.
+          forget: (ids) => {
+            forgetInEpisodes(msg.fromId, memories.filter((m) => ids.includes(m.id)));
+            return deps.deleteMemories(ids, isOwner ? undefined : msg.fromId);
+          },
+          // The owner's private saves are `OWNER_SUBJECT` (#1215), deduped across their legacy ids too.
+          memories, projects, latestUserText: typed,
+          ...(scope === "private" ? { subjectId: isOwner ? OWNER_SUBJECT : msg.fromId } : {}),
+          ...(isOwner ? { dedupeSubjectIds: [OWNER_SUBJECT, msg.fromId, ...(Array.isArray(recall) ? recall : [])] } : {}),
           categorize: ownerDm,
           classifier: { chat: deps.chat, model: deps.model },
         });
@@ -2835,10 +2838,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         };
         // Seeds are the owner's (#1157): their own 1:1 only; an unreadable list = none.
         const seeds = ownerDm ? await deps.seeds?.().catch(() => []) ?? [] : [];
+        // Seeds this turn planted or reworded, for the DM episode (#1213); a refused plant isn't one.
+        const planted: string[] = [];
+        const plantSeed = deps.plantSeed && (async (seed: { topicKey: string; text: string }): Promise<PlantOutcome | "off"> => {
+          const out = await deps.plantSeed!(seed);
+          if (out !== "off" && !("full" in out)) planted.push("added" in out ? out.added.text : out.updated.text);
+          return out;
+        });
         const result = await converse({
           ...converseBase,
           seeds,
-          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && deps.plantSeed ? [plantSeedTool(deps.plantSeed)] : [])],
+          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),
@@ -2879,11 +2889,24 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           }
         };
         await deliverImages();
-        // An explicit remember gets no receipt: the reply itself already says so.
-        // Only the speaker's typed words are citable (never an audio transcript); a turn that
-        // already remembered or forgot something explicitly is left alone.
-        if (msg.direct && canMemory && !turnFailed && typed.trim() && memoryTools.remembered.length === 0 && memoryTools.forgotten.length === 0) {
-          capture = captureDm(msg.fromId, msg.fromName, recall ?? msg.fromId, [...history, { role: "user", content: typed, source: "typed" }], projects, fx, ownerDm);
+        // DM auto-capture (#1213): the turn joins the speaker's episode, written after a lull. Only
+        // the speaker's typed words are citable (never an audio transcript); a turn that remembered
+        // or forgot something explicitly rides as context, and what it forgot is never re-saved.
+        // What this turn already tracks (a reminder set, a Seed planted) rides as Bean's line, so
+        // the episode doesn't save it again as a plan.
+        if (msg.direct && canMemory && !turnFailed && typed.trim() && await deps.autoMemoryEnabled?.()) {
+          const explicit = memoryTools.remembered.length > 0 || memoryTools.forgotten.length > 0;
+          dmEpisodes.add({
+            conversationId: msg.conversationId, speakerId: msg.fromId, owner: ownerDm, recall: recall ?? msg.fromId,
+            turns: [
+              explicit
+                ? { role: "user", content: `${EXPLICIT_CONTEXT} ${typed}` }
+                : { role: "user", content: typed, source: "typed" },
+              ...(reply ? [{ role: "assistant" as const, content: reply }] : []),
+              ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: `[reminder set for ${r.at}: ${r.text}]` })),
+              ...planted.map((text): ChatTurn => ({ role: "assistant", content: `[seed planted: ${text}]` })),
+            ],
+          });
         }
         for (const r of reminderTools?.set ?? []) {
           if (deps.cards.reminderCard) await fx.postCard(deps.cards.reminderCard({ reminderId: r.id, text: r.text, at: r.at }));
@@ -3110,12 +3133,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "forget-memory") {
         // proposalId carries the memory id here (the surfaces' generic id slot).
-        await handleForget(proposalId, action.fromName, role === "owner" ? undefined : action.fromId, fx);
+        await handleForget(proposalId, action.fromName, action.fromId, role === "owner" ? undefined : action.fromId, fx);
         return;
       }
       if (beanAction === "share-memory") {
         // proposalId carries the memory id here (the surfaces' generic id slot).
-        await handleShare(proposalId, action.fromName, action.fromId, fx);
+        await handleShare(proposalId, action.fromName, role === "owner"
+          ? [OWNER_SUBJECT, action.fromId, ...(action.fromAltId ? [action.fromAltId] : [])] : [action.fromId], fx);
         return;
       }
       if (beanAction === "cancel-reminder") {
