@@ -558,6 +558,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     loadProjects: deps.loadProjects, autoMemoryEnabled: deps.autoMemoryEnabled, ...(deps.setTimer ? { setTimer: deps.setTimer } : {}),
     onError: (err) => console.error(`[memory] DM capture failed: ${err instanceof Error ? err.message : String(err)}`),
   });
+  // Before a delete: the actor's and each row's owner's DM episodes may no longer write these back
+  // (an owner forgetting a member's fact must stop the member's buffered episode too).
+  function forgetInEpisodes(actorId: string, rows: Memory[]): void {
+    const texts = rows.map((m) => m.text);
+    for (const id of new Set([actorId, ...rows.flatMap((m) => m.subjectId ?? [])])) dmEpisodes.forgot(id, texts);
+  }
   // Each live session's last steer and last turn result (#857), in the order they happened, so a
   // steer that answers the agent's question is captured with that question as non-citable
   // context. Tagged with the session's run id: an earlier session's turns never reach a new one's.
@@ -2055,8 +2061,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // A member forgets only their own private facts; the owner (`subject` undefined) forgets any.
   async function handleForget(memoryId: string | undefined, actor: string, actorId: string, subject: string | undefined, fx: BotEffects): Promise<void> {
     if (!memoryId) return;
-    const text = (await deps.loadMemories()).find((m) => m.id === memoryId)?.text;
-    dmEpisodes.forgot(actorId, text === undefined ? [] : [text]); // before the delete, as forget_memory
+    const row = (await deps.loadMemories()).find((m) => m.id === memoryId);
+    const text = row?.text;
+    forgetInEpisodes(actorId, row ? [row] : []); // before the delete, as forget_memory
     const gone = await deps.deleteMemories([memoryId], subject);
     if (gone.length > 0) await fx.post(`Forgot (by ${actor}): ${text ?? "that fact"}`);
     else await fx.post(text === undefined ? "Already forgotten." : "Only the owner can forget shared facts or another member's.");
@@ -2752,7 +2759,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           // Before the delete (#1213): no queued DM episode may write the fact back while it, or the
           // reply after it, is awaited; the texts become the buffered episode's already-known list.
           forget: (ids) => {
-            dmEpisodes.forgot(msg.fromId, memories.filter((m) => ids.includes(m.id)).map((m) => m.text));
+            forgetInEpisodes(msg.fromId, memories.filter((m) => ids.includes(m.id)));
             return deps.deleteMemories(ids, isOwner ? undefined : msg.fromId);
           },
           memories, projects, latestUserText: typed, ...(scope === "private" ? { subjectId: msg.fromId } : {}),

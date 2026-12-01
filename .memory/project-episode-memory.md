@@ -26,7 +26,7 @@ without asking.
   previous hour ride as non-citable context; the shared `main` log is never re-read as citable.
   A turn that used `remember`/`forget_memory` rides as context, prefixed `[context only — …]` so
   the model doesn't cite it. A forget (the tool's `forget` dep or the legacy Forget button) calls
-  `forgot()` *before* the delete: it drops that speaker's episode already queued or in flight (a
+  `forgot()` *before* the delete, for the actor and each deleted row's `subjectId`: it drops their episodes already queued or in flight (a
   detached episode can't learn of it in time) and adds the texts to the buffered episode's
   already-known list (as desktop `w.forgotten`). Don't move it after the delete or after `converse()`
   — a queued episode writes the fact back while the reply is awaited. `autoMemory` is checked when a turn is

@@ -2979,6 +2979,24 @@ test("forget_memory drops a DM episode already in flight before the reply is awa
   expect(await h.loadMemories(h.file)).toEqual([]);
 });
 
+test("the owner's Forget tap on a member's fact stops that member's buffered DM episode re-saving it (#1213 review)", async () => {
+  const h = await household();
+  h.deps.autoMemoryEnabled = async () => true;
+  const { appendMemories } = await import("../src/memory/store.js");
+  await appendMemories(h.file, [{ id: "mias", text: "mia likes oat milk", subjectId: "mia", createdAt: "2026-01-01T00:00:00.000Z" }]);
+  const inner = h.deps.chat;
+  h.deps.chat = async (a) => String(a.messages.at(-1)?.content ?? "").includes("--- new ---")
+    ? { content: "", toolCalls: [{ name: "remember", args: { text: "mia likes oat milk" } }] }
+    : inner(a);
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("mia", true, "oat milk in mine, please"), fx());
+  const tap = fx();
+  await bot.onCardAction({ conversationId: "dm-u1", fromId: "u1", fromName: "Scen", value: { beanAction: "forget-memory", proposalId: "mias" } }, tap);
+  expect(tap.posted).toEqual(["Forgot (by Scen): mia likes oat milk"]);
+  await h.lull();
+  expect(await h.loadMemories(h.file)).toEqual([]);
+});
+
 test("/new writes a pending DM episode at once, in a member's DM and the owner's main DM (#1213)", async () => {
   const h = await household();
   h.deps.autoMemoryEnabled = async () => true;
