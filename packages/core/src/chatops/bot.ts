@@ -14,11 +14,12 @@ import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, hasEnded, isArchived, isExpired, todoRunHint, untilLabel, type Routine,
+  chatRoutineProblem, draftNames, hasEnded, isArchived, todoRunHint, type Routine,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
 import { plantSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
+import { setSproutEnabled, setSproutEnabledTool } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
 import type { SproutTriggerClient } from "./sprout-bridge.js";
@@ -1941,17 +1942,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const disabled = new Set(skills.filter((s) => s.enabled === false).map((s) => s.name));
       return routineListText(all, projects, new Set(skills.map((s) => s.name)), undefined, r.sprouts !== undefined, disabled);
     }
-    // Exact name, else a unique case-insensitive match (phones capitalize the first letter).
-    const loose = all.filter((x) => x.name.toLowerCase() === c.name.toLowerCase());
-    const target = all.find((x) => x.name === c.name) ?? (loose.length === 1 ? loose[0] : undefined);
-    if (!target) return `No sprout named "${c.name}". Say \`sprouts\` to list them.`;
-    const on = c.kind === "enable";
-    if (target.enabled === on) return `"${target.name}" is already ${on ? "on" : "off"}.`;
-    const next = { ...target, enabled: on };
-    // Past its end it would only expire again on the next tick: a later end is set on the desktop.
-    if (on && isExpired(next, nowT)) return `"${target.name}" ended ${untilLabel(target.until)} — give it a later end date on the desktop to turn it back on.`;
-    await r.save(next);
-    return on ? `Turned "${target.name}" on. ${todoRunHint(next, nowT)}`.trim() : `Turned "${target.name}" off.`;
+    const res = await setSproutEnabled(all, c.name, c.kind === "enable", r.save, nowT);
+    return res.outcome === "missing" ? `${res.text} Say \`sprouts\` to list them.` : res.text;
   }
 
   async function handleRoutineAction(
@@ -2862,10 +2854,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           if (out !== "off" && !("full" in out)) planted.push("added" in out ? out.added.text : out.updated.text);
           return out;
         });
+        // Pause/resume by asking (#1234): the owner's own 1:1 only, like plant_seed — never a channel or a member.
+        const switchTool = ownerDm && deps.routines
+          ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save })
+          : undefined;
         const result = await converse({
           ...converseBase,
           seeds,
-          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : [])],
+          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []), ...(switchTool ? [switchTool] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

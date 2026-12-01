@@ -535,7 +535,8 @@ function proposeSproutRunTool(sprouts: SproutCatalogEntry[]): ToolSpec {
 // One JSON-string argument: the routine shape is too deep for a reliable nested tool schema, and
 // converse() validates it with the store's own validator anyway. Stable per chat (prefix caching):
 // only the sprout names (and the archived set) may change it, never the clock.
-function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
+// `toggle` = set_sprout_enabled rides this turn (#1234: Home and the owner's 1:1 DMs).
+function proposeRoutineTool(a: RoutineAuthoring, toggle = false): ToolSpec {
   const people = a.recipients.map((p) => `${p.name} (${p.id})`).join(", ");
   const desktop = a.transport === "desktop";
   const discord = a.transport === "discord";
@@ -582,7 +583,10 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
       '"done" tells the owner and ends the sprout, "quiet" ends that check without a message. Ongoing monitoring ' +
       '("keep an eye on X", "follow news/updates about Y") never ends on a find: route {"paths": [{"when": "update", ' +
       '"goto": "end"}, {"when": "nothing", "goto": "quiet"}]} ("end" reports that run and keeps watching), with no ' +
-      '"done" path. For a cron web monitor, have its step look only at what was published or updated within its ' +
+      '"done" path. A finite watch that also reports progress along the way (a package until it\'s delivered, an ' +
+      'application until it\'s decided) routes three ways: {"paths": [{"when": "delivered", "goto": "done"}, ' +
+      '{"when": "update", "goto": "end"}, {"when": "nothing", "goto": "quiet"}]} — so it stops once the goal is reached ' +
+      'instead of running on to its end date. For a cron web monitor, have its step look only at what was published or updated within its ' +
       "cadence (the last 24 hours for a daily cron, the last 7 days for a weekly one) — that narrows each check but " +
       "doesn't remember what was already reported" + (allowHome ? "; feedBrain Seeds carry that across runs" : "") +
       ". Watch a feed when the " +
@@ -604,7 +608,8 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
       (live.length > 0 ? `Existing sprouts: ${live.join(", ")}. ` : "") +
       (live.length > 0
         ? "Never call this tool just to switch an existing sprout on or off. " +
-          (desktop ? "Tell the owner to use its switch in the Sprouts panel. "
+          (toggle ? "To pause or resume one, call set_sprout_enabled. "
+            : desktop ? "Tell the owner to ask you in Home to pause or resume it. "
             : "Tell the owner to send `disable <exact name>` or `enable <exact name>` here, using the name as listed. ")
         : "") +
       (archived.length > 0 ? `Archived sprouts (reusing a name replaces it): ${archived.join(", ")}. ` : "") +
@@ -1025,7 +1030,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ...(noteArchiveAvailable ? [PROPOSE_NOTE_ARCHIVE] : []),
     ...(todoRoutines.length > 0 ? [proposeTodoTool(todoRoutines)] : []),
     ...(sproutCatalog.length > 0 ? [proposeSproutRunTool(sproutCatalog)] : []),
-    ...(routineAuthoring ? [proposeRoutineTool(routineAuthoring)] : []),
+    ...(routineAuthoring ? [proposeRoutineTool(routineAuthoring, actions.some((a) => a.spec.name === "set_sprout_enabled"))] : []),
     ...(sendAvailable ? [PROPOSE_SEND] : []),
     ...actions.map((a) => a.spec),
   ];

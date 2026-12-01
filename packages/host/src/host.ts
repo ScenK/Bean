@@ -533,6 +533,9 @@ export async function createHost(deps: HostDeps) {
     getModel: runtime.getModel,
     actions: actionTools,
     remindersFile: remindersFile(dir),
+    // set_sprout_enabled (#1234): Home only, through the Sprouts panel's own save (per-sprout lane, restore rules).
+    sproutSwitch: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
+      ? (r) => handlers.routines.save(r) : undefined),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
     // A live CLI is enabled and this chat could open a session now (#478, cap #517).

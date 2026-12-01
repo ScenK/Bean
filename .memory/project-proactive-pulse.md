@@ -95,3 +95,8 @@
   raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
   Legacy `sinks.home` and bare owner-DM chat sinks still load (shape-only validation) but no longer
   fold: Needs fixing until removed ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)).
+- Pause nudge (#1234): still `tools: []`. `sproutBlock` tags an enabled sprout `(running until <until>`
+  / `, no end date` / `, past its end <until>` `; ends itself when found | no done route)`; `PULSE_SYSTEM`
+  asks the model, when it marks a sprout's Seed done and that sprout still runs without a done route
+  (or looks finished), to ask once in `post` whether to pause it by name — the owner then says so in
+  Home / their DM, where `set_sprout_enabled` does it (see project-routines).

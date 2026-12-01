@@ -1281,10 +1281,30 @@ describe("propose_routine", () => {
     await conv({ latestUserText: "x", deps, routineAuthoring: authoring });
     await conv({ latestUserText: "x", deps, routineAuthoring: { transport: "desktop", existing: ["morning"], recipients: [] } });
     await conv({ latestUserText: "x", deps, routineAuthoring: { ...authoring, existing: [] } });
+    const toggle: ActionTool = { spec: { name: "set_sprout_enabled", description: "", parameters: {} }, run: async () => "" };
+    await conv({ latestUserText: "x", deps, routineAuthoring: { transport: "desktop", existing: ["morning"], recipients: [] }, actions: [toggle] });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...authoring, home: true }, actions: [toggle] });
     expect(texts[0]).toContain("`disable <exact name>` or `enable <exact name>`");
-    expect(texts[1]).toContain("Sprouts panel");
+    expect(texts[1]).toContain("ask you in Home to pause or resume");
+    expect(texts[1]).not.toContain("Sprouts panel");
     expect(texts[1]).not.toContain("`disable");
     expect(texts[2]).not.toContain("switch an existing sprout");
+    // Where set_sprout_enabled rides the turn (Home, the owner's 1:1 — #1234), the drafter points at it.
+    for (const t of [texts[3]!, texts[4]!]) {
+      expect(t).toContain("To pause or resume one, call set_sprout_enabled.");
+      expect(t).not.toContain("Sprouts panel");
+      expect(t).not.toContain("`disable");
+    }
+  });
+
+  it("teaches 3-way done/end/quiet routing for a finite watch that reports progress (#1234)", async () => {
+    let text = "";
+    const deps: ConverseDeps = { model: "m", chat: async ({ tools }) => {
+      text = (tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "";
+      return { content: "", toolCalls: [] };
+    } };
+    await conv({ latestUserText: "x", deps, routineAuthoring: authoring });
+    expect(text).toContain('{"when": "delivered", "goto": "done"}, {"when": "update", "goto": "end"}, {"when": "nothing", "goto": "quiet"}');
   });
 
   it("steers bot-blocked or JavaScript pages to a browser-read delegate step on every surface (#1107)", async () => {

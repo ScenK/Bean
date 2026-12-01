@@ -150,6 +150,17 @@ Builder (#402): `cleanEdges` shape-filters `route`; `parseBrief` validates each 
 (gate / next / route) — a bad route is dropped whole, never the step, and a valid route wins over
 a gate/next the model put beside it.
 
+**Pause/resume by asking (#1234).** `set_sprout_enabled({ name, enabled })` (core `sprout-switch.ts`)
+rides typed Home turns (host `chat.ts` `sproutSwitch`, saving through `handlers.routines.save` — lane,
+restore rules) and the owner's 1:1 DM (`ownerDm`, like `plant_seed`; saves via `r.save`) — never a
+channel, admin, member, loopback, skill prompt or routine step. `setSproutEnabled` is the one seam the
+chatops `enable`/`disable` commands share: exact else unique case-insensitive live name, archived =
+gone, idempotent replies, resuming past `until` refused (names the end; no write). Names are an enum
+of `draftNames().live` (no tool when empty); the run re-loads the file. Pause keeps `until` + todos;
+a running execution finishes. Desktop tracks `[sprout paused|resumed: <name>]`. With the tool on the
+turn, `propose_routine` says "call set_sprout_enabled"; other desktop chats say "ask in Home";
+channels keep `enable`/`disable`. Finite watches that report progress draft 3-way:
+`delivered`→`done` / `update`→`end` / `nothing`→`quiet`.
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in
 `describeGroupErrors`; turns on graph mode). The runner starts every member at once on ONE frozen
 prior block (the group's own earlier attempts left out) and one feedback string, awaits all, and

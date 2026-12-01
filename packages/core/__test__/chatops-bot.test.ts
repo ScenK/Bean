@@ -3613,6 +3613,30 @@ describe("owner routines from chat (#285)", () => {
     expect(h.offered).toEqual([]); // commands never reach the model
   });
 
+  test("set_sprout_enabled (#1234) is offered in the owner's 1:1 only and pauses through r.save", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine) }]);
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      return names.includes("set_sprout_enabled")
+        ? { content: "", toolCalls: [{ id: "1", name: "set_sprout_enabled", args: { name: "mia-summary", enabled: false } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    await bot.onMessage({ ...msg, scopeId: "s1", text: "stop the mia summary" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...msg, fromId: "mia", fromName: "Mia", direct: true, text: "stop the mia summary" }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: "stop the mia summary" }, fx()); // an admin
+    expect(h.offered.every((n) => !n.includes("set_sprout_enabled"))).toBe(true);
+    expect(h.store[0]?.enabled).toBe(true);
+    await bot.onMessage({ ...msg, direct: true, text: "stop the mia summary" }, fx());
+    expect(h.offered.at(-1)).toContain("set_sprout_enabled");
+    expect(results).toEqual(['Paused "mia-summary" — no new runs until it\'s resumed; a run already going finishes.']);
+    expect(h.store[0]?.enabled).toBe(false);
+  });
+
   test("archived sprouts are gone from the list and enable; an ended one past its until isn't turned back on (#980)", async () => {
     const h = setup(routineJson, [
       { ...(routineJson as Routine), enabled: false, until: "2020-01-01" },
@@ -3625,7 +3649,7 @@ describe("owner routines from chat (#285)", () => {
     await h.bot.onMessage({ ...msg, text: "enable mia-summary" }, effects);
     expect(effects.posted.at(-1)).toMatch(/No sprout named "mia-summary"/);
     await h.bot.onMessage({ ...msg, text: "enable ended" }, effects);
-    expect(effects.posted.at(-1)).toMatch(/"ended" ended .* later end date on the desktop/);
+    expect(effects.posted.at(-1)).toMatch(/"ended" ended .* later end date/);
     expect(h.store.map((r) => r.enabled)).toEqual([false, false]);
   });
 
