@@ -5,8 +5,9 @@
 Routines: cron-scheduled (or watch-triggered — see project-watch-triggers.md) multi-step automations. Definitions in `~/.bean/routines/<name>.json`
 (panel-edited, hand-editable), runtime state + capped history in `~/.bean/routines/.state.json`.
 Core: `cron.ts` (own 5-field parser — no dep), `routine-store.ts`, `routine-runner.ts` (pure,
-DI'd; chat steps get act-now tools incl. `save_note`, NO propose_* — routine runs are
-pre-authorized by saving the routine), `outbox.ts`. Core: `routine-scheduler.ts` (30s tick,
+DI'd; chat steps get only `fetch_url` + `save_note`, NO propose_* — routine runs are
+pre-authorized by saving the routine; no reminders/`retrieve_note`/system control either, since
+unattended steps read untrusted content (#1237)), `outbox.ts`. Core: `routine-scheduler.ts` (30s tick,
 per-routine live-run count — a running cron sprout is skipped, a running watch still polls and may
 fill free maxParallel slots, a watch polls once right after each run; due sprouts start together;
 `appendRunRecord` keeps `lastRun` monotonic and attempt pruning waits for the last live sibling;
