@@ -51,6 +51,11 @@ ActionTool shape, keeping IO pure/DI in core.
 `routineTools()` (#1237): unattended steps read untrusted pages/feeds/mail, so reminders,
 `retrieve_note` and system control stay desktop-chat only. No per-sprout opt-in until a real sprout needs one.
 
+**Desktop `cancel_reminder` (#1233)** is deliberately *not* in `buildActionTools`: that list is shared
+with routine chat steps, which read untrusted pages. `chat.ts` builds it from `deps.remindersFile` on
+`source === "typed"` turns only (like `plant_seed`), and tracks `[reminder cancelled: <text>]`. A
+destructive or owner-only desktop tool goes the same way, never into the shared list.
+
 **Web search is not an ActionTool.** It's the provider's built-in tool, passed as
 `webSearch: true` on `ConverseDeps["chat"]` (not in `tools: ToolSpec[]`) and appended as
 `{ type: "web_search" }` by `openai-chat.ts`. OpenAI runs it inside the same response, so

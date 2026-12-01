@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { ClientId } from "./shell-ops.js";
+import { cancelReminderTool } from "./action-tools.js";
 
 export interface ChatHandlerDeps {
   loadSkills: (projectDir: string, userDir: string) => Promise<Skill[]>;
@@ -75,6 +76,8 @@ export interface ChatHandlerDeps {
   seeds?: (mountId: string | undefined) => Promise<MindItem[]>;
   /** The plant_seed tool for this chat (mount) (#1172): Home only; offered on typed turns. */
   seedTool?: (mountId: string | undefined) => ActionTool | undefined;
+  /** Enables cancel_reminder (#1233) over this file: typed turns only — never a loopback, skill prompt or routine step. */
+  remindersFile?: string;
   /** Mirrors a Home turn newly on the main log into every reachable owner DM (#1186): core
    * `sinkRecipients` (0 / absent = not reachable) and this core's own outbox. */
   mirror?: HomeMirror;
@@ -194,7 +197,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTool = req.source === "typed" ? deps.seedTool?.(mountId) : undefined;
-    const track = (t: ActionTool): ActionTool => (t.spec.name !== "set_reminder" && t.spec.name !== "plant_seed" ? t : {
+    const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
+    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "cancel_reminder"].includes(t.spec.name) ? t : {
       ...t,
       run: async (args, ctx) => {
         const out = await t.run(args, ctx);
@@ -202,10 +206,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
         const seed = /^(?:seed planted|existing seed reworded): (.*)$/s.exec(out)?.[1];
         if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
+        const cancelled = /^reminder cancelled: (.*)$/s.exec(out)?.[1];
+        if (t.spec.name === "cancel_reminder" && cancelled) tracked?.push(`[reminder cancelled: ${cancelled}]`);
         return out;
       },
     });
-    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [track(seedTool)] : [])];
+    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [track(seedTool)] : []), ...(cancelTool ? [track(cancelTool)] : [])];
     const log = deps.mainLog?.(mountId);
     let history: ChatTurn[];
     let gapMarker: string | undefined;

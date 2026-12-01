@@ -532,6 +532,7 @@ export async function createHost(deps: HostDeps) {
     rankByMeaning: runtime.rankByMeaning,
     getModel: runtime.getModel,
     actions: actionTools,
+    remindersFile: remindersFile(dir),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
     // A live CLI is enabled and this chat could open a session now (#478, cap #517).
