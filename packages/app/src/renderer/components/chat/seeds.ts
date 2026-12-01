@@ -1,11 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
 import type { MindItem } from "@bean/core";
 
-// Seeds in Home (#1159): Bean's own working list, read through the local-only `listSeeds`. One store
+// Seeds in Home (#1159): Bean's own working list, read through `listSeeds` (a remote core too, #1235). One store
 // per window, shared by the Home header chip/popover and the sidebar's Home row. No push protocol:
 // it's re-read on Home open, window focus, and after Home drains a post.
 
-/** `enabled` = the dial isn't off and the core answered (a remote core can't list seeds: hidden).
+/** `enabled` = the dial isn't off and the core answered (a failed read hides Seeds).
  * `planting` = the sprouts opted in to plant seeds (`feedBrain`), so the empty state stops asking. */
 export interface SeedsView { enabled: boolean; items: MindItem[]; planting: string[] }
 

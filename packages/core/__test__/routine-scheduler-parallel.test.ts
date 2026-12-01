@@ -67,6 +67,24 @@ async function drain(runs: ReturnType<typeof gatedRuns>, done: Promise<unknown>)
 }
 
 describe("maxParallel workers", () => {
+  it("pausing mid-drain (#1234) lets the admitted runs finish but claims no more; a run by hand on a paused sprout still drains", async () => {
+    const runs = gatedRuns();
+    const queue = ["1", "2", "3", "4", "5"].map((id) => todo(id));
+    let current = cronQueue({ maxParallel: 2 });
+    const t = setup(current, queue, { runRoutine: runs.runRoutine, loadRoutines: async () => [current] });
+    const tick = t.sched.tick();
+    await vi.waitFor(() => expect(runs.openIds()).toHaveLength(2));
+    current = { ...current, enabled: false };
+    await drain(runs, tick);
+    expect(runs.started.sort()).toEqual(["1", "2"]);
+    expect(queue.map((q) => q.id)).toEqual(["3", "4", "5"]);
+    // Run now on the paused sprout: admitted off, so pausing isn't news to it — it drains the rest.
+    const byHand = t.sched.runNow("q");
+    await drain(runs, byHand);
+    expect(runs.started.sort()).toEqual(["1", "2", "3", "4", "5"]);
+    t.sched.stop();
+  });
+
   it.each(["cron fire", "watch tick"])("a %s runs 3 of 5 todos at once and refills until the queue is empty; each todo is its own run", async (kind) => {
     const runs = gatedRuns();
     const queue = ["1", "2", "3", "4", "5"].map((id) => todo(id));

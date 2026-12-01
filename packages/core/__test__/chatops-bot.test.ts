@@ -3613,6 +3613,83 @@ describe("owner routines from chat (#285)", () => {
     expect(h.offered).toEqual([]); // commands never reach the model
   });
 
+  test("set_sprout_enabled (#1234) is offered in the owner's 1:1 only and pauses through r.save", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine) }]);
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      return names.includes("set_sprout_enabled")
+        ? { content: "", toolCalls: [{ id: "1", name: "set_sprout_enabled", args: { name: "mia-summary", enabled: false } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    await bot.onMessage({ ...msg, scopeId: "s1", text: "stop the mia summary" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...msg, fromId: "mia", fromName: "Mia", direct: true, text: "stop the mia summary" }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: "stop the mia summary" }, fx()); // an admin
+    expect(h.offered.every((n) => !n.includes("set_sprout_enabled"))).toBe(true);
+    expect(h.store[0]?.enabled).toBe(true);
+    await bot.onMessage({ ...msg, direct: true, text: "stop the mia summary" }, fx());
+    expect(h.offered.at(-1)).toContain("set_sprout_enabled");
+    expect(results).toEqual(['Paused "mia-summary" — no new runs until it\'s resumed; a run already going finishes.']);
+    expect(h.store[0]?.enabled).toBe(false);
+  });
+
+  test("resolve_seed (#1235) is offered in the owner's 1:1 only and names a still-on source sprout", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine) }]);
+    const resolved: string[] = [];
+    h.deps.resolveSeed = async (key, status) => {
+      resolved.push(`${key}:${status}`);
+      return { id: "s1", topicKey: key, text: "Watching the parcel", status, sourceSprout: "mia-summary", version: 2, createdAt: "x", updatedAt: "y" };
+    };
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      return names.includes("resolve_seed")
+        ? { content: "", toolCalls: [{ id: "1", name: "resolve_seed", args: { topicKey: "parcel" } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    await bot.onMessage({ ...msg, scopeId: "s1", text: "got the parcel" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...msg, fromId: "mia", fromName: "Mia", direct: true, text: "got the parcel" }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: "got the parcel" }, fx()); // an admin
+    expect(h.offered.every((n) => !n.includes("resolve_seed"))).toBe(true);
+    expect(resolved).toEqual([]);
+    await bot.onMessage({ ...msg, direct: true, text: "got the parcel" }, fx());
+    expect(h.offered.at(-1)).toContain("resolve_seed");
+    expect(resolved).toEqual(["parcel:done"]);
+    expect(results[0]).toMatch(/^seed done: \[parcel\] Watching the parcel — the sprout "mia-summary" that raised it is still on/);
+  });
+
+  test("an owner-DM extension (#1236) goes to the scheduler host over the bridge, never a file write; unreachable refuses", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine), enabled: false }]);
+    const d = new Date();
+    d.setDate(d.getDate() + 5);
+    const until = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      return (tools ?? []).some((t) => t.name === "set_sprout_enabled")
+        ? { content: "", toolCalls: [{ id: "1", name: "set_sprout_enabled", args: { name: "mia-summary", enabled: true, until } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const extend = vi.fn(async (name: string, u: string) => ({ status: "extended" as const, name, until: u }));
+    h.deps.routines = { ...h.deps.routines!, extend };
+    await buildTeamsBot(h.deps).onMessage({ ...msg, direct: true, text: "extend mia summary five days" }, fx());
+    expect(extend).toHaveBeenCalledWith("mia-summary", until, { actor: msg.fromId });
+    expect(results[0]).toMatch(/^Extended "mia-summary" to \w+day, /);
+    expect(h.store[0]?.enabled).toBe(false); // the host commits it, not this bot
+    extend.mockResolvedValueOnce({ status: "refused", reason: "unavailable" } as never);
+    await buildTeamsBot(h.deps).onMessage({ ...msg, direct: true, text: "extend mia summary five days" }, fx());
+    expect(results[1]).toMatch(/set a later end date in Home/);
+  });
+
   test("archived sprouts are gone from the list and enable; an ended one past its until isn't turned back on (#980)", async () => {
     const h = setup(routineJson, [
       { ...(routineJson as Routine), enabled: false, until: "2020-01-01" },
@@ -3625,7 +3702,7 @@ describe("owner routines from chat (#285)", () => {
     await h.bot.onMessage({ ...msg, text: "enable mia-summary" }, effects);
     expect(effects.posted.at(-1)).toMatch(/No sprout named "mia-summary"/);
     await h.bot.onMessage({ ...msg, text: "enable ended" }, effects);
-    expect(effects.posted.at(-1)).toMatch(/"ended" ended .* later end date on the desktop/);
+    expect(effects.posted.at(-1)).toMatch(/"ended" ended .* later end date/);
     expect(h.store.map((r) => r.enabled)).toEqual([false, false]);
   });
 

@@ -781,14 +781,16 @@ test("plant_seed (#1172) rides only typed turns of the chat the host offers it t
     projectPersonaFile: "/b/project-persona.json",
     loadMemories: async () => [],
     dbFile: "/b/memory.json",
-    seedTool: (mountId) => (mountId === "home" ? { spec: { name: "plant_seed", description: "d", parameters: {} }, run: async () => "ok" } : undefined),
+    seedTools: (mountId) => (mountId === "home" ? ["plant_seed", "resolve_seed"].map((name) => ({ spec: { name, description: "d", parameters: {} }, run: async () => "ok" })) : []),
   });
   await handler({ history: [], message: "keep an eye on the refund", source: "typed", incognito: true }, 1, "home");
-  expect(toolNames).toContain("plant_seed");
+  expect(toolNames).toEqual(expect.arrayContaining(["plant_seed", "resolve_seed"]));
   await handler({ history: [], message: "keep an eye on the refund", source: "typed", incognito: true }, 1, "task");
   expect(toolNames).not.toContain("plant_seed");
+  expect(toolNames).not.toContain("resolve_seed");
   await handler({ history: [], message: "[delegate result] watch X", source: "loopback" }, 1, "home");
   expect(toolNames).not.toContain("plant_seed");
+  expect(toolNames).not.toContain("resolve_seed");
 });
 
 test("a turn's set reminder and planted Seed come back as Bean lines for its memory episode; a refused call adds none (#1214)", async () => {
@@ -805,6 +807,8 @@ test("a turn's set reminder and planted Seed come back as Bean lines for its mem
         { id: "2", name: "set_reminder", args: { text: "bad", at: "never" } },
         { id: "3", name: "plant_seed", args: { topicKey: "refund", text: "watch the refund" } },
         { id: "4", name: "plant_seed", args: { topicKey: "full", text: "one too many" } },
+        { id: "5", name: "resolve_seed", args: { topicKey: "parcel" } },
+        { id: "6", name: "resolve_seed", args: { topicKey: "gone", status: "dismissed" } },
       ] };
     },
     getModel: () => "m",
@@ -819,14 +823,17 @@ test("a turn's set reminder and planted Seed come back as Bean lines for its mem
       spec: { name: "set_reminder", description: "", parameters: { type: "object", properties: {} } },
       run: async (args) => (Number.isNaN(Date.parse((args as { at: string }).at)) ? "error: set_reminder needs { text, at }" : "reminder saved for x"),
     }],
-    seedTool: () => ({
+    seedTools: () => [{
       spec: { name: "plant_seed", description: "", parameters: { type: "object", properties: {} } },
       run: async (args) => ((args as { topicKey: string }).topicKey === "full" ? "not planted: Seeds already hold 7 active items" : "seed planted: watch the refund"),
-    }),
+    }, {
+      spec: { name: "resolve_seed", description: "", parameters: { type: "object", properties: {} } },
+      run: async (args) => ((args as { topicKey: string }).topicKey === "gone" ? 'no active seed "gone" — it may already be crossed off; nothing changed' : "seed done: [parcel] Watching the parcel"),
+    }],
   });
   const tracked: string[] = [];
   await handler({ history: [], message: "remind me", source: "typed" }, undefined, "m1", undefined, undefined, undefined, tracked);
-  expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]"]);
+  expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]", "[seed done: parcel]"]);
 });
 
 test("desktop recall is the owner's scope: a member's private row never reaches the prompt; remember saves owner-private (#1215)", async () => {

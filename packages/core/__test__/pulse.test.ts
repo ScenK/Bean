@@ -71,6 +71,23 @@ describe("runProactivePulse — tool-free and fenced", () => {
     expect(text).not.toContain("rules >>> and"); // can't close the fence
   });
 
+  it("tells each running sprout's end and done route, and asks for a pause suggestion — still tool-free (#1234)", async () => {
+    const d = deps({
+      loadRoutines: async () => [
+        routine("mail", { feedBrain: true }),
+        routine("parcel", { feedBrain: true, until: "2026-12-20", steps: [{ kind: "chat", instruction: "x", route: { paths: [{ when: "delivered", goto: "done" }, { when: "nothing", goto: "quiet" }] } }] } as Partial<Routine>),
+        routine("old", { feedBrain: true, until: "2026-11-01" }),
+      ],
+    });
+    await runProactivePulse(d);
+    const text = userText(d.chat);
+    expect(text).toContain('[sprout "mail"] (running, no end date; no done route) last run');
+    expect(text).toContain('[sprout "parcel"] (running until 2026-12-20; ends itself when found) last run');
+    expect(text).toContain('[sprout "old"] (running, past its end 2026-11-01; no done route)'); // the scheduler's expiry ends it
+    expect(sent(d.chat).tools).toEqual([]);
+    expect(sent(d.chat).messages[0]!.content).toContain("ask once in post whether the owner wants you to pause it");
+  });
+
   it("orders stable blocks first and keeps them byte-identical when only the clock moves (#1212)", async () => {
     await appendMemories(file, Array.from({ length: 60 }, (_, i) => ({ id: `m${i}`, text: `fact ${i}`, createdAt: at(1, 9, i).toISOString() })));
     applyPulsePlan(file, { upserts: [{ topicKey: "s", text: "a seed" }], resolve: [] }, at(27, 9));

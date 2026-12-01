@@ -32,8 +32,12 @@ describe("service contract (#807)", () => {
     for (const key of Object.keys(IPC).filter((k) => k.startsWith("routines") && !reads.includes(k))) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(false);
   });
 
-  it("Seeds stay local (#1158) and the dial only takes its four levels", () => {
-    for (const k of ["listSeeds", "resolveSeed", "undoSeed"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
+  it("Seeds reach a remote shell (#1235) and the dial only takes its four levels", () => {
+    for (const k of ["listSeeds", "resolveSeed", "undoSeed"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
+    const remoteOk = (k: string, ...args: unknown[]): boolean => REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
+    expect(remoteOk("resolveSeed", "s1", "dismissed", 3, "wrong")).toBe(true);
+    expect(remoteOk("resolveSeed", "s1", "deleted", 3)).toBe(false);
+    expect(remoteOk("undoSeed", "s1", "3")).toBe(false);
     const ok = (ch: keyof typeof IPC, ...args: unknown[]): boolean => {
       const c = CHANNEL_CONTRACT[ch];
       return c.owner === "core" && c.args.length >= args.length && c.args.every((g, i) => g(args[i]));

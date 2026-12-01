@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  extractPageText, loadReminders, retrieveNoteTool, safeFetch, searchNotes, systemControlTool, updateReminders,
+  cancelReminder, extractPageText, loadReminders, retrieveNoteTool, safeFetch, searchNotes, systemControlTool, updateReminders,
   type ActionTool,
 } from "@bean/core";
 
@@ -87,4 +87,27 @@ export function buildActionTools(deps: { remindersFile: string; dbFile: string; 
  * control stay desktop-chat only (#1237). */
 export function routineTools(actionTools: ActionTool[]): ActionTool[] {
   return actionTools.filter((t) => t.spec.name === "fetch_url");
+}
+
+/** The desktop's cancel_reminder (#1233): kept out of `buildActionTools` because routine chat steps
+ * share that list and read untrusted pages — the chat handler offers it on typed owner turns only. */
+export function cancelReminderTool(remindersFile: string): ActionTool {
+  return {
+    spec: {
+      name: "cancel_reminder",
+      description: "Cancel one of the user's pending reminders by id (from list_reminders).",
+      parameters: {
+        type: "object",
+        properties: { id: { type: "string", description: "the reminder id" } },
+        required: ["id"],
+      },
+    },
+    run: async (args, ctx) => {
+      const { id } = (args ?? {}) as { id?: unknown };
+      if (typeof id !== "string" || !id) return "error: cancel_reminder needs { id }";
+      if (ctx?.signal?.aborted) return "error: turn stopped";
+      const res = await cancelReminder(remindersFile, id);
+      return res.outcome === "cancelled" ? `reminder cancelled: ${res.text ?? id}` : "no such pending reminder (it may have already fired or been cancelled)";
+    },
+  };
 }

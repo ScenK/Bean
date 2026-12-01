@@ -5,7 +5,7 @@ import {
   ConversationStore, appendDelivery, ProposalStore, RunRegistry, parentActivitySink, parentDeskAck, parentSavedSink,
   parseDeskTurn, parseDeskResume, type DeskAckResult, watchCliModels, clisFile, LiveSessionProposalStore,
   LiveSessionRegistry, isLiveCli, findDelegateRun, MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, type ImageAttachment,
-  makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, processParentPort, sproutRunFacts,
+  makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, parentSproutExtend, processParentPort, sproutRunFacts,
   recordDestination, sharedBotDeps, type AmbientLine,
 } from "@bean/core";
 import {
@@ -141,6 +141,8 @@ const bot = buildTeamsBot({
     ...shared.routines,
     // Nobody: `user` sinks are Discord-only, and the owner hears through feedBrain (#1221).
     recipients: async () => [],
+    // Standalone or once the host is gone it refuses (#1236): no raw end-date writes from a bot.
+    extend: parentSproutExtend(),
     // Spawned by the desktop app (its scheduler host): a sprout-run tap asks the app over IPC
     // (#637). A standalone Teams server has no scheduler, so it never offers runs.
     ...(processParentPort.connected() ? {
