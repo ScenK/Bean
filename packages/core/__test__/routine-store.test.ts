@@ -108,15 +108,15 @@ describe("legacy owner-DM and Home sinks (#1221)", () => {
 describe("sinkSaveProblem (#1221)", () => {
   const ctx: SinkPolicyContext = { ownerIds: ["own"], destinations: [] };
   const legacy = routine({ enabled: false, sinks: { chatops: [{ transport: "discord" }] } });
-  it("refuses a new problem, and saving a legacy sprout on, until repaired", () => {
+  it("refuses every save of a legacy sprout until repaired — on, edited while off, or with a new problem", () => {
     expect(sinkSaveProblem(legacy, undefined, ctx)).toMatch(/DM-to-you sink is retired/);
     expect(sinkSaveProblem({ ...legacy, enabled: true }, legacy, ctx)).toMatch(/DM-to-you sink is retired/);
-    expect(sinkSaveProblem({ ...legacy, sinks: { ...legacy.sinks, home: {} } }, legacy, ctx)).toMatch(/Home sink is retired/);
+    expect(sinkSaveProblem({ ...legacy, description: "x" }, legacy, ctx)).toMatch(/DM-to-you sink is retired/);
+    expect(sinkSaveProblem({ ...legacy, sinks: { ...legacy.sinks, home: {} } }, { ...legacy, enabled: true }, ctx)).toMatch(/Home sink is retired/);
   });
-  it("lets a legacy sprout be switched off (or edited while off) with its known problems", () => {
+  it("lets a legacy sprout be switched off with its known problems, and a repaired one save", () => {
     expect(sinkSaveProblem(legacy, { ...legacy, enabled: true }, ctx)).toBeUndefined();
-    expect(sinkSaveProblem({ ...legacy, description: "x" }, legacy, ctx)).toBeUndefined();
-    expect(sinkSaveProblem({ ...legacy, enabled: true, sinks: {} }, legacy, ctx)).toBeUndefined(); // repaired
+    expect(sinkSaveProblem({ ...legacy, enabled: true, sinks: {} }, legacy, ctx)).toBeUndefined();
   });
 });
 

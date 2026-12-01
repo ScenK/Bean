@@ -269,7 +269,8 @@ export async function createHost(deps: HostDeps) {
   sweepDeadRuns(dir);
   // Audit rows those crashed runs left `running` (run-audit.ts).
   reconcileAuditRuns(dir);
-  // User-facing saves (editor, builder, desktop drafts) go through sinkSaveProblem (#1221); internal
+  // User-facing saves (editor, builder, desktop drafts) go through sinkSaveProblem (#1221: refused
+  // until repaired, except switching a legacy sprout off); internal
   // lifecycle writes (scheduler endings/expiry, nameRaw) use saveRoutine and still work on legacy sprouts.
   const saveKnownSinks = async (r: Routine, models?: CliModels[]): Promise<void> => {
     const ctx = { ownerIds: (await loadChatopsOwners(dir)).map((o) => o.ownerId), destinations: listDestinations(db) };

@@ -16,6 +16,10 @@ const openRoutines = async (app: ElectronApplication): Promise<Page> => {
   return win;
 };
 
+/** A sprout's list row by its exact name — Needs fixing lines ("pick it again…") contain other words. */
+const row = (win: Page, name: string) =>
+  win.locator(".bean-routines-row").filter({ has: win.locator(".bean-skills-row-name", { hasText: new RegExp(`^${name}$`) }) });
+
 const sprout = (name: string, chatops: unknown[]): string => JSON.stringify({
   name, enabled: false, cron: "0 6 * * *", steps: [{ kind: "chat", instruction: "check the build" }], sinks: { chatops },
 });
@@ -33,7 +37,7 @@ test("sink destinations: pick by name, save, reopen shows the name; an unknown n
   const app = await launchBean({ HOME: home.homeDir });
   try {
     const win = await openRoutines(app);
-    await win.locator(".bean-routines-row", { hasText: "pick" }).click();
+    await row(win, "pick").click();
     await win.getByRole("button", { name: "+ Add Discord channel" }).click();
     await win.getByLabel("Discord destination").selectOption({ label: "general" });
     // Picking an unnamed conversation names it after its label; the name stays editable.
@@ -48,15 +52,15 @@ test("sink destinations: pick by name, save, reopen shows the name; an unknown n
     await expect.poll(chatops).toEqual([{ transport: "discord", alias: "Team chat" }]);
     expect(listDestinations(dbFile(beanDir)).find((d) => d.conversationId === "c1")?.alias).toBe("Team chat");
     // Naming state stays with its sprout: another sprout's row shows no name field.
-    await win.locator(".bean-routines-row", { hasText: "ghost" }).click();
+    await row(win, "ghost").click();
     await expect(win.getByRole("textbox", { name: "Destination name" })).toHaveCount(0);
 
     await win.reload();
-    await win.locator(".bean-routines-row", { hasText: "pick" }).click();
+    await row(win, "pick").click();
     await expect(win.getByLabel("Discord destination")).toHaveValue("alias:Team chat");
     await expect(win.getByLabel("Discord destination").locator("option:checked")).toHaveText("Team chat");
 
-    await win.locator(".bean-routines-row", { hasText: "ghost" }).click();
+    await row(win, "ghost").click();
     await expect(win.getByLabel("Discord destination").locator("option:checked")).toHaveText("Gone (unknown)");
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect(win.getByText(/"Gone" isn't known/).first()).toBeVisible();
@@ -80,7 +84,7 @@ test("sink destinations: Name it on a raw id names the conversation and rewrites
   const app = await launchBean({ HOME: home.homeDir });
   try {
     const win = await openRoutines(app);
-    await win.locator(".bean-routines-row", { hasText: "one" }).click();
+    await row(win, "one").click();
     await expect(win.getByLabel("Discord channel id")).toHaveValue("c1");
     await win.getByRole("button", { name: "Name it" }).click();
     // Lists the sprouts it rewrites before doing it.
@@ -94,7 +98,7 @@ test("sink destinations: Name it on a raw id names the conversation and rewrites
     expect(await chatops("other")).toEqual([{ transport: "discord", channel: "c9" }]);
 
     // An id Bean has never seen still works, with no Name it.
-    await win.locator(".bean-routines-row", { hasText: "other" }).click();
+    await row(win, "other").click();
     await expect(win.getByLabel("Discord channel id")).toHaveValue("c9");
     await expect(win.getByRole("button", { name: "Name it" })).toHaveCount(0);
   } finally {

@@ -11,8 +11,8 @@ Every old backdoor is closed in four layers — keep all four:
    `channel` matching a known DM row. `describeRoutineError` stays **shape-only** and nothing folds
    (`foldOwnerDmSinks` is deleted): a legacy file still loads, untouched.
 2. **Save** — chat drafts (`chatRoutineProblem`, bots pass `ownerIds`) and user-facing desktop saves
-   (`sinkSaveProblem` in host `saveKnownSinks`: a legacy sprout can be saved *off* with its known
-   problems, never on or with a new one). Internal lifecycle writes (scheduler endings/expiry,
+   (`sinkSaveProblem` in host `saveKnownSinks`: refused until repaired — the one exception is
+   switching an on legacy sprout off with only the problems it already had). Internal lifecycle writes (scheduler endings/expiry,
    `nameRaw`, enable-watch seeding) call `saveRoutine` directly and must stay unblocked.
 3. **Delivery** — `deliverDigest` skips refused sinks; `sinkProblems` records why (run goes
    needs-attention) and feeds `RoutineStateView.sinkProblems` → **Needs fixing** with removable rows in

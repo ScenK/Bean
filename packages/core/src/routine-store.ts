@@ -466,13 +466,14 @@ export function sinkPolicyProblems(r: Pick<Routine, "sinks">, ctx: SinkPolicyCon
   return [...home, ...(r.sinks.chatops ?? []).flatMap((s) => chatSinkProblem(s, ctx) ?? [])];
 }
 
-/** Why a user-facing save (editor, builder, desktop draft) of `r` is refused, or undefined. A
- * legacy sprout (`prior`) with sinkPolicyProblems can still be saved off — pause, type flip — but
- * never on, and never with a new problem. Internal lifecycle writes skip this. */
+/** Why a user-facing save (editor, builder, desktop draft) of `r` is refused, or undefined. Every
+ * sinkPolicyProblems problem refuses it until repaired — except switching a legacy sprout (`prior`,
+ * on) off with only the problems it already had. Internal lifecycle writes skip this. */
 export function sinkSaveProblem(r: Routine, prior: Routine | undefined, ctx: SinkPolicyContext): string | undefined {
   const problems = sinkPolicyProblems(r, ctx);
   const known = new Set(prior ? sinkPolicyProblems(prior, ctx) : []);
-  return problems.find((p) => !known.has(p)) ?? (r.enabled ? problems[0] : undefined);
+  const pausing = prior?.enabled === true && !r.enabled;
+  return problems.find((p) => !known.has(p)) ?? (pausing ? undefined : problems[0]);
 }
 
 /** A routine the owner drafts in chat (#285): the store's validator, plus what chat may not
