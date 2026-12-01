@@ -676,7 +676,7 @@ test("continue in Discord: a continued chat is read-only and Open thread shows t
     const chat = await openChat(app);
     await chat.locator(".bean-chat-sidebar-row", { hasText: "plan my week" }).locator(".bean-chat-sidebar-open").click();
     const shown = chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)");
-    await expect(shown.locator(".bean-chat-continued")).toContainText("This chat continues in Discord");
+    await expect(shown.locator(".bean-chat-continued")).toContainText("Continued in Discord · Week plan");
     await expect(shown.locator(".bean-input--composer")).toHaveCount(0);
     await expect(shown.locator(".bean-chat-continue")).toBeDisabled();
     await shown.locator(".bean-chat-continued").getByRole("button", { name: "Open thread" }).click();
