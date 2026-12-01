@@ -101,8 +101,11 @@
   raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
   Legacy `sinks.home` and bare owner-DM chat sinks still load (shape-only validation) but no longer
   fold: Needs fixing until removed ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)).
-- Pause nudge (#1234): still `tools: []`. `sproutBlock` tags an enabled sprout `(running until <until>`
-  / `, no end date` / `, past its end <until>` `; ends itself when found | no done route)`; `PULSE_SYSTEM`
-  asks the model, when it marks a sprout's Seed done and that sprout still runs without a done route
-  (or looks finished), to ask once in `post` whether to pause it by name — the owner then says so in
-  Home / their DM, where `set_sprout_enabled` does it (see project-routines).
+- Pause nudge (#1234): still `tools: []`. `sproutBlock` tags ongoing sprouts without `until` as
+  `(running, ongoing)` (deliberate tradeoff: a hand-written one-off watch with neither `until` nor a
+  `done` route is also tagged `ongoing` to prevent false-positive pause nudges on standing scanners),
+  finite watches as `(running until <until>; stops automatically when found | keeps running until then)`,
+  and includes a clipped `purpose:` line from `r.description`; `PULSE_SYSTEM` instructs Pulse to suggest
+  pausing only for finite single-purpose watches marked `keeps running until then` in the sprout header
+  (plain language, no internal terms) and never for ongoing/multi-purpose scanners like Butler or inbox
+  triage — the owner then says so in Home / their DM, where `set_sprout_enabled` does it (see project-routines).
