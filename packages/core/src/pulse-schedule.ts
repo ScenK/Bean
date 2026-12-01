@@ -95,7 +95,11 @@ export function parseScheduleEvents(
     const src = runOf(v.sprout, v.startedAt);
     // The key is the event's identity: an over-long one is dropped, not clipped into a collision.
     if (!src || !str(v.key) || v.key.trim().length > KEY_MAX) continue;
-    const id = `${src.sprout}:${v.key.trim()}`;
+    // The digest shows stored ids (`sprout:key`); a key echoed back with that prefix is the same event.
+    let key = v.key.trim();
+    while (key.startsWith(`${src.sprout}:`)) key = key.slice(src.sprout.length + 1);
+    if (!key) continue;
+    const id = `${src.sprout}:${key}`;
     const participation = typeof v.participation === "string" ? v.participation.trim().toLowerCase() : "";
     const status = typeof v.status === "string" ? v.status.trim().toLowerCase() : "scheduled";
     if (status === "cancelled" || status === "canceled" || participation === "needs-action") {

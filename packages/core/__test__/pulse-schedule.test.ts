@@ -33,6 +33,11 @@ describe("parseScheduleEvents — validation", () => {
     expect(e).toMatchObject({ id: "cal:k", title: "Sync up", context: "Room 4", participation: "accepted", start: "2026-11-27T18:00:00.000Z" });
   });
 
+  it("treats a key echoed back with the sprout prefix (from the digest) as the same event", () => {
+    const out = parseScheduleEvents([{ ...base, key: "cal:k" }, { ...base, key: "cal:cal:k" }, { ...base, key: "cal:" }], runOf, now);
+    expect(out.map((e) => e.id)).toEqual(["cal:k", "cal:k"]);
+  });
+
   it("drops bad provenance, offset-less or invalid times, end < start, out-of-horizon, unknown participation", () => {
     const bad = [
       { ...base, sprout: "other" },
