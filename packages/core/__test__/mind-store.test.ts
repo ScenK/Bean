@@ -7,8 +7,9 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import {
   MIND_ACTIVE_CAP, applyPulsePlan, countPulsePostsToday, getMindItem, listMindItems, ownerTouchedSeedSince,
-  plantMindItem, plantSeedTool, resolveMindItem, seedsData, undoMindItem,
+  plantMindItem, plantSeedTool, resolveMindItem, resolveMindItemByTopic, resolveSeedTool, seedsData, undoMindItem,
 } from "../src/mind-store.js";
+import type { Routine } from "../src/routine-store.js";
 
 let dir: string;
 let file: string;
@@ -139,5 +140,51 @@ describe("plantMindItem — the owner's own seeds (#1172)", () => {
     expect(await tool.run({ topicKey: "refund", text: "watch it closely" })).toBe("existing seed reworded: watch it closely");
     expect(await tool.run({ text: "no key" })).toMatch(/^error/);
     expect(await plantSeedTool(async () => "off").run({ topicKey: "a", text: "b" })).toMatch(/Seeds are off/);
+  });
+});
+
+describe("resolve_seed — the owner crosses a seed off by asking (#1235)", () => {
+  beforeEach(() => { n = 0; });
+  const pulseSeed = () => applyPulsePlan(file, { upserts: [seed("parcel", { sourceSprout: "Parcel Watch", sourceStartedAt: day(26).toISOString() })], resolve: [] }, day(27), newId);
+
+  it("closes the active seed owner-wins: version and updated_at bumped, reconciled_at kept, a pending pulse write misses", () => {
+    pulseSeed();
+    const before = getMindItem(file, "m0")!;
+    const done = resolveMindItemByTopic(file, "parcel", "done", day(28));
+    expect(done).toMatchObject({ id: "m0", status: "done", version: before.version + 1, updatedAt: day(28).toISOString(), reconciledAt: before.reconciledAt });
+    expect(ownerTouchedSeedSince(file, day(27, 13).toISOString())).toBe(true);
+    // The pulse read version 1 before the owner's word: its reword loses.
+    const late = applyPulsePlan(file, { upserts: [{ ...seed("parcel"), id: "m0", version: before.version }], resolve: [] }, day(28, 13), newId);
+    expect(late.conflicts).toEqual(["m0"]);
+    expect(resolveMindItemByTopic(file, "parcel", "done", day(29))).toBeUndefined(); // already closed
+    expect(resolveMindItemByTopic(file, "nope", "dismissed", day(29))).toBeUndefined();
+  });
+
+  it("reports the seed, names its sprout only while that one is on, and is idempotent", async () => {
+    pulseSeed();
+    plantMindItem(file, { topicKey: "refund", text: "watch the refund" }, day(27), newId);
+    let sprouts = [{ name: "Parcel Watch", enabled: true }] as Routine[];
+    const tool = resolveSeedTool(async (k, st) => resolveMindItemByTopic(file, k, st, day(28)), async () => sprouts);
+    expect(tool.spec.name).toBe("resolve_seed");
+    const out = await tool.run({ topicKey: "parcel" });
+    expect(out).toMatch(/^seed done: \[parcel\] about parcel — the sprout "Parcel Watch" that raised it is still on/);
+    expect(out).toContain("set_sprout_enabled");
+    expect(await tool.run({ topicKey: "parcel" })).toBe('no active seed "parcel" — it may already be crossed off; nothing changed');
+    sprouts = [];
+    expect(await tool.run({ topicKey: "refund", status: "dismissed" })).toBe("seed dismissed: [refund] watch the refund");
+    expect(getMindItem(file, "m1")?.status).toBe("dismissed");
+  });
+
+  it("leaves the sprout out when it's paused, and refuses bad args or a dial that's off", async () => {
+    pulseSeed();
+    const tool = resolveSeedTool(async (k, st) => resolveMindItemByTopic(file, k, st, day(28)), async () => [{ name: "Parcel Watch", enabled: false }] as Routine[]);
+    expect(await tool.run({ topicKey: "parcel", status: "deleted" })).toMatch(/^error/);
+    expect(await tool.run({})).toMatch(/^error/);
+    expect(await tool.run({ topicKey: "parcel" })).toBe("seed done: [parcel] about parcel");
+    expect(await resolveSeedTool(async () => "off").run({ topicKey: "a" })).toMatch(/Seeds are off/);
+  });
+
+  it("seedsData tells the model it can resolve seeds", () => {
+    expect(seedsData([])).toContain("resolve_seed");
   });
 });

@@ -14,14 +14,15 @@ import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, hasEnded, isArchived, isExpired, todoRunHint, untilLabel, type Routine,
+  chatRoutineProblem, draftNames, hasEnded, isArchived, todoRunHint, type Routine,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
-import { plantSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
+import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
+import { setSproutEnabled, setSproutEnabledTool, type SproutExtendResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
-import type { SproutTriggerClient } from "./sprout-bridge.js";
+import type { SproutExtendClient, SproutTriggerClient } from "./sprout-bridge.js";
 import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
 import { CARD_LEAD, cardRecord, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
@@ -265,6 +266,9 @@ export interface TeamsBotDeps {
   seeds?: () => Promise<MindItem[]>;
   /** Backs plant_seed in the owner's own 1:1 (#1172); "off" while the dial hides Seeds. */
   plantSeed?: (seed: { topicKey: string; text: string }) => Promise<PlantOutcome | "off">;
+  /** Backs resolve_seed in the owner's own 1:1 (#1235): the active seed with that key, closed
+   * owner-wins; undefined = none active, "off" while the dial hides Seeds. */
+  resolveSeed?: (topicKey: string, status: "done" | "dismissed") => Promise<MindItem | undefined | "off">;
   /** Active chat-bridged agent sessions; while a channel is bound, its messages bypass converse. */
   liveSessions: LiveSessionRegistry;
   /** Where a steer's images are staged for the agent to read by path, one subdir per
@@ -335,6 +339,10 @@ export interface TeamsBotDeps {
     /** Settings' proactivity, read per card so a feedBrain draft can say check-ins are off (#1222). */
     proactivity?: () => Promise<Proactivity | undefined>;
     proposals: RoutineProposalStore;
+    /** A later end date for one of the owner's sprouts from their 1:1 (#1236): the scheduler host
+     * commits it over the sprout bridge (`parentSproutExtend`, fails closed when unreachable). Absent =
+     * refused, "set a later end date in Home". */
+    extend?: SproutExtendClient;
     /** Run or check a sprout now (#636) — where this process owns the scheduler (headless
      * Discord) or asks the app that spawned it over IPC (#637, `parentSproutTrigger`). `trigger`
      * answers at admission; the scheduler host records the dispatch and posts the finish reply to
@@ -1941,17 +1949,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const disabled = new Set(skills.filter((s) => s.enabled === false).map((s) => s.name));
       return routineListText(all, projects, new Set(skills.map((s) => s.name)), undefined, r.sprouts !== undefined, disabled);
     }
-    // Exact name, else a unique case-insensitive match (phones capitalize the first letter).
-    const loose = all.filter((x) => x.name.toLowerCase() === c.name.toLowerCase());
-    const target = all.find((x) => x.name === c.name) ?? (loose.length === 1 ? loose[0] : undefined);
-    if (!target) return `No sprout named "${c.name}". Say \`sprouts\` to list them.`;
-    const on = c.kind === "enable";
-    if (target.enabled === on) return `"${target.name}" is already ${on ? "on" : "off"}.`;
-    const next = { ...target, enabled: on };
-    // Past its end it would only expire again on the next tick: a later end is set on the desktop.
-    if (on && isExpired(next, nowT)) return `"${target.name}" ended ${untilLabel(target.until)} — give it a later end date on the desktop to turn it back on.`;
-    await r.save(next);
-    return on ? `Turned "${target.name}" on. ${todoRunHint(next, nowT)}`.trim() : `Turned "${target.name}" off.`;
+    const res = await setSproutEnabled(all, c.name, c.kind === "enable", r.save, nowT);
+    return res.outcome === "missing" ? `${res.text} Say \`sprouts\` to list them.` : res.text;
   }
 
   async function handleRoutineAction(
@@ -2855,17 +2854,34 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         };
         // Seeds are the owner's (#1157): their own 1:1 only; an unreadable list = none.
         const seeds = ownerDm ? await deps.seeds?.().catch(() => []) ?? [] : [];
-        // Seeds this turn planted or reworded, for the DM episode (#1213); a refused plant isn't one.
-        const planted: string[] = [];
+        // Seeds this turn planted, reworded or crossed off, for the DM episode (#1213); a refused one isn't.
+        const seedLines: string[] = [];
         const plantSeed = deps.plantSeed && (async (seed: { topicKey: string; text: string }): Promise<PlantOutcome | "off"> => {
           const out = await deps.plantSeed!(seed);
-          if (out !== "off" && !("full" in out)) planted.push("added" in out ? out.added.text : out.updated.text);
+          if (out !== "off" && !("full" in out)) seedLines.push(`[seed planted: ${"added" in out ? out.added.text : out.updated.text}]`);
           return out;
         });
+        const resolveSeed = deps.resolveSeed && (async (key: string, status: "done" | "dismissed"): Promise<MindItem | undefined | "off"> => {
+          const out = await deps.resolveSeed!(key, status);
+          if (out && out !== "off") seedLines.push(`[seed ${status}: ${out.topicKey}]`);
+          return out;
+        });
+        // Pause/resume by asking (#1234): the owner's own 1:1 only, like plant_seed — never a channel or a member.
+        // A later end date (#1236) goes to the scheduler host over the sprout bridge, never a file write here.
+        const extendClient = deps.routines?.extend;
+        const extend = extendClient && (async (name: string, until: string): Promise<SproutExtendResult> => {
+          const out = await extendClient(name, until, { actor: msg.fromId });
+          if (out.status === "extended") seedLines.push(`[sprout extended: ${out.name} → ${out.until}]`);
+          return out;
+        });
+        const switchTool = ownerDm && deps.routines
+          ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save, ...(extend ? { extend } : {}) })
+          : undefined;
         const result = await converse({
           ...converseBase,
           seeds,
-          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : [])],
+          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(switchTool ? [switchTool] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),
@@ -2921,7 +2937,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
                 : { role: "user", content: typed, source: "typed" },
               ...(reply ? [{ role: "assistant" as const, content: reply }] : []),
               ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: `[reminder set for ${r.at}: ${r.text}]` })),
-              ...planted.map((text): ChatTurn => ({ role: "assistant", content: `[seed planted: ${text}]` })),
+              ...seedLines.map((content): ChatTurn => ({ role: "assistant", content })),
             ],
           });
         }

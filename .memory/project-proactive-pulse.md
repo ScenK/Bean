@@ -44,8 +44,8 @@
 - Seeds ride Home turns (host, the mount pinned to Home) and the owner's own 1:1 DM (bot `deps.seeds`)
   as one fenced user-role message after the recall (`seedsData`); none when the dial is off.
 - Host `handlers.seeds` (`list`/`resolve`/`undo`) carry the version the owner saw and throw on a
-  mismatch. IPC `listSeeds`/`resolveSeed`/`undoSeed` (#1158)
-  are local only — not in `REMOTE_OPS` (tested).
+  mismatch. IPC `listSeeds`/`resolveSeed`/`undoSeed` (#1158) are also `REMOTE_OPS` (#1235, tested),
+  so a remote shell's Home gets the chip, popover, Done / Let it go and Undo.
 - The renderer keeps `postKind: "pulse"` on a Home `post` item (chat-thread `normalizeItem`, in step
   with host `postShape`): a plain Bean bubble captioned `{name} noticed · <time>`, never batched, an
   assistant turn in shell history (#1159).
@@ -64,8 +64,8 @@
 
 - One per-window store (`chat/seeds.ts` `useSeeds`/`refreshSeeds`) feeds the Home header chip/popover
   and the sidebar's "Watching N seeds". Re-read on Home open, window focus, and when Home's post
-  fetch returns posts — no push. Dial off or any failed read (a remote core: Seeds aren't a remote
-  op) = hidden.
+  fetch returns posts, and after every Home turn (conversational plant/resolve) — no push. Dial off
+  or any failed read = hidden.
 - Discuss prefills the composer in place (never `runPushedPrompt`, which opens a task chat from Home).
 - "Crossed off from your reply" = `done` with `reconciledAt === updatedAt` (the pulse's write); shown
   once per `id:version`, remembered in localStorage.
@@ -73,9 +73,15 @@
 ## Seeds are the one follow-up list (#1172)
 
 - `plant_seed` (core `plantSeedTool` over `plantMindItem`): the owner's "keep an eye on / follow up"
-  lands in Seeds at once. Offered on Home typed turns (host `seedTool`, never a loopback or skill
+  lands in Seeds at once. Offered on Home typed turns (host `seedTools`, never a loopback or skill
   prompt) and the owner's own 1:1 DM (bot `deps.plantSeed`). The owner's write: no version check,
   `reconciled_at` unset, a dismissed/done topic comes back; same active key = reword; cap refuses.
+- `resolve_seed` (#1235, core `resolveSeedTool` over `resolveMindItemByTopic`): the owner's "got it /
+  cross it off / let it go" closes the active seed with that key, owner-wins like the popover (version
+  + `updated_at` bumped, `reconciled_at` untouched). Offered exactly where `plant_seed` is (host
+  `seedTools`, bot `deps.resolveSeed`); no active row = "nothing changed", no history line. The reply
+  names the seed's `sourceSprout` when it's still on, so Bean can chain `set_sprout_enabled`.
+  History: `[seed done|dismissed: <topicKey>]`.
 - A `feedBrain` sprout's steps get a runtime-only planting hint (concrete facts + suggested next step,
   never acting) whenever Seeds are active — even with 0 active seeds — plus the active Seeds block and
   `SEEDS` report ask when any exist (`stepSeeds` in `routine-runner.ts`; `deps.seeds()` returns
@@ -95,3 +101,8 @@
   raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
   Legacy `sinks.home` and bare owner-DM chat sinks still load (shape-only validation) but no longer
   fold: Needs fixing until removed ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)).
+- Pause nudge (#1234): still `tools: []`. `sproutBlock` tags an enabled sprout `(running until <until>`
+  / `, no end date` / `, past its end <until>` `; ends itself when found | no done route)`; `PULSE_SYSTEM`
+  asks the model, when it marks a sprout's Seed done and that sprout still runs without a done route
+  (or looks finished), to ask once in `post` whether to pause it by name — the owner then says so in
+  Home / their DM, where `set_sprout_enabled` does it (see project-routines).

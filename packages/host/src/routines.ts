@@ -1,6 +1,6 @@
-import { endedView, hasEnded } from "@bean/core";
+import { endedView, extendUntilProblem, findLiveSprout, hasEnded } from "@bean/core";
 import type {
-  BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, RunStatus, StepKind, WatchCheckResult, WatchItem,
+  SproutExtendResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, RunStatus, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 
 /** One in-flight (or failed) build, as the Routines list and the 2b screen show it. A successful
@@ -50,7 +50,8 @@ export interface RoutineWatchDeps {
   pollFailures: (name: string) => number;
   checkNow: (name: string) => Promise<WatchCheckResult>;
   previewWatch: (watch: RoutineWatch) => Promise<WatchItem[]>;
-  enableWatch: (name: string, queueExisting: boolean, until?: string | null) => Promise<{ count: number }>;
+  /** `expect` = commit only while the definition still equals it and this host holds the lease. */
+  enableWatch: (name: string, queueExisting: boolean, until?: string | null, expect?: Routine) => Promise<{ count: number }>;
   sinkRecipients: () => Promise<SinkRecipients>;
   draftBrief: (sentence: string, previous?: RoutineBrief) => Promise<BriefDraft>;
   builds: {
@@ -83,6 +84,8 @@ export interface RoutineHandlerDeps {
   withSprout?: <T>(name: string, fn: () => Promise<T>) => Promise<T>;
   /** Restarts a restored cron sprout's schedule from now (the scheduler's `rebase`). */
   rebase?: (name: string) => Promise<void>;
+  /** This host holds the scheduler lease: a conversational extension (#1236) commits only here. Absent = yes. */
+  held?: () => boolean;
 }
 
 export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
@@ -126,6 +129,40 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       });
       // Outside the lane: enableWatch takes it for its own commit.
       if (restoreWatch) await watch().enableWatch(routine.name, false, routine.until ?? null);
+    },
+    /** A conversational new end date (#1236) — Home and, over the sprout bridge, the owner's DMs.
+     * Active and unexpired: only `until` changes. A paused or expired watch (still on past its end
+     * too) re-seeds through enableWatch, its commit revalidated against the definition decided here.
+     * A paused or expired cron turns back on with its schedule restarted from now (no catch-up). */
+    extend: async (name: string, until: string): Promise<SproutExtendResult> => {
+      const invalid = extendUntilProblem(until, new Date());
+      if (invalid) return { status: "refused", reason: "invalid", detail: invalid };
+      const standby: SproutExtendResult = { status: "refused", reason: "standby" };
+      if (deps.held && !deps.held()) return standby;
+      const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
+      try {
+        const step = await lane(name, async (): Promise<SproutExtendResult | { watch: Routine; done: SproutExtendResult }> => {
+          const now = new Date();
+          const cur = findLiveSprout(await deps.loadRoutines(), name, now);
+          if (!cur) return { status: "refused", reason: "missing" };
+          if (deps.held && !deps.held()) return standby;
+          const done: SproutExtendResult = { status: "extended", name: cur.name, until, ...(cur.until !== undefined ? { prior: cur.until } : {}) };
+          if (cur.enabled && !hasEnded(cur, now)) {
+            await deps.saveRoutine({ ...cur, until });
+            return done;
+          }
+          if (cur.watch && deps.watch) return { watch: cur, done };
+          await deps.saveRoutine({ ...cur, enabled: true, until });
+          await deps.rebase?.(cur.name);
+          return done;
+        });
+        if (!("watch" in step)) return step;
+        // Outside the lane: enableWatch polls first, then takes the lane for its own commit.
+        await deps.watch!.enableWatch(step.watch.name, false, until, step.watch);
+        return step.done;
+      } catch (err) {
+        return { status: "refused", reason: "failed", detail: err instanceof Error ? err.message : String(err) };
+      }
     },
     remove: async (name: string): Promise<void> => {
       await deps.deleteRoutine(name);

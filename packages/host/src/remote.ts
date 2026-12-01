@@ -194,6 +194,12 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   routinesState: op((h) => h.routines.state()),
   routinesBuilds: op((h) => h.routines.builds()),
   availableModels: op((h) => h.models()),
+  // Seeds in Home (#1235): the list, Done / Let it go and Undo — the handlers check every argument
+  // and the version the owner saw, same as the local IPC.
+  listSeeds: op((h) => h.seeds.list()),
+  resolveSeed: op((h, _c, id, status, version, reason) => h.seeds.resolve(id, status, version, reason),
+    str, oneOf("done", "dismissed"), num, opt(oneOf("not-interested", "wrong"))),
+  undoSeed: op((h, _c, id, version) => h.seeds.undo(id, version), str, num),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, CONTRACT_VERSION)) },
