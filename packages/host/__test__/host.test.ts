@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { loadPulseState, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS } from "../src/attachments.js";
-import { createHost } from "../src/host.js";
+import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, startDreamChecks } from "../src/host.js";
 
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
 // the seams the shell relies on: chats refuse non-chat clients, pushes route by mount, quit hooks stop it.
@@ -198,5 +198,33 @@ test("the proactivity dial is live and persists across config saves", async () =
     expect(JSON.parse(readFileSync(join(dir, "config.json"), "utf8"))).toMatchObject({ proactivity: "off" });
   } finally {
     for (const fn of quit) fn();
+  }
+});
+
+// #1230: quiet stores and policy upgrades are reviewed by a scheduled check: under the lease only,
+// first 10 minutes after boot, then every 6 hours (the backoff after a failed run), stopped on quit.
+test("the scheduled dream check waits for boot, runs under the lease, and backs off 6h", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  try {
+    let held = true;
+    const check = vi.fn(async () => { throw new Error("model down"); });
+    const stop = startDreamChecks(() => held, check);
+    vi.advanceTimersByTime(DREAM_FIRST_CHECK_MS - 1);
+    expect(check).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(check).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(DREAM_CHECK_EVERY_MS - 1);
+    expect(check).toHaveBeenCalledTimes(1); // a failure isn't retried before the next slot
+    vi.advanceTimersByTime(1);
+    expect(check).toHaveBeenCalledTimes(2);
+    held = false;
+    vi.advanceTimersByTime(DREAM_CHECK_EVERY_MS);
+    expect(check).toHaveBeenCalledTimes(2);
+    stop();
+    held = true;
+    vi.advanceTimersByTime(DREAM_CHECK_EVERY_MS * 2);
+    expect(check).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
   }
 });

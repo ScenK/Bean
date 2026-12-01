@@ -72,6 +72,21 @@ export interface HostDeps {
   headless?: { onLeaseLost: () => void };
 }
 
+export const DREAM_FIRST_CHECK_MS = 10 * 60_000;
+export const DREAM_CHECK_EVERY_MS = 6 * 3_600_000;
+/** The scheduled dream check (#1230), under the scheduler lease: first DREAM_FIRST_CHECK_MS after
+ * boot — after the memory digest's first tick has stamped its watermark (so a startup dream's counts
+ * aren't swallowed) and clear of boot work — then every DREAM_CHECK_EVERY_MS, which is also the
+ * retry backoff after a failed or uncommitted run. Returns the stop. */
+export function startDreamChecks(canRun: () => boolean, check: () => Promise<void>): () => void {
+  const tick = (): void => {
+    if (canRun()) check().catch((err: unknown) => console.error("memory dream failed:", err));
+  };
+  let every: ReturnType<typeof setInterval> | undefined;
+  const first = setTimeout(() => { tick(); every = setInterval(tick, DREAM_CHECK_EVERY_MS); }, DREAM_FIRST_CHECK_MS);
+  return () => { clearTimeout(first); clearInterval(every); };
+}
+
 export const missedNotice = (names: string[]): string =>
   `Missed while Bean was down (not run — no catch-up): ${names.map((n) => `"${n}"`).join(", ")}. They resume at their next slot.`;
 
@@ -431,7 +446,7 @@ export async function createHost(deps: HostDeps) {
   if (schedulerLeaseHeld) startScheduler();
   deps.onQuit(() => routineScheduler.stop());
 
-  // Checked after each auto-save (close batch or per-turn capture) — no timer, no boot cost.
+  // Checked after each auto-save (close batch or per-turn capture) and on the scheduled check below.
   // The digest goes to a bubble + Persona only, never into a transcript (it would be
   // re-extracted as a "fact").
   const checkDream = async (pendingIds: () => string[]): Promise<void> => {
@@ -750,6 +765,9 @@ export async function createHost(deps: HostDeps) {
     runningBots: () => (["discord", "teams"] as const).filter((b) => bots.status()[b].running),
     enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
   }));
+  // Scheduled dream check (#1230): quiet stores (7-day fallback) and policy upgrades have no save to
+  // trigger them. Same live-Undo exclusion as the event path.
+  deps.onQuit(startDreamChecks(schedulerLease.held, () => checkDream(memory.pendingIds)));
 
   // The proactive brain (#1157): daytime heartbeat + event wake on `feedBrain` runs, under the lease.
   if (PULSE_LIVE) {

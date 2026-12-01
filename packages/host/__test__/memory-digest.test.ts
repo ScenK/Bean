@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendMemories, dbFile, getMemoryMeta, setMemoryMeta, type Memory, type OutboxMessage } from "@bean/core";
+import {
+  appendMemories, dbFile, getMemoryMeta, maybeDream, restoreDreamRun, setMemoryMeta, type Memory, type OutboxMessage,
+} from "@bean/core";
 import { sendMemoryDigestIfDue, type MemoryDigestDeps } from "../src/memory-digest.js";
 import type { ChatopsBot } from "../src/chatops-servers.js";
 
@@ -120,4 +122,70 @@ test("a lease lost while the selection is awaited queues nothing and keeps the w
   expect(await sendMemoryDigestIfDue(d)).toBe(0);
   expect(sent).toEqual([]);
   expect(await getMemoryMeta(file, "lastDigestAt")).toBe(LAST);
+});
+
+// #1230: a Dream committed since the last digest rides as one count line, even with nothing new saved.
+const dreamAt = async (iso: string, drop: string): Promise<string> => {
+  const d = await maybeDream({
+    dbFile: file, model: "m", now: () => new Date(iso),
+    chat: async () => ({ content: "", toolCalls: [{ name: "drop_memory", args: { id: drop } }] }),
+  });
+  return d!.runId;
+};
+const TIDY = "Tidied memory: removed 1 · undo in Persona › Last dream";
+
+test("a dream since the last digest is a tidy-only digest; with new rows it's one more line", async () => {
+  await setMemoryMeta(file, "lastDigestAt", LAST);
+  await appendMemories(file, [row("old", "old fact", { createdAt: "2026-11-01T00:00:00.000Z" })]);
+  await dreamAt("2026-11-14T00:00:00.000Z", "old");
+  const tidyOnly = deps();
+  expect(await sendMemoryDigestIfDue(tidyOnly.d)).toBe(2);
+  expect(tidyOnly.sent[0]!.body).toBe(TIDY);
+  expect(tidyOnly.sent[0]!.body).not.toContain("old fact");
+  expect(tidyOnly.sent[0]!.body).not.toContain("I remembered");
+
+  // Next day: reported once, so only the new row goes out.
+  await appendMemories(file, [row("n", "new fact", { createdAt: "2026-11-14T12:00:00.000Z" })]);
+  const next = deps({ now: () => new Date("2026-11-15T09:00:00.000Z") });
+  expect(await sendMemoryDigestIfDue(next.d)).toBe(2);
+  expect(next.sent[0]!.body).not.toContain("Tidied memory");
+  expect(next.sent[0]!.body).toContain("Reply \"forget\" with a few of its words, or remove it in Persona.");
+});
+
+test("new rows and a dream in the same interval share one digest", async () => {
+  await setMemoryMeta(file, "lastDigestAt", LAST);
+  await appendMemories(file, [row("old", "old fact", { createdAt: "2026-11-01T00:00:00.000Z" }), row("a", "fact")]);
+  await dreamAt("2026-11-14T00:00:00.000Z", "old");
+  const { d, sent } = deps();
+  await sendMemoryDigestIfDue(d);
+  expect(sent[0]!.body).toContain("I remembered 1 new thing:");
+  expect(sent[0]!.body).toContain(TIDY);
+});
+
+test("a dream at or before the watermark is not reported again", async () => {
+  await appendMemories(file, [row("x", "x fact", { createdAt: "2026-11-01T00:00:00.000Z" })]);
+  await dreamAt(LAST, "x"); // exactly at the watermark: the previous digest's
+  await setMemoryMeta(file, "lastDigestAt", LAST);
+  expect(await sendMemoryDigestIfDue(deps().d)).toBe(0);
+});
+
+test("a dream after now waits for the next digest, and is not reported once undone", async () => {
+  await setMemoryMeta(file, "lastDigestAt", LAST);
+  await appendMemories(file, [row("y", "y fact", { createdAt: "2026-11-01T00:00:00.000Z" }), row("n", "new fact")]);
+  const runId = await dreamAt("2026-11-14T10:00:00.000Z", "y"); // after NOW
+  const first = deps();
+  expect(await sendMemoryDigestIfDue(first.d)).toBe(2);
+  expect(first.sent[0]!.body).toContain("new fact");
+  expect(first.sent[0]!.body).not.toContain("Tidied memory");
+  await restoreDreamRun(file, runId);
+  expect(await sendMemoryDigestIfDue(deps({ now: () => new Date("2026-11-15T10:00:00.000Z") }).d)).toBe(0);
+});
+
+test("the first run's watermark starts the clock, so a dream after it is reported next day", async () => {
+  await appendMemories(file, [row("old", "old fact", { createdAt: "2026-11-01T00:00:00.000Z" })]);
+  expect(await sendMemoryDigestIfDue(deps({ now: () => new Date(LAST) }).d)).toBe(0); // boot: stamps LAST
+  await dreamAt("2026-11-13T08:10:00.000Z", "old"); // the startup dream, 10 minutes later
+  const { d, sent } = deps();
+  expect(await sendMemoryDigestIfDue(d)).toBe(2);
+  expect(sent[0]!.body).toBe(TIDY);
 });

@@ -219,6 +219,8 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     /** Resolves once every episode and close catch-up started so far has finished (either way). */
     settled: async (): Promise<void> => { await Promise.allSettled([...inFlight]); },
     batch: (): MemoryBatch | undefined => lastBatch,
+    /** Ids whose Undo is live now — a scheduled dream leaves them alone too. */
+    pendingIds,
     lastDream: (): Promise<DreamDigest | undefined> => deps.getLastDream(deps.dbFile),
     /** Undo last dream: restores only groups untouched since; `skipped` = kept user edits. */
     undoLastDream: async (): Promise<{ restored: number; skipped: number }> => {

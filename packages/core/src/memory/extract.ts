@@ -25,6 +25,11 @@ const EPISODE_INSTRUCTIONS =
   "chooses between options for one particular feature, project or question, the memory names " +
   "that feature and the option chosen (\"For Bean triage, Scen chose …\") with kind decision — " +
   "never restate it as a general preference about how they like things. " +
+  "Keep product, workflow and team decisions; leave out temporary code or pull-request " +
+  "implementation mechanics whose source of truth is the code, git history or repo docs — a UI " +
+  "copy or label tweak, a timeout value, one ticket's breakdown or acceptance details, a " +
+  "debugging check, what a coding agent just changed — unless someone explicitly asks you to " +
+  "remember it. " +
   "Not worth keeping: requests for the task at hand, questions, acknowledgements with nothing " +
   "behind them, status that will be stale in a day, small talk, and anything already in the " +
   "existing memory list. Never save a reminder, a todo item, a ticket or test follow-up, or a " +

@@ -43,6 +43,7 @@ test("rememberOnClose extracts and appends in the background, then Undo deletes 
   expect(appended).toEqual([batch]);
   expect(batches).toEqual([batch.map((m) => m.id)]);
   expect(handlers.batch()?.ids).toEqual(batch.map((m) => m.id));
+  expect(handlers.pendingIds()).toEqual(batch.map((m) => m.id)); // the scheduled dream leaves these alone
   expect(await handlers.undoBatch()).toBe(1);
   expect(deleted).toEqual([batch.map((m) => m.id)]);
   expect(handlers.batch()).toBeUndefined();

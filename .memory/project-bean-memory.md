@@ -94,10 +94,18 @@ see `db.ts`'s `migrateFromFiles`.
   🔒 rows + legacy uncategorized `Name:` rows) → Projects. Under 8 owner rows it's one flat list.
   Only owner rows get the category input — a category on a channel/member row would join recall pinning.
 - **Dream (background consolidation, #177 PR 2):** `memory/dream.ts` `maybeDream()` is checked
-  after each desktop auto-save (close or idle batch, `onMemoryBatch`; no timer, no boot cost) and
+  after each desktop auto-save (close or idle batch, `onMemoryBatch`) and
   after each chatops DM episode save (bot `deps.dream`, which leaves rows from the last hour alone —
-  it can't see the desktop's live Undo batch). Due when ≥24h
-  since `lastDreamAt` **and** ≥5 shared or owner-private memories created since (a `created_at` count — no counter). A
+  it can't see the desktop's live Undo batch), plus the host's scheduled check (#1230,
+  `startDreamChecks`: under the scheduler lease, 10 min after boot then every 6h — that cadence is
+  also the only backoff after a failed run; same `pendingIds` exclusion). Due (`dueReason`) only
+  with a non-empty shared/owner pool and any of: ≥24h since `lastDreamAt` **and** ≥5 shared or
+  owner-private memories created since (a `created_at` count — no counter); stored
+  `dreamPolicyVersion` (absent = 0) below `DREAM_POLICY_VERSION` (a one-time re-review after the
+  consolidation rules change — bump it with `CONSOLIDATE_INSTRUCTIONS`, a test pins the pair); or
+  ≥7 days since `lastDreamAt` (quiet-store fallback; such a run drops at most 3). The version is
+  committed monotonically with `lastDreamAt` in apply, also on a no-change run; failure/lease
+  loss/conflict leaves both. A
   `dreamLease` row in `memory_meta` is claimed with one `INSERT … ON CONFLICT DO UPDATE … WHERE
   expired` statement (10-min expiry, stale taken over) and the due-check is repeated under it; no
   transaction spans the model call. `proposeMemoryConsolidation()` sees each fact's saved date
@@ -113,4 +121,7 @@ see `db.ts`'s `migrateFromFiles`.
   so a dream never counts toward the next one's "5 new". **Undo last dream** (`restoreDreamRun`)
   restores only groups whose after-image (text, project, category, subject) is still intact — each before row with its own subject — and reports the rest as kept edits. The
   digest is a `memory:dream` bubble + Persona's "Last dream" row — never written into a transcript
-  (it would be re-extracted).
+  (it would be re-extracted). The owner's daily DM memory digest (`host/memory-digest.ts`) adds one
+  count line for a `lastDream` committed in (`lastDigestAt`, now] and not undone — `Tidied memory:
+  merged N, … · undo in Persona › Last dream`, never the removed texts — and goes out on a
+  tidy-only day too. Only the latest run is kept, so two dreams in one day report the later one.
