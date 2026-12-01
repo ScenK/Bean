@@ -59,6 +59,8 @@ export function sharedBotDeps(opts: {
   builtinDir: string;
   surface: "discord" | "teams";
   config: BeanConfig;
+  /** The spawning core raises desktop notifications (host env `BEAN_DESKTOP_NOTIFY`, #1222). */
+  desktopNotify?: boolean;
 }): SharedBotDeps {
   const { dir, builtinDir, surface: transport, config } = opts;
   // A bot is its own process: its delegates and live sessions commit as Settings' identity too.
@@ -153,6 +155,9 @@ export function sharedBotDeps(opts: {
       notifyOwner: async (body) => { await enqueue({ transport, body }); },
       destinations: () => listDestinations(db, transport),
       homeDms: () => reachableHomeDms(dir),
+      ...(opts.desktopNotify ? { notify: true } : {}),
+      // Re-read per card; unreadable config = unknown (no warning).
+      proactivity: () => loadConfig(configFile(dir), dir).then((c) => c.proactivity, () => undefined),
       proposals: new RoutineProposalStore(),
     },
   };

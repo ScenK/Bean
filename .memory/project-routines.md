@@ -133,6 +133,15 @@ off, then `enableWatch` seeds it from now. No "Open in editor" button: selecting
 already-open Sprouts window needs a new open-target channel — cut, edit in Sprouts after saving.
 Chatops Save also refuses a draft whose `until` has passed, and an owner replacement refuses once
 the saved sprout changed since the card (`PendingRoutine.prior`, same JSON-snapshot rule).
+**Unified drafting (#1222).** Home, the owner's Discord DM and Teams DM share one rule: personal
+monitoring = `feedBrain: true` + `sinks: {}`. The tool also teaches ongoing monitoring
+(`update`→`end` / `nothing`→`quiet`, no `done`, no default `until`) next to one-off commitments, and a
+cadence-matched window for cron web monitors (narrows a check; never claimed as dedup). `"user"` is
+offered only with household `recipients` (admins get `[]` — they can never DM members), `notify` only
+with `RoutineAuthoring.notify` (desktop host not headless; bots via host env `BEAN_DESKTOP_NOTIFY`).
+A channel (non-1:1) replacement of a `feedBrain` sprout is refused on the card and at Save — no silent
+re-attach. Volatile facts (proactivity off, no notify transport) go only to the card
+(`SinkCardContext`), never the tool text; a draft with no `until` reads "Runs until you turn it off".
 Editor (#401): `stepEdgeWarnings` (fall-through into a sibling path's entry) and
 `stepPathCaptions` live beside `stepEdgeProblems` in `routine-graph.ts` but are render-only —
 never fold a warning into `stepEdgeProblems`: `parseBrief` drops flagged edges and save blocks.

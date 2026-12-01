@@ -172,9 +172,9 @@ test("routines: chat sinks show and edit several channels per transport", async 
     await expect(discord.nth(0)).toHaveValue("111");
     await expect(discord.nth(1)).toHaveValue("222");
     await expect(win.getByLabel("Teams conversation id")).toHaveValue("19:abc@thread.v2");
-    await expect(win.getByText("DM to user u1")).toBeVisible();
+    await expect(win.getByText("Discord member DM (u1)")).toBeVisible();
     await expect(win.locator(".bean-routines-digest-line"))
-      .toContainText("2 Discord channels, Discord DM to 1 user, 1 Teams conversation");
+      .toContainText("2 Discord channels, 1 Discord member DM, 1 Teams conversation");
 
     await discord.nth(0).fill("333");
     await win.getByRole("button", { name: "+ Add Teams conversation" }).click();
@@ -191,7 +191,7 @@ test("routines: chat sinks show and edit several channels per transport", async 
       { transport: "teams", channel: "19:new@thread.v2" },
     ]);
 
-    await win.getByRole("button", { name: "Remove Discord DM to user u1" }).click();
+    await win.getByRole("button", { name: "Remove Discord member DM u1" }).click();
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect.poll(chatops).toEqual([
       { transport: "discord", channel: "333" },

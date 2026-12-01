@@ -483,6 +483,7 @@ export async function createHost(deps: HostDeps) {
     cliModels: () => cliModels, destinations: () => listDestinations(db), newId: randomUUID,
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     homeDms: () => reachableHomeDms(dir),
+    notify: !deps.headless, proactivity: () => runtime.getProactivity(),
   });
   // The running turn per chat (mount id), so image progress can find its bubble.
   const chatTurnIds = new Map<string, string>();
@@ -741,7 +742,7 @@ export async function createHost(deps: HostDeps) {
       if (home !== undefined && threads.isMain(home)) push(home, "main", home);
     },
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
-    onRoutineRunning: liveSprouts,
+    onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });
   // The owner's daily memory digest (#859): under the scheduler lease, to every bot running now.
   deps.onQuit(startMemoryDigest({

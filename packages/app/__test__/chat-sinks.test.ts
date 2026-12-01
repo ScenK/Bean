@@ -50,24 +50,31 @@ describe("cleanChatSinks", () => {
 
 describe("chatTargets", () => {
   it("names each destination once", () => {
-    expect(chatTargets(mixed)).toEqual(["Discord DM", "2 Discord channels", "Discord DM to 1 user", "1 Teams conversation"]);
+    expect(chatTargets(mixed)).toEqual(["2 Discord channels", "1 Discord member DM", "1 Teams conversation"]);
     expect(chatTargets([{ transport: "teams" }, { transport: "teams", channel: "a" }, { transport: "teams", channel: "b" }, { transport: "teams", channel: "" }]))
-      .toEqual(["Teams DM", "2 Teams conversations"]);
+      .toEqual(["2 Teams conversations"]);
     expect(chatTargets(undefined)).toEqual([]);
   });
 });
 
 describe("destinations", () => {
   it("lists every chat entry, not just the first per transport", () => {
-    const { on, off } = destinations({ chatops: mixed }, { discord: 1, teams: 1 });
+    const { on, off } = destinations({ chatops: mixed });
     expect(on).toEqual([
-      "Discord DM to you",
       "Discord channel 111",
       "Discord channel 222",
-      "Discord DM to user u1",
+      "Discord member DM (u1)",
       "Teams conversation 19:abc@thread.v2",
     ]);
     expect(off).toEqual(["no note", "no desktop notification"]);
+  });
+
+  it("puts the For-you destinations first, feedBrain leading", () => {
+    expect(destinations({ note: true, chatops: [{ transport: "teams", channel: "c" }] }, true, "Mo").on).toEqual([
+      "Mo watches what this finds — Seeds & check-ins",
+      "Saved as a note on your Daily Dashboard",
+      "Teams conversation c",
+    ]);
   });
 });
 
@@ -81,6 +88,6 @@ describe("alias sinks", () => {
 
   it("count as conversations in the footer and show by name in the review", () => {
     expect(chatTargets([{ transport: "teams", alias: "Ops" }, { transport: "teams", channel: "c" }])).toEqual(["2 Teams conversations"]);
-    expect(destinations({ chatops: [{ transport: "discord", alias: "Ops" }] }, { discord: 1 }).on).toEqual(['Discord channel "Ops"']);
+    expect(destinations({ chatops: [{ transport: "discord", alias: "Ops" }] }).on).toEqual(['Discord channel "Ops"']);
   });
 });
