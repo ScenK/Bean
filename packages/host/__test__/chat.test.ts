@@ -790,3 +790,41 @@ test("plant_seed (#1172) rides only typed turns of the chat the host offers it t
   await handler({ history: [], message: "[delegate result] watch X", source: "loopback" }, 1, "home");
   expect(toolNames).not.toContain("plant_seed");
 });
+
+test("a turn's set reminder and planted Seed come back as Bean lines for its memory episode; a refused call adds none (#1214)", async () => {
+  let calls = 0;
+  const handler = buildChatHandler({
+    loadSkills: async () => [],
+    loadProjects: async () => [],
+    loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
+    converse: async () => {
+      calls += 1;
+      if (calls > 1) return { content: "done", toolCalls: [] };
+      return { content: "", toolCalls: [
+        { id: "1", name: "set_reminder", args: { text: "call mom", at: "2026-12-01T09:00:00-08:00" } },
+        { id: "2", name: "set_reminder", args: { text: "bad", at: "never" } },
+        { id: "3", name: "plant_seed", args: { topicKey: "refund", text: "watch the refund" } },
+        { id: "4", name: "plant_seed", args: { topicKey: "full", text: "one too many" } },
+      ] };
+    },
+    getModel: () => "m",
+    projectSkillsDir: "/b/project-skills",
+    skillsDir: "/b/skills",
+    projectsFile: "/b/projects.json",
+    personaFile: "/b/persona.json",
+    projectPersonaFile: "/b/project-persona.json",
+    loadMemories: async () => [],
+    dbFile: "/b/memory.json",
+    actions: [{
+      spec: { name: "set_reminder", description: "", parameters: { type: "object", properties: {} } },
+      run: async (args) => (Number.isNaN(Date.parse((args as { at: string }).at)) ? "error: set_reminder needs { text, at }" : "reminder saved for x"),
+    }],
+    seedTool: () => ({
+      spec: { name: "plant_seed", description: "", parameters: { type: "object", properties: {} } },
+      run: async (args) => ((args as { topicKey: string }).topicKey === "full" ? "not planted: Seeds already hold 7 active items" : "seed planted: watch the refund"),
+    }),
+  });
+  const tracked: string[] = [];
+  await handler({ history: [], message: "remind me", source: "typed" }, undefined, "m1", undefined, undefined, undefined, tracked);
+  expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]"]);
+});

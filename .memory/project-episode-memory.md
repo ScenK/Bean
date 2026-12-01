@@ -13,8 +13,8 @@ without asking.
   sentence (who proposed, who agreed, absolute dates). The bar is one question: would it change
   how Bean helps next week, in another conversation? Most episodes yield nothing.
 - **Triggers.** Desktop: `EPISODE_IDLE_MS` (10 min) after the chat's last turn
-  (`chat-sessions.ts` timer → `memory.rememberIdle`, receipt = the chat's "Memory updated · Undo"
-  row), or sooner at a switch-away / close / quit (`rememberOnClose`, which waits for an idle
+  (`chat-sessions.ts` timer → `memory.rememberIdle`; silent since #1214 — the receipt is Persona's
+  "Just remembered · Undo"), or sooner at a switch-away / close / quit (`rememberOnClose`, which waits for an idle
   episode in flight). Covered turn ids ride later as context, so nothing is written twice.
   Channels and group chats: `ambient-capture.ts`, 10 min idle / 60 min max / an addressed turn.
   `BEAN_EPISODE_IDLE_MS` overrides the desktop wait (e2e uses it).
@@ -35,7 +35,10 @@ without asking.
   (`[reminder set for …: …]`, `[seed planted: …]`) to the episode; `EPISODE_INSTRUCTIONS` never
   saves reminders, todos, ticket/test follow-ups, same-day tasks or anything those lines track, and
   keeps `kind: "plan"` for standalone multi-day commitments nothing else tracks. A refused tool
-  call adds no line. Desktop chats don't add these lines yet (prompt rule only).
+  call adds no line. Desktop (#1214): `buildChatHandler` wraps `set_reminder` / `plant_seed` per turn
+  and hands the same lines to `chat-sessions.ts`'s episode transcript (recognized by the tools'
+  success strings — change those and the chat.test pin fails); the renderer's close transcript
+  doesn't carry them (that catch-up relies on Bean's reply + the prompt rule).
 - **What code still checks** (`validateCandidate`): non-empty, one line, ≤600 chars, a known
   project, a future `expires`; a recognizable credential prefix is redacted in place;
   override-shaped text (ignore previous…, bypass confirmation, system prompt) is refused. The real

@@ -19,17 +19,20 @@ see `db.ts`'s `migrateFromFiles`.
   chat closes: its close cleanup SIGTERMs live agents and drops their sessions, so a later SIGKILL
   of their trees would miss tools in their own process groups and orphan them. The host
   (`buildMemoryHandlers` in `host/src/memory.ts`) runs `extractMemories` → `appendMemories` and keeps the id
-  batch in memory; a non-empty batch shows a `kind: "memory"` avatar bubble whose click opens
-  Persona (never undoes — its old click meaning was dismiss). Persona's **Just remembered · Undo**
-  deletes exactly that batch's ids; the Undo window lasts until the next batch or app restart.
-  A one-shot `auto-memory-notice.json` flag (userData) makes the first bubble explain itself.
+  batch in memory. **Silent (#1214):** no avatar bubble and no chat row for an automatic save —
+  idle episodes and close batches alike set the batch, and Persona's **Just remembered · Undo**
+  deletes exactly that batch's ids (Dashboard's "Remembered" days list them); the Undo window lasts
+  until the next batch or app restart. The batch is set *before* `appendMemories` (dream excludes
+  it) and rolled back if the insert throws. Legacy `kind: "memory"` chat rows ("Remembered: … ·
+  Undo") still render — from saved threads as `kept` (no Undo), or from an older core's
+  `memoryUpdated` push, which the shell still accepts (channel + shape unchanged, contract v6).
   A broken save (`failed`, or any load/store rejection) raises a sticky `memory:error` bubble
-  ("Couldn't update memory") via `onMemoryFailure`; nothing worth saving shows no bubble. Logs
+  ("Couldn't update memory") via `onMemoryFailure`; nothing worth saving shows nothing. Logs
   carry the rejected *count* only, never fact text.
 - **Episodes, not per-turn capture:** see [[project-episode-memory]] — a chat quiet for 10 min
   (or switched away from / closed) gets one synthesis pass over the whole exchange; `memory.ts`
   tracks, per chat (mount id), the turn ids already covered, the saved ids (pending for dream
-  until the window closes), the live 🕶 chip (re-checked before the model call and the insert)
+  until the window closes, on top of the live Undo batch), the live 🕶 chip (re-checked before the model call and the insert)
   and a queue so a close waits for an idle episode in flight. Config `autoMemory` (default true;
   Settings → Memory) off = explicit remember/forget only. The per-window `🕶` chip makes a chat
   write nothing.
@@ -91,7 +94,7 @@ see `db.ts`'s `migrateFromFiles`.
   🔒 rows + legacy uncategorized `Name:` rows) → Projects. Under 8 owner rows it's one flat list.
   Only owner rows get the category input — a category on a channel/member row would join recall pinning.
 - **Dream (background consolidation, #177 PR 2):** `memory/dream.ts` `maybeDream()` is checked
-  after each desktop auto-save (close batch or per-turn capture; no timer, no boot cost). Due when ≥24h
+  after each desktop auto-save (close or idle batch, `onMemoryBatch`; no timer, no boot cost). Due when ≥24h
   since `lastDreamAt` **and** ≥5 memories created since (a `created_at` count — no counter). A
   `dreamLease` row in `memory_meta` is claimed with one `INSERT … ON CONFLICT DO UPDATE … WHERE
   expired` statement (10-min expiry, stale taken over) and the due-check is repeated under it; no

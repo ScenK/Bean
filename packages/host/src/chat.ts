@@ -131,6 +131,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     req: ChatRequest, clientId?: ClientId, mountId?: string, signal?: AbortSignal, active?: OfferedSession,
     /** Code-built guidance for this turn only (an automatic follow-up's, #1132): system text, never history. */
     turnNote?: string,
+    /** Out: what this turn's tools now track, as Bean lines (`[reminder set for …]`, `[seed planted: …]`)
+     * for the chat's memory episode, so it isn't re-saved as a plan (#1214). A refused call adds none. */
+    tracked?: string[],
   ): Promise<ConverseResult> => {
     const arrived = new Date(); // the gap marker's time (#977): when the message came, not after compaction
     // The renderer's imageFileGuard is UX only; main re-checks before anything reaches OpenAI (#733).
@@ -185,7 +188,18 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTool = req.source === "typed" ? deps.seedTool?.(mountId) : undefined;
-    const actions = [...(deps.actions ?? []), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [seedTool] : [])];
+    const track = (t: ActionTool): ActionTool => (t.spec.name !== "set_reminder" && t.spec.name !== "plant_seed" ? t : {
+      ...t,
+      run: async (args, ctx) => {
+        const out = await t.run(args, ctx);
+        const { text, at } = (args ?? {}) as { text?: unknown; at?: unknown };
+        if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
+        const seed = /^(?:seed planted|existing seed reworded): (.*)$/s.exec(out)?.[1];
+        if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
+        return out;
+      },
+    });
+    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [track(seedTool)] : [])];
     const log = deps.mainLog?.(mountId);
     let history: ChatTurn[];
     let gapMarker: string | undefined;

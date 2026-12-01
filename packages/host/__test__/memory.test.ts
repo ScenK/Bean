@@ -5,7 +5,7 @@ import type { ChatTurn, Memory, MemoryCandidate } from "@bean/core";
 function memoryHandlersFor(over: Partial<Parameters<typeof buildMemoryHandlers>[0]> = {}) {
   const appended: Memory[][] = [];
   const deleted: string[][] = [];
-  const batches: Memory[][] = [];
+  const batches: string[][] = []; // pendingIds() at each landed batch (the dream check)
   let failures = 0;
   const existing: Memory[] = [{ id: "1", text: "prefers pnpm", createdAt: "2026-07-03T00:00:00.000Z" }];
   const handlers = buildMemoryHandlers({
@@ -22,7 +22,7 @@ function memoryHandlersFor(over: Partial<Parameters<typeof buildMemoryHandlers>[
     converse: async () => ({ content: "", toolCalls: [] }),
     getModel: () => "m",
     autoMemory: () => true,
-    onMemoryBatch: (b) => { batches.push(b); },
+    onMemoryBatch: (pendingIds) => { batches.push(pendingIds()); },
     onMemoryFailure: () => { failures++; },
     getLastDream: async () => undefined,
     restoreDreamRun: async () => ({ restored: 0, skipped: 0 }),
@@ -41,7 +41,7 @@ test("rememberOnClose extracts and appends in the background, then Undo deletes 
   const batch = await handlers.rememberOnClose(typed, {});
   expect(batch.map((m) => m.text)).toEqual(["new fact"]);
   expect(appended).toEqual([batch]);
-  expect(batches).toEqual([batch]);
+  expect(batches).toEqual([batch.map((m) => m.id)]);
   expect(handlers.batch()?.ids).toEqual(batch.map((m) => m.id));
   expect(await handlers.undoBatch()).toBe(1);
   expect(deleted).toEqual([batch.map((m) => m.id)]);
@@ -114,15 +114,36 @@ const reply = { reply: "Nice!" };
 const turn = (id: string, content: string): ChatTurn & { id: string } => ({ role: "user", content, source: "typed", id });
 const hasNew = (t: ChatTurn[]): boolean => t.some((x) => x.source === "typed");
 
+test("an idle batch is the Undo batch before its insert lands, and a failed insert restores the previous one", async () => {
+  let fail = false;
+  let seenDuringInsert: string[] | undefined;
+  const { handlers, batches } = memoryHandlersFor({
+    appendMemories: async () => {
+      seenDuringInsert = handlers.batch()?.ids;
+      if (fail) throw new Error("SQLITE_BUSY");
+    },
+  });
+  const first = await handlers.rememberOnClose(typed, {});
+  handlers.noteTurn("i1", turnReq, reply);
+  fail = true;
+  await expect(handlers.rememberIdle("i1", [turn("item-1", "I live in Seattle")])).rejects.toThrow("SQLITE_BUSY");
+  expect(seenDuringInsert).toHaveLength(1);
+  expect(seenDuringInsert).not.toEqual(first.map((m) => m.id));
+  expect(handlers.batch()?.ids).toEqual(first.map((m) => m.id));
+  expect(batches).toEqual([first.map((m) => m.id)]);
+  // Undo deletes exactly the idle batch once one lands.
+  fail = false;
+  const idle = await handlers.rememberIdle("i1", [turn("item-1", "I live in Seattle")]);
+  expect(handlers.batch()?.ids).toEqual(idle.map((m) => m.id));
+});
+
 test("a chat that went quiet writes one episode over the whole exchange; the close catch-up sees those turns as context", async () => {
   const calls: { transcript: ChatTurn[]; opts?: { categorize?: boolean } }[] = [];
-  const turnBatches: string[][] = [];
   const { handlers, appended, batches } = memoryHandlersFor({
     extractMemories: async (transcript, _ex, _p, _d, opts) => {
       calls.push({ transcript, opts });
       return { candidates: hasNew(transcript) ? [{ text: "Lives in Seattle", category: "You", expiresAt: "2027-01-01T00:00:00.000Z", evidence: "You: I live in Seattle" }] : [], rejected: 0, failed: false };
     },
-    onTurnBatch: (pendingIds) => { turnBatches.push(pendingIds()); },
   });
   expect(handlers.noteTurn("m7", turnReq, reply)).toBe(true);
   expect(calls).toEqual([]); // nothing per turn
@@ -134,9 +155,9 @@ test("a chat that went quiet writes one episode over the whole exchange; the clo
   });
   expect(saved).toMatchObject([{ text: "Lives in Seattle", category: "You", expiresAt: "2027-01-01T00:00:00.000Z", evidence: "You: I live in Seattle" }]);
   expect(appended).toEqual([saved]);
-  // Dream sees the still-undoable ids as pending.
-  expect(turnBatches).toEqual([saved.map((m) => m.id)]);
-  expect(batches).toEqual([]); // no avatar bubble — the chat row is the receipt
+  // Silent (#1214): Persona's "Just remembered · Undo" holds the idle batch; dream sees it as pending.
+  expect(handlers.batch()?.ids).toEqual(saved.map((m) => m.id));
+  expect(batches).toEqual([saved.map((m) => m.id)]);
 
   // Quiet again with nothing new typed: the covered turn is context only.
   expect(await handlers.rememberIdle("m7", episode)).toEqual([]);

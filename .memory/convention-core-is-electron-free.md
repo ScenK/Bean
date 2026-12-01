@@ -24,7 +24,7 @@ and, since #804, the stateful host itself — `createHost()` builds the chat mou
 routine builder, the scheduler lease + reminder loop + sprout scheduler — that a headless host
 will serve too. Its seams to the shell: `push` (mount-tagged `HostPush` kinds, mapped to channels
 by `app/src/push.ts`'s `hostPush`), `onJobs`, `notification`, `isChatClient`, `onQuit`,
-`firstAutoMemory`, `onChatRelease` (the app's pty terminals stay shell-owned). `main.ts` builds
+`onChatRelease` (the app's pty terminals stay shell-owned). `main.ts` builds
 only the host, the IPC adapter and shell pieces (windows, tray, keep-awake, theme, updater, pty,
 bots until #805). It depends on `@bean/core` only — `electron` isn't a
 dependency, and `host/__test__/electron-free.test.ts` fails on any import. Anything that needs

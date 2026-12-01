@@ -108,8 +108,9 @@ export type ChatItem =
   // while its child is still stopping (the button waits for its `ended` event).
   | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[];
       receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string }
-  // A per-turn memory capture's receipt: "🧠 Memory updated — … · Undo". Undo deletes exactly
-  // `saved`'s ids; an undone row stays as a quiet record. `kept` = restored from history, no Undo.
+  // An automatic memory receipt: "Remembered: … · Undo". Legacy (#1214): a current core saves
+  // silently (Persona's "Just remembered · Undo"); only an older core's `memoryUpdated` push still adds
+  // one, and saved threads restore theirs as `kept` (no Undo). Undo deletes exactly `saved`'s ids.
   | { kind: "memory"; id: string; saved: Array<{ id: string; text: string; category?: string }>; state: "saved" | "undoing" | "undone" | "kept" }
   // A forget_memory receipt, one per deleted fact: "🧠 Forgot — … · Undo". Undo re-appends `row`
   // verbatim (same id, every field); a failed append (e.g. that id exists again) is `error` with

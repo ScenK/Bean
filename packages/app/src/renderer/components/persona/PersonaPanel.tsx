@@ -53,7 +53,7 @@ export function PersonaPanel() {
     setBatch(b);
   };
 
-  // The avatar's "Remembered N" bubble opens (or focuses) this window: refetch on focus so a
+  // Automatic memory saves silently (#1214) — this is its receipt: refetch on focus so a
   // batch that landed while it was open shows up, then bring "Just remembered" into view.
   useEffect(() => {
     void refresh();
