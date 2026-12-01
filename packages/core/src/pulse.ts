@@ -189,7 +189,7 @@ const PULSE_SYSTEM = [
   "(copy the times with their offset and the participation status the run gives; status cancelled for a",
   "cancelled one; omit events you can't time). All-day items (deadlines, payments) belong in the overview",
   "but never in events. If no NEW run read the calendar, the schedule is unknown, not empty — never say",
-  "there is nothing scheduled. Bean's tracked schedule below is reminded separately:",
+  "there is nothing scheduled, and leave includesMorningSchedule false. Bean's tracked schedule below is reminded separately:",
   "don't restate a block already reminded, and fold a block starting within 15 minutes into a check-in.",
 ].join("\n");
 

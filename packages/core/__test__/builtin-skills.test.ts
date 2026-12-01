@@ -60,4 +60,6 @@ test("calendar-brief is a visible read-only terminal skill kept off quick-launch
   expect(skill?.body).toMatch(/strictly read-only/);
   expect(skill?.body).toMatch(/only from the calendar's own metadata/);
   expect(skill?.body).toMatch(/needs-action/);
+  expect(skill?.body).toMatch(/\*\*All-day\*\* heading/);
+  expect(skill?.body).toMatch(/no start\/end times or participation/);
 });

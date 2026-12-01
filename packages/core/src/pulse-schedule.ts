@@ -58,6 +58,8 @@ export const SCHEDULE_EVENTS_PER_PASS = 20;
 export const OVERNIGHT_NUDGE_CAP = 3;
 const HORIZON_PAST_MS = 60 * MIN;
 const HORIZON_AHEAD_MS = 24 * 60 * MIN;
+/** An all-day item turned into midnight-to-midnight times is a deadline, not a block to nudge before. */
+const ALL_DAY_SPAN_MS = 23 * 60 * MIN;
 /** Past events are dropped an hour after they end. */
 const RETENTION_MS = 60 * MIN;
 const STORED_MAX = 100;
@@ -104,7 +106,7 @@ export function parseScheduleEvents(
     if (!str(v.start) || !str(v.end) || !ISO_WITH_OFFSET.test(v.start.trim()) || !ISO_WITH_OFFSET.test(v.end.trim())) continue;
     const start = ms(v.start.trim());
     const end = ms(v.end.trim());
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end - start >= ALL_DAY_SPAN_MS) continue;
     if (start < now.getTime() - HORIZON_PAST_MS || start > now.getTime() + HORIZON_AHEAD_MS) continue;
     out.push({
       id, sprout: src.sprout, startedAt: src.startedAt,
@@ -272,5 +274,5 @@ export function scheduleDigest(s: PulseSchedule, now: Date): string {
     const note = pending(b).length === 0 ? " (heads-up already sent)" : soon ? " (starts within 15 min — fold it into any check-in)" : "";
     return [`[block ${new Date(b[0]!.start).toString()}]${note}`,
       ...b.map((e) => `- ${hhmm(e.start)}–${hhmm(e.end)} ${e.title} (${e.participation}; key=${e.id})${e.context ? ` — ${e.context}` : ""}`)].join("\n");
-  }).join("\n") || "(nothing tracked in the next 24 hours)";
+  }).join("\n") || "(no timed events tracked in the next 24 hours)";
 }

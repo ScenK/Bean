@@ -42,6 +42,7 @@ describe("parseScheduleEvents — validation", () => {
       { ...base, end: "2026-11-27T11:00:00-06:00" },
       { ...base, start: "2026-11-29T12:00:00-06:00", end: "2026-11-29T13:00:00-06:00" },
       { ...base, start: "2026-11-27T08:00:00-06:00", end: "2026-11-27T08:30:00-06:00" },
+      { ...base, start: "2026-11-28T00:00:00-06:00", end: "2026-11-29T00:00:00-06:00" }, // an all-day item as times
       { ...base, participation: "maybe" },
       { ...base, participation: undefined },
       { ...base, key: "" },
@@ -183,6 +184,8 @@ describe("runProactivePulse — events", () => {
     expect(loadPulseSchedule(file).events.map((e) => e.id)).toEqual(["cal:dr"]);
     const msgs = (d.chat as ReturnType<typeof vi.fn>).mock.calls[0]![0].messages as ConvoMsg[];
     expect(msgs[0]!.content).toMatch(/includesMorningSchedule/);
+    expect(msgs[0]!.content).toMatch(/All-day items[^]*never in events/);
+    expect(msgs[0]!.content).toMatch(/unknown, not empty/);
     expect(msgs.map((m) => m.content).join("\n")).toContain("Today's schedule overview is not posted yet");
   });
 
