@@ -47,6 +47,10 @@ authority is global, its visibility isn't. **Every write goes through `updateRem
 `claimDueReminders` marks fired *before* delivery — never go back to bare load/save. New helper capabilities (notes, routines) should follow this
 ActionTool shape, keeping IO pure/DI in core.
 
+**Sprout chat steps get only `fetch_url`** (+ the routine host's `save_note`) via host
+`routineTools()` (#1237): unattended steps read untrusted pages/feeds/mail, so reminders,
+`retrieve_note` and system control stay desktop-chat only. No per-sprout opt-in until a real sprout needs one.
+
 **Web search is not an ActionTool.** It's the provider's built-in tool, passed as
 `webSearch: true` on `ConverseDeps["chat"]` (not in `tools: ToolSpec[]`) and appended as
 `{ type: "web_search" }` by `openai-chat.ts`. OpenAI runs it inside the same response, so

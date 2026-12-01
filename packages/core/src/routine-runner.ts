@@ -71,7 +71,9 @@ export interface RoutineRunnerDeps {
   /** Runs a command step; resolves with its exit code + output tail, rejects on timeout (the
    * impl kills the process group). Absent = command steps fail with a clear error. */
   command?: (req: CommandStepRequest) => Promise<CommandStepOutcome>;
-  /** Act-now tool pool for chat steps. Routine runs are pre-authorized: no propose_* tools here. */
+  /** Act-now tool pool for chat steps. Routine runs are pre-authorized: no propose_* tools here.
+   * Hosts pass only `fetch_url` — unattended steps read untrusted content, so no reminders,
+   * note retrieval or system control (#1237). */
   tools: ActionTool[];
   findSkill: (name: string) => Skill | undefined;
   /** The user's saved memories, loaded fresh per step; absent = steps get no memories. */

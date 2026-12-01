@@ -4,9 +4,10 @@ import {
   type ActionTool,
 } from "@bean/core";
 
-/** The action tools converse()'s tool loop runs for the desktop chat and routine chat steps:
- * reminders (fired by the scheduler's reminder loop), note retrieval, `fetch_url`, and system
- * control (gated per call on the live Settings toggle, so flipping it needs no restart). */
+/** The action tools converse()'s tool loop runs for the desktop chat: reminders (fired by the
+ * scheduler's reminder loop), note retrieval, `fetch_url`, and system control (gated per call on
+ * the live Settings toggle, so flipping it needs no restart). Sprout chat steps get only
+ * {@link routineTools}. */
 export function buildActionTools(deps: { remindersFile: string; dbFile: string; systemControls: () => boolean }): ActionTool[] {
   return [
     {
@@ -79,4 +80,11 @@ export function buildActionTools(deps: { remindersFile: string; dbFile: string; 
     },
     systemControlTool(deps.systemControls),
   ];
+}
+
+/** Sprout chat steps run unattended over untrusted content (pages, feeds, mail), so they get only
+ * `fetch_url` (plus the routine host's own `save_note`) — reminders, note retrieval and system
+ * control stay desktop-chat only (#1237). */
+export function routineTools(actionTools: ActionTool[]): ActionTool[] {
+  return actionTools.filter((t) => t.spec.name === "fetch_url");
 }

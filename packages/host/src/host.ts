@@ -21,7 +21,7 @@ import {
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
-import { buildActionTools } from "./action-tools.js";
+import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
 import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
@@ -314,7 +314,7 @@ export async function createHost(deps: HostDeps) {
     seeds: async () => (runtime.getProactivity() === "off" ? undefined : activeSeeds(db, runtime.getProactivity())),
     path: resolvedPath,
     spawnFn: resolvedPathSpawnFn(resolvedPath),
-    tools: actionTools,
+    tools: routineTools(actionTools),
     onStatus: routineBubbles.onStatus,
     // Headless, `notification` is an owner DM (ownerNotices): a sprout's notify sink never rides it
     // (#1221) — it's skipped and each run records why. Reminders, alarms and missed notices still do.
