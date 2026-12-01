@@ -4,8 +4,8 @@
 > now written solely by Bean's proactive Pulse (`deliverPulsePost`, `kind: "pulse"`), which copies
 > each post to **every reachable owner DM** — no toggle since #1184 (`homeDiscordDm`/`homeTeamsDm`
 > deleted; an old `config.json` still loads and loses the keys on its next save; an old shell's save
-> carrying them passes the guards and is ignored). Legacy `sinks.home` and bare owner-DM chat sinks fold into `feedBrain: true` in
-> `normalizeRoutine` (which wakes Pulse immediately on new findings via `onFeedBrainRun`). The Home
+> carrying them passes the guards and is ignored). Legacy `sinks.home` and bare owner-DM chat sinks no longer fold (#1221): they load as written,
+> show under Needs fixing and are skipped at delivery ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)). The Home
 > thread drain, bubble, unread dot, and jump-down pill below stay unchanged.
 
 Epic #958 (Home chat). Story #959 is the core half; #960 the Home thread and its drain; #961 the
@@ -41,13 +41,11 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   writes it after the cutover as the drain does (user role, surface `desktop`, that key), so phone
   and Home drain — either order — leave **one** main-log row. The Home post stays unread.
 
-## Owner-DM sinks fold into Home (#1068)
+## Owner-DM sinks (#1068 → #1221)
 
-- `loadRoutines`/`saveRoutine` normalize (`normalizeRoutine` → `foldOwnerDmSinks`): a chat sink
-  with no `channel`/`user`/`alias` is dropped and `home: {}` added if absent; TTL, flags and other
-  sinks kept. `chatopsOnlyOnProblems`/`chatopsVerbatim` survive while `home` is set (they govern the
-  phone copy) — the renderer's `cleanChatSinks` and the panel's `setChatops` keep them then too. A file is rewritten only on its
-  next normal save.
+- The #1068 fold (`foldOwnerDmSinks` in `normalizeRoutine`) is deleted (#1221): a targetless chat
+  sink or `sinks.home` stays in the file, is flagged by `sinkPolicyProblems` and repaired by hand —
+  see [safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md).
 - The one-shot toggle migration (#1068: `migrateOwnerDmSinks`, marker `homeDmSinksMigratedAt`, the
   `sprouts:home-dm` failure bubble) is deleted with the toggles (#1184); an old marker row is inert.
 
@@ -144,6 +142,7 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   replacement without `home` keeps the saved one. Only the owner's draft in their own 1:1 may set
   `home` (#1070, `draftHome` in `bot.ts`, checked at proposal and again at Save via the tap's
   `direct`); every other chat draft loses `home` *and* any owner-DM chat sink, since that folds into
-  Home on save (#1068). `propose_routine` parses JSON, so a draft can carry either. The builder brief can't set Home (`cleanSinks` drops it); turn it on in the editor.
+  Home on save (#1068). `propose_routine` parses JSON, so a draft can carry either. The builder brief can't set Home (`cleanSinks` drops it) or a targetless chat sink (dropped, and
+  `parseBrief` adds a `sinks` question); its "Let <name> watch" chip sets `feedBrain` instead (#1223).
 - Named in the builder review (`destinations()`), the run card's "results go to"
   (`sprout-trigger.ts`) and the editor footer (as a brief target unless the sprout is stepless). e2e: `routine-sinks.e2e.ts`.

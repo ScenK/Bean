@@ -71,3 +71,10 @@ test("the editor's empty state names the derived section, ignoring Listed under"
   expect(derivedSectionLabel(r("x"), projects)).toBe("Scratch");
   expect(folderName("/Users/me/code/thing/")).toBe("thing");
 });
+
+test("a sprout the core reports sink problems for is Needs fixing, not Scratch (#1221)", () => {
+  const [fix, ...rest] = sproutSections([r("legacy"), r("fine")], [], new Set(), new Set(), new Set(), new Set(["legacy"]));
+  expect(fix?.key).toBe(NEEDS_FIXING);
+  expect(fix?.rows.map((row) => row.routine.name)).toEqual(["legacy"]);
+  expect(rest.map((s) => [s.key, s.rows.map((row) => row.routine.name)])).toEqual([[SCRATCH, ["fine"]]]);
+});

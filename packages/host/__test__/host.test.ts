@@ -71,6 +71,43 @@ test("a headless host rebases missed sprouts with a notice", async () => {
   }
 });
 
+// #1221: headless, `notification` is an owner DM — a sprout's notify sink never rides it (skipped and
+// recorded), while the desktop host still delivers it as a desktop notification.
+test("a headless host never sends a sprout's notify sink through the owner notices", async () => {
+  for (const headless of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+    mkdirSync(join(dir, "routines"));
+    writeFileSync(join(dir, "routines", "ping.json"), JSON.stringify({
+      name: "ping", enabled: false, cron: "0 9 * * *", steps: [{ kind: "command", command: "true" }], sinks: { notify: true },
+    }));
+    const quit: (() => void)[] = [];
+    const send = vi.fn(async () => {});
+    const host = await createHost({
+      dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+      notification: { name: "owner", available: () => true, send },
+      isChatClient: () => false, onQuit: (fn) => quit.push(fn),
+      bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+      ...(headless ? { headless: { onLeaseLost: vi.fn() } } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(host.schedulerLease.held()).toBe(true));
+      const state = await host.handlers.routines.state();
+      const run = await host.handlers.routines.runNow("ping");
+      const sprout = send.mock.calls.filter((c) => /Sprout: ping/.test(JSON.stringify(c)));
+      if (headless) {
+        expect(state.ping?.sinkProblems).toEqual([expect.stringMatching(/desktop notification skipped/)]);
+        expect(run.status).toBe("needs-attention");
+        expect(sprout).toEqual([]);
+      } else {
+        expect(state.ping).not.toHaveProperty("sinkProblems");
+        expect(sprout).toHaveLength(1);
+      }
+    } finally {
+      for (const fn of quit) fn();
+    }
+  }
+});
+
 // #808: a lost remote shell's grace expiring stops only that shell's chats — the scheduler lease
 // (routines, reminders) and the local window's chats are untouched.
 test("a remote shell's grace expiry leaves the scheduler and local chats alone", async () => {

@@ -24,7 +24,7 @@ import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
 import { openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
-import { deliverOutboxDm } from "./outbox-dm.js";
+import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js";
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
 import { discordConfigFile, loadDiscordConfig } from "./discord-config.js";
 import { answerSlash, slashCommands, slashMessage } from "./slash.js";
@@ -75,7 +75,9 @@ let capNoticeDay = "";
 const transcribe = makeOpenAITranscribe(beanConfig.openaiApiKey);
 const speak = makeOpenAISpeak(beanConfig.openaiApiKey);
 
-const shared = sharedBotDeps({ dir, builtinDir, surface: "discord", config: beanConfig });
+const shared = sharedBotDeps({
+  dir, builtinDir, surface: "discord", config: beanConfig, desktopNotify: process.env.BEAN_DESKTOP_NOTIFY === "1",
+});
 const bot = buildTeamsBot({
   ...shared,
   chat: converseChat,
@@ -99,8 +101,8 @@ const bot = buildTeamsBot({
   roles,
   routines: {
     ...shared.routines,
-    // The owner and household members — the only people a routine may DM — by display name.
-    recipients: () => Promise.all([discordConfig.ownerId, ...discordConfig.memberIds].map(async (id) => ({
+    // Household members — the only people a routine may DM (never the owner: that's feedBrain, #1221).
+    recipients: () => Promise.all(sinkMembers(discordConfig).map(async (id) => ({
       id, name: await client.users.fetch(id).then((u) => u.displayName, () => id),
     }))),
     ...(appSprouts ? {
@@ -852,7 +854,11 @@ setInterval(() => {
     // version instead. Absent for plain messages (routine digests), which already are the
     // display text.
     const text = msg.displayBody ?? (msg.title ? `**${msg.title}**\n${msg.body}` : msg.body);
+    // A sprout never DMs the owner, a non-member or a DM channel directly (#1221): dropped, not retried.
+    const refuse = (why: string): void => console.error(`outbox: refused sprout "${msg.sprout ?? "?"}" delivery — ${why}`);
     if (!msg.channel) {
+      const refused = sproutSinkRefusal(msg, discordConfig);
+      if (refused) return refuse(refused);
       // No channel = DM `msg.userId` (a routine sink's `user`), else the owner (the default).
       const { channelId: dmChannelId, messageId } = await deliverOutboxDm(msg, text, {
         ownerId: discordConfig.ownerId,
@@ -870,6 +876,8 @@ setInterval(() => {
     }
     const channel = await client.channels.fetch(msg.channel);
     if (!channel?.isTextBased() || !("send" in channel)) throw new Error(`channel ${msg.channel} not sendable`);
+    const refused = sproutSinkRefusal(msg, discordConfig, channel.type);
+    if (refused) return refuse(refused);
     const sent = await sendChunks(text, async (chunk): Promise<{ id: string }> => channel.send(chunk), chunkGroups, msg.sprout);
     destinations.seen(channel);
     // A named destination can be the owner's own DM channel: that one maps too (#998).

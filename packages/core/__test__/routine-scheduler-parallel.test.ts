@@ -286,7 +286,7 @@ describe("maxParallel workers", () => {
         const record = { startedAt: "a", finishedAt: "b", status, digest: `did ${t?.id}`, steps: [] };
         return { record, digest: record.digest, results: [] };
       });
-      const r = cronQueue({ sinks: { chatops: [{ transport: "discord" }], chatopsOnlyOnProblems: true } });
+      const r = cronQueue({ sinks: { chatops: [{ transport: "discord", channel: "d1" }], chatopsOnlyOnProblems: true } });
       const t = setup(r, [todo("1"), todo("2"), todo("3")], { runRoutine: runRoutineFn, deliverDigest });
       await t.sched.tick();
       expect(runRoutineFn).toHaveBeenCalledTimes(3);

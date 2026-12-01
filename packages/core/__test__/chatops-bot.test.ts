@@ -3528,14 +3528,15 @@ describe("owner routines from chat (#285)", () => {
     expect(h.notices[0]).toMatch(/Say `enable mia-summary` to turn it on\.$/);
   });
 
-  test("a forged Home sink on an admin's draft is neither shown nor saved (#982)", async () => {
+  test("a forged Home sink on an admin's draft is neither shown nor saved (#982, #1221)", async () => {
     const h = setup({ ...channelJson, sinks: { ...channelJson.sinks, home: { ttlMinutes: 5 } } });
     const effects = fx();
     await h.bot.onMessage(adminMsg(), effects);
     const card = effects.cards[0] as { proposalId: string; sinks: string[] };
     expect(card.sinks).not.toContain("Home");
     await h.bot.onCardAction(tap("save-routine", card.proposalId, "ada"), effects);
-    expect(h.store).toEqual([{ ...channelJson, enabled: false }]);
+    expect(h.store).toEqual([]);
+    expect(effects.posted.at(-1)).toMatch(/Home sink is retired/);
   });
 
   test("a draft whose end date has already passed isn't saved (#982)", async () => {
@@ -3670,15 +3671,81 @@ describe("owner routines from chat (#285)", () => {
     };
     const saved = routineJson as Routine;
     expect((await replace(saved))).toEqual(routineJson);
-    expect((await replace({ ...saved, feedBrain: true }))?.feedBrain).toBe(true);
   });
-  // Only the owner's draft in their 1:1 may set feedBrain (legacy owner-DM / home sinks fold into it).
-  const sendToMe = { ...routineJson, sinks: { chatops: [{ transport: "discord" }] } };
+
+  test("replacing a feedBrain sprout from a channel is refused on the card and again on Save (#1222)", async () => {
+    const wired = { ...(routineJson as Routine), feedBrain: true as const, sinks: {} };
+    // Drafted in a channel: the card carries the refusal, Save changes nothing.
+    const h = setup(routineJson, [wired]);
+    const effects = fx();
+    await h.bot.onMessage({ ...msg, text: "weekday 7am summary to Mia" }, effects);
+    const card = effects.cards.at(-1) as { proposalId: string; problem?: string };
+    expect(card.problem).toMatch(/feeds your Seeds & check-ins — change it from your 1:1 DM with me or on the desktop/);
+    await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+    expect(h.store).toEqual([wired]);
+    // Drafted in the 1:1 but tapped without the DM flag: refused at Save, never re-attached.
+    const d = setup({ ...routineJson, sinks: {} }, [wired]);
+    const dfx = fx();
+    await d.bot.onMessage(ownerDm, dfx);
+    await d.bot.onCardAction({ ...dmTap("save-routine", (dfx.cards.at(-1) as { proposalId: string }).proposalId), direct: false }, dfx);
+    expect(d.store).toEqual([wired]);
+    expect(dfx.posted.at(-1)).toMatch(/Couldn't save the sprout: "mia-summary" feeds your Seeds/);
+  });
+
+  test("admins see no household members and can't draft a member DM (#1222)", async () => {
+    const h = setup(routineJson);
+    const effects = fx();
+    let text = "";
+    const chat = h.deps.chat;
+    h.deps.chat = async (req) => {
+      text = (req.tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "";
+      return chat(req);
+    };
+    const bot = buildTeamsBot(h.deps);
+    await bot.onMessage(adminMsg(), effects);
+    expect(text).not.toContain('"user"');
+    expect(text).not.toContain("Mia");
+    const card = effects.cards[0] as { proposalId: string; problem?: string };
+    expect(card.problem).toMatch(/isn't a household member/);
+    await bot.onCardAction(tap("save-routine", card.proposalId, "ada"), effects);
+    expect(h.store).toEqual([]);
+  });
+
+  test("the owner's 1:1 offers notify only when the core has desktop notifications; the card warns when check-ins are off (#1222)", async () => {
+    const texts: string[] = [];
+    const draft = { ...routineJson, feedBrain: true, sinks: { notify: true } };
+    const run = async (notify: boolean): Promise<{ sinks: string[] }> => {
+      const h = setup(draft);
+      h.deps.routines!.notify = notify;
+      h.deps.routines!.proactivity = async () => "off";
+      const chat = h.deps.chat;
+      h.deps.chat = async (req) => {
+        texts.push((req.tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "");
+        return chat(req);
+      };
+      const effects = fx();
+      await buildTeamsBot(h.deps).onMessage(ownerDm, effects);
+      return effects.cards.at(-1) as { sinks: string[] };
+    };
+    expect((await run(true)).sinks).toEqual(["Seeds & check-ins (your chat with Bean) — check-ins are off in Settings", "Desktop notification"]);
+    expect((await run(false)).sinks).toContain("Desktop notification — not available on this core");
+    expect(texts[0]).toContain('"notify"?: true');
+    expect(texts[1]).not.toContain('"notify"');
+  });
+  // Only the owner's draft in their 1:1 may set feedBrain; a direct owner-DM sink is refused (#1221).
   const ownerDm = { ...msg, direct: true, text: "send me a weekday 7am summary" };
   const dmTap = (beanAction: string, proposalId: string, fromId = "u1") => ({ conversationId: "c1", fromId, fromName: fromId, direct: true, value: { beanAction, proposalId } });
 
-  test("the owner's 1:1 \"send it to me\" draft folds into feedBrain: true and the card names Seeds & check-ins", async () => {
-    const h = setup(sendToMe);
+  test("the owner's 1:1 \"send it to me\" draft goes through feedBrain — a direct owner DM is refused (#1221)", async () => {
+    for (const [chatops, why] of [[[{ transport: "discord" }], /DM-to-you sink is retired.*feedBrain/], [[{ transport: "discord", user: "u1" }], /DMs the owner directly.*feedBrain/]] as const) {
+      const refused = setup({ ...routineJson, sinks: { chatops } });
+      const rfx = fx();
+      await refused.bot.onMessage(ownerDm, rfx);
+      await refused.bot.onCardAction(dmTap("save-routine", (rfx.cards[0] as { proposalId: string }).proposalId), rfx);
+      expect(refused.store).toEqual([]);
+      expect(rfx.posted.at(-1)).toMatch(why);
+    }
+    const h = setup({ ...routineJson, feedBrain: true, sinks: {} });
     h.deps.routines!.homeDms = async () => ({ discord: true, teams: false });
     const effects = fx();
     await h.bot.onMessage(ownerDm, effects);
@@ -3702,24 +3769,30 @@ describe("owner routines from chat (#285)", () => {
     expect((await replace(routineJson, saved))?.feedBrain).toBeUndefined();
   });
 
-  test("channel drafts, admin drafts and a non-DM tap never set home, nor an owner-DM sink that would fold into it (#1070)", async () => {
-    const forged = { ...routineJson, sinks: { chatops: [{ transport: "discord" }, { transport: "discord", channel: "s1" }], home: {} } };
-    // The owner in a channel: neither offered nor saved.
+  test("channel drafts, admin drafts and a non-DM tap never set feedBrain, home or an owner-DM sink (#1070, #1221)", async () => {
+    const forged = { ...routineJson, feedBrain: true, sinks: { chatops: [{ transport: "discord" }, { transport: "discord", channel: "s1" }] } };
+    // The owner in a channel: refused, not folded.
     const owner = setup(forged);
     const ownerFx = fx();
     await owner.bot.onMessage({ ...msg, scopeId: "s1", text: "summary to me" }, ownerFx);
-    const ownerCard = ownerFx.cards[0] as { proposalId: string; sinks: string[] };
-    expect(ownerCard.sinks).toEqual(["This channel"]);
-    await owner.bot.onCardAction(tap("save-routine", ownerCard.proposalId), ownerFx);
-    expect(owner.store).toEqual([{ ...routineJson, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
-    // An admin (admins draft only in their channel).
-    const admin = setup(forged);
+    await owner.bot.onCardAction(tap("save-routine", (ownerFx.cards[0] as { proposalId: string }).proposalId), ownerFx);
+    expect(owner.store).toEqual([]);
+    expect(ownerFx.posted.at(-1)).toMatch(/DM-to-you sink is retired/);
+    // A channel draft without it saves, feedBrain stripped — the owner's and an admin's alike.
+    const inChannel = { ...forged, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } };
+    const owned = setup(inChannel);
+    const ownedFx = fx();
+    await owned.bot.onMessage({ ...msg, scopeId: "s1", text: "summary to me" }, ownedFx);
+    expect((ownedFx.cards[0] as { sinks: string[] }).sinks).toEqual(["This channel"]);
+    await owned.bot.onCardAction(tap("save-routine", (ownedFx.cards[0] as { proposalId: string }).proposalId), ownedFx);
+    expect(owned.store).toEqual([{ ...routineJson, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
+    const admin = setup(inChannel);
     const adminFx = fx();
     await admin.bot.onMessage(adminMsg(), adminFx);
     await admin.bot.onCardAction(tap("save-routine", (adminFx.cards[0] as { proposalId: string }).proposalId, "ada"), adminFx);
     expect(admin.store).toEqual([{ ...routineJson, enabled: false, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
     // The owner's 1:1 draft tapped without the adapter's DM flag: re-checked at Save.
-    const h = setup(sendToMe);
+    const h = setup({ ...routineJson, feedBrain: true, sinks: {} });
     const effects = fx();
     await h.bot.onMessage(ownerDm, effects);
     await h.bot.onCardAction({ ...dmTap("save-routine", (effects.cards[0] as { proposalId: string }).proposalId), direct: false }, effects);

@@ -50,6 +50,15 @@ export function isDirect(ref: Partial<ConversationReference>): boolean {
   return ref.conversation?.conversationType === "personal" && (ref.bot as { isTargeted?: unknown } | undefined)?.isTargeted !== true;
 }
 
+/** Why a sprout chat-sink message (`sproutSink`) must not go out, or undefined (#1221): no
+ * channel (the retired DM-to-owner sink) or a known 1:1 conversation — owner news goes through
+ * feedBrain, and Teams has no member DMs. Dropped by the drain with a log line, never retried. */
+export function sproutSinkRefusal(msg: { sproutSink?: true; channel?: string }, known: Partial<ConversationReference> | undefined): string | undefined {
+  if (!msg.sproutSink) return undefined;
+  if (!msg.channel) return "it has no target (the retired DM-to-owner sink)";
+  return known && isDirect(known) ? `conversation ${msg.channel} is a DM` : undefined;
+}
+
 /** The conversation catalog's kind and title (display only). A channel conversation id carrying
  * `;messageid=` is one post's reply chain. */
 export function placeOf(ref: Partial<ConversationReference>): ConversationPlace {

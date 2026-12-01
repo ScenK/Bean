@@ -1,6 +1,6 @@
 import type { ConversationReference, TurnContext } from "botbuilder";
 import { expect, test } from "vitest";
-import { capturePlace, cardActionOf, isDirect, messageLink, placeOf, proactiveEffects, refFor, refScope, type ContinueConversation } from "../src/proactive.js";
+import { capturePlace, cardActionOf, isDirect, messageLink, placeOf, proactiveEffects, refFor, refScope, sproutSinkRefusal, type ContinueConversation } from "../src/proactive.js";
 
 const CHANNEL = "19:abc@thread.tacv2";
 const POST = `${CHANNEL};messageid=1700`;
@@ -111,4 +111,12 @@ test("messageLink opens a chat message with chat context, and a channel message 
     .toBe("https://teams.microsoft.com/l/message/19:ch@thread.tacv2/171?parentMessageId=171");
   expect(messageLink({ id: "19:ch@thread.tacv2;messageid=100" }, "171"))
     .toBe("https://teams.microsoft.com/l/message/19:ch@thread.tacv2/171?parentMessageId=100");
+});
+
+test("a sprout sink never DMs on Teams (#1221): no channel or a 1:1 is refused; other messages pass", () => {
+  expect(sproutSinkRefusal({ sproutSink: true }, undefined)).toMatch(/no target/);
+  expect(sproutSinkRefusal({ sproutSink: true, channel: DM }, refFor(refs, DM))).toMatch(/is a DM/);
+  expect(sproutSinkRefusal({ sproutSink: true, channel: CHANNEL }, refFor(refs, CHANNEL))).toBeUndefined();
+  expect(sproutSinkRefusal({ channel: DM }, refFor(refs, DM))).toBeUndefined(); // propose_send, notices
+  expect(sproutSinkRefusal({}, undefined)).toBeUndefined();
 });

@@ -36,7 +36,8 @@ drops blank rows and exact duplicates on every panel save.
 Node with `headless` set; bots never schedule (the Discord `BEAN_HEADLESS_ROUTINES` mode is gone).
 **One scheduler per `~/.bean`** — `.state.json` writes are serialized in-process only. It needs
 `TZ` (refuses to boot without it), turns notification-shaped notices (untargeted reminders,
-alarm/`notify`/missed-run) into owner DMs via the outbox of the first configured bot, else logs,
+alarm/missed-run) into owner DMs via the outbox of the first configured bot, else logs — a sprout's
+`sinks.notify` is skipped and recorded instead (#1221),
 and rebases missed sprouts (`clearMissed`, no Run-now). Boot cleanup is the desktop's
 `sweepDeadRuns` (never kills). `saveRoutine`/`saveRoutineStates` write `<file>.tmp` then rename; the temp name
 must not end in `.json` (loadRoutines would load it).
@@ -117,13 +118,13 @@ end with `enabled` only after its check succeeds. "Why it ended" = `endReason()`
 `done` record's `finishedAt` equals the current `until`, else expired.
 **Chat drafts on every surface (#982).** `propose_routine` is offered to the chatops owner/admins
 and, via the host's `routineDrafts`, to a *local* desktop chat (a remote shell has no Sprouts panel).
-Tool text is per surface (`RoutineAuthoring.transport`, `"desktop"` adds `sinks.home`) and teaches
+Tool text is per surface (`RoutineAuthoring.transport`, `"desktop"` adds `feedBrain`) and teaches
 feed watches, `webSearch`, `until` and the found→`done` / nothing→`quiet` route; it lists only
 sorted live names + the 10 most recently archived (`draftNames`) so the spec stays byte-stable —
 never the clock. `updating` matches every name, archived too. A draft routing to `done` with no
 `until` gets `COMMITMENT_DAYS` (30) from converse's clock (`withDefaultUntil`); plain schedules get
-none. Chatops strips any draft `sinks.home` (and owner-DM chat sinks) before the card unless the
-owner drafts in their own 1:1 (#1070, see project-home-posts). Desktop card
+none. Chat drafts refuse `sinks.home` and owner-DM chat sinks (#1221, see
+safety-sprout-sinks-never-dm-owner); `feedBrain` only from the owner's own 1:1 (#1070). Desktop card
 authority = the send-card pattern: the host keeps the draft, the renderer returns only the id.
 Save re-checks `chatRoutineProblem(…, "desktop")`, the replace target (`draftReplaces` state AND the
 saved definition's JSON snapshot taken at card time — any edit in Sprouts meanwhile refuses) and
@@ -132,6 +133,15 @@ off, then `enableWatch` seeds it from now. No "Open in editor" button: selecting
 already-open Sprouts window needs a new open-target channel — cut, edit in Sprouts after saving.
 Chatops Save also refuses a draft whose `until` has passed, and an owner replacement refuses once
 the saved sprout changed since the card (`PendingRoutine.prior`, same JSON-snapshot rule).
+**Unified drafting (#1222).** Home, the owner's Discord DM and Teams DM share one rule: personal
+monitoring = `feedBrain: true` + `sinks: {}`. The tool also teaches ongoing monitoring
+(`update`→`end` / `nothing`→`quiet`, no `done`, no default `until`) next to one-off commitments, and a
+cadence-matched window for cron web monitors (narrows a check; never claimed as dedup). `"user"` is
+offered only with household `recipients` (admins get `[]` — they can never DM members), `notify` only
+with `RoutineAuthoring.notify` (desktop host not headless; bots via host env `BEAN_DESKTOP_NOTIFY`).
+A channel (non-1:1) replacement of a `feedBrain` sprout is refused on the card and at Save — no silent
+re-attach. Volatile facts (proactivity off, no notify transport) go only to the card
+(`SinkCardContext`), never the tool text; a draft with no `until` reads "Runs until you turn it off".
 Editor (#401): `stepEdgeWarnings` (fall-through into a sibling path's entry) and
 `stepPathCaptions` live beside `stepEdgeProblems` in `routine-graph.ts` but are render-only —
 never fold a warning into `stepEdgeProblems`: `parseBrief` drops flagged edges and save blocks.

@@ -14,7 +14,7 @@ import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, foldOwnerDmSinks, hasEnded, isArchived, isExpired, isOwnerDmSink, todoRunHint, untilLabel, type Routine,
+  chatRoutineProblem, draftNames, hasEnded, isArchived, isExpired, todoRunHint, untilLabel, type Routine,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -28,7 +28,7 @@ import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
 import type { SendProposalStore } from "./send-proposals.js";
 import { cancelReminder } from "../reminders.js";
 import { availableModels } from "../models.js";
-import type { Skill, Project } from "../types.js";
+import type { Skill, Project, Proactivity } from "../types.js";
 import type { Persona } from "../persona.js";
 import { OWNER_SUBJECT, type Memory } from "../memory/memory.js";
 import type { RecallScope } from "../memory/store.js";
@@ -306,7 +306,7 @@ export interface TeamsBotDeps {
    * `disable <name>` commands; admins draft only (#322). Omit on surfaces that don't support it.
    * `save` writes as given (callers validate); `create` is the create-only save for non-owner
    * drafts (throws `EEXIST` on a clash); `notifyOwner` DMs the owner (no channel);
-   * `recipients` = the owner and household members a routine may DM; `transport` = this
+   * `recipients` = the household members (never the owner, #1221) a routine may DM; `transport` = this
    * surface, the only chatops sink transport a draft may use. */
   /** Per-channel chime-in setting and mute (`chatty on|off|status`, `quiet 30m`, `unmute`).
    * Absent = those words are ordinary turns. */
@@ -329,6 +329,11 @@ export interface TeamsBotDeps {
     destinations?: () => Destination[];
     /** Cards name the owner DMs a Home post is copied to (#1069), read live; absent = none. */
     homeDms?: () => Promise<HomeDms | undefined>;
+    /** The core that spawned this bot raises desktop notifications (absent headless or standalone):
+     * the owner's 1:1 may draft `sinks.notify` (#1222). */
+    notify?: boolean;
+    /** Settings' proactivity, read per card so a feedBrain draft can say check-ins are off (#1222). */
+    proactivity?: () => Promise<Proactivity | undefined>;
     proposals: RoutineProposalStore;
     /** Run or check a sprout now (#636) — where this process owns the scheduler (headless
      * Discord) or asks the app that spawned it over IPC (#637, `parentSproutTrigger`). `trigger`
@@ -347,13 +352,12 @@ export interface TeamsBotDeps {
 }
 
 /** Only the owner's draft in their 1:1 (`ownerDm`) may set `feedBrain` (Bean's proactive brain
- * reads what that sprout finds and checks in via Home + owner DMs); any legacy `sinks.home` or
- * owner-DM chat sink folds into `feedBrain: true` there and is stripped everywhere else. */
+ * reads what that sprout finds and checks in via Home + owner DMs); it's stripped everywhere else.
+ * Sinks are never folded (#1221): a direct owner-DM sink is refused by chatRoutineProblem. */
 export function draftHome(r: Routine, ownerDm: boolean): Routine {
-  const { sinks, folded } = foldOwnerDmSinks(r.sinks);
-  if (ownerDm) return { ...r, ...(folded && r.feedBrain === undefined ? { feedBrain: true as const } : {}), sinks };
+  if (ownerDm) return r;
   const { feedBrain: _feedBrain, ...routine } = r;
-  return { ...routine, sinks };
+  return routine;
 }
 
 const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
@@ -377,6 +381,10 @@ const CONTINUE_REFUSED: Partial<Record<DeskRefusal, string>> = {
 };
 
 const nameTaken = (name: string): string => `a sprout named "${name}" already exists — ask for a different name.`;
+/** A feedBrain sprout is replaced only from the owner's 1:1 or the desktop, where the draft can keep
+ * it (#1222): a channel draft can't express feedBrain, so a save there would silently cut it off. */
+const feedBrainChannelEdit = (name: string): string =>
+  `"${name}" feeds your Seeds & check-ins — change it from your 1:1 DM with me or on the desktop`;
 
 const DESKTOP_ONLY =
   "That needs the Bean desktop app — from here I can only chat and run background delegate tasks. Ask me again and I'll run it as one.";
@@ -1105,11 +1113,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // Admins draft new routines only, so they never see (or target) the catalog.
       existing: draftable?.existing ?? [],
       ...(draftable ? { listed: { live: draftable.live, archived: draftable.archived } } : {}),
-      recipients: await deps.routines.recipients(),
+      // Household members are the owner's to DM, never an admin's (#1222).
+      recipients: isOwner ? await deps.routines.recipients() : [],
       ...(at.direct || !at.scopeId ? {} : { channelId: at.scopeId }),
       ...(isOwner && at.direct === true ? { home: true } : {}),
+      ...(isOwner && at.direct === true && deps.routines.notify ? { notify: true } : {}),
       cliModels: deps.cliModels,
       ...(deps.routines.destinations ? { destinations: deps.routines.destinations() } : {}),
+      ...(deps.roles.ownerId ? { ownerIds: [deps.roles.ownerId] } : {}),
     };
   }
 
@@ -1169,12 +1180,18 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         proposal = { ...proposal, routine: { ...proposal.routine, enabled: false }, ...(taken ? { problem: nameTaken(name) } : {}) };
       }
       const target = isOwner ? (await deps.routines.load()).find((x) => x.name === String(proposal.routine.name)) : undefined;
+      if (!proposal.problem && at.direct !== true && target?.feedBrain) proposal = { ...proposal, problem: feedBrainChannelEdit(target.name) };
+      const context = {
+        ...(proposal.routine.feedBrain && (await deps.routines.proactivity?.()) === "off" ? { checkInsOff: true } : {}),
+        ...(proposal.routine.sinks?.notify && !deps.routines.notify ? { noNotify: true } : {}),
+      };
       const pending = deps.routines.proposals.add({
         ...(target ? { prior: JSON.stringify(target) } : {}),
         proposal, conversationId: at.conversationId, proposedBy: at.fromName,
         proposedById: at.fromId, byOwner: isOwner, ...(at.channelName ? { where: at.channelName } : {}),
         home: homeDestination(at.persona.name, await deps.routines.homeDms?.()),
         ...(routineAuthoring?.channelId ? { channelId: routineAuthoring.channelId } : {}),
+        context,
       });
       const activityId = await fx.postCard(deps.cards.routineProposalCard(
         routineCardInput(pending, routineAuthoring?.recipients ?? [], deps.roles.ownerName),
@@ -2000,7 +2017,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post(`Couldn't save the sprout: ${problem}`);
     };
     // Re-validated at save: the household or clis.json may have changed while the card sat.
-    const problem = pending.proposal.problem ?? chatRoutineProblem(routine, r.transport, recipients, deps.cliModels, pending.channelId, r.destinations?.());
+    // An admin's draft may DM nobody (#1222); the owner's own draft keeps the household.
+    const problem = pending.proposal.problem ?? chatRoutineProblem(routine, r.transport, pending.byOwner ? recipients : [], deps.cliModels, pending.channelId, r.destinations?.(), deps.roles.ownerId ? [deps.roles.ownerId] : []);
     if (problem) {
       await fail(problem);
       return;
@@ -2021,16 +2039,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fail(`"${name}" changed since this card — ask me again`);
       return;
     }
+    if (action.direct !== true && saved?.feedBrain) {
+      await fail(feedBrainChannelEdit(name));
+      return;
+    }
     try {
       if (createOnly) await r.create(routine);
       else {
-        // Replacing a sprout keeps its display-only "Listed under", and from a non-DM channel keeps
-        // any existing `feedBrain` opt-in (since channel drafts can't express it).
-        const withProjects = saved?.projects && routine.projects === undefined ? { ...routine, projects: saved.projects } : routine;
-        const next = action.direct !== true && saved?.feedBrain && withProjects.feedBrain === undefined
-          ? { ...withProjects, feedBrain: true as const }
-          : withProjects;
-        await r.save(next);
+        // Replacing a sprout keeps its display-only "Listed under".
+        await r.save(saved?.projects && routine.projects === undefined ? { ...routine, projects: saved.projects } : routine);
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") await fail(nameTaken(name));

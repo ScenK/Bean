@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { briefMessages, buildStageFromLine, parseBrief, parseBuildResult, type BriefContext, type RoutineBrief } from "../src/index.js";
+import { briefMessages, briefToRoutine, buildStageFromLine, parseBrief, parseBuildResult, type BriefContext, type RoutineBrief } from "../src/index.js";
 
 const ctx: BriefContext = {
   tools: ["gh"],
@@ -30,13 +30,18 @@ describe("parseBrief", () => {
       { kind: "delegate", skill: "code-review", instruction: "Review it" },
       { kind: "chat", instruction: "Summarise" },
     ]);
-    expect(brief.sinks).toEqual({ chatops: [{ transport: "discord", channel: "123" }, { transport: "teams" }], note: true });
+    // A targetless entry (the retired DM-to-you sink, #1221) is dropped, not saved bare.
+    expect(brief.sinks).toEqual({ chatops: [{ transport: "discord", channel: "123" }], note: true });
     const flags = parseBrief(JSON.stringify({
       name: "x", trigger: "schedule", steps: [{ kind: "chat", instruction: "go" }],
-      sinks: { chatops: [{ transport: "discord" }], chatopsVerbatim: true, chatopsOnlyOnProblems: true },
+      sinks: { chatops: [{ transport: "discord", channel: "1" }], chatopsVerbatim: true, chatopsOnlyOnProblems: true },
     }), ctx);
-    expect(flags.sinks).toEqual({ chatops: [{ transport: "discord" }], chatopsOnlyOnProblems: true, chatopsVerbatim: true });
-    expect(brief.missing).toEqual([{ field: "steps.0.project", question: "Which repo?" }]);
+    expect(flags.sinks).toEqual({ chatops: [{ transport: "discord", channel: "1" }], chatopsOnlyOnProblems: true, chatopsVerbatim: true });
+    // …and the dropped Teams ask comes back as a question instead.
+    expect(brief.missing).toEqual([
+      { field: "steps.0.project", question: "Which repo?" },
+      { field: "sinks", question: "Which Teams conversation should it post to?" },
+    ]);
     expect(brief.everyMinutes).toBe(5);
     expect(brief.notifyOnly).toBe(false);
   });
@@ -44,6 +49,27 @@ describe("parseBrief", () => {
   it("treats a URL source as a feed, a watch without steps as notify-only, and slugs a bad name", () => {
     const brief = parseBrief('```json\n{"name":"Ping Me!","trigger":"watch","source":"https://www.youtube.com/@veritasium","steps":[]}\n```', ctx);
     expect(brief).toMatchObject({ name: "ping-me", sourceKind: "feed", notifyOnly: true, everyMinutes: 15, steps: [] });
+  });
+
+  it("carries feedBrain through parse and build, and doesn't re-ask an answered sinks question", () => {
+    const b = parseBrief(JSON.stringify({ name: "news", trigger: "watch", source: "https://e.com/feed", steps: [], feedBrain: true,
+      sinks: { chatops: [{ transport: "discord" }] }, missing: [{ field: "sinks", question: "Where?" }] }), ctx);
+    expect(b.feedBrain).toBe(true);
+    expect(b.sinks).toEqual({});
+    expect(b.missing).toEqual([{ field: "sinks", question: "Where?" }]);
+    expect(briefToRoutine(b, { kind: "feed", url: "https://e.com/feed" }).feedBrain).toBe(true);
+    expect(parseBrief(JSON.stringify({ name: "x", trigger: "watch", steps: [], feedBrain: "yes" }), ctx)).not.toHaveProperty("feedBrain");
+    // The confirmed brief wins over the build agent's routine, feedBrain included.
+    const built = parseBuildResult('```json\n{"routine":{"feedBrain":false,"watch":{"kind":"command","command":"c"}}}\n```', { ...b, sourceKind: "command" });
+    expect(built.routine?.feedBrain).toBe(true);
+  });
+
+  it("teaches ongoing monitoring and one-off watch routes, and feedBrain for personal asks", () => {
+    const system = briefMessages("keep an eye on X", ctx)[0]!.content;
+    expect(system).toContain('"feedBrain": true');
+    expect(system).toContain('{"when": "update", "goto": "end"}');
+    expect(system).toContain('{"when": "found", "goto": "done"}');
+    expect(system).not.toContain("blank to DM");
   });
 
   it("throws when the reply has no JSON", () => {

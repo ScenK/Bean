@@ -2,7 +2,8 @@ import { useState } from "preact/hooks";
 import type { Routine, RoutineChatopsSink } from "@bean/core";
 import type { DestinationView } from "@bean/host";
 
-const KIND_GROUP = { channel: "Channels", thread: "Threads", group: "Group chats", meeting: "Meetings", dm: "Direct messages" } as const;
+// No "dm" group: a sprout can't post to a DM destination (#1221).
+const KIND_GROUP = { channel: "Channels", thread: "Threads", group: "Group chats", meeting: "Meetings" } as const;
 const tidy = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 export interface DestinationPickerProps {
@@ -27,7 +28,7 @@ export interface DestinationPickerProps {
 export function DestinationPicker(p: DestinationPickerProps) {
   const { sink, label, room } = p;
   const transport = sink.transport;
-  const mine = p.destinations.filter((d) => d.surface === transport && d.label);
+  const mine = p.destinations.filter((d) => d.surface === transport && d.label && d.kind !== "dm");
   // The alias just created here (editable inline while the sink still shows it), and the open
   // "Name it". The parent remounts this per sprout, so neither carries over to another draft.
   const [fresh, setFresh] = useState<{ conversationId: string; alias: string } | undefined>(undefined);
@@ -41,6 +42,8 @@ export function DestinationPicker(p: DestinationPickerProps) {
     ? p.routines.filter((r) => (r.sinks.chatops ?? []).some((c) => c.transport === transport && c.channel === rawId)).map((r) => r.name)
     : [];
   const unknownAlias = sink.alias !== undefined && !mine.some((d) => d.alias === sink.alias);
+  // A legacy alias naming a DM (#1221): kept visible, flagged, for the owner to remove or retarget.
+  const dmAlias = unknownAlias && p.destinations.some((d) => d.surface === transport && d.kind === "dm" && d.alias === sink.alias);
 
   const pick = async (value: string): Promise<void> => {
     setError("");
@@ -103,7 +106,7 @@ export function DestinationPicker(p: DestinationPickerProps) {
           onChange={(e) => void pick((e.target as HTMLSelectElement).value)}
         >
           <option value="raw">{`Enter a ${room} id…`}</option>
-          {unknownAlias ? <option value={`alias:${sink.alias}`}>{`${sink.alias} (unknown)`}</option> : null}
+          {unknownAlias ? <option value={`alias:${sink.alias}`}>{`${sink.alias} (${dmAlias ? "a DM — can't post here" : "unknown"})`}</option> : null}
           {groups.map((g) => (
             <optgroup key={g.kind} label={KIND_GROUP[g.kind]}>
               {g.rows.map((d) => (

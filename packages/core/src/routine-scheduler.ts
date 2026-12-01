@@ -31,9 +31,9 @@ export interface RoutineSchedulerDeps {
    * the sprout has no chat sink. `origin` = the chat conversation that started this run, which
    * gets the result itself (#920). */
   deliverDigest: (routine: Routine, result: RoutineRunResult, brief?: boolean, origin?: RunOrigin) => Promise<string | void>;
-  /** Chat sinks that can't be delivered (an unknown destination name): the run is recorded
+  /** Sinks that won't be delivered (routine-host `sinkProblems`): the run is recorded
    * needs-attention with these lines appended, before the record is saved. Absent = none. */
-  sinkProblems?: (routine: Routine) => string[];
+  sinkProblems?: (routine: Routine) => string[] | Promise<string[]>;
   /** Drops the routine's step attempts whose run isn't in `keepRunIds` (evicted or interrupted). */
   pruneAttempts?: (routine: string, keepRunIds: string[]) => void;
   now?: () => Date;
@@ -202,8 +202,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
    * hand it still runs until archived. */
   const ended = (r: Routine): boolean => hasEnded(r, now());
   let timer: ReturnType<typeof setInterval> | undefined;
-  const checkSinks = (routine: Routine, result: RoutineRunResult): RoutineRunResult =>
-    withSinkProblems(result, deps.sinkProblems?.(routine) ?? []);
+  const checkSinks = async (routine: Routine, result: RoutineRunResult): Promise<RoutineRunResult> =>
+    withSinkProblems(result, (await deps.sinkProblems?.(routine)) ?? []);
 
   const scheduleBase = (state: RoutineState | undefined): Date => {
     const last = state?.lastRun ? new Date(state.lastRun) : undefined;
@@ -282,7 +282,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     let stoppedRun = false;
     try {
       await stamp(routine.name);
-      const result = checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace) : undefined));
+      const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace) : undefined));
       run = outcomeOf(result);
       stoppedRun = result.stopped === true;
       const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record);
@@ -329,7 +329,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       for (let todo = await next(); todo; todo = await next()) {
         const at = runs.push({ status: "failed" }) - 1; // replaced by the record's once the run returns
         try {
-          const result = checkSinks(routine, await deps.runRoutine(routine, todo, ctl.signal));
+          const result = await checkSinks(routine, await deps.runRoutine(routine, todo, ctl.signal));
           runs[at] = outcomeOf(result);
           if (result.stopped) stoppedRun = true;
           const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, true);
@@ -441,7 +441,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** False = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
   async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean): Promise<boolean> {
     const digest = watchDigest(items);
-    const fired = checkSinks(routine, {
+    const fired = await checkSinks(routine, {
       digest, results: [], record: { startedAt: at, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
     });
     await appendAndPrune(routine.name, fired.record, () => count(routine.name) > 0);

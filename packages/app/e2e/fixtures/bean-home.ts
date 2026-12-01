@@ -77,7 +77,7 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
     name: "review-queue", enabled: false, todoDriven: true,
     watch: { kind: "command", command: "printf '{\"id\":\"1\",\"text\":\"PR 1 Fix the flaky test\"}\\n'", everyMinutes: 5 },
     steps: [{ kind: "delegate", skill: "review-pr", instruction: "Review the PR in the queued task" }],
-    sinks: { chatops: [{ transport: "discord" }], note: true },
+    sinks: { chatops: [{ transport: "discord", channel: "111" }], note: true },
   }, null, 2), "utf8");
   const run = (startedAt: string, finishedAt: string, ok: boolean) => ({
     startedAt,

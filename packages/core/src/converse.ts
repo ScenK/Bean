@@ -141,6 +141,11 @@ export interface RoutineAuthoring {
   cliModels?: CliModels[];
   /** Named chat destinations: an alias sink is checked as the conversation it names. */
   destinations?: Destination[];
+  /** The surface's owner: a sink DMing them directly is refused (#1221 — that's `feedBrain`). */
+  ownerIds?: string[];
+  /** This core can raise a desktop notification on the owner's Mac (absent headless), so the
+   * tool offers `sinks.notify`. Stable per chat — it rides the tool text (#1222). */
+  notify?: boolean;
 }
 /** A queue item draft awaiting user confirmation — todos are never queued silently. */
 export interface ProposedTodo {
@@ -542,15 +547,21 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
   const stepModel = modelIds.length > 0
     ? `"model"?: one of ${modelIds.join(", ")} (omit to run on the cheapest; name a stronger one only when the step needs coding or long reasoning), `
     : "";
-  const sinks = desktop
-    ? '"sinks": {"note"?: true, "notify"?: true (desktop notification)}}. ' +
-      'For personal sprouts the owner wants you to keep an eye on or report back about, set "feedBrain": true ' +
-      "(your reflection pass updates Seeds and checks in with them in Home right after a run; leave it off for work/team sprouts). "
-    : `"sinks": {"chatops"?: [{"transport": "${a.transport}", ` + (discord ? '"user": id or ' : "") +
-      '"channel": id}], "note"?: true}}. ' +
-      (a.home ? 'For "tell me" / personal monitoring, set "feedBrain": true so you watch its runs, track Seeds, and check in with the owner. ' : "") +
-      (discord ? `"user" DMs one of: ${people || "nobody else"}; ` : "") + '"channel" posts in a channel' +
-      (a.channelId ? ` (this chat's channel id is ${a.channelId})` : "") + ". ";
+  // "user" is offered only when there's a household member to DM (never the owner, #1221).
+  const userSink = discord && a.recipients.length > 0;
+  const notify = a.notify ? '"notify"?: true (a desktop notification on the owner\'s Mac), ' : "";
+  const sinks = (desktop
+    ? `"sinks": {${notify}"note"?: true}}. `
+    : `"sinks": {"chatops"?: [{"transport": "${a.transport}", ` + (userSink ? '"user": id or ' : "") +
+      `"channel": id}], ${notify}"note"?: true}}. ` +
+      (userSink ? `"user" DMs one of: ${people}; ` : "") + '"channel" posts in a channel' +
+      (a.channelId ? ` (this chat's channel id is ${a.channelId})` : "") + ". ") +
+    // One rule for the owner's own chats — Home, their Discord DM, their Teams DM (#1222).
+    (allowHome
+      ? "For personal monitoring (the owner wants you to keep an eye on something or tell them about it), set " +
+        '"feedBrain": true and leave "sinks": {} — your reflection pass reads its runs, updates Seeds and checks in ' +
+        'with the owner in Home and their DMs. Leave "feedBrain" off for work/project sprouts. '
+      : "");
   return {
     name: "propose_routine",
     description:
@@ -566,9 +577,15 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
       'to run once per queued todo, "steps": [{"kind": "chat", "id"?: kebab-case, "instruction": ..., "skill"?: ..., ' +
       '"route"?: {"paths": [{"when": label, "goto": target}, ...]}} or {"kind": "delegate", "skill": ..., ' +
       '"project"?: path, ' + stepModel + '"instruction": ...}], ' + sinks +
-      "A watch commitment (\"tell me when X is out\", \"let me know if Y happens\") is one chat step that checks and " +
+      "A one-off watch commitment (\"tell me when X is out\", \"let me know if Y happens\") is one chat step that checks and " +
       'ends with a route: {"paths": [{"when": "found", "goto": "done"}, {"when": "nothing", "goto": "quiet"}]} — ' +
-      '"done" tells the owner and ends the sprout, "quiet" ends that check without a message. Watch a feed when the ' +
+      '"done" tells the owner and ends the sprout, "quiet" ends that check without a message. Ongoing monitoring ' +
+      '("keep an eye on X", "follow news/updates about Y") never ends on a find: route {"paths": [{"when": "update", ' +
+      '"goto": "end"}, {"when": "nothing", "goto": "quiet"}]} ("end" reports that run and keeps watching), with no ' +
+      '"done" path. For a cron web monitor, have its step look only at what was published or updated within its ' +
+      "cadence (the last 24 hours for a daily cron, the last 7 days for a weekly one) — that narrows each check but " +
+      "doesn't remember what was already reported" + (allowHome ? "; feedBrain Seeds carry that across runs" : "") +
+      ". Watch a feed when the " +
       "thing has one (the step judges each new item); otherwise a daily cron with webSearch: true. A chat step sees " +
       "only the public web (with webSearch) and Bean's own tools — never the owner's mail, calendar, accounts or " +
       "files; anything there needs a delegate step (its coding agent has the owner's connectors), with the same " +
@@ -582,8 +599,8 @@ function proposeRoutineTool(a: RoutineAuthoring): ToolSpec {
           'for an ongoing scan (or found→done / nothing→quiet for a one-off watch), and set "feedBrain": true so its runs feed Seeds.'
         : "") +
       " Put the owner's " +
-      "own words and today's date in description. Set until only to an end the owner named — with none, it stops " +
-      `after ${COMMITMENT_DAYS} days. Command steps and command watches can't be set up from chat. ` +
+      "own words and today's date in description. Set until only to an end the owner named — with none, a one-off " +
+      `watch (one that routes to "done") stops after ${COMMITMENT_DAYS} days and anything else runs until turned off. Command steps and command watches can't be set up from chat. ` +
       (live.length > 0 ? `Existing sprouts: ${live.join(", ")}. ` : "") +
       (live.length > 0
         ? "Never call this tool just to switch an existing sprout on or off. " +
@@ -1218,7 +1235,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       // clock, so the card shows the real date.
       parsed = withDefaultUntil(parsed, now());
       parsed = resolveSinkUsers(parsed, routineAuthoring.recipients);
-      const problem = chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations);
+      const problem = chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations, routineAuthoring.ownerIds);
       // An invalid draft goes back to the model to fix first; only the last round's still-invalid
       // draft reaches the card, which shows the reason instead of a Save button.
       if (problem && round < 2) {

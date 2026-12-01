@@ -9,8 +9,8 @@ const QUIET = "Only message Discord and Teams when a run needs me";
 const BRIEF = "Sum up as a short brief";
 
 /** Only-on-problems: shown with a chat sink, round-trips through save, dropped when the last chat
- * sink is unticked, and hidden on a notify-only watch (its fires are always ok). A DM-only sprout
- * folded into Home (#1068) keeps it through an editor save: it mutes Home's DM copy (#1069). */
+ * sink is unticked, and hidden on a notify-only watch (its fires are always ok). A legacy DM-only
+ * sprout is never folded (#1221): Needs fixing names it and the editor removes the row. */
 test("routines: only-on-problems chat rule round-trips and hides for notify-only watches", async () => {
   const home = await makeBeanHome();
   const stub = await startStubOpenAI();
@@ -68,13 +68,13 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
       return s.chatops === undefined && s.chatopsOnlyOnProblems === undefined;
     }).toBe(true);
 
+    await expect(win.locator(".bean-routines-fix-text", { hasText: "DM-to-you sink is retired" })).toBeVisible();
     await win.locator(".bean-routines-row", { hasText: "dm-only" }).click();
-    await expect(win.getByLabel("Let Bean watch what this finds")).toBeChecked();
+    await expect(win.getByLabel("Let Bean watch what this finds")).not.toBeChecked();
+    await win.getByRole("button", { name: "Remove Discord DM to you" }).click();
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
-    await expect(win.getByText("Post to Discord (DM)")).toHaveCount(0); // owner DMs folded into feedBrain
     await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect.poll(async () => JSON.parse(await readFile(dmOnly, "utf8")) as { feedBrain?: boolean; sinks: unknown })
-      .toMatchObject({ feedBrain: true, sinks: {} });
+    await expect.poll(async () => (JSON.parse(await readFile(dmOnly, "utf8")) as { sinks: unknown }).sinks).toEqual({});
 
     await win.locator(".bean-routines-row", { hasText: "feed-watch" }).click();
     await win.getByRole("button", { name: "Open in editor" }).click(); // never run → review view first
@@ -172,9 +172,9 @@ test("routines: chat sinks show and edit several channels per transport", async 
     await expect(discord.nth(0)).toHaveValue("111");
     await expect(discord.nth(1)).toHaveValue("222");
     await expect(win.getByLabel("Teams conversation id")).toHaveValue("19:abc@thread.v2");
-    await expect(win.getByText("DM to user u1")).toBeVisible();
+    await expect(win.getByText("Discord member DM (u1)")).toBeVisible();
     await expect(win.locator(".bean-routines-digest-line"))
-      .toContainText("2 Discord channels, Discord DM to 1 user, 1 Teams conversation");
+      .toContainText("2 Discord channels, 1 Discord member DM, 1 Teams conversation");
 
     await discord.nth(0).fill("333");
     await win.getByRole("button", { name: "+ Add Teams conversation" }).click();
@@ -191,7 +191,7 @@ test("routines: chat sinks show and edit several channels per transport", async 
       { transport: "teams", channel: "19:new@thread.v2" },
     ]);
 
-    await win.getByRole("button", { name: "Remove Discord DM to user u1" }).click();
+    await win.getByRole("button", { name: "Remove Discord member DM u1" }).click();
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect.poll(chatops).toEqual([
       { transport: "discord", channel: "333" },

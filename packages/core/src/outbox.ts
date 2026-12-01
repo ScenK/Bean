@@ -56,6 +56,9 @@ export interface OutboxMessage {
   // A failed / needs-attention sprout run reaching the chat it was asked from or a chat sink (#1136):
   // after delivery the bot takes one diagnosis turn for the owner there. Set at enqueue, like `context`.
   diagnose?: true;
+  // A sprout's chat sink (#1221), set only by deliverDigest: the bot refuses it (dropped, no retry)
+  // when it would DM the owner, a non-member or a DM conversation — owner news goes through feedBrain.
+  sproutSink?: true;
   // Text Bean mirrors from another surface into this chat (#1185): sent silently and ping-free —
   // Discord `SuppressNotifications` + `allowedMentions: { parse: [] }` on every chunk; Teams posts
   // plain text, which never carries mention entities.

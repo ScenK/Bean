@@ -16,12 +16,13 @@ export interface SproutRow { routine: Routine; also: string[]; problems: SproutP
 export interface SproutSection { key: string; label: string; rows: SproutRow[] }
 
 /** An archived sprout (`archived`, the core's derived set) goes only under Archived. Otherwise: a
- * sprout with a folder problem goes under Needs fixing; one listed under (or whose steps start
+ * sprout with a folder problem, or a sink problem the core reported (`brokenSinks`, #1221), goes
+ * under Needs fixing; one listed under (or whose steps start
  * in) projects goes under each of them, `also` naming the others; anything else under Scratch.
  * `skillNames` should be the full catalog, or a hidden step skill reads as missing; `disabledSkills`
  * its `enabled: false` names (a muted note, never Needs fixing). Empty sections
  * are dropped; rows keep `routines` order. */
-export function sproutSections(routines: readonly Routine[], projects: readonly Project[], skillNames: ReadonlySet<string>, archived: ReadonlySet<string> = new Set(), disabledSkills: ReadonlySet<string> = new Set()): SproutSection[] {
+export function sproutSections(routines: readonly Routine[], projects: readonly Project[], skillNames: ReadonlySet<string>, archived: ReadonlySet<string> = new Set(), disabledSkills: ReadonlySet<string> = new Set(), brokenSinks: ReadonlySet<string> = new Set()): SproutSection[] {
   const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name));
   const sections: SproutSection[] = [
     { key: NEEDS_FIXING, label: "Needs fixing", rows: [] },
@@ -38,9 +39,10 @@ export function sproutSections(routines: readonly Routine[], projects: readonly 
     const problems = sproutProblems(routine, projects, skillNames, disabledSkills);
     const homes = sproutProjects(routine, projects);
     const names = homes.map((p) => p.name);
-    if (problems.some(isFolderProblem)) byKey.get(NEEDS_FIXING)!.rows.push({ routine, also: names, problems });
+    const broken = problems.some(isFolderProblem) || brokenSinks.has(routine.name);
+    if (broken) byKey.get(NEEDS_FIXING)!.rows.push({ routine, also: names, problems });
     for (const p of homes) byKey.get(p.path)?.rows.push({ routine, also: names.filter((n) => n !== p.name), problems });
-    if (homes.length === 0 && !problems.some(isFolderProblem)) byKey.get(SCRATCH)!.rows.push({ routine, also: [], problems });
+    if (homes.length === 0 && !broken) byKey.get(SCRATCH)!.rows.push({ routine, also: [], problems });
   }
   return sections.filter((s) => s.rows.length > 0);
 }

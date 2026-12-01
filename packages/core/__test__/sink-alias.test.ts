@@ -68,7 +68,7 @@ describe("alias chat sinks", () => {
       tools: [], loadSkills: async () => [], memories: async () => [], newId: () => `id-${n++}`,
     });
     const r = routine({ sinks: { chatops: [{ transport: "teams", alias: "Ops" }, { transport: "teams", alias: "Gone" }] } });
-    expect(h.sinkProblems(r)).toEqual([expect.stringContaining('"Gone"')]);
+    expect(await h.sinkProblems(r)).toEqual([expect.stringContaining('"Gone"')]);
     await h.deliverDigest(r, result("needs-attention"));
     let posted = await claimOutbox(outboxDir(dir), "teams");
     // One message, to the named conversation — the unknown alias posts nowhere (no owner DM).

@@ -15,7 +15,7 @@ import {
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
-  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkAliasProblems, loadChatopsOwners, loadModelMemory,
+  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
@@ -269,9 +269,12 @@ export async function createHost(deps: HostDeps) {
   sweepDeadRuns(dir);
   // Audit rows those crashed runs left `running` (run-audit.ts).
   reconcileAuditRuns(dir);
-  // User-facing saves (editor, builder) refuse a chat sink naming an unknown destination.
+  // User-facing saves (editor, builder, desktop drafts) go through sinkSaveProblem (#1221: refused
+  // until repaired, except switching a legacy sprout off); internal
+  // lifecycle writes (scheduler endings/expiry, nameRaw) use saveRoutine and still work on legacy sprouts.
   const saveKnownSinks = async (r: Routine, models?: CliModels[]): Promise<void> => {
-    const problem = sinkAliasProblems(r, listDestinations(db))[0];
+    const ctx = { ownerIds: (await loadChatopsOwners(dir)).map((o) => o.ownerId), destinations: listDestinations(db) };
+    const problem = sinkSaveProblem(r, (await loadRoutines(routinesPath)).find((x) => x.name === r.name), ctx);
     if (problem) throw new Error(problem);
     await saveRoutine(routinesPath, r, models);
   };
@@ -298,10 +301,14 @@ export async function createHost(deps: HostDeps) {
     spawnFn: resolvedPathSpawnFn(resolvedPath),
     tools: actionTools,
     onStatus: routineBubbles.onStatus,
-    notify: async ({ target, ...msg }) => {
-      const meta = target ? { open: "dashboard", target } : undefined;
-      if (deps.notification.available()) await deps.notification.send({ ...msg, ...(meta ? { meta } : {}) });
-    },
+    // Headless, `notification` is an owner DM (ownerNotices): a sprout's notify sink never rides it
+    // (#1221) — it's skipped and each run records why. Reminders, alarms and missed notices still do.
+    ...(deps.headless ? {} : {
+      notify: async ({ target, ...msg }: { title: string; body: string; target?: { routine: string; startedAt: string } }) => {
+        const meta = target ? { open: "dashboard", target } : undefined;
+        if (deps.notification.available()) await deps.notification.send({ ...msg, ...(meta ? { meta } : {}) });
+      },
+    }),
     onFeedBrainRun: () => pulseHandle?.wake(),
     canSchedule: () => schedulerLease.held() && !updating, // fails closed past the last good renewal
     alarm: (routine, error) => {
@@ -476,6 +483,7 @@ export async function createHost(deps: HostDeps) {
     cliModels: () => cliModels, destinations: () => listDestinations(db), newId: randomUUID,
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     homeDms: () => reachableHomeDms(dir),
+    notify: !deps.headless, proactivity: () => runtime.getProactivity(),
   });
   // The running turn per chat (mount id), so image progress can find its bubble.
   const chatTurnIds = new Map<string, string>();
@@ -645,6 +653,7 @@ export async function createHost(deps: HostDeps) {
       // Model check only when enabling/enabled: pausing must never be blocked by a model that
       // has since left clis.json (the run itself refuses either way).
       saveRoutine: (r) => saveKnownSinks(r, r.enabled ? cliModels : undefined),
+      sinkProblems: routines.host.sinkProblems,
       deleteRoutine: (name) => deleteRoutine(routinesPath, name),
       loadStates: () => loadRoutineStates(routineStateFile(dir)),
       isRunning: (name) => routineScheduler.isRunning(name),
@@ -733,7 +742,7 @@ export async function createHost(deps: HostDeps) {
       if (home !== undefined && threads.isMain(home)) push(home, "main", home);
     },
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
-    onRoutineRunning: liveSprouts,
+    onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });
   // The owner's daily memory digest (#859): under the scheduler lease, to every bot running now.
   deps.onQuit(startMemoryDigest({

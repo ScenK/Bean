@@ -1,6 +1,6 @@
 import {
   chatRoutineProblem, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
-  type CliModels, type HomeDms, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
+  type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 
 // propose_routine on the desktop (#982): the card is the owner's one-tap confirm of a sprout Bean
@@ -23,6 +23,10 @@ export interface RoutineDraftDeps {
   personaName?: () => string;
   /** The owner DMs a Home post is copied to, named on the card too (#1069). */
   homeDms?: () => Promise<HomeDms>;
+  /** This core raises desktop notifications (absent headless): the tool offers `sinks.notify` (#1222). */
+  notify?: boolean;
+  /** Settings' proactivity, read per card: a feedBrain draft says when check-ins are off (#1222). */
+  proactivity?: () => Proactivity;
   now?: () => Date;
 }
 
@@ -54,6 +58,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       return {
         transport: "desktop", existing: names.existing, listed: { live: names.live, archived: names.archived },
         recipients: [], cliModels: deps.cliModels(), destinations: deps.destinations(),
+        ...(deps.notify ? { notify: true } : {}),
       };
     },
     /** Builds the card and keeps the draft for its Save. */
@@ -74,7 +79,11 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const id = deps.newId();
       pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), ...(shown.problem ? { problem: shown.problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
-      return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()));
+      const context = {
+        ...(shown.routine.feedBrain && deps.proactivity?.() === "off" ? { checkInsOff: true } : {}),
+        ...(shown.routine.sinks?.notify && !deps.notify ? { noNotify: true } : {}),
+      };
+      return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()), context);
     },
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
      * the draft, its end date, and the sprout it replaces (its state and its whole definition). */

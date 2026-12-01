@@ -386,7 +386,7 @@ test("chat handler offers propose_routine only to a client that can save it, and
     loadMemories: async () => [], dbFile: "/b/memory.json",
     loadRoutines: async (): Promise<Routine[]> => [{ name: "old", enabled: false, until: "2020-01-01", cron: "0 9 * * *", steps: [], sinks: {} }],
   };
-  const draft = { name: "album", enabled: true, cron: "0 9 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: { home: {} } };
+  const draft = { name: "album", enabled: true, cron: "0 9 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
   const offered: string[][] = [];
   const converse: ChatHandlerDeps["converse"] = async ({ tools }) => {
     offered.push(tools.map((t) => t.name));

@@ -7,7 +7,9 @@
   unexpired, no channel captures. Never the unscoped call — it returns every speaker's rows.
 - Sprout history comes only from `feedBrain: true` routines, read with
   `loadRoutineStates(file, true)`: a throw = history unavailable, and that pass resolves nothing.
-  `feedBrain` is stripped by `draftHome` outside the owner's 1:1; the builder never emits it.
+  `feedBrain` is stripped by `draftHome` outside the owner's 1:1. The describe-it builder (desktop
+  only) carries it as `RoutineBrief.feedBrain` — its "Let <name> watch" chip — and `briefToRoutine`
+  takes it from the confirmed brief, never the build agent (#1223).
 - `mind_items.version` bumps on every write; pulse writes carry the snapshot's version, owner
   Done / Let it go / Undo don't — so the owner always wins. `reconciled_at` = the pulse's last write;
   `updated_at > reconciled_at` means the owner touched it (counts as answering a check-in).
@@ -53,7 +55,8 @@
 - Settings shows the owner's chosen `proactivity` level directly (no auto-backoff), with labels
   mirroring `PULSE_POST_COOLDOWN_MINUTES`, and sends `proactivity` only once edited.
 - The Sprouts editor's "Let {name} watch what this finds" writes `Routine.feedBrain` (the one Home
-  control since `sinks.home` was retired). A desktop chat replacement keeps the saved `feedBrain: true`
+  control since `sinks.home` was retired); it leads DIGEST SINKS' **For you** group (then Note,
+  Notify), above **Post to others** (channels, named destinations, Discord member DMs) (#1223). A desktop chat replacement keeps the saved `feedBrain: true`
   (like `projects`); a chatops replacement still drops it unless drafted in the owner's 1:1 —
   non-owner drafts must never carry it.
 
@@ -85,10 +88,10 @@
 - Built-in `.bean/skills/email-triage.md` (visible terminal skill, `quick-launch: false`, read-only,
   thread-checked, connector-agnostic, `FAILED:` loud) + `inbox-triage` example in `routine-examples.ts`
   (`feedBrain: true`, `sinks: {}`, quiet route). `propose_routine` exposes `feedBrain` only on desktop
-  and owner 1:1 (no `sinks.home`; `draftHome` strips `feedBrain` elsewhere and folds legacy `sinks.home`
-  / owner-DM sinks into `feedBrain: true` in owner 1:1), steers email/inbox drafts to `email-triage` +
+  and owner 1:1 (no `sinks.home`; `draftHome` strips `feedBrain` elsewhere; a `sinks.home` / owner-DM sink is
+  refused by `chatRoutineProblem`, #1221), steers email/inbox drafts to `email-triage` +
   `feedBrain: true`, and confirm cards show `Seeds & check-ins (<homeDestination>)`.
 - Sprout broadcast sink (`sinks.home`) retired: Pulse (`deliverPulsePost`) is Home's sole writer;
   raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
-  Legacy `sinks.home` and bare owner-DM chat sinks still pass validation and fold into `feedBrain: true`
-  in `normalizeRoutine` so existing `~/.bean/routines/*.json` migrate seamlessly.
+  Legacy `sinks.home` and bare owner-DM chat sinks still load (shape-only validation) but no longer
+  fold: Needs fixing until removed ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)).

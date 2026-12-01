@@ -34,6 +34,19 @@ test("routine state carries the core's ended/archived view; a live sprout has no
   expect(state.r?.ended).toBeUndefined();
 });
 
+test("routine state carries the host's sink problems, so the panel lists the sprout under Needs fixing (#1221)", async () => {
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [routine, { ...routine, name: "legacy" }],
+    saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0,
+    runNow: async () => ({ started: true }),
+    sinkProblems: async (r) => (r.name === "legacy" ? ["the Home sink is retired"] : []),
+  });
+  const state = await h.state();
+  expect(state.legacy?.sinkProblems).toEqual(["the Home sink is retired"]);
+  expect(state.r).not.toHaveProperty("sinkProblems");
+});
+
 test("routine state fills the queue for every todo-driven sprout, cron included", async () => {
   const queueCounts = vi.fn(async () => ({ pending: 2, running: 3 }));
   const h = buildRoutineHandlers({

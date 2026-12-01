@@ -1248,7 +1248,11 @@ describe("propose_routine", () => {
   it("never DMs someone outside the household, and never takes command steps", async () => {
     const stranger = { ...routine, sinks: { chatops: [{ transport: "discord", user: "999" }] } };
     expect((await conv({ latestUserText: "x", deps: call(JSON.stringify(stranger)), routineAuthoring: authoring })).proposedRoutine?.problem)
-      .toMatch(/isn't the owner or a member/);
+      .toMatch(/isn't a household member/);
+    // The owner never gets a direct DM (#1221): the error steers the model to feedBrain.
+    const toOwner = { ...routine, sinks: { chatops: [{ transport: "discord", user: "own" }] } };
+    expect((await conv({ latestUserText: "x", deps: call(JSON.stringify(toOwner)), routineAuthoring: { ...authoring, ownerIds: ["own"] } })).proposedRoutine?.problem)
+      .toMatch(/DMs the owner directly.*feedBrain/);
     const shell = { ...routine, steps: [{ kind: "command", command: "rm -rf ~" }] };
     expect((await conv({ latestUserText: "x", deps: call(JSON.stringify(shell)), routineAuthoring: authoring })).proposedRoutine?.problem)
       .toMatch(/command steps/);
@@ -1263,9 +1267,9 @@ describe("propose_routine", () => {
     }
     const twins = { ...authoring, recipients: [{ id: "u1", name: "Sam" }, { id: "u2", name: "sam" }] };
     expect((await conv({ latestUserText: "x", deps: dm("Sam"), routineAuthoring: twins })).proposedRoutine?.problem)
-      .toMatch(/user Sam isn't the owner or a member/);
+      .toMatch(/user Sam isn't a household member/);
     expect((await conv({ latestUserText: "x", deps: dm("Nobody"), routineAuthoring: authoring })).proposedRoutine?.problem)
-      .toMatch(/isn't the owner or a member/);
+      .toMatch(/isn't a household member/);
   });
 
   it("tells the model to suggest enable/disable instead of drafting a toggle", async () => {
@@ -1334,7 +1338,7 @@ describe("propose_routine", () => {
     const problem = async (chatops: unknown[]) =>
       (await conv({ latestUserText: "x", deps: draft(chatops), routineAuthoring: teams })).proposedRoutine?.problem;
     expect(await problem([{ transport: "teams", channel: "19:abc@thread.v2" }])).toBeUndefined();
-    expect(await problem([{ transport: "teams" }])).toBeUndefined();
+    expect(await problem([{ transport: "teams" }])).toMatch(/DM-to-you sink is retired/);
     expect(await problem([{ transport: "teams", channel: "19:other@thread.v2" }])).toMatch(/only post in the channel/);
     expect(await problem([{ transport: "teams", user: "mia" }])).toMatch(/Discord-only/);
     expect(await problem([{ transport: "discord", channel: "19:abc@thread.v2" }])).toMatch(/only Teams delivery/);
@@ -1360,6 +1364,32 @@ describe("propose_routine", () => {
     for (const t of texts) expect(t).toMatch(/every N days.*weekdays/);
   });
 
+  it("gives Home, the Discord DM and the Teams DM one personal-monitoring rule; user/notify only when real (#1222)", async () => {
+    const texts: string[] = [];
+    const deps: ConverseDeps = { model: "m", chat: async ({ tools }) => {
+      texts.push((tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "");
+      return { content: "", toolCalls: [] };
+    } };
+    const owner = { existing: [], home: true, ownerIds: ["own"] };
+    await conv({ latestUserText: "x", deps, routineAuthoring: { transport: "desktop", existing: [], recipients: [], notify: true } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [], notify: true } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "teams", recipients: [] } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [{ id: "mia", name: "Mia" }] } });
+    const [desk, discordDm, teamsDm, withMember] = texts as [string, string, string, string];
+    for (const t of [desk, discordDm, teamsDm]) {
+      expect(t).toContain('set "feedBrain": true and leave "sinks": {}');
+      expect(t).toContain('Leave "feedBrain" off for work/project sprouts');
+    }
+    expect(desk).toContain('"notify"?: true');
+    expect(discordDm).toContain('"notify"?: true');
+    expect(teamsDm).not.toContain('"notify"');
+    expect(withMember).not.toContain('"notify"');
+    // No household member to DM → no "user" sink offered.
+    expect(discordDm).not.toContain('"user"');
+    expect(withMember).toContain('"user": id or "channel": id');
+    expect(withMember).toContain('"user" DMs one of: Mia (mia)');
+  });
+
   it("refuses names that could hit .state.json or case-collide, and matches existing names case-insensitively", async () => {
     for (const name of [".state", "Deploy", "my routine", "-x"]) {
       expect((await conv({ latestUserText: "x", deps: call(JSON.stringify({ ...routine, name })), routineAuthoring: authoring })).proposedRoutine?.problem)
@@ -1381,7 +1411,7 @@ describe("propose_routine", () => {
       route: { paths: [{ when: "found", goto: "done" }, { when: "nothing", goto: "quiet" }] } };
     const watch = {
       name: "album-watch", description: '"tell me when the album is out" — asked Nov 20, 2026', enabled: true,
-      watch: { kind: "feed", url: "https://example.com/feed.xml" }, todoDriven: true, steps: [check], sinks: { home: {} },
+      watch: { kind: "feed", url: "https://example.com/feed.xml" }, todoDriven: true, steps: [check], feedBrain: true, sinks: {},
     };
     const toolText = async (a: RoutineAuthoring): Promise<string> => {
       let text = "";
@@ -1400,6 +1430,11 @@ describe("propose_routine", () => {
         expect(t).toContain('"until"?: "YYYY-MM-DD"');
         expect(t).toContain('{"when": "found", "goto": "done"}, {"when": "nothing", "goto": "quiet"}');
         expect(t).toContain("stops after 30 days");
+        // Ongoing monitoring reports and keeps watching; a window narrows checks but isn't dedup (#1222).
+        expect(t).toContain('{"when": "update", "goto": "end"}, {"when": "nothing", "goto": "quiet"}');
+        expect(t).toContain("the last 24 hours for a daily cron");
+        expect(t).toContain("doesn't remember what was already reported");
+        expect(t).toContain("anything else runs until turned off");
         expect(t).toContain("never the owner's mail, calendar, accounts or files; anything there needs a delegate step");
         expect(t).not.toContain("ttlMinutes");
         expect(t).not.toMatch(/"kind": "command"/);
@@ -1424,16 +1459,26 @@ describe("propose_routine", () => {
       expect(res.proposedRoutine).toEqual({ routine: { ...watch, until: "2026-12-20" }, updating: false });
       const named = await conv({ latestUserText: "x", now, deps: call(JSON.stringify({ ...watch, until: "2026-12-01" })), routineAuthoring: desktop });
       expect(named.proposedRoutine?.routine.until).toBe("2026-12-01");
-      const plain = { ...routine, sinks: { home: {} } };
+      const plain = { ...routine, sinks: {} };
       expect((await conv({ latestUserText: "x", now, deps: call(JSON.stringify(plain)), routineAuthoring: desktop })).proposedRoutine?.routine.until).toBeUndefined();
     });
 
-    it("on the desktop, DMs only the owner or a named destination — never an id; command watches stay refused", async () => {
+    it("on the desktop, posts only to a named non-DM destination — never an id, a DM or Home (#1221); command watches stay refused", async () => {
       const problem = async (draft: object) =>
         (await conv({ latestUserText: "x", deps: call(JSON.stringify(draft)), routineAuthoring: desktop })).proposedRoutine?.problem;
-      expect(await problem({ ...watch, sinks: { home: {}, chatops: [{ transport: "teams" }, { transport: "discord" }] } })).toBeUndefined();
-      expect(await problem({ ...watch, sinks: { chatops: [{ transport: "discord", user: "mia" }] } })).toMatch(/post to your main chat or DM you/);
-      expect(await problem({ ...watch, sinks: { chatops: [{ transport: "teams", channel: "19:x" }] } })).toMatch(/post to your main chat or DM you/);
+      const destinations = [
+        { surface: "teams" as const, conversationId: "19:ops", kind: "channel" as const, alias: "Ops", lastSeen: "x" },
+        { surface: "teams" as const, conversationId: "a:me", kind: "dm" as const, alias: "Me", lastSeen: "x" },
+      ];
+      const named = async (alias: string) => (await conv({
+        latestUserText: "x", deps: call(JSON.stringify({ ...watch, sinks: { chatops: [{ transport: "teams", alias }] } })), routineAuthoring: { ...desktop, destinations },
+      })).proposedRoutine?.problem;
+      expect(await named("Ops")).toBeUndefined();
+      expect(await named("Me")).toMatch(/"Me" is a DM/);
+      expect(await problem({ ...watch, sinks: { home: {} } })).toMatch(/Home sink is retired/);
+      expect(await problem({ ...watch, sinks: { chatops: [{ transport: "discord" }] } })).toMatch(/DM-to-you sink is retired/);
+      expect(await problem({ ...watch, sinks: { chatops: [{ transport: "discord", user: "mia" }] } })).toMatch(/only to named chat destinations/);
+      expect(await problem({ ...watch, sinks: { chatops: [{ transport: "teams", channel: "19:x" }] } })).toMatch(/only to named chat destinations/);
       expect(await problem({ ...watch, sinks: { chatops: [{ transport: "teams", alias: "nobody" }] } })).toMatch(/isn't known/);
       expect(await problem({ ...watch, watch: { kind: "command", command: "true" } })).toMatch(/command watches/);
     });
