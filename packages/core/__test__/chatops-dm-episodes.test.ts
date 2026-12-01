@@ -77,3 +77,33 @@ test("autoMemory off before the flush or during the call writes nothing", async 
   expect(s.prompts).toHaveLength(1);
   expect(s.saved).toEqual([]);
 });
+
+test("a forget drops the speaker's episodes already queued or in flight; others still write", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const saved: Memory[] = [];
+  const timers: (() => void)[] = [];
+  const ep = makeDmEpisodes({
+    model: "m",
+    chat: async ({ messages }) => {
+      const p = String(messages.at(-1)?.content ?? "");
+      if (p.includes("block")) await gate;
+      return { content: "", toolCalls: [{ name: "remember", args: { text: p.includes("oat") ? "Prefers oat milk" : "Other fact" } }] };
+    },
+    loadMemories: async () => [], loadProjects: async () => [],
+    appendMemories: async (m) => { saved.push(...m); },
+    autoMemoryEnabled: async () => true,
+    setTimer: (fn) => { timers.push(fn); return () => {}; },
+  });
+  const turn = (speakerId: string, text: string) => ep.add({
+    conversationId: `d-${speakerId}`, speakerId, owner: speakerId === "u1", recall: speakerId,
+    turns: [{ role: "user", content: text, source: "typed" }],
+  });
+  turn("mia", "block on this");
+  turn("u1", "I prefer oat milk");
+  for (const fn of timers.splice(0)) fn(); // mia's episode in flight, the owner's queued behind it
+  ep.forgot("u1", ["Prefers oat milk"]);
+  release();
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  expect(saved.map((m) => [m.text, m.subjectId])).toEqual([["Other fact", "mia"]]);
+});

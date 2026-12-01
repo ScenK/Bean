@@ -24,8 +24,10 @@ without asking.
   `onMessage` returns), so `onMessage` never waits for capture. Buffered: the speaker's typed line
   + Bean's reply (DM live steering: the agent's last result + the steer); the last 10 lines of the
   previous hour ride as non-citable context; the shared `main` log is never re-read as citable.
-  A turn that used `remember`/`forget_memory` rides as context, and forgotten texts join the
-  already-known list at flush (as desktop `w.forgotten`). `autoMemory` is checked when a turn is
+  A turn that used `remember`/`forget_memory` rides as context. A forget (tool or legacy Forget
+  button, recorded even if the reply then fails) adds its texts to the speaker's buffered episode's
+  already-known list (as desktop `w.forgotten`) and drops that speaker's episode already queued or
+  in flight — a detached episode can't learn of it in time. `autoMemory` is checked when a turn is
   buffered, before the model call and before the insert.
 - **Seed/reminder exclusion (#1213):** a successful `set_reminder` / `plant_seed` adds a Bean line
   (`[reminder set for …: …]`, `[seed planted: …]`) to the episode; `EPISODE_INSTRUCTIONS` never

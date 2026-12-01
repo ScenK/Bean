@@ -2050,10 +2050,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // Forget button on a remembered card (no longer posted; old cards in chat history still work). The id rides the button itself and delete is
   // idempotent, so no proposal store: a second tap (or a stale card) just says so.
   // A member forgets only their own private facts; the owner (`subject` undefined) forgets any.
-  async function handleForget(memoryId: string | undefined, actor: string, subject: string | undefined, fx: BotEffects): Promise<void> {
+  async function handleForget(memoryId: string | undefined, actor: string, actorId: string, subject: string | undefined, fx: BotEffects): Promise<void> {
     if (!memoryId) return;
     const text = (await deps.loadMemories()).find((m) => m.id === memoryId)?.text;
     const gone = await deps.deleteMemories([memoryId], subject);
+    if (gone.length > 0 && text !== undefined) dmEpisodes.forgot(actorId, [text]);
     if (gone.length > 0) await fx.post(`Forgot (by ${actor}): ${text ?? "that fact"}`);
     else await fx.post(text === undefined ? "Already forgotten." : "Only the owner can forget shared facts or another member's.");
   }
@@ -2833,6 +2834,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           } } : {}),
         });
         turnFailed = result.error !== undefined;
+        // A forget that ran counts even if the reply then failed: no buffered DM episode may restore it.
+        if (memoryTools.forgotten.length > 0) dmEpisodes.forgot(msg.fromId, memoryTools.forgotten.map((m) => m.text));
         // History keeps only "[image attached]"; the bytes stay in bounded memory for a
         // follow-up "save that to a note". Before any proposal is added so the cap's
         // oldest-first eviction drops this slot, not the new proposal holding the same images.
@@ -2879,7 +2882,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
               ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: `[reminder set for ${r.at}: ${r.text}]` })),
               ...planted.map((text): ChatTurn => ({ role: "assistant", content: `[seed planted: ${text}]` })),
             ],
-            forgotten: memoryTools.forgotten.map((m) => m.text),
           });
         }
         for (const r of reminderTools?.set ?? []) {
@@ -3107,7 +3109,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "forget-memory") {
         // proposalId carries the memory id here (the surfaces' generic id slot).
-        await handleForget(proposalId, action.fromName, role === "owner" ? undefined : action.fromId, fx);
+        await handleForget(proposalId, action.fromName, action.fromId, role === "owner" ? undefined : action.fromId, fx);
         return;
       }
       if (beanAction === "share-memory") {

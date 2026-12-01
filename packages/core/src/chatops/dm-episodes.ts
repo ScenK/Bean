@@ -17,8 +17,6 @@ export interface DmEpisodeTurn {
   /** The ids whose private rows dedupe against (the owner's every id; a member's own). */
   recall: string | string[];
   turns: ChatTurn[];
-  /** Texts `forget_memory` deleted this turn: shown as already known so the episode never re-saves them. */
-  forgotten?: string[];
 }
 
 export interface DmEpisodeDeps {
@@ -36,6 +34,9 @@ export interface DmEpisodeDeps {
 
 export interface DmEpisodes {
   add(turn: DmEpisodeTurn): void;
+  /** `speakerId` just deleted rows with these texts: their buffered episodes show them as already
+   * known, and an episode already detached for writing is dropped — it can't be told in time. */
+  forgot(speakerId: string, texts: string[]): void;
   /** `/new` here: every pending episode in the conversation is written now (in the background),
    * and its lines stop riding as a later episode's context. */
   end(conversationId: string): void;
@@ -55,15 +56,17 @@ export function makeDmEpisodes(deps: DmEpisodeDeps): DmEpisodes {
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
   type Line = { at: number; turn: ChatTurn };
-  type Pending = Omit<DmEpisodeTurn, "turns" | "forgotten"> & { lines: Line[]; forgotten: string[]; firstAt: number; stop: () => void };
+  type Pending = Omit<DmEpisodeTurn, "turns"> & { lines: Line[]; forgotten: string[]; firstAt: number; stop: () => void; dropped?: boolean };
   // ponytail: one entry per DM ever seen, ≤10 lines each; prune if that ever matters.
   const recent = new Map<string, Line[]>();
   const pending = new Map<string, Pending>();
+  // Detached for writing, not yet written: a forget drops them (#1213 review).
+  const detached = new Set<Pending>();
   let chain: Promise<void> = Promise.resolve();
   const keyOf = (conversationId: string, speakerId: string): string => `${conversationId}\n${speakerId}`;
 
   async function write(p: Pending, earlier: Line[]): Promise<void> {
-    if (!p.lines.some((l) => isCitable(l.turn)) || !(await deps.autoMemoryEnabled?.())) return;
+    if (p.dropped || !p.lines.some((l) => isCitable(l.turn)) || !(await deps.autoMemoryEnabled?.())) return;
     // Earlier lines were reviewed before: context only, never citable again.
     const transcript = [...earlier.map((l): ChatTurn => ({ role: l.turn.role, content: l.turn.content })), ...p.lines.map((l) => l.turn)];
     const [existing, projects] = await Promise.all([deps.loadMemories(p.recall, { allSources: p.owner }), deps.loadProjects()]);
@@ -75,8 +78,8 @@ export function makeDmEpisodes(deps: DmEpisodeDeps): DmEpisodes {
     // Counts only — a rejected candidate's text may be exactly what validation refused to keep.
     if (rejected > 0) console.warn(`[memory] DM capture rejected ${rejected} candidate(s)`);
     if (failed) throw new Error("extraction model call failed");
-    // Re-checked right before the insert: autoMemory switched off during the call wins.
-    if (candidates.length === 0 || !(await deps.autoMemoryEnabled?.())) return;
+    // Re-checked right before the insert: autoMemory switched off, or a forget, during the call wins.
+    if (candidates.length === 0 || !(await deps.autoMemoryEnabled?.()) || p.dropped) return;
     const at = new Date(now()).toISOString();
     await deps.appendMemories(candidates.map((c): Memory => ({
       id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, subjectId: p.speakerId,
@@ -94,7 +97,8 @@ export function makeDmEpisodes(deps: DmEpisodeDeps): DmEpisodes {
     const before = recent.get(key) ?? [];
     recent.set(key, [...before, ...p.lines].slice(-CONTEXT_LINES));
     const earlier = before.filter((l) => l.at >= p.firstAt - CONTEXT_MS);
-    chain = chain.then(() => write(p, earlier)).catch((err: unknown) => deps.onError?.(err));
+    detached.add(p);
+    chain = chain.then(() => write(p, earlier)).catch((err: unknown) => deps.onError?.(err)).finally(() => { detached.delete(p); });
   }
 
   return {
@@ -111,11 +115,15 @@ export function makeDmEpisodes(deps: DmEpisodeDeps): DmEpisodes {
       }
       const p: Pending = {
         conversationId: t.conversationId, speakerId: t.speakerId, owner: t.owner, recall: t.recall,
-        lines: lines.slice(-MAX_TURNS), forgotten: [...(prev?.forgotten ?? []), ...(t.forgotten ?? [])],
+        lines: lines.slice(-MAX_TURNS), forgotten: prev?.forgotten ?? [],
         firstAt: prev?.firstAt ?? at, stop: () => {},
       };
       pending.set(key, p);
       p.stop = setTimer(() => fire(key), Math.max(0, Math.min(EPISODE_LULL_MS, p.firstAt + EPISODE_FORCE_MS - at)));
+    },
+    forgot(speakerId, texts) {
+      for (const p of detached) if (p.speakerId === speakerId) p.dropped = true;
+      for (const p of pending.values()) if (p.speakerId === speakerId) p.forgotten.push(...texts);
     },
     end(conversationId) {
       const mine = (key: string): boolean => key.startsWith(`${conversationId}\n`);
