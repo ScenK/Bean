@@ -5,6 +5,7 @@ import { DESKTOP_CHAT_RETENTION_DAYS } from "../desktop-chats.js";
 import { mainCutover } from "../main-conversation.js";
 import type { ChatTurn } from "../converse.js";
 import type { LiveCli } from "../live-session.js";
+import { OWNER_SUBJECT } from "../memory/memory.js";
 
 export type ChatopsSurface = "discord" | "teams";
 export type ConversationKind = "dm" | "thread" | "channel" | "post";
@@ -162,14 +163,15 @@ export async function loadChatopsOwners(dir: string): Promise<Array<{ surface: C
   return owners.flat();
 }
 
-/** Every platform id the owner's private memory rows may be stored under, across surfaces: each
+/** Every id the owner's private memory rows may be stored under: `OWNER_SUBJECT` (always — new
+ * desktop and owner-DM saves, #1215), then the legacy platform ids across surfaces: each
  * configured `ownerId` (`loadChatopsOwners`) plus the ids the catalog saw for it (Teams: config may
  * hold the AAD id while the bot stored the `29:` id, which the catalog records as `owner_alt_id`).
  * A missing config contributes nothing — never a fallback to every row. */
 export async function ownerSubjectIds(file: string, dir: string): Promise<string[]> {
   const owners = await loadChatopsOwners(dir);
   const stmt = openDb(file).prepare("SELECT DISTINCT owner_id FROM chatops_conversations WHERE surface = ? AND owner_alt_id = ?");
-  return [...new Set(owners.flatMap((o) => [
+  return [...new Set([OWNER_SUBJECT, ...owners.flatMap((o) => [
     o.ownerId, ...(stmt.all(o.surface, o.ownerId) as unknown as { owner_id: string }[]).map((r) => r.owner_id),
-  ]))];
+  ])])];
 }

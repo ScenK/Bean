@@ -131,3 +131,11 @@ test("recall labels a decision and a moment instead of stating them as current f
   expect(header).toContain('say "as of <saved date>", never "decided on <date>" unless the text itself states that date');
   expect(header).not.toContain("noted <date>");
 });
+
+test("memorySource: owner-subject rows read as Bean's chats or their project, legacy owner-DM rows as DMs (#1215)", async () => {
+  const { memorySource } = await import("../src/memory/memory.js");
+  const at = "2026-07-03T00:00:00.000Z";
+  expect(memorySource({ id: "a", text: "x", createdAt: at, subjectId: "bean:owner" })).toBe("Chats with Bean");
+  expect(memorySource({ id: "b", text: "x", createdAt: at, subjectId: "bean:owner", projectPath: "/work/api" })).toBe("Project api");
+  expect(memorySource({ id: "c", text: "x", createdAt: at, subjectId: "disc-owner" })).toBe("Your direct messages");
+});

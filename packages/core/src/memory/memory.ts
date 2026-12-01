@@ -5,8 +5,9 @@ export interface Memory {
   text: string;
   projectPath?: string;
   createdAt: string;
-  /** Chatops speaker (authenticated platform user id) this fact is private to; absent = shared
-   * with the household. Desktop and routines only ever write shared facts. */
+  /** Who this fact is private to: `OWNER_SUBJECT` (the owner — desktop and owner-DM saves), or a
+   * chatops member's authenticated platform user id (their DMs; legacy owner-DM rows too); absent =
+   * shared with the household. Routines only ever write shared facts. */
   subjectId?: string;
   /** Owner-facing grouping (free text, sanitized by `sanitizeCategory`); absent = uncategorized.
    * The exact value `You` is the owner's always-on profile. */
@@ -30,6 +31,10 @@ export interface Memory {
    * for the owner, never shown to the model at recall. */
   evidence?: string;
 }
+
+/** The owner's own private rows (#1215): every desktop save and the owner's DM saves, whatever
+ * surface they came from. Never a platform id, so no chatops speaker can carry it. */
+export const OWNER_SUBJECT = "bean:owner";
 
 /** True while a memory is still worth recalling. */
 export const isLive = (m: Memory, now: number = Date.now()): boolean => !m.expiresAt || Date.parse(m.expiresAt) > now;
@@ -209,7 +214,7 @@ const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, " ").trim();
  * project, or the rest of Bean's chats. */
 export function memorySource(m: Memory, labels: ReadonlyMap<string, string> = new Map()): string {
   return m.sourceId ? oneLine(labels.get(m.sourceId) ?? m.sourceTitle ?? m.sourceId)
-    : m.subjectId ? "Your direct messages"
+    : m.subjectId && m.subjectId !== OWNER_SUBJECT ? "Your direct messages"
       : m.projectPath ? `Project ${m.projectPath.split("/").filter(Boolean).at(-1) ?? m.projectPath}`
         : "Chats with Bean";
 }

@@ -30,7 +30,7 @@ import { cancelReminder } from "../reminders.js";
 import { availableModels } from "../models.js";
 import type { Skill, Project } from "../types.js";
 import type { Persona } from "../persona.js";
-import type { Memory } from "../memory/memory.js";
+import { OWNER_SUBJECT, type Memory } from "../memory/memory.js";
 import type { RecallScope } from "../memory/store.js";
 import type { CliName } from "../launcher.js";
 import { cliOffersModel, resolveWireModel, type CliModels } from "../cli-models.js";
@@ -233,8 +233,11 @@ export interface TeamsBotDeps {
   /** Idempotent per-id delete (remember card's Forget button, forget_memory tool). `subject`
    * set = only that speaker's private rows may go (non-owners); absent = any row (the owner). */
   deleteMemories: (ids: string[], subject?: string) => Promise<string[]>;
-  /** Share button on a private receipt: only the row's author (`actor`) can make it household-shared. */
-  shareMemory: (id: string, actor: string) => Promise<number>;
+  /** Share button on a private receipt: only the row's author (`actor`; the owner's list of
+   * subjects, a member's own id) can make it household-shared. */
+  shareMemory: (id: string, actor: string | readonly string[]) => Promise<number>;
+  /** Checks the dream pass after a DM episode saved rows (core `maybeDream`; never throws). Absent = never. */
+  dream?: (llm: { chat: ConverseDeps["chat"]; model: string }) => Promise<unknown>;
   /** Config `autoMemory`, read per turn (no restart): gates DM auto-capture only, never the
    * explicit remember/forget tools. Absent = off. */
   autoMemoryEnabled?: () => Promise<boolean>;
@@ -557,6 +560,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     chat: deps.chat, model: deps.model, loadMemories: deps.loadMemories, appendMemories: deps.appendMemories,
     loadProjects: deps.loadProjects, autoMemoryEnabled: deps.autoMemoryEnabled, ...(deps.setTimer ? { setTimer: deps.setTimer } : {}),
     onError: (err) => console.error(`[memory] DM capture failed: ${err instanceof Error ? err.message : String(err)}`),
+    onSaved: () => { void deps.dream?.({ chat: deps.chat, model: deps.model }); },
   });
   // Before a delete: the actor's and each row's owner's DM episodes may no longer write these back
   // (an owner forgetting a member's fact must stop the member's buffered episode too).
@@ -2070,11 +2074,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   }
 
   // Share button on a private remembered card. Same id-in-the-button, no-proposal-store shape as
-  // Forget; the SQL only flips the tapper's own private row, so the owner gets no bypass either.
+  // Forget; the SQL only flips the tapper's own private row, so the owner gets no bypass over a
+  // member's either. The owner's own rows are `OWNER_SUBJECT` or (legacy) their platform ids.
   // The reply text comes from the stored row, never the card payload.
-  async function handleShare(memoryId: string | undefined, actor: string, actorId: string, fx: BotEffects): Promise<void> {
+  async function handleShare(memoryId: string | undefined, actor: string, actorIds: readonly string[], fx: BotEffects): Promise<void> {
     if (!memoryId) return;
-    if (await deps.shareMemory(memoryId, actorId) === 0) {
+    if (await deps.shareMemory(memoryId, actorIds) === 0) {
       await fx.post("Nothing changed — already shared or forgotten.");
       return;
     }
@@ -2644,7 +2649,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             if (msg.direct) {
               if (await deps.autoMemoryEnabled?.()) {
                 dmEpisodes.add({
-                  conversationId: conv, speakerId: msg.fromId, owner: true, recall: [msg.fromId, ...(await deps.ownerSubjectIds?.() ?? [])],
+                  conversationId: conv, speakerId: msg.fromId, owner: true, recall: [msg.fromId, OWNER_SUBJECT, ...(await deps.ownerSubjectIds?.() ?? [])],
                   turns: transcript.filter((t) => t.role !== "user" || t.source === "typed"),
                 });
               }
@@ -2684,7 +2689,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // channel is recalled in that channel and in the owner's DMs only — never in another
         // channel or a member's DM.
         const recall = !msg.direct ? null
-          : isOwner ? [msg.fromId, ...(await deps.ownerSubjectIds?.() ?? [])] : msg.fromId;
+          : isOwner ? [msg.fromId, OWNER_SUBJECT, ...(await deps.ownerSubjectIds?.() ?? [])] : msg.fromId;
         const recallScope = msg.direct ? { allSources: isOwner }
           : msg.scopeId ? { source: `${deps.chatter?.surface ?? ""}:${msg.scopeId}` } : {};
         const [skills, projects, persona, memories, modelMemory, todoRoutines] = await Promise.all([
@@ -2762,7 +2767,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             forgetInEpisodes(msg.fromId, memories.filter((m) => ids.includes(m.id)));
             return deps.deleteMemories(ids, isOwner ? undefined : msg.fromId);
           },
-          memories, projects, latestUserText: typed, ...(scope === "private" ? { subjectId: msg.fromId } : {}),
+          // The owner's private saves are `OWNER_SUBJECT` (#1215), deduped across their legacy ids too.
+          memories, projects, latestUserText: typed,
+          ...(scope === "private" ? { subjectId: isOwner ? OWNER_SUBJECT : msg.fromId } : {}),
+          ...(isOwner ? { dedupeSubjectIds: [OWNER_SUBJECT, msg.fromId, ...(Array.isArray(recall) ? recall : [])] } : {}),
           categorize: ownerDm,
           classifier: { chat: deps.chat, model: deps.model },
         });
@@ -3130,7 +3138,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "share-memory") {
         // proposalId carries the memory id here (the surfaces' generic id slot).
-        await handleShare(proposalId, action.fromName, action.fromId, fx);
+        await handleShare(proposalId, action.fromName, role === "owner"
+          ? [OWNER_SUBJECT, action.fromId, ...(action.fromAltId ? [action.fromAltId] : [])] : [action.fromId], fx);
         return;
       }
       if (beanAction === "cancel-reminder") {

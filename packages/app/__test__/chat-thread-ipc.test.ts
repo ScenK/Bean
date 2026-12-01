@@ -367,7 +367,7 @@ describe("chat thread IPC", () => {
     expect(row(OTHER)).toBeUndefined();
   });
 
-  it("a chat quiet for 10 minutes gets one memory receipt, tagged with the chat that asked; a new turn restarts the wait", async () => {
+  it("a chat quiet for 10 minutes writes one episode silently (#1214: no chat row); a new turn restarts the wait", async () => {
     let n = 0;
     const appended: Memory[][] = [];
     const { chat, invoke, emit } = ipcHarness({
@@ -393,7 +393,8 @@ describe("chat thread IPC", () => {
       expect(n).toBe(0); // nothing per turn, and each later turn restarted the wait
       await vi.advanceTimersByTimeAsync(60_000);
       expect(n).toBe(1); // one pass over both turns
-      expect(chat.send).toHaveBeenCalledWith(IPC.memoryUpdated, { saved: [{ id: expect.any(String), text: "fact 1" }], mountId: A });
+      expect(appended).toEqual([[expect.objectContaining({ text: "fact 1" })]]);
+      expect(chat.send).not.toHaveBeenCalledWith(IPC.memoryUpdated, expect.anything());
     } finally {
       vi.useRealTimers();
     }
