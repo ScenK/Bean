@@ -144,7 +144,8 @@ const DIGEST_MAX = 600;
  * what settles a seed, and a 600-char clip cut them off. Older runs stay short. */
 const NEW_DIGEST_MAX = 6000;
 const EXCERPT_MAX = 300;
-const MEMORY_MAX = 80;
+/** Newest-last over live owner+shared rows, so an unchanged store renders a byte-identical block. */
+const MEMORY_MAX = 40;
 const TURNS_MAX = 30;
 const TURN_TEXT_MAX = 400;
 const POST_MAX = 1200;
@@ -302,27 +303,30 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     return { level, skipped: "idle" };
   }
 
+  // Most stable first, most volatile last (OpenAI prefix caching, #1212): memories and seeds rarely
+  // change between passes, the schedule and sprout digests change per run, and the clock and posting
+  // eligibility change every pass — so they ride alone in the trailing message.
   const messages: ConvoMsg[] = [
     { role: "system", content: PULSE_SYSTEM },
+    fenced("What Bean remembers about its owner",
+      memories.map((m) => `- ${m.kind ? `[${m.kind}] ` : ""}${clip(m.text, 300)} (saved ${m.createdAt.slice(0, 10)})`).join("\n") || "(nothing yet)"),
+    fenced("Seeds — Bean's working list (active, then recently closed)", seeds.map((s) => seedLine(s, state.lastPostAt)).join("\n") || "(empty)"),
+    fenced("Bean's tracked schedule, next 24 hours", scheduleDigest(schedule, now)),
+    fenced("What Bean's personal sprouts found (newest run first)", states ? sproutBlock(routines, states, freshSince, now) : "(unavailable)"),
+    fenced("The recent conversation with the owner (Home and their DMs), oldest first",
+      turns.map((t) => `[${t.created_at}] ${turnLabel(t)}: ${clip(t.content, TURN_TEXT_MAX)}`).join("\n") || "(none yet)"),
     {
       role: "user",
       content: `Now: ${now.toString()}. Last check-in: ${local(state.lastPostAt)}. ` +
+        `Today's schedule overview is ${schedule.briefedDay === localDay(now) ? "already posted" : "not posted yet"}. ` +
         (!result.postBlocked ? "A check-in may be posted if it's worth it."
           : morningOpen ? "Only today's schedule overview may be posted this time (set includesMorningSchedule true) — otherwise set post to null."
           : "A check-in can't be posted this time — set post to null.") +
         (states ? "" : " Sprout history couldn't be read this time — don't mark anything done or expired."),
     },
-    fenced("What Bean's personal sprouts found (newest run first)", states ? sproutBlock(routines, states, freshSince, now) : "(unavailable)"),
-    fenced("What Bean remembers about its owner",
-      memories.map((m) => `- ${m.kind ? `[${m.kind}] ` : ""}${clip(m.text, 300)} (saved ${m.createdAt.slice(0, 10)})`).join("\n") || "(nothing yet)"),
-    fenced("The recent conversation with the owner (Home and their DMs), oldest first",
-      turns.map((t) => `[${t.created_at}] ${turnLabel(t)}: ${clip(t.content, TURN_TEXT_MAX)}`).join("\n") || "(none yet)"),
-    fenced("Seeds — Bean's working list (active, then recently closed)", seeds.map((s) => seedLine(s, state.lastPostAt)).join("\n") || "(empty)"),
-    fenced(`Bean's tracked schedule, next 24 hours (today's overview ${schedule.briefedDay === localDay(now) ? "already posted" : "not posted yet"})`,
-      scheduleDigest(schedule, now)),
   ];
 
-  const res = await deps.chat({ model: deps.model, messages, tools: [], webSearch: false, ...(deps.signal ? { signal: deps.signal } : {}) });
+  const res = await deps.chat({ model: deps.model, messages, tools: [], webSearch: false, cacheKey: "pulse", ...(deps.signal ? { signal: deps.signal } : {}) });
   if (res.toolCalls.length > 0) throw new Error("pulse: the model asked for a tool — refused");
   const reply = parseReply(res.content);
 

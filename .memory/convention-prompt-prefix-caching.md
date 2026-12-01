@@ -26,10 +26,24 @@ latest user.
 - **Trailing context system message** — just before the latest user message: `Current date and
   time` and the chatops `roleNote`. New volatile *code-built* context belongs here.
 
-`makeOpenAIConverseWithClient` also sends `prompt_cache_key: "bean-converse"` as a cache-routing
-hint (all callers of the adapter — converse and routine chat steps — share it; fine at Bean's
-volume). Regression guard: the "leading system message is byte-stable across turns" test in
-`packages/core/__test__/converse.test.ts`.
+**Cache-key buckets (#1212).** `makeOpenAIConverseWithClient` sends `prompt_cache_key` from the
+optional `cacheKey: CacheKeyFamily` on the `chat` request — a closed union mapped to static
+`bean-<family>` strings (`converse-desktop` / `converse-chatops` via `ConverseInput.cacheKey`, set
+by host `chat.ts` and chatops `bot.ts`; `pulse`; `memory-extract`; `memory-dream`; `routine-step`;
+`utility` for compaction, titles, briefs, chime-ins, away suggestions, intent, digests). Untagged
+callers fall back to `bean-converse`. Never key on user-derived text. A new caller with its own
+system prompt picks a family (or `utility`). Regression guard: the "leading system message is
+byte-stable across turns" test in `packages/core/__test__/converse.test.ts`.
+
+**Pulse ordering.** `runProactivePulse` sends `PULSE_SYSTEM` → memories (newest 40) → seeds →
+schedule → sprout digests → recent turns → a trailing user status line (`Now:`, last check-in,
+overview posted/not, posting eligibility, history-unavailable). Stable first; anything that changes
+every pass (clock, flags) belongs only in the trailing line — not in a block header.
+
+**Bounded extraction.** `synthesizeEpisode` shows at most 40 live rows (`existingForPrompt`: 10 newest
++ bm25-relevant to the new lines, ≤12k chars) and ≤40 categories (`memoryCategories`, most used);
+exact-duplicate rejection still runs in code over the full `existing` array. Don't go back to
+dumping the whole store — it was O(N) per extraction call.
 
 Evaluated and deliberately left alone:
 

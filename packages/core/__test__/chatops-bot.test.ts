@@ -2762,10 +2762,21 @@ async function household() {
   made.deps.roles = makeRoles({ dbPath: file, surface: "discord", ownerId: "u1", ownerName: "Scen", memberIds: ["mia", "max"] });
   const chatter = makeChatter({ dbPath: file, surface: "discord" });
   made.deps.chatter = chatter;
+  // DM episodes wait for a lull (#1213): `lull()` fires every pending timer and lets the writes land.
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  let timerId = 0;
+  made.deps.setTimer = (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return () => { timers.delete(id); }; };
+  const settle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); };
+  const lull = async (): Promise<void> => {
+    const due = [...timers.values()];
+    timers.clear();
+    for (const t of due) t.fn();
+    await settle();
+  };
   const say = (who: string, direct: boolean, text = "what do you know?") =>
     ({ ...msg, conversationId: direct ? `dm-${who}` : "c1", fromId: who, fromName: who, direct, scopeId: direct ? undefined : "s1", text,
       channelName: direct ? "DM" : "#general" });
-  return { ...made, file, prompts, say, loadMemories, chatter };
+  return { ...made, file, prompts, say, loadMemories, chatter, timers, lull, settle };
 }
 
 test("recall by meaning embeds only the speaker's scoped rows: a member's DM never sends another member's private fact", async () => {
@@ -2827,9 +2838,9 @@ test("the owner's DM recalls private facts under every owner id (the other surfa
   expect(await recalled(["u1", true])).toBe(true);
   expect(await recalled(["mia", true])).toBe(false);
   expect(await recalled(["u1", false])).toBe(false);
-  // Writes still store the speaker's own id.
+  // The owner's writes store the owner subject (#1215), whichever surface; a member's, their own id.
   await bot.onMessage(h.say("u1", true, "remember that I prefer espresso"), fx());
-  expect((await h.loadMemories(h.file)).find((m) => m.text === "Prefers espresso")?.subjectId).toBe("u1");
+  expect((await h.loadMemories(h.file)).find((m) => m.text === "Prefers espresso")?.subjectId).toBe("bean:owner");
 });
 
 test("only the owner's DM pins the owner's You rows past top-K; channels and a member's DM rank them as usual (#650)", async () => {
@@ -2849,7 +2860,7 @@ test("only the owner's DM pins the owner's You rows past top-K; channels and a m
   expect(await recalled(["mia", true])).toBe(false);
 });
 
-test("DM auto-capture: a typed fact is saved private with a receipt; guests, channels, transcripts and autoMemory off save nothing", async () => {
+test("DM auto-capture: a typed fact is saved private after the lull, silently; guests, channels, transcripts and autoMemory off save nothing", async () => {
   const h = await household();
   let auto = true;
   h.deps.autoMemoryEnabled = async () => auto;
@@ -2857,18 +2868,151 @@ test("DM auto-capture: a typed fact is saved private with a receipt; guests, cha
   const bot = buildTeamsBot(h.deps);
   const dm = fx();
   await bot.onMessage(h.say("mia", true, "I prefer oat milk"), dm);
+  expect(await h.loadMemories(h.file)).toEqual([]); // not per turn: the episode waits for the lull
+  expect([...h.timers.values()].map((t) => t.ms)).toEqual([10 * 60_000]);
+  await h.lull();
   expect(await h.loadMemories(h.file)).toMatchObject([{ text: "Prefers oat milk", subjectId: "mia" }]);
   expect(dm.cards).toHaveLength(0);
-  expect(dm.posted).toContain("Got it, mia — I'll remember that for next time.");
-  expect(dm.posted.join("\n")).not.toContain("oat milk");
+  expect(dm.posted.join("\n")).not.toMatch(/remember|oat milk/); // no receipt line (#1213)
 
   await bot.onMessage(h.say("gus", true, "I prefer rooibos"), fx()); // guest DM
   await bot.onMessage(h.say("max", false, "I prefer rooibos"), fx()); // channel
   // Discord voice: the transcript rides `text`, but only `typedText` is the speaker's own words.
   await bot.onMessage({ ...h.say("max", true, "hi\n[voice] I prefer espresso"), typedText: "hi" }, fx());
-  auto = false; // read per turn — no restart
+  await h.lull();
+  // Off before the flush: a buffered turn writes nothing, and no model call is made.
   await bot.onMessage(h.say("u1", true, "I prefer rooibos"), fx());
+  auto = false; // read per flush — no restart
+  h.prompts.length = 0;
+  await h.lull();
+  expect(h.prompts.some((p) => p.includes("--- new ---"))).toBe(false);
+  await bot.onMessage(h.say("u1", true, "I prefer rooibos"), fx()); // said while off: never buffered
+  auto = true;
+  await h.lull();
   expect((await h.loadMemories(h.file)).map((m) => m.text)).toEqual(["Prefers oat milk"]);
+});
+
+test("DM episodes: turns coalesce into one extraction; forget_memory and a reminder or Seed set in the episode keep it from re-saving (#1213)", async () => {
+  const h = await household();
+  h.deps.autoMemoryEnabled = async () => true;
+  const { appendMemories } = await import("../src/memory/store.js");
+  await appendMemories(h.file, [{ id: "m-oat", text: "Prefers oat milk", subjectId: "u1", createdAt: "2026-01-01T00:00:00.000Z" }]);
+  const extractions: string[] = [];
+  const inner = h.deps.chat;
+  let planted = false;
+  h.deps.plantSeed = async (seed) => { planted = true; return { added: { text: seed.text } } as never; };
+  h.deps.seeds = async () => [];
+  h.deps.reminders = { file: join(mkdtempSync(join(tmpdir(), "bean-remind-")), "reminders.json"), transport: "discord" };
+  h.deps.chat = async (a) => {
+    const last = String(a.messages.at(-1)?.content ?? "");
+    if (last.includes("--- new ---")) {
+      extractions.push(last);
+      // The model tries to re-save the forgotten fact; code drops it as already known.
+      return { content: "", toolCalls: [{ name: "remember", args: { text: "Prefers oat milk" } }, { name: "remember", args: { text: "Prefers dark mode" } }] };
+    }
+    const names = new Set(a.tools?.map((t) => t.name));
+    if (a.messages.at(-1)?.role !== "tool") {
+      if (/remind me/.test(last) && names.has("set_reminder")) {
+        return { content: "", toolCalls: [{ name: "set_reminder", args: { text: "submit the form", at: "2099-07-03T13:00:00.000Z" } }] };
+      }
+      if (/keep an eye/.test(last) && names.has("plant_seed")) {
+        return { content: "", toolCalls: [{ name: "plant_seed", args: { topicKey: "refund", text: "Watching for the refund" } }] };
+      }
+      if (/forget/.test(last) && names.has("forget_memory")) {
+        return { content: "", toolCalls: [{ name: "forget_memory", args: { ids: ["m-oat"] } }] };
+      }
+    }
+    return inner(a);
+  };
+  const bot = buildTeamsBot(h.deps);
+  const dm = fx();
+  await bot.onMessage(h.say("u1", true, "I prefer oat milk"), dm);
+  await bot.onMessage(h.say("u1", true, "remind me at 1pm to submit the form, and I prefer dark mode"), dm);
+  await bot.onMessage(h.say("u1", true, "keep an eye on the refund"), dm);
+  await bot.onMessage(h.say("u1", true, "forget that I like oat milk"), dm);
+  expect(planted).toBe(true);
+  expect(h.timers.size).toBe(1); // one episode, re-armed per turn
+  await h.lull();
+  expect(extractions).toHaveLength(1);
+  const p = extractions[0]!;
+  expect(p).toContain("Bean: [reminder set for 2099-07-03T13:00:00.000Z: submit the form]");
+  expect(p).toContain("Bean: [seed planted: Watching for the refund]");
+  expect(p).toMatch(/- Prefers oat milk/); // the forgotten text rides as already known
+  expect((await h.loadMemories(h.file)).map((m) => m.text)).toEqual(["Prefers dark mode"]);
+});
+
+test("forget_memory drops a DM episode already in flight before the reply is awaited (#1213 review)", async () => {
+  const h = await household();
+  h.deps.autoMemoryEnabled = async () => true;
+  const { appendMemories } = await import("../src/memory/store.js");
+  await appendMemories(h.file, [{ id: "m-oat", text: "Prefers oat milk", subjectId: "u1", createdAt: "2026-01-01T00:00:00.000Z" }]);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const inner = h.deps.chat;
+  const extractions: string[] = [];
+  h.deps.chat = async (a) => {
+    const last = a.messages.at(-1);
+    const text = String(last?.content ?? "");
+    if (text.includes("--- new ---")) {
+      extractions.push(text);
+      await gate; // in flight while the next turn forgets
+      return { content: "", toolCalls: [{ name: "remember", args: { text: "Scen takes oat milk" } }] };
+    }
+    if (last?.role === "tool") {
+      release(); // the delete has run; the episode finishes while the reply is being written
+      await h.settle();
+      return { content: "Forgot it.", toolCalls: [] };
+    }
+    if (/forget/.test(text) && a.tools?.some((t) => t.name === "forget_memory")) {
+      return { content: "", toolCalls: [{ name: "forget_memory", args: { ids: ["m-oat"] } }] };
+    }
+    return inner(a);
+  };
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("u1", true, "I take oat milk now"), fx());
+  await h.lull();
+  expect(extractions).toHaveLength(1);
+  const dm = fx();
+  await bot.onMessage(h.say("u1", true, "forget that I like oat milk"), dm);
+  await h.settle();
+  expect(dm.posted.join("\n")).toContain("Forgot it.");
+  expect(await h.loadMemories(h.file)).toEqual([]);
+});
+
+test("the owner's Forget tap on a member's fact stops that member's buffered DM episode re-saving it (#1213 review)", async () => {
+  const h = await household();
+  h.deps.autoMemoryEnabled = async () => true;
+  const { appendMemories } = await import("../src/memory/store.js");
+  await appendMemories(h.file, [{ id: "mias", text: "mia likes oat milk", subjectId: "mia", createdAt: "2026-01-01T00:00:00.000Z" }]);
+  const inner = h.deps.chat;
+  h.deps.chat = async (a) => String(a.messages.at(-1)?.content ?? "").includes("--- new ---")
+    ? { content: "", toolCalls: [{ name: "remember", args: { text: "mia likes oat milk" } }] }
+    : inner(a);
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("mia", true, "oat milk in mine, please"), fx());
+  const tap = fx();
+  await bot.onCardAction({ conversationId: "dm-u1", fromId: "u1", fromName: "Scen", value: { beanAction: "forget-memory", proposalId: "mias" } }, tap);
+  expect(tap.posted).toEqual(["Forgot (by Scen): mia likes oat milk"]);
+  await h.lull();
+  expect(await h.loadMemories(h.file)).toEqual([]);
+});
+
+test("/new writes a pending DM episode at once, in a member's DM and the owner's main DM (#1213)", async () => {
+  const h = await household();
+  h.deps.autoMemoryEnabled = async () => true;
+  h.deps.mainLog = { surface: "discord", cutover: () => true };
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("mia", true, "I prefer oat milk"), fx());
+  await bot.onMessage(h.say("mia", true, "/new"), fx());
+  await h.settle();
+  expect(h.timers.size).toBe(0);
+  expect(await h.loadMemories(h.file)).toMatchObject([{ text: "Prefers oat milk", subjectId: "mia" }]);
+  await bot.onMessage(h.say("u1", true, "I prefer rooibos"), fx());
+  const owner = fx();
+  await bot.onMessage(h.say("u1", true, "/new"), owner);
+  expect(owner.posted).toEqual([expect.stringContaining("doesn't reset")]);
+  await h.settle();
+  expect((await h.loadMemories(h.file)).map((m) => [m.text, m.subjectId])).toEqual([["Prefers oat milk", "mia"], ["Prefers rooibos", "bean:owner"]]);
 });
 
 test("live steering: the owner's words save shared in a channel, private in a DM, with no receipt card; a co-driver's never (#861)", async () => {
@@ -2891,13 +3035,14 @@ test("live steering: the owner's words save shared in a channel, private in a DM
   await bot.onMessage(h.say("u1", false, "I prefer oat milk"), effects);
   await inner({ model: "m", messages: [{ role: "user", content: "reset" }] }); // re-arms the fake's remember
   await bot.onMessage(h.say("u1", true, "I prefer espresso"), effects);
+  await h.lull(); // a DM steer joins the owner's DM episode (#1213)
   expect(sent).toEqual(["I prefer rooibos", "I prefer oat milk", "I prefer espresso"]);
   const rows = await h.loadMemories(h.file);
   expect(rows).toHaveLength(2);
   expect(rows[0]).toMatchObject({ text: "Prefers oat milk", sourceId: "discord:s1", sourceTitle: "#general" });
   expect(rows[0]!.subjectId).toBeUndefined();
   expect(rows[0]!.category).toBeUndefined();
-  expect(rows[1]).toMatchObject({ text: "Prefers espresso", subjectId: "u1", category: "You" });
+  expect(rows[1]).toMatchObject({ text: "Prefers espresso", subjectId: "bean:owner", category: "You" });
   expect(rows[1]!.sourceId).toBeUndefined();
   expect(effects.cards).toEqual([]);
   expect(effects.posted).toEqual([]); // no receipt, no one-time notice
@@ -2979,16 +3124,18 @@ test("owner DM captures and remembers keep the model's category; member DMs and 
   // The fake's remember toggle is left armed by a capture; a plain turn resets it.
   const reset = (): Promise<void> => bot.onMessage(h.say("max", false), fx());
   await bot.onMessage(h.say("u1", true, "I prefer rooibos"), owner); // auto-capture
+  await h.lull();
   await reset();
   await bot.onMessage(h.say("u1", true, "remember that I prefer espresso"), owner); // explicit
   const member = fx();
   await bot.onMessage(h.say("mia", true, "I prefer oat milk"), member);
+  await h.lull();
   await reset();
   await bot.onMessage(h.say("u1", false, "remember that I prefer oat milk"), fx()); // owner, channel
   const rows = await h.loadMemories(h.file);
   const cat = (subjectId: string | undefined, text: string) => rows.find((m) => m.subjectId === subjectId && m.text === text)?.category ?? null;
-  expect(cat("u1", "Prefers rooibos")).toBe("You");
-  expect(cat("u1", "Prefers espresso")).toBe("You");
+  expect(cat("bean:owner", "Prefers rooibos")).toBe("You");
+  expect(cat("bean:owner", "Prefers espresso")).toBe("You");
   expect(cat("mia", "Prefers oat milk")).toBeNull();
   expect(cat(undefined, "Prefers oat milk")).toBeNull();
   // The owner's DM turns carry the category list; a member's never do.
@@ -3005,6 +3152,7 @@ test("DM auto-capture skips a turn that already used remember", async () => {
   h.deps.autoMemoryEnabled = async () => true;
   const dm = fx();
   await buildTeamsBot(h.deps).onMessage(h.say("mia", true, "remember that I prefer oat milk"), dm);
+  await h.lull(); // the turn rides as context only: nothing citable, no model call
   expect(await h.loadMemories(h.file)).toHaveLength(1);
   expect(dm.cards).toHaveLength(0);
   expect(dm.posted.some((t) => t.startsWith("Got it, mia"))).toBe(false); // no capture line either
@@ -3076,6 +3224,26 @@ test("share: the author's tap makes a private fact household-shared and dated in
   expect(await inChannel()).toBe(true);
   expect(await h.loadMemories(h.file, null)).toMatchObject([{ id: "mias", createdAt: "2026-02-01T09:30:00.000Z" }]);
   expect(await tap("mia")).toEqual(["Nothing changed — already shared or forgotten."]);
+});
+
+test("share: the owner shares owner-subject and legacy owner rows; a member can't share the owner's (#1215)", async () => {
+  const h = await household();
+  const { appendMemories } = await import("../src/memory/store.js");
+  const at = "2026-02-01T09:30:00.000Z";
+  await appendMemories(h.file, [
+    { id: "o", text: "owner fact", createdAt: at, subjectId: "bean:owner" },
+    { id: "l", text: "legacy owner fact", createdAt: at, subjectId: "u1" },
+  ]);
+  const bot = buildTeamsBot(h.deps);
+  const tap = async (who: string, id: string): Promise<string[]> => {
+    const effects = fx();
+    await bot.onCardAction({ conversationId: `dm-${who}`, fromId: who, fromName: who, value: { beanAction: "share-memory", proposalId: id } }, effects);
+    return effects.posted;
+  };
+  expect(await tap("max", "o")).toEqual(["Nothing changed — already shared or forgotten."]);
+  expect(await tap("u1", "o")).toEqual([expect.stringContaining("Shared with everyone (by u1): owner fact.")]);
+  expect(await tap("u1", "l")).toEqual([expect.stringContaining("Shared with everyone (by u1): legacy owner fact.")]);
+  expect((await h.loadMemories(h.file, null)).map((m) => m.id).sort()).toEqual(["l", "o"]);
 });
 
 test("share: a guest or a revoked member is refused before the store is touched", async () => {
@@ -4079,7 +4247,7 @@ describe("desk turns (#528)", () => {
     const { acks, effects } = await d.run({ conversationId: "d1", text: "  hi from the desk ", fromId: "intruder" });
     expect(acks).toEqual([{ ok: true }]);
     expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> hi from the desk", "hello there"]);
-    expect(d.subjects).toEqual([["u1"]]);
+    expect(d.subjects).toEqual([["u1", "bean:owner"]]);
     expect(d.conversations.history("d1")).toEqual([
       { role: "user", content: speakerLine("Scen", "hi from the desk") },
       { role: "assistant", content: "hello there" },

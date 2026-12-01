@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import type { ConverseDeps, ConvoMsg, ToolCall } from "./converse.js";
+import type { CacheKeyFamily, ConverseDeps, ConvoMsg, ToolCall } from "./converse.js";
 import type { ImageGenDeps } from "./image-gen.js";
 import { AGENT_RULES } from "./agent-rules.js";
 
@@ -92,8 +92,19 @@ function toResponsesItems(message: ConvoMsg): ResponsesItem[] {
   return [message as { role: "system"; content: string } | { role: "user"; content: string }];
 }
 
+// Static strings only: a family maps to a fixed key, so no caller (or user text) can mint one.
+const CACHE_KEYS: Record<CacheKeyFamily, string> = {
+  "converse-desktop": "bean-converse-desktop",
+  "converse-chatops": "bean-converse-chatops",
+  pulse: "bean-pulse",
+  "memory-extract": "bean-memory-extract",
+  "memory-dream": "bean-memory-dream",
+  "routine-step": "bean-routine-step",
+  utility: "bean-utility",
+};
+
 export function makeOpenAIConverseWithClient(client: ResponsesClient): ConverseDeps["chat"] {
-  return async ({ model, messages, tools, webSearch, signal, effort }) => {
+  return async ({ model, messages, tools, webSearch, signal, effort, cacheKey }) => {
     const res = await client.responses.create({
       model,
       // Bean's fixed runtime rules, on every brain call (converse, routine steps, memory,
@@ -117,11 +128,10 @@ export function makeOpenAIConverseWithClient(client: ResponsesClient): ConverseD
       // Responses defaults to store:true, which would persist every Bean conversation in the
       // user's OpenAI account — chat.completions never did. Not a setting; keep it off.
       store: false,
-      // Routing hint for OpenAI's prefix cache: converse() calls (and routine chat steps,
-      // which share this adapter) reuse stable prompt prefixes, so pinning them to one key
-      // raises cache-hit odds under load. Bean's volume stays far below the per-key rate
-      // where a shared key would hurt routing.
-      prompt_cache_key: "bean-converse",
+      // Routing hint for OpenAI's prefix cache: one key per caller family (same system prompt and
+      // tool schemas), so incompatible prefixes don't crowd one bucket. Untagged callers share
+      // the legacy key. See .memory/convention-prompt-prefix-caching.md.
+      prompt_cache_key: (cacheKey && CACHE_KEYS[cacheKey]) ?? "bean-converse",
     }, { signal });
     let content = "";
     const toolCalls: ToolCall[] = [];

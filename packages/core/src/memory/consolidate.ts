@@ -79,7 +79,7 @@ export async function proposeMemoryConsolidation(memories: Memory[], deps: Conve
   ];
   let toolCalls: ToolCall[] = [];
   try {
-    const res = await deps.chat({ model: deps.model, messages, tools: [mergeTool(ids), dropTool(ids)] });
+    const res = await deps.chat({ model: deps.model, messages, tools: [mergeTool(ids), dropTool(ids)], cacheKey: "memory-dream" });
     toolCalls = res.toolCalls;
   } catch {
     return { merges: [], drops: [], failed: true };

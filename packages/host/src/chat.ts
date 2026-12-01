@@ -1,5 +1,5 @@
 import {
-  converse, checkPdfAttachment, isArchived, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
+  converse, checkPdfAttachment, isArchived, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
   checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
@@ -17,8 +17,9 @@ export interface ChatHandlerDeps {
   loadSkills: (projectDir: string, userDir: string) => Promise<Skill[]>;
   loadProjects: (file: string) => Promise<Project[]>;
   loadPersona: (userFile: string, projectFile: string) => Promise<Persona>;
-  loadMemories: (file: string) => Promise<Memory[]>;
-  /** The owner's chatops ids (core `ownerSubjectIds`), so recalled owner-DM facts read as about the user. */
+  loadMemories: (file: string, subject?: string[] | null, scope?: RecallScope) => Promise<Memory[]>;
+  /** The owner's subjects (core `ownerSubjectIds`): recall is shared + these (#1215) — never a
+   * member's private row — and they read as about the user. Absent = `OWNER_SUBJECT` alone. */
   ownerSubjectIds?: () => Promise<string[]>;
   appendMemories: (file: string, additions: Memory[]) => Promise<void>;
   deleteMemories: (file: string, ids: string[]) => Promise<string[]>;
@@ -131,19 +132,24 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     req: ChatRequest, clientId?: ClientId, mountId?: string, signal?: AbortSignal, active?: OfferedSession,
     /** Code-built guidance for this turn only (an automatic follow-up's, #1132): system text, never history. */
     turnNote?: string,
+    /** Out: what this turn's tools now track, as Bean lines (`[reminder set for …]`, `[seed planted: …]`)
+     * for the chat's memory episode, so it isn't re-saved as a plan (#1214). A refused call adds none. */
+    tracked?: string[],
   ): Promise<ConverseResult> => {
     const arrived = new Date(); // the gap marker's time (#977): when the message came, not after compaction
     // The renderer's imageFileGuard is UX only; main re-checks before anything reaches OpenAI (#733).
     if (req.images !== undefined) checkImageAttachments(req.images);
     // Renderer input is untrusted: a spoofed (non-%PDF-) or oversize document fails the turn here.
     const documents = checkPdfAttachment(req.documents);
-    const [skills, projects, persona, memories, allRoutines, ownerIds] = await Promise.all([
+    const ownerIds = (await deps.ownerSubjectIds?.()) ?? [OWNER_SUBJECT];
+    const [skills, projects, persona, memories, allRoutines] = await Promise.all([
       deps.loadSkills(deps.projectSkillsDir, deps.skillsDir),
       deps.loadProjects(deps.projectsFile),
       deps.loadPersona(deps.personaFile, deps.projectPersonaFile),
-      deps.loadMemories(deps.dbFile),
+      // The owner's view, scoped in SQL like the owner's DM (#1215): shared + the owner's subjects,
+      // every channel's captures, nothing expired. Members' private rows stay in Persona only.
+      deps.loadMemories(deps.dbFile, ownerIds, { allSources: true }),
       deps.loadRoutines?.() ?? Promise.resolve([] as Routine[]),
-      deps.ownerSubjectIds?.() ?? Promise.resolve([]),
     ]);
     // Archived sprouts (#980) are out of the run catalog and the todo picker (a draft may still reuse a name).
     const routines = allRoutines.filter((r) => !isArchived(r, new Date()));
@@ -167,6 +173,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
           append: (m) => deps.appendMemories(deps.dbFile, m),
           forget: (ids) => deps.deleteMemories(deps.dbFile, ids),
           memories, projects, latestUserText: req.message,
+          // The owner's private pool (#1215), like the owner's DM: "for everyone" shares it.
+          ...(saveScope(req.message, true) === "private" ? { subjectId: OWNER_SUBJECT } : {}),
+          dedupeSubjectIds: ownerIds,
           categorize: true, // the desktop is the owner's own machine (#648)
           classifier: { chat: deps.converse, model: deps.getModel() },
         })
@@ -185,7 +194,18 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTool = req.source === "typed" ? deps.seedTool?.(mountId) : undefined;
-    const actions = [...(deps.actions ?? []), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [seedTool] : [])];
+    const track = (t: ActionTool): ActionTool => (t.spec.name !== "set_reminder" && t.spec.name !== "plant_seed" ? t : {
+      ...t,
+      run: async (args, ctx) => {
+        const out = await t.run(args, ctx);
+        const { text, at } = (args ?? {}) as { text?: unknown; at?: unknown };
+        if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
+        const seed = /^(?:seed planted|existing seed reworded): (.*)$/s.exec(out)?.[1];
+        if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
+        return out;
+      },
+    });
+    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [track(seedTool)] : [])];
     const log = deps.mainLog?.(mountId);
     let history: ChatTurn[];
     let gapMarker: string | undefined;
@@ -214,6 +234,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     let seeds: MindItem[] = [];
     try { seeds = (await deps.seeds?.(mountId)) ?? []; } catch { /* none this turn */ }
     const result = await converse({
+      cacheKey: "converse-desktop",
       history,
       seeds,
       latestUserText: req.message,

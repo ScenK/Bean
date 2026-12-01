@@ -49,6 +49,19 @@ test("converse adapter sends assistant tool calls and tool results as sibling it
   expect(seen.args?.store).toBe(false);
 });
 
+test("converse adapter maps a cache-key family to a static bean-* key (#1212)", async () => {
+  const { client, seen } = fakeResponses();
+  const chat = makeOpenAIConverseWithClient(client as never);
+  await chat({ model: "m", messages: [{ role: "user", content: "hi" }], tools: [], cacheKey: "pulse" });
+  expect(seen.args?.prompt_cache_key).toBe("bean-pulse");
+  expect(seen.args?.store).toBe(false);
+  await chat({ model: "m", messages: [{ role: "user", content: "hi" }], tools: [], cacheKey: "converse-chatops" });
+  expect(seen.args?.prompt_cache_key).toBe("bean-converse-chatops");
+  // Only the closed union mints keys: anything else falls back to the shared default.
+  await chat({ model: "m", messages: [{ role: "user", content: "hi" }], tools: [], cacheKey: "evil" as never });
+  expect(seen.args?.prompt_cache_key).toBe("bean-converse");
+});
+
 test("converse adapter keeps assistant text alongside its tool calls", async () => {
   const { client, seen } = fakeResponses();
   const chat = makeOpenAIConverseWithClient(client as never);

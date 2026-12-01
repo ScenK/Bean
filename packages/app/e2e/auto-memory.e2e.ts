@@ -7,8 +7,9 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
 // #177 + episode memory: once the chat goes quiet, what mattered in the exchange is saved in one
-// pass, with a "Remembered" row in the chat whose Undo forgets it; closing stays instant (no card).
-test("auto memory: a quiet chat is remembered with an Undo row, close is instant", async () => {
+// pass, silently (#1214: no chat row, no avatar bubble) — Persona's "Just remembered · Undo"
+// forgets it; closing stays instant (no card).
+test("auto memory: a quiet chat is remembered silently with Persona's Undo, close is instant", async () => {
   const home = await makeBeanHome();
   const stub = await startStubOpenAI();
   stub.queue({ content: "Noted!" }); // the chat turn
@@ -17,19 +18,27 @@ test("auto memory: a quiet chat is remembered with an Undo row, close is instant
   const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url, BEAN_EPISODE_IDLE_MS: "500" });
   try {
     const avatar = await app.firstWindow();
-    const [chat] = await Promise.all([
-      app.waitForEvent("window"),
-      avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
-    ]);
-    await chat.waitForLoadState("domcontentloaded");
+    const open = async (kind: string) => {
+      const [win] = await Promise.all([
+        app.waitForEvent("window"),
+        avatar.evaluate((k) => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent(k), kind),
+      ]);
+      await win.waitForLoadState("domcontentloaded");
+      return win;
+    };
+    const chat = await open("chat");
     await chat.locator(".bean-input--composer").fill("I prefer pnpm over npm");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean")).toContainText("Noted!");
 
-    const row = chat.locator(".bean-status", { hasText: "Remembered" });
-    await expect(row).toContainText("Prefers pnpm over npm");
-    await row.getByRole("button", { name: "Undo" }).click();
-    await expect(chat.locator(".bean-status", { hasText: "Forgot" })).toContainText("Prefers pnpm over npm");
+    const file = dbFile(join(home.homeDir, ".bean"));
+    await expect.poll(async () => (await loadMemories(file)).map((m) => m.text)).toEqual(["Prefers pnpm over npm"]);
+    await expect(chat.locator(".bean-status", { hasText: "Remembered" })).toHaveCount(0);
+    await expect(avatar.locator('.bean-bubble[data-id="memory:batch"]')).toHaveCount(0);
+
+    const persona = await open("persona");
+    await persona.locator(".bean-memory-just", { hasText: "Just remembered" }).getByRole("button", { name: "Undo" }).click();
+    await expect.poll(async () => (await loadMemories(file)).length).toBe(0);
 
     const started = Date.now();
     const closed = chat.waitForEvent("close");

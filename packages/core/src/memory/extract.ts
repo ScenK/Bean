@@ -1,5 +1,6 @@
 import type { ChatTurn, ConvoMsg, ConverseDeps, ToolCall, ToolSpec } from "../converse.js";
-import { MEMORY_KINDS, asMemoryKind, sanitizeCategory, type Memory, type MemoryCandidate } from "./memory.js";
+import { MEMORY_KINDS, asMemoryKind, isLive, sanitizeCategory, type Memory, type MemoryCandidate } from "./memory.js";
+import { selectRelevantMemories } from "./store.js";
 import type { Project } from "../types.js";
 
 // Memory is written per conversation episode, not per sentence: the model reads the whole
@@ -14,7 +15,8 @@ const EPISODE_INSTRUCTIONS =
   "reason (kind decision) — when the conversation reports a decision made earlier and says when, " +
   "write that date into the text, and never invent one; something that happened " +
   "and mattered to your owner, with how they felt about it — a milestone, a win, a frustration " +
-  "(kind moment); plans, commitments and deadlines with their date (kind plan); and durable " +
+  "(kind moment); a standalone commitment, deadline or event days or more ahead, with its date, " +
+  "that no reminder or Seed already tracks (kind plan); and durable " +
   "facts about people and projects (no kind). Read the whole exchange before judging a line: a bare \"OK\" matters only " +
   "through what it answers, so say who proposed, who agreed and who merely reported. " +
   "When your owner corrects what you or an agent did, the memory is the general rule to follow " +
@@ -25,7 +27,10 @@ const EPISODE_INSTRUCTIONS =
   "never restate it as a general preference about how they like things. " +
   "Not worth keeping: requests for the task at hand, questions, acknowledgements with nothing " +
   "behind them, status that will be stale in a day, small talk, and anything already in the " +
-  "existing memory list. Most conversations yield nothing — then call no tools. " +
+  "existing memory list. Never save a reminder, a todo item, a ticket or test follow-up, or a " +
+  "task for today, and nothing a reminder or Seed already tracks — Bean lines like \"[reminder " +
+  "set …]\" or \"[seed planted …]\" mean it is tracked — but still keep a durable preference, " +
+  "decision or fact said in the same message. Most conversations yield nothing — then call no tools. " +
   "Call the remember tool once per memory. Write `text` in your own words as one self-contained " +
   "sentence that someone who never saw this conversation understands: name the people and " +
   "things, no \"it\" or \"that\", and turn \"tomorrow\" or \"Friday\" into an absolute date. Use " +
@@ -168,9 +173,36 @@ export function existingBlock(existing: Memory[]): string {
   return "Already saved — for de-duplication only, not citable:\n" + existing.map((m) => `- ${m.text.replace(/\s*[\r\n]+\s*/g, " ")}`).join("\n");
 }
 
-/** Distinct categories already in use, for the model to reuse — sorted, sanitized again on read. */
+/** At most this many categories reach a prompt (#1212) — the most used, so the set rarely churns. */
+export const CATEGORIES_MAX = 40;
+
+/** Distinct categories already in use, for the model to reuse — the CATEGORIES_MAX most used,
+ * sorted, sanitized again on read. */
 export function memoryCategories(memories: Memory[]): string[] {
-  return [...new Set(memories.flatMap((m) => sanitizeCategory(m.category) ?? []))].sort();
+  const counts = new Map<string, number>();
+  for (const m of memories) {
+    const c = sanitizeCategory(m.category);
+    if (c) counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, CATEGORIES_MAX);
+  return top.map(([c]) => c).sort();
+}
+
+/** The de-dup list a synthesis prompt shows (#1212): up to EXISTING_RECENT newest live rows plus
+ * the rows most relevant to the new lines (bm25, backfilled newest), at most EXISTING_MAX rows and
+ * EXISTING_CHARS of text — never the whole store. Exact duplicates are still rejected in code
+ * against every row. No project or pin override, so nothing can push past the cap. */
+export const EXISTING_MAX = 40;
+const EXISTING_RECENT = 10;
+const EXISTING_CHARS = 12_000;
+export function existingForPrompt(existing: Memory[], newText: string, now: Date): Memory[] {
+  const live = existing.filter((m) => isLive(m, now.getTime()));
+  const recent = live.slice(-EXISTING_RECENT);
+  const recentIds = new Set(recent.map((m) => m.id));
+  const room = EXISTING_MAX - recent.length;
+  const relevant = selectRelevantMemories(live.filter((m) => !recentIds.has(m.id)), newText, undefined, { limit: room, skipThreshold: room });
+  let chars = 0;
+  return [...relevant, ...recent].filter((m) => (chars += m.text.length + 3) <= EXISTING_CHARS);
 }
 
 /** The category list as framed user-role data — never a system message or the tool spec. */
@@ -206,14 +238,15 @@ export async function synthesizeEpisode(
     { role: "system", content: `${EPISODE_INSTRUCTIONS} ${input.audience}` },
     {
       role: "user",
-      content: `${existingBlock(existing)}${input.categorize ? `\n\n${categoriesBlock(memoryCategories(existing))}` : ""}` +
+      content: `${existingBlock(existingForPrompt(existing, lines.slice(firstNew).map((l) => l.text).join("\n"), now))}` +
+        `${input.categorize ? `\n\n${categoriesBlock(memoryCategories(existing))}` : ""}` +
         `\n\nNow: ${now.toString()}\n\nConversation:\n${numbered.join("\n")}`,
     },
   ];
 
   let toolCalls: ToolCall[] = [];
   try {
-    const res = await deps.chat({ model: deps.model, messages, tools: [rememberToolSpec(projects)] });
+    const res = await deps.chat({ model: deps.model, messages, tools: [rememberToolSpec(projects)], cacheKey: "memory-extract" });
     toolCalls = res.toolCalls;
   } catch {
     return { candidates: [], rejected: 0, failed: true };

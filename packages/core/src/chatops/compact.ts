@@ -26,7 +26,7 @@ const capTurn = (s: string): string => {
 export async function summarize(turns: ChatTurn[], deps: ConverseDeps, previous?: string, signal?: AbortSignal): Promise<string> {
   const transcript = turns.map((t) => `${t.role}: ${capTurn(t.content)}`).join("\n");
   const res = await deps.chat({
-    model: deps.model,
+    model: deps.model, cacheKey: "utility",
     messages: [
       {
         role: "system",

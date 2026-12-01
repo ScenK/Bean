@@ -122,11 +122,15 @@ export async function deleteMemories(file: string, ids: string[], subject?: stri
 }
 
 /** Makes the author's private row household-shared (the receipt card's Share button). Only the
- * row's own subject can share it — the owner gets no bypass — and text, project and date stay
- * as they are. Returns rows changed: 0 for anyone else's row, a shared row, or a gone one. */
-export async function shareMemory(file: string, id: string, actor: string): Promise<number> {
-  if (!actor) return 0;
-  const res = openDb(file).prepare("UPDATE memories SET subject_id = NULL WHERE id = ? AND subject_id = ?").run(id, actor);
+ * row's own subject can share it — the owner gets no bypass over a member's row — and text,
+ * project and date stay as they are. `actor` is a list for the owner (`OWNER_SUBJECT` plus the
+ * tapper's own platform ids, so legacy owner rows share too); a member passes only their own id.
+ * Returns rows changed: 0 for anyone else's row, a shared row, or a gone one. */
+export async function shareMemory(file: string, id: string, actor: string | readonly string[]): Promise<number> {
+  const ids = [...new Set(typeof actor === "string" ? [actor] : actor)].filter(Boolean);
+  if (ids.length === 0) return 0;
+  const res = openDb(file).prepare(`UPDATE memories SET subject_id = NULL WHERE id = ? AND subject_id IN (${ids.map(() => "?").join(", ")})`)
+    .run(id, ...ids);
   return Number(res.changes);
 }
 
@@ -136,6 +140,9 @@ export async function shareMemory(file: string, id: string, actor: string): Prom
  * rewrite when there's a single id), or simply removed when `text` is absent (a drop). */
 export interface DreamGroup {
   ids: string[]; text?: string; projectPath?: string;
+  /** The pool the group came from (#1215): absent = shared, else one owner subject. planDream never
+   * mixes subjects, and the merged row keeps it. */
+  subjectId?: string;
   /** Carried onto the merged row: planDream only merges within one category and source, and
    * between equal or empty contexts (the one non-empty context is kept). */
   category?: string; sourceId?: string; sourceTitle?: string; context?: string; kind?: MemoryKind;
@@ -183,9 +190,13 @@ export async function memoriesSavedBetween(file: string, since: string, until: s
   return rows.map(toMemory);
 }
 
-export async function countMemoriesSince(file: string, iso: string): Promise<number> {
-  // Shared rows only — dream never touches private ones (see dream.ts).
-  const row = openDb(file).prepare("SELECT count(*) AS n FROM memories WHERE created_at > ? AND subject_id IS NULL").get(iso) as { n: number };
+/** New rows dream may consolidate: shared ones plus rows private to one of `ownerIds` — never a
+ * member's (see dream.ts). */
+export async function countMemoriesSince(file: string, iso: string, ownerIds: readonly string[] = []): Promise<number> {
+  const ids = [...new Set(ownerIds)];
+  const mine = ids.length ? ` OR subject_id IN (${ids.map(() => "?").join(", ")})` : "";
+  const row = openDb(file).prepare(`SELECT count(*) AS n FROM memories WHERE created_at > ? AND (subject_id IS NULL${mine})`)
+    .get(iso, ...ids) as { n: number };
   return Number(row.n);
 }
 
@@ -228,29 +239,31 @@ export async function applyConsolidation(file: string, plan: DreamPlan, nowMs: n
     tx(db, () => {
       const lease = readMeta(db, "dreamLease") as { runId?: string; expires?: number } | undefined;
       if (lease?.runId !== plan.runId || (lease.expires ?? 0) < nowMs) throw new Abort();
-      const get = db.prepare("SELECT text, project_path, category FROM memories WHERE id = ?");
+      const get = db.prepare("SELECT text, project_path, category, subject_id, source_id FROM memories WHERE id = ?");
       const byId = new Map(plan.expected.map((m) => [m.id, m]));
       for (const m of plan.expected) {
-        const row = get.get(m.id) as Pick<MemoryRow, "text" | "project_path" | "category"> | undefined;
-        // A recategorize mid-dream is the user's newer decision — don't merge it away.
+        const row = get.get(m.id) as Pick<MemoryRow, "text" | "project_path" | "category" | "subject_id" | "source_id"> | undefined;
+        // A recategorize or a share mid-dream is the user's newer decision — don't merge it away
+        // (a shared row would otherwise come back private, or a private one land in the shared pool).
         if (!row || row.text !== m.text || (row.project_path ?? undefined) !== m.projectPath ||
-          (row.category ?? undefined) !== m.category) throw new Abort();
+          (row.category ?? undefined) !== m.category || (row.subject_id ?? undefined) !== m.subjectId ||
+          (row.source_id ?? undefined) !== m.sourceId) throw new Abort();
       }
       const at = plan.digest.at;
       const hist = db.prepare(
-        "INSERT INTO memories_history (run_id, grp, phase, memory_id, text, project_path, created_at, at, category, source_id, source_title, context, kind) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO memories_history (run_id, grp, phase, memory_id, text, project_path, created_at, at, category, source_id, source_title, context, kind, subject_id) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
       const del = db.prepare("DELETE FROM memories WHERE id = ?");
       const ins = db.prepare(
-        "INSERT INTO memories (id, text, project_path, created_at, category, source_id, source_title, context, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO memories (id, text, project_path, created_at, category, source_id, source_title, context, kind, subject_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
       plan.groups.forEach((g, grp) => {
         const before = g.ids.map((id) => byId.get(id)).filter((m): m is Memory => m !== undefined);
         for (const m of before) {
           hist.run(
             plan.runId, grp, "before", m.id, m.text, m.projectPath ?? null, m.createdAt, at,
-            m.category ?? null, m.sourceId ?? null, m.sourceTitle ?? null, m.context ?? null, m.kind ?? null,
+            m.category ?? null, m.sourceId ?? null, m.sourceTitle ?? null, m.context ?? null, m.kind ?? null, m.subjectId ?? null,
           );
           del.run(m.id);
         }
@@ -259,7 +272,7 @@ export async function applyConsolidation(file: string, plan: DreamPlan, nowMs: n
         // dream's ≥N-new trigger, and it keeps recall ordering stable.
         const createdAt = before.map((m) => m.createdAt).sort().at(-1) ?? at;
         const id = randomUUID();
-        const extra = [g.category ?? null, g.sourceId ?? null, g.sourceTitle ?? null, sanitizeContext(g.context), g.kind ?? null] as const;
+        const extra = [g.category ?? null, g.sourceId ?? null, g.sourceTitle ?? null, sanitizeContext(g.context), g.kind ?? null, g.subjectId ?? null] as const;
         ins.run(id, g.text, g.projectPath ?? null, createdAt, ...extra);
         hist.run(plan.runId, grp, "after", id, g.text, g.projectPath ?? null, createdAt, at, ...extra);
       });
@@ -281,11 +294,11 @@ export async function applyConsolidation(file: string, plan: DreamPlan, nowMs: n
 interface HistoryRow {
   grp: number; phase: "before" | "after"; memory_id: string; text: string; project_path: string | null; created_at: string;
   category: string | null; source_id: string | null; source_title: string | null; context: string | null;
-  kind: string | null;
+  kind: string | null; subject_id: string | null;
 }
 function historyGroups(db: DatabaseSync, runId: string): Map<number, HistoryRow[]> {
   const rows = db.prepare(
-    "SELECT grp, phase, memory_id, text, project_path, created_at, category, source_id, source_title, context, kind " +
+    "SELECT grp, phase, memory_id, text, project_path, created_at, category, source_id, source_title, context, kind, subject_id " +
       "FROM memories_history WHERE run_id = ? ORDER BY grp, rowid",
   ).all(runId) as unknown as HistoryRow[];
   const groups = new Map<number, HistoryRow[]>();
@@ -293,9 +306,10 @@ function historyGroups(db: DatabaseSync, runId: string): Map<number, HistoryRow[
   return groups;
 }
 
-/** Undo a dream run: each group is restored only if its after-image (text, project, category) is
- * still exactly what's in memories — a row edited, recategorized or deleted since is the user's newer decision, so that group is kept
- * and counted in `skipped`. */
+/** Undo a dream run: each group is restored only if its after-image (text, project, category,
+ * subject) is still exactly what's in memories — a row edited, recategorized, shared or deleted
+ * since is the user's newer decision, so that group is kept and counted in `skipped`. Each before
+ * row comes back with its own subject (NULL in history = shared, and every pre-#1215 run). */
 export async function restoreDreamRun(file: string, runId: string): Promise<{ restored: number; skipped: number }> {
   const db = openDb(file);
   return tx(db, () => {
@@ -303,23 +317,24 @@ export async function restoreDreamRun(file: string, runId: string): Promise<{ re
     // dream could commit between the caller's read and this restore.
     const digest = readMeta(db, "lastDream") as DreamDigest | undefined;
     if (digest?.runId !== runId || digest.undone) return { restored: 0, skipped: 0 };
-    const get = db.prepare("SELECT text, project_path, category FROM memories WHERE id = ?");
+    const get = db.prepare("SELECT text, project_path, category, subject_id FROM memories WHERE id = ?");
     const del = db.prepare("DELETE FROM memories WHERE id = ?");
     const ins = db.prepare(
-      "INSERT OR IGNORE INTO memories (id, text, project_path, created_at, category, source_id, source_title, context, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO memories (id, text, project_path, created_at, category, source_id, source_title, context, kind, subject_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     let restored = 0;
     let skipped = 0;
     for (const rows of historyGroups(db, runId).values()) {
       const after = rows.filter((r) => r.phase === "after");
       const intact = after.every((r) => {
-        const cur = get.get(r.memory_id) as { text: string; project_path: string | null; category: string | null } | undefined;
-        return cur !== undefined && cur.text === r.text && cur.project_path === r.project_path && cur.category === r.category;
+        const cur = get.get(r.memory_id) as { text: string; project_path: string | null; category: string | null; subject_id: string | null } | undefined;
+        return cur !== undefined && cur.text === r.text && cur.project_path === r.project_path && cur.category === r.category &&
+          cur.subject_id === r.subject_id;
       });
       if (!intact) { skipped++; continue; }
       for (const r of after) del.run(r.memory_id);
       for (const r of rows.filter((x) => x.phase === "before")) {
-        ins.run(r.memory_id, r.text, r.project_path, r.created_at, r.category, r.source_id, r.source_title, r.context, r.kind);
+        ins.run(r.memory_id, r.text, r.project_path, r.created_at, r.category, r.source_id, r.source_title, r.context, r.kind, r.subject_id);
       }
       restored++;
     }

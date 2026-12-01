@@ -183,7 +183,7 @@ describe("runProactivePulse — events", () => {
     expect(loadPulseSchedule(file).events.map((e) => e.id)).toEqual(["cal:dr"]);
     const msgs = (d.chat as ReturnType<typeof vi.fn>).mock.calls[0]![0].messages as ConvoMsg[];
     expect(msgs[0]!.content).toMatch(/includesMorningSchedule/);
-    expect(msgs.map((m) => m.content).join("\n")).toContain("today's overview not posted yet");
+    expect(msgs.map((m) => m.content).join("\n")).toContain("Today's schedule overview is not posted yet");
   });
 
   it("ignores events from a run it already processed, and a failed .state.json read leaves the schedule alone", async () => {
@@ -214,7 +214,7 @@ describe("runProactivePulse — events", () => {
     const d = deps({ seeds: [], resolve: [], post: "Today: design review at 2.", includesMorningSchedule: true, events: [] });
     const res = await runProactivePulse(d);
     expect(res).toMatchObject({ postBlocked: "cooldown", post: "Today: design review at 2.", includesMorningSchedule: true });
-    const user = ((d.chat as ReturnType<typeof vi.fn>).mock.calls[0]![0].messages as ConvoMsg[])[1]!.content;
+    const user = ((d.chat as ReturnType<typeof vi.fn>).mock.calls[0]![0].messages as ConvoMsg[]).at(-1)!.content;
     expect(user).toContain("Only today's schedule overview may be posted");
     // Not a schedule overview, or today's already went out: still blocked.
     expect((await runProactivePulse(deps({ seeds: [], resolve: [], post: "Hi", events: [] }, { now: () => at(27, 10, 5) }))).post).toBeUndefined();

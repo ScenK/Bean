@@ -120,7 +120,6 @@ const host = await createHost({
   notification: ownerNotices(dir),
   isChatClient: () => false,
   onQuit: (fn) => { quit.push(fn); },
-  firstAutoMemory: async () => false,
   bots: {
     // The bundles sit beside this one: packages/{discord,teams}/dist in the checkout and the image.
     root: dirname(projectBeanDir()),

@@ -136,7 +136,7 @@ export async function composeChatBrief(a: {
     });
     const res = await Promise.race([
       a.chat({
-        model: a.model,
+        model: a.model, cacheKey: "utility",
         messages: [
           // Step output is untrusted: user-role and fenced, never in the system message.
           { role: "system", content: `${composePersonaPrompt(a.persona)}\n\n${fidelityRules(purpose !== "")}` },
