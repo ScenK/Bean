@@ -8,7 +8,7 @@ const cron: Routine = { name: "album", enabled: true, cron: "0 9 * * *", webSear
 const feed: Routine = { ...cron, cron: undefined, watch: { kind: "feed", url: "https://example.com/feed.xml" }, todoDriven: true };
 const now = new Date(2026, 10, 20, 12);
 
-function setup(saved: Routine[] = []) {
+function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: () => "off" | "medium" } = {}) {
   let n = 0;
   const store = [...saved];
   const save = vi.fn(async (r: Routine) => {
@@ -22,7 +22,7 @@ function setup(saved: Routine[] = []) {
   });
   const h = buildRoutineDraftHandlers({
     loadRoutines: async () => store.map((r) => ({ ...r })), save, enableWatch,
-    cliModels: () => [], destinations: () => [], newId: () => `d${++n}`, now: () => now,
+    cliModels: () => [], destinations: () => [], newId: () => `d${++n}`, now: () => now, ...extra,
   });
   const propose = (routine: Routine, problem?: string) =>
     h.propose({ routine, updating: false, ...(problem ? { problem } : {}) } as ProposedRoutine);
@@ -37,6 +37,22 @@ describe("desktop sprout drafts (#982)", () => {
     expect(await s.h.save("d1")).toEqual({ ok: true, name: "album" });
     expect(s.store).toEqual([cron]);
     expect(await s.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
+  });
+
+  test("notify is offered and shown only with desktop notifications; no until reads as running until off; check-ins off is said (#1222)", async () => {
+    const { until: _until, ...ongoing } = cron;
+    const notifying: Routine = { ...ongoing, sinks: { notify: true } };
+    const local = setup([], { notify: true, proactivity: () => "medium" });
+    expect(local.h.authoring([]).notify).toBe(true);
+    expect(await local.propose(notifying)).toMatchObject({
+      stops: "Runs until you turn it off", tellYou: ["Seeds & check-ins (your chat with Bean)", "Desktop notification"],
+    });
+    const headless = setup([], { proactivity: () => "off" });
+    expect(headless.h.authoring([]).notify).toBeUndefined();
+    expect((await headless.propose(notifying)).tellYou).toEqual([
+      "Seeds & check-ins (your chat with Bean) — check-ins are off in Settings",
+      "Desktop notification — not available on this core",
+    ]);
   });
 
   test("a feed watch saves off, then is seeded from now and turned on", async () => {

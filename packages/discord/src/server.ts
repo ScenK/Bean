@@ -75,7 +75,9 @@ let capNoticeDay = "";
 const transcribe = makeOpenAITranscribe(beanConfig.openaiApiKey);
 const speak = makeOpenAISpeak(beanConfig.openaiApiKey);
 
-const shared = sharedBotDeps({ dir, builtinDir, surface: "discord", config: beanConfig });
+const shared = sharedBotDeps({
+  dir, builtinDir, surface: "discord", config: beanConfig, desktopNotify: process.env.BEAN_DESKTOP_NOTIFY === "1",
+});
 const bot = buildTeamsBot({
   ...shared,
   chat: converseChat,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  describeSchedule, describeStep, draftReplaces, parseRoutineCommand, routineCardInput, routineDraftCard, RoutineProposalStore, routineListText,
+  describeSchedule, describeStep, draftReplaces, parseRoutineCommand, routineCardInput, routineDraftCard, RoutineProposalStore, routineListText, RUNS_UNTIL_OFF,
 } from "../src/chatops/routine-proposals.js";
 import { draftNames } from "../src/routine-store.js";
 import { homeDestination } from "../src/sprout-trigger.js";
@@ -41,7 +41,9 @@ test("card input names DM recipients and notes a shared todo digest", () => {
   };
   const p = store.add({ proposal: { routine, updating: false }, conversationId: "c", proposedBy: "Scen" });
   const card = routineCardInput(p, [{ id: "mia", name: "Mia" }], "Scen");
-  expect(card.sinks).toEqual(["DM Mia", "<#42>", "DM Scen"]);
+  // A targetless sink (refused by policy, #1221) names no destination — never "DM <owner>" (#1222).
+  expect(card.sinks).toEqual(["DM Mia", "<#42>"]);
+  expect(card.schedule).toMatch(/ · runs until you turn it off$/);
   expect(card.steps).toEqual(["1. chat: hi"]);
   expect(card.todoNote).toMatch(/one digest/);
   const invalid = store.add({ proposal: { routine: { ...routine, cron: "x" }, updating: false, problem: "bad cron" }, conversationId: "c", proposedBy: "Scen" });
@@ -179,6 +181,27 @@ describe("desktop drafts (#982)", () => {
       proposal: { routine: draft, updating: false }, home: homeDestination("Pip"),
     }, [], "Owner");
     expect(chatopsBrain.sinks).toEqual(["Seeds & check-ins (your chat with Pip)"]);
+  });
+
+  test("stops reads 'Runs until you turn it off' with no until; settings caveats ride the destination lines (#1222)", () => {
+    const { until: _until, ...ongoing } = draft;
+    expect(routineDraftCard("d5", { routine: ongoing, updating: false }, undefined).stops).toBe(RUNS_UNTIL_OFF);
+    const ctx = { checkInsOff: true, noNotify: true };
+    const notifying: Routine = { ...ongoing, sinks: { notify: true } };
+    expect(routineDraftCard("d6", { routine: notifying, updating: false }, undefined, homeDestination("Pip"), ctx).tellYou).toEqual([
+      "Seeds & check-ins (your chat with Pip) — check-ins are off in Settings",
+      "Desktop notification — not available on this core",
+    ]);
+    expect(routineDraftCard("d7", { routine: notifying, updating: false }, undefined, homeDestination("Pip")).tellYou)
+      .toEqual(["Seeds & check-ins (your chat with Pip)", "Desktop notification"]);
+    const chatops = routineCardInput({
+      id: "p2", conversationId: "dm", proposedBy: "Owner", byOwner: true,
+      proposal: { routine: notifying, updating: false }, home: homeDestination("Pip"), context: { checkInsOff: true },
+    }, [], "Owner");
+    expect(chatops.sinks[0]).toBe("Seeds & check-ins (your chat with Pip) — check-ins are off in Settings");
+    expect(chatops.schedule).toMatch(/ · runs until you turn it off$/);
+    expect(routineCardInput({ id: "p3", conversationId: "dm", proposedBy: "Owner", byOwner: true, proposal: { routine: draft, updating: false } }, [], "Owner").schedule)
+      .toMatch(/ · stops Dec 20, 2026, or sooner if found$/);
   });
 
   test("what a draft replaces follows the saved sprout's state", () => {

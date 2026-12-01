@@ -29,6 +29,8 @@ export interface PendingRoutine {
   where?: string;
   /** How the card names a Home sink: `homeDestination` (#1069). */
   home?: string;
+  /** What the card says about the owner's settings, read when it was posted (#1222). */
+  context?: SinkCardContext;
   cardActivityId?: string;
   createdAt: number;
 }
@@ -124,21 +126,36 @@ export function describeStep(s: RoutineStep, i: number): string {
   return `${i + 1}. ${what}`;
 }
 
+/** Card-only facts about this core (#1222) — never in propose_routine's text (prefix caching). */
+export interface SinkCardContext {
+  /** Settings' proactivity is "off": a feedBrain sprout's runs plant no Seeds and nobody checks in. */
+  checkInsOff?: boolean;
+  /** This core has no desktop notification transport (headless): a notify sink does nothing. */
+  noNotify?: boolean;
+}
+
+/** The Stops line of a draft with no `until` (#1222). */
+export const RUNS_UNTIL_OFF = "Runs until you turn it off";
+
 /** Destinations by name: a user sink resolves through `people`; the drafting channel reads as
  * "This channel"/"This chat"; another channel is a Discord mention, or the plain id on Teams.
  * `home` = how a Home sink reads (`homeDestination`). */
 export function describeSinks(
-  r: Routine, people: { id: string; name: string }[], ownerName: string, channelId?: string, home = homeDestination(DEFAULT_PERSONA.name),
+  r: Routine, people: { id: string; name: string }[], channelId?: string, home = homeDestination(DEFAULT_PERSONA.name),
+  ctx: SinkCardContext = {},
 ): string[] {
-  const out = (r.sinks.chatops ?? []).map((s) =>
-    s.alias !== undefined ? s.alias
-      : s.user ? `DM ${people.find((p) => p.id === s.user)?.name ?? s.user}`
-      : s.channel === undefined ? `DM ${ownerName}`
-        : s.channel === channelId ? (s.transport === "teams" ? "This chat" : "This channel")
-          : s.transport === "teams" ? s.channel : `<#${s.channel}>`);
-  if (r.feedBrain || r.sinks.home) out.unshift(`Seeds & check-ins (${home})`);
+  // A targetless sink delivers nowhere (#1221 refuses it), so it names no destination here.
+  const out = (r.sinks.chatops ?? []).flatMap((s) =>
+    s.alias !== undefined ? [s.alias]
+      : s.user ? [`DM ${people.find((p) => p.id === s.user)?.name ?? s.user}`]
+        : s.channel === undefined ? []
+          : [s.channel === channelId ? (s.transport === "teams" ? "This chat" : "This channel")
+            : s.transport === "teams" ? s.channel : `<#${s.channel}>`]);
+  if (r.feedBrain || r.sinks.home) {
+    out.unshift(`Seeds & check-ins (${home})${r.feedBrain && ctx.checkInsOff ? " — check-ins are off in Settings" : ""}`);
+  }
   if (r.sinks.note) out.push("Saved as a note");
-  if (r.sinks.notify) out.push("Desktop notification");
+  if (r.sinks.notify) out.push(ctx.noNotify ? "Desktop notification — not available on this core" : "Desktop notification");
   return out.length > 0 ? out : ["Dashboard only (run history)"];
 }
 
@@ -173,9 +190,9 @@ export function routineCardInput(
   return {
     ...base,
     ...(r.description ? { description: r.description } : {}),
-    schedule: `${describeSchedule(r)}${stops ? ` · stops ${stops}` : ""}`,
+    schedule: `${describeSchedule(r)} · ${stops ? `stops ${stops}` : RUNS_UNTIL_OFF.toLowerCase()}`,
     steps: r.steps.map(describeStep),
-    sinks: describeSinks(r, people, ownerName, p.channelId, p.home),
+    sinks: describeSinks(r, people, p.channelId, p.home, p.context),
     ...(memberTodoEligible(r) && shared
       ? { todoNote: "Members can queue todos on this — one digest covers everyone's todos and goes to every destination above." }
       : {}),
@@ -198,7 +215,7 @@ export interface RoutineDraftCard {
   /** When it checks, then one line per step. */
   how: string[];
   tellYou: string[];
-  /** "Dec 20, 2026, or sooner if found"; absent = it runs until turned off. */
+  /** "Dec 20, 2026, or sooner if found", or RUNS_UNTIL_OFF; absent only on a problem card. */
   stops?: string;
   replaces?: DraftReplaces;
   /** Validation failure: shown instead of Save. */
@@ -214,7 +231,7 @@ export function draftReplaces(name: string, routines: Routine[], now: Date): Dra
 
 /** `home` = how a Home sink reads (`homeDestination`). */
 export function routineDraftCard(
-  id: string, proposal: ProposedRoutine, replaces: DraftReplaces | undefined, home?: string,
+  id: string, proposal: ProposedRoutine, replaces: DraftReplaces | undefined, home?: string, ctx?: SinkCardContext,
 ): RoutineDraftCard {
   const { routine: r, problem } = proposal;
   const base = { id, name: String(r.name), ...(replaces ? { replaces } : {}) };
@@ -230,8 +247,8 @@ export function routineDraftCard(
       ...r.steps.map(describeStep),
       ...(r.webSearch ? ["Searches the public web"] : []),
     ],
-    tellYou: describeSinks(r, [], "you", undefined, home),
-    ...(stops ? { stops } : {}),
+    tellYou: describeSinks(r, [], undefined, home, ctx),
+    stops: stops ?? RUNS_UNTIL_OFF,
   };
 }
 

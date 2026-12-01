@@ -29,6 +29,8 @@ interface BotsDeps extends HostBotsOptions {
   onQuit: (fn: () => void) => void;
   onRoutineTrigger: (bot: ChatopsBot, req: RoutineTrigger) => Promise<RoutineTriggerAnswer>;
   onRoutineRunning: () => { name: string; runs: number }[] | undefined;
+  /** This core raises desktop notifications (not headless): bots may offer `sinks.notify` (#1222). */
+  desktopNotify?: boolean;
 }
 
 /** The Discord and Teams bots as children of the host that owns the data directory: their status
@@ -50,7 +52,7 @@ export async function startBots(deps: BotsDeps) {
     ...(deps.serverEntries ? { serverEntries: deps.serverEntries } : {}),
     ...(deps.spawnFn ? { spawnFn: deps.spawnFn } : {}),
     ...(deps.existsFn ? { existsFn: deps.existsFn } : {}),
-    extraEnv: { BEAN_BUILTIN_DIR: deps.builtinDir },
+    extraEnv: { BEAN_BUILTIN_DIR: deps.builtinDir, ...(deps.desktopNotify ? { BEAN_DESKTOP_NOTIFY: "1" } : {}) },
     configFile: (bot) => join(deps.dir, `${bot}.json`),
     // A spawned bot's sprout-run tap (#637), answered by the host's scheduler.
     onRoutineTrigger: deps.onRoutineTrigger,

@@ -1364,6 +1364,32 @@ describe("propose_routine", () => {
     for (const t of texts) expect(t).toMatch(/every N days.*weekdays/);
   });
 
+  it("gives Home, the Discord DM and the Teams DM one personal-monitoring rule; user/notify only when real (#1222)", async () => {
+    const texts: string[] = [];
+    const deps: ConverseDeps = { model: "m", chat: async ({ tools }) => {
+      texts.push((tools ?? []).find((t) => t.name === "propose_routine")?.description ?? "");
+      return { content: "", toolCalls: [] };
+    } };
+    const owner = { existing: [], home: true, ownerIds: ["own"] };
+    await conv({ latestUserText: "x", deps, routineAuthoring: { transport: "desktop", existing: [], recipients: [], notify: true } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [], notify: true } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "teams", recipients: [] } });
+    await conv({ latestUserText: "x", deps, routineAuthoring: { ...owner, transport: "discord", recipients: [{ id: "mia", name: "Mia" }] } });
+    const [desk, discordDm, teamsDm, withMember] = texts as [string, string, string, string];
+    for (const t of [desk, discordDm, teamsDm]) {
+      expect(t).toContain('set "feedBrain": true and leave "sinks": {}');
+      expect(t).toContain('Leave "feedBrain" off for work/project sprouts');
+    }
+    expect(desk).toContain('"notify"?: true');
+    expect(discordDm).toContain('"notify"?: true');
+    expect(teamsDm).not.toContain('"notify"');
+    expect(withMember).not.toContain('"notify"');
+    // No household member to DM → no "user" sink offered.
+    expect(discordDm).not.toContain('"user"');
+    expect(withMember).toContain('"user": id or "channel": id');
+    expect(withMember).toContain('"user" DMs one of: Mia (mia)');
+  });
+
   it("refuses names that could hit .state.json or case-collide, and matches existing names case-insensitively", async () => {
     for (const name of [".state", "Deploy", "my routine", "-x"]) {
       expect((await conv({ latestUserText: "x", deps: call(JSON.stringify({ ...routine, name })), routineAuthoring: authoring })).proposedRoutine?.problem)
@@ -1404,6 +1430,11 @@ describe("propose_routine", () => {
         expect(t).toContain('"until"?: "YYYY-MM-DD"');
         expect(t).toContain('{"when": "found", "goto": "done"}, {"when": "nothing", "goto": "quiet"}');
         expect(t).toContain("stops after 30 days");
+        // Ongoing monitoring reports and keeps watching; a window narrows checks but isn't dedup (#1222).
+        expect(t).toContain('{"when": "update", "goto": "end"}, {"when": "nothing", "goto": "quiet"}');
+        expect(t).toContain("the last 24 hours for a daily cron");
+        expect(t).toContain("doesn't remember what was already reported");
+        expect(t).toContain("anything else runs until turned off");
         expect(t).toContain("never the owner's mail, calendar, accounts or files; anything there needs a delegate step");
         expect(t).not.toContain("ttlMinutes");
         expect(t).not.toMatch(/"kind": "command"/);
