@@ -2302,7 +2302,6 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-continue-card { display: flex; flex-direction: column; gap: 10px; }
 .bean-continue-card .bean-memory-review-title { margin-bottom: 0; }
 /* A continued chat's read-only footer, where the composer was. */
-.bean-chat-continued { display: flex; align-items: center; gap: 10px; padding: 10px 14px 14px; font-size: 12px; color: var(--bean-text-dim); }
 .bean-chat-incognito--on { color: var(--bean-text); }
 .bean-switch {
   position: relative;

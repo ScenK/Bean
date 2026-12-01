@@ -959,7 +959,7 @@ export function ChatPanel({
           }
           if (it.kind === "continued") {
             return (
-              <div key={it.id} class="bean-status bean-status--done">
+              <div key={it.id} class="bean-status bean-status--done bean-chat-continued">
                 Continued in Discord · {it.title}{" "}
                 <button type="button" class="bean-status-action" onClick={onOpenContinued}>Open thread</button>
               </div>
@@ -1115,12 +1115,8 @@ export function ChatPanel({
           );
         }))}
       </div>
-      {continued ? (
-        <div class="bean-chat-continued" role="note">
-          <span>This chat continues in Discord — “{continued.title}”. Read only here.</span>
-          <button type="button" class="bean-btn" onClick={onOpenContinued}>Open thread</button>
-        </div>
-      ) : (
+      {/* continued: read-only; the transcript's "Continued in Discord" row carries the link */}
+      {continued ? null : (
       <div class="bean-chat-input">
         {showJump || homePosts ? (
           <button
