@@ -35,11 +35,12 @@ describe("setSproutEnabled (#1234)", () => {
     const s = store([
       sprout("expired", { enabled: false, until: "2026-11-28" }),
       sprout("found", { enabled: false, until: new Date(2026, 10, 30, 9).toISOString() }),
+      sprout("lapsed", { until: "2026-11-29" }), // still on: the scheduler hasn't committed its expiry yet
     ]);
-    for (const name of ["expired", "found"]) {
+    for (const name of ["expired", "found", "lapsed"]) {
       const res = await setSproutEnabled(s.list, name, true, s.save, now);
       expect(res.outcome).toBe("ended");
-      expect(res.text).toMatch(new RegExp(`^"${name}" ended (Nov 28|Nov 30), 2026 — it needs a later end date`));
+      expect(res.text).toMatch(new RegExp(`^"${name}" ended (Nov 28|Nov 29|Nov 30), 2026 — it needs a later end date`));
     }
     expect(s.saved).toEqual([]);
   });

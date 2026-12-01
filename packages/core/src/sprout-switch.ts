@@ -27,10 +27,11 @@ export async function setSproutEnabled(
   const target = findLiveSprout(routines, name, now);
   if (!target) return { outcome: "missing", name, text: `No sprout named "${name}".` };
   const n = target.name;
-  if (target.enabled === enabled) return { outcome: "unchanged", name: n, text: `"${n}" is already ${enabled ? "on" : "paused"}.` };
+  // Before the idempotency check: still on but past `until` (expiry not yet committed) isn't "already on".
   if (enabled && hasEnded(target, now)) {
     return { outcome: "ended", name: n, text: `"${n}" ended ${untilLabel(target.until)} — it needs a later end date before it can run again.` };
   }
+  if (target.enabled === enabled) return { outcome: "unchanged", name: n, text: `"${n}" is already ${enabled ? "on" : "paused"}.` };
   const next = { ...target, enabled };
   await save(next);
   return {

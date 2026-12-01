@@ -157,6 +157,7 @@ channel, admin, member, loopback, skill prompt or routine step. `setSproutEnable
 chatops `enable`/`disable` commands share: exact else unique case-insensitive live name, archived =
 gone, idempotent replies, resuming past `until` refused (names the end; no write). Names are an enum
 of `draftNames().live` (no tool when empty); the run re-loads the file. Pause keeps `until` + todos;
+an on-schedule drain stops claiming once paused (`laneClaim`), a Run now on a paused sprout drains on;
 a running execution finishes. Desktop tracks `[sprout paused|resumed: <name>]`. With the tool on the
 turn, `propose_routine` says "call set_sprout_enabled"; other desktop chats say "ask in Home";
 channels keep `enable`/`disable`. Finite watches that report progress draft 3-way:

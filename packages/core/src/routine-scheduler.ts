@@ -399,7 +399,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   function laneClaim(routine: Routine, claim: (name: string) => Promise<TodoItem | undefined>, grace: boolean): (name: string) => Promise<TodoItem | undefined> {
     return (name) => withSprout(name, async () => {
       const c = await find(name);
-      return c && !isArchived(c, now()) && c.until === routine.until && (grace || !ended(c)) ? claim(name) : undefined;
+      // Paused since admission (#1234): no further todos; a run by hand on a paused sprout keeps draining.
+      const paused = routine.enabled && c?.enabled === false;
+      return c && !paused && !isArchived(c, now()) && c.until === routine.until && (grace || !ended(c)) ? claim(name) : undefined;
     });
   }
 
