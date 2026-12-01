@@ -2941,6 +2941,44 @@ test("DM episodes: turns coalesce into one extraction; forget_memory and a remin
   expect((await h.loadMemories(h.file)).map((m) => m.text)).toEqual(["Prefers dark mode"]);
 });
 
+test("forget_memory drops a DM episode already in flight before the reply is awaited (#1213 review)", async () => {
+  const h = await household();
+  h.deps.autoMemoryEnabled = async () => true;
+  const { appendMemories } = await import("../src/memory/store.js");
+  await appendMemories(h.file, [{ id: "m-oat", text: "Prefers oat milk", subjectId: "u1", createdAt: "2026-01-01T00:00:00.000Z" }]);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const inner = h.deps.chat;
+  const extractions: string[] = [];
+  h.deps.chat = async (a) => {
+    const last = a.messages.at(-1);
+    const text = String(last?.content ?? "");
+    if (text.includes("--- new ---")) {
+      extractions.push(text);
+      await gate; // in flight while the next turn forgets
+      return { content: "", toolCalls: [{ name: "remember", args: { text: "Scen takes oat milk" } }] };
+    }
+    if (last?.role === "tool") {
+      release(); // the delete has run; the episode finishes while the reply is being written
+      await h.settle();
+      return { content: "Forgot it.", toolCalls: [] };
+    }
+    if (/forget/.test(text) && a.tools?.some((t) => t.name === "forget_memory")) {
+      return { content: "", toolCalls: [{ name: "forget_memory", args: { ids: ["m-oat"] } }] };
+    }
+    return inner(a);
+  };
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("u1", true, "I take oat milk now"), fx());
+  await h.lull();
+  expect(extractions).toHaveLength(1);
+  const dm = fx();
+  await bot.onMessage(h.say("u1", true, "forget that I like oat milk"), dm);
+  await h.settle();
+  expect(dm.posted.join("\n")).toContain("Forgot it.");
+  expect(await h.loadMemories(h.file)).toEqual([]);
+});
+
 test("/new writes a pending DM episode at once, in a member's DM and the owner's main DM (#1213)", async () => {
   const h = await household();
   h.deps.autoMemoryEnabled = async () => true;

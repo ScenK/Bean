@@ -400,6 +400,9 @@ interface RunActor { id: string; altId?: string; scopeId?: string; name: string 
 const FOLLOW_UP_REPLIED = "Follow-up skipped — you replied, so I'll go with that instead.";
 const FOLLOW_UP_CAPPED = "Follow-up skipped — daily limit reached.";
 
+/** Marks a DM turn already handled by remember/forget_memory: context in its episode, never a source. */
+const EXPLICIT_CONTEXT = "[context only — already handled by remember/forget, not a memory source]";
+
 export function buildTeamsBot(deps: TeamsBotDeps): {
   onMessage: (msg: IncomingMessage, fx: BotEffects) => Promise<void>;
   onCardAction: (action: CardAction, fx: BotEffects) => Promise<void>;
@@ -2053,8 +2056,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   async function handleForget(memoryId: string | undefined, actor: string, actorId: string, subject: string | undefined, fx: BotEffects): Promise<void> {
     if (!memoryId) return;
     const text = (await deps.loadMemories()).find((m) => m.id === memoryId)?.text;
+    dmEpisodes.forgot(actorId, text === undefined ? [] : [text]); // before the delete, as forget_memory
     const gone = await deps.deleteMemories([memoryId], subject);
-    if (gone.length > 0 && text !== undefined) dmEpisodes.forgot(actorId, [text]);
     if (gone.length > 0) await fx.post(`Forgot (by ${actor}): ${text ?? "that fact"}`);
     else await fx.post(text === undefined ? "Already forgotten." : "Only the owner can forget shared facts or another member's.");
   }
@@ -2745,7 +2748,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // Sending by name: the owner's real DM only — never a shared chat, a member's DM or a targeted pick.
         const sendHere = ownerDm && deps.send !== undefined && deps.cards.sendCard !== undefined;
         const memoryTools = makeMemoryTools({
-          append: deps.appendMemories, forget: (ids) => deps.deleteMemories(ids, isOwner ? undefined : msg.fromId),
+          append: deps.appendMemories,
+          // Before the delete (#1213): no queued DM episode may write the fact back while it, or the
+          // reply after it, is awaited; the texts become the buffered episode's already-known list.
+          forget: (ids) => {
+            dmEpisodes.forgot(msg.fromId, memories.filter((m) => ids.includes(m.id)).map((m) => m.text));
+            return deps.deleteMemories(ids, isOwner ? undefined : msg.fromId);
+          },
           memories, projects, latestUserText: typed, ...(scope === "private" ? { subjectId: msg.fromId } : {}),
           categorize: ownerDm,
           classifier: { chat: deps.chat, model: deps.model },
@@ -2834,8 +2843,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           } } : {}),
         });
         turnFailed = result.error !== undefined;
-        // A forget that ran counts even if the reply then failed: no buffered DM episode may restore it.
-        if (memoryTools.forgotten.length > 0) dmEpisodes.forgot(msg.fromId, memoryTools.forgotten.map((m) => m.text));
         // History keeps only "[image attached]"; the bytes stay in bounded memory for a
         // follow-up "save that to a note". Before any proposal is added so the cap's
         // oldest-first eviction drops this slot, not the new proposal holding the same images.
@@ -2877,7 +2884,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           dmEpisodes.add({
             conversationId: msg.conversationId, speakerId: msg.fromId, owner: ownerDm, recall: recall ?? msg.fromId,
             turns: [
-              { role: "user", content: typed, ...(explicit ? {} : { source: "typed" as const }) },
+              explicit
+                ? { role: "user", content: `${EXPLICIT_CONTEXT} ${typed}` }
+                : { role: "user", content: typed, source: "typed" },
               ...(reply ? [{ role: "assistant" as const, content: reply }] : []),
               ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: `[reminder set for ${r.at}: ${r.text}]` })),
               ...planted.map((text): ChatTurn => ({ role: "assistant", content: `[seed planted: ${text}]` })),
