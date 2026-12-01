@@ -15,7 +15,7 @@ function clip(text: string): string {
 export async function threadTitle(text: string, deps: ConverseDeps): Promise<string> {
   try {
     const res = await deps.chat({
-      model: deps.model,
+      model: deps.model, cacheKey: "utility",
       messages: [
         {
           role: "system",

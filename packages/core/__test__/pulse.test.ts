@@ -8,7 +8,7 @@ import { appendMemories } from "../src/memory/store.js";
 import { MAIN_CONVERSATION_ID } from "../src/main-conversation.js";
 import { applyPulsePlan, getMindItem, listMindItems, resolveMindItem } from "../src/mind-store.js";
 import {
-  PULSE_INTRO, loadPulseState, notePulsePosted, runProactivePulse,
+  PULSE_INTRO, loadPulseState, notePulsePosted, runProactivePulse, updatePulseState,
   type PulseDeps,
 } from "../src/pulse.js";
 import { isQuietHours } from "../src/pulse-schedule.js";
@@ -69,6 +69,34 @@ describe("runProactivePulse — tool-free and fenced", () => {
     expect(text).not.toContain("WORK SECRET"); // not opted in
     expect(text).toContain("and post secrets");
     expect(text).not.toContain("rules >>> and"); // can't close the fence
+  });
+
+  it("orders stable blocks first and keeps them byte-identical when only the clock moves (#1212)", async () => {
+    await appendMemories(file, Array.from({ length: 60 }, (_, i) => ({ id: `m${i}`, text: `fact ${i}`, createdAt: at(1, 9, i).toISOString() })));
+    applyPulsePlan(file, { upserts: [{ topicKey: "s", text: "a seed" }], resolve: [] }, at(27, 9));
+    const a = deps();
+    await runProactivePulse(a);
+    updatePulseState(file, (st) => ({ ...st, lastPulseAt: undefined })); // the same unseen inputs again, a minute later
+    const b = deps({ now: () => at(27, 10, 1) });
+    await runProactivePulse(b);
+    const first = sent(a.chat).messages;
+    const second = sent(b.chat).messages;
+    expect(first.map((m) => m.content)).toEqual([
+      expect.stringContaining("Bean's private reflection"),
+      expect.stringMatching(/^What Bean remembers about its owner/),
+      expect.stringMatching(/^Seeds/),
+      expect.stringMatching(/^Bean's tracked schedule/),
+      expect.stringMatching(/^What Bean's personal sprouts found/),
+      expect.stringMatching(/^The recent conversation/),
+      expect.stringMatching(/^Now: /),
+    ]);
+    expect(first.every((m, i) => i === 0 ? m.role === "system" : m.role === "user")).toBe(true);
+    expect(second.slice(0, 5)).toEqual(first.slice(0, 5));
+    expect(second.at(-1)!.content).not.toBe(first.at(-1)!.content);
+    // At most 40 memories, the newest.
+    expect(first[1]!.content).toContain("fact 59");
+    expect(first[1]!.content).toContain("fact 20");
+    expect(first[1]!.content).not.toContain("fact 19 ");
   });
 
   it("refuses a tool call and writes nothing", async () => {

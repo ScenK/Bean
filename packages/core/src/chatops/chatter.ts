@@ -237,7 +237,7 @@ export function makeChimeIn(deps: ChimeInDeps): ChimeIn {
       let timer: (() => void) | undefined;
       const res = await Promise.race([
         deps.chat({
-          model: deps.model, tools: [], webSearch: false,
+          model: deps.model, tools: [], webSearch: false, cacheKey: "utility",
           messages: [
             { role: "system", content: `${composePersonaPrompt(persona)}\n\n${CHIME_INSTRUCTION}` },
             // Recall is user-role data, its own message, never persisted (only `block` is, below).

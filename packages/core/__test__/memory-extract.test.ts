@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import {
-  extractMemories, isCitable, memoryCategories, rememberToolSpec, synthesizeEpisode, validateCandidate, MEMORY_TEXT_MAX,
+  extractMemories, isCitable, memoryCategories, rememberToolSpec, synthesizeEpisode, validateCandidate, MEMORY_TEXT_MAX, CATEGORIES_MAX, EXISTING_MAX,
 } from "../src/memory/extract.js";
 import type { ChatTurn, ConverseDeps, ConvoMsg, ToolSpec } from "../src/converse.js";
 import type { Memory } from "../src/memory/memory.js";
@@ -236,4 +236,29 @@ test("the episode prompt asks for a stated decision date and never primes \"last
   const system = String(seen[0]!.messages[0]!.content);
   expect(system).toContain("when the conversation reports a decision made earlier and says when, write that date into the text, and never invent one");
   expect(system).not.toContain("last time you decided");
+});
+
+test("synthesizeEpisode bounds the de-dup block and categories, but still rejects an exact dup of any row (#1212)", async () => {
+  const existing: Memory[] = Array.from({ length: 200 }, (_, i) => ({
+    id: `m${i}`, text: `Saved fact number ${i}`, category: `cat${String(i % 60).padStart(2, "0")}`,
+    createdAt: new Date(NOW.getTime() - (200 - i) * 60_000).toISOString(),
+  }));
+  existing[7] = { ...existing[7]!, text: "The kayak is stored in the garage" };
+  const { deps, seen } = spy([
+    { name: "remember", args: { text: "Saved fact number 3" } }, // exact dup of a row the prompt never shows
+    { name: "remember", args: { text: "Brand new fact" } },
+  ]);
+  const r = await synthesizeEpisode({
+    lines: [{ who: "You", text: "where is the kayak again?" }], firstNew: 0, existing, projects: [], audience: "", categorize: true, now: NOW,
+  }, deps);
+  expect(r.candidates.map((c) => c.text)).toEqual(["Brand new fact"]);
+  const user = seen[0]!.messages[1]!.content as string;
+  const shown = user.split("\n").filter((l) => l.startsWith("- "));
+  expect(shown.length).toBeLessThanOrEqual(EXISTING_MAX);
+  expect(user).toContain("The kayak is stored in the garage"); // bm25-relevant to the new line
+  expect(user).toContain("Saved fact number 199"); // newest
+  expect(user).not.toContain("Saved fact number 3\n");
+  const cats = user.match(/reuse one, create a new short English one only if none fits: (.*)/)![1]!.split(", ");
+  expect(cats.length).toBe(CATEGORIES_MAX);
+  expect(memoryCategories(existing)).toHaveLength(CATEGORIES_MAX);
 });

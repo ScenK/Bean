@@ -699,7 +699,7 @@ export async function createHost(deps: HostDeps) {
           };
           // Plain structured-output call on /v1/responses with no tools — not a propose_* tool,
           // so converse()'s byte-stable tool list is untouched.
-          const res = await runtime.converse({ model: runtime.getModel(), messages: briefMessages(sentence, ctx, previous), tools: [] });
+          const res = await runtime.converse({ model: runtime.getModel(), messages: briefMessages(sentence, ctx, previous), tools: [], cacheKey: "utility" });
           return { brief: parseBrief(res.content, ctx), tools };
         },
         builds: routineBuilder,

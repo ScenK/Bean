@@ -43,7 +43,7 @@ export const MEMORY_INTENT_PROMPT =
 async function classifyIntent(llm: ConverseDeps, text: string, signal?: AbortSignal): Promise<MemoryIntent | undefined> {
   try {
     const res = await llm.chat({
-      model: llm.model, tools: [], signal,
+      model: llm.model, tools: [], signal, cacheKey: "utility",
       messages: [{ role: "system", content: MEMORY_INTENT_PROMPT }, { role: "user", content: text }],
     });
     const o = JSON.parse(res.content.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")) as Partial<MemoryIntent> | null;

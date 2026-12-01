@@ -988,7 +988,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       skills = loaded;
       const detected = deps.detectClis();
       result = await converse({
-        skills, projects, persona, memories: [],
+        skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
         history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
         latestUserText: o.turn,
@@ -1081,7 +1081,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const routineAuthoring = await routineAuthoringFor(role, n);
       const detected = deps.detectClis();
       const result = await converse({
-        skills, projects, persona, memories: [],
+        skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
         actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file }),
         history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
@@ -2814,7 +2814,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           ...(imageTool ? [imageTool.tool] : []), ...readTools,
         ];
         const converseBase = {
-          skills, projects, persona, memories,
+          skills, projects, persona, memories, cacheKey: "converse-chatops" as const,
           deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
           actions,
           delegateAvailable: canDelegate,

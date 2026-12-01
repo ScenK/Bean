@@ -86,11 +86,16 @@ export interface ToolCall { id?: string; name: string; args: unknown; }
 // which is confirm-first. run() returns a plain-text result fed back to the model.
 // ctx.signal = the turn's abort signal: forward it to IO and check it before any write.
 export interface ActionTool { spec: ToolSpec; run: (args: unknown, ctx?: { signal?: AbortSignal }) => Promise<string>; }
+/** OpenAI prompt-cache routing bucket per caller family (#1212): callers with different system
+ * prompts and tool schemas don't share a `prompt_cache_key`. A closed union — the adapter maps it
+ * to a static `bean-<family>` string, never a user-derived one. */
+export type CacheKeyFamily = "converse-desktop" | "converse-chatops" | "pulse" | "memory-extract" | "memory-dream" | "routine-step" | "utility";
+
 export interface ConverseDeps {
   /** webSearch = also offer the provider's built-in web search (OpenAI Responses `web_search`),
    * which runs server-side inside the same model call — no tool round trip on Bean's side.
-   * signal = abort the request (the turn was stopped). */
-  chat: (a: { model: string; messages: ConvoMsg[]; tools: ToolSpec[]; webSearch?: boolean; signal?: AbortSignal; effort?: string }) => Promise<{
+   * signal = abort the request (the turn was stopped). cacheKey = prompt-cache bucket; absent = `bean-converse`. */
+  chat: (a: { model: string; messages: ConvoMsg[]; tools: ToolSpec[]; webSearch?: boolean; signal?: AbortSignal; effort?: string; cacheKey?: CacheKeyFamily }) => Promise<{
     content: string;
     toolCalls: ToolCall[];
     /** The model hit its output limit: `content` is partial (and carries a visible cut-off note). */
@@ -825,6 +830,8 @@ export interface ConverseInput {
   /** Per-turn code-built guidance — the speaker's role (chatops), an automatic follow-up's budget
    * (desktop, #1132); rides the trailing system message. */
   roleNote?: string;
+  /** Prompt-cache bucket for this surface's turns (`converse-desktop` / `converse-chatops`); absent = the adapter default. */
+  cacheKey?: CacheKeyFamily;
   /** Offer propose_routine (chatops owner/admins; the desktop host for a local chat). */
   routineAuthoring?: RoutineAuthoring;
   /** Offer propose_send (default false — the desktop; the surface resolves the name). */
@@ -1020,7 +1027,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     if (signal?.aborted) return stopped();
     let toolCalls: ToolCall[] = [];
     try {
-      const res = await untilAbort(deps.chat({ model: deps.model, messages, tools, webSearch, signal, ...(deps.effort ? { effort: deps.effort } : {}) }), signal);
+      const res = await untilAbort(deps.chat({ model: deps.model, messages, tools, webSearch, signal, ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}), ...(deps.effort ? { effort: deps.effort } : {}) }), signal);
       content = res.content;
       toolCalls = res.toolCalls;
     } catch (err) {
@@ -1258,7 +1265,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   // One closing call with no tools forces a text answer.
   if (signal?.aborted) return stopped();
   try {
-    content = (await untilAbort(deps.chat({ model: deps.model, messages, tools: [], signal, ...(deps.effort ? { effort: deps.effort } : {}) }), signal)).content;
+    content = (await untilAbort(deps.chat({ model: deps.model, messages, tools: [], signal, ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}), ...(deps.effort ? { effort: deps.effort } : {}) }), signal)).content;
   } catch (err) {
     if (signal?.aborted) return stopped();
     const why = err instanceof Error ? err.message : String(err);

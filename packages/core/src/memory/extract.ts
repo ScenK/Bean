@@ -1,5 +1,6 @@
 import type { ChatTurn, ConvoMsg, ConverseDeps, ToolCall, ToolSpec } from "../converse.js";
-import { MEMORY_KINDS, asMemoryKind, sanitizeCategory, type Memory, type MemoryCandidate } from "./memory.js";
+import { MEMORY_KINDS, asMemoryKind, isLive, sanitizeCategory, type Memory, type MemoryCandidate } from "./memory.js";
+import { selectRelevantMemories } from "./store.js";
 import type { Project } from "../types.js";
 
 // Memory is written per conversation episode, not per sentence: the model reads the whole
@@ -168,9 +169,36 @@ export function existingBlock(existing: Memory[]): string {
   return "Already saved — for de-duplication only, not citable:\n" + existing.map((m) => `- ${m.text.replace(/\s*[\r\n]+\s*/g, " ")}`).join("\n");
 }
 
-/** Distinct categories already in use, for the model to reuse — sorted, sanitized again on read. */
+/** At most this many categories reach a prompt (#1212) — the most used, so the set rarely churns. */
+export const CATEGORIES_MAX = 40;
+
+/** Distinct categories already in use, for the model to reuse — the CATEGORIES_MAX most used,
+ * sorted, sanitized again on read. */
 export function memoryCategories(memories: Memory[]): string[] {
-  return [...new Set(memories.flatMap((m) => sanitizeCategory(m.category) ?? []))].sort();
+  const counts = new Map<string, number>();
+  for (const m of memories) {
+    const c = sanitizeCategory(m.category);
+    if (c) counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, CATEGORIES_MAX);
+  return top.map(([c]) => c).sort();
+}
+
+/** The de-dup list a synthesis prompt shows (#1212): up to EXISTING_RECENT newest live rows plus
+ * the rows most relevant to the new lines (bm25, backfilled newest), at most EXISTING_MAX rows and
+ * EXISTING_CHARS of text — never the whole store. Exact duplicates are still rejected in code
+ * against every row. No project or pin override, so nothing can push past the cap. */
+export const EXISTING_MAX = 40;
+const EXISTING_RECENT = 10;
+const EXISTING_CHARS = 12_000;
+export function existingForPrompt(existing: Memory[], newText: string, now: Date): Memory[] {
+  const live = existing.filter((m) => isLive(m, now.getTime()));
+  const recent = live.slice(-EXISTING_RECENT);
+  const recentIds = new Set(recent.map((m) => m.id));
+  const room = EXISTING_MAX - recent.length;
+  const relevant = selectRelevantMemories(live.filter((m) => !recentIds.has(m.id)), newText, undefined, { limit: room, skipThreshold: room });
+  let chars = 0;
+  return [...relevant, ...recent].filter((m) => (chars += m.text.length + 3) <= EXISTING_CHARS);
 }
 
 /** The category list as framed user-role data — never a system message or the tool spec. */
@@ -206,14 +234,15 @@ export async function synthesizeEpisode(
     { role: "system", content: `${EPISODE_INSTRUCTIONS} ${input.audience}` },
     {
       role: "user",
-      content: `${existingBlock(existing)}${input.categorize ? `\n\n${categoriesBlock(memoryCategories(existing))}` : ""}` +
+      content: `${existingBlock(existingForPrompt(existing, lines.slice(firstNew).map((l) => l.text).join("\n"), now))}` +
+        `${input.categorize ? `\n\n${categoriesBlock(memoryCategories(existing))}` : ""}` +
         `\n\nNow: ${now.toString()}\n\nConversation:\n${numbered.join("\n")}`,
     },
   ];
 
   let toolCalls: ToolCall[] = [];
   try {
-    const res = await deps.chat({ model: deps.model, messages, tools: [rememberToolSpec(projects)] });
+    const res = await deps.chat({ model: deps.model, messages, tools: [rememberToolSpec(projects)], cacheKey: "memory-extract" });
     toolCalls = res.toolCalls;
   } catch {
     return { candidates: [], rejected: 0, failed: true };

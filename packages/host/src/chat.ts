@@ -214,6 +214,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     let seeds: MindItem[] = [];
     try { seeds = (await deps.seeds?.(mountId)) ?? []; } catch { /* none this turn */ }
     const result = await converse({
+      cacheKey: "converse-desktop",
       history,
       seeds,
       latestUserText: req.message,
