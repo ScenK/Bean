@@ -85,10 +85,10 @@
 - Built-in `.bean/skills/email-triage.md` (visible terminal skill, `quick-launch: false`, read-only,
   thread-checked, connector-agnostic, `FAILED:` loud) + `inbox-triage` example in `routine-examples.ts`
   (`feedBrain: true`, `sinks: {}`, quiet route). `propose_routine` exposes `feedBrain` only on desktop
-  and owner 1:1 (no `sinks.home`; `draftHome` strips `feedBrain` elsewhere and folds legacy `sinks.home`
-  / owner-DM sinks into `feedBrain: true` in owner 1:1), steers email/inbox drafts to `email-triage` +
+  and owner 1:1 (no `sinks.home`; `draftHome` strips `feedBrain` elsewhere; a `sinks.home` / owner-DM sink is
+  refused by `chatRoutineProblem`, #1221), steers email/inbox drafts to `email-triage` +
   `feedBrain: true`, and confirm cards show `Seeds & check-ins (<homeDestination>)`.
 - Sprout broadcast sink (`sinks.home`) retired: Pulse (`deliverPulsePost`) is Home's sole writer;
   raw sprout runs stay in Dashboard (plus optional Note / desktop notification / ChatOps channel).
-  Legacy `sinks.home` and bare owner-DM chat sinks still pass validation and fold into `feedBrain: true`
-  in `normalizeRoutine` so existing `~/.bean/routines/*.json` migrate seamlessly.
+  Legacy `sinks.home` and bare owner-DM chat sinks still load (shape-only validation) but no longer
+  fold: Needs fixing until removed ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)).

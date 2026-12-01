@@ -22,7 +22,7 @@ import { teamsCards } from "./cards.js";
 import { addressedToBot } from "./addressing.js";
 import { teamsDestinationRecorder, type TeamsChannelData } from "./destinations.js";
 import { startDevtunnel } from "./devtunnel.js";
-import { bareChannelId, capturePlace, messageLink, cardActionOf, isDirect, placeOf, proactiveEffects, refFor, refScope } from "./proactive.js";
+import { bareChannelId, capturePlace, messageLink, cardActionOf, isDirect, placeOf, proactiveEffects, refFor, refScope, sproutSinkRefusal } from "./proactive.js";
 import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
 import { plainMentions, teamsText } from "./teams-text.js";
@@ -137,8 +137,8 @@ const bot = buildTeamsBot({
   // Digests reach a channel/group chat via scopeOf's keys, or the owner's 1:1 (no channel).
   routines: {
     ...shared.routines,
-    // Owner only: a Teams digest DMs nobody else.
-    recipients: async () => (teamsConfig.ownerId ? [{ id: teamsConfig.ownerId, name: teamsConfig.ownerName ?? "owner" }] : []),
+    // Nobody: `user` sinks are Discord-only, and the owner hears through feedBrain (#1221).
+    recipients: async () => [],
     // Spawned by the desktop app (its scheduler host): a sprout-run tap asks the app over IPC
     // (#637). A standalone Teams server has no scheduler, so it never offers runs.
     ...(processParentPort.connected() ? {
@@ -447,6 +447,12 @@ setInterval(() => {
     // A channel target resolves via its bare id but is sent to exactly the id given: bare =
     // new post in the channel, `;messageid=` = reply in that thread (e.g. an interrupted run).
     const known = msg.channel ? refFor(conversationRefs, msg.channel) : undefined;
+    // A sprout never DMs anyone on Teams (#1221): dropped with a log line, not retried.
+    const refused = sproutSinkRefusal(msg, known);
+    if (refused) {
+      console.error(`outbox: refused sprout "${msg.sprout ?? "?"}" delivery — ${refused}`);
+      return;
+    }
     const targets = msg.channel
       ? (known ? [known] : [])
       : ownerDmRefs(conversationRefs, teamsConfig.ownerId);

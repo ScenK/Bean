@@ -4,7 +4,7 @@ import { buildRoutineDraftHandlers } from "../src/routine-drafts.js";
 
 const check = { kind: "chat" as const, id: "check", instruction: "Is it out?",
   route: { paths: [{ when: "found", goto: "done" }, { when: "nothing", goto: "quiet" }] } };
-const cron: Routine = { name: "album", enabled: true, cron: "0 9 * * *", webSearch: true, until: "2026-12-20", steps: [check], sinks: { home: {} } };
+const cron: Routine = { name: "album", enabled: true, cron: "0 9 * * *", webSearch: true, until: "2026-12-20", steps: [check], feedBrain: true, sinks: {} };
 const feed: Routine = { ...cron, cron: undefined, watch: { kind: "feed", url: "https://example.com/feed.xml" }, todoDriven: true };
 const now = new Date(2026, 10, 20, 12);
 
@@ -45,7 +45,7 @@ describe("desktop sprout drafts (#982)", () => {
     expect(await s.h.save("d1")).toEqual({ ok: true, name: "album" });
     expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false });
     expect(s.enableWatch).toHaveBeenCalledWith("album", "2026-12-20");
-    expect(s.store[0]).toMatchObject({ enabled: true, until: "2026-12-20", sinks: { home: {} } });
+    expect(s.store[0]).toMatchObject({ enabled: true, until: "2026-12-20", feedBrain: true, sinks: {} });
   });
 
   test("replacing an ended watch saves it off with its old end; the seed commits the new one (#983)", async () => {
@@ -83,7 +83,8 @@ describe("desktop sprout drafts (#982)", () => {
 
   test("a replacement keeps the owner's Seeds opt-in (#1158) and shows it on the card before Save", async () => {
     const s = setup([{ ...cron, enabled: false, until: "2026-10-01", feedBrain: true }]);
-    const card = await s.propose({ ...cron, sinks: {} });
+    const { feedBrain: _omitted, ...drafted } = cron; // the model never writes it
+    const card = await s.propose(drafted);
     expect(card.tellYou).toEqual(["Seeds & check-ins (your chat with Bean)"]);
     expect(await s.h.save("d1")).toMatchObject({ ok: true });
     expect(s.store).toEqual([{ ...cron, sinks: {}, feedBrain: true }]);
@@ -99,7 +100,7 @@ describe("desktop sprout drafts (#982)", () => {
     expect(await late.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/end date has passed/) });
     const bad = setup();
     await bad.propose({ ...cron, sinks: { chatops: [{ transport: "discord", user: "x" }] } });
-    expect(await bad.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/post to your main chat or DM you/) });
+    expect(await bad.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/only to named chat destinations/) });
     expect(bad.save).not.toHaveBeenCalled();
   });
 

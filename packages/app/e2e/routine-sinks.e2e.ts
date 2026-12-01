@@ -9,8 +9,8 @@ const QUIET = "Only message Discord and Teams when a run needs me";
 const BRIEF = "Sum up as a short brief";
 
 /** Only-on-problems: shown with a chat sink, round-trips through save, dropped when the last chat
- * sink is unticked, and hidden on a notify-only watch (its fires are always ok). A DM-only sprout
- * folded into Home (#1068) keeps it through an editor save: it mutes Home's DM copy (#1069). */
+ * sink is unticked, and hidden on a notify-only watch (its fires are always ok). A legacy DM-only
+ * sprout is never folded (#1221): Needs fixing names it and the editor removes the row. */
 test("routines: only-on-problems chat rule round-trips and hides for notify-only watches", async () => {
   const home = await makeBeanHome();
   const stub = await startStubOpenAI();
@@ -68,13 +68,13 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
       return s.chatops === undefined && s.chatopsOnlyOnProblems === undefined;
     }).toBe(true);
 
+    await expect(win.locator(".bean-routines-fix-text", { hasText: "DM-to-you sink is retired" })).toBeVisible();
     await win.locator(".bean-routines-row", { hasText: "dm-only" }).click();
-    await expect(win.getByLabel("Let Bean watch what this finds")).toBeChecked();
+    await expect(win.getByLabel("Let Bean watch what this finds")).not.toBeChecked();
+    await win.getByRole("button", { name: "Remove Discord DM to you" }).click();
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
-    await expect(win.getByText("Post to Discord (DM)")).toHaveCount(0); // owner DMs folded into feedBrain
     await win.getByRole("button", { name: "Save sprout" }).click();
-    await expect.poll(async () => JSON.parse(await readFile(dmOnly, "utf8")) as { feedBrain?: boolean; sinks: unknown })
-      .toMatchObject({ feedBrain: true, sinks: {} });
+    await expect.poll(async () => (JSON.parse(await readFile(dmOnly, "utf8")) as { sinks: unknown }).sinks).toEqual({});
 
     await win.locator(".bean-routines-row", { hasText: "feed-watch" }).click();
     await win.getByRole("button", { name: "Open in editor" }).click(); // never run → review view first

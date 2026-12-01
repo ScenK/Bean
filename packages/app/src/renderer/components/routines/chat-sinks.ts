@@ -5,17 +5,17 @@ const LABEL = { discord: "Discord", teams: "Teams" } as const;
 const ROOM = { discord: "channel", teams: "conversation" } as const;
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** No channel, user or destination name: the owner's DM. */
+/** No channel, user or destination name: the retired DM-to-you sink (#1221) — shown for removal. */
 export const isDmSink = (c: RoutineChatopsSink): boolean => c.channel === undefined && c.user === undefined && c.alias === undefined;
 
-/** Save-time cleanup of the chat sinks: trim ids, drop blank channel rows, legacy `home` and exact
- * duplicates (same transport + target, a destination name included — a duplicate would double-post).
+/** Save-time cleanup of the chat sinks: trim ids, drop blank channel rows and exact duplicates
+ * (same transport + target, a destination name included — a duplicate would double-post). A legacy
+ * `home` or DM-to-you sink is kept: the owner removes it in the editor, never silently (#1221).
  * No chat sink left → the only-on-problems and verbatim rules have nothing to govern, so they go too. */
 export function cleanChatSinks(sinks: RoutineSinks): RoutineSinks {
-  const { home: _home, ...withoutHome } = sinks;
   const seen = new Set<string>();
   const chatops: RoutineChatopsSink[] = [];
-  for (const c of withoutHome.chatops ?? []) {
+  for (const c of sinks.chatops ?? []) {
     const entry = c.channel !== undefined && c.channel !== c.channel.trim() ? { ...c, channel: c.channel.trim() } : c;
     if (entry.channel === "") continue;
     const key = JSON.stringify([entry.transport, entry.channel ?? null, entry.user ?? null, entry.alias ?? null]);
@@ -23,8 +23,8 @@ export function cleanChatSinks(sinks: RoutineSinks): RoutineSinks {
     seen.add(key);
     chatops.push(entry);
   }
-  if (chatops.length > 0) return { ...withoutHome, chatops };
-  const { chatops: _c, chatopsOnlyOnProblems: _q, chatopsVerbatim: _v, ...rest } = withoutHome;
+  if (chatops.length > 0) return { ...sinks, chatops };
+  const { chatops: _c, chatopsOnlyOnProblems: _q, chatopsVerbatim: _v, ...rest } = sinks;
   return rest;
 }
 

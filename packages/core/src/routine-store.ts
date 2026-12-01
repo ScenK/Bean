@@ -10,9 +10,10 @@ import type { Destination } from "./destinations.js";
 import { describeContinueErrors, describeEdgeError, describeGroupErrors, isDoneEnd } from "./routine-graph.js";
 import { takesAnswers } from "./sprout-answers.js";
 
-// Absent/empty channel = DM the user directly (the default); a non-empty channel targets a
-// specific discord channel id or teams conversation id instead.
-// `user` (Discord only, exclusive with `channel`): DM that Discord user id instead of the owner.
+// A chat sink posts to others (#1221): `channel` = a specific discord channel id or teams
+// conversation id (never a DM). Targetless (no channel, user or alias) was the owner's DM — retired:
+// it still loads, but sinkPolicyProblems flags it and delivery skips it.
+// `user` (Discord only, exclusive with `channel`): DM that household member (never the owner).
 // `alias` (exclusive with both): a named `chat_destinations` row, resolved to its id at enqueue —
 // renaming the target is one retarget in Settings, not an edit per sprout.
 export interface RoutineChatopsSink { transport: "teams" | "discord"; channel?: string; user?: string; alias?: string }
@@ -425,16 +426,66 @@ export function resolveSinkUsers(v: unknown, recipients: readonly { id: string; 
   };
 }
 
+/** Where Bean's own words about a sprout go instead of a direct owner DM (#1221). */
+const USE_FEED_BRAIN = `remove it and turn on "Let Bean watch" (feedBrain) — Bean's check-ins bring what the sprout finds to Home and your DMs`;
+
+/** Who a sprout's chat sinks may reach: `ownerIds` (each surface's configured owner) never get a
+ * direct DM; `recipients` = the Discord members a `user` sink may DM (absent = not checked here —
+ * the Discord bot re-checks at delivery); `destinations` = the named/seen chat conversations. */
+export interface SinkPolicyContext {
+  ownerIds: readonly string[];
+  recipients?: readonly string[];
+  destinations: readonly Destination[];
+}
+
+/** Why one chat sink may not deliver, or undefined. Owner-directed delivery goes only through
+ * `feedBrain` (Pulse → Home + owner DMs): every way a sink used to DM the owner directly — targetless,
+ * `user` = the owner, a DM destination by name or raw id — is refused here, at save and at delivery. */
+export function chatSinkProblem(s: RoutineChatopsSink, ctx: SinkPolicyContext): string | undefined {
+  const where = SURFACE[s.transport];
+  if (s.alias !== undefined) {
+    const r = resolveSinkAlias(s, ctx.destinations);
+    return "error" in r ? r.error : undefined;
+  }
+  if (s.user !== undefined) {
+    if (ctx.ownerIds.includes(s.user)) return `the ${where} sink DMs the owner directly — ${USE_FEED_BRAIN}`;
+    if (ctx.recipients && !ctx.recipients.includes(s.user)) return `user ${s.user} isn't a household member — sprouts only DM members`;
+    return undefined;
+  }
+  if (s.channel === undefined) return `the ${where} DM-to-you sink is retired — ${USE_FEED_BRAIN}`;
+  if (ctx.destinations.some((d) => d.kind === "dm" && d.surface === s.transport && d.conversationId === s.channel)) {
+    return `${where} conversation ${s.channel} is a DM — sprouts post to channels; for yourself, ${USE_FEED_BRAIN}`;
+  }
+  return undefined;
+}
+
+/** Every delivery-target problem of `r`, as user-facing lines (Needs fixing, save errors, the run
+ * record). `describeRoutineError` stays shape-only so a legacy file with these still loads. */
+export function sinkPolicyProblems(r: Pick<Routine, "sinks">, ctx: SinkPolicyContext): string[] {
+  const home = r.sinks.home !== undefined ? [`the Home sink is retired — ${USE_FEED_BRAIN}`] : [];
+  return [...home, ...(r.sinks.chatops ?? []).flatMap((s) => chatSinkProblem(s, ctx) ?? [])];
+}
+
+/** Why a user-facing save (editor, builder, desktop draft) of `r` is refused, or undefined. A
+ * legacy sprout (`prior`) with sinkPolicyProblems can still be saved off — pause, type flip — but
+ * never on, and never with a new problem. Internal lifecycle writes skip this. */
+export function sinkSaveProblem(r: Routine, prior: Routine | undefined, ctx: SinkPolicyContext): string | undefined {
+  const problems = sinkPolicyProblems(r, ctx);
+  const known = new Set(prior ? sinkPolicyProblems(prior, ctx) : []);
+  return problems.find((p) => !known.has(p)) ?? (r.enabled ? problems[0] : undefined);
+}
+
 /** A routine the owner drafts in chat (#285): the store's validator, plus what chat may not
  * create — command steps/watches (same trust as hand-edited shell), delivery on any transport but
- * the drafting surface's own (#320) — and DMs only to `recipients`
- * (the owner and household members), never an arbitrary user id the model wrote. A channel sink
+ * the drafting surface's own (#320), anything sinkPolicyProblems refuses (#1221: no direct owner
+ * DM — that's `feedBrain`) — and DMs only to `recipients` (household members, never the owner),
+ * never an arbitrary user id the model wrote. A channel sink
  * may only be `channelId`, the server channel it was drafted in: any other id could be a DM
  * channel, which would bypass the recipient check. The desktop (#982) is the owner's own machine:
- * its chat sinks may DM the owner on either surface or name a known destination, never an id. */
+ * its chat sinks may only name a known (non-DM) destination, never an id. */
 export function chatRoutineProblem(
   v: unknown, transport: RoutineChatopsSink["transport"] | "desktop", recipients: { id: string }[],
-  cliModels?: CliModels[], channelId?: string, destinations: readonly Destination[] = [],
+  cliModels?: CliModels[], channelId?: string, destinations: readonly Destination[] = [], ownerIds: readonly string[] = [],
 ): string | null {
   const error = describeRoutineError(v, cliModels);
   if (error) return error;
@@ -447,20 +498,22 @@ export function chatRoutineProblem(
   if (r.steps.some((s) => s.kind === "command") || r.watch?.kind === "command") {
     return "command steps and command watches can't be set up from chat — add them on the desktop";
   }
+  const policy = sinkPolicyProblems(r, { ownerIds, destinations })[0];
+  if (policy) return policy;
   for (const sink of r.sinks.chatops ?? []) {
-    // A named destination is checked as the conversation it names.
+    // A named destination is checked as the conversation it names (sinkPolicyProblems resolved it).
     const resolved = sink.alias === undefined ? undefined : resolveSinkAlias(sink, destinations);
     if (resolved && "error" in resolved) return resolved.error;
     if (transport === "desktop") {
-      if (sink.alias === undefined && (sink.user !== undefined || sink.channel !== undefined)) {
-        return "sprouts from this chat post to your main chat or DM you — pick other chat destinations in the sprout's editor";
+      if (sink.alias === undefined) {
+        return "sprouts from this chat post only to named chat destinations — pick other ones in the sprout's editor";
       }
       continue;
     }
     const s = resolved ? { transport: sink.transport, channel: resolved.channel } as RoutineChatopsSink : sink;
     if (s.transport !== transport) return `only ${transport === "discord" ? "Discord" : "Teams"} delivery can be set up from this chat`;
     if (s.user !== undefined && !recipients.some((p) => p.id === s.user)) {
-      return `user ${s.user} isn't the owner or a member — sprouts only DM the owner and members`;
+      return `user ${s.user} isn't a household member — sprouts only DM members`;
     }
     if (s.channel !== undefined && s.channel !== channelId) {
       return "sprouts from chat can only post in the channel they're drafted in — set other channels on the desktop";
@@ -528,6 +581,8 @@ export function resolveSinkAlias(
   if (row.surface !== sink.transport) {
     return { error: `chat destination "${sink.alias}" is a ${SURFACE[row.surface]} conversation, but this sink posts to ${SURFACE[sink.transport]}` };
   }
+  // A DM by name is still a DM (#1221): never a sprout's target (propose_send keeps DMs).
+  if (row.kind === "dm") return { error: `chat destination "${sink.alias}" is a DM — sprouts post to channels; for yourself, ${USE_FEED_BRAIN}` };
   return { channel: row.conversationId };
 }
 
@@ -586,43 +641,11 @@ export function todoRunHint(r: Routine, now: Date): string {
   return r.watch ? "It runs within a minute or so." : "";
 }
 
-/** No channel, user or destination name: the owner's DM on that surface. */
-export const isOwnerDmSink = (c: RoutineChatopsSink): boolean => c.channel === undefined && c.user === undefined && c.alias === undefined;
-
-/** Legacy owner-DM chat sinks and `sinks.home` broadcast sinks fold into `feedBrain` (Bean's Pulse
- * is now Home's sole voice — no mechanical sprout posts in Home). Drops orphaned chatops flags when
- * no chatops sinks remain; idempotent. */
-export function foldOwnerDmSinks(s: RoutineSinks): { sinks: RoutineSinks; folded: boolean } {
-  const hasDm = s.chatops?.some(isOwnerDmSink) ?? false;
-  const hasHome = s.home !== undefined;
-  if (!hasDm && !hasHome) return { sinks: s, folded: false };
-  const chatops = s.chatops?.filter((c) => !isOwnerDmSink(c));
-  const { home: _home, chatops: _chatops, chatopsOnlyOnProblems, chatopsVerbatim, ...rest } = s;
-  const keptChatops = chatops && chatops.length > 0 ? {
-    chatops,
-    ...(chatopsOnlyOnProblems !== undefined ? { chatopsOnlyOnProblems } : {}),
-    ...(chatopsVerbatim !== undefined ? { chatopsVerbatim } : {}),
-  } : {};
-  return { sinks: { ...rest, ...keptChatops }, folded: true };
-}
-
-/** `projects: []` is stored as absent; legacy `sinks.home` / owner-DM sinks fold into `feedBrain: true`
- * for personal sprouts (or `notify: true` when `feedBrain` was explicitly `false` or the sprout targets
- * a code project and had no other delivery sink, so nothing silently loses delivery or leaks Seeds). */
+/** `projects: []` is stored as absent. Nothing else is rewritten: a legacy owner-DM or Home sink
+ * stays as written (sinkPolicyProblems flags it; delivery skips it) until the owner repairs it. */
 function normalizeRoutine(r: Routine): Routine {
-  const { sinks, folded } = foldOwnerDmSinks(r.sinks);
-  const hasOtherSink = Boolean(sinks.note || sinks.notify || (sinks.chatops && sinks.chatops.length > 0));
-  const hasProject = r.steps.some((s) => s.kind === "delegate" && Boolean(s.project));
-  let out: Routine = r;
-  if (folded) {
-    if (r.feedBrain === false || (r.feedBrain === undefined && hasProject)) {
-      out = { ...r, sinks: hasOtherSink ? sinks : { ...sinks, notify: true } };
-    } else {
-      out = { ...r, feedBrain: true, sinks };
-    }
-  }
-  if (out.projects?.length !== 0) return out;
-  const { projects: _, ...rest } = out;
+  if (r.projects?.length !== 0) return r;
+  const { projects: _, ...rest } = r;
   return rest;
 }
 

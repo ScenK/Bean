@@ -30,12 +30,13 @@ describe("parseBrief", () => {
       { kind: "delegate", skill: "code-review", instruction: "Review it" },
       { kind: "chat", instruction: "Summarise" },
     ]);
-    expect(brief.sinks).toEqual({ chatops: [{ transport: "discord", channel: "123" }, { transport: "teams" }], note: true });
+    // A targetless entry (the retired DM-to-you sink, #1221) is dropped, not saved bare.
+    expect(brief.sinks).toEqual({ chatops: [{ transport: "discord", channel: "123" }], note: true });
     const flags = parseBrief(JSON.stringify({
       name: "x", trigger: "schedule", steps: [{ kind: "chat", instruction: "go" }],
-      sinks: { chatops: [{ transport: "discord" }], chatopsVerbatim: true, chatopsOnlyOnProblems: true },
+      sinks: { chatops: [{ transport: "discord", channel: "1" }], chatopsVerbatim: true, chatopsOnlyOnProblems: true },
     }), ctx);
-    expect(flags.sinks).toEqual({ chatops: [{ transport: "discord" }], chatopsOnlyOnProblems: true, chatopsVerbatim: true });
+    expect(flags.sinks).toEqual({ chatops: [{ transport: "discord", channel: "1" }], chatopsOnlyOnProblems: true, chatopsVerbatim: true });
     expect(brief.missing).toEqual([{ field: "steps.0.project", question: "Which repo?" }]);
     expect(brief.everyMinutes).toBe(5);
     expect(brief.notifyOnly).toBe(false);

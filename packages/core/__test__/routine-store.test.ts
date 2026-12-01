@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   appendRunRecord, createRoutine, deleteRoutine, describeRoutineError, isValidRoutine, loadRoutines,
-  loadRoutineStates, resolveTodoRoutine, todoRunHint, saveRoutine, saveRoutineStates, type Routine, type RunRecord,
+  loadRoutineStates, resolveTodoRoutine, todoRunHint, saveRoutine, saveRoutineStates, sinkPolicyProblems, sinkSaveProblem,
+  type Routine, type RoutineChatopsSink, type RunRecord, type SinkPolicyContext,
 } from "../src/routine-store.js";
+import type { Destination } from "../src/destinations.js";
 
 const routine = (over: Partial<Routine> = {}): Routine => ({
   name: "morning-triage", enabled: true, cron: "30 6 * * 1-5",
@@ -64,32 +66,57 @@ describe("save/load/delete routines", () => {
   });
 });
 
-describe("legacy owner-DM and Home sinks fold into feedBrain", () => {
+describe("legacy owner-DM and Home sinks (#1221)", () => {
   const raw = async (dir: string, r: Routine): Promise<void> => writeFile(join(dir, `${r.name}.json`), JSON.stringify(r), "utf8");
-  it("drops owner-DM and home sinks, sets feedBrain: true, keeps other chat sinks and their flags; drops orphaned chatops flags; idempotent", async () => {
+  const ctx = (destinations: Destination[] = []): SinkPolicyContext => ({ ownerIds: ["own"], destinations });
+  const dest = (o: Partial<Destination>): Destination =>
+    ({ surface: "discord", conversationId: "c1", kind: "channel", lastSeen: "2026-01-01T00:00:00Z", ...o });
+
+  it("load and save them as written — never folded — so the owner repairs them", async () => {
     const dir = await tmp();
-    await raw(dir, routine({ name: "mixed", sinks: {
-      chatops: [{ transport: "discord" }, { transport: "discord", channel: "c1" }, { transport: "teams" }, { transport: "discord", user: "u1" }, { transport: "teams", alias: "ops" }],
-      chatopsOnlyOnProblems: true, chatopsVerbatim: true, note: true, home: { ttlMinutes: 30 },
-    } }));
-    await raw(dir, routine({ name: "only-dm", sinks: { chatops: [{ transport: "teams" }], chatopsOnlyOnProblems: true } }));
-    await raw(dir, routine({ name: "untouched", sinks: { chatops: [{ transport: "discord", channel: "c1" }], chatopsVerbatim: true } }));
-    const [mixed, onlyDm, untouched] = await loadRoutines(dir);
-    expect(mixed!.feedBrain).toBe(true);
-    expect(mixed!.sinks).toEqual({
-      chatops: [{ transport: "discord", channel: "c1" }, { transport: "discord", user: "u1" }, { transport: "teams", alias: "ops" }],
-      chatopsOnlyOnProblems: true, chatopsVerbatim: true, note: true,
-    });
-    expect(onlyDm!.feedBrain).toBe(true);
-    expect(onlyDm!.sinks).toEqual({});
-    expect(untouched!.feedBrain).toBeUndefined();
-    expect(untouched!.sinks).toEqual({ chatops: [{ transport: "discord", channel: "c1" }], chatopsVerbatim: true });
-    // Persisted on the next save; loading that again changes nothing.
-    for (const r of [mixed!, onlyDm!, untouched!]) await saveRoutine(dir, r);
-    expect(await loadRoutines(dir)).toEqual([mixed, onlyDm, untouched]);
-    const savedOnlyDm = JSON.parse(await readFile(join(dir, "only-dm.json"), "utf8")) as Routine;
-    expect(savedOnlyDm.feedBrain).toBe(true);
-    expect(savedOnlyDm.sinks).toEqual({});
+    const sinks = {
+      chatops: [{ transport: "discord" as const }, { transport: "discord" as const, user: "own" }, { transport: "discord" as const, channel: "c1" }],
+      chatopsOnlyOnProblems: true, home: { ttlMinutes: 30 },
+    };
+    await raw(dir, routine({ name: "legacy", sinks }));
+    const [loaded] = await loadRoutines(dir);
+    expect(loaded).toEqual(routine({ name: "legacy", sinks }));
+    expect(loaded!.feedBrain).toBeUndefined();
+    await saveRoutine(dir, loaded!); // an internal lifecycle write (enable flip, ending, nameRaw)
+    expect(await loadRoutines(dir)).toEqual([loaded]);
+  });
+
+  it("sinkPolicyProblems flags Home, targetless, owner, non-member and DM-destination sinks", () => {
+    const destinations = [dest({ alias: "Ops" }), dest({ conversationId: "dm9", kind: "dm", alias: "Me" }), dest({ surface: "teams", conversationId: "a:1", kind: "dm" })];
+    const sinks = (chatops: RoutineChatopsSink[], home?: { ttlMinutes?: number }) => ({ sinks: { chatops, ...(home ? { home } : {}) } });
+    expect(sinkPolicyProblems(sinks([], {}), ctx())).toEqual([expect.stringMatching(/Home sink is retired.*feedBrain/)]);
+    expect(sinkPolicyProblems(sinks([{ transport: "teams" }]), ctx())).toEqual([expect.stringMatching(/Teams DM-to-you sink is retired/)]);
+    expect(sinkPolicyProblems(sinks([{ transport: "discord", user: "own" }]), ctx())).toEqual([expect.stringMatching(/DMs the owner directly.*feedBrain/)]);
+    expect(sinkPolicyProblems(sinks([{ transport: "discord", alias: "Me" }]), ctx(destinations))).toEqual([expect.stringMatching(/"Me" is a DM/)]);
+    expect(sinkPolicyProblems(sinks([{ transport: "teams", channel: "a:1" }]), ctx(destinations))).toEqual([expect.stringMatching(/a:1 is a DM/)]);
+    expect(sinkPolicyProblems(sinks([{ transport: "discord", alias: "Gone" }]), ctx(destinations))).toEqual([expect.stringMatching(/isn't known/)]);
+    // Members: checked only when the context lists them.
+    expect(sinkPolicyProblems(sinks([{ transport: "discord", user: "u2" }]), { ...ctx(), recipients: ["u1"] })).toEqual([expect.stringMatching(/isn't a household member/)]);
+    expect(sinkPolicyProblems(sinks([{ transport: "discord", user: "u2" }]), ctx())).toEqual([]);
+    // What may still post: a channel, a named channel, a member's DM.
+    expect(sinkPolicyProblems(sinks([
+      { transport: "discord", channel: "c1" }, { transport: "discord", alias: "Ops" }, { transport: "discord", user: "u1" },
+    ]), { ...ctx(destinations), recipients: ["u1"] })).toEqual([]);
+  });
+});
+
+describe("sinkSaveProblem (#1221)", () => {
+  const ctx: SinkPolicyContext = { ownerIds: ["own"], destinations: [] };
+  const legacy = routine({ enabled: false, sinks: { chatops: [{ transport: "discord" }] } });
+  it("refuses a new problem, and saving a legacy sprout on, until repaired", () => {
+    expect(sinkSaveProblem(legacy, undefined, ctx)).toMatch(/DM-to-you sink is retired/);
+    expect(sinkSaveProblem({ ...legacy, enabled: true }, legacy, ctx)).toMatch(/DM-to-you sink is retired/);
+    expect(sinkSaveProblem({ ...legacy, sinks: { ...legacy.sinks, home: {} } }, legacy, ctx)).toMatch(/Home sink is retired/);
+  });
+  it("lets a legacy sprout be switched off (or edited while off) with its known problems", () => {
+    expect(sinkSaveProblem(legacy, { ...legacy, enabled: true }, ctx)).toBeUndefined();
+    expect(sinkSaveProblem({ ...legacy, description: "x" }, legacy, ctx)).toBeUndefined();
+    expect(sinkSaveProblem({ ...legacy, enabled: true, sinks: {} }, legacy, ctx)).toBeUndefined(); // repaired
   });
 });
 
@@ -119,19 +146,8 @@ describe("Routine.projects (display only)", () => {
     await writeFile(join(dir, "morning-triage.json"), JSON.stringify(routine({ projects: [] })));
     expect(await loadRoutines(dir)).toEqual([routine()]);
   });
-  it("accepts legacy home sink on load: folds personal into feedBrain, preserves notify for feedBrain:false or project sprouts", async () => {
-    const dir = await tmp();
-    await saveRoutine(dir, routine({ sinks: { home: { ttlMinutes: 30 } } }));
-    expect((await loadRoutines(dir))[0]).toMatchObject({ feedBrain: true, sinks: {} });
-    await saveRoutine(dir, routine({ feedBrain: false, sinks: { home: {} } }));
-    expect((await loadRoutines(dir))[0]).toMatchObject({ feedBrain: false, sinks: { notify: true } });
-    await saveRoutine(dir, routine({
-      steps: [{ kind: "delegate", skill: "s", project: "/work/repo", instruction: "check" }],
-      sinks: { home: {} },
-    }));
-    const work = (await loadRoutines(dir))[0]!;
-    expect(work.feedBrain).toBeUndefined();
-    expect(work.sinks).toEqual({ notify: true });
+  it("validates the legacy home sink's shape (it still loads; sinkPolicyProblems flags it)", () => {
+    expect(describeRoutineError(routine({ sinks: { home: { ttlMinutes: 30 } } }))).toBeNull();
     for (const home of [true, null, [], { ttlMinutes: 0 }, { ttlMinutes: 1.5 }, { ttlMinutes: "5" }, { ttlMinutes: 200000000000 }]) {
       expect(describeRoutineError({ ...routine(), sinks: { home } })).toMatch(/home sink/);
     }

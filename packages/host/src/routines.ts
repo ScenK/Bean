@@ -28,6 +28,9 @@ export interface RoutineStateView {
   seeded?: boolean;
   /** Ended (off, past its `until`), in core time (#983): `archived` = the panel's Archived section. */
   ended?: { archived: boolean; text: string };
+  /** Sinks that won't deliver (#1221: a retired owner-DM or Home sink, a DM or unknown destination,
+   * notify with no desktop) — the sprout is listed under Needs fixing. Absent = none. */
+  sinkProblems?: string[];
 }
 
 /** One executed step of a run, for the Dashboard's full-output view. `resume` is Bean's own
@@ -61,6 +64,8 @@ export interface RoutineWatchDeps {
 export interface RoutineHandlerDeps {
   loadRoutines: () => Promise<Routine[]>;
   saveRoutine: (routine: Routine) => Promise<void>;
+  /** The routine host's `sinkProblems`, shown on each sprout's state. Absent = none. */
+  sinkProblems?: (routine: Routine) => Promise<string[]>;
   deleteRoutine: (name: string) => Promise<void>;
   loadStates: () => Promise<Record<string, RoutineState>>;
   isRunning: (name: string) => boolean;
@@ -133,8 +138,10 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       for (const r of routines) {
         const s = states[r.name];
         const ended = endedView(r, s, now);
+        const sinkProblems = (await deps.sinkProblems?.(r)) ?? [];
         out[r.name] = {
           ...(ended ? { ended } : {}),
+          ...(sinkProblems.length > 0 ? { sinkProblems } : {}),
           lastRun: s?.lastRun, missed: s?.missed, history: s?.history ?? [],
           running: deps.isRunning(r.name), runningCount: deps.runningCount(r.name),
           ...(r.todoDriven && deps.queueCounts ? { queue: await deps.queueCounts(r.name) } : {}),

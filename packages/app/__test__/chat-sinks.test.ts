@@ -40,11 +40,11 @@ describe("cleanChatSinks", () => {
       .toEqual({ notify: true });
   });
 
-  it("strips legacy sinks.home and drops orphaned chatops flags when no chat sinks remain", () => {
+  it("keeps a legacy sinks.home and DM-to-you row for the owner to remove — never stripped silently (#1221)", () => {
     expect(cleanChatSinks({ chatops: [{ transport: "teams", channel: " " }], chatopsOnlyOnProblems: true, chatopsVerbatim: true, home: { ttlMinutes: 15 }, notify: true }))
-      .toEqual({ notify: true });
-    expect(cleanChatSinks({ chatops: [{ transport: "teams", channel: "111" }], chatopsVerbatim: true, home: {} }))
-      .toEqual({ chatops: [{ transport: "teams", channel: "111" }], chatopsVerbatim: true });
+      .toEqual({ home: { ttlMinutes: 15 }, notify: true });
+    expect(cleanChatSinks({ chatops: [{ transport: "teams" }], home: {} }))
+      .toEqual({ chatops: [{ transport: "teams" }], home: {} });
   });
 });
 

@@ -14,7 +14,7 @@ import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, foldOwnerDmSinks, hasEnded, isArchived, isExpired, isOwnerDmSink, todoRunHint, untilLabel, type Routine,
+  chatRoutineProblem, draftNames, hasEnded, isArchived, isExpired, todoRunHint, untilLabel, type Routine,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -306,7 +306,7 @@ export interface TeamsBotDeps {
    * `disable <name>` commands; admins draft only (#322). Omit on surfaces that don't support it.
    * `save` writes as given (callers validate); `create` is the create-only save for non-owner
    * drafts (throws `EEXIST` on a clash); `notifyOwner` DMs the owner (no channel);
-   * `recipients` = the owner and household members a routine may DM; `transport` = this
+   * `recipients` = the household members (never the owner, #1221) a routine may DM; `transport` = this
    * surface, the only chatops sink transport a draft may use. */
   /** Per-channel chime-in setting and mute (`chatty on|off|status`, `quiet 30m`, `unmute`).
    * Absent = those words are ordinary turns. */
@@ -347,13 +347,12 @@ export interface TeamsBotDeps {
 }
 
 /** Only the owner's draft in their 1:1 (`ownerDm`) may set `feedBrain` (Bean's proactive brain
- * reads what that sprout finds and checks in via Home + owner DMs); any legacy `sinks.home` or
- * owner-DM chat sink folds into `feedBrain: true` there and is stripped everywhere else. */
+ * reads what that sprout finds and checks in via Home + owner DMs); it's stripped everywhere else.
+ * Sinks are never folded (#1221): a direct owner-DM sink is refused by chatRoutineProblem. */
 export function draftHome(r: Routine, ownerDm: boolean): Routine {
-  const { sinks, folded } = foldOwnerDmSinks(r.sinks);
-  if (ownerDm) return { ...r, ...(folded && r.feedBrain === undefined ? { feedBrain: true as const } : {}), sinks };
+  if (ownerDm) return r;
   const { feedBrain: _feedBrain, ...routine } = r;
-  return { ...routine, sinks };
+  return routine;
 }
 
 const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
@@ -1110,6 +1109,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       ...(isOwner && at.direct === true ? { home: true } : {}),
       cliModels: deps.cliModels,
       ...(deps.routines.destinations ? { destinations: deps.routines.destinations() } : {}),
+      ...(deps.roles.ownerId ? { ownerIds: [deps.roles.ownerId] } : {}),
     };
   }
 
@@ -2000,7 +2000,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post(`Couldn't save the sprout: ${problem}`);
     };
     // Re-validated at save: the household or clis.json may have changed while the card sat.
-    const problem = pending.proposal.problem ?? chatRoutineProblem(routine, r.transport, recipients, deps.cliModels, pending.channelId, r.destinations?.());
+    const problem = pending.proposal.problem ?? chatRoutineProblem(routine, r.transport, recipients, deps.cliModels, pending.channelId, r.destinations?.(), deps.roles.ownerId ? [deps.roles.ownerId] : []);
     if (problem) {
       await fail(problem);
       return;

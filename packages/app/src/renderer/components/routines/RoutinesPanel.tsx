@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, TodoItem, WatchWindow } from "@bean/core";
 import { nextRun, parseCron } from "@bean/core/cron";
 import { watchWindowText } from "@bean/core/watch-window";
+import { isFolderProblem } from "@bean/core/usage-sections";
 import { homeDmNames, sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
@@ -391,11 +392,14 @@ export function RoutinesPanel() {
   // Archived is the core's call (core time), so a remote shell lists exactly what the core does.
   const archivedKey = Object.keys(states).filter((n) => states[n]?.ended?.archived).sort().join("\n");
   const disabledSkills = useMemo(() => new Set(skills.filter((s) => s.enabled === false).map((s) => s.name)), [skills]);
+  // Sink problems are the core's call too (#1221): it knows the owners and DM destinations.
+  const brokenSinksKey = Object.keys(states).filter((n) => states[n]?.sinkProblems?.length).sort().join("\n");
   const sections = useMemo(
     () => sproutSections(
       filtered, projects, new Set(skills.map((s) => s.name)), new Set(archivedKey ? archivedKey.split("\n") : []), disabledSkills,
+      new Set(brokenSinksKey ? brokenSinksKey.split("\n") : []),
     ),
-    [filtered, projects, skills, archivedKey, disabledSkills],
+    [filtered, projects, skills, archivedKey, disabledSkills, brokenSinksKey],
   );
   const setSectionFolded = (key: string, folded: boolean): void => {
     setFoldedSections((prev) => {
@@ -695,6 +699,9 @@ export function RoutinesPanel() {
         {also.length > 0 ? <div class="bean-routines-row-sub bean-routines-row-note">also: {also.join(", ")}</div> : null}
         {sectionKey === NEEDS_FIXING ? (
           <div class="bean-routines-fix">
+            {(states[r.name]?.sinkProblems ?? []).map((p) => (
+              <div key={p} class="bean-routines-fix-line"><span class="bean-routines-fix-text">{p}</span></div>
+            ))}
             {[...new Map(problems.flatMap((p) => (p.kind === "unregistered-folder" || p.kind === "ancestor-folder" ? [[p.folder, p] as const] : []))).values()].map((p) => (
               <div key={p.folder} class="bean-routines-fix-line">
                 <span class="bean-routines-fix-text">Starts in <code>{p.folder}</code> — not a project</span>
@@ -703,7 +710,9 @@ export function RoutinesPanel() {
                 ) : null}
               </div>
             ))}
-            <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={(e) => { e.stopPropagation(); pickProjects(r.name); }}>Pick projects…</button>
+            {problems.some(isFolderProblem) ? (
+              <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={(e) => { e.stopPropagation(); pickProjects(r.name); }}>Pick projects…</button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -1344,6 +1353,24 @@ export function RoutinesPanel() {
 
         <div class="bean-skills-projects">
           <div class="bean-field-label">DIGEST SINKS</div>
+          {/* Legacy sinks that no longer deliver (#1221): shown so the owner can remove them — never stripped silently. */}
+          {selectedState?.sinkProblems?.length ? (
+            <div class="bean-routines-section-note bean-routines-row-sub--bad" role="note">
+              {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
+            </div>
+          ) : null}
+          {draft.sinks.home !== undefined ? (
+            <div class="bean-routines-sink-row">
+              <span>Home post (retired)</span>
+              <button
+                type="button"
+                class="bean-skills-delete-link"
+                aria-label="Remove the Home sink"
+                title="Remove"
+                onClick={() => { const { home: _h, ...rest } = draft.sinks; setDraft({ ...draft, sinks: rest }); }}
+              >×</button>
+            </div>
+          ) : null}
           <label class="bean-routines-sink-row">
             <input
               type="checkbox"
@@ -1392,8 +1419,19 @@ export function RoutinesPanel() {
             const rows = all.map((c, i) => ({ c, i })).filter(({ c }) => c.transport === transport);
             return (
               <div key={transport} class="bean-routines-sink-group">
-                {/* Owner DMs are Home's DM copy now (#1068), set per bot in Settings. */}
-                {rows.map(({ c, i }) => isDmSink(c) ? null : c.user !== undefined ? (
+                {/* Owner DMs are Home's DM copy now (#1068); a legacy DM-to-you row stays visible to remove (#1221). */}
+                {rows.map(({ c, i }) => isDmSink(c) ? (
+                  <div key={i} class="bean-routines-sink-row bean-routines-sink-suboption">
+                    <span>DM to you (retired)</span>
+                    <button
+                      type="button"
+                      class="bean-skills-delete-link"
+                      aria-label={`Remove ${label} DM to you`}
+                      title="Remove"
+                      onClick={() => setChatops(all.filter((_, j) => j !== i))}
+                    >×</button>
+                  </div>
+                ) : c.user !== undefined ? (
                   <div key={i} class="bean-routines-sink-row bean-routines-sink-suboption">
                     <span>DM to user {c.user}</span>
                     <button

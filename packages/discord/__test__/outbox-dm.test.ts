@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { OutboxMessage } from "@bean/core";
-import { MessageFlags } from "discord.js";
-import { deliverOutboxDm } from "../src/outbox-dm.js";
+import { ChannelType, MessageFlags } from "discord.js";
+import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "../src/outbox-dm.js";
 
 const msg = (o: Partial<OutboxMessage> = {}): OutboxMessage =>
   ({ id: "m1", transport: "discord", body: "hi", createdAt: "2026-01-01T00:00:00Z", ...o });
@@ -31,4 +31,19 @@ test("a mirror DM is silent and ping-free on every chunk; a plain one is sent as
   sent.length = 0;
   await deliverOutboxDm(msg(), "hi", { ownerId: "own", fetchUser: async () => user, groups });
   expect(sent).toEqual(["hi"]);
+});
+
+test("sprout sinks never DM the owner, a non-member or a DM channel (#1221); other messages pass", () => {
+  const cfg = { ownerId: "own", memberIds: ["own", "mia"] };
+  expect(sinkMembers(cfg)).toEqual(["mia"]); // the owner, even listed as a member, is never a recipient
+  const sprout = (o: Partial<OutboxMessage>) => msg({ sproutSink: true, ...o });
+  expect(sproutSinkRefusal(sprout({}), cfg)).toMatch(/no target/);
+  expect(sproutSinkRefusal(sprout({ userId: "own" }), cfg)).toMatch(/owner or not a household member/);
+  expect(sproutSinkRefusal(sprout({ userId: "stranger" }), cfg)).toMatch(/not a household member/);
+  expect(sproutSinkRefusal(sprout({ channel: "dm1" }), cfg, ChannelType.DM)).toMatch(/is a DM/);
+  expect(sproutSinkRefusal(sprout({ userId: "mia" }), cfg)).toBeUndefined();
+  expect(sproutSinkRefusal(sprout({ channel: "c1" }), cfg, ChannelType.GuildText)).toBeUndefined();
+  // propose_send, Pulse copies, dispatch and system notices carry no sproutSink.
+  expect(sproutSinkRefusal(msg(), cfg)).toBeUndefined();
+  expect(sproutSinkRefusal(msg({ channel: "dm1" }), cfg, ChannelType.DM)).toBeUndefined();
 });

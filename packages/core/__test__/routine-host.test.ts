@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoutineHost, type RoutineHostDeps, type RoutineHostStatus } from "../src/routine-host.js";
+import { createRoutineHost, NOTIFY_SKIPPED, type RoutineHostDeps, type RoutineHostStatus } from "../src/routine-host.js";
 import type { Routine, RoutineStep } from "../src/routine-store.js";
 import type { DelegateStepRequest } from "../src/routine-runner.js";
 import type { ToolSpec } from "../src/converse.js";
@@ -16,6 +16,7 @@ import { addTodo, claimTodo, listTodos } from "../src/todo-store.js";
 import { openDispatch } from "../src/dispatch-store.js";
 import { listPendingHomePosts } from "../src/home-posts.js";
 import { postTurn } from "../src/prompt.js";
+import { recordDestination } from "../src/destinations.js";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "bean-host-")); });
@@ -216,16 +217,38 @@ describe("createRoutineHost", () => {
     expect(msg?.channel).toBeUndefined();
   });
 
-  it("every digest is chat context (#1066): owner DM, channel and member DM alike", async () => {
+  it("every digest is chat context (#1066) and marked a sprout sink (#1221): channel and member DM alike", async () => {
     let n = 0;
     const h = host({ newId: () => `id-${n++}` });
-    const r = routine([], { sinks: { chatops: [{ transport: "discord" }, { transport: "discord", channel: "c1" }, { transport: "discord", user: "u1" }] } });
+    const r = routine([], { sinks: { chatops: [{ transport: "discord", channel: "c1" }, { transport: "discord", user: "u1" }] } });
     await h.deliverDigest(r, { digest: "hello", results: [], record: { startedAt: "2026-10-23T06:00:00.000Z", status: "ok" } as never });
-    expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => m.context)).toEqual([true, true, true]);
+    expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => [m.context, m.sproutSink])).toEqual([[true, true], [true, true]]);
+  });
+
+  it("never DMs the owner directly (#1221): targetless, owner and DM-destination sinks are skipped and reported", async () => {
+    writeFileSync(join(dir, "discord.json"), JSON.stringify({ ownerId: "own" }));
+    recordDestination(dbFile(dir), { surface: "discord", conversationId: "dm9", kind: "dm" });
+    let n = 0;
+    const h = host({ newId: () => `id-${n++}` });
+    const r = routine([], { sinks: { home: {}, chatops: [
+      { transport: "discord" }, { transport: "discord", user: "own" }, { transport: "discord", channel: "dm9" }, { transport: "discord", channel: "c1" },
+    ] } });
+    await h.deliverDigest(r, { digest: "hello", results: [], record: { startedAt: "2026-10-23T06:00:00.000Z", status: "ok" } as never });
+    expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => m.channel ?? m.userId)).toEqual(["c1"]);
+    expect(await h.sinkProblems(r)).toEqual([
+      expect.stringMatching(/Home sink is retired/), expect.stringMatching(/DM-to-you sink is retired/),
+      expect.stringMatching(/DMs the owner directly/), expect.stringMatching(/dm9 is a DM/),
+    ]);
+  });
+
+  it("a notify sink with no desktop (headless) is skipped and says so (#1221)", async () => {
+    const r = routine([], { sinks: { notify: true } });
+    expect(await host().sinkProblems(r)).toEqual([NOTIFY_SKIPPED]);
+    expect(await host({ notify: async () => {} }).sinkProblems(r)).toEqual([]);
   });
 
   it("a failed or needs-attention digest asks for a diagnosis turn (#1136) — never an ok, stopped or member-DM one", async () => {
-    const r = routine([], { sinks: { chatops: [{ transport: "discord" }, { transport: "discord", channel: "c1" }, { transport: "discord", user: "u1" }] } });
+    const r = routine([], { sinks: { chatops: [{ transport: "discord", channel: "c0" }, { transport: "discord", channel: "c1" }, { transport: "discord", user: "u1" }] } });
     const flags = async (status: "ok" | "failed" | "needs-attention", stopped = false) => {
       let n = 0;
       const h = host({ newId: () => `id-${status}-${stopped}-${n++}` });
@@ -239,7 +262,7 @@ describe("createRoutineHost", () => {
   });
 
   it("chatopsOnlyOnProblems: ok posts no chat message; failed / needs-attention post one per sink; note + notify fire for all", async () => {
-    const sinks = { note: true, notify: true, chatops: [{ transport: "discord" as const }, { transport: "teams" as const, channel: "conv" }] };
+    const sinks = { note: true, notify: true, chatops: [{ transport: "discord" as const, channel: "d1" }, { transport: "teams" as const, channel: "conv" }] };
     const run = async (status: "ok" | "failed" | "needs-attention", flag?: boolean) => {
       const notify = vi.fn(async () => {});
       let n = 0;
@@ -276,9 +299,6 @@ describe("createRoutineHost", () => {
     expect(posted).toHaveLength(3);
     expect(notify).toHaveBeenCalledTimes(1);
     expect((await loadNotes(dbFile(dir)))[0]?.body).toBe("hello");
-    // An owner-DM origin matches an owner-DM sink.
-    await h.deliverDigest(routine([], { sinks: { chatops: [{ transport: "teams" }, { transport: "teams", user: "x" }] } }), result, false, { transport: "teams" });
-    expect(await claimOutbox(outboxDir(dir), "teams")).toEqual([]); // Teams ignores `user`: both are the owner's DM
   });
 
   it("a drain skips the origin's sink only when every todo of the run was dispatched from it", async () => {
@@ -294,7 +314,7 @@ describe("createRoutineHost", () => {
 
   it("chatopsOnlyOnProblems doesn't mute a notify-only watch fire (always ok)", async () => {
     const h = host();
-    const r = routine([], { cron: undefined, watch: { kind: "feed", url: "https://x" }, sinks: { chatops: [{ transport: "discord" }], chatopsOnlyOnProblems: true } });
+    const r = routine([], { cron: undefined, watch: { kind: "feed", url: "https://x" }, sinks: { chatops: [{ transport: "discord", channel: "d1" }], chatopsOnlyOnProblems: true } });
     await h.deliverDigest(r, { digest: "new item", results: [], record: { status: "ok" } as never });
     expect(await claimOutbox(outboxDir(dir), "discord")).toHaveLength(1);
   });
@@ -302,7 +322,7 @@ describe("createRoutineHost", () => {
   describe("chat brief", () => {
     const REPORT = "Checked 3 repos. PR #42 is green: https://github.com/x/y/pull/42 — merged at 10:15.";
     const BRIEF = "I checked 3 repos for you. PR #42 is green (https://github.com/x/y/pull/42), and I merged it at 10:15.";
-    const sinks = { note: true, notify: true, chatops: [{ transport: "discord" as const }, { transport: "teams" as const, channel: "conv" }] };
+    const sinks = { note: true, notify: true, chatops: [{ transport: "discord" as const, channel: "d1" }, { transport: "teams" as const, channel: "conv" }] };
     /** A converse fake: step calls answer with the report, the brief call (system starts with the persona) with BRIEF. */
     const briefHost = (over: Partial<RoutineHostDeps> = {}, brief = BRIEF) => {
       const calls: { model: string; system: string }[] = [];
@@ -342,7 +362,7 @@ describe("createRoutineHost", () => {
       let reply = "Shipped: PR #7 is open.";
       let n = 0;
       const h = host({ newId: () => `id-${n++}`, converse: async (a) => { users.push(String(a.messages[1]?.content)); return { content: reply, toolCalls: [] }; } });
-      const r = routine([{ kind: "chat", instruction: "a" }, { kind: "chat", instruction: "b" }], { sinks: { chatops: [{ transport: "discord" }] } });
+      const r = routine([{ kind: "chat", instruction: "a" }, { kind: "chat", instruction: "b" }], { sinks: { chatops: [{ transport: "discord", channel: "d1" }] } });
       const step = (index: number, output: string) => ({ index, kind: "chat" as const, ok: true, output });
       const res = { digest: "DIGEST", results: [step(0, "implemented 12 files\nROUTE: ready"), step(1, "PR #7 is open\nVERDICT: PASS")], record: { status: "ok" } as never };
       await h.deliverDigest(r, res);

@@ -141,6 +141,8 @@ export interface RoutineAuthoring {
   cliModels?: CliModels[];
   /** Named chat destinations: an alias sink is checked as the conversation it names. */
   destinations?: Destination[];
+  /** The surface's owner: a sink DMing them directly is refused (#1221 — that's `feedBrain`). */
+  ownerIds?: string[];
 }
 /** A queue item draft awaiting user confirmation — todos are never queued silently. */
 export interface ProposedTodo {
@@ -1218,7 +1220,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       // clock, so the card shows the real date.
       parsed = withDefaultUntil(parsed, now());
       parsed = resolveSinkUsers(parsed, routineAuthoring.recipients);
-      const problem = chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations);
+      const problem = chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations, routineAuthoring.ownerIds);
       // An invalid draft goes back to the model to fix first; only the last round's still-invalid
       // draft reaches the card, which shows the reason instead of a Save button.
       if (problem && round < 2) {

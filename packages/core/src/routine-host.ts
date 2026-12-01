@@ -15,7 +15,11 @@ import { listSkillProposals, RETRO_SKILL, saveSkillProposals, withProposalFooter
 import { recordStepAttempt } from "./step-attempts.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
-import { DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkAliasProblems, usesGates, type Routine, type RoutineChatopsSink } from "./routine-store.js";
+import {
+  chatSinkProblem, DEFAULT_GATE_ROUNDS, loadRoutines, resolveSinkAlias, sinkPolicyProblems, usesGates,
+  type Routine, type RoutineChatopsSink, type SinkPolicyContext,
+} from "./routine-store.js";
+import { loadChatopsOwners } from "./chatops/catalog.js";
 import { listDestinations } from "./destinations.js";
 import { todoDispatchOrigins } from "./dispatch-store.js";
 import type { RunOrigin } from "./routine-scheduler.js";
@@ -63,8 +67,8 @@ export interface RoutineHostDeps {
   seeds?: RoutineRunnerDeps["seeds"];
   rankByMeaning?: RoutineRunnerDeps["rankByMeaning"];
   onStatus?: (e: RoutineHostStatus) => void;
-  /** Desktop notification sink; absent = `sinks.notify` is skipped. `target` names the run, so a
-   * click can open it in Dashboard (other hosts ignore it). */
+  /** Desktop notification sink; absent (headless `bean-core`, #1221) = `sinks.notify` is skipped
+   * and each run records why. `target` names the run, so a click can open it in Dashboard. */
   notify?: (msg: { title: string; body: string; target?: { routine: string; startedAt: string } }) => Promise<void>;
   newId?: () => string;
   /** The scheduler lease: only its holder wakes Pulse on `feedBrain` runs. Absent = held. */
@@ -80,8 +84,9 @@ export interface RoutineHost {
   runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>) => Promise<RoutineRunResult>;
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
   deliverDigest: (routine: Routine, result: RoutineRunResult, brief?: boolean, origin?: RunOrigin) => Promise<string | undefined>;
-  /** Alias sinks that can't be delivered right now (unknown name, wrong platform). */
-  sinkProblems: (routine: Routine) => string[];
+  /** Sinks that won't be delivered (sinkPolicyProblems: unknown/wrong-platform/DM destination, a
+   * direct owner DM, a Home sink; a notify sink with no desktop), as run-record lines. */
+  sinkProblems: (routine: Routine) => Promise<string[]>;
 }
 
 /** The glue between the scheduler and `runRoutine()` shared by every routine host (desktop
@@ -93,6 +98,9 @@ export function sameChatTarget(origin: RunOrigin, t: { sink: RoutineChatopsSink;
   if (origin.transport !== t.sink.transport || origin.channel !== t.channel) return false;
   return origin.channel !== undefined || t.sink.transport === "teams" || t.sink.user === undefined;
 }
+
+/** A `notify` sink on a host with no desktop (headless `bean-core`): it never becomes an owner DM. */
+export const NOTIFY_SKIPPED = `desktop notification skipped — this Bean has no desktop; turn on "Let Bean watch" (feedBrain) for check-ins instead`;
 
 export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
   const { dir } = deps;
@@ -285,11 +293,12 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     const quiet = routine.sinks.chatopsOnlyOnProblems === true && result.record.status === "ok" && routine.steps.length > 0 && result.ending === undefined;
     const sinks = quiet ? [] : routine.sinks.chatops ?? [];
     // Read at enqueue, so a retarget in Settings applies to the next digest.
-    const named = sinks.some((s) => s.alias !== undefined) ? listDestinations(dbFile(dir)) : [];
+    const ctx = sinks.length > 0 ? await sinkContext() : undefined;
     const targets = sinks.flatMap((sink) => {
+      // Refused (#1221): sinkProblems already marked the run; never fall back to the owner's DM.
+      if (!ctx || chatSinkProblem(sink, ctx)) return [];
       if (sink.alias === undefined) return [{ sink, channel: sink.channel }];
-      const resolved = resolveSinkAlias(sink, named);
-      // Unresolved: sinkProblems already marked the run; never fall back to the owner's DM.
+      const resolved = resolveSinkAlias(sink, ctx.destinations);
       return "error" in resolved ? [] : [{ sink, channel: resolved.channel }];
     });
     // An ending's "keep watching?" goes to every chat sink, the asking chat's too: its dispatch
@@ -300,7 +309,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     for (const { sink, channel } of kept) {
       await enqueueOutbox(outboxDir(dir), {
         transport: sink.transport, channel, userId: sink.user,
-        title: `Sprout: ${routine.name}`, sprout: routine.name,
+        title: `Sprout: ${routine.name}`, sprout: routine.name, sproutSink: true,
         // A member DM says whose routine it is — they didn't set it up.
         body: sink.user ? `${chatBody}\n\n_Sent by Bean's owner's sprout "${routine.name}"._` : chatBody,
         // Always chat context (#1066): a reply to a digest — or to an ending's "keep watching?" —
@@ -329,8 +338,16 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     }
   };
 
-  const sinkProblems = (routine: Routine): string[] =>
-    routine.sinks.chatops?.some((s) => s.alias !== undefined) ? sinkAliasProblems(routine, listDestinations(dbFile(dir))) : [];
+  // Read per check, like the bots' configs: an owner set up later applies to the next run.
+  const sinkContext = async (): Promise<SinkPolicyContext> => ({
+    ownerIds: (await loadChatopsOwners(dir)).map((o) => o.ownerId),
+    destinations: listDestinations(dbFile(dir)),
+  });
+  const sinkProblems = async (routine: Routine): Promise<string[]> => {
+    const notify = routine.sinks.notify && !deps.notify ? [NOTIFY_SKIPPED] : [];
+    if (!routine.sinks.chatops?.length && routine.sinks.home === undefined) return notify;
+    return [...sinkPolicyProblems(routine, await sinkContext()), ...notify];
+  };
 
   return { runOneRoutine, deliverDigest, sinkProblems };
 }
