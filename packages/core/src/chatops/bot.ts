@@ -18,7 +18,7 @@ import {
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
-import { plantSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
+import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
 import { setSproutEnabled, setSproutEnabledTool } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
@@ -266,6 +266,9 @@ export interface TeamsBotDeps {
   seeds?: () => Promise<MindItem[]>;
   /** Backs plant_seed in the owner's own 1:1 (#1172); "off" while the dial hides Seeds. */
   plantSeed?: (seed: { topicKey: string; text: string }) => Promise<PlantOutcome | "off">;
+  /** Backs resolve_seed in the owner's own 1:1 (#1235): the active seed with that key, closed
+   * owner-wins; undefined = none active, "off" while the dial hides Seeds. */
+  resolveSeed?: (topicKey: string, status: "done" | "dismissed") => Promise<MindItem | undefined | "off">;
   /** Active chat-bridged agent sessions; while a channel is bound, its messages bypass converse. */
   liveSessions: LiveSessionRegistry;
   /** Where a steer's images are staged for the agent to read by path, one subdir per
@@ -2847,11 +2850,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         };
         // Seeds are the owner's (#1157): their own 1:1 only; an unreadable list = none.
         const seeds = ownerDm ? await deps.seeds?.().catch(() => []) ?? [] : [];
-        // Seeds this turn planted or reworded, for the DM episode (#1213); a refused plant isn't one.
-        const planted: string[] = [];
+        // Seeds this turn planted, reworded or crossed off, for the DM episode (#1213); a refused one isn't.
+        const seedLines: string[] = [];
         const plantSeed = deps.plantSeed && (async (seed: { topicKey: string; text: string }): Promise<PlantOutcome | "off"> => {
           const out = await deps.plantSeed!(seed);
-          if (out !== "off" && !("full" in out)) planted.push("added" in out ? out.added.text : out.updated.text);
+          if (out !== "off" && !("full" in out)) seedLines.push(`[seed planted: ${"added" in out ? out.added.text : out.updated.text}]`);
+          return out;
+        });
+        const resolveSeed = deps.resolveSeed && (async (key: string, status: "done" | "dismissed"): Promise<MindItem | undefined | "off"> => {
+          const out = await deps.resolveSeed!(key, status);
+          if (out && out !== "off") seedLines.push(`[seed ${status}: ${out.topicKey}]`);
           return out;
         });
         // Pause/resume by asking (#1234): the owner's own 1:1 only, like plant_seed — never a channel or a member.
@@ -2861,7 +2869,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const result = await converse({
           ...converseBase,
           seeds,
-          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []), ...(switchTool ? [switchTool] : [])],
+          actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(switchTool ? [switchTool] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),
@@ -2917,7 +2926,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
                 : { role: "user", content: typed, source: "typed" },
               ...(reply ? [{ role: "assistant" as const, content: reply }] : []),
               ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: `[reminder set for ${r.at}: ${r.text}]` })),
-              ...planted.map((text): ChatTurn => ({ role: "assistant", content: `[seed planted: ${text}]` })),
+              ...seedLines.map((content): ChatTurn => ({ role: "assistant", content })),
             ],
           });
         }

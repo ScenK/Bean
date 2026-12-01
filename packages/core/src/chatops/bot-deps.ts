@@ -10,7 +10,7 @@ import { appendMemories, deleteMemories, loadMemories, makeRankByMeaning, shareM
 import { maybeDream } from "../memory/dream.js";
 import { mainCutover } from "../main-conversation.js";
 import { activeSeeds } from "../pulse.js";
-import { plantMindItem } from "../mind-store.js";
+import { plantMindItem, resolveMindItemByTopic } from "../mind-store.js";
 import { loadModelMemory, saveModelMemory } from "../model-memory.js";
 import { saveNoteImage } from "../note-images.js";
 import { archiveNote, restoreNoteOutcome, saveNote, searchNotes } from "../note-store.js";
@@ -48,7 +48,7 @@ export type SharedBotDeps = Pick<TeamsBotDeps,
   | "todoProposals" | "queueTodo" | "queueTodoDispatch" | "pendingTodos" | "listTodoRoutines" | "listOpenTodos" | "cancelTodo" | "backgroundWork"
   | "skillProposals" | "saveSkill"
   | "appendMemories" | "deleteMemories" | "shareMemory" | "dream" | "autoMemoryEnabled"
-  | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "imageGen"
+  | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "resolveSeed" | "imageGen"
   | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send"
 > & {
   routines: Omit<NonNullable<TeamsBotDeps["routines"]>, "recipients" | "sprouts">;
@@ -121,6 +121,7 @@ export function sharedBotDeps(opts: {
     // Re-read per owner DM so the Settings dial applies without a restart; unreadable config = none.
     seeds: () => loadConfig(configFile(dir), dir).then((c) => activeSeeds(db, c.proactivity), () => []),
     plantSeed: (seed) => loadConfig(configFile(dir), dir).then((c) => (c.proactivity === "off" ? "off" : plantMindItem(db, seed)), () => "off" as const),
+    resolveSeed: (key, status) => loadConfig(configFile(dir), dir).then((c) => (c.proactivity === "off" ? "off" : resolveMindItemByTopic(db, key, status)), () => "off" as const),
     imageGen: { generate: makeOpenAIImageGen(config.openaiApiKey), model: config.imageModel, imagesDir: imagesDir(dir) },
     catalog: new ConversationCatalog(db, transport),
     // Read per use: the cutover (#999) switches a running bot over with no restart.

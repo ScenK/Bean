@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
-  activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, type Proactivity,
+  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
@@ -523,9 +523,11 @@ export async function createHost(deps: HostDeps) {
     mirror: homeMirror,
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
-    seedTool: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
-      ? plantSeedTool(async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)))
-      : undefined),
+    seedTools: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? [
+      plantSeedTool(async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed))),
+      resolveSeedTool(async (key, status) => ((await proactivity()) === "off" ? "off" : resolveMindItemByTopic(db, key, status)),
+        () => loadRoutines(routinesPath)),
+    ] : []),
     loadMemories, appendMemories, deleteMemories,
     ownerSubjectIds: () => ownerSubjectIds(db, dir),
     converse: runtime.converse,

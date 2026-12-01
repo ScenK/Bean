@@ -74,8 +74,8 @@ export interface ChatHandlerDeps {
   mainLog?: (mountId: string | undefined) => ConversationStore | undefined;
   /** The active Seeds this chat (mount) sees (#1157): Home only, none when the dial is off. */
   seeds?: (mountId: string | undefined) => Promise<MindItem[]>;
-  /** The plant_seed tool for this chat (mount) (#1172): Home only; offered on typed turns. */
-  seedTool?: (mountId: string | undefined) => ActionTool | undefined;
+  /** plant_seed (#1172) and resolve_seed (#1235) for this chat (mount): Home only; offered on typed turns. */
+  seedTools?: (mountId: string | undefined) => ActionTool[];
   /** Enables cancel_reminder (#1233) over this file: typed turns only — never a loopback, skill prompt or routine step. */
   remindersFile?: string;
   /** The save behind set_sprout_enabled (#1234) for this chat (mount): Home only (the host's
@@ -199,11 +199,11 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile })
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
-    const seedTool = req.source === "typed" ? deps.seedTool?.(mountId) : undefined;
+    const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
     const saveSprout = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = saveSprout && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, save: saveSprout }) : undefined;
-    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
+    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
       ...t,
       run: async (args, ctx) => {
         const out = await t.run(args, ctx);
@@ -211,6 +211,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
         const seed = /^(?:seed planted|existing seed reworded): (.*)$/s.exec(out)?.[1];
         if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
+        const resolved = /^seed (done|dismissed): \[(.*?)\] /.exec(out);
+        if (t.spec.name === "resolve_seed" && resolved) tracked?.push(`[seed ${resolved[1]}: ${resolved[2]}]`);
         const cancelled = /^reminder cancelled: (.*)$/s.exec(out)?.[1];
         if (t.spec.name === "cancel_reminder" && cancelled) tracked?.push(`[reminder cancelled: ${cancelled}]`);
         const switched = /^(Paused|Resumed) "([^"]*)"/.exec(out);
@@ -218,7 +220,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         return out;
       },
     });
-    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...(seedTool ? [track(seedTool)] : []), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : [])];
+    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : [])];
     const log = deps.mainLog?.(mountId);
     let history: ChatTurn[];
     let gapMarker: string | undefined;
