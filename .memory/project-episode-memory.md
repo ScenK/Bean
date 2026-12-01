@@ -49,8 +49,15 @@ without asking.
 - **The bar is a human assistant's notebook, not task utility** (owner decision 2026-11-22, after
   reading the first 54 rows): design decisions ("last time you decided…") and moments that
   mattered ("glad Bean closed its 100th ticket") are kept on purpose. Storing more costs little —
-  recall injects only the top 30 plus the pinned `You` rows — so don't tighten the prompt to
-  drop them. The real costs are staleness and retrieval, handled by `kind` below.
+  recall injects only the top 30 plus the pinned `You` rows. Refined by #1230 (2026-12-01): the
+  line is design vs. implementation — product/workflow/team decisions and cross-task preferences
+  stay; temporary code/PR mechanics whose source of truth is code, git or repo docs (UI copy
+  tweaks, timeout values, one ticket's breakdown, debugging checks, what an agent just changed)
+  are left out unless explicitly asked for. One rule in `EPISODE_INSTRUCTIONS` for every surface
+  (no steering-only fork). Dream applies the same bar to legacy rows (and may drop a misfiled
+  `{moment}`, never a genuine decision for age); a rule edit bumps `DREAM_POLICY_VERSION` so old
+  stores get one re-review (see project-bean-memory). The real costs are staleness and
+  retrieval, handled by `kind` below.
 - **`kind`** (nullable; `MEMORY_KINDS` = preference / decision / moment / plan; NULL = a plain
   fact and every older row): the model picks it. Recall labels a decision `[decision] …` and a moment
   `[moment] …` with no date of their own — the line's one date is the `(saved …)` suffix, the

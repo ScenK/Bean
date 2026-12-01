@@ -11,6 +11,13 @@ import {
 // Constants, not config knobs (#177 non-goals).
 export const DREAM_MIN_HOURS = 24;
 export const DREAM_MIN_NEW = 5;
+/** Quiet-store fallback: a dream runs this long after the last one even with few new saves. */
+export const DREAM_FALLBACK_DAYS = 7;
+/** A fallback-only run drops at most this many rows, so a quiet store isn't slowly eroded. */
+export const DREAM_FALLBACK_MAX_DROPS = 3;
+/** Bump whenever CONSOLIDATE_INSTRUCTIONS changes: a store last dreamed under older rules is
+ * re-reviewed once on the next check (drops still capped per run, so a backlog clears over runs). */
+export const DREAM_POLICY_VERSION = 1;
 const LEASE_MS = 10 * 60_000;
 // One model call per chunk, so a merge never spans two chunks.
 // ponytail: chunks are by saved order — sort by category first if cross-chunk duplicates pile up.
@@ -19,8 +26,8 @@ const CHUNK = 150;
 /** Code-side validation of the model's proposal — the model is only trusted to suggest:
  * merge groups must be disjoint and single-scope (a global fact never absorbs a project one, and
  * two projects never mix), single-category, single-source, single-context (or unlabeled) and single-speaker (same `Name:` prefix), text non-empty, a rewrite must actually change the text, and drops
- * are capped at max(3, 20%) per run so a buggy run can't wipe memory. */
-export function planDream(memories: Memory[], result: ConsolidationResult, runId: string, at: string): DreamPlan {
+ * are capped at max(3, 20%) per run (or `maxDrops`) so a buggy run can't wipe memory. */
+export function planDream(memories: Memory[], result: ConsolidationResult, runId: string, at: string, maxDrops?: number): DreamPlan {
   const byId = new Map(memories.map((m) => [m.id, m]));
   const taken = new Set<string>();
   const groups: DreamGroup[] = [];
@@ -55,7 +62,7 @@ export function planDream(memories: Memory[], result: ConsolidationResult, runId
       ...(kind ? { kind } : {}), ...(subjectId ? { subjectId } : {}),
     });
   }
-  const dropCap = Math.max(3, Math.floor(memories.length * 0.2));
+  const dropCap = maxDrops ?? Math.max(3, Math.floor(memories.length * 0.2));
   let removed = 0;
   for (const id of result.drops) {
     if (removed >= dropCap) break;
@@ -92,30 +99,40 @@ export interface DreamDeps extends ConverseDeps {
   keepNewerThanMs?: number;
 }
 
-async function isDue(dbFile: string, now: Date, ownerIds: string[]): Promise<boolean> {
+type DreamReason = "new" | "policy" | "fallback";
+
+/** Why a dream is due now, if it is. Only with a non-empty pool (shared + owner rows, the same
+ * scoped count — never a member's row), and any of: ≥24h and ≥5 new rows since the last dream; a
+ * stored policy version below DREAM_POLICY_VERSION (absent = 0); or ≥7 days since the last dream. */
+async function dueReason(dbFile: string, now: Date, ownerIds: string[]): Promise<DreamReason | undefined> {
+  if ((await countMemoriesSince(dbFile, "", ownerIds)) === 0) return undefined;
   const last = (await getMemoryMeta(dbFile, "lastDreamAt")) as string | undefined;
-  if (last && now.getTime() - Date.parse(last) < DREAM_MIN_HOURS * 3_600_000) return false;
+  const sinceMs = last ? now.getTime() - Date.parse(last) : Infinity;
+  if ((Number(await getMemoryMeta(dbFile, "dreamPolicyVersion")) || 0) < DREAM_POLICY_VERSION) return "policy";
   // Derivable from created_at (no counter to race on); "" sorts before every ISO date.
-  return (await countMemoriesSince(dbFile, last ?? "", ownerIds)) >= DREAM_MIN_NEW;
+  if (sinceMs >= DREAM_MIN_HOURS * 3_600_000 && (await countMemoriesSince(dbFile, last ?? "", ownerIds)) >= DREAM_MIN_NEW) return "new";
+  // Never dreamed = no fallback clock yet (in practice the policy check covers such a store).
+  return last && sinceMs >= DREAM_FALLBACK_DAYS * 24 * 3_600_000 ? "fallback" : undefined;
 }
 
 /** Background consolidation, checked on an event (after each desktop auto-save and chatops DM
- * episode), no timer: runs
- * when ≥24h have passed since the last dream AND ≥5 memories were created since it. A lease in
+ * episode) and on the host's scheduled check. Runs when `dueReason` says so. A lease in
  * memory_meta keeps two triggers/processes from both running; no transaction spans the model
  * call — applyConsolidation re-verifies every touched row instead. Returns the digest when
- * something changed. Never throws. */
+ * something changed. Never throws; a model failure, lost lease or apply conflict leaves
+ * lastDreamAt and the policy version unchanged. */
 export async function maybeDream(deps: DreamDeps): Promise<DreamDigest | undefined> {
   const now = deps.now ?? (() => new Date());
   try {
     await purgeExpiredMemories(deps.dbFile, now().getTime());
     const ownerIds = [...new Set(await deps.ownerIds?.() ?? [])];
-    if (!(await isDue(deps.dbFile, now(), ownerIds))) return undefined;
+    if (!(await dueReason(deps.dbFile, now(), ownerIds))) return undefined;
     const runId = randomUUID();
     if (!(await claimDreamLease(deps.dbFile, runId, now().getTime(), LEASE_MS))) return undefined;
     try {
       // Re-check under the lease: another run may have committed between the check and the claim.
-      if (!(await isDue(deps.dbFile, now(), ownerIds))) return undefined;
+      const reason = await dueReason(deps.dbFile, now(), ownerIds);
+      if (!reason) return undefined;
       const skip = new Set(deps.exclude?.() ?? []);
       const freshFrom = deps.keepNewerThanMs === undefined ? undefined : new Date(now().getTime() - deps.keepNewerThanMs).toISOString();
       // Shared rows plus the owner's own subjects — never a member's private row. Each subject is
@@ -138,7 +155,10 @@ export async function maybeDream(deps: DreamDeps): Promise<DreamDigest | undefin
           result.drops.push(...part.drops);
         }
       }
-      const plan = planDream(memories, result, runId, now().toISOString());
+      const plan = {
+        ...planDream(memories, result, runId, now().toISOString(), reason === "fallback" ? DREAM_FALLBACK_MAX_DROPS : undefined),
+        policyVersion: DREAM_POLICY_VERSION,
+      };
       // Applied even when empty: it stamps lastDreamAt so the next close doesn't re-ask the model.
       const applied = await applyConsolidation(deps.dbFile, plan, now().getTime());
       return applied && plan.groups.length > 0 ? plan.digest : undefined;

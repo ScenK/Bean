@@ -115,6 +115,17 @@ test("formatMemoryDigest groups by source, shows context, caps the list and poin
   expect(capped).toContain("…and 2 more in Persona.");
 });
 
+test("formatMemoryDigest adds a Dream count line, tidy-only without the header, never a zero count (#1230)", () => {
+  const rows = [{ id: "1", text: "likes tea", createdAt: "2026-11-14T00:00:00.000Z" }];
+  const tidy = { merged: 2, rewritten: 0, removed: 1 };
+  expect(formatMemoryDigest([], { tidy })).toBe("Tidied memory: merged 2, removed 1 · undo in Persona › Last dream");
+  expect(formatMemoryDigest([], { tidy: { merged: 0, rewritten: 0, removed: 0 } })).toBeUndefined();
+  const both = formatMemoryDigest(rows, { tidy })!;
+  expect(both).toContain("I remembered 1 new thing:");
+  expect(both).toContain("\nTidied memory: merged 2, removed 1 · undo in Persona › Last dream\n");
+  expect(both.endsWith('Something wrong? Reply "forget" with a few of its words, or remove it in Persona.')).toBe(true);
+});
+
 test("recall labels a decision and a moment instead of stating them as current fact, dated only by the saved suffix", () => {
   const at = "2026-11-20T18:03:00.000Z";
   const block = memoriesBlock([

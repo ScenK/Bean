@@ -222,15 +222,21 @@ export function memorySource(m: Memory, labels: ReadonlyMap<string, string> = ne
 /** How many rows the daily memory digest lists before "…and N more in Persona". */
 export const MEMORY_DIGEST_MAX = 30;
 
+/** The counts of one Dream run, as the daily digest reports it (store `DreamDigest`). */
+export interface DigestTidy { merged: number; rewritten: number; removed: number }
+
 /** The owner's daily memory digest (#859) as plain text, grouped by where each row came from:
  * a channel (`labels` = current destination names, else the capture-time title), the owner's
- * DMs, a project, or the rest of Bean's chats. `context` rides as `(re: …)`. Empty → undefined,
- * so nothing new means nothing sent. */
+ * DMs, a project, or the rest of Bean's chats. `context` rides as `(re: …)`. A `tidy` run adds one
+ * count line (never the removed texts). Nothing new and nothing tidied → undefined, nothing sent. */
 export function formatMemoryDigest(
   rows: Memory[],
-  { labels = new Map(), max = MEMORY_DIGEST_MAX }: { labels?: ReadonlyMap<string, string>; max?: number } = {},
+  { labels = new Map(), max = MEMORY_DIGEST_MAX, tidy }: { labels?: ReadonlyMap<string, string>; max?: number; tidy?: DigestTidy } = {},
 ): string | undefined {
-  if (rows.length === 0) return undefined;
+  const counts = tidy
+    ? [tidy.merged ? `merged ${tidy.merged}` : "", tidy.rewritten ? `rewrote ${tidy.rewritten}` : "", tidy.removed ? `removed ${tidy.removed}` : ""].filter(Boolean)
+    : [];
+  if (rows.length === 0 && counts.length === 0) return undefined;
   const groups = new Map<string, string[]>();
   for (const m of rows.slice(0, max)) {
     const ctx = sanitizeContext(m.context);
@@ -238,10 +244,14 @@ export function formatMemoryDigest(
     groups.set(group, [...(groups.get(group) ?? []), `- ${oneLine(m.text)}${ctx ? ` (re: ${ctx})` : ""}`]);
   }
   const more = rows.length - max;
+  const tidyLine = counts.length ? `Tidied memory: ${counts.join(", ")} · undo in Persona › Last dream` : "";
+  if (rows.length === 0) return tidyLine;
   return [
     `I remembered ${rows.length} new thing${rows.length === 1 ? "" : "s"}:`,
     ...[...groups].map(([group, lines]) => `\n${group}\n${lines.join("\n")}`),
     ...(more > 0 ? [`\n…and ${more} more in Persona.`] : []),
-    `\nSomething wrong? Reply "forget …" here, or remove it in Persona.`,
+    ...(tidyLine ? [`\n${tidyLine}`] : []),
+    // The digest is sent with `context: false`, so a reply can't point at it: name the words instead.
+    `\nSomething wrong? Reply "forget" with a few of its words, or remove it in Persona.`,
   ].join("\n");
 }

@@ -154,6 +154,9 @@ export interface DreamPlan {
   /** The rows the plan was computed from — apply aborts if any has changed or gone since. */
   expected: Memory[];
   digest: DreamDigest;
+  /** The consolidation rules this run used (dream.ts `DREAM_POLICY_VERSION`): committed with
+   * lastDreamAt, never downgraded. Absent = leave the stored version alone. */
+  policyVersion?: number;
 }
 
 const HISTORY_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
@@ -168,7 +171,7 @@ function writeMeta(db: DatabaseSync, key: string, value: unknown): void {
     .run(key, JSON.stringify(value));
 }
 
-export async function getMemoryMeta(file: string, key: "lastDreamAt" | "lastDream" | "lastDigestAt"): Promise<unknown> {
+export async function getMemoryMeta(file: string, key: "lastDreamAt" | "lastDream" | "lastDigestAt" | "dreamPolicyVersion"): Promise<unknown> {
   return readMeta(openDb(file), key);
 }
 
@@ -230,8 +233,8 @@ class Abort extends Error {}
 
 /** Applies a dream plan in one BEGIN IMMEDIATE: verifies the lease is still ours and every
  * touched row is unchanged since the plan was read, snapshots before/after images into
- * memories_history, makes only the targeted deletes/inserts, and records lastDreamAt + the
- * digest. Any mismatch aborts the whole run with no partial mutation; rows appended mid-dream
+ * memories_history, makes only the targeted deletes/inserts, and records lastDreamAt, the
+ * policy version + the digest. Any mismatch aborts the whole run with no partial mutation; rows appended mid-dream
  * are never touched. Returns false when aborted. */
 export async function applyConsolidation(file: string, plan: DreamPlan, nowMs: number): Promise<boolean> {
   const db = openDb(file);
@@ -282,6 +285,8 @@ export async function applyConsolidation(file: string, plan: DreamPlan, nowMs: n
       const prev = readMeta(db, "lastDream") as DreamDigest | undefined;
       if (prev && prev.at < cutoff) db.prepare("DELETE FROM memory_meta WHERE key = 'lastDream'").run();
       writeMeta(db, "lastDreamAt", at);
+      const version = Number(readMeta(db, "dreamPolicyVersion")) || 0;
+      if (plan.policyVersion !== undefined && plan.policyVersion > version) writeMeta(db, "dreamPolicyVersion", plan.policyVersion);
       if (plan.groups.length > 0) writeMeta(db, "lastDream", plan.digest);
     });
     return true;

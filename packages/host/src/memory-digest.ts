@@ -1,4 +1,6 @@
-import { formatMemoryDigest, getMemoryMeta, memoriesSavedBetween, outboxErrorLine, setMemoryMeta, type OutboxMessage } from "@bean/core";
+import {
+  formatMemoryDigest, getMemoryMeta, memoriesSavedBetween, outboxErrorLine, setMemoryMeta, type DreamDigest, type OutboxMessage,
+} from "@bean/core";
 import type { ChatopsBot } from "./chatops-servers.js";
 
 export const MEMORY_DIGEST_EVERY_MS = 24 * 60 * 60 * 1000;
@@ -19,7 +21,8 @@ export interface MemoryDigestDeps {
 }
 
 /** The owner's daily memory digest (#859): when a day has passed since `lastDigestAt`, the rows the
- * owner may see that were saved since go to the owner's DM on every running bot. Not a routine —
+ * owner may see that were saved since — plus the counts of a Dream committed since (#1230) — go
+ * to the owner's DM on every running bot. Not a routine —
  * nothing is kept in run records, chat history (`context` false, no `displayBody`) or logs.
  * The watermark advances only after the enqueue; with no bot running it stays put, so the rows
  * wait for the next bot. Returns how many messages were queued. */
@@ -36,9 +39,13 @@ export async function sendMemoryDigestIfDue(deps: MemoryDigestDeps): Promise<num
   if (now.getTime() - Date.parse(last) < MEMORY_DIGEST_EVERY_MS) return 0;
   const bots = deps.runningBots();
   if (bots.length === 0) return 0;
+  // shortcut: only the latest run is kept in memory_meta, so two dreams in one interval report the
+  // later one's counts; sum memories_history (minus undone runs) if that undercount ever matters.
+  const dream = (await getMemoryMeta(deps.dbFile, "lastDream")) as DreamDigest | undefined;
+  const tidy = dream && !dream.undone && dream.at > last && dream.at <= until ? dream : undefined;
   const body = formatMemoryDigest(
     await memoriesSavedBetween(deps.dbFile, last, until, await deps.ownerIds()),
-    { labels: deps.labels() },
+    { labels: deps.labels(), tidy },
   );
   // The lease may have expired while the selection was awaited: re-check before any write.
   if (!deps.canRun()) return 0;

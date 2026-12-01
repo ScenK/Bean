@@ -8,7 +8,9 @@ import {
   appendMemories, claimDreamLease, deleteMemories, dreamDetails, getMemoryMeta, loadMemories, restoreDreamRun,
   shareMemory, updateMemory, updateMemoryCategory, type DreamDigest,
 } from "../src/memory/store.js";
-import { maybeDream, planDream } from "../src/memory/dream.js";
+import { DREAM_POLICY_VERSION, maybeDream, planDream } from "../src/memory/dream.js";
+import { CONSOLIDATE_INSTRUCTIONS } from "../src/memory/consolidate.js";
+import { createHash } from "node:crypto";
 import { MEMORY_TEXT_MAX } from "../src/memory/extract.js";
 import { speakerLabel } from "../src/memory/memory.js";
 import type { ConverseDeps, ToolCall } from "../src/converse.js";
@@ -36,8 +38,13 @@ function chatCalling(toolCalls: ToolCall[], onCall?: () => Promise<void>): Conve
 }
 const deps = (chat: ConverseDeps["chat"], nowMs = T0) => ({ dbFile: file, chat, model: "m", now: () => new Date(nowMs) });
 const texts = async (): Promise<string[]> => (await loadMemories(file)).map((x) => x.text).sort();
+const setMeta = (key: string, value: unknown): void => {
+  openDb(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(key, JSON.stringify(value));
+};
 
 test("dream needs ≥5 new memories and then waits 24h", async () => {
+  setMeta("dreamPolicyVersion", DREAM_POLICY_VERSION); // a store already reviewed under the current rules
   await appendMemories(file, five().slice(0, 4));
   let calls = 0;
   const chat = chatCalling([{ name: "drop_memory", args: { id: "a" } }], async () => { calls++; });
@@ -96,6 +103,7 @@ test("a row edited mid-dream aborts the whole run with no partial mutation", asy
   expect(await maybeDream(deps(chat))).toBeUndefined();
   expect(await texts()).toEqual(["fact a", "fact b", "fact c, edited", "fact d", "fact e"]);
   expect(await getMemoryMeta(file, "lastDreamAt")).toBeUndefined();
+  expect(await getMemoryMeta(file, "dreamPolicyVersion")).toBeUndefined();
 });
 
 test("planDream refuses cross-scope and overlapping merges and caps drops", () => {
@@ -181,6 +189,7 @@ test("a model outage doesn't advance the watermark, so the next close retries", 
   await appendMemories(file, five());
   expect(await maybeDream(deps(async () => { throw new Error("503"); }))).toBeUndefined();
   expect(await getMemoryMeta(file, "lastDreamAt")).toBeUndefined();
+  expect(await getMemoryMeta(file, "dreamPolicyVersion")).toBeUndefined();
   expect((await maybeDream(deps(chatCalling([{ name: "drop_memory", args: { id: "a" } }]))))?.removed).toBe(1);
 });
 
@@ -410,4 +419,52 @@ test("keepNewerThanMs leaves recent rows out of the run", async () => {
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toContain("[a]");
   expect(bodies[0]).not.toContain("[fresh]");
+});
+
+// #1230: quiet stores and rule changes have no "5 new saves" to trigger a review.
+test("a quiet store dreams 7 days after the last dream, never when empty", async () => {
+  let calls = 0;
+  const chat = chatCalling([], async () => { calls++; });
+  expect(await maybeDream(deps(chat))).toBeUndefined(); // empty store: nothing to review
+  expect(calls).toBe(0);
+  setMeta("dreamPolicyVersion", DREAM_POLICY_VERSION);
+  setMeta("lastDreamAt", new Date(T0).toISOString());
+  await appendMemories(file, [m("a", "fact a")]);
+  await maybeDream(deps(chat, T0 + 7 * DAY - 1));
+  expect(calls).toBe(0);
+  await maybeDream(deps(chat, T0 + 7 * DAY));
+  expect(calls).toBe(1);
+  expect(await getMemoryMeta(file, "lastDreamAt")).toBe(new Date(T0 + 7 * DAY).toISOString());
+});
+
+test("an older policy version re-reviews at once, commits the version even with no change, and never downgrades", async () => {
+  setMeta("lastDreamAt", new Date(T0 - 1000).toISOString()); // dreamed a second ago, under no stored version
+  await appendMemories(file, [m("a", "fact a")]);
+  let calls = 0;
+  const chat = chatCalling([], async () => { calls++; });
+  expect(await maybeDream(deps(chat))).toBeUndefined(); // ran, changed nothing
+  expect(calls).toBe(1);
+  expect(await getMemoryMeta(file, "dreamPolicyVersion")).toBe(DREAM_POLICY_VERSION);
+  await maybeDream(deps(chat, T0 + 1000));
+  expect(calls).toBe(1); // reviewed under these rules: not due again
+
+  setMeta("dreamPolicyVersion", DREAM_POLICY_VERSION + 5); // a newer build reviewed this store
+  await maybeDream(deps(chat, T0 + 8 * DAY)); // fallback run
+  expect(calls).toBe(2);
+  expect(await getMemoryMeta(file, "dreamPolicyVersion")).toBe(DREAM_POLICY_VERSION + 5);
+});
+
+test("a fallback-only run drops at most 3; a policy sweep keeps max(3, 20%)", async () => {
+  const rows = Array.from({ length: 25 }, (_, i) => m(`r${i}`, `fact ${i}`));
+  const dropAll = chatCalling(rows.map((r) => ({ name: "drop_memory", args: { id: r.id } })));
+  await appendMemories(file, rows);
+  setMeta("lastDreamAt", new Date(T0).toISOString());
+  expect((await maybeDream(deps(dropAll, T0 + 1000)))?.removed).toBe(5); // policy sweep: 20% of 25
+  expect((await maybeDream(deps(dropAll, T0 + 8 * DAY)))?.removed).toBe(3); // fallback only
+});
+
+test("the consolidation rules are pinned to DREAM_POLICY_VERSION", () => {
+  // Edited CONSOLIDATE_INSTRUCTIONS? Bump DREAM_POLICY_VERSION, then update both values here.
+  const hash = createHash("sha256").update(CONSOLIDATE_INSTRUCTIONS).digest("hex").slice(0, 12);
+  expect({ version: DREAM_POLICY_VERSION, hash }).toEqual({ version: 1, hash: "234f2a7dde26" });
 });
