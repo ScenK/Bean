@@ -1291,7 +1291,7 @@ describe("propose_routine", () => {
     expect(texts[2]).not.toContain("switch an existing sprout");
     // Where set_sprout_enabled rides the turn (Home, the owner's 1:1 — #1234), the drafter points at it.
     for (const t of [texts[3]!, texts[4]!]) {
-      expect(t).toContain("To pause or resume one, call set_sprout_enabled.");
+      expect(t).toContain("To pause, resume or extend one (a later end date), call set_sprout_enabled.");
       expect(t).not.toContain("Sprouts panel");
       expect(t).not.toContain("`disable");
     }

@@ -795,8 +795,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
      * an ended watch (#980): `until` = its new end (`null` clears it) — refused while the end it
      * would run with has passed; items published while it was off aren't judged. The seed, the new
      * `until` and `enabled` are committed together in the lane, only after the check succeeded —
-     * a failed check leaves it as it was. */
-    async enableWatch(name: string, queueExisting: boolean, until?: string | null): Promise<{ count: number }> {
+     * a failed check leaves it as it was. `expect` (a conversational extension, #1236) = the definition
+     * the caller decided on: the commit refuses if it changed meanwhile (a pause, a `done` ending, an
+     * expiry) or this host no longer holds the scheduler lease. */
+    async enableWatch(name: string, queueExisting: boolean, until?: string | null, expect?: Routine): Promise<{ count: number }> {
       const found = await find(name);
       if (!found?.watch) throw new Error(`no watch sprout named "${name}"`);
       const watch = found.watch;
@@ -812,7 +814,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         const items = [...new Map((await deps.pollWatch(watch)).map((i) => [i.id, i])).values()];
         return await withSprout(name, async () => {
           const cur = await find(name);
-          if (!cur?.watch || watchSourceKey(cur.watch) !== watchSourceKey(watch)) throw new Error(`"${name}" changed while I was checking — try again`);
+          if (!cur?.watch || watchSourceKey(cur.watch) !== watchSourceKey(watch)
+            || (expect && JSON.stringify(cur) !== JSON.stringify(expect))) throw new Error(`"${name}" changed while I was checking — try again`);
+          if (expect && !mayFire()) throw new Error("this Bean isn't running sprouts right now — try again");
           // Queue first, seed after: a crash or failed insert in between leaves the watch unseeded
           // (still "needs review"), so the opted-in items are re-offered rather than lost.
           if (queueExisting && cur.todoDriven && cur.steps.length > 0) {

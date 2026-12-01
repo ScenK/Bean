@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerRoutineTrigger, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
+  answerRoutineTrigger, parentSproutExtend, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
 import type { Routine } from "../src/routine-store.js";
@@ -153,5 +153,63 @@ describe("parentSproutTrigger (bot side)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("extend (#1236)", () => {
+  const base = { type: "routine-trigger", requestId: "q", name: "parcel", origin: { actor: "u1" } };
+
+  it("the wire carries only a validated day; the answer only fixed codes and dates", () => {
+    expect(parseRoutineTrigger({ ...base, action: "extend", until: "2026-12-12", text: "x" })).toEqual({ ...base, action: "extend", until: "2026-12-12" });
+    for (const bad of [
+      { ...base, action: "extend" }, { ...base, action: "extend", until: "next friday" }, { ...base, action: "extend", until: "2026-02-30" },
+      { ...base, action: "extend", until: "2026-12-12T00:00:00Z" }, { ...base, action: "run", until: "2026-12-12" },
+    ]) expect(parseRoutineTrigger(bad)).toBeUndefined();
+    const r = { type: "routine-trigger-result", requestId: "q" };
+    expect(parseRoutineTriggerResult({ ...r, status: "extended", name: "parcel", until: "2026-12-12", prior: "2026-12-10T17:05:00.000Z" }))
+      .toEqual({ ...r, status: "extended", name: "parcel", until: "2026-12-12", prior: "2026-12-10T17:05:00.000Z" });
+    expect(parseRoutineTriggerResult({ ...r, status: "extended", name: "parcel", until: "soon" })).toBeUndefined();
+    expect(parseRoutineTriggerResult({ ...r, status: "extended", name: "parcel", until: "2026-12-12", prior: "whenever" })).toBeUndefined();
+  });
+
+  it("the host answers through its extend seam; standby or no seam refuses; the host's detail never crosses", async () => {
+    const req = parseRoutineTrigger({ ...base, action: "extend", until: "2026-12-12" })!;
+    const trigger = vi.fn();
+    const d = { load: async () => [], facts: async () => ({ pending: 0, seeded: true }), trigger, held: () => true, file: "x", runTodo: vi.fn() };
+    const extend = vi.fn(async () => ({ status: "extended" as const, name: "parcel", until: "2026-12-12", prior: "2026-12-01" }));
+    expect(await answerRoutineTrigger(req, { ...d, extend })).toEqual({ status: "extended", name: "parcel", until: "2026-12-12", prior: "2026-12-01" });
+    expect(extend).toHaveBeenCalledWith("parcel", "2026-12-12");
+    const failed = vi.fn(async () => ({ status: "refused" as const, reason: "failed" as const, detail: "feed at http://private down" }));
+    expect(await answerRoutineTrigger(req, { ...d, extend: failed })).toEqual({ status: "refused", reason: "failed" });
+    expect(await answerRoutineTrigger(req, { ...d, held: () => false, extend })).toEqual({ status: "refused", reason: "standby" });
+    expect(await answerRoutineTrigger(req, d)).toEqual({ status: "refused", reason: "unavailable" });
+    expect(extend).toHaveBeenCalledTimes(1);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("the bot side asks the host and fails closed when disconnected, gone or standing by", async () => {
+    const sent: unknown[] = [];
+    let onMessage: (raw: unknown) => void = () => {};
+    let onDisconnect: () => void = () => {};
+    let connected = true;
+    const port: ParentPort = {
+      connected: () => connected, send: (m) => { sent.push(m); },
+      onMessage: (cb) => { onMessage = cb; }, onDisconnect: (cb) => { onDisconnect = cb; },
+    };
+    let n = 0;
+    const extend = parentSproutExtend(port, 1_000, () => `r${++n}`);
+    const ok = extend("parcel", "2026-12-12", { actor: "u1" });
+    expect(sent).toEqual([{ type: "routine-trigger", requestId: "r1", name: "parcel", action: "extend", origin: { actor: "u1" }, until: "2026-12-12" }]);
+    onMessage({ type: "routine-trigger-result", requestId: "r1", status: "extended", name: "parcel", until: "2026-12-12" });
+    await expect(ok).resolves.toEqual({ status: "extended", name: "parcel", until: "2026-12-12" });
+    const standby = extend("parcel", "2026-12-12", {});
+    onMessage({ type: "routine-trigger-result", requestId: "r2", status: "refused", reason: "standby" });
+    await expect(standby).resolves.toEqual({ status: "refused", reason: "standby" });
+    const gone = extend("parcel", "2026-12-12", {});
+    onDisconnect();
+    await expect(gone).resolves.toEqual({ status: "refused", reason: "unavailable" });
+    connected = false;
+    await expect(extend("parcel", "2026-12-12", {})).resolves.toEqual({ status: "refused", reason: "unavailable" });
+    expect(sent).toHaveLength(3);
   });
 });

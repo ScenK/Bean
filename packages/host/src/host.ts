@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
-  activeSeeds, plantMindItem, plantSeedTool, runProactivePulse, type Proactivity,
+  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
@@ -377,6 +377,7 @@ export async function createHost(deps: HostDeps) {
     trigger: withDispatch(triggerSprout, { file: db, surface: bot, deliver: routines.deliverDispatches }),
     file: db,
     runTodo: runTodoNow,
+    extend: (name, until) => handlers.routines.extend(name, until),
   });
   // background_work's live counts (#924), for desktop chats and the bots: none on a standby host,
   // whose scheduler isn't the one running sprouts.
@@ -523,9 +524,11 @@ export async function createHost(deps: HostDeps) {
     mirror: homeMirror,
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
-    seedTool: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
-      ? plantSeedTool(async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)))
-      : undefined),
+    seedTools: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? [
+      plantSeedTool(async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed))),
+      resolveSeedTool(async (key, status) => ((await proactivity()) === "off" ? "off" : resolveMindItemByTopic(db, key, status)),
+        () => loadRoutines(routinesPath)),
+    ] : []),
     loadMemories, appendMemories, deleteMemories,
     ownerSubjectIds: () => ownerSubjectIds(db, dir),
     converse: runtime.converse,
@@ -534,8 +537,9 @@ export async function createHost(deps: HostDeps) {
     actions: actionTools,
     remindersFile: remindersFile(dir),
     // set_sprout_enabled (#1234): Home only, through the Sprouts panel's own save (per-sprout lane, restore rules).
+    // A new end date (#1236) commits through routines.extend: the scheduler's lane, enableWatch, rebase.
     sproutSwitch: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
-      ? (r) => handlers.routines.save(r) : undefined),
+      ? { save: (r) => handlers.routines.save(r), extend: (name, until) => handlers.routines.extend(name, until) } : undefined),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
     // A live CLI is enabled and this chat could open a session now (#478, cap #517).
@@ -679,6 +683,7 @@ export async function createHost(deps: HostDeps) {
       runningCount: (name) => routineScheduler.runningCount(name),
       withSprout: routineScheduler.withSprout,
       rebase: (name) => routineScheduler.rebase(name),
+      held: () => schedulerLease.held(),
       queueCounts: async (name) => {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
@@ -704,7 +709,7 @@ export async function createHost(deps: HostDeps) {
         pollFailures: (name) => routineScheduler.pollFailures(name),
         checkNow: (name) => routineScheduler.checkNow(name),
         previewWatch: routines.pollWatch,
-        enableWatch: (name, queueExisting, until) => routineScheduler.enableWatch(name, queueExisting, until),
+        enableWatch: (name, queueExisting, until, expect) => routineScheduler.enableWatch(name, queueExisting, until, expect),
         sinkRecipients: () => sinkRecipients(dir),
         draftBrief: async (sentence, previous) => {
           const [skills, projects] = await Promise.all([loadSkills(), loadProjects(projectsFile(dir))]);

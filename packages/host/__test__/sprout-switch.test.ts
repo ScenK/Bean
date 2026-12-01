@@ -7,6 +7,7 @@ const sprout = (name: string, extra: Partial<Routine> = {}): Routine =>
 
 function setup(converse: ChatHandlerDeps["converse"], list: Routine[], home = true) {
   const saved: Routine[] = [];
+  const extended: [string, string][] = [];
   const deps: ChatHandlerDeps = {
     loadSkills: async () => [],
     loadProjects: async () => [],
@@ -19,14 +20,17 @@ function setup(converse: ChatHandlerDeps["converse"], list: Routine[], home = tr
     dbFile: "/b/memory.json",
     loadRoutines: async () => list,
     sproutSwitch: (mountId) => (home && mountId === "home"
-      ? async (r) => { saved.push(r); list.splice(list.findIndex((x) => x.name === r.name), 1, r); }
+      ? {
+        save: async (r) => { saved.push(r); list.splice(list.findIndex((x) => x.name === r.name), 1, r); },
+        extend: async (name, until) => { extended.push([name, until]); return { status: "extended", name, until }; },
+      }
       : undefined),
   };
-  return { handler: buildChatHandler(deps), saved };
+  return { handler: buildChatHandler(deps), saved, extended };
 }
 
 /** A model that calls set_sprout_enabled once (when offered), then replies. */
-function caller(args: { name: string; enabled: boolean }, offered: string[][], results: string[]): ChatHandlerDeps["converse"] {
+function caller(args: { name: string; enabled: boolean; until?: string }, offered: string[][], results: string[]): ChatHandlerDeps["converse"] {
   return async ({ tools, messages }) => {
     const names = tools.map((t) => t.name);
     offered.push(names);
@@ -85,4 +89,24 @@ test("set_sprout_enabled is offered only on typed Home turns — never a loopbac
   const none = setup(caller({ name: "x", enabled: false }, offered, []), [sprout("gone", { enabled: false, until: "2020-01-01" })]);
   await none.handler({ history: [], message: "pause it", source: "typed" }, 1, "home");
   expect(has()).toBe(false);
+});
+
+test("a typed Home turn extends a sprout through the host's extend and tracks the new day (#1236)", async () => {
+  const d = new Date();
+  d.setDate(d.getDate() + 10);
+  const until = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const list = [sprout("parcel", { enabled: false, until: "2020-01-01" })];
+  const results: string[] = [];
+  const tracked: string[] = [];
+  const h = setup(caller({ name: "parcel", enabled: true, until }, [], results), [sprout("parcel", { until: "2099-01-01" })]);
+  await h.handler({ history: [], message: "extend parcel by ten days", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+  expect(h.extended).toEqual([["parcel", until]]);
+  expect(h.saved).toEqual([]);
+  expect(results[0]).toMatch(/^Extended "parcel" to \w+day, /);
+  expect(tracked).toEqual([`[sprout extended: parcel → ${until}]`]);
+  // A refused extension tracks nothing.
+  const bad = setup(caller({ name: "parcel", enabled: true, until: "2020-01-01" }, [], results), list.concat(sprout("live")));
+  await bad.handler({ history: [], message: "extend parcel", source: "typed" }, undefined, "home", undefined, undefined, undefined, tracked);
+  expect(bad.extended).toEqual([]);
+  expect(tracked).toHaveLength(1);
 });
