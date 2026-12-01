@@ -14,8 +14,12 @@ export interface MemoryToolDeps {
   /** The user's latest *typed* message — the only thing the intent check sees. Offer these
    * tools only on a typed turn, never on a delegate loopback or composed skill prompt. */
   latestUserText: string;
-  /** Saved facts are private to this speaker (chatops DM, or "just for me"); absent = shared. */
+  /** Saved facts are private to this subject (`OWNER_SUBJECT` for the owner, else a member's
+   * platform id: a chatops DM, or "just for me"); absent = shared. */
   subjectId?: string;
+  /** Owner paths: the subjects "already remembered" is checked across (`OWNER_SUBJECT` plus the
+   * legacy owner platform ids). Absent = `subjectId` only. */
+  dedupeSubjectIds?: readonly string[];
   /** Owner path (desktop, owner DM): keep the model's category. Otherwise it's dropped. */
   categorize?: boolean;
   /** Model for the intent check — one call per turn, made on the first tool call. */
@@ -82,7 +86,8 @@ export function makeMemoryTools(deps: MemoryToolDeps): { tools: ActionTool[]; re
   const forgotten: Memory[] = [];
   const known = new Map(deps.memories.map((m) => [m.id, m]));
   // Dedupe within the destination scope only: a private fact re-saved "for everyone" is new.
-  const texts = new Set(deps.memories.filter((m) => m.subjectId === deps.subjectId).map((m) => m.text.trim().toLowerCase()));
+  const dedupe: readonly (string | undefined)[] = deps.subjectId !== undefined && deps.dedupeSubjectIds ? deps.dedupeSubjectIds : [deps.subjectId];
+  const texts = new Set(deps.memories.filter((m) => dedupe.includes(m.subjectId)).map((m) => m.text.trim().toLowerCase()));
   // One memoized check per turn, shared by both tools (and concurrent calls); made lazily so an
   // ordinary turn that calls neither tool costs nothing extra.
   let intent: Promise<MemoryIntent | undefined> | undefined;

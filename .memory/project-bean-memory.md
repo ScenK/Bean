@@ -94,20 +94,23 @@ see `db.ts`'s `migrateFromFiles`.
   🔒 rows + legacy uncategorized `Name:` rows) → Projects. Under 8 owner rows it's one flat list.
   Only owner rows get the category input — a category on a channel/member row would join recall pinning.
 - **Dream (background consolidation, #177 PR 2):** `memory/dream.ts` `maybeDream()` is checked
-  after each desktop auto-save (close or idle batch, `onMemoryBatch`; no timer, no boot cost). Due when ≥24h
-  since `lastDreamAt` **and** ≥5 memories created since (a `created_at` count — no counter). A
+  after each desktop auto-save (close or idle batch, `onMemoryBatch`; no timer, no boot cost) and
+  after each chatops DM episode save (bot `deps.dream`, which leaves rows from the last hour alone —
+  it can't see the desktop's live Undo batch). Due when ≥24h
+  since `lastDreamAt` **and** ≥5 shared or owner-private memories created since (a `created_at` count — no counter). A
   `dreamLease` row in `memory_meta` is claimed with one `INSERT … ON CONFLICT DO UPDATE … WHERE
   expired` statement (10-min expiry, stale taken over) and the due-check is repeated under it; no
   transaction spans the model call. `proposeMemoryConsolidation()` sees each fact's saved date
   (newer wins) and may merge one id (a rewrite, e.g. relative → absolute date). `planDream()`
-  validates in code: disjoint groups, same-`projectPath`/`category`/`source_id` merges only, equal-or-empty
+  validates in code: disjoint groups, same-`projectPath`/`category`/`source_id`/`subject_id` merges only, equal-or-empty
   `context` (the label is kept; merged text may not borrow any label word, short names included, articles/prepositions aside — `borrowsContext`), non-empty text, drops capped
-  at max(3, 20%); every shared row is reviewed, 150 per model call (merges never span a chunk), and the
+  at max(3, 20%); every shared and owner-private row is reviewed — one pool per subject (shared, `OWNER_SUBJECT`,
+  each legacy owner id; never a member's) with its own model calls, 150 per call (merges never span a chunk or pool), and the
   model sees today's date so it can drop follow-ups more than two weeks past. `applyConsolidation()` is one `BEGIN IMMEDIATE`: lease still
-  ours + every touched row unchanged, else abort with no partial mutation; before/after images go
+  ours + every touched row unchanged (text, project, category, subject, source — a share mid-run aborts), else abort with no partial mutation; before/after images go
   to `memories_history` (pruned after 30 days) — any new `memories` column must be carried through
-  apply/history/undo or a merge silently clears it (#646 added category/source, #856 context). Merged rows keep the group's newest `created_at`
+  apply/history/undo or a merge silently clears it (#646 added category/source, #856 context, #1215 subject_id). Merged rows keep the group's newest `created_at`
   so a dream never counts toward the next one's "5 new". **Undo last dream** (`restoreDreamRun`)
-  restores only groups whose after-image (text, project, category) is still intact and reports the rest as kept edits. The
+  restores only groups whose after-image (text, project, category, subject) is still intact — each before row with its own subject — and reports the rest as kept edits. The
   digest is a `memory:dream` bubble + Persona's "Last dream" row — never written into a transcript
   (it would be re-extracted).

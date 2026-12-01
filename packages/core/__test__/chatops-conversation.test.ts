@@ -220,8 +220,8 @@ test("ownerSubjectIds: config owners plus the catalog's id for an AAD-configured
     { id: "t", text: "owner said in Teams", createdAt: at, subjectId: "29:owner" },
     { id: "m", text: "member fact", createdAt: at, subjectId: "disc-member" },
   ]);
-  // Missing configs add nothing — never a fallback to every row.
-  expect(await ownerSubjectIds(file, dir)).toEqual([]);
+  // Missing configs add no platform id — never a fallback to every row; the owner subject is always there.
+  expect(await ownerSubjectIds(file, dir)).toEqual(["bean:owner"]);
   expect((await loadMemories(file, [])).map((x) => x.id)).toEqual(["s"]);
   new ConversationCatalog(file, "teams").upsert({ conversationId: "dm", place: { kind: "dm", title: "DM" }, ownerId: "29:owner", ownerAltId: "aad-1" });
   // Another surface's alias never leaks across.
@@ -229,7 +229,7 @@ test("ownerSubjectIds: config owners plus the catalog's id for an AAD-configured
   await writeFile(join(dir, "discord.json"), JSON.stringify({ ownerId: "disc-owner" }));
   await writeFile(join(dir, "teams.json"), JSON.stringify({ ownerId: "aad-1" }));
   const ids = await ownerSubjectIds(file, dir);
-  expect(ids.sort()).toEqual(["29:owner", "aad-1", "disc-owner"]);
+  expect(ids.sort()).toEqual(["29:owner", "aad-1", "bean:owner", "disc-owner"]);
   // A Discord DM (speaker id + owner ids) recalls the Teams-DM fact and vice versa; the member's row stays out.
   expect((await loadMemories(file, ["disc-owner", ...ids])).map((x) => x.id).sort()).toEqual(["d", "s", "t"]);
   expect((await loadMemories(file, ["29:owner", ...ids])).map((x) => x.id).sort()).toEqual(["d", "s", "t"]);

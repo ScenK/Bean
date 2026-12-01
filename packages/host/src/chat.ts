@@ -1,5 +1,5 @@
 import {
-  converse, checkPdfAttachment, isArchived, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
+  converse, checkPdfAttachment, isArchived, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
   checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
@@ -17,8 +17,9 @@ export interface ChatHandlerDeps {
   loadSkills: (projectDir: string, userDir: string) => Promise<Skill[]>;
   loadProjects: (file: string) => Promise<Project[]>;
   loadPersona: (userFile: string, projectFile: string) => Promise<Persona>;
-  loadMemories: (file: string) => Promise<Memory[]>;
-  /** The owner's chatops ids (core `ownerSubjectIds`), so recalled owner-DM facts read as about the user. */
+  loadMemories: (file: string, subject?: string[] | null, scope?: RecallScope) => Promise<Memory[]>;
+  /** The owner's subjects (core `ownerSubjectIds`): recall is shared + these (#1215) — never a
+   * member's private row — and they read as about the user. Absent = `OWNER_SUBJECT` alone. */
   ownerSubjectIds?: () => Promise<string[]>;
   appendMemories: (file: string, additions: Memory[]) => Promise<void>;
   deleteMemories: (file: string, ids: string[]) => Promise<string[]>;
@@ -140,13 +141,15 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     if (req.images !== undefined) checkImageAttachments(req.images);
     // Renderer input is untrusted: a spoofed (non-%PDF-) or oversize document fails the turn here.
     const documents = checkPdfAttachment(req.documents);
-    const [skills, projects, persona, memories, allRoutines, ownerIds] = await Promise.all([
+    const ownerIds = (await deps.ownerSubjectIds?.()) ?? [OWNER_SUBJECT];
+    const [skills, projects, persona, memories, allRoutines] = await Promise.all([
       deps.loadSkills(deps.projectSkillsDir, deps.skillsDir),
       deps.loadProjects(deps.projectsFile),
       deps.loadPersona(deps.personaFile, deps.projectPersonaFile),
-      deps.loadMemories(deps.dbFile),
+      // The owner's view, scoped in SQL like the owner's DM (#1215): shared + the owner's subjects,
+      // every channel's captures, nothing expired. Members' private rows stay in Persona only.
+      deps.loadMemories(deps.dbFile, ownerIds, { allSources: true }),
       deps.loadRoutines?.() ?? Promise.resolve([] as Routine[]),
-      deps.ownerSubjectIds?.() ?? Promise.resolve([]),
     ]);
     // Archived sprouts (#980) are out of the run catalog and the todo picker (a draft may still reuse a name).
     const routines = allRoutines.filter((r) => !isArchived(r, new Date()));
@@ -170,6 +173,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
           append: (m) => deps.appendMemories(deps.dbFile, m),
           forget: (ids) => deps.deleteMemories(deps.dbFile, ids),
           memories, projects, latestUserText: req.message,
+          // The owner's private pool (#1215), like the owner's DM: "for everyone" shares it.
+          ...(saveScope(req.message, true) === "private" ? { subjectId: OWNER_SUBJECT } : {}),
+          dedupeSubjectIds: ownerIds,
           categorize: true, // the desktop is the owner's own machine (#648)
           classifier: { chat: deps.converse, model: deps.getModel() },
         })

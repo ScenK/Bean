@@ -2838,9 +2838,9 @@ test("the owner's DM recalls private facts under every owner id (the other surfa
   expect(await recalled(["u1", true])).toBe(true);
   expect(await recalled(["mia", true])).toBe(false);
   expect(await recalled(["u1", false])).toBe(false);
-  // Writes still store the speaker's own id.
+  // The owner's writes store the owner subject (#1215), whichever surface; a member's, their own id.
   await bot.onMessage(h.say("u1", true, "remember that I prefer espresso"), fx());
-  expect((await h.loadMemories(h.file)).find((m) => m.text === "Prefers espresso")?.subjectId).toBe("u1");
+  expect((await h.loadMemories(h.file)).find((m) => m.text === "Prefers espresso")?.subjectId).toBe("bean:owner");
 });
 
 test("only the owner's DM pins the owner's You rows past top-K; channels and a member's DM rank them as usual (#650)", async () => {
@@ -3012,7 +3012,7 @@ test("/new writes a pending DM episode at once, in a member's DM and the owner's
   await bot.onMessage(h.say("u1", true, "/new"), owner);
   expect(owner.posted).toEqual([expect.stringContaining("doesn't reset")]);
   await h.settle();
-  expect((await h.loadMemories(h.file)).map((m) => [m.text, m.subjectId])).toEqual([["Prefers oat milk", "mia"], ["Prefers rooibos", "u1"]]);
+  expect((await h.loadMemories(h.file)).map((m) => [m.text, m.subjectId])).toEqual([["Prefers oat milk", "mia"], ["Prefers rooibos", "bean:owner"]]);
 });
 
 test("live steering: the owner's words save shared in a channel, private in a DM, with no receipt card; a co-driver's never (#861)", async () => {
@@ -3042,7 +3042,7 @@ test("live steering: the owner's words save shared in a channel, private in a DM
   expect(rows[0]).toMatchObject({ text: "Prefers oat milk", sourceId: "discord:s1", sourceTitle: "#general" });
   expect(rows[0]!.subjectId).toBeUndefined();
   expect(rows[0]!.category).toBeUndefined();
-  expect(rows[1]).toMatchObject({ text: "Prefers espresso", subjectId: "u1", category: "You" });
+  expect(rows[1]).toMatchObject({ text: "Prefers espresso", subjectId: "bean:owner", category: "You" });
   expect(rows[1]!.sourceId).toBeUndefined();
   expect(effects.cards).toEqual([]);
   expect(effects.posted).toEqual([]); // no receipt, no one-time notice
@@ -3134,8 +3134,8 @@ test("owner DM captures and remembers keep the model's category; member DMs and 
   await bot.onMessage(h.say("u1", false, "remember that I prefer oat milk"), fx()); // owner, channel
   const rows = await h.loadMemories(h.file);
   const cat = (subjectId: string | undefined, text: string) => rows.find((m) => m.subjectId === subjectId && m.text === text)?.category ?? null;
-  expect(cat("u1", "Prefers rooibos")).toBe("You");
-  expect(cat("u1", "Prefers espresso")).toBe("You");
+  expect(cat("bean:owner", "Prefers rooibos")).toBe("You");
+  expect(cat("bean:owner", "Prefers espresso")).toBe("You");
   expect(cat("mia", "Prefers oat milk")).toBeNull();
   expect(cat(undefined, "Prefers oat milk")).toBeNull();
   // The owner's DM turns carry the category list; a member's never do.
@@ -3224,6 +3224,26 @@ test("share: the author's tap makes a private fact household-shared and dated in
   expect(await inChannel()).toBe(true);
   expect(await h.loadMemories(h.file, null)).toMatchObject([{ id: "mias", createdAt: "2026-02-01T09:30:00.000Z" }]);
   expect(await tap("mia")).toEqual(["Nothing changed — already shared or forgotten."]);
+});
+
+test("share: the owner shares owner-subject and legacy owner rows; a member can't share the owner's (#1215)", async () => {
+  const h = await household();
+  const { appendMemories } = await import("../src/memory/store.js");
+  const at = "2026-02-01T09:30:00.000Z";
+  await appendMemories(h.file, [
+    { id: "o", text: "owner fact", createdAt: at, subjectId: "bean:owner" },
+    { id: "l", text: "legacy owner fact", createdAt: at, subjectId: "u1" },
+  ]);
+  const bot = buildTeamsBot(h.deps);
+  const tap = async (who: string, id: string): Promise<string[]> => {
+    const effects = fx();
+    await bot.onCardAction({ conversationId: `dm-${who}`, fromId: who, fromName: who, value: { beanAction: "share-memory", proposalId: id } }, effects);
+    return effects.posted;
+  };
+  expect(await tap("max", "o")).toEqual(["Nothing changed — already shared or forgotten."]);
+  expect(await tap("u1", "o")).toEqual([expect.stringContaining("Shared with everyone (by u1): owner fact.")]);
+  expect(await tap("u1", "l")).toEqual([expect.stringContaining("Shared with everyone (by u1): legacy owner fact.")]);
+  expect((await h.loadMemories(h.file, null)).map((m) => m.id).sort()).toEqual(["l", "o"]);
 });
 
 test("share: a guest or a revoked member is refused before the store is touched", async () => {
@@ -4227,7 +4247,7 @@ describe("desk turns (#528)", () => {
     const { acks, effects } = await d.run({ conversationId: "d1", text: "  hi from the desk ", fromId: "intruder" });
     expect(acks).toEqual([{ ok: true }]);
     expect(effects.posted).toEqual(["> 🖥 **Scen · from the desk**\n> hi from the desk", "hello there"]);
-    expect(d.subjects).toEqual([["u1"]]);
+    expect(d.subjects).toEqual([["u1", "bean:owner"]]);
     expect(d.conversations.history("d1")).toEqual([
       { role: "user", content: speakerLine("Scen", "hi from the desk") },
       { role: "assistant", content: "hello there" },
