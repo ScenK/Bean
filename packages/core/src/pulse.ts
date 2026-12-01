@@ -177,9 +177,13 @@ const PULSE_SYSTEM = [
   "let go. Sprout seeds marked (new since last check-in) were planted or settled while check-ins were",
   "cooling down or quiet — bring them up now if still worth telling the owner. If a sprout header",
   "says ended on <date> or a new run failed (e.g. broken auth/connector), let the owner know once if",
-  "not already mentioned. When you mark a sprout's Seed done and that sprout is still running with no done",
-  "route (or its runs show its goal was reached), ask once in post whether the owner wants you to pause it,",
-  "by name — you can't pause it yourself. Post only when there is something genuinely useful and new to say, and never repeat a",
+  "not already mentioned. When a finite, single-purpose sprout (marked \"keeps running until then\" in",
+  "the sprout header's parentheses — one created solely to watch for that one event, like a package",
+  "delivery or one-off alert) has reached its goal or had its Seed marked done, ask once in post",
+  "whether the owner wants you to pause it by name, in plain language (you can't pause it yourself).",
+  "Never suggest pausing an ongoing or multi-purpose sprout (marked \"ongoing\" in the sprout header's",
+  "parentheses, or any inbox, chat, calendar, or general scanner) just because one Seed it surfaced was",
+  "settled. Post only when there is something genuinely useful and new to say, and never repeat a",
   "recent check-in or sprout post already in the conversation; otherwise post null. When a check-in",
   "raises something actionable, you may suggest one concrete next step and ask if the owner wants",
   "you to help — never promise to act on your own, and never emit confirm cards or links you weren't given.",
@@ -221,13 +225,22 @@ function sproutBlock(routines: Routine[], states: Record<string, RoutineState>, 
         `${fresh(h) ? " NEW" : ""}: ${clip(h.digest, fresh(h) ? NEW_DIGEST_MAX : DIGEST_MAX) || "(no digest)"}`,
     );
     const ended = endReason(r, states[r.name], now);
-    // #1234: whether a running sprout stops by itself, so a resolved Seed can prompt a pause suggestion.
+    // Only finite watches without a `done` route should prompt a pause suggestion when settled;
+    // ongoing scanners (no end date) are tagged `ongoing` so Pulse never offers to pause them.
     const end = untilTime(r.until);
-    const running = `running${end === undefined ? ", no end date" : end > now.getTime() ? ` until ${r.until}` : `, past its end ${r.until}`}; ` +
-      (routesToDone(r) ? "ends itself when found" : "no done route");
+    const done = routesToDone(r);
+    const running = end === undefined
+      ? (done ? "running; stops automatically when found" : "running, ongoing")
+      : end > now.getTime()
+        ? `running until ${r.until}; ${done ? "stops automatically when found" : "keeps running until then"}`
+        : `running, past its end ${r.until}`;
     const tag = ended === "expired" ? ` (ended on ${r.until})` : r.enabled ? ` (${running})` : " (paused)";
-    return [`[sprout "${r.name.replace(/["\n]/g, " ")}"]${tag} last run ${local(runs[0]?.startedAt)}`,
-      ...(lines.length > 0 ? lines : ["- no runs yet"])].join("\n");
+    const purpose = r.description?.trim() ? `purpose: ${clip(r.description, 200)}` : undefined;
+    return [
+      `[sprout "${r.name.replace(/["\n]/g, " ")}"]${tag} last run ${local(runs[0]?.startedAt)}`,
+      ...(purpose ? [purpose] : []),
+      ...(lines.length > 0 ? lines : ["- no runs yet"]),
+    ].join("\n");
   }).join("\n\n") || "(no sprouts feed you yet)";
 }
 
