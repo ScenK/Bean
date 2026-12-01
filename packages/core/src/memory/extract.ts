@@ -15,7 +15,8 @@ const EPISODE_INSTRUCTIONS =
   "reason (kind decision) — when the conversation reports a decision made earlier and says when, " +
   "write that date into the text, and never invent one; something that happened " +
   "and mattered to your owner, with how they felt about it — a milestone, a win, a frustration " +
-  "(kind moment); plans, commitments and deadlines with their date (kind plan); and durable " +
+  "(kind moment); a standalone commitment, deadline or event days or more ahead, with its date, " +
+  "that no reminder or Seed already tracks (kind plan); and durable " +
   "facts about people and projects (no kind). Read the whole exchange before judging a line: a bare \"OK\" matters only " +
   "through what it answers, so say who proposed, who agreed and who merely reported. " +
   "When your owner corrects what you or an agent did, the memory is the general rule to follow " +
@@ -26,7 +27,10 @@ const EPISODE_INSTRUCTIONS =
   "never restate it as a general preference about how they like things. " +
   "Not worth keeping: requests for the task at hand, questions, acknowledgements with nothing " +
   "behind them, status that will be stale in a day, small talk, and anything already in the " +
-  "existing memory list. Most conversations yield nothing — then call no tools. " +
+  "existing memory list. Never save a reminder, a todo item, a ticket or test follow-up, or a " +
+  "task for today, and nothing a reminder or Seed already tracks — Bean lines like \"[reminder " +
+  "set …]\" or \"[seed planted …]\" mean it is tracked — but still keep a durable preference, " +
+  "decision or fact said in the same message. Most conversations yield nothing — then call no tools. " +
   "Call the remember tool once per memory. Write `text` in your own words as one self-contained " +
   "sentence that someone who never saw this conversation understands: name the people and " +
   "things, no \"it\" or \"that\", and turn \"tomorrow\" or \"Friday\" into an absolute date. Use " +

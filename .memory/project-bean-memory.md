@@ -54,7 +54,7 @@ see `db.ts`'s `migrateFromFiles`.
   `category` (byte-stable); the existing category list rides as framed user-role data
   (`categoriesBlock` — next to `existingBlock` in extraction, appended to converse's recall via
   `memoryCategories`), never the spec or a system message. Only owner paths keep it: desktop
-  extraction + remember (`categorize: true`), owner-DM `captureDm` + remember. Member DMs,
+  extraction + remember (`categorize: true`), owner-DM episodes (`dm-episodes.ts`) + remember. Member DMs,
   channels and channel capture drop whatever the model gave. Quote validation covers `text`
   only, so a Chinese fact with an English category passes; `sanitizeCategory` normalizes it.
 - **Context label (#856, legacy):** `memories.context` is no longer written — episode text is
