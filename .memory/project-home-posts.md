@@ -142,6 +142,7 @@ unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor con
   replacement without `home` keeps the saved one. Only the owner's draft in their own 1:1 may set
   `home` (#1070, `draftHome` in `bot.ts`, checked at proposal and again at Save via the tap's
   `direct`); every other chat draft loses `home` *and* any owner-DM chat sink, since that folds into
-  Home on save (#1068). `propose_routine` parses JSON, so a draft can carry either. The builder brief can't set Home (`cleanSinks` drops it); turn it on in the editor.
+  Home on save (#1068). `propose_routine` parses JSON, so a draft can carry either. The builder brief can't set Home (`cleanSinks` drops it) or a targetless chat sink (dropped, and
+  `parseBrief` adds a `sinks` question); its "Let <name> watch" chip sets `feedBrain` instead (#1223).
 - Named in the builder review (`destinations()`), the run card's "results go to"
   (`sprout-trigger.ts`) and the editor footer (as a brief target unless the sprout is stepless). e2e: `routine-sinks.e2e.ts`.

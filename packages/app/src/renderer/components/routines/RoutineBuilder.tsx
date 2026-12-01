@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type {
   AvailableModel, CliName, Project, Routine, RoutineBrief, RoutineSinks, RoutineStep, Skill, WatchItem,
 } from "@bean/core";
-import type { RoutineStateView, SinkRecipients, RoutineBuildView } from "@bean/host";
+import type { RoutineStateView, RoutineBuildView } from "@bean/host";
 import { ROUTINE_EXAMPLES, exampleRoutine } from "@bean/core/routine-examples";
 import { StepsEditor } from "./StepsEditor.js";
 import { remapStepMissing, stepProblemsText, withStepIds } from "./step-ids.js";
@@ -65,6 +65,7 @@ export function DescribePane(props: CatalogProps & {
   onOpenEditor: (routine: Routine) => void;
   onDrafting: (drafting: boolean) => void;
 }) {
+  const beanName = usePersonaName();
   const [sentence, setSentence] = useState("");
   const [brief, setBrief] = useState<RoutineBrief | undefined>(props.initial && withIds(props.initial));
   const [tools, setTools] = useState<string[]>([]);
@@ -105,7 +106,9 @@ export function DescribePane(props: CatalogProps & {
       : brief.trigger === "schedule" && !brief.cron?.trim() ? "set a schedule"
       : !(brief.trigger === "watch" && brief.notifyOnly) && brief.steps.some((s) => !(s.kind === "command" ? s.command : s.instruction).trim()) ? "every step needs an instruction"
       : !(brief.trigger === "watch" && brief.notifyOnly) && brief.steps.length === 0 ? "add a step, or choose Just notify me"
-      : brief.trigger === "watch" && brief.notifyOnly && !brief.sinks.chatops?.length && !brief.sinks.note && !brief.sinks.notify
+      : brief.sinks.chatops?.some((c) => !c.alias && !c.channel?.trim())
+        ? `enter the ${brief.sinks.chatops.some((c) => c.transport === "discord" && !c.alias && !c.channel?.trim()) ? "Discord channel" : "Teams conversation"} id, or turn it off`
+      : brief.trigger === "watch" && brief.notifyOnly && !brief.sinks.chatops?.length && !brief.sinks.note && !brief.sinks.notify && !brief.feedBrain
         ? "pick where to send new items — a notify-only watch with no destination tells no one"
       : "";
     if (problem) { setError(problem); return; }
@@ -114,6 +117,7 @@ export function DescribePane(props: CatalogProps & {
       props.onOpenEditor({
         name: brief.name, ...(brief.description ? { description: brief.description } : {}),
         enabled: true, cron: brief.cron ?? "0 8 * * *", steps: brief.steps, sinks: brief.sinks,
+        ...(brief.feedBrain ? { feedBrain: true } : {}),
       });
       return;
     }
@@ -128,8 +132,14 @@ export function DescribePane(props: CatalogProps & {
     }
   };
 
-  const setSink = (key: "discord" | "teams" | "note" | "notify", on: boolean): void => {
+  const setSink = (key: "feedBrain" | "discord" | "teams" | "note" | "notify", on: boolean): void => {
     if (!brief) return;
+    if (key === "feedBrain") {
+      // patch() merges, so dropping the key needs the rest spread; picking it answers "sinks" too.
+      const { feedBrain: _f, ...rest } = brief;
+      setBrief({ ...rest, ...(on ? { feedBrain: true } : {}), missing: brief.missing.filter((m) => m.field !== "sinks" && !m.field.startsWith("sinks.")) });
+      return;
+    }
     const sinks: RoutineSinks = { ...brief.sinks };
     if (key === "note" || key === "notify") {
       if (on) sinks[key] = true; else delete sinks[key];
@@ -141,7 +151,7 @@ export function DescribePane(props: CatalogProps & {
     patch({ sinks }, ["sinks"]);
   };
   const hasChatops = (t: "discord" | "teams"): boolean => Boolean(brief?.sinks.chatops?.some((c) => c.transport === t));
-  // Blank = DM (the default); a value targets that discord channel / teams conversation id.
+  // Blank = not set yet: Build asks for it (a sprout never DMs you — that's "Let <Bean> watch", #1221).
   const setChannel = (t: "discord" | "teams", value: string): void => {
     if (!brief) return;
     const channel = value.trim();
@@ -303,6 +313,7 @@ export function DescribePane(props: CatalogProps & {
               <span class="bean-rb-label">Send to</span>
               <div class="bean-rb-field bean-rb-field--wrap">
                 {([
+                  ["feedBrain", `Let ${beanName} watch`, brief.feedBrain === true],
                   ["discord", "Discord", hasChatops("discord")],
                   ["teams", "Teams", hasChatops("teams")],
                   ["note", "Save as note", brief.sinks.note === true],
@@ -320,7 +331,8 @@ export function DescribePane(props: CatalogProps & {
                 <div class="bean-rb-field">
                   <input
                     class="bean-input bean-input--boxed bean-rb-grow"
-                    placeholder={c.transport === "discord" ? "channel id — blank to DM you" : "conversation id — blank to DM you"}
+                    aria-label={c.transport === "discord" ? "Discord channel id" : "Teams conversation id"}
+                    placeholder={c.transport === "discord" ? "channel id" : "conversation id"}
                     value={c.channel ?? ""}
                     onInput={(e) => setChannel(c.transport, (e.target as HTMLInputElement).value)}
                   />
@@ -499,7 +511,6 @@ export function ReviewPane(props: {
   const beanName = usePersonaName();
   const [preview, setPreview] = useState<{ items?: WatchItem[]; error?: string }>({});
   const [queueExisting, setQueueExisting] = useState(false);
-  const [recipients, setRecipients] = useState<SinkRecipients | undefined>(undefined);
   const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState("");
   const watch = routine.watch!;
@@ -510,7 +521,6 @@ export function ReviewPane(props: {
     void window.bean.routinesPreviewWatch(watch)
       .then((items) => setPreview({ items }))
       .catch((e) => setPreview({ error: ipcErrorMessage(e) ?? "couldn't check the source" }));
-    void window.bean.routinesSinkRecipients().then(setRecipients).catch(() => setRecipients(undefined));
   }, [routine.name, JSON.stringify(watch)]);
 
   const enable = async (): Promise<void> => {
@@ -531,7 +541,7 @@ export function ReviewPane(props: {
 
   const every = watch.everyMinutes ?? 15;
   const items = preview.items ?? [];
-  const dest = destinations(routine.sinks, recipients, beanName);
+  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName);
   const stepProblems = stepProblemsText(routine.steps, props.clis, props.models, props.disabledSkills);
 
   return (
@@ -613,7 +623,7 @@ export function ReviewPane(props: {
         <div class="bean-field-label">4 · SENDS TO</div>
         <ul class="bean-rb-dest">
           {dest.on.map((d) => <li key={d} class="bean-rb-dest-on">{d}</li>)}
-          {dest.on.length === 0 ? <li class="bean-rb-dest-on">Dashboard only — open in editor to turn on &ldquo;Let {beanName} watch what this finds&rdquo; for Seeds &amp; check-ins</li> : null}
+          {dest.on.length === 0 ? <li class="bean-rb-dest-on">Dashboard only — full runs stay there</li> : null}
           {dest.off.length > 0 ? <li class="bean-rb-dest-off">{dest.off.join(" · ")}</li> : null}
         </ul>
       </div>

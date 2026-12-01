@@ -22,6 +22,8 @@ export interface RoutineBrief {
   notifyOnly?: boolean;
   steps: RoutineStep[];
   sinks: RoutineSinks;
+  /** Feed Bean's proactive brain (Seeds & check-ins on Home) — the personal "tell me" destination. */
+  feedBrain?: boolean;
   /** Fields the sentence didn't pin down, each with a plain question for the user. */
   missing: { field: string; question: string }[];
   builder?: { cli?: CliName; model?: string };
@@ -53,7 +55,8 @@ export function briefMessages(sentence: string, ctx: BriefContext, previous?: Ro
  "steps": [{"kind": "delegate", "skill": "<skill name>", "project": "<project path>", "cli"?: "claude" | "codex" | "opencode" | "agy", "instruction": "..."} | {"kind": "chat", "skill": "<optional>", "instruction": "..."} | {"kind": "command", "command": "shell check, e.g. pnpm test", "project"?: "<project path>"}],
    every step may also carry "id": "kebab-case", "gate": {"onFail": "stop" | {"goto": "<step id>", "maxRounds"?: 1-5}}, "next": "<later step id>" | "end",
    or instead of gate/next, "route": {"paths": [{"when": "kebab-label", "goto": "<later step id>" | "end" | "quiet" | "done"}, ...], "otherwise"?: "<later step id>" | "end" | "quiet" | "done"} ("quiet" ends the run ok and delivers nothing — for "nothing worth saying"; "done" delivers the run, then turns the sprout off — for "the thing it watches for happened"),
- "sinks": {"chatops": [{"transport": "discord" | "teams", "channel"?: "id"}], "note": true, "notify": true},
+ "sinks": {"chatops": [{"transport": "discord" | "teams", "channel": "id"}], "note": true, "notify": true},
+ "feedBrain": true,
  "missing": [{"field": "steps.0.project" | "sinks" | "source" | "cron" | ..., "question": "plain question"}]}`,
     "Rules:",
     "- trigger is \"watch\" when the user wants something to happen when something new appears (a new video, post, PR, ticket, assignment); \"schedule\" for a fixed time.",
@@ -65,7 +68,8 @@ export function briefMessages(sentence: string, ctx: BriefContext, previous?: Ro
     "- Gates: when the user says to stop, loop back, or branch on a step's result, give that step a gate. \"stop if it fails\" = {\"onFail\": \"stop\"}; \"loop back to X up to N times\" = {\"onFail\": {\"goto\": \"<X's id>\", \"maxRounds\": N}} (an earlier step); a goto to a later step is a branch. \"next\": \"end\" ends the run after that step on success. Give a step an id only when an edge points at it, and point edges only at ids in this brief. No gates unless the user asked for that control flow.",
     "- Routes: when the user picks between paths by what a step finds (\"if it's X do A, if it's Y do B, otherwise …\"), give that deciding step a route — at least 2 paths, one per case, each \"when\" a short kebab-case label (never pass/fail) and \"goto\" the id of that path's first step; \"otherwise\" covers everything else (\"end\" to stop). Write the criteria for each label into the deciding step's instruction. Lay each path's steps out after the deciding step; a path that rejoins a shared later step sets \"next\" on its last step to that step's id. Every path that doesn't rejoin, including the last one, ends explicitly: \"goto\": \"end\", or \"next\": \"end\" on its last step. A route step has no gate or next. No routes unless the user described choices.",
     "- Pick a step skill only from the skill list; for a delegate step set project only when the user named one from the project list. For scanning or triaging the user's email/inbox, use a schedule trigger with a delegate step using the \"email-triage\" skill (if listed) and a route {\"paths\": [{\"when\": \"report\", \"goto\": \"end\"}, {\"when\": \"nothing\", \"goto\": \"quiet\"}]}.",
-    "- Destinations: only include sinks the user explicitly asked for (note, notify, or a specific Discord/Teams channel id). Leave sinks empty when the user wants Bean to watch and check in via Home (the user enables Bean's Seeds/check-ins in the editor; full runs stay in Dashboard).",
+    "- Destinations: \"feedBrain\": true is the user's own channel — set it for personal \"tell me\" / \"keep an eye on\" / monitoring requests (Bean plants Seeds and checks in via Home and the user's DMs; full runs stay in Dashboard), with sinks {} unless they also asked for a note or a desktop notification. Leave feedBrain out for work/project sprouts. Add a Discord/Teams sink only for posting to others, and always with its channel id; when the user asked for Discord/Teams but gave no channel, leave that sink out and add a missing entry for \"sinks\" asking which channel.",
+    "- Monitoring routes: for ongoing monitoring (\"keep an eye on\", \"follow updates on\"), the deciding step routes {\"paths\": [{\"when\": \"update\", \"goto\": \"end\"}, {\"when\": \"nothing\", \"goto\": \"quiet\"}]} (or \"report\" for \"update\") so it keeps running; for a one-off commitment (\"tell me when X happens\"), {\"paths\": [{\"when\": \"found\", \"goto\": \"done\"}, {\"when\": \"nothing\", \"goto\": \"quiet\"}]} so it turns itself off once X happened.",
     "- missing: only what the sentence truly leaves open. Leave a field out rather than invent it.",
     `Installed CLIs: ${ctx.tools.join(", ") || "none detected"}.`,
     `Coding agents: ${ctx.clis.join(", ") || "none"}.`,
@@ -136,6 +140,19 @@ function cleanEdges(s: Record<string, unknown>): Pick<RoutineStep, "gate" | "nex
   return { ...edges, gate: { onFail: { goto, ...rounds } } };
 }
 
+/** Chat transports the model asked for without a channel or destination name — cleanSinks drops
+ * them, so the brief asks instead. */
+function targetlessChatops(v: unknown): ("discord" | "teams")[] {
+  const raw = (typeof v === "object" && v !== null ? (v as Record<string, unknown>).chatops : undefined);
+  const out = new Set<"discord" | "teams">();
+  for (const c of Array.isArray(raw) ? raw as (Record<string, unknown> | null)[] : []) {
+    const t = c?.transport;
+    const target = [c?.alias, c?.channel].some((x) => typeof x === "string" && x.trim() !== "");
+    if ((t === "discord" || t === "teams") && !target) out.add(t);
+  }
+  return [...out];
+}
+
 function cleanSinks(v: unknown): RoutineSinks {
   if (typeof v !== "object" || v === null) return {};
   const s = v as Record<string, unknown>;
@@ -202,6 +219,13 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
   const sourceKind = b.sourceKind === "feed" || b.sourceKind === "command" ? b.sourceKind
     : source && /^https?:\/\//i.test(source) ? "feed" : "command";
   const notifyOnly = trigger === "watch" && (b.notifyOnly === true || steps.length === 0);
+  const sinks = cleanSinks(b.sinks);
+  // A Discord/Teams ask with no target is dropped (never a DM to the owner, #1221): ask for the channel.
+  const targetless = targetlessChatops(b.sinks).filter((t) => !sinks.chatops?.some((c) => c.transport === t));
+  if (targetless.length > 0 && !missing.some((m) => m.field === "sinks")) {
+    const where = targetless.map((t) => (t === "discord" ? "Discord channel" : "Teams conversation")).join(" or ");
+    missing.push({ field: "sinks", question: `Which ${where} should it post to?` });
+  }
   return {
     name,
     ...(str(b.description) && b.description.trim() ? { description: b.description.trim() } : {}),
@@ -215,7 +239,8 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
       notifyOnly,
     } : {}),
     steps: notifyOnly ? [] : steps,
-    sinks: cleanSinks(b.sinks),
+    sinks,
+    ...(b.feedBrain === true ? { feedBrain: true } : {}),
     missing,
   };
 }
@@ -234,6 +259,7 @@ export function briefToRoutine(brief: RoutineBrief, watch?: RoutineWatch, steps?
     ...(watch && finalSteps.length > 0 ? { todoDriven: true } : {}),
     steps: finalSteps,
     sinks: brief.sinks,
+    ...(brief.feedBrain ? { feedBrain: true } : {}),
   };
 }
 
@@ -264,7 +290,7 @@ function lastJsonFence(raw: string): Record<string, unknown> | undefined {
 }
 
 /** The build agent's output contract: the LAST fenced ```json block of its final message,
- * `{ routine, skills? }` or `{ routine, testError }`. The brief's name/sinks override the
+ * `{ routine, skills? }` or `{ routine, testError }`. The brief's name/sinks/feedBrain override the
  * agent's; the result is validated like any saved routine. */
 export function parseBuildResult(text: string, brief: RoutineBrief): BuildResult {
   const parsed = lastJsonFence(text);

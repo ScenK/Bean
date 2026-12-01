@@ -1359,34 +1359,7 @@ export function RoutinesPanel() {
               {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
             </div>
           ) : null}
-          {draft.sinks.home !== undefined ? (
-            <div class="bean-routines-sink-row">
-              <span>Home post (retired)</span>
-              <button
-                type="button"
-                class="bean-skills-delete-link"
-                aria-label="Remove the Home sink"
-                title="Remove"
-                onClick={() => { const { home: _h, ...rest } = draft.sinks; setDraft({ ...draft, sinks: rest }); }}
-              >×</button>
-            </div>
-          ) : null}
-          <label class="bean-routines-sink-row">
-            <input
-              type="checkbox"
-              checked={draft.sinks.note === true}
-              onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, note: (e.target as HTMLInputElement).checked || undefined } })}
-            />
-            Save digest as a note
-          </label>
-          <label class="bean-routines-sink-row">
-            <input
-              type="checkbox"
-              checked={draft.sinks.notify === true}
-              onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, notify: (e.target as HTMLInputElement).checked || undefined } })}
-            />
-            Send a desktop notification
-          </label>
+          <div class="bean-routines-sink-heading">For you</div>
           {/* One Home relationship: feed Bean's proactive brain (Seeds & check-ins), never raw sprout broadcasts. */}
           <label class="bean-routines-sink-row bean-routines-feed-brain">
             <input
@@ -1411,6 +1384,35 @@ export function RoutinesPanel() {
                 : `Check-ins go to your chat with ${beanName}. Full runs stay in Dashboard.`}
             </div>
           ) : null}
+          <label class="bean-routines-sink-row">
+            <input
+              type="checkbox"
+              checked={draft.sinks.note === true}
+              onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, note: (e.target as HTMLInputElement).checked || undefined } })}
+            />
+            Save digest as a note
+          </label>
+          <label class="bean-routines-sink-row">
+            <input
+              type="checkbox"
+              checked={draft.sinks.notify === true}
+              onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, notify: (e.target as HTMLInputElement).checked || undefined } })}
+            />
+            Send a desktop notification
+          </label>
+          {draft.sinks.home !== undefined ? (
+            <div class="bean-routines-sink-row">
+              <span>Home post (retired)</span>
+              <button
+                type="button"
+                class="bean-skills-delete-link"
+                aria-label="Remove the Home sink"
+                title="Remove"
+                onClick={() => { const { home: _h, ...rest } = draft.sinks; setDraft({ ...draft, sinks: rest }); }}
+              >×</button>
+            </div>
+          ) : null}
+          <div class="bean-routines-sink-heading">Post to others</div>
           {(["discord", "teams"] as const).map((transport) => {
             const label = transport === "discord" ? "Discord" : "Teams";
             const room = transport === "discord" ? "channel" : "conversation";
@@ -1433,11 +1435,11 @@ export function RoutinesPanel() {
                   </div>
                 ) : c.user !== undefined ? (
                   <div key={i} class="bean-routines-sink-row bean-routines-sink-suboption">
-                    <span>DM to user {c.user}</span>
+                    <span>{label} member DM ({c.user})</span>
                     <button
                       type="button"
                       class="bean-skills-delete-link"
-                      aria-label={`Remove ${label} DM to user ${c.user}`}
+                      aria-label={`Remove ${label} member DM ${c.user}`}
                       title="Remove"
                       onClick={() => setChatops(all.filter((_, j) => j !== i))}
                     >×</button>
