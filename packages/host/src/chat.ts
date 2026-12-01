@@ -2,7 +2,7 @@ import {
   converse, checkPdfAttachment, isArchived, setSproutEnabledTool, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
   checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
-  type ActiveAgentSession, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
+  type ActiveAgentSession, type SproutExtendResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
@@ -80,7 +80,11 @@ export interface ChatHandlerDeps {
   remindersFile?: string;
   /** The save behind set_sprout_enabled (#1234) for this chat (mount): Home only (the host's
    * `routines.save`, in the scheduler's per-sprout lane); offered on typed turns, needs `loadRoutines`. */
-  sproutSwitch?: (mountId: string | undefined) => ((r: Routine) => Promise<void>) | undefined;
+  sproutSwitch?: (mountId: string | undefined) => {
+    save: (r: Routine) => Promise<void>;
+    /** A later end date (#1236): the host's `routines.extend`. */
+    extend: (name: string, until: string) => Promise<SproutExtendResult>;
+  } | undefined;
   /** Mirrors a Home turn newly on the main log into every reachable owner DM (#1186): core
    * `sinkRecipients` (0 / absent = not reachable) and this core's own outbox. */
   mirror?: HomeMirror;
@@ -201,8 +205,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
-    const saveSprout = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
-    const switchTool = saveSprout && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, save: saveSprout }) : undefined;
+    const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
+    const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
     const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
       ...t,
       run: async (args, ctx) => {
@@ -217,6 +221,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         if (t.spec.name === "cancel_reminder" && cancelled) tracked?.push(`[reminder cancelled: ${cancelled}]`);
         const switched = /^(Paused|Resumed) "([^"]*)"/.exec(out);
         if (t.spec.name === "set_sprout_enabled" && switched) tracked?.push(`[sprout ${switched[1]!.toLowerCase()}: ${switched[2]}]`);
+        const extended = /^Extended "([^"]*)"/.exec(out)?.[1];
+        if (t.spec.name === "set_sprout_enabled" && extended) tracked?.push(`[sprout extended: ${extended} → ${(args as { until?: string }).until}]`);
         return out;
       },
     });

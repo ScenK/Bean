@@ -608,7 +608,7 @@ function proposeRoutineTool(a: RoutineAuthoring, toggle = false): ToolSpec {
       (live.length > 0 ? `Existing sprouts: ${live.join(", ")}. ` : "") +
       (live.length > 0
         ? "Never call this tool just to switch an existing sprout on or off. " +
-          (toggle ? "To pause or resume one, call set_sprout_enabled. "
+          (toggle ? "To pause, resume or extend one (a later end date), call set_sprout_enabled. "
             : desktop ? "Tell the owner to ask you in Home to pause or resume it. "
             : "Tell the owner to send `disable <exact name>` or `enable <exact name>` here, using the name as listed. ")
         : "") +

@@ -19,10 +19,10 @@ import {
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
 import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
-import { setSproutEnabled, setSproutEnabledTool } from "../sprout-switch.js";
+import { setSproutEnabled, setSproutEnabledTool, type SproutExtendResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
-import type { SproutTriggerClient } from "./sprout-bridge.js";
+import type { SproutExtendClient, SproutTriggerClient } from "./sprout-bridge.js";
 import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
 import { CARD_LEAD, cardRecord, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
@@ -339,6 +339,10 @@ export interface TeamsBotDeps {
     /** Settings' proactivity, read per card so a feedBrain draft can say check-ins are off (#1222). */
     proactivity?: () => Promise<Proactivity | undefined>;
     proposals: RoutineProposalStore;
+    /** A later end date for one of the owner's sprouts from their 1:1 (#1236): the scheduler host
+     * commits it over the sprout bridge (`parentSproutExtend`, fails closed when unreachable). Absent =
+     * refused, "set a later end date in Home". */
+    extend?: SproutExtendClient;
     /** Run or check a sprout now (#636) — where this process owns the scheduler (headless
      * Discord) or asks the app that spawned it over IPC (#637, `parentSproutTrigger`). `trigger`
      * answers at admission; the scheduler host records the dispatch and posts the finish reply to
@@ -2863,8 +2867,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           return out;
         });
         // Pause/resume by asking (#1234): the owner's own 1:1 only, like plant_seed — never a channel or a member.
+        // A later end date (#1236) goes to the scheduler host over the sprout bridge, never a file write here.
+        const extendClient = deps.routines?.extend;
+        const extend = extendClient && (async (name: string, until: string): Promise<SproutExtendResult> => {
+          const out = await extendClient(name, until, { actor: msg.fromId });
+          if (out.status === "extended") seedLines.push(`[sprout extended: ${out.name} → ${out.until}]`);
+          return out;
+        });
         const switchTool = ownerDm && deps.routines
-          ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save })
+          ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save, ...(extend ? { extend } : {}) })
           : undefined;
         const result = await converse({
           ...converseBase,
