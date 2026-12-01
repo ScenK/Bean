@@ -187,7 +187,9 @@ const PULSE_SYSTEM = [
   "or update a seed only while an RSVP or conflict decision is open — never for a routine meeting.",
   "For every timed event a NEW run reports starting within the next 24 hours, add an events entry",
   "(copy the times with their offset and the participation status the run gives; status cancelled for a",
-  "cancelled one; omit events you can't time). Bean's tracked schedule below is reminded separately:",
+  "cancelled one; omit events you can't time). All-day items (deadlines, payments) belong in the overview",
+  "but never in events. If no NEW run read the calendar, the schedule is unknown, not empty — never say",
+  "there is nothing scheduled. Bean's tracked schedule below is reminded separately:",
   "don't restate a block already reminded, and fold a block starting within 15 minutes into a check-in.",
 ].join("\n");
 
