@@ -192,6 +192,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
         ...(choice.effort ? { effort: choice.effort } : {}),
         ...(browser ? { browser: true } : {}),
         ...(opts.resume ? { resume: opts.resume, strictResume: true } : {}),
+        fileLinks: true, // desktop chat renders file:/// links as previews
       },
       {
         onOutput: (line) => emit({ taskId, type: "output", line }),

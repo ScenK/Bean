@@ -77,6 +77,7 @@ describe("createLiveTasks", () => {
     await h.live.start(B, { agent: "claude", projectPath: "/proj", ask: "go" });
     expect(h.reqs.map((r) => [r.cli, r.model])).toEqual([...picks, ["claude", undefined]]);
     expect(h.reqs.at(-1)).not.toHaveProperty("model");
+    expect(h.reqs.every((r) => r.fileLinks === true)).toBe(true); // desktop chat → file:// link rule
   });
 
   it("rejects a non-string, unknown, dash-led or other-CLI model without spawning", async () => {
@@ -115,8 +116,8 @@ describe("createLiveTasks", () => {
     expect(await h.live.start(B, { agent: "agy", projectPath: "/proj", ask: "go", model: "gemini-4-neon", effort: "xhigh" }))
       .toMatchObject({ sessionId: "s2" });
     expect(h.reqs).toEqual([
-      { cli: "claude", projectPath: "/proj", prompt: "go", model: "haiku", effort: "high" },
-      { cli: "agy", projectPath: "/proj", prompt: "go", model: "gemini-4-neon-xhigh" },
+      { cli: "claude", projectPath: "/proj", prompt: "go", model: "haiku", effort: "high", fileLinks: true },
+      { cli: "agy", projectPath: "/proj", prompt: "go", model: "gemini-4-neon-xhigh", fileLinks: true },
     ]);
   });
 
@@ -124,7 +125,7 @@ describe("createLiveTasks", () => {
     const h = harness();
     const res = await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "fix the bug" });
     expect(res).toEqual({ sessionId: "s1", handedOver: 0 });
-    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: "/proj", prompt: "fix the bug" });
+    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: "/proj", prompt: "fix the bug", fileLinks: true });
     expect(h.events[0]).toEqual({ e: { type: "started", sessionId: "s1", agent: "claude", mountId: "m1", seq: 1, projectPath: "/proj", handedOver: 0 } });
 
     h.cbs[0]!.onOutput("reading files");
@@ -288,7 +289,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const r = resumable();
     const h = harness({ findResumable: r.find });
     expect(h.live.resume(A, "sess-1")).toEqual({ sessionId: "s1", agent: "claude", projectPath: r.proj });
-    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: r.proj, prompt: "", resume: "sess-1" });
+    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: r.proj, prompt: "", resume: "sess-1", fileLinks: true });
     expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: r.proj, handedOver: 0 });
   });
 
@@ -299,7 +300,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const find = (id: string) => findDelegateRun(file, id, undefined, "desktop");
     const offered = harness({ findResumable: find, modelOffered: (cli, m) => cli === "claude" && m === "opus" });
     expect(offered.live.resume(A, "sess-m")).toMatchObject({ model: "opus" }); // the chat header names it
-    expect(offered.reqs[0]).toEqual({ cli: "claude", projectPath: proj, prompt: "", model: "opus", resume: "sess-m" });
+    expect(offered.reqs[0]).toEqual({ cli: "claude", projectPath: proj, prompt: "", model: "opus", resume: "sess-m", fileLinks: true });
     const dropped = harness({ findResumable: find, modelOffered: () => false });
     expect(dropped.live.resume(A, "sess-m")).not.toHaveProperty("model");
     expect(dropped.reqs[0]).not.toHaveProperty("model");

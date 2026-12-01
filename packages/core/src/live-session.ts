@@ -31,6 +31,8 @@ export interface LiveSessionRequest {
   effort?: string;
   /** Session id to continue (claude `--resume`, codex `exec resume`, opencode `--session`, agy `--conversation`). Only pass an id Bean recorded in delegate_runs. */
   resume?: string;
+  /** Desktop chat only: ask for clickable `file:///` links (FILE_LINKS_INSTRUCTION). */
+  fileLinks?: boolean;
 }
 
 /** A resumed session the host rejected (expired or removed id) — claude exits before
@@ -274,7 +276,7 @@ export function startLiveSession(
       settle(new Error(`claude exited with ${reason}${tail ? ` - ${tail}` : ""}`));
     });
 
-    c.stdin?.write(userTurnLine(withCliRules(text, "live")));
+    c.stdin?.write(userTurnLine(withCliRules(text, "live", { fileLinks: req.fileLinks })));
     turnActive = true;
   };
 

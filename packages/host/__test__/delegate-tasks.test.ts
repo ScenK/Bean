@@ -78,6 +78,7 @@ describe("createDelegateTasks", () => {
     await tasks.start({ projectPath: "", prompt: "go", instruction: "do it" });
     await tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
     expect(reqs.map((r) => r.projectPath)).toEqual(["/home/.bean/workspace", "/p"]);
+    expect(reqs.every((r) => r.fileLinks === true)).toBe(true); // desktop chat → file:// link rule
     expect(sent[0]).toMatchObject({ type: "started", projectPath: "/home/.bean/workspace" });
   });
 
@@ -138,6 +139,7 @@ describe("createDelegateTasks", () => {
       projectPath: "/p",
       prompt: "go",
       model: "gpt-5.6-sol",
+      fileLinks: true,
     }]);
   });
 
@@ -162,7 +164,7 @@ describe("createDelegateTasks", () => {
     const h = harness({ cli: "opencode" });
     const id = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
     expect(id).toBe("task-1");
-    expect(h.req()).toEqual({ cli: "opencode", projectPath: "/p", prompt: "go" });
+    expect(h.req()).toEqual({ cli: "opencode", projectPath: "/p", prompt: "go", fileLinks: true });
     expect(h.sent).toEqual([{ taskId: "task-1", type: "started", projectPath: "/p", instruction: "do it" }]);
   });
 

@@ -6,7 +6,7 @@ to `terminalOpenLink`, paths to `chatOpenPath`. The printed text is untrusted mo
 
 - **All validation is in main/host** (`host/src/chat-file-preview.ts` `parseChatFileRef`, wrapped by `app/src/chat-open-path.ts`):
   sender must own the mount, length cap, no control chars, local `file:///` / `file://localhost/` only (non-local `file://host/...`
-  and all other URI schemes refused), `~/` only, `:line[:col]` and `#Lstart[-Lend]` parsed/stripped, missing = no-op.
+  and all other URI schemes refused), `~/` only, `:line[:col]`, `:start-end` and `#Lstart[-Lend]` parsed/stripped, missing = no-op.
   The renderer never supplies a working directory — a relative path resolves only against
   the host's `liveProjectOf(mount)` (`host/src/live-tasks.ts` `projectOf`) (kept past the session, cleared on release,
   disabled once one chat ran sessions in two projects).
@@ -22,3 +22,6 @@ to `terminalOpenLink`, paths to `chatOpenPath`. The printed text is untrusted mo
 - A non-http(s) `<a href>` anywhere never navigates (`Markdown.tsx` prevents default and `main.ts`'s `will-navigate`
   blocks any URL other than `contents.getURL()`); in chat/preview, plain click on local `file:///` previews via
   `chatPreviewFile`, Cmd+click routes to `chatOpenPath`.
+- **Desktop CLIs are asked for `file:///` links** (#1224): `withCliRules(…, { fileLinks: true })`
+  (`FILE_LINKS_INSTRUCTION`) is set only by the host's desktop `live-tasks.ts` and `delegate-tasks.ts`;
+  chatops and routines leave it off — a phone can't open the host's `file://` URL.

@@ -117,7 +117,7 @@ export function startTurnLiveSession(
     armIdle();
     turns++;
     const first = turns === 1;
-    const prompt = first ? withCliRules(text, "live") : text;
+    const prompt = first ? withCliRules(text, "live", { fileLinks: req.fileLinks }) : text;
     const startedAt = now();
     let sawSession = false;
     let mismatch = false;

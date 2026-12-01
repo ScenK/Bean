@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import {
-  AGENT_RULES, REPO_PRECEDENCE, BEAN_GIT_IDENTITY, gitTrailerInstruction, setBeanGitIdentity, FAILED_SENTINEL_INSTRUCTION, withCliRules,
+  AGENT_RULES, REPO_PRECEDENCE, BEAN_GIT_IDENTITY, gitTrailerInstruction, setBeanGitIdentity, FAILED_SENTINEL_INSTRUCTION, FILE_LINKS_INSTRUCTION, withCliRules,
 } from "../src/agent-rules.js";
 import { makeOpenAIConverseWithClient } from "../src/openai-chat.js";
 
@@ -9,6 +9,15 @@ test("withCliRules appends rules, precedence, trailer, then the sentinel for del
   expect(withCliRules("do it", "delegate")).toBe(`do it${rules}${FAILED_SENTINEL_INSTRUCTION}`);
   expect(withCliRules("do it", "live")).toBe(`do it${rules}`);
   expect(withCliRules("do it", "live")).not.toContain("FAILED:");
+});
+
+test("withCliRules asks for file:// links only when fileLinks is set (desktop chat)", () => {
+  const rules = `\n\n${AGENT_RULES}\n\n${REPO_PRECEDENCE}${gitTrailerInstruction()}`;
+  expect(withCliRules("do it", "live", { fileLinks: true })).toBe(`do it${rules}${FILE_LINKS_INSTRUCTION}`);
+  expect(withCliRules("do it", "delegate", { fileLinks: true })).toBe(`do it${rules}${FAILED_SENTINEL_INSTRUCTION}${FILE_LINKS_INSTRUCTION}`);
+  expect(withCliRules("do it", "live")).not.toContain("file://");
+  expect(withCliRules("do it", "delegate", { fileLinks: false })).not.toContain("file://");
+  expect(FILE_LINKS_INSTRUCTION).toContain("(file:///abs/path/pulse.ts#L179-L181)");
 });
 
 test("the moved trailer and sentinel stay byte-identical", () => {
