@@ -9,7 +9,7 @@ export type LinkKind = "url" | "path";
 export interface LinkToken { start: number; end: number; kind: LinkKind; value: string }
 
 const URL_RE = /^https?:\/\/[^\s<>"'`]+$/i;
-const LINE = "(?::\\d+(?::\\d+)?)?";
+const LINE = "(?::\\d+(?:-\\d+|:\\d+)?)?"; // :line, :start-end, :line:col
 // Absolute, ~/, ./ or ../ — at least one name after the slash. `SPACED` = an inline code span's
 // whole text, where the backticks delimit the path, so a space is part of it (My Project/out.md).
 const ROOTED_RE = new RegExp(`^(?:~|\\.{1,2})?/[\\w.@+~%,=-]+(?:/[\\w.@+~%,=-]*)*${LINE}$`);

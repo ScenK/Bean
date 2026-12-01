@@ -102,6 +102,15 @@ describe("startLiveSession", () => {
     expect(first.message.content[0].text).not.toContain("FAILED:");
   });
 
+  it("asks a desktop (fileLinks) session for file:// links in the opening turn", () => {
+    const f = fakeChild();
+    const written: string[] = [];
+    f.stdin.on("data", (c: Buffer) => written.push(c.toString("utf8")));
+    startLiveSession({ projectPath: "/p", prompt: "investigate", fileLinks: true }, { onOutput: () => {}, onTurnComplete: () => {}, onExit: () => {} }, () => f.child);
+    const first = JSON.parse(written.join("").split("\n")[0]!);
+    expect(first.message.content[0].text).toBe(withCliRules("investigate", "live", { fileLinks: true }));
+  });
+
   it("streams assistant tail lines and per-turn summaries, and send() writes further turns", () => {
     const f = fakeChild();
     // Attach the stdin listener before startLiveSession's constructor write, same as the

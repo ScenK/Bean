@@ -35,6 +35,12 @@ describe("parseChatFileRef", () => {
     expect(parseChatFileRef("src/a.ts#L5", "/proj", HOME)).toEqual({
       path: "/proj/src/a.ts", lineRange: { start: 5, end: 5 },
     });
+    expect(parseChatFileRef("packages/core/src/pulse.ts:179-181", "/proj", HOME)).toEqual({
+      path: "/proj/packages/core/src/pulse.ts", lineRange: { start: 179, end: 181 },
+    });
+    expect(parseChatFileRef("/tmp/a.md:20-10", undefined, HOME)).toEqual({
+      path: "/tmp/a.md", lineRange: { start: 10, end: 20 },
+    });
   });
 
   it("refuses remote file:// hosts, other schemes, ~user, control chars, oversize, and relative without project", () => {

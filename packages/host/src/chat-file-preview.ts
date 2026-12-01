@@ -9,7 +9,7 @@ export const MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LOCAL_FILE_URL = /^file:\/\/(?:localhost)?\//i;
 const HASH_LINES = /#L(\d+)(?:-L?(\d+))?$/i;
-const COLON_LINE = /:(\d+)(?::\d+)?$/;
+const COLON_LINE = /:(\d+)(?:-(\d+)|:\d+)?$/; // :line, :start-end, :line:col
 
 const IMAGE_MIMES: Readonly<Record<string, string>> = {
   ".png": "image/png",
@@ -92,7 +92,7 @@ export function parseChatFileRef(raw: unknown, project: string | undefined, home
     }
     const colonMatch = COLON_LINE.exec(p);
     if (colonMatch) {
-      lineRange = parseLineRange(colonMatch[1]!);
+      lineRange = parseLineRange(colonMatch[1]!, colonMatch[2]);
       p = p.slice(0, colonMatch.index);
     }
   }

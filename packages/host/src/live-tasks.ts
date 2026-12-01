@@ -293,6 +293,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           ...(wire.model ? { model: wire.model } : {}),
           ...(wire.effort ? { effort: wire.effort } : {}),
           ...(s.resumeId ? { resume: s.resumeId } : {}),
+          fileLinks: true, // desktop chat renders file:/// links as previews
         },
         {
           onOutput: (line) => { if (sessions.get(sessionId) === s && !s.stopping) { s.busy = true; emit(sessionId, s, { type: "output", line }); } },

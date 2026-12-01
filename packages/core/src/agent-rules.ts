@@ -64,9 +64,17 @@ export const REPO_PRECEDENCE =
   "work — style, tests, process, commits, pushes, PRs. A repo instruction to push or open a PR counts as " +
   "calling for it. These rules only add the limits above; where they don't conflict, follow the repo.";
 
-/** A CLI prompt with Bean's rules appended: rules → precedence → trailer → (delegate only) sentinel.
- * Delegates append it to every prompt; live sessions to the opening turn only. */
-export function withCliRules(prompt: string, kind: "delegate" | "live"): string {
+// Desktop chat only: a plain click on a local `file:///` link opens the in-chat FilePreview
+// (#1224). Off for chatops and routines — a phone can't open the host's file:// URL.
+export const FILE_LINKS_INSTRUCTION =
+  "\n\nYour replies are shown in a Markdown chat on this machine. When you mention a local file or " +
+  "line, write it as a link with the file:// scheme and an absolute path, e.g. " +
+  "[pulse.ts:179-181](file:///abs/path/pulse.ts#L179-L181).";
+
+/** A CLI prompt with Bean's rules appended: rules → precedence → trailer → (delegate only) sentinel
+ * → (desktop only) file links. Delegates append it to every prompt; live sessions to the opening turn only. */
+export function withCliRules(prompt: string, kind: "delegate" | "live", opts: { fileLinks?: boolean } = {}): string {
   return `${prompt}\n\n${AGENT_RULES}\n\n${REPO_PRECEDENCE}${gitTrailerInstruction()}` +
-    (kind === "delegate" ? FAILED_SENTINEL_INSTRUCTION : "");
+    (kind === "delegate" ? FAILED_SENTINEL_INSTRUCTION : "") +
+    (opts.fileLinks ? FILE_LINKS_INSTRUCTION : "");
 }

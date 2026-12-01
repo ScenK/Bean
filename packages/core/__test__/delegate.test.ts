@@ -68,6 +68,14 @@ function collect(): { cbs: DelegateCallbacks; outputs: string[]; dones: string[]
 }
 
 describe("delegateCommand", () => {
+  it("adds the file:// link rule only for fileLinks requests, on every CLI", () => {
+    for (const cli of ["claude", "codex", "opencode", "agy"] as const) {
+      const on = delegateCommand({ cli, projectPath: "/p", prompt: "fix", fileLinks: true }).args.join("\n");
+      expect(on).toContain("file:///abs/path");
+      expect(delegateCommand({ cli, projectPath: "/p", prompt: "fix" }).args.join("\n")).not.toContain("file:///");
+    }
+  });
+
   it("maps claude to headless -p with stream-json and permission bypass", () => {
     const { command, args } = delegateCommand({ cli: "claude", projectPath: "/p", prompt: "fix the bug" });
     expect(command).toBe("claude");

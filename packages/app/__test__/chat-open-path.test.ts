@@ -119,6 +119,14 @@ describe("chat link tokens", () => {
     expect(linkAt("open `src/a.ts:4`.", 7)).toMatchObject({ value: "src/a.ts:4" });
   });
 
+  it("matches :start-end line ranges on rooted and slash-bearing relative paths, not bare basenames", () => {
+    for (const p of ["packages/core/src/pulse.ts:179-181", "/Users/me/a.ts:3-8", "~/a/b.md:1-2", "a/b.ts:4:2"]) expect(classifyLink(p)).toBe("path");
+    for (const t of ["pulse.ts:179-181", "a/b.ts:4-", "a/b.ts:-4"]) expect(classifyLink(t)).toBeUndefined();
+    const text = "see packages/core/src/pulse.ts:179-181, and /tmp/x.md:2-5.";
+    expect(linkAt(text, text.indexOf("pulse"))).toMatchObject({ kind: "path", value: "packages/core/src/pulse.ts:179-181" });
+    expect(rootedPaths(text).map((t) => t.value)).toEqual(["/tmp/x.md:2-5"]);
+  });
+
   it("an inline code span's whole text may hold spaces; loose text may not", () => {
     expect(classifyLink("/Users/me/My Project/out.md", true)).toBe("path");
     expect(classifyLink("~/My Notes/a b.md:3", true)).toBe("path");
