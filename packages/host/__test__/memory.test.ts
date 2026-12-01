@@ -399,3 +399,19 @@ test("settled waits for in-flight close catch-ups and idle episodes, failed ones
   expect(appended).toHaveLength(2);
   await Promise.all([close, failing, idle]);
 });
+
+test("extraction reads the owner's scope (shared + owner subjects, no member rows); saves are owner-private; list stays unscoped (#1215)", async () => {
+  const reads: unknown[][] = [];
+  const { handlers, appended, existing } = memoryHandlersFor({ ownerSubjectIds: async () => ["bean:owner", "u1"] });
+  const { handlers: scoped } = memoryHandlersFor({
+    ownerSubjectIds: async () => ["bean:owner", "u1"],
+    loadMemories: async (...args) => { reads.push(args); return existing; },
+  });
+  await scoped.rememberOnClose(typed, {});
+  expect(reads).toEqual([["/b/bean.db", ["bean:owner", "u1"], { allSources: true }]]);
+  await scoped.list();
+  expect(reads.at(-1)).toEqual(["/b/bean.db"]);
+  const batch = await handlers.rememberOnClose(typed, {});
+  expect(appended).toEqual([batch]);
+  expect(batch.map((m) => m.subjectId)).toEqual(["bean:owner"]);
+});

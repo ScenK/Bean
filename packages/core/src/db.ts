@@ -522,6 +522,9 @@ export function openDb(file: string): DatabaseSync {
     // so a dream merge and its undo keep it.
     ["memories", "kind", "TEXT"],
     ["memories_history", "kind", "TEXT"],
+    // Owner-private dream pools (#1215): the subject a before/after image belongs to, so undo
+    // restores it private (NULL = shared, every earlier run).
+    ["memories_history", "subject_id", "TEXT"],
     ["memories", "expires_at", "TEXT"],
     ["memories", "evidence", "TEXT"],
     // Member todos (#283): the non-owner chatops speaker who queued it; NULL = the owner's (desktop,

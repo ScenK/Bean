@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatTurn, ConverseDeps } from "../converse.js";
 import type { Project } from "../types.js";
-import type { Memory } from "../memory/memory.js";
+import { OWNER_SUBJECT, type Memory } from "../memory/memory.js";
 import type { RecallScope } from "../memory/store.js";
 import { extractMemories, isCitable } from "../memory/extract.js";
 import { EPISODE_FORCE_MS, EPISODE_LULL_MS } from "./ambient-capture.js";
@@ -12,7 +12,7 @@ import { EPISODE_FORCE_MS, EPISODE_LULL_MS } from "./ambient-capture.js";
 export interface DmEpisodeTurn {
   conversationId: string;
   speakerId: string;
-  /** The owner's own DM: categorized, recalled across every owner id. */
+  /** The owner's own DM: categorized, recalled across every owner id, saved as `OWNER_SUBJECT`. */
   owner: boolean;
   /** The ids whose private rows dedupe against (the owner's every id; a member's own). */
   recall: string | string[];
@@ -30,12 +30,15 @@ export interface DmEpisodeDeps {
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => () => void;
   onError?: (err: unknown) => void;
+  /** An episode saved rows (the bot checks dream). */
+  onSaved?: () => void;
 }
 
 export interface DmEpisodes {
   add(turn: DmEpisodeTurn): void;
   /** `speakerId` just deleted rows with these texts: their buffered episodes show them as already
-   * known, and an episode already detached for writing is dropped — it can't be told in time. */
+   * known, and an episode already detached for writing is dropped — it can't be told in time.
+   * `OWNER_SUBJECT` reaches every owner episode (a row the owner saved on another surface). */
   forgot(speakerId: string, texts: string[]): void;
   /** `/new` here: every pending episode in the conversation is written now (in the background),
    * and its lines stop riding as a later episode's context. */
@@ -82,10 +85,11 @@ export function makeDmEpisodes(deps: DmEpisodeDeps): DmEpisodes {
     if (candidates.length === 0 || !(await deps.autoMemoryEnabled?.()) || p.dropped) return;
     const at = new Date(now()).toISOString();
     await deps.appendMemories(candidates.map((c): Memory => ({
-      id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, subjectId: p.speakerId,
+      id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, subjectId: p.owner ? OWNER_SUBJECT : p.speakerId,
       ...(p.owner && c.category ? { category: c.category } : {}),
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     })));
+    deps.onSaved?.();
   }
 
   // Detached synchronously (a later turn starts a new episode), then written on the chain.
@@ -122,8 +126,9 @@ export function makeDmEpisodes(deps: DmEpisodeDeps): DmEpisodes {
       p.stop = setTimer(() => fire(key), Math.max(0, Math.min(EPISODE_LULL_MS, p.firstAt + EPISODE_FORCE_MS - at)));
     },
     forgot(speakerId, texts) {
-      for (const p of detached) if (p.speakerId === speakerId) p.dropped = true;
-      for (const p of pending.values()) if (p.speakerId === speakerId) p.forgotten.push(...texts);
+      const hit = (p: Pending): boolean => p.speakerId === speakerId || (speakerId === OWNER_SUBJECT && p.owner);
+      for (const p of detached) if (hit(p)) p.dropped = true;
+      for (const p of pending.values()) if (hit(p)) p.forgotten.push(...texts);
     },
     end(conversationId) {
       const mine = (key: string): boolean => key.startsWith(`${conversationId}\n`);

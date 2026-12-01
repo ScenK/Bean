@@ -7,6 +7,7 @@ import { setBeanGitIdentity } from "../agent-rules.js";
 import { conversationDispatches } from "../dispatch-store.js";
 import { listDestinations } from "../destinations.js";
 import { appendMemories, deleteMemories, loadMemories, makeRankByMeaning, shareMemory } from "../memory/store.js";
+import { maybeDream } from "../memory/dream.js";
 import { mainCutover } from "../main-conversation.js";
 import { activeSeeds } from "../pulse.js";
 import { plantMindItem } from "../mind-store.js";
@@ -46,7 +47,7 @@ export type SharedBotDeps = Pick<TeamsBotDeps,
   | "noteProposals" | "saveNote" | "saveNoteImage" | "searchNotes" | "noteArchiveProposals" | "archiveNote" | "restoreNote"
   | "todoProposals" | "queueTodo" | "queueTodoDispatch" | "pendingTodos" | "listTodoRoutines" | "listOpenTodos" | "cancelTodo" | "backgroundWork"
   | "skillProposals" | "saveSkill"
-  | "appendMemories" | "deleteMemories" | "shareMemory" | "autoMemoryEnabled"
+  | "appendMemories" | "deleteMemories" | "shareMemory" | "dream" | "autoMemoryEnabled"
   | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "imageGen"
   | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send"
 > & {
@@ -108,6 +109,9 @@ export function sharedBotDeps(opts: {
     appendMemories: (m) => appendMemories(db, m),
     deleteMemories: (ids, subject) => deleteMemories(db, ids, subject),
     shareMemory: (id, actor) => shareMemory(db, id, actor),
+    // The owner's DM episodes feed the owner pool too (#1215). An hour's grace: the desktop's live
+    // "Just remembered · Undo" batch is in another process, so this run can't exclude it by id.
+    dream: (llm) => maybeDream({ dbFile: db, ...llm, ownerIds: () => ownerSubjectIds(db, dir), keepNewerThanMs: 60 * 60_000 }),
     // Re-read per DM so a Settings toggle applies without a restart; unreadable config = off.
     autoMemoryEnabled: () => loadConfig(configFile(dir), dir).then((c) => c.autoMemory, () => false),
     systemControlsEnabled: () => config.systemControls,

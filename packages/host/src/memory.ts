@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ChatRequest, ChatTurn, ConverseDeps, ConverseResult, DreamDigest, ExtractResult, Memory, Project,
+import {
+  OWNER_SUBJECT, type ChatRequest, type ChatTurn, type ConverseDeps, type ConverseResult, type DreamDigest, type ExtractResult,
+  type Memory, type Project, type RecallScope,
 } from "@bean/core";
 
 export interface MemoryHandlerDeps {
-  loadMemories: (file: string) => Promise<Memory[]>;
+  /** No subject = every row (Persona's admin view); extraction reads the owner's scope. */
+  loadMemories: (file: string, subject?: string[] | null, scope?: RecallScope) => Promise<Memory[]>;
   // Every write is insert-only or per-row: auto-remember, a chatops bot, and the Persona panel
   // can all write at once, and a whole-list replace would silently drop one of them
   // (.memory/safety-memory-append-vs-replace.md).
@@ -90,7 +92,8 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     transcript.map(({ id, ...t }): ChatTurn => (id && w?.turns.has(id) ? { ...t, source: undefined } : t));
   const extract = async (transcript: ChatTurn[], extra: Memory[]): Promise<Memory[]> => {
     const [existing, projects] = await Promise.all([
-      deps.loadMemories(deps.dbFile),
+      // Shared + the owner's subjects only (#1215): a member's private DM rows never reach the prompt.
+      (deps.ownerSubjectIds?.() ?? Promise.resolve([OWNER_SUBJECT])).then((ids) => deps.loadMemories(deps.dbFile, ids, { allSources: true })),
       deps.loadProjects(deps.projectsFile),
     ]);
     const { candidates, rejected, failed } = await deps.extractMemories(
@@ -102,7 +105,7 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
     if (failed) throw new Error("auto-remember: extraction model call failed");
     const at = new Date().toISOString();
     return candidates.map((c) => ({
-      id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, ...(c.category ? { category: c.category } : {}),
+      id: randomUUID(), text: c.text, projectPath: c.projectPath, createdAt: at, subjectId: OWNER_SUBJECT, ...(c.category ? { category: c.category } : {}),
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     }));
   };

@@ -562,7 +562,7 @@ test("a forget receipt's Undo: memory.append of result.forgotten restores the id
   const dir = await mkdtemp(join(tmpdir(), "bean-forgot-"));
   try {
     const file = join(dir, "bean.db");
-    const row: Memory = { id: "d", text: "dentist on Friday", projectPath: "/work/api", createdAt: "2026-07-03T00:00:00.000Z", subjectId: "u1" };
+    const row: Memory = { id: "d", text: "dentist on Friday", projectPath: "/work/api", createdAt: "2026-07-03T00:00:00.000Z", subjectId: "bean:owner" };
     await core.appendMemories(file, [row]);
     const handler = buildChatHandler({
       loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
@@ -827,4 +827,48 @@ test("a turn's set reminder and planted Seed come back as Bean lines for its mem
   const tracked: string[] = [];
   await handler({ history: [], message: "remind me", source: "typed" }, undefined, "m1", undefined, undefined, undefined, tracked);
   expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]"]);
+});
+
+test("desktop recall is the owner's scope: a member's private row never reaches the prompt; remember saves owner-private (#1215)", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const core = await import("@bean/core");
+  const dir = await mkdtemp(join(tmpdir(), "bean-owner-scope-"));
+  try {
+    const file = join(dir, "bean.db");
+    const at = "2026-07-03T00:00:00.000Z";
+    await core.appendMemories(file, [
+      { id: "s", text: "household wifi is bean", createdAt: at },
+      { id: "o", text: "owner likes rooibos", createdAt: at, subjectId: "bean:owner" },
+      { id: "l", text: "owner said in Discord", createdAt: at, subjectId: "disc-owner" },
+      { id: "m", text: "member secret plan", createdAt: at, subjectId: "mia" },
+    ]);
+    const prompts: string[] = [];
+    const handler = buildChatHandler({
+      loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
+      converse: async ({ messages, tools }) => {
+        if (tools.length === 0) return { content: '{"remember": true, "forget": false}', toolCalls: [] };
+        prompts.push(JSON.stringify(messages));
+        return messages.some((m) => m.role === "tool")
+          ? { content: "Saved.", toolCalls: [] }
+          : { content: "", toolCalls: [{ id: "1", name: "remember", args: { text: "Prefers espresso" } }] };
+      },
+      getModel: () => "m", projectSkillsDir: "/b/ps", skillsDir: "/b/s", projectsFile: "/b/p.json",
+      personaFile: "/b/persona.json", projectPersonaFile: "/b/pp.json",
+      loadMemories: core.loadMemories, appendMemories: core.appendMemories, deleteMemories: core.deleteMemories,
+      ownerSubjectIds: async () => ["bean:owner", "disc-owner"],
+      dbFile: file,
+    });
+    const out = await handler({ history: [], message: "remember that I prefer espresso", source: "typed" });
+    expect(prompts[0]).toContain("household wifi is bean");
+    expect(prompts[0]).toContain("owner likes rooibos");
+    expect(prompts[0]).toContain("owner said in Discord");
+    expect(prompts[0]).not.toContain("member secret plan");
+    expect(out.remembered?.map((m) => m.subjectId)).toEqual(["bean:owner"]);
+    // Persona's admin view still lists every row.
+    expect((await core.loadMemories(file)).map((m) => m.id)).toContain("m");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

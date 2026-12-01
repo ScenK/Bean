@@ -47,7 +47,8 @@ test("a DM episode waits 10 min of silence, at most 60 min from its first line",
   expect(r.timers.filter((x) => x.live).map((x) => x.ms)).toEqual([5 * 60_000]);
   await r.fire();
   expect(r.prompts).toHaveLength(1);
-  expect(r.saved.map((m) => [m.text, m.subjectId])).toEqual([["fact 1", "u1"]]);
+  // The owner's episode saves under the owner subject (#1215), not the surface's platform id.
+  expect(r.saved.map((m) => [m.text, m.subjectId])).toEqual([["fact 1", "bean:owner"]]);
 });
 
 test("the last episode's lines ride as non-citable context; /new drops them", async () => {

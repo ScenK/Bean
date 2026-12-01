@@ -34,6 +34,8 @@ export function planDream(memories: Memory[], result: ConsolidationResult, runId
     // A decision never folds into a preference or a moment: recall dates each kind differently.
     if (new Set(members.map((m) => m.kind ?? "")).size > 1) continue;
     if (new Set(members.map((m) => m.projectPath ?? "")).size > 1) continue;
+    // One subject per merge (#1215): a shared fact never absorbs a private one, nor two owner ids mix.
+    if (new Set(members.map((m) => m.subjectId ?? "")).size > 1) continue;
     // One category and one source per merge: the merged row can carry only one of each.
     if (new Set(members.map((m) => m.category ?? "")).size > 1) continue;
     if (new Set(members.map((m) => m.sourceId ?? "")).size > 1) continue;
@@ -47,8 +49,11 @@ export function planDream(memories: Memory[], result: ConsolidationResult, runId
     if (new Set([...members.map((m) => m.text), text].map(speakerPrefix)).size > 1) continue;
     if (members.length === 1 && members[0]!.text === text) continue;
     members.forEach((m) => taken.add(m.id));
-    const { projectPath, category, sourceId, sourceTitle, kind } = members[0]!;
-    groups.push({ ids: members.map((m) => m.id), text, projectPath, category, sourceId, sourceTitle, context: contexts[0], ...(kind ? { kind } : {}) });
+    const { projectPath, category, sourceId, sourceTitle, kind, subjectId } = members[0]!;
+    groups.push({
+      ids: members.map((m) => m.id), text, projectPath, category, sourceId, sourceTitle, context: contexts[0],
+      ...(kind ? { kind } : {}), ...(subjectId ? { subjectId } : {}),
+    });
   }
   const dropCap = Math.max(3, Math.floor(memories.length * 0.2));
   let removed = 0;
@@ -79,16 +84,23 @@ export interface DreamDeps extends ConverseDeps {
    * replace the pending batch while this run waits. Rows saved after the snapshot are never
    * in the plan, so they're safe either way. */
   exclude?: () => string[];
+  /** The owner's private subjects (core `ownerSubjectIds`): each is consolidated as its own pool,
+   * beside the shared one. Absent = shared rows only. Never a member's id. */
+  ownerIds?: () => Promise<string[]>;
+  /** Leave rows saved this recently alone — a chatops-triggered run can't see the desktop's live
+   * Undo batch (another process), so it skips anything that could still be in it. */
+  keepNewerThanMs?: number;
 }
 
-async function isDue(dbFile: string, now: Date): Promise<boolean> {
+async function isDue(dbFile: string, now: Date, ownerIds: string[]): Promise<boolean> {
   const last = (await getMemoryMeta(dbFile, "lastDreamAt")) as string | undefined;
   if (last && now.getTime() - Date.parse(last) < DREAM_MIN_HOURS * 3_600_000) return false;
   // Derivable from created_at (no counter to race on); "" sorts before every ISO date.
-  return (await countMemoriesSince(dbFile, last ?? "")) >= DREAM_MIN_NEW;
+  return (await countMemoriesSince(dbFile, last ?? "", ownerIds)) >= DREAM_MIN_NEW;
 }
 
-/** Background consolidation, checked on an event (after each desktop auto-save), no timer: runs
+/** Background consolidation, checked on an event (after each desktop auto-save and chatops DM
+ * episode), no timer: runs
  * when ≥24h have passed since the last dream AND ≥5 memories were created since it. A lease in
  * memory_meta keeps two triggers/processes from both running; no transaction spans the model
  * call — applyConsolidation re-verifies every touched row instead. Returns the digest when
@@ -97,27 +109,34 @@ export async function maybeDream(deps: DreamDeps): Promise<DreamDigest | undefin
   const now = deps.now ?? (() => new Date());
   try {
     await purgeExpiredMemories(deps.dbFile, now().getTime());
-    if (!(await isDue(deps.dbFile, now()))) return undefined;
+    const ownerIds = [...new Set(await deps.ownerIds?.() ?? [])];
+    if (!(await isDue(deps.dbFile, now(), ownerIds))) return undefined;
     const runId = randomUUID();
     if (!(await claimDreamLease(deps.dbFile, runId, now().getTime(), LEASE_MS))) return undefined;
     try {
       // Re-check under the lease: another run may have committed between the check and the claim.
-      if (!(await isDue(deps.dbFile, now()))) return undefined;
+      if (!(await isDue(deps.dbFile, now(), ownerIds))) return undefined;
       const skip = new Set(deps.exclude?.() ?? []);
-      // Household-shared only: a merge must never fold one member's private fact into a shared
-      // one (or another member's), and the apply/undo history doesn't carry subject_id.
+      const freshFrom = deps.keepNewerThanMs === undefined ? undefined : new Date(now().getTime() - deps.keepNewerThanMs).toISOString();
+      // Shared rows plus the owner's own subjects — never a member's private row. Each subject is
+      // its own pool with its own model calls (#1215), so no merge can span two subjects.
       // ponytail: a dated row is left out too — the merged row and the undo history don't carry
       // expires_at. It expires and is purged on its own; carry the column if merges are missed.
-      const memories = (await loadMemories(deps.dbFile, null, { allSources: true, now: now().getTime() }))
-        .filter((m) => !skip.has(m.id) && !m.expiresAt);
+      const memories = (await loadMemories(deps.dbFile, ownerIds, { allSources: true, now: now().getTime() }))
+        .filter((m) => !skip.has(m.id) && !m.expiresAt && (freshFrom === undefined || m.createdAt <= freshFrom));
+      const pools = new Map<string, Memory[]>();
+      for (const m of memories) pools.set(m.subjectId ?? "", [...(pools.get(m.subjectId ?? "") ?? []), m]);
       const result: ConsolidationResult = { merges: [], drops: [] };
-      for (let i = 0; i < memories.length; i += CHUNK) {
-        // Each chunk gets a fresh lease window (a re-claim by the holder renews it); lost = stop.
-        if (i > 0 && !(await claimDreamLease(deps.dbFile, runId, now().getTime(), LEASE_MS))) return undefined;
-        const part = await proposeMemoryConsolidation(memories.slice(i, i + CHUNK), { chat: deps.chat, model: deps.model }, now());
-        if (part.failed) return undefined; // an outage leaves the watermark alone — retried next close
-        result.merges.push(...part.merges);
-        result.drops.push(...part.drops);
+      let calls = 0;
+      for (const pool of pools.values()) {
+        for (let i = 0; i < pool.length; i += CHUNK) {
+          // Each chunk gets a fresh lease window (a re-claim by the holder renews it); lost = stop.
+          if (calls++ > 0 && !(await claimDreamLease(deps.dbFile, runId, now().getTime(), LEASE_MS))) return undefined;
+          const part = await proposeMemoryConsolidation(pool.slice(i, i + CHUNK), { chat: deps.chat, model: deps.model }, now());
+          if (part.failed) return undefined; // an outage leaves the watermark alone — retried next close
+          result.merges.push(...part.merges);
+          result.drops.push(...part.drops);
+        }
       }
       const plan = planDream(memories, result, runId, now().toISOString());
       // Applied even when empty: it stamps lastDreamAt so the next close doesn't re-ask the model.

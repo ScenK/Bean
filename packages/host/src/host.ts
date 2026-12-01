@@ -428,7 +428,9 @@ export async function createHost(deps: HostDeps) {
   // The digest goes to a bubble + Persona only, never into a transcript (it would be
   // re-extracted as a "fact").
   const checkDream = async (pendingIds: () => string[]): Promise<void> => {
-    const dream = await maybeDream({ dbFile: db, chat: runtime.converse, model: runtime.getModel(), exclude: pendingIds });
+    const dream = await maybeDream({
+      dbFile: db, chat: runtime.converse, model: runtime.getModel(), exclude: pendingIds, ownerIds: () => ownerSubjectIds(db, dir),
+    });
     if (!dream) return;
     const parts = [
       dream.merged ? `merged ${dream.merged}` : "", dream.rewritten ? `rewrote ${dream.rewritten}` : "",
