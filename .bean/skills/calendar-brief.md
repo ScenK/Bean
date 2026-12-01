@@ -28,7 +28,10 @@ What to report, soonest first:
   answered yet) — and, when useful, one line of context (place, who, or what to bring).
 - Invitations the user hasn't answered (RSVP needed), events moved or cancelled since the last run
   (mark cancelled ones `cancelled`), and overlapping events (conflicts).
-- Skip all-day events, free/busy-only holds, and other people's calendars unless the task asks.
+- All-day events covering any part of the next 24 hours (deadlines, payments, due dates, no-school days):
+  list them separately under an **All-day** heading with the date and title — they are not timed, so
+  give no start/end times or participation for them.
+- Skip free/busy-only holds and other people's calendars unless the task asks.
 
 Outcomes:
 

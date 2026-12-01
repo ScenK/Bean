@@ -20,3 +20,7 @@ when no DM copy went out (same rule as `deliverUntargeted`). Overnight, only `fe
 pass (to ingest schedule changes); heartbeats and cooldown catch-ups don't. Today's overview gets
 past the cooldown once per local day (core asks for overview-only then) and starts no cooldown
 unless the pass also changed Seeds.
+
+**All-day items stay out of the track.** `calendar-brief` lists them under an "All-day" heading so they
+reach today's overview as text only; Pulse never turns them into `events` (no T−10 nudge for a
+deadline), and `parseScheduleEvents` drops any span ≥ 23h as the code-side guard. No fresh calendar run = schedule unknown — the overview must not claim an empty day.
