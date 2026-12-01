@@ -330,12 +330,12 @@ describe("feedBrain guard", () => {
     expect(draftHome(r, false)).not.toHaveProperty("feedBrain");
   });
 
-  it("the routine builder never carries it", () => {
+  it("the routine builder carries it only as the brief's top-level flag (#1223)", () => {
     const ctx = { skills: [], projects: [], clis: [] } as unknown as BriefContext;
     const brief = parseBrief(JSON.stringify({ name: "mail", trigger: "schedule", cron: "0 8 * * *", feedBrain: true,
       steps: [{ kind: "chat", instruction: "x" }], sinks: { feedBrain: true, note: true } }), ctx);
     const out = briefToRoutine(brief);
-    expect(out).not.toHaveProperty("feedBrain");
+    expect(out.feedBrain).toBe(true);
     expect(out.sinks).toEqual({ note: true });
   });
 

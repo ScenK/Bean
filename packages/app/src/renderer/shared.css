@@ -2900,6 +2900,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 }
 .bean-routines-home-ttl .bean-routines-pill-input { flex: none; width: 72px; min-width: 0; }
 .bean-routines-sink-group { display: flex; flex-direction: column; gap: 6px; }
+/* DIGEST SINKS split (#1223): "For you" (feedBrain, note, notify) vs "Post to others" (chat). */
+.bean-routines-sink-heading { font-size: 11.5px; font-weight: 600; color: var(--bean-text-dim); margin-top: 4px; }
 .bean-routines-sink-dest { display: flex; flex-direction: column; gap: 4px; }
 .bean-routines-sink-add {
   align-self: flex-start;

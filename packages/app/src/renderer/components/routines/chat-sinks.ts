@@ -28,17 +28,16 @@ export function cleanChatSinks(sinks: RoutineSinks): RoutineSinks {
   return rest;
 }
 
-/** Footer wording: each destination once, e.g. "Teams DM, 2 Teams conversations". Blank channel
- * rows (dropped on save) aren't counted. */
+/** Footer wording: each destination once, e.g. "2 Teams conversations, 1 Discord member DM". Blank
+ * channel rows (dropped on save) and retired DM-to-you rows (they don't deliver) aren't counted. */
 export function chatTargets(chatops: RoutineChatopsSink[] | undefined): string[] {
   const out: string[] = [];
   for (const t of ["discord", "teams"] as const) {
     const mine = (chatops ?? []).filter((c) => c.transport === t);
-    if (mine.some(isDmSink)) out.push(`${LABEL[t]} DM`);
     const rooms = new Set(mine.flatMap((c) => (c.alias !== undefined ? [`alias:${c.alias}`] : c.channel?.trim() ? [c.channel.trim()] : []))).size;
     if (rooms > 0) out.push(plural(rooms, `${LABEL[t]} ${ROOM[t]}`));
     const users = new Set(mine.flatMap((c) => (c.user ? [c.user] : []))).size;
-    if (users > 0) out.push(`${LABEL[t]} DM to ${plural(users, "user")}`);
+    if (users > 0) out.push(plural(users, `${LABEL[t]} member DM`));
   }
   return out;
 }
@@ -52,12 +51,14 @@ export function dmProblem(transport: "discord" | "teams", recipients: SinkRecipi
   return undefined;
 }
 
-/** The builder review's destination list — every chat entry, not just the first per transport. */
-export function destinations(
-  sinks: RoutineSinks, _recipients?: SinkRecipients, _beanName = "Bean",
-): { on: string[]; off: string[] } {
+/** The builder review's destination list — "for you" first, then every chat entry (not just the
+ * first per transport). */
+export function destinations(sinks: RoutineSinks, feedBrain = false, beanName = "Bean"): { on: string[]; off: string[] } {
   const on: string[] = [];
   const off: string[] = [];
+  if (feedBrain) on.push(`${beanName} watches what this finds — Seeds & check-ins`);
+  if (sinks.note) on.push("Saved as a note on your Daily Dashboard"); else off.push("no note");
+  if (sinks.notify) on.push("Desktop notification"); else off.push("no desktop notification");
   for (const transport of ["discord", "teams"] as const) {
     const label = LABEL[transport];
     const entries = (sinks.chatops ?? []).filter((c) => c.transport === transport);
@@ -65,11 +66,8 @@ export function destinations(
     for (const sink of entries) {
       if (sink.alias !== undefined) on.push(`${label} ${ROOM[transport]} "${sink.alias}"`);
       else if (sink.channel) on.push(`${label} ${ROOM[transport]} ${sink.channel}`);
-      else if (sink.user) on.push(`${label} DM to user ${sink.user}`);
-      else on.push(`${label} DM to you`);
+      else if (sink.user) on.push(`${label} member DM (${sink.user})`);
     }
   }
-  if (sinks.note) on.push("Saved as a note on your Daily Dashboard"); else off.push("no note");
-  if (sinks.notify) on.push("Desktop notification"); else off.push("no desktop notification");
   return { on, off };
 }
