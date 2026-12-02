@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ConverseDeps } from "../converse.js";
-import { speakerPrefix, type Memory } from "./memory.js";
+import { MEMORY_KINDS, speakerPrefix, type Memory } from "./memory.js";
 import { MEMORY_TEXT_MAX, borrowsContext } from "./extract.js";
 import { proposeMemoryConsolidation, type ConsolidationResult } from "./consolidate.js";
 import {
@@ -23,6 +23,46 @@ const LEASE_MS = 10 * 60_000;
 // ponytail: chunks are by saved order — sort by category first if cross-chunk duplicates pile up.
 const CHUNK = 150;
 
+const KIND_TAG = new RegExp(`^\\{(?:${MEMORY_KINDS.join("|")})\\}\\s*`);
+const SAVED_TAG = /^\(saved \d{4}-\d{2}-\d{2}\)\s*/;
+
+/** Strips `factsBlock` metadata a model may echo into `mergedText`: leading `- [id]`, `(saved …)`,
+ * `{kind}`, `[re: …]`, and trailing `(project: …)`. Iterates in case an earlier polluted row
+ * doubled a wrapper. */
+function stripFactFraming(raw: string, members: readonly Memory[], context?: string): string {
+  const idTags = members.map((m) => `[${m.id}]`);
+  const reTag = context ? `[re: ${context}]` : undefined;
+  const projectPath = members[0]?.projectPath;
+  const projectTag = projectPath ? `(project: ${projectPath})` : undefined;
+  const stripLeadingTag = (s: string): string => {
+    const matchedId = idTags.find((tag) => s.startsWith(tag));
+    if (matchedId) return s.slice(matchedId.length).trimStart();
+    if (SAVED_TAG.test(s)) return s.replace(SAVED_TAG, "");
+    if (KIND_TAG.test(s)) return s.replace(KIND_TAG, "");
+    if (reTag && s.startsWith(reTag)) return s.slice(reTag.length).trimStart();
+    return s;
+  };
+  let text = raw.trim();
+  let prev: string;
+  do {
+    prev = text;
+    // Strip a leading `- ` only when it introduces echoed framing, never plain text.
+    const afterDash = text.startsWith("- ") ? text.slice(2).trimStart() : text;
+    const stripped = stripLeadingTag(afterDash);
+    if (stripped !== afterDash) text = stripped;
+    if (projectTag) {
+      if (text.endsWith(projectTag)) {
+        text = text.slice(0, -projectTag.length).trimEnd();
+      } else if (text.endsWith(`${projectTag}.`) || text.endsWith(`${projectTag}。`)) {
+        const punct = text.slice(-1);
+        const body = text.slice(0, -(projectTag.length + 1)).trimEnd();
+        text = body ? (/[。.!?]$/.test(body) ? body : `${body}${punct}`) : "";
+      }
+    }
+  } while (text !== prev);
+  return text.trim();
+}
+
 /** Code-side validation of the model's proposal — the model is only trusted to suggest:
  * merge groups must be disjoint and single-scope (a global fact never absorbs a project one, and
  * two projects never mix), single-category, single-source, single-context (or unlabeled) and single-speaker (same `Name:` prefix), text non-empty, a rewrite must actually change the text, and drops
@@ -33,11 +73,7 @@ export function planDream(memories: Memory[], result: ConsolidationResult, runId
   const groups: DreamGroup[] = [];
   for (const merge of result.merges) {
     const members = [...new Set(merge.ids)].map((id) => byId.get(id)).filter((m): m is Memory => m !== undefined);
-    const text = merge.mergedText.trim();
-    if (members.length === 0 || !text || members.some((m) => taken.has(m.id))) continue;
-    // One memory is one notebook entry: a merge that outgrows the capture cap is a design
-    // document, hard to recall and quick to go stale.
-    if (text.length > MEMORY_TEXT_MAX) continue;
+    if (members.length === 0 || members.some((m) => taken.has(m.id))) continue;
     // A decision never folds into a preference or a moment: recall dates each kind differently.
     if (new Set(members.map((m) => m.kind ?? "")).size > 1) continue;
     if (new Set(members.map((m) => m.projectPath ?? "")).size > 1) continue;
@@ -50,6 +86,11 @@ export function planDream(memories: Memory[], result: ConsolidationResult, runId
     // and never let the label's topic words leak into the merged text (they aren't the user's).
     const contexts = [...new Set(members.flatMap((m) => m.context ?? []))];
     if (contexts.length > 1) continue;
+    const text = stripFactFraming(merge.mergedText, members, contexts[0]);
+    if (!text) continue;
+    // One memory is one notebook entry: a merge that outgrows the capture cap is a design
+    // document, hard to recall and quick to go stale.
+    if (text.length > MEMORY_TEXT_MAX) continue;
     if (contexts.length > 0 && borrowsContext(text, members.map((m) => m.text), contexts)) continue;
     // A channel-captured fact is "Name: fact" (#463): never fold one speaker's into another's (or
     // the owner's unprefixed one), and the merged text must keep the prefix.

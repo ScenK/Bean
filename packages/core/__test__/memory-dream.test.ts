@@ -468,3 +468,32 @@ test("the consolidation rules are pinned to DREAM_POLICY_VERSION", () => {
   const hash = createHash("sha256").update(CONSOLIDATE_INSTRUCTIONS).digest("hex").slice(0, 12);
   expect({ version: DREAM_POLICY_VERSION, hash }).toEqual({ version: 1, hash: "234f2a7dde26" });
 });
+
+test("planDream strips echoed factsBlock framing from mergedText and rejects framing-only rewrites", () => {
+  const rows: Memory[] = [
+    { ...m("d1", "Chose lanes for triage", "2026-11-26T00:00:00.000Z", "/p/bean"), kind: "decision" },
+    { ...m("d2", "Triage uses lanes", "2026-11-26T00:00:00.000Z", "/p/bean"), kind: "decision" },
+    { ...m("r1", "Only in staging", "2026-11-26T00:00:00.000Z", "/p/bean"), kind: "preference", context: "deploy" },
+    { ...m("n1", "Unchanged fact", "2026-11-26T00:00:00.000Z", "/p/bean"), kind: "decision" },
+    { ...m("e1", "Fact with framing only", "2026-11-26T00:00:00.000Z", "/p/bean"), kind: "decision" },
+    { ...m("p1", "Uses lanes", "2026-11-26T00:00:00.000Z", "/p/bean"), kind: "decision" },
+    m("g1", "Keeps a running changelog for every quarterly milestone"),
+  ];
+  const plan = planDream(rows, {
+    merges: [
+      { ids: ["d1", "d2"], mergedText: "{decision} {decision} 2026-11-26, chose lanes for triage (project: /p/bean) (project: /p/bean)" },
+      { ids: ["r1"], mergedText: "- [r1] (saved 2026-11-26) {preference} [re: deploy] Only in staging cluster (project: /p/bean)" },
+      { ids: ["n1"], mergedText: "{decision} Unchanged fact (project: /p/bean)" }, // no-op once stripped
+      { ids: ["e1"], mergedText: "- {decision} (project: /p/bean)." }, // empty once stripped
+      { ids: ["p1"], mergedText: "- (saved 2026-11-26) {decision} Triage uses lanes (project: /p/bean)." }, // dash without id + trailing period
+      { ids: ["g1"], mergedText: "Keeps a running changelog for every quarterly milestone (project: alpha)" }, // global row: literal text preserved
+    ],
+    drops: [],
+  }, "run", "2026-12-01T00:00:00.000Z");
+  expect(plan.groups).toEqual([
+    { ids: ["d1", "d2"], text: "2026-11-26, chose lanes for triage", projectPath: "/p/bean", kind: "decision" },
+    { ids: ["r1"], text: "Only in staging cluster", projectPath: "/p/bean", kind: "preference", context: "deploy" },
+    { ids: ["p1"], text: "Triage uses lanes.", projectPath: "/p/bean", kind: "decision" },
+    { ids: ["g1"], text: "Keeps a running changelog for every quarterly milestone (project: alpha)", projectPath: undefined },
+  ]);
+});
