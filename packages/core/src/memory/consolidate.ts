@@ -51,7 +51,11 @@ function mergeTool(ids: string[]): ToolSpec {
           items: { type: "string", enum: ids },
           description: "ids of the facts to merge (one id = rewrite that fact)",
         },
-        mergedText: { type: "string", description: "the single combined fact, as one concise sentence" },
+        mergedText: {
+          type: "string",
+          description:
+            "the single combined fact, as one concise sentence — plain fact text only, without [id], (saved …), {kind}, [re: …], or (project: …) labels",
+        },
       },
       required: ["ids", "mergedText"],
     },
