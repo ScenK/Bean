@@ -6,6 +6,8 @@ sprouts a chatops channel may reach. Grants live in `bean.db` `chatops_channel_p
 no trailing slash). Rules — don't loosen them:
 
 - No grant, or a grant whose path left `projects.json`, = no project (`resolveChannelProjects` → `[]`).
+  Stored grants are compared as stored, never re-resolved: a symlink left at a moved project's old
+  path must not hand its grant to the link's target.
 - Global vs project-specific skill is decided against the **full** registry before filtering: a
   skill linked only to an ungranted project is hidden, never "global". A project-specific skill
   runs only in an allowed project that lists it (`isSkillAllowedForProject`).

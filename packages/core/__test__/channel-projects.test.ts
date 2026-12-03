@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -66,6 +66,22 @@ test("resolveChannelProjects fails closed and drops grants no longer registered"
   expect(resolveChannelProjects([], registry)).toEqual([]);
   expect(resolveChannelProjects([`${API}/`, APP, OTHER, join(root, "gone")], registry).map((p) => p.name)).toEqual(["app", "api"]);
   expect(resolveChannelProjects([APP], [])).toEqual([]);
+});
+
+test("a grant never follows a symlink left at a moved project's old path", () => {
+  const base = canonicalProjectPath(tmp());
+  const a = join(base, "a");
+  const b = join(base, "b");
+  mkdirSync(a);
+  mkdirSync(b);
+  const store = makeChannelProjects(db(), "discord");
+  store.grant("chan", a);
+  renameSync(a, join(base, "a-moved"));
+  symlinkSync(b, a);
+  // A left the registry; B (never granted) is now what the old path resolves to.
+  expect(resolveChannelProjects(store.list("chan"), [{ name: "b", path: b }])).toEqual([]);
+  // A registry entry naming the old path (now a link to B) doesn't match either.
+  expect(resolveChannelProjects(store.list("chan"), [{ name: "a", path: a }])).toEqual([]);
 });
 
 test("partitionSkillsForChannel classifies against the full registry before filtering", () => {

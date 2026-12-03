@@ -68,9 +68,11 @@ export function makeChannelProjects(dbPath: string, surface: "discord" | "teams"
 }
 
 /** The live registry entries a scope's stored grants name (registry order). A grant whose project
- * was removed or moved drops out; no grants = `[]`. */
+ * was removed or moved drops out; no grants = `[]`. `grantedPaths` are the stored canonical
+ * identities: never re-resolved, or a symlink left at a moved project's old path would hand its
+ * grant to whatever the link now points at. */
 export function resolveChannelProjects(grantedPaths: readonly string[], registry: readonly Project[]): Project[] {
-  const granted = new Set(grantedPaths.map(canonicalProjectPath));
+  const granted = new Set(grantedPaths.map(trimSlashes));
   return registry.filter((p) => granted.has(canonicalProjectPath(p.path)));
 }
 
