@@ -162,6 +162,17 @@ CREATE TABLE IF NOT EXISTS chatops_admins (
   PRIMARY KEY (surface, scope_id, user_id)
 );
 
+-- Registered projects a channel / group chat may reach (chatops/channel-projects.ts, #1252). scope_id
+-- is the admin scope (never a thread); project_path is canonical (realpath, no trailing slash). No
+-- rows = no projects (fail closed); a path no longer in projects.json drops out on read.
+CREATE TABLE IF NOT EXISTS chatops_channel_projects (
+  surface      TEXT NOT NULL,
+  scope_id     TEXT NOT NULL,
+  project_path TEXT NOT NULL,
+  granted_at   TEXT NOT NULL,
+  PRIMARY KEY (surface, scope_id, project_path)
+);
+
 -- Per-channel chime-in setting (chatops/chatter.ts). scope_id is the admin scope (channel /
 -- group chat, never a thread); a missing row means off. muted_until / last_spoke_at are epoch ms;
 -- day/spoken/attempts are the local-day chime-in budget counters.

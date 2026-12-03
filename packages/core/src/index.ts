@@ -78,6 +78,7 @@ export * from "./chatops/routine-proposals.js";
 export * from "./chatops/runs.js";
 export * from "./chatops/resolve.js";
 export * from "./chatops/roles.js";
+export * from "./chatops/channel-projects.js";
 export * from "./chatops/turn-cap.js";
 export * from "./chatops/chatter.js";
 export * from "./chatops/away.js";
