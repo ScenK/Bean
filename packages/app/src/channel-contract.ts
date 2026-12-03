@@ -214,6 +214,8 @@ export const CHANNEL_CONTRACT = {
   destinationsClear: core(str, str),
   destinationsRetarget: core(str, str, str),
   destinationsNameRaw: core(str, str, str),
+  channelProjectsList: core(),
+  channelProjectsSet: core(oneOf("discord", "teams"), str, arr(str)),
   sendToDestination: core(str, str),
   routineDraftSave: core(str),
   skillProposalsList: core(),

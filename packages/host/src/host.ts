@@ -27,6 +27,7 @@ import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, bu
 import { createChatSessions } from "./chat-sessions.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
 import { createDelegateTasks, resolvedPathSpawnFn } from "./delegate-tasks.js";
+import { buildChannelProjectHandlers } from "./channel-projects.js";
 import { buildDestinationHandlers, buildSendHandlers } from "./destinations.js";
 import {
   buildDeleteSkillHandler, buildListProjectsHandler, buildListSkillsHandler, buildSaveProjectsHandler, buildSaveSkillHandler,
@@ -742,6 +743,7 @@ export async function createHost(deps: HostDeps) {
       listDestinations: (file) => listDestinations(file), destinationLabel, ambientSpeakers: (file, id) => ambientSpeakers(file, id),
       setAlias, clearAlias, retargetAlias,
     }),
+    channelProjects: buildChannelProjectHandlers({ dbFile: db, loadProjects: () => loadProjects(projectsFile(dir)) }),
     getConfig,
     applyConfig,
     getModel: runtime.getModel,

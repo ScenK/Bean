@@ -3534,7 +3534,7 @@ describe("owner routines from chat (#285)", () => {
     // A forged toggle flips the draft on; Save still lands it off.
     await h.bot.onCardAction(tap("toggle-routine", card.proposalId, "ada"), effects);
     await h.bot.onCardAction({ ...tap("save-routine", card.proposalId, "ada"), fromName: "Ada" }, effects);
-    expect(h.store).toEqual([{ ...channelJson, enabled: false }]);
+    expect(h.store).toEqual([{ ...channelJson, enabled: false, needsOwnerApproval: true }]);
     expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "routine-result", outcome: "saved", enabled: false });
     expect(effects.posted.at(-1)).toBe('Saved "mia-summary" (off). Ask Scen to run `enable mia-summary`.');
     expect(h.notices).toHaveLength(1);
@@ -3599,14 +3599,100 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store.map((r) => r.name)).toEqual(["mia-summary"]);
   });
 
-  test("admins get the drafting refusal for routine commands", async () => {
-    const h = setup(routineJson, [{ ...(routineJson as Routine), enabled: false }]);
-    for (const text of ["sprouts", "routines", "enable mia-summary", "disable mia-summary"]) {
-      const effects = fx();
-      await h.bot.onMessage({ ...adminMsg(), text }, effects);
-      expect(effects.posted[0]).toMatch(/Only Scen can list or switch sprouts\. Describe one and I'll draft it/);
+  describe("an admin's scoped sprouts / enable / disable (#1254)", () => {
+    const step = (project?: string) => ({ kind: "delegate" as const, instruction: "x", ...(project ? { project } : {}) });
+    const sprout = (name: string, steps: Routine["steps"], extra: Partial<Routine> = {}): Routine =>
+      ({ ...(routineJson as Routine), name, enabled: false, steps, ...extra });
+    const sprouts = [
+      sprout("bean-daily", [step("/p/bean")]),
+      sprout("bean-drafted", [step("/p/bean/")], { needsOwnerApproval: true }),
+      sprout("web-daily", [step("/p/web")]),
+      sprout("both", [step("/p/bean"), step("/p/web")]),
+      sprout("listed-web", [step("/p/bean")], { projects: ["/p/web"] }),
+      sprout("scratch", [step()]),
+      sprout("chat-only", [{ kind: "chat", instruction: "hi" }]),
+      sprout("loose", [step("/tmp/elsewhere")]),
+    ];
+    function scoped(granted: string[] = ["/p/bean"]) {
+      const h = setup(routineJson, sprouts.map((r) => ({ ...r })));
+      h.deps.loadProjects = async () => [{ name: "bean", path: "/p/bean" }, { name: "web", path: "/p/web" }];
+      h.deps.channelProjects = { list: (scope) => (scope === "s1" ? granted : []), listAll: () => [], grant: () => true, revoke: () => true, set: () => {} };
+      return { ...h, bot: buildTeamsBot(h.deps) };
     }
-    expect(h.store[0]?.enabled).toBe(false);
+    const say = async (h: ReturnType<typeof scoped>, text: string, from: Partial<typeof msg> = adminMsg()): Promise<string> => {
+      const effects = fx();
+      await h.bot.onMessage({ ...msg, ...from, text }, effects);
+      return String(effects.posted.at(-1));
+    };
+    const state = (h: ReturnType<typeof scoped>, name: string) => h.store.find((r) => r.name === name);
+
+    test("lists only sprouts wholly inside the chat's exposed projects", async () => {
+      const h = scoped();
+      const list = await say(h, "sprouts");
+      expect(list).toMatch(/\*\*bean-daily\*\*/);
+      expect(list).toMatch(/\*\*bean-drafted\*\*/);
+      for (const hidden of ["web-daily", "both", "listed-web", "scratch", "chat-only", "loose", "web"]) expect(list).not.toContain(hidden);
+      expect(list).not.toMatch(/Ask me to run one/);
+      expect(h.offered).toEqual([]); // commands never reach the model
+    });
+
+    test("no exposed project or no in-scope sprout reads without naming any", async () => {
+      expect(await say(scoped([]), "sprouts")).toMatch(/^No projects are open to this chat yet/);
+      expect(await say(scoped([]), "enable bean-daily")).toBe('No sprout named "bean-daily". Say `sprouts` to list them.');
+      const empty = scoped(["/p/web"]);
+      empty.store.splice(0, empty.store.length, sprouts[0]!);
+      expect(await say(empty, "sprouts")).toBe("No sprouts in this chat's projects yet — describe one and I'll draft it.");
+    });
+
+    test("toggles an in-scope sprout; anything else gets the very same missing line", async () => {
+      const h = scoped();
+      expect(await say(h, "enable Bean-Daily")).toMatch(/^Resumed "bean-daily"/);
+      expect(state(h, "bean-daily")?.enabled).toBe(true);
+      expect(await say(h, "disable bean-daily")).toMatch(/^Paused "bean-daily"/);
+      expect(state(h, "bean-daily")?.enabled).toBe(false);
+      for (const name of ["web-daily", "both", "listed-web", "scratch", "chat-only", "loose"]) {
+        for (const verb of ["enable", "disable"]) {
+          expect(await say(h, `${verb} ${name}`)).toBe(`No sprout named "${name}". Say \`sprouts\` to list them.`);
+        }
+        expect(state(h, name)?.enabled).toBe(false);
+      }
+      expect(await say(h, "enable nope")).toBe('No sprout named "nope". Say `sprouts` to list them.');
+    });
+
+    test("an admin can't turn on a draft awaiting the owner; the owner's enable clears the marker", async () => {
+      const h = scoped();
+      expect(await say(h, "enable bean-drafted")).toBe('"bean-drafted" is waiting for Scen to turn it on for the first time — ask them to run `enable bean-drafted`.');
+      expect(state(h, "bean-drafted")).toMatchObject({ enabled: false, needsOwnerApproval: true });
+      expect(await say(h, "enable bean-drafted", { fromId: "bo", fromName: "Bo", scopeId: "s1" })).toMatch(/waiting for Scen/);
+      expect(await say(h, "enable bean-drafted", { scopeId: "s1" })).toMatch(/^Resumed "bean-drafted"/);
+      expect(state(h, "bean-drafted")?.needsOwnerApproval).toBeUndefined();
+      expect(await say(h, "disable bean-drafted")).toMatch(/^Paused/);
+      expect(await say(h, "enable bean-drafted")).toMatch(/^Resumed/);
+    });
+
+    test("the owner still sees and switches every sprout; members and guests are refused", async () => {
+      const h = scoped();
+      const list = await say(h, "sprouts", { scopeId: "s1" });
+      for (const name of ["bean-daily", "web-daily", "both", "scratch", "loose"]) expect(list).toContain(name);
+      expect(await say(h, "enable web-daily", { scopeId: "s1" })).toMatch(/^Resumed "web-daily"/);
+      expect(await say(h, "disable web-daily", { fromId: "mia", fromName: "Mia" })).toMatch(/Sprouts and coding tasks are set up by Scen/);
+      expect(await say(h, "sprouts", { fromId: "zed", fromName: "Zed", scopeId: "s1" })).toMatch(/^Sorry, I can't manage sprouts for you here/);
+      expect(state(h, "web-daily")?.enabled).toBe(true);
+    });
+  });
+
+  test("the owner's chatops save of an admin's draft approves it", async () => {
+    const h = setup(channelJson);
+    const effects = fx();
+    await h.bot.onMessage(adminMsg(), effects);
+    await h.bot.onCardAction(tap("save-routine", (effects.cards[0] as { proposalId: string }).proposalId, "ada"), effects);
+    expect(h.store[0]?.needsOwnerApproval).toBe(true);
+    const owner = fx();
+    await h.bot.onMessage({ ...msg, scopeId: "s1", text: "weekday 7am summary" }, owner);
+    expect(owner.cards[0]).toMatchObject({ updating: true });
+    await h.bot.onCardAction(tap("save-routine", (owner.cards[0] as { proposalId: string }).proposalId), owner);
+    expect(h.store).toHaveLength(1);
+    expect(h.store[0]?.needsOwnerApproval).toBeUndefined();
   });
 
   test("owner commands list, disable and enable; members are refused", async () => {
@@ -3881,7 +3967,7 @@ describe("owner routines from chat (#285)", () => {
     const adminFx = fx();
     await admin.bot.onMessage(adminMsg(), adminFx);
     await admin.bot.onCardAction(tap("save-routine", (adminFx.cards[0] as { proposalId: string }).proposalId, "ada"), adminFx);
-    expect(admin.store).toEqual([{ ...routineJson, enabled: false, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
+    expect(admin.store).toEqual([{ ...routineJson, enabled: false, needsOwnerApproval: true, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
     // The owner's 1:1 draft tapped without the adapter's DM flag: re-checked at Save.
     const h = setup({ ...routineJson, feedBrain: true, sinks: {} });
     const effects = fx();

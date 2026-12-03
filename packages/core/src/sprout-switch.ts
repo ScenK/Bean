@@ -1,5 +1,5 @@
 import type { ActionTool } from "./converse.js";
-import { draftNames, hasEnded, isArchived, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
+import { draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
 
 /** A live (non-archived) sprout by the name the owner gave: exact, else a unique case-insensitive
  * match (phones capitalize the first letter). Archived reads as gone. */
@@ -20,7 +20,8 @@ export interface SproutSwitchResult {
 /** Pause or resume a sprout (#1234) — chatops `enable`/`disable` and `set_sprout_enabled` share it.
  * Pausing keeps `until` and queued todos; a running execution finishes. Resuming one past its
  * `until` is refused: it would only expire again on the next tick. `save` persists the new definition
- * (the host's `routines.save`, inside the scheduler's per-sprout lane; the bots' `r.save`). */
+ * (the host's `routines.save`, inside the scheduler's per-sprout lane; the bots' `r.save`). Turning one on
+ * clears its owner-approval marker (#1254): an admin's `enable` of a marked sprout is refused before this. */
 export async function setSproutEnabled(
   routines: Routine[], name: string, enabled: boolean, save: (r: Routine) => Promise<void>, now: Date = new Date(),
 ): Promise<SproutSwitchResult> {
@@ -32,7 +33,7 @@ export async function setSproutEnabled(
     return { outcome: "ended", name: n, text: `"${n}" ended ${untilLabel(target.until)} — it needs a later end date before it can run again.` };
   }
   if (target.enabled === enabled) return { outcome: "unchanged", name: n, text: `"${n}" is already ${enabled ? "on" : "paused"}.` };
-  const next = { ...target, enabled };
+  const next = enabled ? { ...ownerApproved(target), enabled } : { ...target, enabled };
   await save(next);
   return {
     outcome: "changed", name: n,

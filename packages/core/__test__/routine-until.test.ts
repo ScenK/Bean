@@ -418,10 +418,11 @@ describe("archived admission (scheduler)", () => {
 
 describe("restore (enableWatch)", () => {
   it("re-enables with a later until, seeded from now: items published while it was off aren't judged", async () => {
-    const t = setup([watchQueue({ enabled: false, until: "2026-12-01" })]);
+    const t = setup([watchQueue({ enabled: false, until: "2026-12-01", needsOwnerApproval: true })]);
     t.setItems([{ id: "missed-1", text: "while paused" }, { id: "missed-2", text: "also" }]);
     await t.sched.enableWatch("w", false, "2027-01-31");
     expect(t.routine("w")).toMatchObject({ enabled: true, until: "2027-01-31" });
+    expect(t.routine("w")?.needsOwnerApproval).toBeUndefined(); // the owner's enable approves it (#1254)
     expect(t.seeded).toEqual([["missed-1", "missed-2"]]);
     expect(t.deps.addTodo).not.toHaveBeenCalled();
   });

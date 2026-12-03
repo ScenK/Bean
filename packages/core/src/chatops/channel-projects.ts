@@ -178,3 +178,12 @@ export function scopedOptions<S extends { name: string }>(
   const keep = new Set<S>([...global, ...project]);
   return { projects, skills: skills.filter((s) => keep.has(s)) };
 }
+
+/** Every channel scope (#1255) that has admins or project grants, per surface — the scopes a
+ * Settings list must show besides the seen destinations (an admin-only channel may never have
+ * been recorded as one). */
+export function channelScopeIds(dbPath: string): { surface: "discord" | "teams"; scopeId: string }[] {
+  return openDb(dbPath).prepare(
+    "SELECT surface, scope_id AS scopeId FROM chatops_admins UNION SELECT surface, scope_id FROM chatops_channel_projects ORDER BY 1, 2",
+  ).all() as unknown as { surface: "discord" | "teams"; scopeId: string }[];
+}
