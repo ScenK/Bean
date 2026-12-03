@@ -8,6 +8,7 @@ import {
   parseExposeCommand, partitionSkillsForChannel, resolveChannelProjects, scopedOptions,
 } from "../src/chatops/channel-projects.js";
 import { makeRoles } from "../src/chatops/roles.js";
+import { recordDestination, setAlias } from "../src/destinations.js";
 import type { Routine, RoutineStep } from "../src/routine-store.js";
 import type { Project } from "../src/types.js";
 
@@ -180,4 +181,18 @@ test("claimScopeNotice: once per surface, lists admin chats with no open project
   expect(claimScopeNotice(file, "teams")).toBeUndefined();
   makeRoles({ dbPath: file, surface: "teams", ownerId: "o", ownerName: "Scen" }).addAdmins("t1", [{ id: "a", name: "A" }]);
   expect(claimScopeNotice(file, "teams")).toBeUndefined();
+});
+
+test("claimScopeNotice: a Teams chat is named by its Settings label, an unseen one by its id", () => {
+  const file = db();
+  const roles = makeRoles({ dbPath: file, surface: "teams", ownerId: "o", ownerName: "Scen" });
+  roles.addAdmins("19:a@thread", [{ id: "a", name: "A" }]);
+  roles.addAdmins("19:b@thread", [{ id: "a", name: "A" }]);
+  recordDestination(file, { surface: "teams", conversationId: "19:a@thread", kind: "group", platformName: "CAT Sync" });
+  expect(setAlias(file, { surface: "teams", conversationId: "19:a@thread" }, "cat-sync", () => []).ok).toBe(true);
+  const notice = claimScopeNotice(file, "teams")!;
+  expect(notice).toContain("**cat-sync**");
+  expect(notice).not.toContain("19:a@thread");
+  expect(notice).toContain("`19:b@thread`");
+  expect(notice).toContain("Settings → Channel projects");
 });

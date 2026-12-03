@@ -36,6 +36,21 @@ export function skillSection(
   return "skills";
 }
 
+/** `skills` with `usedBy`/`usedByOff` from the saved sprouts. `routines` undefined (unreadable) =
+ * unknown: left unset, never `[]` (that would read as "unused"). */
+export function withSkillUsage<S extends Skill>(skills: S[], routines: readonly Routine[] | undefined): S[] {
+  if (!routines) return skills;
+  const usage = skillUsage(routines);
+  const off = skillUsage(routines, true);
+  return skills.map((s) => ({ ...s, usedBy: usage.get(s.name) ?? [], usedByOff: off.get(s.name) ?? [] }));
+}
+
+/** What a skill picker offers (a project's skills, delegate and live cards): not hidden, not
+ * disabled, not a sprout-only step. `projects` = the full registry. */
+export const pickerSkills = <S extends Pick<Skill, "name" | "enabled" | "quickLaunch" | "usedBy" | "hidden">>(
+  skills: readonly S[], projects: readonly Project[],
+): S[] => skills.filter((s) => !s.hidden && skillSection(s, projects) === "skills");
+
 /** Drops trailing slashes (`/` stays `/`). Index scan, not `/\/+$/`: that regex is quadratic on long `/` runs. */
 export const trimSlashes = (p: string): string => {
   let end = p.length;

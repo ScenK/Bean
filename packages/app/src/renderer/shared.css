@@ -1855,7 +1855,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   text-overflow: ellipsis;
 }
 .bean-projects-row-actions { display: flex; gap: 6px; flex: none; }
-.bean-projects-meta { font-size: 11px; color: var(--bean-text-dim); flex: none; }
+/* A long "Exposed in" list wraps within half the row instead of pushing the actions off it. */
+.bean-projects-meta { font-size: 11px; color: var(--bean-text-dim); flex: 0 1 auto; min-width: 0; max-width: 50%; overflow-wrap: anywhere; }
 .bean-projects-members { align-items: center; margin-bottom: 14px; }
 .bean-projects-member {
   display: inline-flex;

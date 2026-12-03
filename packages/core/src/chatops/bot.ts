@@ -6,6 +6,7 @@ import { converse, speakerLine, type ChatTurn, type ConverseDeps, type ConverseR
 import { makeGenerateImageTool, type ImageGenDeps } from "../image-gen.js";
 import { composePrompt, delegateOutcomeRecord, delegateOutcomeTurn, sproutFailureAsk, trimDelegateFinal, type DelegateOutcome } from "../prompt.js";
 import { stageImages } from "../stage-images.js";
+import { pickerSkills } from "../usage-sections.js";
 import { makeMemoryTools, saveScope } from "../memory/tools.js";
 import { extractMemories, memoryCategories } from "../memory/extract.js";
 import { makeReminderTools, reminderInConversation } from "./reminder-tools.js";
@@ -1461,7 +1462,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // Every live CLI's models, tagged; the card shows those of the selected CLI (Discord) or
       // all of them (Teams, resolved within the CLI at Start).
       models: availableModels(deps.cliModels, live.resume ? [cli] : clis),
-      skills: skills.filter((s) => !s.hidden).map((s) => ({ name: s.name })),
+      skills: pickerSkills(skills, projects).map((s) => ({ name: s.name })),
       cli,
       ...(live.resume ? { clis: [], continues: live.resume.instruction, agent: cli } : { clis }),
     }));
@@ -3224,7 +3225,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           projectPath: proposal.projectPath === deps.scratchPath ? "__none__" : proposal.projectPath,
           projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: !channelScope && deps.scratchPath !== undefined,
           instruction: proposal.instruction, clis: detected,
-          skills: skills.filter((s) => !s.hidden).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
+          skills: pickerSkills(skills, registry).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
           models: availableModels(deps.cliModels, detected), defaultCli: choice.cli, defaultModel: choice.model,
         }));
         deps.proposals.setCardActivityId(pending.id, activityId);

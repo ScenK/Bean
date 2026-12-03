@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Project, LaunchMode, Routine, Skill } from "@bean/core";
 import { projectsByName } from "@bean/core/project-select";
+import { pickerSkills } from "@bean/core/usage-sections";
 import { truncateMiddle } from "./truncate-path.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
@@ -295,8 +296,8 @@ export function ProjectsPanel({
                 }}
               >
                 <option value="">+ Add skill…</option>
-                {skills
-                  .filter((s) => s.enabled !== false && !selectedProject.skills?.includes(s.name))
+                {pickerSkills(skills, projects)
+                  .filter((s) => !selectedProject.skills?.includes(s.name))
                   .map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
               </select>
             </div>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Routine } from "../src/routine-store.js";
 import type { Project, Skill } from "../src/types.js";
-import { projectForFolder, skillSection, skillUsage, sproutProblems, sproutProjects, trimSlashes } from "../src/usage-sections.js";
+import { pickerSkills, projectForFolder, skillSection, skillUsage, sproutProblems, sproutProjects, trimSlashes, withSkillUsage } from "../src/usage-sections.js";
 
 const sprout = (name: string, steps: Routine["steps"], over: Partial<Routine> = {}): Routine =>
   ({ name, enabled: true, cron: "0 8 * * *", steps, sinks: {}, ...over });
@@ -33,6 +33,24 @@ describe("skillSection", () => {
     expect(skillSection({ ...base, name: "linked", usedBy: ["a"], quickLaunch: false }, projects)).toBe("skills"); // in a project
     expect(skillSection({ ...base, usedBy: [], quickLaunch: false }, projects)).toBe("skills"); // chat & bots only
     expect(skillSection({ ...base, quickLaunch: false }, projects)).toBe("skills"); // usedBy unknown
+  });
+});
+
+describe("pickerSkills", () => {
+  it("drops hidden, disabled and sprout-only step skills; keeps a step skill that is on the avatar or linked", () => {
+    const skills: Skill[] = withSkillUsage([
+      { name: "plain", description: "", body: "" },
+      { name: "step", description: "", body: "", quickLaunch: false },
+      { name: "step-avatar", description: "", body: "" },
+      { name: "linked", description: "", body: "", quickLaunch: false },
+      { name: "off", description: "", body: "", enabled: false },
+      { name: "secret", description: "", body: "", hidden: true },
+    ], [sprout("s", [delegate("step"), delegate("step-avatar"), delegate("linked")])]);
+    expect(pickerSkills(skills, projects).map((s) => s.name)).toEqual(["plain", "step-avatar", "linked"]);
+  });
+  it("unknown usage (unreadable sprouts) never hides a skill", () => {
+    const skills = withSkillUsage([{ name: "step", description: "", body: "", quickLaunch: false } as Skill], undefined);
+    expect(pickerSkills(skills, projects).map((s) => s.name)).toEqual(["step"]);
   });
 });
 

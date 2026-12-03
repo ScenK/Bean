@@ -21,6 +21,7 @@ import { loadProjects } from "../project-registry.js";
 import { createRoutine, isArchived, loadRoutines, memberTodoEligible, resolveTodoRoutine, saveRoutine } from "../routine-store.js";
 import { loadLayeredSkills, saveSkill } from "../skill-library.js";
 import { addTodo, cancelPendingTodo, listOpenTodos, pendingTodoCount, queueTodoDispatch } from "../todo-store.js";
+import { withSkillUsage } from "../usage-sections.js";
 import { reachableHomeDms, sinkRecipients } from "../watch-io.js";
 import type { BeanConfig } from "../types.js";
 import { parentActivitySink } from "./activity.js";
@@ -82,7 +83,11 @@ export function sharedBotDeps(opts: {
     // ponytail: key read at bot start like its other settings; restart the bot after changing it.
     // No key = keyword recall (the SDK throws on an empty key).
     ...(config.openaiApiKey ? { rankByMeaning: makeRankByMeaning(db, makeOpenAIEmbed(config.openaiApiKey)) } : {}),
-    loadSkills: () => loadLayeredSkills(skillsDir(builtinDir), skillsDir(dir)),
+    // With `usedBy`, so the cards can drop sprout-only step skills (pickerSkills).
+    loadSkills: async () => withSkillUsage(
+      await loadLayeredSkills(skillsDir(builtinDir), skillsDir(dir)),
+      await loadRoutines(routinesDir(dir), true).catch(() => undefined),
+    ),
     loadProjects: () => loadProjects(projectsFile(dir)),
     loadPersona: () => loadPersona(personaFile(dir), personaFile(builtinDir)),
     loadMemories: (subject, scope) => loadMemories(db, subject, scope),
