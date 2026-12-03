@@ -1,6 +1,6 @@
 import {
   beanDir, ensurePrivateBeanDir, scratchDir, configFile, loadConfig, makeOpenAIConverse, projectBeanDir, skillsDir,
-  projectsFile, dbFile, loadLayeredSkills, loadProjects, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
+  projectsFile, dbFile, loadProjects, pickerSkills, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
   parentDeskAck, parentSavedSink, parseDeskTurn, parseDeskResume, parseDeskContinue, type DeskAckResult,
@@ -170,10 +170,7 @@ async function liveSessionCardFor(
   proposalId: string,
   proposal: ProposedLiveSession,
 ): Promise<object> {
-  const [projects, skills] = await Promise.all([
-    loadProjects(projectsFile(dir)),
-    loadLayeredSkills(skillsDir(builtinDir), skillsDir(dir)),
-  ]);
+  const [projects, skills] = await Promise.all([loadProjects(projectsFile(dir)), shared.loadSkills()]);
   // A resumed session's folder may be unregistered: show its name, never the path (shared channel).
   const projectName = projects.find((p) => p.path === proposal.projectPath)?.name
     ?? (proposal.resume ? basename(proposal.projectPath) || "project" : proposal.projectPath);
@@ -184,7 +181,7 @@ async function liveSessionCardFor(
     steering: proposal.steering,
     projects: projects.map((p) => ({ name: p.name, path: p.path })),
     models: availableModels(cliModels, proposal.resume ? [cli] : liveClis),
-    skills: skills.filter((s) => !s.hidden && s.enabled !== false).map((s) => ({ name: s.name })),
+    skills: pickerSkills(skills, projects).map((s) => ({ name: s.name })),
     cli,
     ...(proposal.resume ? { clis: [], continues: proposal.resume.instruction, agent: cli } : { clis: liveClis }),
   });
@@ -196,10 +193,7 @@ async function liveSessionCardFor(
 async function delegateCardFor(
   pending: PendingProposal, sel: { cli?: string; model?: string; skillName?: string; projectPath?: string }, scopeId: string | undefined,
 ): Promise<object> {
-  const [registry, allSkills] = await Promise.all([
-    loadProjects(projectsFile(dir)),
-    loadLayeredSkills(skillsDir(builtinDir), skillsDir(dir)),
-  ]);
+  const [registry, allSkills] = await Promise.all([loadProjects(projectsFile(dir)), shared.loadSkills()]);
   const scoped = roles.roleOf({ fromId: pending.proposedById, scopeId }) !== "owner";
   const { projects, skills } = scoped
     ? scopedOptions(scopeId ? shared.channelProjects?.list(scopeId) ?? [] : [], registry, allSkills)
@@ -213,7 +207,7 @@ async function delegateCardFor(
     projectPath: sel.projectPath ?? (pending.proposal.projectPath === scratchPath ? "__none__" : pending.proposal.projectPath),
     projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: !scoped,
     skillName, instruction: pending.proposal.instruction, clis: detected,
-    skills: skills.filter((s) => !s.hidden && s.enabled !== false).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
+    skills: pickerSkills(skills, registry).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
     models: availableModels(cliModels, detected),
     defaultCli: detected.find((c) => c === sel.cli) ?? pending.defaultCli,
     defaultModel: sel.model ?? pending.defaultModel,

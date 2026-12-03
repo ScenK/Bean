@@ -1,6 +1,6 @@
 import {
   getMindItem, listMindItems, resolveMindItem, undoMindItem, type DismissReason, type MindItem,
-  foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, skillUsage,
+  foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, withSkillUsage,
   type SkillProposal, type ProposalOutcome, type Project, type LegacyProject, type Skill, type Persona, type Routine, type TodoItem,
 } from "@bean/core";
 
@@ -21,11 +21,7 @@ export function buildListSkillsHandler(deps: ListSkillsHandlerDeps) {
   return async (): Promise<Skill[]> => {
     const skills = (await deps.loadSkills(deps.projectSkillsDir, deps.skillsDir)).filter((s) => !s.hidden);
     // Unreadable sprouts → no `usedBy` at all (unknown), never `[]` (would read as "unused").
-    const routines = deps.loadRoutines ? await deps.loadRoutines().catch(() => undefined) : undefined;
-    if (!routines) return skills;
-    const usage = skillUsage(routines);
-    const off = skillUsage(routines, true);
-    return skills.map((s) => ({ ...s, usedBy: usage.get(s.name) ?? [], usedByOff: off.get(s.name) ?? [] }));
+    return withSkillUsage(skills, deps.loadRoutines ? await deps.loadRoutines().catch(() => undefined) : undefined);
   };
 }
 

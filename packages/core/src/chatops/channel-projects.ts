@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { openDb } from "../db.js";
+import { destinationLabel, listDestinations } from "../destinations.js";
 import type { Routine } from "../routine-store.js";
 import type { Project } from "../types.js";
 import { projectForFolder, sproutProjects, trimSlashes } from "../usage-sections.js";
@@ -163,9 +164,16 @@ export function claimScopeNotice(dbPath: string, surface: "discord" | "teams"): 
   const claimed = Number(db.prepare("INSERT OR IGNORE INTO memory_meta (key, value) VALUES (?, ?)")
     .run(`channelScopeNotice:${surface}`, new Date().toISOString()).changes) > 0;
   if (!claimed || scopes.length === 0) return undefined;
-  const list = scopes.map((s) => (surface === "discord" ? `<#${s}>` : `\`${s}\``)).join(", ");
+  // Teams ids are unreadable: name a chat by its Settings label (alias, else platform name) when known.
+  const rows = listDestinations(dbPath);
+  const label = (id: string): string | undefined => {
+    const row = rows.find((r) => r.surface === surface && r.conversationId === id);
+    return row && destinationLabel(row, rows);
+  };
+  const list = scopes.map((s) => (surface === "discord" ? `<#${s}>` : label(s) ? `**${label(s)}**` : `\`${s}\``)).join(", ");
   return `Heads-up: admins now reach only the projects you open to their chat. These chats have admins but no ` +
-    `open project, so their admins can't run tasks until you say \`expose <project>\` there: ${list}.`;
+    `open project, so their admins can't run tasks until you open one — say \`expose <project>\` there, or tick ` +
+    `its projects in Bean's Settings → Channel projects: ${list}.`;
 }
 
 /** What a non-owner may see in a chat with these grants (#1253): its exposed projects (registry
