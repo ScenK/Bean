@@ -44,8 +44,15 @@ export function ProjectsPanel({
   const [editing, setEditing] = useState<{ original: string | undefined; form: FormState } | undefined>(undefined);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
 
+  // Project path → the channels exposing it to their admins (#1255); read-only, edited in Settings.
+  const [exposedIn, setExposedIn] = useState<Map<string, string[]>>(new Map());
+
   const refresh = async (): Promise<void> => {
     setProjects(await window.bean.listProjects());
+    const scopes = await window.bean.channelProjectsList().catch(() => []);
+    const next = new Map<string, string[]>();
+    for (const s of scopes) for (const path of s.projectPaths) next.set(path, [...(next.get(path) ?? []), s.label]);
+    setExposedIn(next);
   };
 
   useEffect(() => {
@@ -159,6 +166,7 @@ export function ProjectsPanel({
               <span class="bean-projects-meta">
                 {countOf(p.skills?.length ?? 0, "skill")}
                 {sprouts ? ` · ${countOf(sprouts.get(p.path)?.length ?? 0, "sprout")}` : ""}
+                {exposedIn.get(p.path) ? ` · Exposed in: ${exposedIn.get(p.path)!.join(", ")}` : ""}
               </span>
               <span class="bean-projects-row-actions">
                 <button
