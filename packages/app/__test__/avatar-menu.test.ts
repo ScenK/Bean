@@ -77,22 +77,35 @@ test("bottom-edge panels open above without moving the bean vertically", () => {
 const statusWork = { x: 0, y: 0, width: 1440, height: 900 };
 test("statusLayout stacks bubbles above the bean, bean 44px from the right edge", () => {
   const { bounds, bean } = statusLayout({ x: 1000, y: 700 }, 200, statusWork);
-  expect(bounds).toEqual({ x: 744, y: 440, width: 300, height: 320 });
-  expect(bean).toEqual({ x: 256, y: 260, bubblesBelow: false, stackMax: 640 });
+  expect(bounds).toEqual({ x: 744, y: 456, width: 300, height: 288 });
+  expect(bean).toEqual({ x: 256, y: 244, bubblesBelow: false, stackMax: 656 });
 });
 test("statusLayout flips below the bean when the top of the screen lacks room", () => {
   const { bounds, bean } = statusLayout({ x: 1000, y: 160 }, 200, statusWork);
-  expect(bounds.y).toBe(100);
-  expect(bean).toEqual({ x: 256, y: 60, bubblesBelow: true, stackMax: 680 });
+  expect(bounds.y).toBe(116);
+  expect(bean).toEqual({ x: 256, y: 44, bubblesBelow: true, stackMax: 696 });
 });
 test("statusLayout keeps a forced side and sizes stackMax to it (#966)", () => {
-  // y=160 with a 200px stack would flip below; held above, the stack scrolls in the 100px above.
+  // y=160 with a 200px stack would flip below; held above, the stack scrolls in the room above.
   expect(statusLayout({ x: 1000, y: 160 }, 200, statusWork, false).bean).toMatchObject({ y: 160, bubblesBelow: false, stackMax: 120 });
   // y=500 would stack above; held below, stackMax is the room below the bean.
-  expect(statusLayout({ x: 1000, y: 500 }, 200, statusWork, true).bean).toMatchObject({ y: 60, bubblesBelow: true, stackMax: 340 });
+  expect(statusLayout({ x: 1000, y: 500 }, 200, statusWork, true).bean).toMatchObject({ y: 44, bubblesBelow: true, stackMax: 356 });
 });
 test("statusLayout keeps a stale off-screen anchor's bean inside the window", () => {
   const { bounds, bean } = statusLayout({ x: 1800, y: 900 }, 200, { x: 0, y: 0, width: 800, height: 600 });
-  expect(bounds).toEqual({ x: 500, y: 280, width: 300, height: 320 });
-  expect(bean).toMatchObject({ x: 256, y: 260 });
+  expect(bounds).toEqual({ x: 500, y: 312, width: 300, height: 288 });
+  expect(bean).toMatchObject({ x: 256, y: 244 });
+});
+test("near the top-right corner, idle, statusLayout, and menu/drag share the same window origin and bean point", () => {
+  const work = { x: 0, y: 30, width: 1440, height: 870 };
+  const bean = { x: 1396, y: 74 }; // parked right at the top-right corner (44px from top and right)
+  const idle = dragBloomLayout(bean, AVATAR_HOVER_SIZE, work);
+  const status = statusLayout(bean, 80, work);
+  const menu = dragBloomLayout(bean, AVATAR_MENU_SIZE, work);
+  const drag = dragBloomLayout(bean, AVATAR_DRAG_SIZE, work);
+  expect(status.bean.bubblesBelow).toBe(true);
+  for (const layout of [status, menu, drag]) {
+    expect({ x: layout.bounds.x, y: layout.bounds.y }).toEqual({ x: idle.bounds.x, y: idle.bounds.y });
+    expect({ x: layout.bean.x, y: layout.bean.y }).toEqual({ x: idle.bean.x, y: idle.bean.y });
+  }
 });

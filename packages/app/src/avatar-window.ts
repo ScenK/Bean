@@ -41,6 +41,11 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
     outsideSince = undefined;
   };
   const place = (bounds: typeof lastBounds): void => {
+    const cur = win.getBounds();
+    if (bounds.x === cur.x && bounds.y === cur.y && bounds.width === cur.width && bounds.height === cur.height) {
+      lastBounds = cur;
+      return;
+    }
     placing = true;
     // Native moved may arrive asynchronously: recording bounds here prevents a later
     // callback from shifting the anchor a second time for this programmatic move.
@@ -56,11 +61,12 @@ export function installAvatarControls(win: BrowserWindow, hooks: AvatarRecoveryH
     const work = screen.getDisplayNearestPoint(center).workArea;
     current = next;
     if ((next === "normal" || next === "hover") && statusHeight > 0) {
-      // The bean isn't at the window's center here, so keep the anchor for the eventual collapse.
-      anchor = center;
       const layout = statusLayout(center, statusHeight, work, keepSide ? bubblesBelow : undefined);
       bubblesBelow = layout.bean.bubblesBelow;
       place(layout.bounds);
+      // Rebase the anchor to where the bean actually landed so clamping near an edge or display
+      // change never leaves a drift that jumps on the next hover or move.
+      anchor = { x: lastBounds.x + layout.bean.x, y: lastBounds.y + layout.bean.y };
       win.webContents.send(IPC.avatarDragLayout, layout.bean);
     } else {
       bubblesBelow = undefined;

@@ -130,8 +130,9 @@ if (el && orbSlot && hint && bloom && bubbles) {
   const dragPreparation = createDragPreparationGate();
   const setMode = (next: AvatarMode): void => {
     mode = next;
-    // Menu/drag tiles own the space around the bean; the status bubbles step aside meanwhile.
-    bubbles.classList.toggle("bean-bubbles--hidden", next === "menu" || next === "drag");
+    // Menu/drag tiles own the space around the bean; hide the bubbles in place before the window
+    // grows, and wait for main's layout reply before unhiding so they never flash on the wrong side.
+    if (next === "menu" || next === "drag") bubbles.classList.add("bean-bubbles--hidden");
     window.bean.setAvatarMode(next);
   };
 
@@ -173,8 +174,6 @@ if (el && orbSlot && hint && bloom && bubbles) {
   // Where the bean sits in the window (main reports it with every layout); starts at the idle center.
   const beanAt = { x: AVATAR_SIZE.width / 2, y: AVATAR_SIZE.height / 2 };
   const placeBubbles = (x: number, y: number, below = false, stackMax?: number): void => {
-    beanAt.x = x;
-    beanAt.y = y;
     bubbles.classList.toggle("bean-bubbles--below", below);
     taskBubbles.setLayout(below, stackMax);
     // Near the left screen edge the clamped window leaves the bean < 240px from its left side:
@@ -438,7 +437,18 @@ if (el && orbSlot && hint && bloom && bubbles) {
   // Pin the box + place the tiles once the main process reports where the bean landed in the grown
   // window. Tiles are created collapsed, then flipped open next frame so the slide-in plays.
   window.bean.onAvatarDragLayout((p) => {
-    placeBubbles(p.x, p.y, p.bubblesBelow, p.stackMax);
+    beanAt.x = p.x;
+    beanAt.y = p.y;
+    // Menu/drag replies carry no bubble side: leaving #bean-bubbles untouched keeps it from
+    // flipping above the bean mid-fade-out or clearing maxHeight while hidden.
+    if (mode === "normal" || mode === "hover") {
+      if (p.bubblesBelow !== undefined) {
+        placeBubbles(p.x, p.y, p.bubblesBelow, p.stackMax);
+        bubbles.classList.remove("bean-bubbles--hidden");
+      } else if (!bubbles.querySelector(".bean-bubble")) {
+        bubbles.classList.remove("bean-bubbles--hidden");
+      }
+    }
     if (mode === "normal") { positionBox(p.x, p.y, p.tilesAbove); return; } // re-pin the collapsed box after a resize
     // A reply to the open that arrives mid-collapse (double-click: open then close within the
     // reply's round trip) must not re-open the menu/bloom — the timer then leaves it stuck open.

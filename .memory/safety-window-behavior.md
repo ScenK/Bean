@@ -99,11 +99,13 @@ URLs/paths/task text). Known gap: the avatar can't be shown over a fullscreen ap
 recovery — keep it click-only.
 
 **Idle and hover share one window; hover is gated by distance.** Without bubbles, idle uses hover's
-300×120 `dragBloomLayout` strip (bean right-inset), so hover ↔ idle never resizes. On macOS a resize
-that moves the window's origin shows the stale frame for a beat, which flicked the bean sideways
-(waiting for the renderer's `resize` before re-pinning did not help). Since the window is wider
-than the proximity zone, the renderer enters hover only within the 120px square around the bean and
-never over the bubble stack. Cost: the transparent strip left of the bean blocks clicks behind it.
+300×120 `dragBloomLayout` strip (bean right-inset), so hover ↔ idle never resizes, and `dragBloomLayout`
+and `statusLayout` share the same 44px top/right margins (`AVATAR_TOP_MARGIN`/`AVATAR_RIGHT_MARGIN`)
+with `place()` skipping unchanged `setBounds` calls. On macOS a resize that moves the window's origin
+shows the stale frame for a beat, which flicked the bean sideways (and vertically across status ↔ menu
+before the margins matched; waiting for the renderer's `resize` before re-pinning did not help). Since
+the window is wider than the proximity zone, the renderer enters hover only within the 120px square around
+the bean and never over the bubble stack. Cost: the transparent strip left of the bean blocks clicks behind it.
 The expanded capsule stays 176px (the user rejected widening it: too much empty space on the left),
 so its hints must fit ~100px of monospace text ("drop anything...", not "drop anything here"). The 216px
 tile column is right-aligned to the capsule via `--bean-box-right` (`drag-bloom.css`).
