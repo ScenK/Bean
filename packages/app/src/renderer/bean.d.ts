@@ -8,7 +8,7 @@ import type { Handshake, DelegateEvent, DelegateStartRequest, LiveEvent, LiveRes
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatEvent, SyncedChatListing, SyncedChatRow, SyncedSendResult } from "../synced-chats.js";
 import type { DeskContinueReply, DeskContinueRequest } from "../desk-continue.js";
 import type { AliasResult } from "@bean/core";
@@ -264,6 +264,10 @@ declare global {
       destinationsRetarget(alias: string, surface: string, conversationId: string): Promise<AliasResult>;
       /** "Name it" on a raw-id sink: name that conversation, rewrite the id to the alias in every sprout using it. */
       destinationsNameRaw(surface: string, conversationId: string, alias: string): Promise<NameRawResult>;
+      /** Channel scopes (channels / group chats the bots have seen or that have admins) and the projects each exposes (#1255). */
+      channelProjectsList(): Promise<ChannelScopeView[]>;
+      /** Replaces one channel's exposed projects (registry paths); returns the refreshed list. */
+      channelProjectsSet(surface: "discord" | "teams", scopeId: string, projectPaths: string[]): Promise<ChannelScopeView[]>;
       /** Confirms a propose_send card: queues its frozen body to the picked option. */
       sendToDestination(proposalId: string, optionId: string): Promise<SendResult>;
       /** Saves a propose_routine card's draft, switched on (#982). */

@@ -24,6 +24,14 @@ describe("setSproutEnabled (#1234)", () => {
     expect(s.list[0]?.enabled).toBe(true);
   });
 
+  it("resuming clears the owner-approval marker (#1254); pausing keeps it", async () => {
+    const s = store([sprout("draft", { enabled: false, needsOwnerApproval: true })]);
+    await setSproutEnabled(s.list, "draft", false, s.save, now);
+    expect(s.saved).toEqual([]);
+    await setSproutEnabled(s.list, "draft", true, s.save, now);
+    expect(s.saved[0]).toEqual(sprout("draft"));
+  });
+
   it("is idempotent: already on / already paused changes nothing", async () => {
     const s = store([sprout("a"), sprout("b", { enabled: false })]);
     expect(await setSproutEnabled(s.list, "a", true, s.save, now)).toMatchObject({ outcome: "unchanged", text: '"a" is already on.' });

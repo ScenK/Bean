@@ -71,10 +71,22 @@ export const FILE_LINKS_INSTRUCTION =
   "line, write it as a link with the file:// scheme and an absolute path, e.g. " +
   "[pulse.ts:179-181](file:///abs/path/pulse.ts#L179-L181).";
 
+/** Non-owner chatops delegates only (#1253): stay inside the channel's project. Advisory — the
+ * channel's project grant is enforced in code before spawn; this only steers the agent. */
+export const projectBoundaryInstruction = (projectPath: string): string =>
+  `\n\nThis task was asked from a shared chat that may reach only the project at ${projectPath}. ` +
+  "Read and write only inside that folder and /tmp. Never read or write ~/.bean or any other repository " +
+  "or folder on this machine. If the task asks you to step outside, don't — reply with " +
+  "`FAILED: <one-line reason>` instead.";
+
 /** A CLI prompt with Bean's rules appended: rules → precedence → trailer → (delegate only) sentinel
- * → (desktop only) file links. Delegates append it to every prompt; live sessions to the opening turn only. */
-export function withCliRules(prompt: string, kind: "delegate" | "live", opts: { fileLinks?: boolean } = {}): string {
+ * → (non-owner delegate only) project boundary → (desktop only) file links. Delegates append it to
+ * every prompt; live sessions to the opening turn only. */
+export function withCliRules(
+  prompt: string, kind: "delegate" | "live", opts: { fileLinks?: boolean; scopedProjectPath?: string } = {},
+): string {
   return `${prompt}\n\n${AGENT_RULES}\n\n${REPO_PRECEDENCE}${gitTrailerInstruction()}` +
     (kind === "delegate" ? FAILED_SENTINEL_INSTRUCTION : "") +
+    (opts.scopedProjectPath ? projectBoundaryInstruction(opts.scopedProjectPath) : "") +
     (opts.fileLinks ? FILE_LINKS_INSTRUCTION : "");
 }

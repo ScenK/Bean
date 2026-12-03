@@ -1200,3 +1200,9 @@ describe("runDelegate strictResume (cardless continuations never start fresh)", 
     expect(errors).toEqual([]);
   });
 });
+
+it("a scoped (non-owner) request's prompt carries the project boundary; an unscoped one doesn't (#1253)", () => {
+  const scoped = delegateCommand({ cli: "claude", projectPath: "/p/web", prompt: "go", scopedProjectPath: "/p/web" });
+  expect(scoped.args.join(" ")).toContain("only the project at /p/web");
+  expect(delegateCommand({ cli: "claude", projectPath: "/p/web", prompt: "go" }).args.join(" ")).not.toContain("only the project at");
+});

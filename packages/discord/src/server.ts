@@ -10,7 +10,7 @@ import {
   MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, type ImageAttachment, makeRoles, makeTurnCap, makeChunkGroups,
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
   parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, processParentPort,
-  sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps,
+  sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
 } from "@bean/core";
 import {
   ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, PermissionFlagsBits, ThreadAutoArchiveDuration,
@@ -156,7 +156,8 @@ const placeOf = (channel: TextBasedChannel): ConversationPlace =>
 // `live-session` is absent on purpose: its card and session get a thread, never the channel.
 const KEYWORD_RE = /^\/*(?:(?:cancel|new|stop|drivers|whoami|admins|usage|sprouts|routines)$|(?:add|remove)-admin\b|(?:enable|disable)\s)/i;
 const isKeywordCommand = (text: string): boolean =>
-  KEYWORD_RE.test(text) || parseChatterCommand(text) !== undefined || parseAwayCommand(text) !== undefined;
+  KEYWORD_RE.test(text) || parseChatterCommand(text) !== undefined || parseAwayCommand(text) !== undefined ||
+  parseExposeCommand(text) !== undefined;
 
 // A thread Bean opened is a session: every message in it is addressed to Bean. The Discord
 // API's ownerId survives restarts, so no local record of owned threads is needed.
@@ -191,13 +192,18 @@ async function liveSessionCardFor(
 
 // Rebuild the delegate proposal card after an Edit-prompt change. The select defaults come from
 // the message's pending `selections` (what Run will send), falling back to the proposal's own.
+// A non-owner's proposal offers only what its chat exposes, never Scratch (#1253), like bot.ts's card.
 async function delegateCardFor(
-  pending: PendingProposal, sel: { cli?: string; model?: string; skillName?: string; projectPath?: string },
+  pending: PendingProposal, sel: { cli?: string; model?: string; skillName?: string; projectPath?: string }, scopeId: string | undefined,
 ): Promise<object> {
-  const [projects, skills] = await Promise.all([
+  const [registry, allSkills] = await Promise.all([
     loadProjects(projectsFile(dir)),
     loadLayeredSkills(skillsDir(builtinDir), skillsDir(dir)),
   ]);
+  const scoped = roles.roleOf({ fromId: pending.proposedById, scopeId }) !== "owner";
+  const { projects, skills } = scoped
+    ? scopedOptions(scopeId ? shared.channelProjects?.list(scopeId) ?? [] : [], registry, allSkills)
+    : { projects: registry, skills: allSkills };
   const skillName = sel.skillName !== undefined
     ? (sel.skillName === "__none__" ? undefined : sel.skillName)
     : pending.proposal.skillName;
@@ -205,7 +211,7 @@ async function delegateCardFor(
   return discordCards.proposalCard({
     proposalId: pending.id,
     projectPath: sel.projectPath ?? (pending.proposal.projectPath === scratchPath ? "__none__" : pending.proposal.projectPath),
-    projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: true,
+    projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: !scoped,
     skillName, instruction: pending.proposal.instruction, clis: detected,
     skills: skills.filter((s) => !s.hidden && s.enabled !== false).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
     models: availableModels(cliModels, detected),
@@ -363,7 +369,7 @@ client.on("messageCreate", async (message) => {
     const chatterCmd = parseChatterCommand(text);
     const coreCommand = !hasAudio &&
       (cmd === "cancel" || cmd === "new" || cmd === "drivers" || parseRoleCommand(text) !== undefined || parseRoutineCommand(text) !== undefined ||
-        parseAwayCommand(text) !== undefined ||
+        parseAwayCommand(text) !== undefined || parseExposeCommand(text) !== undefined ||
         // A DM mute/unmute is a model turn in bot.ts (the Mac's volume), so it counts there.
         (chatterCmd !== undefined && (!isDm || chatterCmd.kind === "chatty" || chatterCmd.kind === "memory")) ||
         /^\/?live-session\b/i.test(text));
@@ -602,7 +608,8 @@ client.on("interactionCreate", async (interaction: Interaction) => {
         }
         const text = interaction.fields.getTextInputValue("prompt").trim();
         if (text && text.length <= MAX_INSTRUCTION_CHARS) proposals.updateInstruction(pending.id, text);
-        await interaction.update(await delegateCardFor(pending, selections.get(interaction.message.id) ?? {}));
+        await interaction.update(await delegateCardFor(pending, selections.get(interaction.message.id) ?? {},
+          interaction.channel && !interaction.channel.isDMBased() ? scopeOf(interaction.channel) : undefined));
         return;
       }
       const m = /^bean:live-editsubmit:(.*)$/.exec(interaction.customId);

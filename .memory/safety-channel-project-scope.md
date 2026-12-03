@@ -16,3 +16,8 @@ no trailing slash). Rules — don't loosen them:
   delegate/command step folder; `undefined` for a Scratch step, an unregistered/ancestor folder or
   a command watch. `isSproutAllowed` also refuses a sprout touching no project. A parent-project
   grant does not cover a step inside a nested registered project.
+- The owner edits grants in Settings → Channel projects (#1255, `@bean/host` `channel-projects.ts`,
+  remote-safe `channelProjectsList`/`channelProjectsSet`): `set` accepts only a known channel scope
+  (seen non-thread/non-DM destination, or a scope with admins/grants) and exact registry paths, and
+  replaces the scope's rows — a grant whose project left the registry is not shown and is dropped
+  on the next save. Bots read `bean.db` per turn, so no restart.

@@ -14,8 +14,11 @@ export const atLeast = (role: Role, need: Role): boolean => RANK[role] >= RANK[n
 const NEEDS = {
   memory: "member", todos: "member", reminders: "member", fresh: "member",
   delegate: "admin", runSkills: "admin", images: "admin", cancelRuns: "admin",
-  // Drafting saves a routine switched off; turning it on, replacing one, or listing them is routineWrites (#322).
+  // Drafting saves a routine switched off (#322); replacing one is routineWrites.
   routineDrafts: "admin",
+  // `sprouts` / `enable` / `disable` (#1254): an admin sees and switches only sprouts inside the
+  // projects exposed to their chat, and never turns on one still waiting for the owner's approval.
+  sproutToggle: "admin",
   // Turning chime-ins on/off in a channel (#444); `chatty status`, mute and unmute are open to anyone.
   chatty: "admin",
   // Turning channel memory capture on/off (#463); `memory status` is open to anyone.
@@ -30,6 +33,8 @@ const NEEDS = {
   // would read and edit every note in bean.db.
   notes: "owner",
   systemControl: "owner", liveSession: "owner", skillWrites: "owner", routineWrites: "owner", manageAdmins: "owner",
+  // `expose` / `unexpose <project>` (#1253): which projects a channel's admins may reach.
+  manageProjects: "owner",
 } as const satisfies Record<string, Role>;
 export type Capability = keyof typeof NEEDS;
 export const needs = (cap: Capability): Role => NEEDS[cap];
@@ -160,9 +165,9 @@ export const cardRefusal = (roles: Roles): string => `Only ${roles.ownerName} or
 export const routineDraftRefusal = (proposer: string, roles: Roles): string =>
   `Only ${proposer} or ${roles.ownerName} can confirm this draft.`;
 
-/** An admin asking for `sprouts` / `enable` / `disable`: point them at drafting instead. */
-export const routineAdminRefusal = (roles: Roles): string =>
-  `Only ${roles.ownerName} can list or switch sprouts. Describe one and I'll draft it — it saves off, and ${roles.ownerName} turns it on.`;
+/** An admin's `enable` of a sprout drafted outside the owner (#1254): the owner turns it on first. */
+export const ownerApprovalRefusal = (name: string, roles: Roles): string =>
+  `"${name}" is waiting for ${roles.ownerName} to turn it on for the first time — ask them to run \`enable ${name}\`.`;
 
 /** Role a card action needs. Discord-only component ids (live-* selects/modals, delegate edits,
  * cli/model/skill selects) map here too so the surface can gate them before touching state. */
@@ -200,8 +205,12 @@ export function roleLine(role: Role, roles: Roles, scopeId: string | undefined):
   if (role === "admin") {
     return "The current speaker is an admin of this chat (not your owner). They may draft a new sprout " +
       `with propose_routine: it saves switched off and ${roles.ownerName} turns it on — never say it will run ` +
-      `before that. If they ask for a live session, a new or changed skill, changing or enabling an existing ` +
-      `sprout, notes, or Mac control, reply exactly: "${ownerOnly}"`;
+      "before that. They can list, pause and resume this chat's project sprouts themselves by typing `sprouts`, " +
+      "`enable <name>` or `disable <name>` — point them there. If they ask for a live session, a new or changed " +
+      `skill, changing an existing sprout, notes, or Mac control, reply exactly: "${ownerOnly}" ` +
+      "Tasks run only in the projects listed for this chat, never in another folder or with no project. If " +
+      "none are listed, or they ask for one that isn't, say no project here is open to that and " +
+      `${roles.ownerName} can open one with \`expose <project>\` — never name or guess other projects.`;
   }
   if (role === "member") {
     return "The current speaker is a member (not your owner): memories, reminders and task " +

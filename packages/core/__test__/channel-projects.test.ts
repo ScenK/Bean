@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import {
-  canonicalProjectPath, effectiveSproutProjects, isSkillAllowedForProject, isSproutAllowed, makeChannelProjects,
-  partitionSkillsForChannel, resolveChannelProjects,
+  canonicalProjectPath, claimScopeNotice, effectiveSproutProjects, isSkillAllowedForProject, isSproutAllowed, makeChannelProjects,
+  parseExposeCommand, partitionSkillsForChannel, resolveChannelProjects, scopedOptions,
 } from "../src/chatops/channel-projects.js";
+import { makeRoles } from "../src/chatops/roles.js";
 import type { Routine, RoutineStep } from "../src/routine-store.js";
 import type { Project } from "../src/types.js";
 
@@ -148,4 +149,35 @@ test("isSproutAllowed: every touched project granted, at least one, declared lab
   expect(isSproutAllowed(declared, registry, resolveChannelProjects([APP], registry))).toBe(false);
   expect(isSproutAllowed(sprout([{ kind: "chat", instruction: "x" }]), registry, resolveChannelProjects([APP], registry))).toBe(false);
   expect(isSproutAllowed(sprout([{ kind: "chat", instruction: "x" }], { projects: [APP] }), registry, resolveChannelProjects([APP], registry))).toBe(true);
+});
+
+test("parseExposeCommand: expose / unexpose with the rest as the name, optional slash", () => {
+  expect(parseExposeCommand("expose My App")).toEqual({ kind: "expose", name: "My App" });
+  expect(parseExposeCommand("/UNEXPOSE  web ")).toEqual({ kind: "unexpose", name: "web" });
+  expect(parseExposeCommand("expose")).toEqual({ kind: "expose", name: "" });
+  expect(parseExposeCommand("exposed the bug")).toBeUndefined();
+  expect(parseExposeCommand("please expose web")).toBeUndefined();
+});
+
+test("scopedOptions: exposed projects plus global and owned skills, never another project's", () => {
+  const skills = [{ name: "lint" }, { name: "ship" }, { name: "migrate" }];
+  expect(scopedOptions([APP], registry, skills)).toEqual({ projects: [registry[1]], skills: [{ name: "lint" }, { name: "ship" }] });
+  expect(scopedOptions([], registry, skills)).toEqual({ projects: [], skills: [{ name: "lint" }] });
+});
+
+test("claimScopeNotice: once per surface, lists admin chats with no open project", () => {
+  const file = db();
+  const roles = makeRoles({ dbPath: file, surface: "discord", ownerId: "o", ownerName: "Scen" });
+  roles.addAdmins("c1", [{ id: "a", name: "A" }]);
+  roles.addAdmins("c2", [{ id: "a", name: "A" }]);
+  makeChannelProjects(file, "discord").grant("c1", W);
+  const notice = claimScopeNotice(file, "discord");
+  expect(notice).toContain("<#c2>");
+  expect(notice).not.toContain("c1");
+  expect(notice).toContain("`expose <project>`");
+  expect(claimScopeNotice(file, "discord")).toBeUndefined();
+  // Teams has no admin chats here: claimed silently, and never fires later.
+  expect(claimScopeNotice(file, "teams")).toBeUndefined();
+  makeRoles({ dbPath: file, surface: "teams", ownerId: "o", ownerName: "Scen" }).addAdmins("t1", [{ id: "a", name: "A" }]);
+  expect(claimScopeNotice(file, "teams")).toBeUndefined();
 });

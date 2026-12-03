@@ -414,6 +414,9 @@ export function SkillsPanel() {
 
             <div class="bean-skills-projects">
               <div class="bean-field-label">PROJECTS</div>
+              {!projects.some((p) => p.skills?.includes(selectedSkill.name)) && (
+                <div class="bean-skills-global">Global — any channel admin</div>
+              )}
               {projects.length === 0 ? (
                 <div class="bean-skills-description">No projects configured.</div>
               ) : (
@@ -434,7 +437,8 @@ export function SkillsPanel() {
                     })}
                   </div>
                   <div class="bean-skills-projects-hint">
-                    Tap to assign. Clear all chips to make this a general skill — it runs in a scratch workspace unless you pick a project.
+                    Tap to assign. Clear all chips to make this a general skill — it runs in a scratch workspace unless you
+                    pick a project, and any channel admin can use it. A project skill reaches only channels that expose one of its projects.
                   </div>
                 </>
               )}

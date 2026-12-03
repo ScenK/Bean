@@ -825,7 +825,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           seen.seed(name, watchSourceKey(watch), items.map((i) => i.id));
           failures.delete(name);
           await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: undefined }));
-          const { until: _, ...rest } = cur;
+          // Owner-only (desktop, Home, the owner's extension): turning it on approves an admin's draft (#1254).
+          const { until: _, needsOwnerApproval: _approval, ...rest } = cur;
           await save({ ...rest, ...(end !== undefined ? { until: end } : {}), enabled: true });
           return { count: items.length };
         });
