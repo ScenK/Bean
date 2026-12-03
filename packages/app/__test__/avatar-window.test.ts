@@ -143,11 +143,44 @@ test("status bubbles grow the idle window upward around a fixed bean, then colla
   const height = (h: number) => ipc.get(IPC.setAvatarStatusHeight)!({ sender: win.webContents }, h);
   height(200);
   const grown = win.getBounds();
-  expect(grown).toMatchObject({ width: 300, height: 320 });
-  expect(win.webContents.send).toHaveBeenLastCalledWith(IPC.avatarDragLayout, { x: bean.x - grown.x, y: bean.y - grown.y, bubblesBelow: false, stackMax: 700 });
-  expect(bean.y - grown.y).toBe(260); // stack sits above the bean
+  expect(grown).toMatchObject({ width: 300, height: 288 });
+  expect(win.webContents.send).toHaveBeenLastCalledWith(IPC.avatarDragLayout, { x: bean.x - grown.x, y: bean.y - grown.y, bubblesBelow: false, stackMax: 716 });
+  expect(bean.y - grown.y).toBe(244); // stack sits above the bean
   height(0);
   expect(win.getBounds()).toEqual(idle);
+  win.emit("closed");
+});
+
+test("top-right persistent bubble keeps the bean fixed across hover, move, menu, and collapse without redundant setBounds", () => {
+  const { win, mode } = fixture();
+  mode("normal");
+  ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, 1000, -1000); // park at top-right corner
+  const beanScreen = () => {
+    const b = win.getBounds();
+    const p = win.webContents.send.mock.calls.findLast((c) => c[0] === IPC.avatarDragLayout)![1] as { x: number; y: number };
+    return { x: b.x + p.x, y: b.y + p.y };
+  };
+  const atCorner = beanScreen();
+  ipc.get(IPC.setAvatarStatusHeight)!({ sender: win.webContents }, 80);
+  expect(beanScreen()).toEqual(atCorner); // bubble arriving at top-right doesn't push the bean down
+  const beforeHover = win.getBounds();
+  win.setBounds.mockClear();
+  mode("hover");
+  expect(win.setBounds).not.toHaveBeenCalled(); // hover with bubbles never resizes or shifts the window
+  expect(beanScreen()).toEqual(atCorner);
+  mode("menu");
+  expect({ x: win.getBounds().x, y: win.getBounds().y }).toEqual({ x: beforeHover.x, y: beforeHover.y });
+  expect(beanScreen()).toEqual(atCorner);
+  mode("normal");
+  expect(win.getBounds()).toEqual(beforeHover);
+  expect(beanScreen()).toEqual(atCorner);
+  // Moving after a bubble is up never drifts the anchor on the next hover.
+  ipc.get(IPC.moveWindowBy)!({ sender: win.webContents }, 0, 20);
+  const afterMove = win.getBounds();
+  win.setBounds.mockClear();
+  mode("hover");
+  expect(win.setBounds).not.toHaveBeenCalled();
+  expect(win.getBounds()).toEqual(afterMove);
   win.emit("closed");
 });
 

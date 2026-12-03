@@ -51,9 +51,11 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   bubbles prove noisy in real use.
 - **The window grows; it isn't click-through.** The renderer reports the stack height
   (`bean:set-avatar-status-height`), and `avatar-window.ts` uses `statusLayout()` for
-  `normal`/`hover` while the height is > 0. The window is then 300 × (stack + 120) with the bean
-  44px from the right edge. It keeps `anchor` because the bean is no longer the window center.
-  The transparent area blocks desktop clicks while jobs run, which is an accepted tradeoff.
+  `normal`/`hover` while the height is > 0. The window is then 300 × max(120, stack + 88) with the
+  bean 44px from the right and top/bottom edges (matching `dragBloomLayout` so status ↔ menu/drag
+  never shifts the origin near the top-right corner). `statusLayout` rebases `anchor` to the actual
+  bean point so edge clamping never drifts on the next hover. The transparent area blocks desktop
+  clicks while jobs run, which is an accepted tradeoff.
 - **Flip below near the screen top.** Bean's default spot is 160px from the top, so an
   above-only stack got clipped on first run. `statusLayout` flips it (`bubblesBelow`), and the
   renderer reverses the **DOM order** so the tailed newest bubble still sits nearest the bean.
@@ -74,6 +76,11 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   next task (after the click), and `pointerleave` / the `HOLD_MS` release clear a missed one.
   Renders the click handler starts itself still run at once.
 - Menu/drag modes hide the bubbles with `opacity`, not `display:none`, so the measured height
-  (and the window) doesn't jump under the tiles.
+  (and the window) doesn't jump under the tiles. `onAvatarDragLayout` re-pins `#bean-bubbles`
+  using the last status layout's `bubblesBelow`/`stackMax` while `menu`/`drag` is active (so a
+  fading above-bean stack doesn't slide down over petals and a below-bean stack doesn't flip above
+  them), clears them once no bubbles remain, and removes `.bean-bubbles--hidden` only after a
+  `normal`/`hover` layout places them. Both above and below stacks use 10px tail padding so
+  flipping never changes `offsetHeight`.
 - Guards: `task-status.test.ts` (incl. sticky/merge), the `statusLayout` + avatar-window unit tests, and
   `e2e/task-bubbles.e2e.ts` (bean doesn't move, text is escaped, error click-to-dismiss, the 4-bubble cap + pill, window collapses back).

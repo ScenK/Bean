@@ -198,3 +198,100 @@ test("an expanded sprout's Stop keeps its width as the run count changes", async
     await inside();
   } finally { await app.close(); await home.cleanup(); }
 });
+
+test("top-right persistent bubble keeps the bean still on hover/menu and never flashes above petals", async () => {
+  const home = await makeBeanHome({ disabledClis: ["claude", "codex", "opencode", "agy"] });
+  const app = await launchBean({ HOME: home.homeDir });
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator(".bean-orb-body")).toBeAttached();
+    const avatarWin = () => app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!.getBounds());
+    const beanCenter = async () => {
+      const b = await avatarWin();
+      const r = await page.locator("#bean-orb").boundingBox();
+      return { x: b.x + r!.x + r!.width / 2, y: b.y + r!.y + r!.height / 2 };
+    };
+    // Park the idle avatar at the top-right corner and keep the hover poll from folding it.
+    await app.evaluate(({ BrowserWindow, ipcMain, screen }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!;
+      ipcMain.emit("bean:move-window-by", { sender: win.webContents }, 10_000, -10_000);
+      screen.getCursorScreenPoint = () => {
+        const b = win.getBounds();
+        return { x: b.x + b.width - 44, y: b.y + 44 };
+      };
+    });
+    const corner = await beanCenter();
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!
+        .webContents.send("bean:task-status", [{
+          id: "home:posts", kind: "home", name: "Bean", line: "Bean has 2 posts for you",
+          detail: "", startedAt: Date.now(), state: "done", count: 2,
+        }]);
+    });
+    await expect(page.locator("#bean-bubbles")).toHaveClass(/bean-bubbles--below/);
+    const withBubble = await beanCenter();
+    expect(Math.abs(withBubble.x - corner.x)).toBeLessThan(2);
+    expect(Math.abs(withBubble.y - corner.y)).toBeLessThan(2);
+
+    // Watch #bean-bubbles for any flip away from --below during hover, menu open, and collapse.
+    await page.evaluate(() => {
+      const el = document.getElementById("bean-bubbles")!;
+      const flips: string[] = [];
+      (window as unknown as { __bubbleFlips: string[] }).__bubbleFlips = flips;
+      new MutationObserver(() => {
+        if (!el.classList.contains("bean-bubbles--below")) flips.push(el.className);
+      }).observe(el, { attributes: true, attributeFilter: ["class", "style"] });
+    });
+
+    // Hover to expand the dropbox: window origin and orb stay put.
+    const beforeHover = await avatarWin();
+    await page.evaluate(() => {
+      const r = document.getElementById("bean-orb")!.getBoundingClientRect();
+      document.documentElement.dispatchEvent(new MouseEvent("mousemove", { clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+    });
+    await expect(page.locator("#bean")).toHaveClass(/bean-box--expanded/);
+    expect(await avatarWin()).toEqual(beforeHover);
+    const hovered = await beanCenter();
+    expect(Math.abs(hovered.y - corner.y)).toBeLessThan(2);
+
+    // Click to open petals: bubbles hide in place below, window origin and orb stay put.
+    await page.evaluate(() => {
+      document.getElementById("bean")!.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+      window.dispatchEvent(new MouseEvent("mouseup"));
+    });
+    await expect(page.locator(".bean-menu--open")).toBeAttached();
+    await expect(page.locator("#bean-bubbles")).toHaveClass(/bean-bubbles--hidden/);
+    const menuBounds = await avatarWin();
+    expect({ x: menuBounds.x, y: menuBounds.y }).toEqual({ x: beforeHover.x, y: beforeHover.y });
+    const inMenu = await beanCenter();
+    expect(Math.abs(inMenu.x - corner.x)).toBeLessThan(2);
+    expect(Math.abs(inMenu.y - corner.y)).toBeLessThan(2);
+
+    // Close petals: bubbles re-appear below without ever flipping above.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#bean-bubbles")).not.toHaveClass(/bean-bubbles--hidden/);
+    await expect.poll(avatarWin).toEqual(beforeHover);
+    expect(await page.evaluate(() => (window as unknown as { __bubbleFlips: string[] }).__bubbleFlips)).toEqual([]);
+
+    // Mid-screen with bubbles stacked above the bean: opening petals re-pins the fading stack
+    // above the bean instead of leaving it over the petals while it fades out.
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!;
+      ipcMain.emit("bean:move-window-by", { sender: win.webContents }, 0, 350);
+    });
+    await page.evaluate(() => window.bean.setAvatarMode("normal"));
+    await expect(page.locator("#bean-bubbles")).not.toHaveClass(/bean-bubbles--below/);
+    await page.evaluate(() => {
+      document.getElementById("bean")!.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+      window.dispatchEvent(new MouseEvent("mouseup"));
+    });
+    await expect(page.locator(".bean-menu--open")).toBeAttached();
+    const midOverlap = await page.evaluate(() => {
+      const bub = document.getElementById("bean-bubbles")!.getBoundingClientRect();
+      const orb = document.getElementById("bean-orb")!.getBoundingClientRect();
+      return bub.bottom - orb.top;
+    });
+    expect(midOverlap).toBeLessThanOrEqual(0);
+  } finally { await app.close(); await home.cleanup(); }
+});

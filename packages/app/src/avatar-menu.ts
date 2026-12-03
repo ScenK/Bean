@@ -58,6 +58,11 @@ export function clampAvatarBounds(bounds: Bounds, workArea: Bounds): Bounds {
   };
 }
 
+// Shared bean insets from the window edges so idle, hover, status bubbles, menu, and drag
+// keep the same window origin and bean coordinates (no macOS stale-frame flick on mode switches).
+export const AVATAR_RIGHT_MARGIN = 44;
+export const AVATAR_TOP_MARGIN = 44;
+
 /**
  * Prefer the existing bean position. Near an edge, move the expanded panel inward so its
  * capsule and tile column fit. The caller retains the idle anchor for collapse. Tile lists
@@ -67,8 +72,8 @@ export function dragBloomLayout(
   beanScreenCenter: Point,
   size: Size,
   workArea: Bounds,
-  rightMargin = 80,
-  topMargin = 44,
+  rightMargin = AVATAR_RIGHT_MARGIN,
+  topMargin = AVATAR_TOP_MARGIN,
 ): { bounds: Bounds; bean: Point & { tilesAbove: boolean } } {
   const tiles = size.height > AVATAR_HOVER_SIZE.height;
   const above = beanScreenCenter.y - workArea.y;
@@ -89,33 +94,32 @@ export function dragBloomLayout(
   } };
 }
 
-// Status bubbles (design 2a): while jobs run, the idle window grows upward to hold the bubble
-// stack above the bean. The bean sits STATUS_BEAN_INSET from the right edge so the 272px bubbles
-// right-align with it and the last bubble's tail points at it.
+// Status bubbles (design 2a): while jobs run, the idle window grows upward (or downward near the
+// top edge) to hold the bubble stack. The bean sits AVATAR_RIGHT_MARGIN from the right edge so the
+// 272px bubbles right-align with it and the last bubble's tail points at it.
 export const STATUS_WIDTH = 300;
-const STATUS_BEAN_INSET = 44;
 
 /** Window bounds holding a `stackHeight`-tall bubble stack above a bean at `bean` (screen px) —
  * or below it when the top of the screen lacks the room and the bottom has more (Bean's default
  * spot is 160px from the top). `keepBelow` forces the side instead (the pointer is over the stack, #966).
  * ponytail: a stack taller than either side is squeezed by the clamp. */
 export function statusLayout(anchor: Point, stackHeight: number, workArea: Bounds, keepBelow?: boolean): { bounds: Bounds; bean: Point & { bubblesBelow: boolean; stackMax: number } } {
-  const half = AVATAR_SIZE.height / 2;
+  const margin = AVATAR_TOP_MARGIN;
   // A stale anchor (display removed/resized) would leave the bean outside the clamped window.
   const bean = {
-    x: clamp(anchor.x, workArea.x + STATUS_WIDTH - STATUS_BEAN_INSET, workArea.x + workArea.width - STATUS_BEAN_INSET),
-    y: clamp(anchor.y, workArea.y + half, workArea.y + workArea.height - half),
+    x: clamp(anchor.x, workArea.x + STATUS_WIDTH - AVATAR_RIGHT_MARGIN, workArea.x + workArea.width - AVATAR_RIGHT_MARGIN),
+    y: clamp(anchor.y, workArea.y + margin, workArea.y + workArea.height - margin),
   };
-  const height = Math.round(stackHeight) + AVATAR_SIZE.height;
+  const height = Math.max(AVATAR_SIZE.height, Math.round(stackHeight) + margin * 2);
   const above = bean.y - workArea.y;
   const below = workArea.y + workArea.height - bean.y;
-  const bubblesBelow = keepBelow ?? (above < height - half && below > above);
+  const bubblesBelow = keepBelow ?? (above < height - margin && below > above);
   const bounds = clampAvatarBounds({
-    x: bean.x - (STATUS_WIDTH - STATUS_BEAN_INSET),
-    y: bubblesBelow ? bean.y - half : bean.y - (height - half),
+    x: bean.x - (STATUS_WIDTH - AVATAR_RIGHT_MARGIN),
+    y: bubblesBelow ? bean.y - margin : bean.y - (height - margin),
     width: STATUS_WIDTH, height,
   }, workArea);
   // The stack scrolls past the room on its side of the bean rather than outgrowing the window.
-  const stackMax = Math.max(120, (bubblesBelow ? below : above) - half);
+  const stackMax = Math.max(120, (bubblesBelow ? below : above) - margin);
   return { bounds, bean: { x: bean.x - bounds.x, y: bean.y - bounds.y, bubblesBelow, stackMax } };
 }
