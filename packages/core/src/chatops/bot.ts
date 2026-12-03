@@ -1447,12 +1447,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     // Frozen on a resume; a fresh card defaults to the last CLI, else claude when it's here.
     const cli = live.resume?.cli ?? [live.cli, lastCli].find((c): c is LiveCli => isLiveCli(c) && clis.includes(c)) ?? clis[0] ?? "claude";
     const lastProject = rememberProject ? projects.find((pr) => pr.path === last(LIVE_PROJECT))?.path : undefined;
-    const lastSkill = skills.find((s) => !s.hidden && s.name === last(LIVE_SKILL))?.name;
+    // The card offers only picker skills, so its pick (stated or remembered) must be one — never a hidden step skill it can't show.
+    const pickable = pickerSkills(skills, projects);
+    const onCard = (name: string | undefined): string | undefined => pickable.find((s) => s.name === name)?.name;
     const proposal: ProposedLiveSession = {
       ...live,
       ...(lastProject ? { projectPath: lastProject } : {}),
       model: liveModelFor(cli, live.model ?? last(liveModelKey(cli))),
-      ...(live.resume ? {} : { cli, skillName: live.skillName ?? lastSkill }),
+      ...(live.resume ? {} : { cli, skillName: onCard(live.skillName) ?? onCard(last(LIVE_SKILL)) }),
     };
     const projectName = await projectLabel(proposal.projectPath, !!live.resume);
     const pending = deps.liveSessionProposals.add({ proposal, conversationId, proposedBy });
@@ -1462,7 +1464,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // Every live CLI's models, tagged; the card shows those of the selected CLI (Discord) or
       // all of them (Teams, resolved within the CLI at Start).
       models: availableModels(deps.cliModels, live.resume ? [cli] : clis),
-      skills: pickerSkills(skills, projects).map((s) => ({ name: s.name })),
+      skills: pickable.map((s) => ({ name: s.name })),
       cli,
       ...(live.resume ? { clis: [], continues: live.resume.instruction, agent: cli } : { clis }),
     }));
@@ -3215,6 +3217,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           await fx.post(NO_CLI);
           return;
         }
+        // Same rule as the live card: a skill the card can't show is dropped, never run unseen.
+        const pickable = pickerSkills(skills, registry);
+        if (proposal.skillName && !pickable.some((s) => s.name === proposal!.skillName)) {
+          const { skillName: _s, ...rest } = proposal;
+          proposal = rest;
+        }
         const pending = deps.proposals.add({
           proposal, conversationId: msg.conversationId, proposedBy: msg.fromName, proposedById: msg.fromId,
           ...(msg.channelName ? { channelName: msg.channelName } : {}),
@@ -3225,7 +3233,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           projectPath: proposal.projectPath === deps.scratchPath ? "__none__" : proposal.projectPath,
           projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: !channelScope && deps.scratchPath !== undefined,
           instruction: proposal.instruction, clis: detected,
-          skills: pickerSkills(skills, registry).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
+          skills: pickable.map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
           models: availableModels(deps.cliModels, detected), defaultCli: choice.cli, defaultModel: choice.model,
         }));
         deps.proposals.setCardActivityId(pending.id, activityId);

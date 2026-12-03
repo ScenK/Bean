@@ -1698,6 +1698,21 @@ test("a new live card defaults to the last started session's project, model and 
   expect((effects.cards.at(-1) as { skillName?: string }).skillName).toBeUndefined();
 });
 
+test("a live card never preselects a sprout-only step skill it doesn't offer (remembered or stated)", async () => {
+  const { deps } = makeDeps({
+    liveSessionsEnabled: () => true,
+    loadSkills: async () => [{ name: "step", description: "step", body: "EXTRA", quickLaunch: false, usedBy: ["daily"] }],
+    loadModelMemory: async () => ({ "live:skill": "step" }),
+  });
+  const bot = buildTeamsBot(deps);
+  const effects = fx();
+  await bot.proposeLiveSession({ conversationId: "c1", instruction: "x", proposedBy: "sam" }, effects);
+  expect(effects.cards.at(-1)).toMatchObject({ skills: [] });
+  expect((effects.cards.at(-1) as { skillName?: string }).skillName).toBeUndefined();
+  await bot.proposeLiveSession({ conversationId: "c2", instruction: "x", proposedBy: "sam", skillName: "step" }, effects);
+  expect((effects.cards.at(-1) as { skillName?: string }).skillName).toBeUndefined();
+});
+
 test("proposeLiveSession refuses when disabled, with no card", async () => {
   const off = makeDeps({ liveSessionsEnabled: () => false });
   const botOff = buildTeamsBot(off.deps);
