@@ -86,7 +86,9 @@ per channel / group chat by the owner with `add-admin @x`, `bean.db` `chatops_ad
   nothing in a DM or an unexposed chat. Grants are read per use (`scopeFor`), so `unexpose` is
   immediate. Checked in four places — keep all: the turn's catalog (projects/skills/scratch/offered
   grant), the card tap before `claim()`, `continueTask`, and `startRun` at dispatch (all paths,
-  follow-ups included). A non-owner card never resumes the thread's earlier session (it may be the
+  follow-ups included; a continuation re-reads after its card post — no await may sit between that
+  read and dispatch). A chat skill re-reads scope after the model call. `expose` runs as a command
+  even while a live session captures the chat. A non-owner card never resumes the thread's earlier session (it may be the
   owner's). Non-owner runs set `scopedProjectPath` → `withCliRules` appends the advisory boundary
   rule; the code checks are the gate. Discord's Edit-prompt re-render scopes by the proposer's role.
   Rules for the grant store: [safety-channel-project-scope](safety-channel-project-scope.md).

@@ -2649,6 +2649,15 @@ test("an admin can't cancel another conversation's run, or every run; the owner 
   await vi.waitFor(() => expect(effects.posted).toContain("Run cancelled."));
 });
 
+test("expose / unexpose during a live session is the owner's command, never a steer (#1253)", async () => {
+  const { bot, fx: effects, deps, sent } = makeBotWithActiveLiveSession("c1");
+  const granted: string[] = [];
+  deps.channelProjects = { list: () => [], grant: (_s, p) => { granted.push(p); return true; }, revoke: () => true };
+  await bot.onMessage({ ...msg, scopeId: "s1", text: "expose bean" }, effects);
+  expect(granted).toEqual(["/p/bean"]);
+  expect(sent).toEqual([]);
+});
+
 test("whoami/admins work for guests; the DM gate answers once with no model call", async () => {
   let calls = 0;
   const { deps } = withRoles();
@@ -6545,5 +6554,53 @@ describe("channel project scope (#1253)", () => {
     // The grant is no longer offered (no session data reaches the model) and nothing resumes it.
     expect(seen[0]!.join("\n")).not.toContain("Active agent session");
     expect(delegateCalls).toHaveLength(1);
+  });
+
+  test("an unexpose while a continuation posts its card stops it before dispatch", async () => {
+    const { bot, deps, channelProjects, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, text: "run the tests" }, effects);
+    await bot.onCardAction(tap(idOf(effects.cards[0]), { fromId: "ana", fromName: "Ana" }), effects);
+    delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
+    delegateCalls[0]!.cb.onDone("first pass", "sess-1");
+    await vi.waitFor(() => expect(effects.posted).toContain("first pass"));
+    const seen: string[][] = [];
+    deps.chat = grantChat(seen);
+    const later = fx();
+    const postCard = later.postCard;
+    later.postCard = async (c) => { channelProjects.revoke("s1", "/p/bean"); return postCard(c); };
+    await bot.onMessage({ ...admin, text: "now the tests" }, later);
+    expect(seen[0]!.join("\n")).toContain("Active agent session"); // offered: still open at turn time
+    expect(delegateCalls).toHaveLength(1);
+    expect(later.posted.at(-1)).toContain("No projects are open to this chat yet");
+  });
+
+  test("an unexpose during the model call stops that project's chat skill; global ones still run", async () => {
+    const run = async (skill: string) => {
+      const made = withRoles({
+        loadProjects: async () => [...PROJECTS, { name: "docs", path: "/p/docs", skills: ["web-notes"] }],
+        loadSkills: async () => [
+          { name: "summarize", description: "d", body: "SUM BODY", target: "chat", enabled: true },
+          { name: "web-notes", description: "d", body: "WEB BODY", target: "chat", enabled: true },
+        ],
+      });
+      made.channelProjects.grant("s1", "/p/docs");
+      let calls = 0;
+      made.deps.chat = async () => {
+        if (++calls > 1) return { content: "skill reply", toolCalls: [] };
+        made.channelProjects.revoke("s1", "/p/docs");
+        return { content: "", toolCalls: [{ name: "propose_run", args: { skill, instruction: "go" } }] };
+      };
+      const effects = fx();
+      await buildTeamsBot(made.deps).onMessage({ ...admin, text: "notes please" }, effects);
+      return { posted: effects.posted, calls, history: JSON.stringify(made.deps.conversations.history("c1")) };
+    };
+    const scopedSkill = await run("web-notes");
+    expect(scopedSkill.calls).toBe(1);
+    expect(scopedSkill.posted).toEqual(["That project or skill isn't open to this chat — pick another, or ask the owner."]);
+    expect(scopedSkill.history).not.toContain("WEB BODY");
+    const global = await run("summarize");
+    expect(global.calls).toBe(2);
+    expect(global.posted).toContain("skill reply");
   });
 });

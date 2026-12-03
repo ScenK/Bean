@@ -768,10 +768,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return;
     }
     // Channel scope (#1253), re-read at launch so an `unexpose` since the card or grant refuses it.
-    // Every caller names the actor; none = refused (fail closed). The owner is never scoped.
-    const scope = await scopeFor(
+    // Every caller names the actor; none = refused (fail closed). The owner is never scoped. With the
+    // registry passed in, the grants are read synchronously: nothing awaits between this and dispatch
+    // (a continuation re-reads it after its card post below).
+    const actorScope = (): Promise<ChannelScope | undefined> => scopeFor(
       actor ? deps.roles.roleOf({ fromId: actor.id, fromAltId: actor.altId, scopeId: actor.scopeId }) : "guest", actor?.scopeId, projects,
     );
+    const scope = await actorScope();
     const blocked = outOfScope(scope, p.proposal.projectPath, p.proposal.skillName);
     if (blocked && !continued) {
       refusedRun();
@@ -856,7 +859,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (p.cardActivityId === undefined) p.cardActivityId = await fx.postCard(running());
       // Checked again after the turn's last await, right before dispatch: a `/new`, a role change or a
       // skill that gained `browser: true` (the request's own `skill`) meanwhile refuses — never runs.
-      const why = continued.recheck() ?? blocked ?? (skill?.browser && !continued.grant.browser ? GRANT_MISMATCH_TEXT.browser : undefined);
+      const why = continued.recheck() ?? outOfScope(await actorScope(), p.proposal.projectPath, p.proposal.skillName)
+        ?? (skill?.browser && !continued.grant.browser ? GRANT_MISMATCH_TEXT.browser : undefined);
       if (why) {
         refusedRun();
         recordCard(p.conversationId, "delegate", "didn't start");
@@ -2740,7 +2744,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             }
           }
           // `new` too: a typed reset clears context like Discord's native /new; the session keeps running.
-          if (cmd === "stop" || cmd === "drivers" || cmd === "new" || (deps.away && parseAwayCommand(msg.text))) {
+          if (cmd === "stop" || cmd === "drivers" || cmd === "new" || (deps.away && parseAwayCommand(msg.text)) || parseExposeCommand(msg.text)) {
             await onCommand(msg, fx);
             return;
           }
@@ -3061,8 +3065,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           if (result.proposedRun.target === "chat") {
             if (!(await permitted("runSkills", "run skills"))) return;
             const run = result.proposedRun;
-            // Backstop (#1253): converse() only offered this chat's skills.
-            if (channelScope && !skills.some((s) => s.name === run.skillName)) {
+            // Re-read after the model call (#1253): an `unexpose` meanwhile hides that project's skills.
+            const scopeNow = channelScope && await scopeFor(speakerRole(msg).role, scopeId);
+            if (scopeNow && !scopedSkills(allSkills, scopeNow).some((s) => s.name === run.skillName)) {
               await fx.reply(PROJECT_NOT_OPEN);
               return;
             }
