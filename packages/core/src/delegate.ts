@@ -30,6 +30,8 @@ export interface DelegateRequest {
   mode?: "plan";
   /** Desktop chat only: ask for clickable `file:///` links (FILE_LINKS_INSTRUCTION). */
   fileLinks?: boolean;
+  /** Non-owner chatops runs only (#1253): appends the advisory project-boundary rule for this path. */
+  scopedProjectPath?: string;
 }
 
 // Moved to agent-rules.ts; re-exported for existing importers.
@@ -103,7 +105,7 @@ export function delegateCommand(req: DelegateRequest): { command: string; args: 
   const modelArgs = req.model ? ["--model", req.model] : [];
   const claudeEffortArgs = req.effort ? ["--effort", req.effort] : [];
   const codexEffortArgs = req.effort ? ["-c", `model_reasoning_effort="${req.effort}"`] : [];
-  const prompt = withCliRules(req.prompt, "delegate", { fileLinks: req.fileLinks });
+  const prompt = withCliRules(req.prompt, "delegate", { fileLinks: req.fileLinks, scopedProjectPath: req.scopedProjectPath });
   const resume = req.resume;
   if (req.mode === "plan") {
     if (req.cli === "claude") {

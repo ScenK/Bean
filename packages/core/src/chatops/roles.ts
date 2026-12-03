@@ -30,6 +30,8 @@ const NEEDS = {
   // would read and edit every note in bean.db.
   notes: "owner",
   systemControl: "owner", liveSession: "owner", skillWrites: "owner", routineWrites: "owner", manageAdmins: "owner",
+  // `expose` / `unexpose <project>` (#1253): which projects a channel's admins may reach.
+  manageProjects: "owner",
 } as const satisfies Record<string, Role>;
 export type Capability = keyof typeof NEEDS;
 export const needs = (cap: Capability): Role => NEEDS[cap];
@@ -201,7 +203,10 @@ export function roleLine(role: Role, roles: Roles, scopeId: string | undefined):
     return "The current speaker is an admin of this chat (not your owner). They may draft a new sprout " +
       `with propose_routine: it saves switched off and ${roles.ownerName} turns it on — never say it will run ` +
       `before that. If they ask for a live session, a new or changed skill, changing or enabling an existing ` +
-      `sprout, notes, or Mac control, reply exactly: "${ownerOnly}"`;
+      `sprout, notes, or Mac control, reply exactly: "${ownerOnly}" ` +
+      "Tasks run only in the projects listed for this chat, never in another folder or with no project. If " +
+      "none are listed, or they ask for one that isn't, say no project here is open to that and " +
+      `${roles.ownerName} can open one with \`expose <project>\` — never name or guess other projects.`;
   }
   if (role === "member") {
     return "The current speaker is a member (not your owner): memories, reminders and task " +

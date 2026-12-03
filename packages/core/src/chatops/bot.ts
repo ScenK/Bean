@@ -77,6 +77,10 @@ import { makeAmbientCapture, type AmbientLine } from "./ambient-capture.js";
 import { makeDmEpisodes } from "./dm-episodes.js";
 import { awayLine, awayRefusal, awayReminder, awaySuggestion, parseAwayCommand, runAwayCommand, type Away } from "./away.js";
 import { makeAwayPrepare } from "./away-prepare.js";
+import {
+  canonicalProjectPath, isSkillAllowedForProject, noProjectsHere, parseExposeCommand, PROJECT_NOT_OPEN, resolveChannelProjects,
+  scopedOptions, type ChannelProjects,
+} from "./channel-projects.js";
 import { NOT_CHATTY, formatMuteEnd, makeChimeIn, parseChatterCommand, type Chatter, type ChatterCommand, type ChimeInFx } from "./chatter.js";
 
 /** Only messages that explicitly address the bot (DM, @mention, or reply-to-bot) reach
@@ -306,6 +310,9 @@ export interface TeamsBotDeps {
   };
   /** Owner / admin / guest — required, no permissive default (see .memory/safety-chatops-roles.md). */
   roles: Roles;
+  /** The projects each channel exposes (#1253, the owner's `expose` / `unexpose`). Non-owners reach
+   * only these (plus global skills), never Scratch. Absent = none exposed anywhere (fail closed). */
+  channelProjects?: Pick<ChannelProjects, "list" | "grant" | "revoke">;
   /** Owner routine management (#285): propose_routine plus the `routines` / `enable <name>` /
    * `disable <name>` commands; admins draft only (#322). Omit on surfaces that don't support it.
    * `save` writes as given (callers validate); `create` is the create-only save for non-owner
@@ -410,6 +417,9 @@ export function parseResumeArg(rest: string): { id: string } | { error: string }
   if (ids.length > 1) return { error: "Send just one session id." };
   return { id: ids[0]! };
 }
+
+/** What a non-owner may reach in their chat (#1253): the full registry and its exposed part. */
+interface ChannelScope { registry: Project[]; allowed: Project[] }
 
 /** Whom a delegate run answers to (#1133): the confirming tap's — or the continuing turn's — platform
  * identity (never a display name for authority), re-checked before Bean follows up on its own. */
@@ -757,6 +767,23 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post(`I can't find the \`${p.proposal.skillName}\` skill any more — ask me again and pick a skill that still exists.`);
       return;
     }
+    // Channel scope (#1253), re-read at launch so an `unexpose` since the card or grant refuses it.
+    // Every caller names the actor; none = refused (fail closed). The owner is never scoped.
+    const scope = await scopeFor(
+      actor ? deps.roles.roleOf({ fromId: actor.id, fromAltId: actor.altId, scopeId: actor.scopeId }) : "guest", actor?.scopeId, projects,
+    );
+    const blocked = outOfScope(scope, p.proposal.projectPath, p.proposal.skillName);
+    if (blocked && !continued) {
+      refusedRun();
+      recordCard(p.conversationId, "delegate", "didn't start");
+      if (p.cardActivityId !== undefined) {
+        await fx.updateCard(p.cardActivityId, deps.cards.finishedCard({
+          projectName: "project not open here", instruction: p.proposal.instruction, startedBy, outcome: "cancelled", agent: cli,
+        }));
+      }
+      await fx.post(blocked);
+      return;
+    }
     // Thread sessions: continue this thread's earlier agent for the same CLI; another CLI
     // starts fresh, as does a session from another project (RunRegistry.start; see
     // .memory/project-thread-sessions.md).
@@ -764,8 +791,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     // resumes are the task grant's cardless continuation (strict: refused, never fresh) and the
     // finished card's Continue live. A fallback card (a continuation that didn't match) starts fresh.
     const onMain = historyId(p.conversationId) === MAIN_CONVERSATION_ID;
+    // A non-owner's card never picks up the thread's earlier session: it may be the owner's (#1253).
     const resume = continued ? continued.grant.sessionId
-      : onMain || p.fresh ? undefined : deps.conversations.threadSession(p.conversationId, cli);
+      : onMain || p.fresh || scope ? undefined : deps.conversations.threadSession(p.conversationId, cli);
     const req: DelegateRequest = {
       cli,
       projectPath: p.proposal.projectPath,
@@ -778,6 +806,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       ...(resume ? { resume } : {}),
       ...(continued ? { strictResume: true } : {}),
       ...(skill?.browser ? { browser: true } : {}),
+      ...(scope ? { scopedProjectPath: p.proposal.projectPath } : {}),
     };
     // Every settle: a confirmed run with a session grants its confirmer the task (replacing an older
     // grant) unless `/new` ran since launch; a continuation restarts its grant's idle clock, or ends
@@ -827,7 +856,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (p.cardActivityId === undefined) p.cardActivityId = await fx.postCard(running());
       // Checked again after the turn's last await, right before dispatch: a `/new`, a role change or a
       // skill that gained `browser: true` (the request's own `skill`) meanwhile refuses — never runs.
-      const why = continued.recheck() ?? (skill?.browser && !continued.grant.browser ? GRANT_MISMATCH_TEXT.browser : undefined);
+      const why = continued.recheck() ?? blocked ?? (skill?.browser && !continued.grant.browser ? GRANT_MISMATCH_TEXT.browser : undefined);
       if (why) {
         refusedRun();
         recordCard(p.conversationId, "delegate", "didn't start");
@@ -929,6 +958,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }, Date.now());
     if (!m.ok) return GRANT_MISMATCH_TEXT[m.reason];
     const g = m.grant;
+    // An `unexpose` since the grant ends it for non-owners (#1253); startRun re-checks at dispatch.
+    const speaker = speakerRole(msg);
+    const blocked = outOfScope(await scopeFor(speaker.role, speaker.scopeId), g.projectPath, g.skillName);
+    if (blocked) return blocked;
     if (!detected.includes(g.cli)) return GRANT_MISMATCH_TEXT.cli;
     // Two writers never drive one session: a run still on it, or a live session bound here.
     if (deps.runs.busy(conv, g.cli) || deps.liveSessions.has(conv)) return GRANT_MISMATCH_TEXT.busy;
@@ -986,15 +1019,18 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     let result: ConverseResult;
     let skills: Skill[] = [];
     try {
-      const [loaded, projects, persona] = await Promise.all([offered ? loadActiveSkills() : [], deps.loadProjects(), deps.loadPersona()]);
-      skills = loaded;
+      const [loaded, registry, persona] = await Promise.all([offered ? loadActiveSkills() : [], deps.loadProjects(), deps.loadPersona()]);
+      // A non-owner's follow-up sees only their chat's exposed projects and skills, no Scratch (#1253).
+      const scope = await scopeFor(role, actor.scopeId, registry);
+      const projects = scope?.allowed ?? registry;
+      skills = scopedSkills(loaded, scope);
       const detected = deps.detectClis();
       result = await converse({
         skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
         history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
         latestUserText: o.turn,
-        delegateAvailable: offered !== undefined, ...(offered ? { scratchPath: deps.scratchPath } : {}), availableClis: detected, models: availableModels(deps.cliModels, detected),
+        delegateAvailable: offered !== undefined, ...(offered && !scope ? { scratchPath: deps.scratchPath } : {}), availableClis: detected, models: availableModels(deps.cliModels, detected),
         noteAvailable: false, skillAuthoringAvailable: false, liveSessionAvailable: false,
         roleNote: [roleLine(role, deps.roles, actor.scopeId), note].filter(Boolean).join("\n\n"),
         ...(offered ? { activeSession: {
@@ -2159,6 +2195,29 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     return { role, scopeId };
   }
 
+  // Channel project scope (#1253): what a non-owner may reach in `scopeId` (nothing in a DM, nothing
+  // without grants). undefined = the owner, who is never scoped. Read per use: `unexpose` is immediate.
+  async function scopeFor(role: Role, scopeId: string | undefined, registry?: Project[]): Promise<ChannelScope | undefined> {
+    if (role === "owner") return undefined;
+    const all = registry ?? await deps.loadProjects();
+    return { registry: all, allowed: scopeId && deps.channelProjects ? resolveChannelProjects(deps.channelProjects.list(scopeId), all) : [] };
+  }
+
+  /** Why a scoped speaker may not run `skillName` in `projectPath` (undefined = may, or unscoped). */
+  function outOfScope(scope: ChannelScope | undefined, projectPath: string, skillName: string | undefined): string | undefined {
+    if (!scope) return undefined;
+    if (scope.allowed.length === 0) return noProjectsHere(deps.roles.ownerName);
+    const target = canonicalProjectPath(projectPath);
+    const ok = skillName !== undefined
+      ? isSkillAllowedForProject(skillName, projectPath, scope.registry, scope.allowed)
+      : scope.allowed.some((p) => canonicalProjectPath(p.path) === target);
+    return ok ? undefined : PROJECT_NOT_OPEN;
+  }
+
+  /** The skills a scoped speaker sees: global ones and those of an exposed project. */
+  const scopedSkills = (skills: Skill[], scope: ChannelScope | undefined): Skill[] =>
+    scope ? scopedOptions(scope.allowed.map((p) => canonicalProjectPath(p.path)), scope.registry, skills).skills : skills;
+
   async function dmBlocked(msg: IncomingMessage, role: Role, fx: BotEffects): Promise<boolean> {
     if (!msg.direct || dmAllowed(role, deps.roles)) return false;
     if (firstRefusal(`dm:${msg.fromId}`)) await fx.reply(dmRefusal(deps.roles));
@@ -2236,6 +2295,41 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     await fx.reply(`Okay, I'll stay quiet until ${formatMuteEnd(until)} unless addressed.`);
   }
 
+  // `expose` / `unexpose <project>` (#1253): the owner opens a registered project (case-insensitive
+  // name) to this channel or group chat's non-owners, or closes it. Takes effect on the next use.
+  async function runExposeCommand(
+    c: { kind: "expose" | "unexpose"; name: string }, scopeId: string | undefined,
+    permitted: (cap: Capability, what: string) => Promise<boolean>, msg: IncomingMessage, fx: BotEffects,
+  ): Promise<void> {
+    if (!(await permitted("manageProjects", "change which projects this chat can reach"))) return;
+    if (!scopeId) {
+      await fx.reply("Projects are opened per channel or group chat — run this there, not in a DM.");
+      return;
+    }
+    if (!deps.channelProjects) {
+      await fx.reply("Channel projects aren't available on this bot.");
+      return;
+    }
+    const projects = await deps.loadProjects();
+    const want = c.name.toLowerCase();
+    const project = projects.find((p) => p.name.toLowerCase() === want);
+    if (!project) {
+      const known = projects.map((p) => p.name).join(", ");
+      await fx.reply(c.name
+        ? `I don't know a project called "${c.name}". ${known ? `Projects: ${known}.` : "No projects are registered."}`
+        : `Say which project, e.g. \`${c.kind} ${projects[0]?.name ?? "my-app"}\`.`);
+      return;
+    }
+    const where = msg.channelName ? ` in ${msg.channelName}` : " here";
+    if (c.kind === "expose") {
+      if (!deps.channelProjects.grant(scopeId, project.path)) await fx.reply(`${project.name} is already open${where}.`);
+      else await (fx.announce ?? fx.reply)(`Opened ${project.name}${where} — admins can run tasks in it now.`);
+      return;
+    }
+    if (!deps.channelProjects.revoke(scopeId, project.path)) await fx.reply(`${project.name} wasn't open${where}.`);
+    else await (fx.announce ?? fx.reply)(`Closed ${project.name}${where} — admins can't run tasks in it any more.`);
+  }
+
   // The CHATOPS_COMMANDS keyword commands, without text-parsing side paths: never calls the model
   // and never forwards to a live CLI. Returns false for anything else (the caller's turn).
   async function onCommand(msg: IncomingMessage, fx: BotEffects): Promise<boolean> {
@@ -2289,7 +2383,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const roleCmd = parseRoleCommand(msg.text);
     const routineCmd = deps.routines ? parseRoutineCommand(msg.text) : undefined;
     const liveCmd = /^\/?live-session\b\s*([\s\S]*)$/i.exec(msg.text.trim());
-    if (!roleCmd && !routineCmd && !liveCmd && cmd !== "cancel" && cmd !== "new") return false;
+    const exposeCmd = parseExposeCommand(msg.text);
+    if (!roleCmd && !routineCmd && !liveCmd && !exposeCmd && cmd !== "cancel" && cmd !== "new") return false;
     const { role, scopeId } = speakerRole(msg);
     const isOwner = role === "owner";
     if (roleCmd === "whoami") {
@@ -2301,7 +2396,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
     if (roleCmd === "admins") {
       const names = deps.roles.admins(scopeId).map((a) => a.name);
-      await fx.reply(`Owner: ${deps.roles.ownerName}. Admins here: ${names.length > 0 ? names.join(", ") : "none"}.`);
+      // The projects this chat exposes are this chat's business; DMs have none (#1253).
+      const open = scopeId ? resolveChannelProjects(deps.channelProjects?.list(scopeId) ?? [], await deps.loadProjects()).map((p) => p.name) : undefined;
+      await fx.reply(`Owner: ${deps.roles.ownerName}. Admins here: ${names.length > 0 ? names.join(", ") : "none"}.` +
+        (open ? ` Projects here: ${open.length > 0 ? open.join(", ") : "none"}.` : ""));
       return true;
     }
     if (await dmBlocked(msg, role, fx)) return true;
@@ -2329,6 +2427,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await (fx.announce ?? fx.reply)(roleCmd === "add-admin"
         ? `Added ${names} as admin${changed.length > 1 ? "s" : ""}${msg.channelName ? ` in ${msg.channelName}` : ""}.`
         : `Removed ${names}.`);
+      return true;
+    }
+    if (exposeCmd) {
+      await runExposeCommand(exposeCmd, scopeId, permitted, msg, fx);
       return true;
     }
     if (cmd === "cancel") {
@@ -2708,11 +2810,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           : isOwner ? [msg.fromId, OWNER_SUBJECT, ...(await deps.ownerSubjectIds?.() ?? [])] : msg.fromId;
         const recallScope = msg.direct ? { allSources: isOwner }
           : msg.scopeId ? { source: `${deps.chatter?.surface ?? ""}:${msg.scopeId}` } : {};
-        const [skills, projects, persona, memories, modelMemory, todoRoutines] = await Promise.all([
+        const [allSkills, registry, persona, memories, modelMemory, todoRoutines] = await Promise.all([
           canDelegate ? loadActiveSkills() : [],
           canDelegate || canMemory || can(role, "notes") ? deps.loadProjects() : [], deps.loadPersona(),
           canMemory ? deps.loadMemories(recall, recallScope) : [], deps.loadModelMemory(), can(role, "todos") ? deps.listTodoRoutines(!isOwner) : [],
         ]);
+        // Channel scope (#1253): a non-owner sees only this chat's exposed projects, and the global
+        // skills plus those they open — fail closed, never Scratch. The owner sees everything.
+        const channelScope = await scopeFor(role, scopeId, registry);
+        const projects = channelScope?.allowed ?? registry;
+        const skills = scopedSkills(allSkills, channelScope);
         // Owner only: who a routine may DM, and the existing names a draft would replace. A channel
         // sink targets the channel, never the session thread (threads archive).
         const routineAuthoring = await routineAuthoringFor(role, msg);
@@ -2723,6 +2830,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // This conversation's task grant, offered to the model only when the speaker holds it.
         const heldGrant = canDelegate ? grants.get(msg.conversationId) : undefined;
         const offered = heldGrant && matchGrant(heldGrant.grant, { surface: grantSurface, scopeKey: msg.conversationId, actorId: msg.fromId }, Date.now()).ok
+          && !outOfScope(channelScope, heldGrant.grant.projectPath, heldGrant.grant.skillName)
           ? heldGrant : undefined;
         let history = hid === MAIN_CONVERSATION_ID
           ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model })
@@ -2837,7 +2945,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
           actions,
           delegateAvailable: canDelegate,
-          scratchPath: canDelegate ? deps.scratchPath : undefined,
+          scratchPath: canDelegate && !channelScope ? deps.scratchPath : undefined,
           liveSessionAvailable: can(role, "liveSession") && liveClis().length > 0,
           noteAvailable: can(role, "notes"),
           noteArchiveAvailable: can(role, "notes"),
@@ -2953,6 +3061,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           if (result.proposedRun.target === "chat") {
             if (!(await permitted("runSkills", "run skills"))) return;
             const run = result.proposedRun;
+            // Backstop (#1253): converse() only offered this chat's skills.
+            if (channelScope && !skills.some((s) => s.name === run.skillName)) {
+              await fx.reply(PROJECT_NOT_OPEN);
+              return;
+            }
             const followup = await converse({
               ...converseBase,
               history: [...deps.conversations.history(hid), ...repliedHint],
@@ -3062,6 +3175,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         let proposal = result.proposedDelegate;
         if (!proposal) return;
         if (!(await permitted("delegate", "run tasks"))) return;
+        // Backstop (#1253): converse() offered only this chat's projects and skills, never Scratch.
+        const blocked = outOfScope(channelScope, proposal.projectPath, proposal.skillName);
+        if (blocked) {
+          await fx.reply(blocked);
+          return;
+        }
         // A follow-up to the granted task: continued at once, or the normal card with the reason —
         // and that card starts fresh, never silently on the earlier session.
         let fresh = false;
@@ -3093,7 +3212,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const activityId = await fx.postCard(deps.cards.proposalCard({
           proposalId: pending.id, skillName: proposal.skillName,
           projectPath: proposal.projectPath === deps.scratchPath ? "__none__" : proposal.projectPath,
-          projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: deps.scratchPath !== undefined,
+          projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: !channelScope && deps.scratchPath !== undefined,
           instruction: proposal.instruction, clis: detected,
           skills: skills.filter((s) => !s.hidden).map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
           models: availableModels(deps.cliModels, detected), defaultCli: choice.cli, defaultModel: choice.model,
@@ -3282,6 +3401,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           : (await deps.loadProjects()).find((pr) => pr.path === pickedProject)?.path;
         if (!projectPick) {
           await fx.post("That project isn't registered any more — pick another and press Run again.");
+          return;
+        }
+      }
+      // Channel scope (#1253): the tapper's, on the picks this Run would use (a forged project or skill
+      // included), before the claim so a refused tap leaves the card usable. startRun re-checks.
+      if (beanAction === "confirm" && peek) {
+        const v = action.value.skillName;
+        const skillPick = v === undefined ? peek.proposal.skillName : v === "__none__" ? undefined : v || undefined;
+        const blocked = outOfScope(await scopeFor(role, action.scopeId), projectPick ?? peek.proposal.projectPath, skillPick);
+        if (blocked) {
+          await fx.post(blocked);
           return;
         }
       }

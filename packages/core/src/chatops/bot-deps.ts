@@ -28,6 +28,7 @@ import type { TeamsBotDeps } from "./bot.js";
 import { ConversationCatalog, ownerSubjectIds } from "./catalog.js";
 import { makeChatter } from "./chatter.js";
 import { makeAway } from "./away.js";
+import { claimScopeNotice, makeChannelProjects } from "./channel-projects.js";
 import { quoteBlock, quoteWithReply } from "./quote-block.js";
 import { NoteArchiveProposalStore } from "./note-archive-proposals.js";
 import { NoteProposalStore } from "./note-proposals.js";
@@ -49,7 +50,7 @@ export type SharedBotDeps = Pick<TeamsBotDeps,
   | "skillProposals" | "saveSkill"
   | "appendMemories" | "deleteMemories" | "shareMemory" | "dream" | "autoMemoryEnabled"
   | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "resolveSeed" | "imageGen"
-  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send"
+  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send" | "channelProjects"
 > & {
   routines: Omit<NonNullable<TeamsBotDeps["routines"]>, "recipients" | "sprouts">;
 };
@@ -68,6 +69,13 @@ export function sharedBotDeps(opts: {
   setBeanGitIdentity(config.gitName, config.gitEmail);
   const db = dbFile(dir);
   const enqueue = (msg: Parameters<typeof enqueueOutbox>[1]) => enqueueOutbox(outboxDir(dir), msg, () => randomUUID());
+  // Channel project scoping (#1253): the owner hears once per surface which admin chats lost task access.
+  try {
+    const notice = claimScopeNotice(db, transport);
+    if (notice) void enqueue({ transport, body: notice }).catch((err: unknown) => console.error("bean: channel scope notice failed:", outboxErrorLine(err)));
+  } catch (err) {
+    console.error("bean: channel scope notice failed:", err instanceof Error ? err.message : String(err));
+  }
   return {
     onActivity: parentActivitySink,
     model: config.model,
@@ -138,6 +146,7 @@ export function sharedBotDeps(opts: {
     },
     chatter: makeChatter({ dbPath: db, surface: transport }),
     away: makeAway({ dbPath: db, surface: transport }),
+    channelProjects: makeChannelProjects(db, transport),
     // Fired by the desktop app's reminder loop into the outbox; each bot's drain delivers them.
     reminders: { file: remindersFile(dir), transport },
     // Owner-DM sends by name (#689): this surface's destinations, delivered by its own outbox drain.

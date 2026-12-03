@@ -136,3 +136,45 @@ export function isSproutAllowed(routine: Routine, fullRegistry: readonly Project
   const allowed = allowedSet(allowedProjects);
   return touched.every((p) => allowed.has(canonicalProjectPath(p.path)));
 }
+
+/** `expose <project>` / `unexpose <project>` (#1253): the owner's typed keyword, never a model call
+ * and not in CHATOPS_COMMANDS. `name` is the rest of the message (`""` = asked without one). */
+export function parseExposeCommand(text: string): { kind: "expose" | "unexpose"; name: string } | undefined {
+  const m = /^\/*(un)?expose\b\s*([\s\S]*)$/i.exec(text.trim());
+  return m ? { kind: m[1] ? "unexpose" : "expose", name: (m[2] ?? "").trim() } : undefined;
+}
+
+/** A non-owner's refusal when this chat exposes no project: names none, points at the owner. */
+export const noProjectsHere = (ownerName: string): string =>
+  `No projects are open to this chat yet, so I can't run tasks here — ${ownerName} can open one with \`expose <project>\`.`;
+/** A non-owner's pick (card, continuation) outside what this chat exposes. Names nothing. */
+export const PROJECT_NOT_OPEN = "That project or skill isn't open to this chat — pick another, or ask the owner.";
+
+/** One-time owner notice per surface (#1253): channels that have admins but expose no project,
+ * whose admins can no longer run tasks. Claimed in `memory_meta` on first call, so it fires once
+ * per surface (an empty list claims too: later admins are added knowingly). undefined = nothing to send. */
+export function claimScopeNotice(dbPath: string, surface: "discord" | "teams"): string | undefined {
+  const db = openDb(dbPath);
+  const scopes = (db.prepare(
+    `SELECT DISTINCT scope_id AS s FROM chatops_admins a WHERE surface = ? AND NOT EXISTS (
+       SELECT 1 FROM chatops_channel_projects c WHERE c.surface = a.surface AND c.scope_id = a.scope_id
+     ) ORDER BY scope_id`,
+  ).all(surface) as unknown as { s: string }[]).map((r) => r.s);
+  const claimed = Number(db.prepare("INSERT OR IGNORE INTO memory_meta (key, value) VALUES (?, ?)")
+    .run(`channelScopeNotice:${surface}`, new Date().toISOString()).changes) > 0;
+  if (!claimed || scopes.length === 0) return undefined;
+  const list = scopes.map((s) => (surface === "discord" ? `<#${s}>` : `\`${s}\``)).join(", ");
+  return `Heads-up: admins now reach only the projects you open to their chat. These chats have admins but no ` +
+    `open project, so their admins can't run tasks until you say \`expose <project>\` there: ${list}.`;
+}
+
+/** What a non-owner may see in a chat with these grants (#1253): its exposed projects (registry
+ * order) and the global skills plus those the exposed projects own (input order). Never Scratch. */
+export function scopedOptions<S extends { name: string }>(
+  grantedPaths: readonly string[], registry: readonly Project[], skills: readonly S[],
+): { projects: Project[]; skills: S[] } {
+  const projects = resolveChannelProjects(grantedPaths, registry);
+  const { global, project } = partitionSkillsForChannel(skills, registry, projects);
+  const keep = new Set<S>([...global, ...project]);
+  return { projects, skills: skills.filter((s) => keep.has(s)) };
+}
