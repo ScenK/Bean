@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Project } from "@bean/core";
 import type { ChannelScopeView } from "@bean/host";
 
@@ -13,6 +13,10 @@ export function ChannelProjectsList() {
   const [scopes, setScopes] = useState<ChannelScopeView[] | undefined>(undefined);
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState<{ key: string; text: string } | undefined>(undefined);
+  // One save at a time: each sends a scope's whole list, so overlapping saves built from the same
+  // stale row would land out of order and could re-grant a project just unticked.
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     void Promise.all([
@@ -28,12 +32,18 @@ export function ChannelProjectsList() {
   if (!projects.length) return <div class="bean-dest-empty">No projects registered yet — add one in Projects to expose it to a channel.</div>;
 
   const toggle = async (s: ChannelScopeView, path: string, on: boolean): Promise<void> => {
+    if (saving.current) return;
+    saving.current = true;
+    setBusy(true);
     const next = on ? [...s.projectPaths, path] : s.projectPaths.filter((p) => p !== path);
     try {
       setScopes(await window.bean.channelProjectsSet(s.surface, s.scopeId, next));
       setError(undefined);
     } catch (err) {
       setError({ key: keyOf(s), text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      saving.current = false;
+      setBusy(false);
     }
   };
 
@@ -51,6 +61,7 @@ export function ChannelProjectsList() {
                   <input
                     type="checkbox"
                     checked={s.projectPaths.includes(p.path)}
+                    disabled={busy}
                     onChange={(e) => void toggle(s, p.path, (e.target as HTMLInputElement).checked)}
                   />
                   <span class="bean-chatops-label">{p.name}</span>
