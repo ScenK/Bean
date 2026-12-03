@@ -27,6 +27,7 @@ import { TodoProposalStore } from "../src/chatops/todo-proposals.js";
 import { RunRegistry } from "../src/chatops/runs.js";
 import { queryRunAudit } from "../src/run-audit.js";
 import { makeRoles } from "../src/chatops/roles.js";
+import { makeChannelProjects } from "../src/chatops/channel-projects.js";
 import { NOT_CHATTY, formatMuteEnd, makeChatter } from "../src/chatops/chatter.js";
 import { AWAY_SUGGESTION_DAILY_CAP, AWAY_SUGGESTION_MAX, awaySuggestion, closeAway, makeAway } from "../src/chatops/away.js";
 import { NO_PLAN_CLI, PREPARE_INTERRUPTED } from "../src/chatops/away-prepare.js";
@@ -2406,7 +2407,11 @@ function withRoles(overrides: Parameters<typeof makeDeps>[0] = {}) {
   });
   roles.addAdmins("s1", [{ id: "ana", name: "Ana" }]);
   made.deps.roles = roles;
-  return { ...made, roles };
+  // s1 exposes the test registry's one project (#1253), so its admin can run tasks there.
+  const channelProjects = makeChannelProjects(mkdtempSync(join(tmpdir(), "bean-scope-")) + "/bean.db", "discord");
+  channelProjects.grant("s1", "/p/bean");
+  made.deps.channelProjects = channelProjects;
+  return { ...made, roles, channelProjects };
 }
 const owner = { ...msg, scopeId: "s1" };
 const admin = { ...msg, fromId: "ana", fromName: "Ana", scopeId: "s1" };
@@ -2644,6 +2649,15 @@ test("an admin can't cancel another conversation's run, or every run; the owner 
   await vi.waitFor(() => expect(effects.posted).toContain("Run cancelled."));
 });
 
+test("expose / unexpose during a live session is the owner's command, never a steer (#1253)", async () => {
+  const { bot, fx: effects, deps, sent } = makeBotWithActiveLiveSession("c1");
+  const granted: string[] = [];
+  deps.channelProjects = { list: () => [], grant: (_s, p) => { granted.push(p); return true; }, revoke: () => true };
+  await bot.onMessage({ ...msg, scopeId: "s1", text: "expose bean" }, effects);
+  expect(granted).toEqual(["/p/bean"]);
+  expect(sent).toEqual([]);
+});
+
 test("whoami/admins work for guests; the DM gate answers once with no model call", async () => {
   let calls = 0;
   const { deps } = withRoles();
@@ -2659,7 +2673,7 @@ test("whoami/admins work for guests; the DM gate answers once with no model call
   expect(calls).toBe(0);
   expect(effects.posted).toEqual([
     "You're a guest here. Your id: gus. This chat's id: `s1`.",
-    "Owner: Scen. Admins here: Ana.",
+    "Owner: Scen. Admins here: Ana. Projects here: bean.",
     "Hi! I only take direct messages from people Scen has added. To be added, send Scen the id from `whoami`. Or mention me in a shared chat and I'll help there.",
     "You're a guest here. Your id: gus.",
   ]);
@@ -3520,7 +3534,7 @@ describe("owner routines from chat (#285)", () => {
     // A forged toggle flips the draft on; Save still lands it off.
     await h.bot.onCardAction(tap("toggle-routine", card.proposalId, "ada"), effects);
     await h.bot.onCardAction({ ...tap("save-routine", card.proposalId, "ada"), fromName: "Ada" }, effects);
-    expect(h.store).toEqual([{ ...channelJson, enabled: false }]);
+    expect(h.store).toEqual([{ ...channelJson, enabled: false, needsOwnerApproval: true }]);
     expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "routine-result", outcome: "saved", enabled: false });
     expect(effects.posted.at(-1)).toBe('Saved "mia-summary" (off). Ask Scen to run `enable mia-summary`.');
     expect(h.notices).toHaveLength(1);
@@ -3585,14 +3599,100 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store.map((r) => r.name)).toEqual(["mia-summary"]);
   });
 
-  test("admins get the drafting refusal for routine commands", async () => {
-    const h = setup(routineJson, [{ ...(routineJson as Routine), enabled: false }]);
-    for (const text of ["sprouts", "routines", "enable mia-summary", "disable mia-summary"]) {
-      const effects = fx();
-      await h.bot.onMessage({ ...adminMsg(), text }, effects);
-      expect(effects.posted[0]).toMatch(/Only Scen can list or switch sprouts\. Describe one and I'll draft it/);
+  describe("an admin's scoped sprouts / enable / disable (#1254)", () => {
+    const step = (project?: string) => ({ kind: "delegate" as const, instruction: "x", ...(project ? { project } : {}) });
+    const sprout = (name: string, steps: Routine["steps"], extra: Partial<Routine> = {}): Routine =>
+      ({ ...(routineJson as Routine), name, enabled: false, steps, ...extra });
+    const sprouts = [
+      sprout("bean-daily", [step("/p/bean")]),
+      sprout("bean-drafted", [step("/p/bean/")], { needsOwnerApproval: true }),
+      sprout("web-daily", [step("/p/web")]),
+      sprout("both", [step("/p/bean"), step("/p/web")]),
+      sprout("listed-web", [step("/p/bean")], { projects: ["/p/web"] }),
+      sprout("scratch", [step()]),
+      sprout("chat-only", [{ kind: "chat", instruction: "hi" }]),
+      sprout("loose", [step("/tmp/elsewhere")]),
+    ];
+    function scoped(granted: string[] = ["/p/bean"]) {
+      const h = setup(routineJson, sprouts.map((r) => ({ ...r })));
+      h.deps.loadProjects = async () => [{ name: "bean", path: "/p/bean" }, { name: "web", path: "/p/web" }];
+      h.deps.channelProjects = { list: (scope) => (scope === "s1" ? granted : []), listAll: () => [], grant: () => true, revoke: () => true, set: () => {} };
+      return { ...h, bot: buildTeamsBot(h.deps) };
     }
-    expect(h.store[0]?.enabled).toBe(false);
+    const say = async (h: ReturnType<typeof scoped>, text: string, from: Partial<typeof msg> = adminMsg()): Promise<string> => {
+      const effects = fx();
+      await h.bot.onMessage({ ...msg, ...from, text }, effects);
+      return String(effects.posted.at(-1));
+    };
+    const state = (h: ReturnType<typeof scoped>, name: string) => h.store.find((r) => r.name === name);
+
+    test("lists only sprouts wholly inside the chat's exposed projects", async () => {
+      const h = scoped();
+      const list = await say(h, "sprouts");
+      expect(list).toMatch(/\*\*bean-daily\*\*/);
+      expect(list).toMatch(/\*\*bean-drafted\*\*/);
+      for (const hidden of ["web-daily", "both", "listed-web", "scratch", "chat-only", "loose", "web"]) expect(list).not.toContain(hidden);
+      expect(list).not.toMatch(/Ask me to run one/);
+      expect(h.offered).toEqual([]); // commands never reach the model
+    });
+
+    test("no exposed project or no in-scope sprout reads without naming any", async () => {
+      expect(await say(scoped([]), "sprouts")).toMatch(/^No projects are open to this chat yet/);
+      expect(await say(scoped([]), "enable bean-daily")).toBe('No sprout named "bean-daily". Say `sprouts` to list them.');
+      const empty = scoped(["/p/web"]);
+      empty.store.splice(0, empty.store.length, sprouts[0]!);
+      expect(await say(empty, "sprouts")).toBe("No sprouts in this chat's projects yet — describe one and I'll draft it.");
+    });
+
+    test("toggles an in-scope sprout; anything else gets the very same missing line", async () => {
+      const h = scoped();
+      expect(await say(h, "enable Bean-Daily")).toMatch(/^Resumed "bean-daily"/);
+      expect(state(h, "bean-daily")?.enabled).toBe(true);
+      expect(await say(h, "disable bean-daily")).toMatch(/^Paused "bean-daily"/);
+      expect(state(h, "bean-daily")?.enabled).toBe(false);
+      for (const name of ["web-daily", "both", "listed-web", "scratch", "chat-only", "loose"]) {
+        for (const verb of ["enable", "disable"]) {
+          expect(await say(h, `${verb} ${name}`)).toBe(`No sprout named "${name}". Say \`sprouts\` to list them.`);
+        }
+        expect(state(h, name)?.enabled).toBe(false);
+      }
+      expect(await say(h, "enable nope")).toBe('No sprout named "nope". Say `sprouts` to list them.');
+    });
+
+    test("an admin can't turn on a draft awaiting the owner; the owner's enable clears the marker", async () => {
+      const h = scoped();
+      expect(await say(h, "enable bean-drafted")).toBe('"bean-drafted" is waiting for Scen to turn it on for the first time — ask them to run `enable bean-drafted`.');
+      expect(state(h, "bean-drafted")).toMatchObject({ enabled: false, needsOwnerApproval: true });
+      expect(await say(h, "enable bean-drafted", { fromId: "bo", fromName: "Bo", scopeId: "s1" })).toMatch(/waiting for Scen/);
+      expect(await say(h, "enable bean-drafted", { scopeId: "s1" })).toMatch(/^Resumed "bean-drafted"/);
+      expect(state(h, "bean-drafted")?.needsOwnerApproval).toBeUndefined();
+      expect(await say(h, "disable bean-drafted")).toMatch(/^Paused/);
+      expect(await say(h, "enable bean-drafted")).toMatch(/^Resumed/);
+    });
+
+    test("the owner still sees and switches every sprout; members and guests are refused", async () => {
+      const h = scoped();
+      const list = await say(h, "sprouts", { scopeId: "s1" });
+      for (const name of ["bean-daily", "web-daily", "both", "scratch", "loose"]) expect(list).toContain(name);
+      expect(await say(h, "enable web-daily", { scopeId: "s1" })).toMatch(/^Resumed "web-daily"/);
+      expect(await say(h, "disable web-daily", { fromId: "mia", fromName: "Mia" })).toMatch(/Sprouts and coding tasks are set up by Scen/);
+      expect(await say(h, "sprouts", { fromId: "zed", fromName: "Zed", scopeId: "s1" })).toMatch(/^Sorry, I can't manage sprouts for you here/);
+      expect(state(h, "web-daily")?.enabled).toBe(true);
+    });
+  });
+
+  test("the owner's chatops save of an admin's draft approves it", async () => {
+    const h = setup(channelJson);
+    const effects = fx();
+    await h.bot.onMessage(adminMsg(), effects);
+    await h.bot.onCardAction(tap("save-routine", (effects.cards[0] as { proposalId: string }).proposalId, "ada"), effects);
+    expect(h.store[0]?.needsOwnerApproval).toBe(true);
+    const owner = fx();
+    await h.bot.onMessage({ ...msg, scopeId: "s1", text: "weekday 7am summary" }, owner);
+    expect(owner.cards[0]).toMatchObject({ updating: true });
+    await h.bot.onCardAction(tap("save-routine", (owner.cards[0] as { proposalId: string }).proposalId), owner);
+    expect(h.store).toHaveLength(1);
+    expect(h.store[0]?.needsOwnerApproval).toBeUndefined();
   });
 
   test("owner commands list, disable and enable; members are refused", async () => {
@@ -3867,7 +3967,7 @@ describe("owner routines from chat (#285)", () => {
     const adminFx = fx();
     await admin.bot.onMessage(adminMsg(), adminFx);
     await admin.bot.onCardAction(tap("save-routine", (adminFx.cards[0] as { proposalId: string }).proposalId, "ada"), adminFx);
-    expect(admin.store).toEqual([{ ...routineJson, enabled: false, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
+    expect(admin.store).toEqual([{ ...routineJson, enabled: false, needsOwnerApproval: true, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } }]);
     // The owner's 1:1 draft tapped without the adapter's DM flag: re-checked at Save.
     const h = setup({ ...routineJson, feedBrain: true, sinks: {} });
     const effects = fx();
@@ -6018,12 +6118,12 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
   async function confirmed(chat: TeamsBotDeps["chat"], over: Partial<TeamsBotDeps> = {}) {
     const made = makeDeps({ chat, ...over });
     const bot = buildTeamsBot(made.deps);
-    await bot.onMessage(msg, fx());
+    await bot.onMessage({ ...msg, scopeId: "s1" }, fx());
     const asked = fx();
     const proposed = fx();
-    await bot.onMessage({ ...msg, text: "unstar it" }, proposed);
+    await bot.onMessage({ ...msg, scopeId: "s1", text: "unstar it" }, proposed);
     const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(proposed.cards[0]))?.[1];
-    await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "alice", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, asked);
+    await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "alice", scopeId: "s1", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, asked);
     made.delegateCalls[0]?.cb.onSessionStart?.(1, "sess-1");
     return { ...made, bot, asked, card: (proposed.cards[0] as { proposalId: string }) };
   }
@@ -6112,6 +6212,7 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
     const turnIds: string[] = [];
     const { delegateCalls, asked } = await confirmed(outcomeChat(seen, () => true), {
       roles: { ...makeRoles({ dbPath: dbFile(mkdtempSync(join(tmpdir(), "bean-bot-"))), surface: "discord", ownerId: "u9", ownerName: "Scen" }), roleOf: () => "admin" },
+      channelProjects: { list: () => ["/p/bean"], grant: () => true, revoke: () => true },
       turnCap: { admit: (t) => { turnIds.push(t.turnId); return false; } },
     });
     delegateCalls[0]!.cb.onDone("all fixed", "sess-1");
@@ -6412,5 +6513,180 @@ describe("run_audit: who asked, confirmed and cancelled each chatops run (#1145)
       trigger: "follow_up", asked_by_id: null, confirmed_by_id: null, authority_id: "u1", instruction: "finish the rest", outcome: "running",
     });
     expect(audit(runsBeanDir)[1]).toMatchObject({ trigger: "card", confirmed_by_id: "u1", outcome: "failed" });
+  });
+});
+
+describe("channel project scope (#1253)", () => {
+  // ana is admin of s1 (exposes bean) and s2 (exposes nothing). web owns the web-deploy skill;
+  // fix-bug is global.
+  const PROJECTS = [{ name: "bean", path: "/p/bean" }, { name: "web", path: "/p/web", skills: ["web-deploy"] }];
+  /** Records each turn's prompt and tools; proposes a delegate in `project` whenever it is offered. */
+  function scoped(project = "/p/bean") {
+    const seen: { prompt: string; tools: string[] }[] = [];
+    const made = withRoles({
+      loadProjects: async () => PROJECTS,
+      loadSkills: async () => [
+        { name: "fix-bug", description: "d", body: "b", enabled: true },
+        { name: "web-deploy", description: "d", body: "w", enabled: true },
+      ],
+      scratchPath: "/tmp/bean-scratch",
+      chat: async ({ messages, tools }) => {
+        const echo = outcomeEcho(messages);
+        if (echo !== undefined) return { content: echo, toolCalls: [] };
+        const names = tools.map((t) => t.name);
+        seen.push({ prompt: messages.map((m) => String(m.content)).join("\n"), tools: names });
+        return names.includes("propose_delegate") && seen.length === 1
+          ? { content: "on it", toolCalls: [{ name: "propose_delegate", args: { project, instruction: "run the tests" } }] }
+          : { content: "ok", toolCalls: [] };
+      },
+    });
+    made.roles.addAdmins("s2", [{ id: "ana", name: "Ana" }]);
+    return { ...made, seen, bot: buildTeamsBot(made.deps) };
+  }
+  const idOf = (card: object | undefined): string => (card as { proposalId: string }).proposalId;
+  const tap = (proposalId: string, who: { fromId: string; fromName: string }, value: Record<string, string> = {}) => ({
+    conversationId: "c1", scopeId: "s1", ...who, value: { beanAction: "confirm", proposalId, cli: "claude", ...value },
+  });
+
+  test("an admin in a chat with no open project sees no project, no Scratch and no delegate tool", async () => {
+    const { bot, seen, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, scopeId: "s2", conversationId: "c2", text: "run the tests" }, effects);
+    expect(seen[0]!.tools).not.toContain("propose_delegate");
+    for (const leak of ["/p/bean", "/p/web", "/tmp/bean-scratch", "web-deploy"]) expect(seen[0]!.prompt).not.toContain(leak);
+    expect(seen[0]!.prompt).toContain("`expose <project>`"); // the admin role line's guidance
+    expect(effects.cards).toEqual([]);
+    expect(delegateCalls).toEqual([]);
+  });
+
+  test("an admin's card offers only the chat's projects and skills, never Scratch; the run carries the boundary", async () => {
+    const { bot, seen, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, text: "run the tests" }, effects);
+    expect(seen[0]!.prompt).not.toContain("/p/web");
+    expect(effects.cards[0]).toMatchObject({ kind: "proposal", projectPath: "/p/bean", scratch: false,
+      projects: [{ name: "bean", path: "/p/bean" }], skills: [{ name: "fix-bug" }] });
+    await bot.onCardAction(tap(idOf(effects.cards[0]), { fromId: "ana", fromName: "Ana" }), effects);
+    expect(delegateCalls[0]!.req).toMatchObject({ projectPath: "/p/bean", scopedProjectPath: "/p/bean" });
+  });
+
+  test("the owner is unscoped: every project, Scratch, and no boundary rule", async () => {
+    const { bot, delegateCalls } = scoped("/p/web");
+    const effects = fx();
+    await bot.onMessage({ ...owner, text: "deploy web" }, effects);
+    expect(effects.cards[0]).toMatchObject({ scratch: true, projects: PROJECTS.map(({ name, path }) => ({ name, path })) });
+    await bot.onCardAction(tap(idOf(effects.cards[0]), { fromId: "u1", fromName: "alice" }), effects);
+    expect(delegateCalls[0]!.req.projectPath).toBe("/p/web");
+    expect(delegateCalls[0]!.req.scopedProjectPath).toBeUndefined();
+  });
+
+  test("forged project, Scratch and skill picks are refused before the claim; the card stays usable", async () => {
+    const { bot, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, text: "run the tests" }, effects);
+    const id = idOf(effects.cards[0]);
+    const ana = { fromId: "ana", fromName: "Ana" };
+    for (const forged of [{ projectPath: "/p/web" }, { projectPath: "__none__" }, { skillName: "web-deploy" }]) {
+      effects.posted.length = 0;
+      await bot.onCardAction(tap(id, ana, forged), effects);
+      expect(effects.posted).toEqual(["That project or skill isn't open to this chat — pick another, or ask the owner."]);
+    }
+    expect(delegateCalls).toEqual([]);
+    await bot.onCardAction(tap(id, ana, { skillName: "fix-bug" }), effects);
+    expect(delegateCalls[0]!.req).toMatchObject({ projectPath: "/p/bean", scopedProjectPath: "/p/bean" });
+  });
+
+  test("expose / unexpose: owner only, case-insensitive, immediate; an unexposed card is refused before the claim", async () => {
+    const { bot, channelProjects, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, text: "expose web" }, effects);
+    expect(channelProjects.list("s1")).toEqual(["/p/bean"]);
+    await bot.onMessage({ ...owner, text: "expose Web" }, effects);
+    await bot.onMessage({ ...owner, text: "unexpose nope" }, effects);
+    await bot.onMessage({ ...owner, direct: true, text: "expose web" }, effects);
+    expect(channelProjects.list("s1")).toEqual(["/p/bean", "/p/web"]);
+    expect(effects.posted.slice(1)).toEqual([
+      "Opened web here — admins can run tasks in it now.",
+      `I don't know a project called "nope". Projects: bean, web.`,
+      "Projects are opened per channel or group chat — run this there, not in a DM.",
+    ]);
+    // A card proposed while bean was open, confirmed after the owner closed it.
+    const card = fx();
+    await bot.onMessage({ ...admin, text: "run the tests" }, card);
+    await bot.onMessage({ ...owner, text: "unexpose bean" }, effects);
+    expect(effects.posted.at(-1)).toBe("Closed bean here — admins can't run tasks in it any more.");
+    await bot.onCardAction(tap(idOf(card.cards[0]), { fromId: "ana", fromName: "Ana" }), card);
+    expect(card.posted.at(-1)).toBe("That project or skill isn't open to this chat — pick another, or ask the owner.");
+    expect(delegateCalls).toEqual([]);
+    // The owner can still run it from the same card.
+    await bot.onCardAction(tap(idOf(card.cards[0]), { fromId: "u1", fromName: "alice" }), card);
+    expect(delegateCalls[0]!.req.scopedProjectPath).toBeUndefined();
+  });
+
+  test("admins lists the chat's open projects; a revoked project ends the admin's task grant", async () => {
+    const { bot, deps, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, text: "admins" }, effects);
+    expect(effects.posted[0]).toBe("Owner: Scen. Admins here: Ana. Projects here: bean.");
+    await bot.onMessage({ ...admin, text: "run the tests" }, effects);
+    await bot.onCardAction(tap(idOf(effects.cards[0]), { fromId: "ana", fromName: "Ana" }), effects);
+    delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
+    delegateCalls[0]!.cb.onDone("first pass", "sess-1");
+    await vi.waitFor(() => expect(effects.posted).toContain("first pass"));
+    await bot.onMessage({ ...owner, text: "unexpose bean" }, effects);
+    const seen: string[][] = [];
+    deps.chat = grantChat(seen);
+    await bot.onMessage({ ...admin, text: "now the tests" }, fx());
+    // The grant is no longer offered (no session data reaches the model) and nothing resumes it.
+    expect(seen[0]!.join("\n")).not.toContain("Active agent session");
+    expect(delegateCalls).toHaveLength(1);
+  });
+
+  test("an unexpose while a continuation posts its card stops it before dispatch", async () => {
+    const { bot, deps, channelProjects, delegateCalls } = scoped();
+    const effects = fx();
+    await bot.onMessage({ ...admin, text: "run the tests" }, effects);
+    await bot.onCardAction(tap(idOf(effects.cards[0]), { fromId: "ana", fromName: "Ana" }), effects);
+    delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
+    delegateCalls[0]!.cb.onDone("first pass", "sess-1");
+    await vi.waitFor(() => expect(effects.posted).toContain("first pass"));
+    const seen: string[][] = [];
+    deps.chat = grantChat(seen);
+    const later = fx();
+    const postCard = later.postCard;
+    later.postCard = async (c) => { channelProjects.revoke("s1", "/p/bean"); return postCard(c); };
+    await bot.onMessage({ ...admin, text: "now the tests" }, later);
+    expect(seen[0]!.join("\n")).toContain("Active agent session"); // offered: still open at turn time
+    expect(delegateCalls).toHaveLength(1);
+    expect(later.posted.at(-1)).toContain("No projects are open to this chat yet");
+  });
+
+  test("an unexpose during the model call stops that project's chat skill; global ones still run", async () => {
+    const run = async (skill: string) => {
+      const made = withRoles({
+        loadProjects: async () => [...PROJECTS, { name: "docs", path: "/p/docs", skills: ["web-notes"] }],
+        loadSkills: async () => [
+          { name: "summarize", description: "d", body: "SUM BODY", target: "chat", enabled: true },
+          { name: "web-notes", description: "d", body: "WEB BODY", target: "chat", enabled: true },
+        ],
+      });
+      made.channelProjects.grant("s1", "/p/docs");
+      let calls = 0;
+      made.deps.chat = async () => {
+        if (++calls > 1) return { content: "skill reply", toolCalls: [] };
+        made.channelProjects.revoke("s1", "/p/docs");
+        return { content: "", toolCalls: [{ name: "propose_run", args: { skill, instruction: "go" } }] };
+      };
+      const effects = fx();
+      await buildTeamsBot(made.deps).onMessage({ ...admin, text: "notes please" }, effects);
+      return { posted: effects.posted, calls, history: JSON.stringify(made.deps.conversations.history("c1")) };
+    };
+    const scopedSkill = await run("web-notes");
+    expect(scopedSkill.calls).toBe(1);
+    expect(scopedSkill.posted).toEqual(["That project or skill isn't open to this chat — pick another, or ask the owner."]);
+    expect(scopedSkill.history).not.toContain("WEB BODY");
+    const global = await run("summarize");
+    expect(global.calls).toBe(2);
+    expect(global.posted).toContain("skill reply");
   });
 });

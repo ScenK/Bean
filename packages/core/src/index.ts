@@ -78,6 +78,7 @@ export * from "./chatops/routine-proposals.js";
 export * from "./chatops/runs.js";
 export * from "./chatops/resolve.js";
 export * from "./chatops/roles.js";
+export * from "./chatops/channel-projects.js";
 export * from "./chatops/turn-cap.js";
 export * from "./chatops/chatter.js";
 export * from "./chatops/away.js";
@@ -104,7 +105,7 @@ export {
   appendRunRecord, chatRoutineProblem, createRoutine, deleteRoutine, describeRoutineError, isValidRoutine, loadRoutines, watchEveryMinutes, DEFAULT_WATCH_MINUTES,
   loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine, todoRunHint, saveRoutineStates, usesGates,
   resolveSinkAlias, sinkAliasProblems, untilTime, untilLabel, hasEnded, isArchived, isExpired, endReason, endedView, ARCHIVE_GRACE_DAYS,
-  routesToDone, withDefaultUntil, stopsLabel, draftNames, COMMITMENT_DAYS, chatSinkProblem, sinkPolicyProblems, sinkSaveProblem,
+  routesToDone, withDefaultUntil, stopsLabel, draftNames, COMMITMENT_DAYS, chatSinkProblem, sinkPolicyProblems, sinkSaveProblem, ownerApproved,
 } from "./routine-store.js";
 export type {
   Routine, RoutineChatopsSink, RoutineSinks, RoutineState, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,

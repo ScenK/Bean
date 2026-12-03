@@ -1,4 +1,4 @@
-import { endedView, extendUntilProblem, findLiveSprout, hasEnded } from "@bean/core";
+import { endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved } from "@bean/core";
 import type {
   SproutExtendResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, RunStatus, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
@@ -95,7 +95,10 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
   };
   return {
     list: (): Promise<Routine[]> => deps.loadRoutines(),
-    save: async (routine: Routine): Promise<void> => {
+    save: async (saved: Routine): Promise<void> => {
+      // Every caller is the owner (Sprouts panel, Home, desktop drafts): their save approves a
+      // chatops admin's draft (#1254).
+      const routine = ownerApproved(saved);
       const lane = deps.withSprout ?? ((_: string, fn: () => Promise<boolean>) => fn());
       // Turning an ended sprout (off, past its `until`) back on (#980): its end must be later (or
       // cleared), or it would only expire again on the next tick. An ended watch restores through
@@ -148,11 +151,11 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
           if (deps.held && !deps.held()) return standby;
           const done: SproutExtendResult = { status: "extended", name: cur.name, until, ...(cur.until !== undefined ? { prior: cur.until } : {}) };
           if (cur.enabled && !hasEnded(cur, now)) {
-            await deps.saveRoutine({ ...cur, until });
+            await deps.saveRoutine({ ...ownerApproved(cur), until });
             return done;
           }
           if (cur.watch && deps.watch) return { watch: cur, done };
-          await deps.saveRoutine({ ...cur, enabled: true, until });
+          await deps.saveRoutine({ ...ownerApproved(cur), enabled: true, until });
           await deps.rebase?.(cur.name);
           return done;
         });

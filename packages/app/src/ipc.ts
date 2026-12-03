@@ -518,6 +518,9 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     destinations.clear(surface, conversationId));
   ipcMain.handle(IPC.destinationsNameRaw, (_e, surface: unknown, conversationId: unknown, alias: unknown) =>
     destinations.nameRaw(surface, conversationId, alias));
+  ipcMain.handle(IPC.channelProjectsList, () => host.channelProjects.list());
+  ipcMain.handle(IPC.channelProjectsSet, (_e, surface: unknown, scopeId: unknown, projectPaths: unknown) =>
+    host.channelProjects.set(surface, scopeId, projectPaths));
   ipcMain.handle(IPC.sendToDestination, (e, proposalId: unknown, optionId: unknown) => {
     if (!deps.isChatClient(e.sender.id)) throw new Error("Sends are confirmed in the chat window.");
     return host.sends.send(proposalId, optionId);

@@ -58,3 +58,12 @@ test("every brain request carries AGENT_RULES as instructions, input unchanged",
   expect(seen.map((a) => a.instructions)).toEqual([AGENT_RULES, AGENT_RULES]);
   expect(seen[0]?.input).toEqual([{ role: "system", content: "persona" }, { role: "user", content: "hi" }]);
 });
+
+test("withCliRules adds the project boundary only for a scoped (non-owner) delegate", () => {
+  const scoped = withCliRules("do it", "delegate", { scopedProjectPath: "/p/web" });
+  expect(scoped).toContain("only the project at /p/web");
+  expect(scoped).toContain("~/.bean");
+  expect(scoped).toMatch(/FAILED: <one-line reason>`? instead\.$/);
+  expect(withCliRules("do it", "delegate")).not.toContain("/p/web");
+  expect(withCliRules("do it", "delegate")).not.toContain("shared chat");
+});
