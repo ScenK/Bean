@@ -14,12 +14,12 @@ import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, hasEnded, isArchived, todoRunHint, type Routine,
+  chatRoutineProblem, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
 import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
-import { setSproutEnabled, setSproutEnabledTool, type SproutExtendResult } from "../sprout-switch.js";
+import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
 import type { SproutExtendClient, SproutTriggerClient } from "./sprout-bridge.js";
@@ -70,7 +70,7 @@ import { LiveSessionProposalStore, type PendingLiveSession } from "./live-sessio
 import { LiveSessionRegistry, type LiveSessionSink } from "./live-sessions.js";
 import {
   atLeast, can, cardActionNeeds, cardTapRefusal, dmAllowed, dmRefusal, needs, parseRoleCommand, refusal, roleLine,
-  routineAdminRefusal, routineDraftRefusal,
+  ownerApprovalRefusal, routineDraftRefusal,
   type Capability, type Role, type Roles,
 } from "./roles.js";
 import { makeAmbientCapture, type AmbientLine } from "./ambient-capture.js";
@@ -78,7 +78,7 @@ import { makeDmEpisodes } from "./dm-episodes.js";
 import { awayLine, awayRefusal, awayReminder, awaySuggestion, parseAwayCommand, runAwayCommand, type Away } from "./away.js";
 import { makeAwayPrepare } from "./away-prepare.js";
 import {
-  canonicalProjectPath, isSkillAllowedForProject, noProjectsHere, parseExposeCommand, PROJECT_NOT_OPEN, resolveChannelProjects,
+  canonicalProjectPath, isSkillAllowedForProject, isSproutAllowed, noProjectsHere, parseExposeCommand, PROJECT_NOT_OPEN, resolveChannelProjects,
   scopedOptions, type ChannelProjects,
 } from "./channel-projects.js";
 import { NOT_CHATTY, formatMuteEnd, makeChimeIn, parseChatterCommand, type Chatter, type ChatterCommand, type ChimeInFx } from "./chatter.js";
@@ -1979,16 +1979,24 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     await settle(result);
   }
 
-  async function runRoutineCommand(c: RoutineCommand): Promise<string> {
+  /** `scope` (an admin, #1254) = only the sprouts wholly inside this chat's exposed projects exist:
+   * any other name gets the very same "missing" line, so nothing outside the scope leaks. */
+  async function runRoutineCommand(c: RoutineCommand, scope?: ChannelScope): Promise<string> {
     const r = deps.routines!;
     const nowT = new Date();
     // Archived sprouts read as gone here (#980); restoring one is a desktop job.
-    const all = (await r.load()).filter((x) => !isArchived(x, nowT));
+    const live = (await r.load()).filter((x) => !isArchived(x, nowT));
+    const all = scope ? live.filter((x) => isSproutAllowed(x, scope.registry, scope.allowed)) : live;
     if (c.kind === "list") {
-      const [projects, skills] = await Promise.all([deps.loadProjects(), deps.loadSkills()]);
+      if (scope && scope.allowed.length === 0) return noProjectsHere(deps.roles.ownerName);
+      if (scope && all.length === 0) return "No sprouts in this chat's projects yet — describe one and I'll draft it.";
+      const [projects, skills] = await Promise.all([scope ? scope.registry : deps.loadProjects(), deps.loadSkills()]);
       const disabled = new Set(skills.filter((s) => s.enabled === false).map((s) => s.name));
-      return routineListText(all, projects, new Set(skills.map((s) => s.name)), undefined, r.sprouts !== undefined, disabled);
+      // Running one now stays the owner's (runRoutines), so an admin's list doesn't offer it.
+      return routineListText(all, projects, new Set(skills.map((s) => s.name)), undefined, !scope && r.sprouts !== undefined, disabled);
     }
+    const target = c.kind === "enable" && scope ? findLiveSprout(all, c.name, nowT) : undefined;
+    if (target?.needsOwnerApproval) return ownerApprovalRefusal(target.name, deps.roles);
     const res = await setSproutEnabled(all, c.name, c.kind === "enable", r.save, nowT);
     return res.outcome === "missing" ? `${res.text} Say \`sprouts\` to list them.` : res.text;
   }
@@ -2041,7 +2049,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     // Home only from the owner's own draft, saved in their 1:1 (the card is bound to its conversation).
     const drafted = pending.proposal.problem
       ? pending.proposal.routine : draftHome(pending.proposal.routine, isOwner && pending.byOwner && action.direct === true);
-    const routine = isOwner ? drafted : { ...drafted, enabled: false };
+    // The owner's save approves it; a non-owner's waits for the owner's first `enable` (#1254).
+    const routine = isOwner ? ownerApproved(drafted) : { ...drafted, enabled: false, needsOwnerApproval: true };
     const name = String(routine.name);
     const resultCard = (outcome: "saved" | "cancelled" | "failed", problem?: string): object | undefined =>
       deps.cards.routineResultCard?.({ name, by: action.fromName, outcome, enabled: routine.enabled, ...(problem ? { problem } : {}) });
@@ -2470,12 +2479,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return true;
     }
     if (routineCmd) {
-      if (role === "admin") {
-        await fx.reply(routineAdminRefusal(deps.roles));
-        return true;
-      }
-      if (!(await permitted("routineWrites", "manage sprouts"))) return true;
-      await fx.reply(await runRoutineCommand(routineCmd));
+      if (!(await permitted("sproutToggle", "manage sprouts"))) return true;
+      await fx.reply(await runRoutineCommand(routineCmd, await scopeFor(role, scopeId)));
       return true;
     }
     // Literal `/live-session <prompt>` typed as a message (not Discord's slash-command picker):

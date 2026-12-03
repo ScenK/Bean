@@ -69,6 +69,9 @@ test("routine handlers save delegates (validation is core saveRoutine's job); de
   });
   await h.save(routine);
   expect(saveRoutine).toHaveBeenCalledWith(routine);
+  // The owner's save approves a chatops admin's draft (#1254).
+  await h.save({ ...routine, needsOwnerApproval: true });
+  expect(saveRoutine).toHaveBeenLastCalledWith(routine);
   // A rejection from the real (core) saveRoutine — e.g. an invalid-cron error — propagates
   // unchanged, so the renderer sees the specific reason rather than a generic message.
   saveRoutine.mockRejectedValueOnce(new Error(`cron schedule "bad" is not a valid 5-field cron expression`));

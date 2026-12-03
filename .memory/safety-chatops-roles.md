@@ -48,10 +48,20 @@ per channel / group chat by the owner with `add-admin @x`, `bean.db` `chatops_ad
   blocked DMs and live steering don't count. One atomic `INSERT … SELECT WHERE count < cap` —
   don't split it into read-then-write. Owner `usage` lists today's counts.
 - **Admin routine drafts (#322)**: `routineDrafts` (admin) offers `propose_routine` with an empty
-  catalog; `routineWrites` (owner) keeps replace/`routines`/`enable`/`disable`. Draft taps are bound
+  catalog; `routineWrites` (owner) keeps replacing a sprout. Draft taps are bound
   to the proposer (`proposedById`, checked before `claim()`); a non-owner Save forces `enabled:false`
-  and uses create-only `createRoutine` (`link`, `EEXIST`) after a case-insensitive name check;
-  the owner gets an outbox DM (`notifyOwner`). The admin reply never claims the owner was notified.
+  plus `needsOwnerApproval:true` and uses create-only `createRoutine` (`link`, `EEXIST`) after a
+  case-insensitive name check; the owner gets an outbox DM (`notifyOwner`). The admin reply never
+  claims the owner was notified.
+- **Admin `sprouts`/`enable`/`disable` (#1254)**: `sproutToggle` (admin), scoped by `isSproutAllowed`
+  against the chat's exposed projects (`scopeFor`, read per command). Out-of-scope names get the
+  byte-identical "No sprout named" line — never a distinct refusal that confirms existence. An admin's
+  `enable` of a `needsOwnerApproval` sprout is refused (any admin, not just its drafter), else an admin
+  could draft a `command` step and switch it on. Only owner paths clear the marker (`ownerApproved`):
+  `setSproutEnabled` on enable (reached by admins only after that refusal), the host's
+  `routines.save`/`extend`, `enableWatch`, and the owner's chatops Save. Don't strip it in core
+  `saveRoutine` — bots' admin `disable` and scheduler lifecycle writes go through it.
+  `read_sprout`, `run_history`, `propose_sprout_run` stay owner-only.
 - **Run a sprout from chat (#636)**: `runRoutines` (owner) offers `propose_sprout_run` only when the
   bot has `routines.sprouts`: headless Discord (this process owns the scheduler) or an app-spawned
   Discord/Teams bot (asks the app over IPC, #637 — see project-teams-bot "Sprout triggers"); a

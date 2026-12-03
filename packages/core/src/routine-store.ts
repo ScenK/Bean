@@ -108,6 +108,9 @@ export interface Routine {
    * included), whatever its sinks. Absent = false. Only the owner sets it — chat drafts outside the
    * owner's 1:1 and the routine builder never carry it. */
   feedBrain?: boolean;
+  /** Set on a chatops draft saved by a non-owner (#1254): no admin may turn it on until the owner
+   * has — enabling it or saving it as the owner clears it (`ownerApproved`). Absent = false. */
+  needsOwnerApproval?: boolean;
   /** Display only: the registered project paths this sprout is listed under (usage-sections.ts)
    * — never a cwd, command, permission or recipient. Unknown paths are kept and ignored; `[]` is
    * stored as absent. Absent = derived from the steps' folders. */
@@ -330,6 +333,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (r.todoDriven !== undefined && typeof r.todoDriven !== "boolean") return "todoDriven must be true or false";
   if (r.webSearch !== undefined && typeof r.webSearch !== "boolean") return "webSearch must be true or false";
   if (r.feedBrain !== undefined && typeof r.feedBrain !== "boolean") return "feedBrain must be true or false";
+  if (r.needsOwnerApproval !== undefined && typeof r.needsOwnerApproval !== "boolean") return "needsOwnerApproval must be true or false";
   if (r.projects !== undefined && (!Array.isArray(r.projects) || r.projects.some((p) => !str(p) || !p))) {
     return "projects must be a list of folder paths";
   }
@@ -640,6 +644,12 @@ export function todoRunHint(r: Routine, now: Date): string {
     return `It runs next at ${at}.`;
   }
   return r.watch ? "It runs within a minute or so." : "";
+}
+
+/** The sprout as the owner enabled or saved it (#1254): any pending owner-approval marker dropped. */
+export function ownerApproved(r: Routine): Routine {
+  const { needsOwnerApproval: _, ...rest } = r;
+  return rest;
 }
 
 /** `projects: []` is stored as absent. Nothing else is rewritten: a legacy owner-DM or Home sink
