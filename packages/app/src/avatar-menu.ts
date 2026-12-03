@@ -98,7 +98,6 @@ export function dragBloomLayout(
 // top edge) to hold the bubble stack. The bean sits AVATAR_RIGHT_MARGIN from the right edge so the
 // 272px bubbles right-align with it and the last bubble's tail points at it.
 export const STATUS_WIDTH = 300;
-const STATUS_BEAN_INSET = AVATAR_RIGHT_MARGIN;
 
 /** Window bounds holding a `stackHeight`-tall bubble stack above a bean at `bean` (screen px) —
  * or below it when the top of the screen lacks the room and the bottom has more (Bean's default
@@ -108,7 +107,7 @@ export function statusLayout(anchor: Point, stackHeight: number, workArea: Bound
   const margin = AVATAR_TOP_MARGIN;
   // A stale anchor (display removed/resized) would leave the bean outside the clamped window.
   const bean = {
-    x: clamp(anchor.x, workArea.x + STATUS_WIDTH - STATUS_BEAN_INSET, workArea.x + workArea.width - STATUS_BEAN_INSET),
+    x: clamp(anchor.x, workArea.x + STATUS_WIDTH - AVATAR_RIGHT_MARGIN, workArea.x + workArea.width - AVATAR_RIGHT_MARGIN),
     y: clamp(anchor.y, workArea.y + margin, workArea.y + workArea.height - margin),
   };
   const height = Math.max(AVATAR_SIZE.height, Math.round(stackHeight) + margin * 2);
@@ -116,7 +115,7 @@ export function statusLayout(anchor: Point, stackHeight: number, workArea: Bound
   const below = workArea.y + workArea.height - bean.y;
   const bubblesBelow = keepBelow ?? (above < height - margin && below > above);
   const bounds = clampAvatarBounds({
-    x: bean.x - (STATUS_WIDTH - STATUS_BEAN_INSET),
+    x: bean.x - (STATUS_WIDTH - AVATAR_RIGHT_MARGIN),
     y: bubblesBelow ? bean.y - margin : bean.y - (height - margin),
     width: STATUS_WIDTH, height,
   }, workArea);

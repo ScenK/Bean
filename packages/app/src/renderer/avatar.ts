@@ -173,6 +173,10 @@ if (el && orbSlot && hint && bloom && bubbles) {
   // Near the top of the screen main flips them below the bean (bubblesBelow).
   // Where the bean sits in the window (main reports it with every layout); starts at the idle center.
   const beanAt = { x: AVATAR_SIZE.width / 2, y: AVATAR_SIZE.height / 2 };
+  // Remember the last status-bubble side and scroll cap so menu/drag replies (which omit
+  // bubblesBelow) re-pin the fading stack to the new bean coordinate without flipping its side.
+  let lastBubblesBelow = false;
+  let lastStackMax: number | undefined;
   const placeBubbles = (x: number, y: number, below = false, stackMax?: number): void => {
     bubbles.classList.toggle("bean-bubbles--below", below);
     taskBubbles.setLayout(below, stackMax);
@@ -439,15 +443,21 @@ if (el && orbSlot && hint && bloom && bubbles) {
   window.bean.onAvatarDragLayout((p) => {
     beanAt.x = p.x;
     beanAt.y = p.y;
-    // Menu/drag replies carry no bubble side: leaving #bean-bubbles untouched keeps it from
-    // flipping above the bean mid-fade-out or clearing maxHeight while hidden.
-    if (mode === "normal" || mode === "hover") {
-      if (p.bubblesBelow !== undefined) {
-        placeBubbles(p.x, p.y, p.bubblesBelow, p.stackMax);
-        bubbles.classList.remove("bean-bubbles--hidden");
-      } else if (!bubbles.querySelector(".bean-bubble")) {
-        bubbles.classList.remove("bean-bubbles--hidden");
-      }
+    if (p.bubblesBelow !== undefined) {
+      lastBubblesBelow = p.bubblesBelow;
+      lastStackMax = p.stackMax;
+      placeBubbles(p.x, p.y, p.bubblesBelow, p.stackMax);
+      if (mode === "normal" || mode === "hover") bubbles.classList.remove("bean-bubbles--hidden");
+    } else if (mode === "menu" || mode === "drag") {
+      // Re-pin to the new bean point while keeping the last side/maxHeight so a fading above-bean
+      // stack doesn't slide down over the petals and a below-bean stack doesn't flip above them.
+      placeBubbles(p.x, p.y, lastBubblesBelow, lastStackMax);
+    } else if (!bubbles.querySelector(".bean-bubble")) {
+      // No bubbles remain: clear any old below-bean state/maxHeight before the next job arrives.
+      lastBubblesBelow = false;
+      lastStackMax = undefined;
+      placeBubbles(p.x, p.y, false, undefined);
+      bubbles.classList.remove("bean-bubbles--hidden");
     }
     if (mode === "normal") { positionBox(p.x, p.y, p.tilesAbove); return; } // re-pin the collapsed box after a resize
     // A reply to the open that arrives mid-collapse (double-click: open then close within the

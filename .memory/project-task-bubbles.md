@@ -76,10 +76,11 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
   next task (after the click), and `pointerleave` / the `HOLD_MS` release clear a missed one.
   Renders the click handler starts itself still run at once.
 - Menu/drag modes hide the bubbles with `opacity`, not `display:none`, so the measured height
-  (and the window) doesn't jump under the tiles. `onAvatarDragLayout` leaves `#bean-bubbles`
-  untouched while `menu`/`drag` is active (their layouts omit `bubblesBelow`; defaulting to `false`
-  teleported the fading bubble above the petals and cleared `maxHeight`), and `.bean-bubbles--hidden`
-  is removed only after a `normal`/`hover` layout places them. Both above and below stacks use 10px
-  tail padding so flipping never changes `offsetHeight`.
+  (and the window) doesn't jump under the tiles. `onAvatarDragLayout` re-pins `#bean-bubbles`
+  using the last status layout's `bubblesBelow`/`stackMax` while `menu`/`drag` is active (so a
+  fading above-bean stack doesn't slide down over petals and a below-bean stack doesn't flip above
+  them), clears them once no bubbles remain, and removes `.bean-bubbles--hidden` only after a
+  `normal`/`hover` layout places them. Both above and below stacks use 10px tail padding so
+  flipping never changes `offsetHeight`.
 - Guards: `task-status.test.ts` (incl. sticky/merge), the `statusLayout` + avatar-window unit tests, and
   `e2e/task-bubbles.e2e.ts` (bean doesn't move, text is escaped, error click-to-dismiss, the 4-bubble cap + pill, window collapses back).

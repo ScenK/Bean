@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { AVATAR_DRAG_SIZE, AVATAR_HOVER_SIZE, AVATAR_MENU_SIZE, AVATAR_SIZE, avatarSizeForMode, clampAvatarBounds, dragBloomLayout, nextAvatarBounds, statusLayout } from "../src/avatar-menu.js";
+import { AVATAR_DRAG_SIZE, AVATAR_HOVER_SIZE, AVATAR_MENU_SIZE, AVATAR_RIGHT_MARGIN, AVATAR_SIZE, AVATAR_TOP_MARGIN, avatarSizeForMode, clampAvatarBounds, dragBloomLayout, nextAvatarBounds, statusLayout } from "../src/avatar-menu.js";
 
 test("growing to the menu size grows the window, centered on its current position", () => {
   const closed = { x: 100, y: 100, width: AVATAR_SIZE.width, height: AVATAR_SIZE.height };
@@ -32,12 +32,12 @@ const WA = { x: 0, y: 0, width: 1440, height: 900 };
 
 test("dragBloomLayout keeps the bean's screen center fixed when there's room", () => {
   const bean = { x: 700, y: 200 };
-  const { bounds, bean: inWin } = dragBloomLayout(bean, AVATAR_DRAG_SIZE, WA, 80, 44);
-  // the bean sits rightMargin in from the right edge and topMargin down from the top
+  const { bounds, bean: inWin } = dragBloomLayout(bean, AVATAR_DRAG_SIZE, WA);
+  // the bean sits AVATAR_RIGHT_MARGIN in from the right edge and AVATAR_TOP_MARGIN down from the top
   expect(bounds.x + inWin.x).toBe(bean.x); // in-window position maps back to the same screen point
   expect(bounds.y + inWin.y).toBe(bean.y);
-  expect(inWin.x).toBe(AVATAR_DRAG_SIZE.width - 80);
-  expect(inWin.y).toBe(44);
+  expect(inWin.x).toBe(AVATAR_DRAG_SIZE.width - AVATAR_RIGHT_MARGIN);
+  expect(inWin.y).toBe(AVATAR_TOP_MARGIN);
 });
 
 test.each([

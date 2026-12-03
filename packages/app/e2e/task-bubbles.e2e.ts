@@ -273,5 +273,25 @@ test("top-right persistent bubble keeps the bean still on hover/menu and never f
     await expect(page.locator("#bean-bubbles")).not.toHaveClass(/bean-bubbles--hidden/);
     await expect.poll(avatarWin).toEqual(beforeHover);
     expect(await page.evaluate(() => (window as unknown as { __bubbleFlips: string[] }).__bubbleFlips)).toEqual([]);
+
+    // Mid-screen with bubbles stacked above the bean: opening petals re-pins the fading stack
+    // above the bean instead of leaving it over the petals while it fades out.
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!;
+      ipcMain.emit("bean:move-window-by", { sender: win.webContents }, 0, 350);
+    });
+    await page.evaluate(() => window.bean.setAvatarMode("normal"));
+    await expect(page.locator("#bean-bubbles")).not.toHaveClass(/bean-bubbles--below/);
+    await page.evaluate(() => {
+      document.getElementById("bean")!.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+      window.dispatchEvent(new MouseEvent("mouseup"));
+    });
+    await expect(page.locator(".bean-menu--open")).toBeAttached();
+    const midOverlap = await page.evaluate(() => {
+      const bub = document.getElementById("bean-bubbles")!.getBoundingClientRect();
+      const orb = document.getElementById("bean-orb")!.getBoundingClientRect();
+      return bub.bottom - orb.top;
+    });
+    expect(midOverlap).toBeLessThanOrEqual(0);
   } finally { await app.close(); await home.cleanup(); }
 });
