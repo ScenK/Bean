@@ -4,6 +4,7 @@ import type { ConfigUpdate, ConfigView } from "../../../channels.js";
 import type { Theme } from "../../../channels.js";
 import type { ChatopsBot, ChatopsState, SinkRecipients } from "@bean/host";
 import { PanelHeader } from "../../shared/Panel.js";
+import { ChannelProjectsList } from "./ChannelProjectsList.js";
 import { DestinationsList } from "./DestinationsList.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { useCoreStatus } from "../../shared/core-status.js";
@@ -37,6 +38,7 @@ const SECTIONS = [
   { id: "apps", label: "Apps" },
   { id: "chatbots", label: "Chat bots" },
   { id: "destinations", label: "Destinations" },
+  { id: "channel-projects", label: "Channel projects" },
   { id: "appearance", label: "Appearance" },
   { id: "data", label: "Data" },
 ];
@@ -417,6 +419,11 @@ export function SettingsWindow() {
         <section id="destinations" class="bean-settings-card">
           <div class="bean-settings-card-header">DESTINATIONS</div>
           <DestinationsList />
+        </section>
+
+        <section id="channel-projects" class="bean-settings-card">
+          <div class="bean-settings-card-header">CHANNEL PROJECTS</div>
+          <ChannelProjectsList />
         </section>
 
         <section id="appearance" class="bean-settings-card">

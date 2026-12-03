@@ -49,6 +49,20 @@ describe("service contract (#807)", () => {
     expect(ok("undoSeed", "s1", "3")).toBe(false);
   });
 
+  it("channel project grants (#1255) are core and reach a remote shell with the same guards", () => {
+    for (const k of ["channelProjectsList", "channelProjectsSet"] as const) {
+      expect(CHANNEL_CONTRACT[k].owner, k).toBe("core");
+      expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
+    }
+    const c = CHANNEL_CONTRACT.channelProjectsSet;
+    const local = (...args: unknown[]): boolean => c.owner === "core" && c.args.every((g, i) => g(args[i]));
+    const remote = (...args: unknown[]): boolean => REMOTE_OPS.channelProjectsSet!.args.every((g, i) => g(args[i]));
+    for (const args of [["discord", "c1", ["/a"]], ["teams", "c1", []], ["slack", "c1", []], ["discord", "c1", "/a"], ["discord", 1, []]]) {
+      expect(local(...args), JSON.stringify(args)).toBe(remote(...args));
+    }
+    expect(local("slack", "c1", [])).toBe(false);
+  });
+
   it("every channel main registers or the preload calls is in IPC (no string-literal side doors)", () => {
     const src = ["ipc.ts", "main.ts", "avatar-window.ts", "preload.ts"].map((f) => readFileSync(join(__dirname, "../src", f), "utf8")).join("\n");
     expect(src).not.toMatch(/ipc(Main|Renderer)\.(on|handle|send|invoke)\(\s*["'`]/);

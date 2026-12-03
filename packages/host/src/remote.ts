@@ -194,6 +194,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   routinesState: op((h) => h.routines.state()),
   routinesBuilds: op((h) => h.routines.builds()),
   availableModels: op((h) => h.models()),
+  // Channel project grants (#1255): the owner's Settings list and per-channel toggles; the handler
+  // checks the channel is known and every path is in the core's registry.
+  channelProjectsList: op((h) => h.channelProjects.list()),
+  channelProjectsSet: op((h, _c, surface, scopeId, paths) => h.channelProjects.set(surface, scopeId, paths),
+    oneOf("discord", "teams"), str, arr(str)),
   // Seeds in Home (#1235): the list, Done / Let it go and Undo — the handlers check every argument
   // and the version the owner saw, same as the local IPC.
   listSeeds: op((h) => h.seeds.list()),

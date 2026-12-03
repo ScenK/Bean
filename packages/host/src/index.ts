@@ -6,6 +6,7 @@ export * from "./bots.js";
 export * from "./chat.js";
 export * from "./chat-file-preview.js";
 export * from "./chat-sessions.js";
+export type { ChannelScopeView } from "./channel-projects.js";
 export * from "./chatops-servers.js";
 export * from "./config.js";
 export * from "./contract.js";

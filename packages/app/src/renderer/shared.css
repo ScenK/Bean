@@ -2038,6 +2038,20 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   font-size: 11.5px;
   color: var(--bean-error);
 }
+/* Skills → a skill linked to no project is global to channel admins (#1255) */
+.bean-skills-global {
+  margin-top: 6px;
+  font: 700 10.5px ui-monospace, monospace;
+  letter-spacing: 0.05em;
+  color: var(--bean-text-dim);
+}
+/* Settings → Channel projects (#1255) */
+.bean-channel-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+}
 
 .bean-settings-jumpbar {
   flex: none;

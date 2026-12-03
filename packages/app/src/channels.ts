@@ -213,6 +213,9 @@ export const IPC = {
   destinationsClear: "bean:destinations-clear",
   destinationsRetarget: "bean:destinations-retarget",
   destinationsNameRaw: "bean:destinations-name-raw",
+  // Settings → ChatOps → channel projects (#1255): the projects each channel exposes to its admins.
+  channelProjectsList: "bean:channel-projects-list",
+  channelProjectsSet: "bean:channel-projects-set",
   // propose_send card (#688): the proposal id + the picked option id; main holds the body and rows.
   sendToDestination: "bean:send-to-destination",
   routineDraftSave: "bean:routine-draft-save",
