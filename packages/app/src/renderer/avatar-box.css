@@ -55,6 +55,8 @@
 .bean-box-title {
   font: 600 12.5px ui-monospace, monospace;
   color: var(--bean-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bean-box-hint {
   font: 10.5px ui-monospace, monospace;

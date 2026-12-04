@@ -87,6 +87,8 @@ test("an archive chips `· archived` (never with `· live`) and stays read-only 
   expect(composerState(archive, true, rows)).toEqual({ readOnly: true, placeholder: "Archived after /new — read only" });
   expect(composerState(archive, false, [])).toEqual({ readOnly: true, placeholder: "Archived after /new — read only" });
   expect(composerState({ ...archive, archived: false, live: false, resumable: false }, true, [])).toEqual({ readOnly: false, placeholder: "Message Bean" });
+  expect(composerState({ ...archive, archived: false, live: false, resumable: false }, true, [], "Pip")).toEqual({ readOnly: false, placeholder: "Message Pip" });
+  expect(composerState({ ...archive, archived: false, live: false, resumable: false }, true, rows, "Pip")).toEqual({ readOnly: false, placeholder: "Session ended — Continue live, or message Pip" });
 });
 
 test("a live turn is in flight while the transcript ends on a user line", () => {

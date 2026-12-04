@@ -337,7 +337,7 @@ export function PersonaPanel() {
             <>
               {heading(OWNER_CATEGORY)}
               <div class="bean-memory-empty">
-                {needle ? "No matches." : "Facts here go into every chat — move the ones Bean should always know here"}
+                {needle ? "No matches." : `Facts here go into every chat — move the ones ${persona?.name.trim() || "Bean"} should always know here`}
               </div>
             </>
           )}

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AvailableModel, LiveCli, Project } from "@bean/core";
 import { effortLabel } from "@bean/core/models";
-import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { AgentAvatar, agentLabel } from "../../shared/AgentAvatar.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import type { AgentId } from "../../shared/chat-types.js";
 import { agentModels, isLiveAgent } from "./agent-mode.js";
@@ -34,6 +34,7 @@ export function AgentPill({
   onPickModel,
   onPickEffort,
   beanEfforts = [],
+  beanName = "Bean",
 }: {
   disabled?: boolean;
   mode: AgentId;
@@ -53,6 +54,8 @@ export function AgentPill({
   onPickEffort: (effort: string | undefined) => void;
   /** Efforts Bean's own model offers (Bean mode's effort segment); empty = no segment. */
   beanEfforts?: readonly string[];
+  /** The persona's display name for `bean`. */
+  beanName?: string;
 }) {
   const [open, setOpen] = useState<Segment | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -142,7 +145,7 @@ export function AgentPill({
           onClick={() => toggle("agent")}
         >
           <AgentAvatar agent={mode} size={16} />
-          <span class="bean-agent-seg-text">{AGENT_NAMES[mode]}</span>
+          <span class="bean-agent-seg-text">{agentLabel(mode, beanName)}</span>
           {!agentMode && !hasModelSegment ? <>{" "}<span class="bean-chip-menu-caret">{open === "agent" ? "▴" : "▾"}</span></> : null}
         </button>
         {agentMode ? (
@@ -209,7 +212,7 @@ export function AgentPill({
                   class={`bean-chip-menu-row${a === mode ? " bean-chip-menu-row--on" : ""}`}
                   onClick={() => { onPickAgent(a); close(); }}
                 >
-                  <span class="bean-chip-menu-row-title"><AgentAvatar agent={a} size={16} /> {AGENT_NAMES[a]}</span>
+                  <span class="bean-chip-menu-row-title"><AgentAvatar agent={a} size={16} /> {agentLabel(a, beanName)}</span>
                 </button>
               ))}
             </div>

@@ -127,6 +127,7 @@ declare global {
       deleteSkill(name: string): Promise<void>;
       getPersona(): Promise<Persona>;
       savePersona(p: Persona): Promise<void>;
+      onPersonaChanged(cb: (name: string) => void): () => void;
       getConfig(): Promise<ConfigView>;
       saveConfig(update: ConfigUpdate): Promise<void>;
       getAppInfo(): Promise<AppInfo>;

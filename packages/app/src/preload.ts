@@ -122,6 +122,11 @@ contextBridge.exposeInMainWorld("bean", {
   deleteSkill: (name: string): Promise<void> => ipcRenderer.invoke(IPC.deleteSkill, name),
   getPersona: (): Promise<Persona> => ipcRenderer.invoke(IPC.getPersona),
   savePersona: (p: Persona): Promise<void> => ipcRenderer.invoke(IPC.savePersona, p),
+  onPersonaChanged: (cb: (name: string) => void): (() => void) => {
+    const h = (_e: unknown, name: string) => cb(name);
+    ipcRenderer.on(IPC.personaChanged, h);
+    return () => { ipcRenderer.removeListener(IPC.personaChanged, h); };
+  },
   getConfig: (): Promise<ConfigView> => ipcRenderer.invoke(IPC.getConfig),
   saveConfig: (update: ConfigUpdate): Promise<void> => ipcRenderer.invoke(IPC.saveConfig, update),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke(IPC.getAppInfo),

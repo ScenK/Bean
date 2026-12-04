@@ -6,6 +6,7 @@ import { memorySource } from "@bean/core/memory";
 import { Markdown } from "../../shared/Markdown.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
+import { usePersonaName } from "../../shared/persona-name.js";
 import {
   attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, pathName, reviewRuns, sessionSummary,
   splitSteps, stepLabel, stepPassed, unreadRuns,
@@ -89,6 +90,7 @@ function nextRunText(routine: Routine | undefined, state: RoutineStateView | und
 // you is a failed step, so failures become the numbered NEEDS YOU cards (numbered across the
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
 export function DashboardPanel() {
+  const beanName = usePersonaName();
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.dashboard.listFolded");
   const [states, setStates] = useState<Record<string, RoutineStateView>>({});
@@ -309,7 +311,7 @@ export function DashboardPanel() {
           <div class="bean-dash-header-main">
             <h2 class="bean-dash-title">{dayLabel(day.date, now)} · Remembered</h2>
             <div class="bean-dash-header-sub">
-              {plural(day.rows.length, "thing")} Bean saved · forget anything that's wrong
+              {plural(day.rows.length, "thing")} {beanName} saved · forget anything that's wrong
             </div>
           </div>
         </div>
@@ -330,7 +332,7 @@ export function DashboardPanel() {
           </div>
         ))}
         <div class="bean-dash-footer">
-          <span>Read live from Bean's memory — the full list is in Persona.</span>
+          <span>Read live from {beanName}&apos;s memory — the full list is in Persona.</span>
           <button type="button" class="bean-dash-link" onClick={() => void window.bean.openComponent("persona")}>
             Open Persona →
           </button>
@@ -478,7 +480,7 @@ export function DashboardPanel() {
             <div class="bean-dash-card-title">{stepTitle(s)}</div>
             <div class="bean-dash-card-text">{s.summary}</div>
             <div class="bean-dash-card-actions">
-              <button type="button" class="bean-btn" onClick={() => askBean(run, s)}>Ask Bean</button>
+              <button type="button" class="bean-btn" onClick={() => askBean(run, s)}>Ask {beanName}</button>
               <button
                 type="button"
                 class="bean-btn bean-btn--ghost"
@@ -640,7 +642,7 @@ export function DashboardPanel() {
       <div class="bean-skills-detail">
         {deepNotice ? <div class="bean-dash-meta" role="status">{deepNotice}</div> : null}
         {rememberedDay ? rememberedView(rememberedDay) : !bucket ? (
-          <PanelEmptyState message="Pick a day to read what Bean did while you were away." />
+          <PanelEmptyState message={`Pick a day to read what ${beanName} did while you were away.`} />
         ) : (
           <>
             <div class="bean-dash-header">

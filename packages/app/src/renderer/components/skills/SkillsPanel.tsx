@@ -7,6 +7,7 @@ import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { ProposalsInbox, type ProposalLists } from "./ProposalsInbox.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
+import { usePersonaName } from "../../shared/persona-name.js";
 
 type Mode = "view" | "edit" | "add" | "proposals";
 
@@ -70,6 +71,7 @@ export const openSkillInChat = (skill: Skill): Promise<void> =>
   window.bean.openComponent("chat", { kind: "skill", skill: skill.name });
 
 export function SkillsPanel() {
+  const beanName = usePersonaName();
   const [skills, setSkills] = useState<Skill[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.skills.listFolded");
   const [projects, setProjects] = useState<Project[]>([]);
@@ -289,8 +291,8 @@ export function SkillsPanel() {
   const targetHintFor = (body: string): string | undefined => {
     const target = parseFrontmatter(body).target?.toLowerCase();
     if (target === "chat" || target === "terminal") return undefined;
-    if (target) return `Unknown target "${target}" — use \`target: terminal\` (run in coding agent) or \`target: chat\` (reply in Bean's chat).`;
-    return "Add `target: terminal` (run in opencode) or `target: chat` (reply in Bean's chat) to the frontmatter — Bean needs it to route the skill.";
+    if (target) return `Unknown target "${target}" — use \`target: terminal\` (run in coding agent) or \`target: chat\` (reply in ${beanName}'s chat).`;
+    return `Add \`target: terminal\` (run in opencode) or \`target: chat\` (reply in ${beanName}'s chat) to the frontmatter — ${beanName} needs it to route the skill.`;
   };
 
   // A disabled skill is off everywhere, and "everywhere" includes this panel's own Open in new chat.
@@ -510,7 +512,7 @@ export function SkillsPanel() {
             <textarea
               class="bean-skills-editor"
               value={draft}
-              placeholder={"---\ndescription: One line for Bean\ntarget: terminal\n---\n# Skill title\nSteps..."}
+              placeholder={`---\ndescription: One line for ${beanName}\ntarget: terminal\n---\n# Skill title\nSteps...`}
               onInput={(e) => { setDraft((e.target as HTMLTextAreaElement).value); setSaveError(undefined); }}
             />
             {saveError ? <div class="bean-skills-notice">{saveError}</div> : null}
