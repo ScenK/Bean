@@ -106,8 +106,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner", async () => {
   try {
     const avatar = await app.firstWindow();
     watch(avatar);
-    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Bean on me@box");
     await whenAttached(avatar);
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box");
     const [chat] = await Promise.all([
       app.waitForEvent("window"),
       avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("chat")),
@@ -169,8 +169,8 @@ test("remote core: capability-gated chat and key-preserving Settings", async () 
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
   try {
     const avatar = await app.firstWindow();
-    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Bean on me@box");
     await whenAttached(avatar);
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box");
     const open = async (kind: string): Promise<Page> => {
       const [w] = await Promise.all([
         app.waitForEvent("window"),
@@ -255,6 +255,7 @@ test("remote core: Home shows the owner's DM exchanges", async () => {
     await expect(chat.locator(".bean-chat:not([hidden])")).not.toContainText("Couldn't open that chat");
     // Named after the core's persona, read over the wire (#1001).
     await expect(chat.locator(".bean-chat-sidebar-home-title")).toHaveText("Pip");
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box");
     const shown = chat.locator(".bean-chat:not([hidden])");
     await expect(shown.locator(".bean-dm .bean-bubble--user").first()).toContainText("written on the bus");
     await expect(shown.locator(".bean-dm-via").first()).toHaveText("via Discord");
@@ -287,8 +288,8 @@ test("remote core: update the core from About", async () => {
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
   try {
     const avatar = await app.firstWindow();
-    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Bean on me@box");
     await whenAttached(avatar);
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box");
     const [about] = await Promise.all([
       app.waitForEvent("window"),
       avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("about")),
