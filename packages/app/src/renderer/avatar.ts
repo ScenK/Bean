@@ -28,8 +28,10 @@ const ICONS: Record<string, string> = {
   routines: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v5h-5"/><path d="M12 7v5l3 3"/></svg>',
   dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 4-6"/></svg>',
 };
-const QUICK_ACTIONS: { kind: ComponentKind; name: string; desc: string }[] = [
-  { kind: "chat", name: "Chat", desc: "Ask Bean anything" },
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const quickActions = (beanName: string): { kind: ComponentKind; name: string; desc: string }[] => [
+  { kind: "chat", name: "Chat", desc: `Ask ${escapeHtml(beanName)} anything` },
   { kind: "skills", name: "Skills", desc: "Manage skills" },
   { kind: "projects", name: "Projects", desc: "Your projects" },
   { kind: "notes", name: "Notes", desc: "Saved talks & ideas" },
@@ -101,9 +103,31 @@ if (el && orbSlot && hint && bloom && bubbles) {
   awayPills.className = "bean-orb-away";
   awayPills.hidden = true;
   orbSlot.append(awayPills);
+  let personaName = "Bean";
+  let personaSeq = 0;
+  let coreHost: string | undefined;
   let coreTitle = "Bean";
   let awayTitle = "";
   const setTitle = (): void => { el.title = coreTitle + awayTitle; };
+  const renderIdentity = (): void => {
+    if (title) title.textContent = coreHost ? `${personaName} · ${coreHost}` : personaName;
+    coreTitle = coreHost ? `${personaName} on ${coreHost}` : personaName;
+    setTitle();
+  };
+  const applyPersonaName = (raw: unknown): void => {
+    const next = typeof raw === "string" && raw.trim() ? raw.trim() : "Bean";
+    if (next === personaName) return;
+    personaName = next;
+    renderIdentity();
+    if (mode === "menu") renderMenu();
+  };
+  const refreshPersonaName = (): void => {
+    if (noCore) return;
+    const mine = ++personaSeq;
+    window.bean.getPersona().then((p) => { if (mine === personaSeq) applyPersonaName(p?.name); }, () => {});
+  };
+  window.bean.onPersonaChanged?.((next) => { ++personaSeq; applyPersonaName(next); });
+  window.addEventListener("focus", refreshPersonaName);
   window.bean.onAwayChanged((bots) => {
     awayPills.hidden = bots.length === 0;
     awayPills.innerHTML = bots.map((b) =>
@@ -112,12 +136,11 @@ if (el && orbSlot && hint && bloom && bubbles) {
     setTitle();
   });
   const showCore = (s: CoreStatus): void => {
-    const host = s.kind === "remote" ? s.host : undefined;
-    if (title) title.textContent = host ? `Bean · ${host}` : "Bean";
-    coreTitle = host ? `Bean on ${host}` : "Bean";
-    setTitle();
-    hostDot.hidden = !host;
+    coreHost = s.kind === "remote" ? s.host : undefined;
+    renderIdentity();
+    hostDot.hidden = !coreHost;
     hostDot.classList.toggle("bean-orb-host--off", s.kind === "remote" && s.state !== "attached");
+    if (s.kind === "local" || (s.kind === "remote" && s.state === "attached")) refreshPersonaName();
   };
   window.bean.onCoreStatus(showCore);
   window.bean.coreStatus().then(showCore, () => {});
@@ -133,6 +156,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
     // Menu/drag tiles own the space around the bean; hide the bubbles in place before the window
     // grows, and wait for main's layout reply before unhiding so they never flash on the wrong side.
     if (next === "menu" || next === "drag") bubbles.classList.add("bean-bubbles--hidden");
+    if (next === "hover" || next === "menu") refreshPersonaName();
     window.bean.setAvatarMode(next);
   };
 
@@ -299,8 +323,9 @@ if (el && orbSlot && hint && bloom && bubbles) {
 
   const renderMenu = (): void => {
     if (!menu) return;
-    const positions = tilePositions(QUICK_ACTIONS.length);
-    menu.innerHTML = `<div class="bean-tile-scroll"><div class="bean-tile-stack" style="height:${QUICK_ACTIONS.length * TILE_STEP}px">` + QUICK_ACTIONS.map((a, i) => {
+    const actions = quickActions(personaName);
+    const positions = tilePositions(actions.length);
+    menu.innerHTML = `<div class="bean-tile-scroll"><div class="bean-tile-stack" style="height:${actions.length * TILE_STEP}px">` + actions.map((a, i) => {
       const p = positions[i]!;
       return `
       <button type="button" class="bean-petal bean-petal--menu" data-kind="${a.kind}" style="left:50%;top:${p.y}px;--i:${Math.min(i, 7)}">
@@ -417,7 +442,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
       }));
     } else {
       // No skills configured — fall back to the quick actions so dragging still lands somewhere.
-      dragTiles = QUICK_ACTIONS.map((a) => ({
+      dragTiles = quickActions(personaName).map((a) => ({
         icon: ICONS[a.kind] ?? "",
         name: a.name,
         desc: a.desc,

@@ -14,8 +14,8 @@ const set = (s: CoreStatus | undefined): void => {
 function start(): void {
   if (started) return;
   started = true;
-  window.bean.onCoreStatus(set);
-  window.bean.coreStatus().then(set, () => {});
+  window.bean?.onCoreStatus?.(set);
+  window.bean?.coreStatus?.().then(set, () => {});
 }
 
 export function useCoreStatus(): CoreStatus {

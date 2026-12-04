@@ -11,7 +11,7 @@ import { RoutineDraftCard } from "./RoutineDraftCard.js";
 import { LiveOfferCard } from "./LiveOfferCard.js";
 import { DelegateCard } from "./DelegateCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
-import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem } from "../../shared/chat-types.js";
@@ -334,9 +334,10 @@ export function ChatPanel({
   useEffect(() => { if (home && !hidden) refreshSeeds(); }, [home, hidden]);
   useEffect(() => { if (!showSeeds || hidden) setSeedsOpen(false); }, [showSeeds, hidden]);
 
+  const beanName = usePersonaName();
   const agentMode = mode !== "bean";
   const liveAgents = clis.filter(isLiveAgent);
-  const agentName = AGENT_NAMES[mode];
+  const agentName = agentLabel(mode, beanName);
   const projectName = (path: string): string => projects.find((p) => p.path === path)?.name ?? "scratch";
   const modelName = (id: string): string => runModels.find((m) => m.id === id)?.label ?? id;
   // The chip names the running session's actual model/effort, else the next start's.
@@ -614,8 +615,6 @@ export function ChatPanel({
   // A remote core (#811): its host on the header; while it's unreachable the composer is read-only.
   const core = useCoreStatus();
   const offline = coreOffline(core);
-  // The main conversation is named after the persona (#1001).
-  const beanName = usePersonaName();
   // ↑/↓ history position; null once you type or send.
   const recallRef = useRef<Recall | null>(null);
   const recalledRef = useRef(false);
@@ -629,7 +628,7 @@ export function ChatPanel({
     if (stray.length > 0) {
       const one = stray.length === 1;
       const agent = imageLabels.get(stray[0]!)?.agent;
-      setImageError(`${stray.map(imageLabel).join(", ")} ${one ? "was" : "were"} attached for ${agent ? AGENT_NAMES[agent] : "an agent"} — attach ${one ? "it" : "them"} again to show Bean.`);
+      setImageError(`${stray.map(imageLabel).join(", ")} ${one ? "was" : "were"} attached for ${agent ? AGENT_NAMES[agent] : "an agent"} — attach ${one ? "it" : "them"} again to show ${beanName}.`);
       return;
     }
     // Image-only sends are allowed; converse still needs some text on the turn.
@@ -722,14 +721,14 @@ export function ChatPanel({
     );
   };
   const header = chatHeader({ live, status, model });
-  const speaker = (it: ChatItem) => <span class="bean-sr-only">{AGENT_NAMES[itemAgent(it) ?? "bean"]}: </span>;
+  const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
 
   return (
     <div class={`bean-chat${pty && terminalOpen ? " bean-chat--term" : ""}`} hidden={hidden}>
       {/* Pinned below the drag band, not inside it — no drag region here. */}
       <div class="bean-chat-meta">
         <AgentAvatar agent={header.agent} size={18} />
-        <span class="bean-chat-name">{AGENT_NAMES[header.agent]}</span>
+        <span class="bean-chat-name">{agentLabel(header.agent, beanName)}</span>
         <span class="bean-chat-status">
           <span class={`bean-chat-state bean-chat-state--${header.status}`} />
           {header.status}
@@ -792,7 +791,7 @@ export function ChatPanel({
           </PanelEmptyState>
         ) : items.length === 0 ? (
           <PanelEmptyState message="What are we brewing today?">
-            <div class="bean-panel-empty-text">Ask Bean to do something, or just say hi.</div>
+            <div class="bean-panel-empty-text">Ask {beanName} to do something, or just say hi.</div>
             {localPaths ? <div class="bean-panel-empty-text">{MOD_LABEL}-click a link or path to open it</div> : null}
           </PanelEmptyState>
         ) : null}
@@ -950,7 +949,7 @@ export function ChatPanel({
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent={agent} /></span>
                 <div class="bean-bubble bean-bubble--bean">
-                  <span class="bean-sr-only">{AGENT_NAMES[agent]}: </span>
+                  <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
                   <div class="bean-post-head">{via}</div>
                   <Markdown text={it.text} />
                 </div>
@@ -1149,7 +1148,7 @@ export function ChatPanel({
           </div>
         ) : null}
         {agentMode && incognito ? (
-          <div class="bean-status bean-status--info">Off the record covers Bean only — {agentName} keeps its own transcript.</div>
+          <div class="bean-status bean-status--info">Off the record covers {beanName} only — {agentName} keeps its own transcript.</div>
         ) : null}
         {menu?.length ? (
           <div ref={slashMenuRef} class="bean-chip-menu-list bean-slash-menu" role="listbox" aria-label="Commands">
@@ -1177,7 +1176,7 @@ export function ChatPanel({
         {imageError ? <div class="bean-status bean-status--error">{imageError}</div> : null}
         {pdf && !agentMode ? (
           <div class="bean-chat-pending-images">
-            <span class="bean-chat-pending-file" title={pdf.sent ? "Bean reads it on every turn until you remove it" : undefined}>
+            <span class="bean-chat-pending-file" title={pdf.sent ? `${beanName} reads it on every turn until you remove it` : undefined}>
               📄 {pdf.filename} · {formatSize(pdf.size)}
               <button type="button" aria-label={`Remove ${pdf.filename}`} onClick={onRemovePdf}>✕</button>
             </span>
@@ -1213,9 +1212,9 @@ export function ChatPanel({
             class="bean-input bean-input--composer"
             rows={1}
             readOnly={offline}
-            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : !agentMode ? "Message Bean · type / for skills" : live
+            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : !agentMode ? `Message ${beanName} · type / for skills` : live
               ? `Message ${agentName}…`
-              : `Message ${agentName}… (Bean will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`}
+              : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`}
             onInput={(e) => { recallRef.current = null; resizeInput(); onComposerInput(e.target as HTMLTextAreaElement); }}
             onPaste={pasteImages}
             onDragOver={(e) => { if (droppedPath(e)) e.preventDefault(); }}
@@ -1300,11 +1299,12 @@ export function ChatPanel({
               onPickModel={onPickModel}
               onPickEffort={onPickEffort}
               beanEfforts={beanEfforts}
+              beanName={beanName}
             />
             <button
               type="button"
               class="bean-save-notes"
-              title="Ask Bean to draft a note from this conversation"
+              title={`Ask ${beanName} to draft a note from this conversation`}
               disabled={busy || !items.some((it) => it.kind === "reply")}
               onClick={onSaveToNotes}
             >Save to notes</button>

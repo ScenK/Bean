@@ -15,7 +15,7 @@ import { app, ipcMain, dialog, BrowserWindow, nativeTheme, Notification, Tray, M
 import type { MenuItemConstructorOptions } from "electron";
 import {
   beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, listSkillProposals,
-  scratchDir, outboxDir, claimOutbox, ackOutbox,
+  scratchDir, outboxDir, claimOutbox, ackOutbox, loadPersonaNameSync, personaFile,
   listChatopsConversations, chatopsConversationTurns, loadChatopsOwners, listDestinations,
 } from "@bean/core";
 import type { Transport } from "@bean/core";
@@ -608,12 +608,14 @@ app.whenReady().then(async () => {
   });
 
   // Desktop notifications: reminders, sprout digests and alarms (the host's `notification`).
+  const personaTitle = (): string =>
+    (localCore ? loadPersonaNameSync(personaFile(dir), personaFile(projectDir)).trim() || "Bean" : "Bean");
   const shownNotifications = new Set<Notification>();
   const notificationTransport: Transport = {
     name: "notification",
     available: () => Notification.isSupported(),
     send: (msg) => {
-      const n = new Notification({ title: msg.title ?? "Bean", body: msg.body });
+      const n = new Notification({ title: msg.title ?? personaTitle(), body: msg.body });
       const opens = notificationOpens(msg.meta);
       const release = (): void => { shownNotifications.delete(n); };
       n.on("click", () => { release(); if (opens.home) openChatHome(); else openComponent(opens.kind, opens.target); });
@@ -634,7 +636,7 @@ app.whenReady().then(async () => {
   void (async () => {
     if (!Notification.isSupported()) return;
     if (await hasRequestedNotificationPermission(notifPermissionPath)) return;
-    new Notification({ title: "Bean", body: "Notifications are on — I'll use these for reminders." }).show();
+    new Notification({ title: personaTitle(), body: "Notifications are on — I'll use these for reminders." }).show();
     await markNotificationPermissionRequested(notifPermissionPath);
   })();
 

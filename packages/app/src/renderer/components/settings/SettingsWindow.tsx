@@ -313,7 +313,7 @@ export function SettingsWindow() {
           {macCore ? <div class="bean-settings-row">
             <span class="bean-settings-row-label">System controls</span>
             <div class="bean-settings-row-control">
-              <label class="bean-chatops-row" title={`Lets Bean's chat set volume, control music, and launch/quit apps on ${caps.host ?? "this Mac"} via a fixed set of macOS commands.`}>
+              <label class="bean-chatops-row" title={`Lets ${beanName}'s chat set volume, control music, and launch/quit apps on ${caps.host ?? "this Mac"} via a fixed set of macOS commands.`}>
                 <input
                   type="checkbox"
                   checked={systemControls}
@@ -326,7 +326,7 @@ export function SettingsWindow() {
           <div class="bean-settings-row">
             <span class="bean-settings-row-label">Web search</span>
             <div class="bean-settings-row-control">
-              <label class="bean-chatops-row" title="Lets Bean's chat (desktop, Discord, Teams) search the public web for news, docs, and releases. Your own repos, tickets, and mail still go to a delegated agent. Each search is billed by OpenAI.">
+              <label class="bean-chatops-row" title={`Lets ${beanName}'s chat (desktop, Discord, Teams) search the public web for news, docs, and releases. Your own repos, tickets, and mail still go to a delegated agent. Each search is billed by OpenAI.`}>
                 <input
                   type="checkbox"
                   checked={webSearch}
@@ -339,7 +339,7 @@ export function SettingsWindow() {
           <div class="bean-settings-row">
             <span class="bean-settings-row-label">Memory</span>
             <div class="bean-settings-row-control">
-              <label class="bean-chatops-row" title="When a desktop chat closes, Bean saves durable facts you told it (undo them in Persona) and periodically tidies its memory. Off: Bean only remembers or forgets when you ask.">
+              <label class="bean-chatops-row" title={`When a desktop chat closes, ${beanName} saves durable facts you told it (undo them in Persona) and periodically tidies its memory. Off: ${beanName} only remembers or forgets when you ask.`}>
                 <input
                   type="checkbox"
                   checked={autoMemory}

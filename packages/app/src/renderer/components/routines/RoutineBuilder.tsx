@@ -176,7 +176,7 @@ export function DescribePane(props: CatalogProps & {
         <textarea
           class="bean-rb-sentence"
           rows={2}
-          placeholder="When someone asks me to review a PR on GitHub, have Bean review it and DM me the summary on Discord."
+          placeholder={`When someone asks me to review a PR on GitHub, have ${beanName} review it and DM me the summary on Discord.`}
           value={sentence}
           onInput={(e) => setSentence((e.target as HTMLTextAreaElement).value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void draft(sentence); } }}

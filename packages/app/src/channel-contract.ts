@@ -125,6 +125,8 @@ export const CHANNEL_CONTRACT = {
   deleteSkill: core(str),
   getPersona: core(),
   savePersona: core(persona),
+  // Local core only (`savePersona` isn't a remote op); remote shells re-read `getPersona` on attach/focus.
+  personaChanged: core(str),
   getModel: core(),
   getTheme: shell,
   setTheme: shell,

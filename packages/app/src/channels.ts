@@ -108,6 +108,7 @@ export const IPC = {
   deleteSkill: "bean:delete-skill",
   getPersona: "bean:get-persona",
   savePersona: "bean:save-persona",
+  personaChanged: "bean:persona-changed",
   getModel: "bean:get-model",
   getTheme: "bean:get-theme",
   setTheme: "bean:set-theme",

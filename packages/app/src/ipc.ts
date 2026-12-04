@@ -428,7 +428,10 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.setModelMemory, (_e, skillName: string, modelId: string) => host.modelMemory.set(skillName, modelId));
 
   ipcMain.handle(IPC.getPersona, () => host.persona.get());
-  ipcMain.handle(IPC.savePersona, (_e, p: Persona) => host.persona.save(p));
+  ipcMain.handle(IPC.savePersona, async (_e, p: Persona) => {
+    await host.persona.save(p);
+    deps.push.broadcast(IPC.personaChanged, p.name.trim() || "Bean");
+  });
 
   const memory = host.memory;
   ipcMain.handle(IPC.listMemories, () => memory.list());

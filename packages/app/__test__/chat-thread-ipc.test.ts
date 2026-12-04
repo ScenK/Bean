@@ -475,4 +475,20 @@ describe("chat thread IPC", () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(readFileSync(path, "utf8")).toBe("img");
   });
+
+  it("savePersona broadcasts the trimmed persona name on success and stays silent when save fails", async () => {
+    const save = vi.fn(async () => {});
+    const { chat, other, invoke } = ipcHarness({ host: fallback<HostHandlers>({ persona: { get: vi.fn(), save } }) });
+    await invoke(IPC.savePersona, chat, { name: "  Pip  ", tags: ["Warm"] });
+    expect(save).toHaveBeenCalledWith({ name: "  Pip  ", tags: ["Warm"] });
+    expect(chat.send).toHaveBeenCalledWith(IPC.personaChanged, "Pip");
+    expect(other.send).toHaveBeenCalledWith(IPC.personaChanged, "Pip");
+
+    chat.send.mockClear();
+    other.send.mockClear();
+    save.mockRejectedValueOnce(new Error("invalid persona"));
+    await expect(invoke(IPC.savePersona, chat, { name: "", tags: [] })).rejects.toThrow(/invalid persona/);
+    expect(chat.send).not.toHaveBeenCalledWith(IPC.personaChanged, expect.anything());
+    expect(other.send).not.toHaveBeenCalledWith(IPC.personaChanged, expect.anything());
+  });
 });

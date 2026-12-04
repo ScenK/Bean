@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { DeskRefusal } from "@bean/core";
 import { Markdown } from "../../shared/Markdown.js";
-import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
+import { usePersonaName } from "../../shared/persona-name.js";
 import type { SyncedChatListing, SyncedChatRow } from "../../../synced-chats.js";
 
 /** Renderer copy of core's MAX_DESK_TEXT (desk.ts) — the renderer can't import core values. */
@@ -43,13 +44,13 @@ export const RESUME_REFUSAL_TEXT: Record<DeskRefusal, string> = {
 
 /** An archive → read-only whatever the bot does; bot down → read-only; a live session → steer;
  * otherwise a Bean turn (after a session ended, the placeholder says so). */
-export function composerState(l: SyncedChatListing, botRunning: boolean, rows: SyncedChatRow[]): { readOnly: boolean; placeholder: string } {
+export function composerState(l: SyncedChatListing, botRunning: boolean, rows: SyncedChatRow[], beanName = "Bean"): { readOnly: boolean; placeholder: string } {
   const surface = SURFACE_NAMES[l.surface];
   if (l.archived) return { readOnly: true, placeholder: "Archived after /new — read only" };
   if (!botRunning) return { readOnly: true, placeholder: `Start the ${surface} bot to continue this chat` };
   if (l.live) return { readOnly: false, placeholder: "Steer the live session…" };
-  if (l.liveCli || rows.some((r) => r.role === "agent")) return { readOnly: false, placeholder: "Session ended — Continue live, or message Bean" };
-  return { readOnly: false, placeholder: "Message Bean" };
+  if (l.liveCli || rows.some((r) => r.role === "agent")) return { readOnly: false, placeholder: `Session ended — Continue live, or message ${beanName}` };
+  return { readOnly: false, placeholder: `Message ${beanName}` };
 }
 
 /** A live turn is in flight: the session runs and the transcript ends on a user line (the bot
@@ -85,6 +86,7 @@ interface Props {
  * bot keeps its own (see .memory/project-desktop-chat-history.md → "Synced chats"). */
 export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive, draft = "", onDraft }: Props) {
   const mountId = useMemo(() => crypto.randomUUID(), []);
+  const beanName = usePersonaName();
   const surface = SURFACE_NAMES[listing.surface];
   const [rows, setRows] = useState<SyncedChatRow[]>([]);
   // Sent, not yet in the transcript: shown as pending bubbles. `seen` = matching lines at send time.
@@ -144,7 +146,7 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
     sentRef.current = pending.length;
   }, [rows, pending, errors]);
 
-  const { readOnly, placeholder } = composerState(listing, botRunning, rows);
+  const { readOnly, placeholder } = composerState(listing, botRunning, rows, beanName);
   const sendable = (value: string): boolean => !readOnly && value.trim().length > 0 && value.length <= MAX_DESK_TEXT;
   const over = text.length > MAX_DESK_TEXT;
 
@@ -226,7 +228,7 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
                 {rows[i - 1]?.role !== r.role ? <AgentAvatar agent={agent} /> : null}
               </span>
               <div class="bean-bubble bean-bubble--bean">
-                <span class="bean-sr-only">{AGENT_NAMES[agent]}: </span>
+                <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
                 <Markdown text={r.text} />
               </div>
             </div>

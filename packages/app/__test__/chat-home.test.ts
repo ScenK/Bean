@@ -466,4 +466,33 @@ describe("ChatWindow Home", () => {
     expect(kept?.querySelector<HTMLTextAreaElement>("textarea.bean-input--composer")?.value).toBe("");
     expect(root.querySelector(".bean-chat-sidebar-new .bean-chat-sidebar-badge")).toBeNull(); // a saved thread comes back by its row
   });
+
+  it("uses the persona name across new chat UI and updates live on personaChanged", async () => {
+    const personaCbs = new Set<(name: string) => void>();
+    bean.getPersona = vi.fn(async () => ({ name: "Pip", tags: ["Warm"] }));
+    bean.onPersonaChanged = vi.fn((cb: (name: string) => void) => {
+      personaCbs.add(cb);
+      return () => { personaCbs.delete(cb); };
+    });
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+
+    const header = (): string | null => shownChat().querySelector(".bean-chat-name")?.textContent ?? null;
+    const pill = (): string | null => shownChat().querySelector(".bean-agent-seg--agent .bean-agent-seg-text")?.textContent ?? null;
+    const placeholder = (): string => (shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).placeholder;
+
+    await vi.waitFor(() => expect(header()).toBe("Pip"));
+    expect(pill()).toBe("Pip");
+    expect(placeholder()).toBe("Message Pip · type / for skills");
+    expect(shownChat().textContent).toContain("Ask Pip to do something, or just say hi.");
+    expect(root.querySelector(".bean-chat-sidebar-home-title")?.textContent).toBe("Pip");
+
+    await act(async () => { for (const cb of personaCbs) cb("Mochi"); });
+    await flush();
+    expect(header()).toBe("Mochi");
+    expect(pill()).toBe("Mochi");
+    expect(placeholder()).toBe("Message Mochi · type / for skills");
+    expect(shownChat().textContent).toContain("Ask Mochi to do something, or just say hi.");
+    expect(root.querySelector(".bean-chat-sidebar-home-title")?.textContent).toBe("Mochi");
+  });
 });

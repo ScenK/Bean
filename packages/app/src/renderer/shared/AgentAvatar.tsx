@@ -10,6 +10,10 @@ export const AGENT_NAMES: Record<AgentId, string> = {
   agy: "Antigravity",
 };
 
+/** Display name for an agent, substituting the persona's name for `bean`. */
+export const agentLabel = (agent: AgentId, beanName = "Bean"): string =>
+  (agent === "bean" ? beanName : AGENT_NAMES[agent]);
+
 // Bean is the pet's own coffee-bean mark (geometry copied from BEAN_SVG in ../orb.ts, styled by
 // its orb.css classes — keep in sync); the CLIs use their official glyphs and colors (paths from
 // Lobe Icons, MIT). Claude's spark wears `--bean-agent-claude` (3:1 on every surface,

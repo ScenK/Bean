@@ -5,6 +5,7 @@ import { continueTargets, DEFAULT_GATE_ROUNDS, MAX_GATE_ROUNDS, DONE, QUIET, isD
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { StepFlow } from "../../shared/StepFlow.js";
+import { usePersonaName } from "../../shared/persona-name.js";
 import { duplicateStep, moveStep, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, switchStepKind, withStepIds } from "./step-ids.js";
 
 const HARNESSES: CliName[] = ["claude", "codex", "opencode", "agy"];
@@ -24,6 +25,7 @@ export function StepsEditor(props: {
   note?: (index: number) => string | undefined;
   addHint?: string;
 }) {
+  const beanName = usePersonaName();
   const { steps, skills: allSkills, projects, clis, models } = props;
   // A disabled skill stays assigned to a step that already names it; it just can't be newly picked.
   const skills = allSkills.filter((s) => s.enabled !== false);
@@ -240,7 +242,7 @@ export function StepsEditor(props: {
                           <span class="bean-chip-menu-row-title">{step.kind === k ? "✓ " : ""}{k}</span>
                           <span class="bean-chip-menu-caption">
                             {k === "delegate" ? "coding agent (opencode / claude / codex / agy)"
-                              : k === "chat" ? "Bean's own model + tools, in chat"
+                              : k === "chat" ? `${beanName}'s own model + tools, in chat`
                               : "shell check, no model — exit 0 passes"}
                           </span>
                         </button>

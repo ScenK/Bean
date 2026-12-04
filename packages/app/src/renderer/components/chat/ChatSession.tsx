@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
 import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type PinnedPdf } from "../../shared/chat-types.js";
-import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
+import { usePersonaName } from "../../shared/persona-name.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
@@ -521,6 +522,9 @@ export function ChatSession({
   const knownSessionsRef = useRef(new Set<string>());
   // Hand-off offers already started (startOffer's claim-once guard).
   const offersClaimedRef = useRef(new Set<string>());
+  const beanName = usePersonaName();
+  const beanNameRef = useRef(beanName);
+  beanNameRef.current = beanName;
   const busyRef = useRef(false);
   // Bean's own running turn (its turnId) and whether a Stop is in flight for it.
   // `user` = the user's own turn (typed or skill), which ends a chain of automatic follow-ups (#1132).
@@ -545,13 +549,13 @@ export function ChatSession({
   const setPdf = (p: (PinnedPdf & { sent: boolean }) | undefined): void => { pdfRef.current = p; setPdfState(p); };
   const attachPdf = (next: PinnedPdf): void => {
     const old = pdfRef.current;
-    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — Bean reads only one PDF per chat.`, "info");
+    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one PDF per chat.`, "info");
     setPdf({ ...next, sent: false });
   };
   const removePdf = (): void => {
     const old = pdfRef.current;
     setPdf(undefined);
-    if (old?.sent) addStatus(`📄 ${old.filename} removed — Bean no longer sees it.`, "info");
+    if (old?.sent) addStatus(`📄 ${old.filename} removed — ${beanNameRef.current} no longer sees it.`, "info");
   };
   // A pending (never sent) PDF carried into an agent leaves Bean: the agent gets its path as text —
   // or, with no path, the Finder notice. A sent one stays pinned for Bean; the handoff marks it.
@@ -803,7 +807,7 @@ export function ChatSession({
       // Refused, not queued: a queued turn would read whichever note is linked when it drains.
       const beanBusy = (): boolean => {
         if (isLiveAgent(modeRef.current) || !busyRef.current) return false;
-        addStatus(`Bean is still answering — send "${p.label}" again when it's done.`, "info");
+        addStatus(`${beanNameRef.current} is still answering — send "${p.label}" again when it's done.`, "info");
         return true;
       };
       if (beanBusy()) return;
@@ -972,7 +976,7 @@ export function ChatSession({
       // Main refuses a document that isn't a real PDF (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
-      setItems((prev) => [...prev.filter((it) => it.id !== workingId), { kind: "status", id: newId(), text: `Failed to reach Bean.${why}`, tone: "error" }]);
+      setItems((prev) => [...prev.filter((it) => it.id !== workingId), { kind: "status", id: newId(), text: `Failed to reach ${beanNameRef.current}.${why}`, tone: "error" }]);
       setStatus("error");
     } finally {
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
@@ -1021,7 +1025,7 @@ export function ChatSession({
 
   const switchMode = (next: AgentId): void => {
     if (next === modeRef.current) return;
-    endSession(AGENT_NAMES[next]);
+    endSession(agentLabel(next, beanNameRef.current));
     setMode(next);
     if (!isLiveAgent(next)) return;
     const pdfPath = takePendingPdf();
@@ -1373,7 +1377,7 @@ export function ChatSession({
     // The child has exited: the receipt's Continue live is ready at once.
     const receipt = cur.receipt ? { receipt: cur.receipt } : {};
     const row = (text: string, tone: "info" | "error"): void => setItems((prev) => [...prev, { kind: "status", id: newId(), text, tone, ...receipt }]);
-    if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}. Back to Bean.`, "error");
+    if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}. Back to ${beanNameRef.current}.`, "error");
     // The resume never opened (rejected id): what was typed for it got no answer — hand it back.
     if (e.reason === "failed" && !cur.receipt && cur.unopened?.length) setRefill({ text: cur.unopened.join("\n\n") });
     else if (e.reason === "ended") row(`${name} session ended (idle for 30 min, or it exited). /${e.agent} starts a fresh one with this chat.`, "info");
@@ -2087,7 +2091,7 @@ export function ChatSession({
         onPickProject={pickProject}
         onPickModel={pickModel}
         onPickEffort={pickEffort}
-        onEndAgent={() => { endSession("Bean"); setMode("bean"); }}
+        onEndAgent={() => { endSession(beanNameRef.current); setMode("bean"); }}
         stopTarget={stopTarget}
         onStopTurn={onStopTurn}
         onConfirm={confirmProposal}
