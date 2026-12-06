@@ -63,6 +63,10 @@ export interface OutboxMessage {
   // Discord `SuppressNotifications` + `allowedMentions: { parse: [] }` on every chunk; Teams posts
   // plain text, which never carries mention entities.
   mirror?: true;
+  // What a reaction on the delivered post can act on (#1284), recorded in `bean_messages` by the bot:
+  // the fired reminder's id (⏰ snooze), and a Pulse post's one Seed at the version it showed (✅).
+  reminderId?: string;
+  seed?: { seedId: string; seedVersion: number };
   createdAt: string; // ISO
   // Retry bookkeeping, written by nackOutbox: failed send attempts so far, and the ISO time
   // before which claimOutbox skips the file.

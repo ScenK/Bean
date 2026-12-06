@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { makeChatter } from "../src/chatops/chatter.js";
-import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, type AmbientLine } from "../src/chatops/ambient-capture.js";
+import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, memoryNotice, type AmbientLine } from "../src/chatops/ambient-capture.js";
 import type { Role } from "../src/chatops/roles.js";
 import type { ConverseDeps } from "../src/converse.js";
 import type { Memory } from "../src/memory/memory.js";
@@ -66,11 +66,13 @@ test("an episode is written once the chat has been quiet for 10 minutes: one sha
   expect(h.saved[0]!.subjectId).toBeUndefined();
   expect(h.saved[0]!.category).toBeUndefined();
   expect(h.reacted).toEqual(["fyi we deploy on Tuesdays"]);
-  expect(h.posts).toEqual([MEMORY_NOTICE]);
+  // Discord's notice carries the 🧠 reaction hint (#1284); a surface without reactions wired doesn't.
+  expect(h.posts).toEqual([`${MEMORY_NOTICE} · react 🧠 on a message to save it`]);
+  expect(memoryNotice("teams")).toBe(MEMORY_NOTICE);
   // A second save in the channel: no second notice (persisted, so a new engine wouldn't either).
   h.say("mia", "and we freeze on Fridays");
   await h.advance(LULL);
-  expect(h.posts).toEqual([MEMORY_NOTICE]);
+  expect(h.posts).toHaveLength(1);
   expect(h.chatter.claimMemoryNotice("s")).toBe(false);
 });
 

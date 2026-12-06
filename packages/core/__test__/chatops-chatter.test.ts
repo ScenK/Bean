@@ -47,7 +47,7 @@ import { CHIME_COOLDOWN_MS, makeChimeIn, parseChimeEmoji, trimChimeIn, type Chim
 import { ConversationStore } from "../src/chatops/conversation.js";
 import type { Memory } from "../src/memory/memory.js";
 
-function harness(reply: () => Promise<{ content: string; toolCalls: { name: string; args: unknown }[] }> | { content: string; toolCalls: [] } = () => ({ content: "Try `pnpm why`. It lists the path.", toolCalls: [] }), extra: Partial<ChimeInDeps> = {}, fxExtra: { reactLatest?: ChimeInFx["reactLatest"] | null } = {}) {
+function harness(reply: () => Promise<{ content: string; toolCalls: { name: string; args: unknown }[] }> | { content: string; toolCalls: [] } = () => ({ content: "Try `pnpm why`. It lists the path.", toolCalls: [] }), extra: Partial<ChimeInDeps> = {}, fxExtra: { reactLatest?: ChimeInFx["reactLatest"] | null; postChimeIn?: ChimeInFx["postChimeIn"] } = {}) {
   const dbPath = db();
   const chatter = makeChatter({ dbPath, surface: "discord" });
   chatter.setEnabled("s", true);
@@ -74,6 +74,7 @@ function harness(reply: () => Promise<{ content: string; toolCalls: { name: stri
   const reacts: ChimeEmoji[] = [];
   const fx: ChimeInFx = {
     fetchRecent: async (since: number) => chatterMsgs.filter((m) => m.at >= since), post: async (t: string) => { posts.push(t); },
+    ...(fxExtra.postChimeIn ? { postChimeIn: fxExtra.postChimeIn } : {}),
     ...(fxExtra.reactLatest === null ? {} : { reactLatest: fxExtra.reactLatest ?? (async (e: ChimeEmoji) => { reacts.push(e); }) }),
   };
   const say = (text: string): void => { chatterMsgs.push({ fromName: "Ann", text, at: clock }); engine.onAmbient("c", "s", fx); };
@@ -111,6 +112,15 @@ test("a burst gets one call after the lull; under 2 new messages gets none", asy
   expect(h.conversations.history("c").map((t) => t.role)).toEqual(["user", "assistant"]);
   expect(JSON.stringify(h.conversations.history("c"))).not.toContain("household uses pnpm");
   expect(h.conversations.ambientCutoff("c")).toBeGreaterThan(0);
+});
+
+test("a text chime-in goes through postChimeIn when the surface gives one (#1284)", async () => {
+  const own: string[] = [];
+  const h = harness(undefined, {}, { postChimeIn: async (t) => { own.push(t); } });
+  h.say("a"); h.say("b");
+  await h.advance(31_000);
+  expect(own).toEqual(["Try `pnpm why`. It lists the path."]);
+  expect(h.posts).toEqual([]);
 });
 
 test("recall by meaning ranks shared rows only, against the chatter window", async () => {

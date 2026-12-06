@@ -150,12 +150,12 @@ export function reminderOutbox(r: Reminder): Omit<OutboxMessage, "id" | "created
   const transport = t?.transport;
   if (transport === "teams") {
     if (typeof t?.channelId === "string" && t.channelId && t.userId === undefined) {
-      return { transport, channel: t.channelId, title: "⏰ Reminder", body: r.text };
+      return { transport, channel: t.channelId, title: "⏰ Reminder", body: r.text, reminderId: r.id };
     }
     throw new Error(`reminder ${r.id}: a Teams target needs a channelId and no userId`);
   }
   if (transport !== "discord") throw new Error(`reminder ${r.id}: bad target transport`);
-  const base = { transport, title: "⏰ Reminder", body: r.text } as const;
+  const base = { transport, title: "⏰ Reminder", body: r.text, reminderId: r.id } as const;
   if (typeof t?.userId === "string" && t.userId && t.channelId === undefined) return { ...base, userId: t.userId };
   if (typeof t?.channelId === "string" && t.channelId && t.userId === undefined) return { ...base, channel: t.channelId };
   throw new Error(`reminder ${r.id}: target needs exactly one of userId / channelId`);
@@ -196,7 +196,7 @@ export async function deliverUntargeted(r: Reminder, d: {
   const transports: Transport[] = [
     ...dms.map((transport): Transport => ({
       name: transport, available: () => true,
-      send: async (m) => { await d.enqueue({ transport, title: "⏰ Reminder", body: m.body }); },
+      send: async (m) => { await d.enqueue({ transport, title: "⏰ Reminder", body: m.body, reminderId: r.id }); },
     })),
     ...(d.notificationIsDm && dms.length > 0 ? [] : [d.notification]),
   ];

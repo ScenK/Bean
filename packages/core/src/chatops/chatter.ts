@@ -183,6 +183,9 @@ export interface ChimeInFx {
   /** Un-addressed messages in this conversation since the epoch ms, oldest first. */
   fetchRecent: (sinceMs: number) => Promise<AmbientMessage[]>;
   post: (text: string) => Promise<void>;
+  /** The text chime-in's own post, so the surface can record it as a chime-in (🤫 hushes there,
+   * #1284) — `post` also carries the memory notice and the away line. Absent = `post`. */
+  postChimeIn?: (text: string) => Promise<void>;
   /** Adds the emoji as a reaction on the newest message here. Absent = an emoji-only reply is silent. */
   reactLatest?: (emoji: ChimeEmoji) => Promise<void>;
 }
@@ -283,7 +286,7 @@ export function makeChimeIn(deps: ChimeInDeps): ChimeIn {
       deps.conversations.setAmbientCutoff(conv, Math.max(deps.conversations.ambientCutoff(conv), window[window.length - 1]!.at + 1));
       released = true;
       deps.chatter.release(scopeId, reply ? "spoke" : "reacted", t);
-      if (reply) await fx.post(reply);
+      if (reply) await (fx.postChimeIn ?? fx.post)(reply);
       // Best-effort: a failed reaction is reported, never thrown.
       else await react!(emoji!).catch((err: unknown) => deps.onError?.(err));
     } finally {

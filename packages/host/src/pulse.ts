@@ -34,7 +34,7 @@ export interface PulseDelivery {
  * no `Sprout:` title, the same `post:<id>` main-log key as the drain, logged as Bean's turn on either
  * path. Returns the post id and how many DM copies were enqueued. */
 export async function deliverPulsePost(
-  d: PulseDelivery, text: string, opts?: { ttlMinutes?: number },
+  d: PulseDelivery, text: string, opts?: { ttlMinutes?: number; seed?: PulseResult["seed"] },
 ): Promise<{ id: string; dms: number }> {
   const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse", ...(opts?.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}) });
   d.onHomePost();
@@ -44,7 +44,8 @@ export async function deliverPulsePost(
     // Unreachable (no owner set / owner's chat unknown) = nothing enqueued, never a retry pile.
     if (!reach[transport]) continue;
     try {
-      await d.enqueue({ transport, body: homePostBody(text), context: true, mainTurnKey: postTurnKey(id), kind: "pulse" });
+      // `seed` rides along so a ✅ on the DM copy crosses off that one Seed (#1284).
+      await d.enqueue({ transport, body: homePostBody(text), context: true, mainTurnKey: postTurnKey(id), kind: "pulse", ...(opts?.seed ? { seed: opts.seed } : {}) });
       dms++;
     } catch (err) {
       // One DM failing must not cost the other its copy; Home already has the post.
@@ -151,7 +152,7 @@ export async function runPulseIfDue(
   // Today's schedule overview goes out once per local day even inside the cooldown.
   const morning = result.includesMorningSchedule === true && loadPulseSchedule(deps.dbFile).briefedDay !== localDay(now());
   if (result.post && (!blockedNow || morning)) {
-    const { dms } = await deliverPulsePost(deps, result.post);
+    const { dms } = await deliverPulsePost(deps, result.post, result.seed ? { seed: result.seed } : undefined);
     if (morning) markMorningBriefPosted(deps.dbFile, now());
     const o = result.outcome;
     const ambient = Boolean(o && o.added.length + o.updated.length + o.resolved.length > 0);

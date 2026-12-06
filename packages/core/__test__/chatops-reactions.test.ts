@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { closeDb, openDb } from "../src/db.js";
-import { claimReactionReceipt, lookupBeanMessage, recordBeanMessage } from "../src/chatops/bean-messages.js";
+import { claimReactionReceipt, lookupBeanMessage, outboxBeanMessage, recordBeanMessage } from "../src/chatops/bean-messages.js";
 import { makeChatter } from "../src/chatops/chatter.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import {
@@ -294,4 +294,13 @@ describe("👍 ❤️ 👎 feedback", () => {
     expect(await dispatchReaction(h.ev({ emoji: "❤️" }), h.deps)).toEqual({ verb: "feedback", done: true });
     expect(h.store.history("chan-1")[0]?.content).toBe('[reaction: ❤️ from Mia on "Deploys move to Thursday"]');
   });
+});
+
+test("outboxBeanMessage: reminder, Pulse (with its one Seed), sprout; anything else untracked (#1284)", () => {
+  const m = { id: "o", transport: "discord" as const, body: "b", createdAt: "2026-01-01T00:00:00Z" };
+  expect(outboxBeanMessage({ ...m, title: "⏰ Reminder", reminderId: "r1" })).toEqual({ kind: "reminder", ref: "r1" });
+  expect(outboxBeanMessage({ ...m, kind: "pulse", seed: { seedId: "s1", seedVersion: 3 } })).toEqual({ kind: "pulse", ref: "s1", version: 3 });
+  expect(outboxBeanMessage({ ...m, kind: "pulse" })).toEqual({ kind: "pulse" });
+  expect(outboxBeanMessage({ ...m, sprout: "Daily" })).toEqual({ kind: "sprout" });
+  expect(outboxBeanMessage({ ...m, displayBody: "interrupted" })).toBeUndefined();
 });

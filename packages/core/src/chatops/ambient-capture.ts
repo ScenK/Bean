@@ -89,6 +89,9 @@ const MAX_LINE_CHARS = 1000;
 const CONTEXT_LINES = 10;
 const CONTEXT_MS = 60 * 60_000;
 export const MEMORY_NOTICE = "I'll remember what matters from this chat · `memory off` to stop";
+/** Discord delivers a 🧠 on any message (#1284); a surface adds its hint once it wires reactions. */
+export const memoryNotice = (surface: string): string =>
+  surface === "discord" ? `${MEMORY_NOTICE} · react 🧠 on a message to save it` : MEMORY_NOTICE;
 
 const CHANNEL_AUDIENCE =
   "This is a group chat nobody addressed you in. Lines marked (owner) are your owner's; the " +
@@ -163,7 +166,7 @@ export function makeAmbientCapture(deps: AmbientCaptureDeps): AmbientCapture {
     for (const line of new Set(kept.flatMap((c) => all[(c.lines?.find((n) => n > context.length) ?? 0) - 1] ?? []))) {
       await line.react?.().catch(() => {});
     }
-    if (deps.chatter.claimMemoryNotice(scopeId)) await fx.post(MEMORY_NOTICE);
+    if (deps.chatter.claimMemoryNotice(scopeId)) await fx.post(memoryNotice(deps.chatter.surface));
   }
 
   async function steer(scopeId: string, title: string | undefined, transcript: ChatTurn[], projects: Project[]): Promise<void> {

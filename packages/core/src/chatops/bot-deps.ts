@@ -51,7 +51,7 @@ export type SharedBotDeps = Pick<TeamsBotDeps,
   | "skillProposals" | "saveSkill"
   | "appendMemories" | "deleteMemories" | "shareMemory" | "dream" | "autoMemoryEnabled"
   | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "resolveSeed" | "imageGen"
-  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send" | "channelProjects"
+  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send" | "channelProjects" | "dbFile"
 > & {
   routines: Omit<NonNullable<TeamsBotDeps["routines"]>, "recipients" | "sprouts">;
 };
@@ -154,6 +154,7 @@ export function sharedBotDeps(opts: {
     channelProjects: makeChannelProjects(db, transport),
     // Fired by the desktop app's reminder loop into the outbox; each bot's drain delivers them.
     reminders: { file: remindersFile(dir), transport },
+    dbFile: db,
     // Owner-DM sends by name (#689): this surface's destinations, delivered by its own outbox drain.
     send: {
       transport,

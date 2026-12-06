@@ -32,3 +32,12 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   message, no text. Same claim/mute/stale/live re-checks as a text reply; `release(…, "reacted")` restarts the
   cooldown but never counts against the 24/day spoken cap; the ambient block is persisted (the advanced cutoff
   would otherwise hide it from the next turn) with no assistant turn. No `reactLatest` = silent.
+- **Discord (#1284)**: `GuildMessageReactions` + `DirectMessageReactions` intents, `Message`/`Reaction`/`User`
+  partials (a reaction on a pre-restart message, or from an uncached DM reactor — without `User` the DM
+  event is dropped). `discord/src/reactions.ts` drops Bean/bots/custom/unknown emoji before reading
+  the channel or fetching; a partial user's name falls back (owner name / "someone"), never fetched.
+  `bot.onReaction` (core) assembles the deps and maps the owner's own DM to the main conversation.
+  Recorded: replies (`effectsFor` reply/post), chime-ins (`ChimeInFx.postChimeIn` — `post` also carries
+  the memory notice and away line, which stay untracked), and outbox posts via `outboxBeanMessage`
+  (`reminderId` set by `reminderOutbox`/`deliverUntargeted`, Pulse `seed` by `deliverPulsePost`). Record
+  failures only log: throwing after delivery would make the outbox resend.

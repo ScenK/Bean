@@ -58,6 +58,12 @@ describe("deliverPulsePost (#1157)", () => {
 });
 
 describe("runPulseIfDue (#1157)", () => {
+  test("a single-Seed post carries its Seed on the DM copy so ✅ there crosses it off (#1284)", async () => {
+    const { sent, check } = setup({ level: "medium", post: "Dentist?", seed: { seedId: "s1", seedVersion: 2 } });
+    await check();
+    expect(sent).toEqual([expect.objectContaining({ kind: "pulse", seed: { seedId: "s1", seedVersion: 2 } })]);
+  });
+
   test("posts the check-in once per cadence and counts it as a nudge", async () => {
     const { h, sent, check } = setup();
     await check();
