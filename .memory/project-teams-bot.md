@@ -8,6 +8,12 @@ Bean has two chat adapters over one shared brain:
 - **Adapters**: `packages/teams/` (Azure Bot + Adaptive Cards + tunnel; work group) and
   `packages/discord/` (gateway + embeds/buttons; personal, allowlist-only). Each is
   config + card builders + one impure `server.ts`.
+- **Teams SDK** (`@microsoft/teams.apps`/`.api`, replaced archived botbuilder in #1271): SDK
+  imports live only in `server.ts` and `teams-app.ts`; refs are Bean's own `TeamsConversationRef`
+  (`teams-transport.ts`, the `teams-conversations.json` schema core reads). Sends go per ref's
+  `serviceUrl` through the `ActivitiesFor` seam — never `app.send` (one app-wide service URL) or
+  `ctx.send`/`ctx.reply` (auto-targeted replies); `listen()` stays Bean's (never `app.start()`,
+  it swallows bind errors); the tenant guard middleware drops other-tenant activities.
 - `converse()` grew a trailing `availableClis` param; `ProposedDelegate` has optional
   `cli`/`model` (chat-stated). Backward-compatible; the desktop ignores them so far.
 - Model memory keys `teams:cli` / `teams:model:<cli>` are intentionally shared by ALL chat

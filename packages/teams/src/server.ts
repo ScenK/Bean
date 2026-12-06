@@ -4,15 +4,12 @@ import {
   type OutboxMessage, outboxDir, ownerDmRefs, buildTeamsBot, exitWhenOrphaned, type BotEffects, AmbientStore,
   ConversationStore, appendDelivery, ProposalStore, RunRegistry, parentActivitySink, parentDeskAck, parentSavedSink,
   parseDeskTurn, parseDeskResume, type DeskAckResult, watchCliModels, clisFile, LiveSessionProposalStore,
-  LiveSessionRegistry, isLiveCli, findDelegateRun, MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, type ImageAttachment,
+  LiveSessionRegistry, isLiveCli, findDelegateRun,
   makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, parentSproutExtend, processParentPort, sproutRunFacts,
   recordDestination, sharedBotDeps, type AmbientLine,
 } from "@bean/core";
-import {
-  ActivityTypes, CloudAdapter, ConfigurationBotFrameworkAuthentication, ConfigurationServiceClientCredentialFactory,
-  TeamsInfo, TurnContext,
-  type ConversationReference, type Activity,
-} from "botbuilder";
+import { stripMentionsText, type IMessageActivity } from "@microsoft/teams.api";
+import type { IActivityContext } from "@microsoft/teams.apps";
 import express from "express";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -22,10 +19,13 @@ import { teamsCards } from "./cards.js";
 import { addressedToBot } from "./addressing.js";
 import { teamsDestinationRecorder, type TeamsChannelData } from "./destinations.js";
 import { startDevtunnel } from "./devtunnel.js";
+import { downloadImages, mayDownloadImages } from "./images.js";
 import { bareChannelId, capturePlace, messageLink, cardActionOf, isDirect, placeOf, proactiveEffects, refFor, refScope, sproutSinkRefusal } from "./proactive.js";
 import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
+import { createTeamsApp } from "./teams-app.js";
 import { plainMentions, teamsText } from "./teams-text.js";
+import { refOf, sendTo, type ActivitiesFor, type TeamsConversationRef } from "./teams-transport.js";
 
 const dir = beanDir();
 ensurePrivateBeanDir(dir);
@@ -34,10 +34,10 @@ const teamsConfig = await loadTeamsConfig(teamsConfigFile(dir));
 const beanConfig = await loadConfig(configFile(dir), dir);
 if (!beanConfig.openaiApiKey) throw new Error("openaiApiKey missing in ~/.bean/config.json");
 
-// Proactive delivery (outbox digests) needs a ConversationReference per Teams conversation;
+// Proactive delivery (outbox digests) needs a conversation ref per Teams conversation;
 // persisted so a restart doesn't drop routines until someone mentions the bot again.
 const conversationRefsFile = join(beanDir(), "teams-conversations.json");
-let conversationRefs: Record<string, Partial<ConversationReference>> = {};
+let conversationRefs: Record<string, TeamsConversationRef> = {};
 try {
   conversationRefs = JSON.parse(await readFile(conversationRefsFile, "utf8")) as typeof conversationRefs;
 } catch { /* first run */ }
@@ -51,13 +51,13 @@ for (const [key, ref] of Object.entries(conversationRefs)) {
   conversationRefs[id] ??= { ...ref, activityId: undefined, conversation: { ...ref.conversation, id } };
 }
 
-async function rememberConversation(ref: Partial<ConversationReference>): Promise<void> {
+async function rememberConversation(ref: TeamsConversationRef): Promise<void> {
   const raw = ref.conversation?.id;
   if (!raw || !ref.conversation) return;
   const id = ref.conversation.conversationType === "channel" ? bareChannelId(raw) : raw;
   if (conversationRefs[id]) return;
-  // activityId dropped: continueConversationAsync turns it into replyToId, which would pin a
-  // proactive post to the mentioning message's thread even when the conversation id is bare.
+  // activityId dropped: unused by the sends (they post to the conversation id), and kept out of the
+  // file as before.
   conversationRefs[id] = { ...ref, activityId: undefined, conversation: { ...ref.conversation, id } };
   await mkdir(dirname(conversationRefsFile), { recursive: true });
   await writeFile(conversationRefsFile, JSON.stringify(conversationRefs, null, 2) + "\n", "utf8");
@@ -67,25 +67,6 @@ async function rememberConversation(ref: Partial<ConversationReference>): Promis
 // ambient, via the manifest's RSC read permissions) or delivers to, with the names channelData
 // carries (the stored refs above don't keep them).
 const destinations = teamsDestinationRecorder((seen) => recordDestination(dbFile(dir), seen));
-
-// ConfigurationServiceClientCredentialFactory builds the app-id/password credentials;
-// ConfigurationBotFrameworkAuthentication just needs an (empty) options object plus that
-// factory — this is the documented botbuilder 4.23 shape, not the brief's indicative one.
-// SingleTenant (not MultiTenant): Azure Bot Service no longer offers "Multi Tenant" as an
-// app type for new registrations, so this bot is scoped to the one AAD tenant that owns
-// the app registration — teamsConfig.tenantId comes from that registration's Overview page.
-const credentialsFactory = new ConfigurationServiceClientCredentialFactory({
-  MicrosoftAppId: teamsConfig.botAppId,
-  MicrosoftAppPassword: teamsConfig.botAppPassword,
-  MicrosoftAppType: "SingleTenant",
-  MicrosoftAppTenantId: teamsConfig.tenantId,
-});
-const auth = new ConfigurationBotFrameworkAuthentication({}, credentialsFactory);
-const adapter = new CloudAdapter(auth);
-adapter.onTurnError = async (context, error) => {
-  console.error("turn error:", error);
-  await context.sendActivity("Something went wrong handling that message.");
-};
 
 // Re-scanned per call so a CLI installed after the bot started is picked up.
 const clis = (): CliName[] => detectClis().filter((c) => !beanConfig.disabledClis.includes(c));
@@ -154,44 +135,6 @@ const bot = buildTeamsBot({
   },
 });
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-
-/** Buffer a response body up to MAX_IMAGE_BYTES; null when over the cap.
- * ponytail: Content-Length check + post-buffer check, no streaming enforcement — the only
- * caller fetches from Microsoft's own SMBA endpoint, whose Content-Length is reliable. */
-async function readCapped(res: Response): Promise<Buffer | null> {
-  if (Number(res.headers.get("content-length") ?? 0) > MAX_IMAGE_BYTES) { await res.body?.cancel(); return null; }
-  const buf = Buffer.from(await res.arrayBuffer());
-  return buf.byteLength > MAX_IMAGE_BYTES ? null : buf;
-}
-
-/** Teams inline images arrive as image/* attachments whose contentUrl sits on the SMBA
- * endpoint and requires the bot's own bearer token — a plain fetch gets a 401.
- * Only call for messages that actually get a turn (addressed/captured) — ambient chatter
- * must stay context-only, no downloads. */
-async function downloadImages(a: Activity): Promise<ImageAttachment[]> {
-  const out: ImageAttachment[] = [];
-  for (const att of a.attachments ?? []) {
-    if (out.length >= MAX_IMAGES_PER_MESSAGE) break;
-    const mime = att.contentType?.split(";")[0]?.trim() ?? "";
-    if (!(SUPPORTED_IMAGE_MIMES as readonly string[]).includes(mime) || !att.contentUrl) continue;
-    try {
-      const creds = await credentialsFactory.createCredentials(
-        teamsConfig.botAppId, "https://api.botframework.com", "https://login.microsoftonline.com", true,
-      );
-      const token = await (creds as unknown as { getToken: () => Promise<string> }).getToken();
-      const res = await fetch(att.contentUrl, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) { console.error(`teams attachment download failed: ${res.status}`); continue; }
-      const buf = await readCapped(res);
-      if (!buf) continue; // over the 10MB cap
-      out.push({ data: buf.toString("base64"), mimeType: mime });
-    } catch (err) {
-      console.error("teams attachment download failed:", err);
-    }
-  }
-  return out;
-}
-
 // chatopsServers.stop() (packages/host/src/chatops-servers.ts) sends SIGTERM with no other
 // warning — mark any in-flight run interrupted (durable outbox notice to its conversation)
 // before this process disappears, instead of just dying mid-run with the requester left hanging.
@@ -211,7 +154,7 @@ const ambient = new AmbientStore(dbFile(dir));
 
 /** Users @mentioned in this activity, minus the bot — feeds core's `+driver`/`-driver` and
  * `add-admin`/`remove-admin`. Only `29:` user ids: tag and channel mentions are not people. */
-function mentionedUsers(a: Activity): { id: string; name: string }[] {
+function mentionedUsers(a: IMessageActivity): { id: string; name: string }[] {
   return (a.entities ?? [])
     .filter((e) => e.type === "mention")
     .map((e) => (e as { mentioned?: { id?: string; name?: string } }).mentioned)
@@ -219,22 +162,16 @@ function mentionedUsers(a: Activity): { id: string; name: string }[] {
     .map((m) => ({ id: m.id, name: m.name ?? "someone" }));
 }
 
-/** A plain post into this activity's own conversation (a channel reply stays in its post). It may
- * land after the turn context is revoked, so it is proactive, with activityId dropped (it would
- * become replyToId). Plain text never pings on Teams (that needs a mention entity). */
-function postHere(a: Activity): (text: string) => Promise<void> {
-  const ref: Partial<ConversationReference> = { ...TurnContext.getConversationReference(a), activityId: undefined };
-  return async (text) => {
-    await adapter.continueConversationAsync(teamsConfig.botAppId, ref, async (ctx) => {
-      await ctx.sendActivity({ type: ActivityTypes.Message, text: teamsText(text) });
-    });
-  };
+/** A plain post into this activity's own conversation (a channel reply stays in its post), on the
+ * activity's own service URL. Plain text never pings on Teams (that needs a mention entity). */
+function postHere(a: IMessageActivity): (text: string) => Promise<void> {
+  return proactiveEffects(refOf(a), activitiesFor).post;
 }
 
 /** The ambient line core reads for an un-addressed message (and, addressed, its away check).
  * `text` is the sender's own words (quote split out). Tagged ids are the explicit `29:` user
  * mentions; a quote's preview carries no mention entities. */
-function lineOf(a: Activity, text: string): AmbientLine {
+function lineOf(a: IMessageActivity, text: string): AmbientLine {
   return {
     fromId: a.from.id, fromAltId: a.from.aadObjectId, name: a.from.name ?? "someone",
     text, at: Date.now(), bot: a.from.role === "bot",
@@ -245,120 +182,122 @@ function lineOf(a: Activity, text: string): AmbientLine {
 
 /** Admin scope: the bare channel id for channel posts (not the thread), the group chat's id for
  * group chats. Personal chats have none. */
-function scopeOf(a: Activity): string | undefined {
+function scopeOf(a: IMessageActivity): string | undefined {
   return refScope({ conversation: a.conversation });
 }
 
-const proactive = (ref: Partial<ConversationReference>, fn: (ctx: TurnContext) => Promise<void>): Promise<void> =>
-  adapter.continueConversationAsync(teamsConfig.botAppId, ref, fn);
-
-/** Effects bound to the incoming turn's conversation: reply and postCard ride the live turn
- * context; everything else (which may land after the turn ends) goes proactive. */
-function effectsFor(context: TurnContext): BotEffects {
-  const ref: Partial<ConversationReference> = TurnContext.getConversationReference(context.activity);
+/** Effects bound to the incoming turn's conversation, all posted on its own service URL (never
+ * `ctx.send`/`ctx.reply`, which would target the reply to a `/` pick — see proactiveEffects). */
+function effectsFor(a: IMessageActivity): BotEffects {
+  const ref = refOf(a);
   void rememberConversation(ref);
-  return {
-    ...proactiveEffects(ref, proactive),
-    reply: async (text) => { await context.sendActivity({ type: ActivityTypes.Message, text: teamsText(text) }); },
-    postCard: async (card) => {
-      const res = await context.sendActivity({
-        type: ActivityTypes.Message,
-        attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: card }],
-      });
-      return res?.id ?? "";
-    },
-  };
+  return proactiveEffects(ref, activitiesFor);
 }
 
-const app = express();
-app.use(express.json());
-app.post("/api/messages", (req, res) => {
-  void adapter.process(req, res, async (context) => {
-    const a = context.activity;
-    if (a.type !== ActivityTypes.Message) return;
-    const fx = effectsFor(context);
-    const value = a.value as Record<string, string> | undefined;
-    if (value?.beanAction) {
-      await bot.onCardAction(cardActionOf(a, value), fx);
-      return;
+async function onMessage(ctx: IActivityContext<IMessageActivity>): Promise<void> {
+  const a = ctx.activity;
+  const fx = effectsFor(a);
+  try {
+    await handleMessage(ctx, fx);
+  } catch (error) {
+    console.error("turn error:", error);
+    await fx.reply("Something went wrong handling that message.").catch(() => {});
+  }
+}
+
+async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEffects): Promise<void> {
+  const a = ctx.activity;
+  const value = a.value as Record<string, string> | undefined;
+  if (value?.beanAction) {
+    await bot.onCardAction(cardActionOf(a, value), fx);
+    return;
+  }
+  // A quote-reply's quoted message is context, never input: split it out of the typed words.
+  // Only Bean's own mention is stripped; other people's stay for plainMentions/mentionedUsers.
+  const quoted = parseQuote(a, stripMentionsText(a, { accountId: a.recipient.id }) ?? a.text?.trim() ?? "");
+  const { repliedTo } = quoted;
+  const text = plainMentions(quoted.text, a.entities);
+  // A live session bound to this conversation is its own authorization boundary: forward every
+  // message (mention or not) so allowed drivers can steer/stop it — core's onMessage decides
+  // who may. Mirrors the Discord surface's `capturing` bypass.
+  const liveRun = liveSessions.generation(a.conversation.id);
+  const capturing = liveRun !== undefined;
+  // Never throws.
+  const recordSeen = (): Promise<void> => destinations.seen(refOf(a), a.channelData as TeamsChannelData | undefined,
+    async (id) => (await ctx.api.meetings.getById(id)).details?.title);
+  if (!addressedToBot(a, `28:${teamsConfig.botAppId}`) && !capturing) {
+    // Catalog the conversation from plain chatter too, so naming it never needs an @mention.
+    // Never a DM here (personal chats are always addressed), so no guest-DM gate applies.
+    await recordSeen();
+    // Not for Bean — remember it as context for a later mention, but don't reply.
+    if (!text) return;
+    ambient.append(a.conversation.id, { fromName: a.from.name ?? "someone", text, at: Date.now() });
+    // Channel/group chatter may earn a text-only chime-in (if `chatty on` in its scope); personal
+    // chats have no scope and never chime in.
+    const scopeId = scopeOf(a);
+    if (scopeId) {
+      const conv = a.conversation.id;
+      bot.onAmbient(conv, scopeId, { fetchRecent: async (sinceMs) => ambient.since(conv, sinceMs), post: postHere(a) }, {
+        // Household memory capture (#463): the id gates (role), the name only labels a saved fact.
+        // `text` already has any quote-reply split out (parseQuote). No receipt on Teams.
+        ...lineOf(a, text), place: capturePlace({ conversation: a.conversation, bot: a.recipient }),
+      });
     }
-    // A quote-reply's quoted message is context, never input: split it out of the typed words.
-    const quoted = parseQuote(a, TurnContext.removeRecipientMention(a)?.trim() ?? a.text?.trim() ?? "");
-    const { repliedTo } = quoted;
-    const text = plainMentions(quoted.text, a.entities);
-    // A live session bound to this conversation is its own authorization boundary: forward every
-    // message (mention or not) so allowed drivers can steer/stop it — core's onMessage decides
-    // who may. Mirrors the Discord surface's `capturing` bypass.
-    const liveRun = liveSessions.generation(a.conversation.id);
-    const capturing = liveRun !== undefined;
-    // Awaited while the turn context is still live (the meeting lookup needs it). Never throws.
-    const recordSeen = (): Promise<void> => destinations.seen(TurnContext.getConversationReference(a), a.channelData as TeamsChannelData | undefined,
-      async (id) => (await TeamsInfo.getMeetingInfo(context, id)).details?.title);
-    if (!addressedToBot(a, `28:${teamsConfig.botAppId}`) && !capturing) {
-      // Catalog the conversation from plain chatter too, so naming it never needs an @mention.
-      // Never a DM here (personal chats are always addressed), so no guest-DM gate applies.
-      await recordSeen();
-      // Not for Bean — remember it as context for a later mention, but don't reply.
-      if (!text) return;
-      ambient.append(a.conversation.id, { fromName: a.from.name ?? "someone", text, at: Date.now() });
-      // Channel/group chatter may earn a text-only chime-in (if `chatty on` in its scope); personal
-      // chats have no scope and never chime in.
-      const scopeId = scopeOf(a);
-      if (scopeId) {
-        const conv = a.conversation.id;
-        bot.onAmbient(conv, scopeId, { fetchRecent: async (sinceMs) => ambient.since(conv, sinceMs), post: postHere(a) }, {
-          // Household memory capture (#463): the id gates (role), the name only labels a saved fact.
-          // `text` already has any quote-reply split out (parseQuote). No receipt on Teams.
-          ...lineOf(a, text), place: capturePlace({ conversation: a.conversation, bot: a.recipient }),
-        });
-      }
-      return;
-    }
-    // A `/` pick in a shared chat arrives `personal` but targeted: not a DM (see isDirect).
-    const place = placeOf({ conversation: a.conversation, bot: a.recipient });
-    const direct = place.kind === "dm";
-    // Tagging Bean and the owner: the normal answer below, plus the away record + line (#904).
-    // A live session here bypasses it (documented gap). Never rejects.
-    if (!direct && !capturing && text) void bot.onAwayTag(a.conversation.id, lineOf(a, text), postHere(a));
-    // Role before any paid pre-work: a non-owner DM with guest DMs off gets core's one fixed
-    // line (or a whoami answer), so its images are never downloaded.
-    const role = roles.roleOf({ fromId: a.from.id, fromAltId: a.from.aadObjectId, scopeId: direct ? undefined : scopeOf(a) });
-    const dmBlocked = direct && !dmAllowed(role, roles);
-    // Downloaded only after the addressing gate: ambient channel images must not cost
-    // token-authenticated fetches for messages Bean immediately discards. In a captured
-    // conversation only someone who may steer the session (core's `steers`) pays for them;
-    // they're staged for the agent by path.
-    const canDownload = !dmBlocked && (!capturing || (role !== "member" && liveSessions.canSteer(a.conversation.id, a.from.id)));
-    const images = canDownload ? await downloadImages(a) : [];
-    // An image-only message still gets a turn; pure empty messages stay ignored.
-    // A blocked DM still reaches core (as "(image)") so its one refusal line is sent.
-    if (!text && images.length === 0 && !dmBlocked) return;
-    const mentions = mentionedUsers(a);
-    fx.fetchRecent = async (sinceMs) => ambient.since(a.conversation.id, sinceMs);
-    await context.sendActivity({ type: ActivityTypes.Typing });
-    // Teams clears the typing indicator quickly; resend while onMessage is still working.
-    // Caught: a send still in flight when the turn ends rejects on the revoked context
-    // ("Cannot perform 'set' on a proxy that has been revoked") and would crash the bot.
-    const typing = setInterval(() => { context.sendActivity({ type: ActivityTypes.Typing }).catch(() => {}); }, 5000);
-    try {
-      await bot.onMessage(
-        {
-          // A steer sends only what was typed: an image-only one is just its path lines.
-          conversationId: a.conversation.id, text: text || (capturing && images.length > 0 ? "" : "(image)"), repliedTo,
-          images: images.length > 0 ? images : undefined, liveRun,
-          fromId: a.from.id, fromAltId: a.from.aadObjectId, fromName: a.from.name ?? "someone",
-          scopeId: scopeOf(a), direct,
-          mentions, mentionedIds: mentions.map((m) => m.id),
-          channelName: place.title,
-        },
-        fx,
-      );
-    } finally {
-      clearInterval(typing);
-      if (!dmBlocked) await recordSeen();
-    }
+    return;
+  }
+  // A `/` pick in a shared chat arrives `personal` but targeted: not a DM (see isDirect).
+  const place = placeOf({ conversation: a.conversation, bot: a.recipient });
+  const direct = place.kind === "dm";
+  // Tagging Bean and the owner: the normal answer below, plus the away record + line (#904).
+  // A live session here bypasses it (documented gap). Never rejects.
+  if (!direct && !capturing && text) void bot.onAwayTag(a.conversation.id, lineOf(a, text), postHere(a));
+  // Role before any paid pre-work: a non-owner DM with guest DMs off gets core's one fixed
+  // line (or a whoami answer), so its images are never downloaded.
+  const role = roles.roleOf({ fromId: a.from.id, fromAltId: a.from.aadObjectId, scopeId: direct ? undefined : scopeOf(a) });
+  const dmBlocked = direct && !dmAllowed(role, roles);
+  // Downloaded only after the addressing gate: ambient channel images must not cost
+  // token-authenticated fetches for messages Bean immediately discards. In a captured
+  // conversation only someone who may steer the session (core's `steers`) pays for them;
+  // they're staged for the agent by path.
+  const canDownload = mayDownloadImages({
+    dmBlocked, capturing, role, canSteer: () => liveSessions.canSteer(a.conversation.id, a.from.id),
   });
-});
+  const images = canDownload ? await downloadImages(ctx.files) : [];
+  // An image-only message still gets a turn; pure empty messages stay ignored.
+  // A blocked DM still reaches core (as "(image)") so its one refusal line is sent.
+  if (!text && images.length === 0 && !dmBlocked) return;
+  const mentions = mentionedUsers(a);
+  fx.fetchRecent = async (sinceMs) => ambient.since(a.conversation.id, sinceMs);
+  // Teams clears the typing indicator quickly; resend while onMessage is still working.
+  // Fire-and-forget (caught): a failed ping must never fail or crash the turn.
+  fx.sendTyping?.();
+  const typing = setInterval(() => fx.sendTyping?.(), 5000);
+  try {
+    await bot.onMessage(
+      {
+        // A steer sends only what was typed: an image-only one is just its path lines.
+        conversationId: a.conversation.id, text: text || (capturing && images.length > 0 ? "" : "(image)"), repliedTo,
+        images: images.length > 0 ? images : undefined, liveRun,
+        fromId: a.from.id, fromAltId: a.from.aadObjectId, fromName: a.from.name ?? "someone",
+        scopeId: scopeOf(a), direct,
+        mentions, mentionedIds: mentions.map((m) => m.id),
+        channelName: place.title,
+      },
+      fx,
+    );
+  } finally {
+    clearInterval(typing);
+    if (!dmBlocked) await recordSeen();
+  }
+}
+
+const expressApp = express();
+// Registers the JWT-validated POST /api/messages on expressApp; listen() below stays Bean's own.
+const teamsApp = createTeamsApp(teamsConfig, expressApp, onMessage);
+// Each send goes to the ref's own regional service URL with the app's bot token.
+const activitiesFor: ActivitiesFor = (serviceUrl, conversationId) =>
+  teamsApp.api.clone({ serviceUrl }).conversations.activities(conversationId);
+await teamsApp.initialize();
 
 // Desk ingress: the desktop app sends a turn into a catalogued conversation (core's onDeskTurn
 // does the eligibility checks, then asks for the effects). No turn context, so every effect is
@@ -371,7 +310,7 @@ process.on("message", (raw) => {
   const effects = async () => {
     const ref = refFor(conversationRefs, req.conversationId);
     if (!ref) throw new Error("no conversation reference");
-    return { fx: proactiveEffects(ref, proactive), scopeId: refScope(ref) };
+    return { fx: proactiveEffects(ref, activitiesFor), scopeId: refScope(ref) };
   };
   const ack = (r: DeskAckResult): void => parentDeskAck(req.requestId, r);
   (req.type === "desk-turn" ? bot.onDeskTurn(req, effects, ack) : bot.onDeskResume(req, effects, ack))
@@ -390,7 +329,7 @@ if (teamsConfig.devtunnel) {
 }
 
 let bindFailed = false;
-const server = app.listen(teamsConfig.port, () => {
+const server = expressApp.listen(teamsConfig.port, () => {
   // Deferred, and guarded: node runs this callback even when the bind is about to fail with
   // EADDRINUSE (it emits "listening" first, then "error"), so logging synchronously here
   // claims we're serving when we're seconds from exiting. The error lands before this
@@ -472,10 +411,7 @@ setInterval(() => {
     let delivered = false;
     for (const ref of targets) {
       try {
-        const posted: { id?: string } = {};
-        await adapter.continueConversationAsync(teamsConfig.botAppId, ref, async (context) => {
-          posted.id = (await context.sendActivity(teamsText(text)))?.id;
-        });
+        const posted = { id: await sendTo(ref, activitiesFor, { type: "message", text: teamsText(text) }) || undefined };
         delivered = true;
         destinations.delivered(ref);
         // Per-target, because a DM fanout has no msg.channel to append to.
@@ -492,7 +428,7 @@ setInterval(() => {
           if (msg.diagnose && msg.sprout && at && (ownerDm || !isDirect(ref))) {
             bot.onSproutFailure({
               conversationId: save.key, deliveryId: msg.id, sprout: msg.sprout, direct: isDirect(ref), ...(scopeId ? { scopeId } : {}),
-            }, proactiveEffects(at, proactive)).catch((err: unknown) => console.error("outbox: sprout diagnosis failed:", outboxErrorLine(err)));
+            }, proactiveEffects(at, activitiesFor)).catch((err: unknown) => console.error("outbox: sprout diagnosis failed:", outboxErrorLine(err)));
           }
         }
       } catch (err) {

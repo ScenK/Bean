@@ -210,7 +210,54 @@ silently with the same generic Teams error and guessing wastes a round trip:
    in a browser with DevTools open (Network tab, filter fetch/XHR) — the failing request's
    response body has Microsoft's actual `errorCode`/`message`.
 
+## Teams SDK migration (botbuilder → `@microsoft/teams.apps` 2.2)
+
+`botbuilder` (archived, support ended 2025-12-31) is replaced by `@microsoft/teams.apps` +
+`@microsoft/teams.api` at behavioral parity. Upgrading is zero-touch: `teams.json`,
+`~/.bean/teams-conversations.json` (same `bot`/`user`/`conversation`/`serviceUrl` schema core reads)
+and the app manifest are unchanged — no re-sideload, no tenant re-approval.
+
+What changed under the hood (`src/server.ts`, `src/teams-app.ts`, `src/teams-transport.ts`):
+
+- Inbound `POST /api/messages` is registered by the SDK's `ExpressAdapter` on Bean's own Express
+  app (Bean still owns `listen()`, the `EADDRINUSE` exit and `SIGTERM`; `app.start()` is never
+  called). No or a bad JWT → `401`. An activity naming another tenant is dropped before Bean sees it.
+- Every outbound send (replies, cards, card updates, live-session stream edits, typing, outbox
+  digests, desk turns) goes to the stored ref's **own** regional `serviceUrl`
+  (`app.api.clone({ serviceUrl }).conversations.activities(id)`). Never `app.send` (one app-wide
+  service URL) and never `ctx.send`/`ctx.reply` — those auto-target a reply to a `/` pick, and
+  Bean's replies stay public.
+- Pasted images come from `ctx.files.list({ attachmentStyle: "inlineImage" })`: only https URLs
+  under the activity's service URL get the bot token, https→http redirects are refused and the
+  token is dropped on a cross-host hop. Bean streams each with a 10 MB cap and a 30 s timeout and
+  types it from its bytes (a pasted GIF arrives as a PNG). The role/DM/live-steer gate still runs
+  before any download.
+- SDK warnings/errors go to stderr as `[teams-sdk] …` (Settings → Chat bots, `main.log`).
+
 ## Manual verification checklist
+
+Migration sign-off (tenant testing; not a merge gate):
+
+- [ ] 1:1 DM: hello → reply; a card tap works; `whoami` answers.
+- [ ] Group chat: @Bean → reply in the chat; untagged chatter gets no reply.
+- [ ] Meeting chat: @Bean once → the destination shows the meeting's title (Settings destinations).
+- [ ] Channel: @Bean in a new post → reply lands in that post's thread; a sprout digest to the
+      channel lands as a **new** post; an interrupted-run notice lands in the `;messageid=` thread.
+- [ ] (RSC) ambient context and `chatty on` chime-ins behave as below.
+- [ ] `/` command pick in a group chat → the reply and any card are visible to everyone (not "only
+      you can see this"); it is not treated as a DM.
+- [ ] Paste a PNG, a JPEG and a GIF → Bean sees the images (the GIF as a still); a >10 MB image is
+      skipped; a guest DM with guest DMs off gets the refusal line and no download.
+- [ ] Live session: streamed text edits in place; the typing indicator shows while it works.
+- [ ] Reminder fires back in place; a digest queued while the bot was down is delivered on restart
+      (outbox).
+- [ ] Desktop: a desk turn into a catalogued Teams conversation posts; Continue live resumes.
+- [ ] Microsoft 365 Agents Playground: a message gets a reply.
+- [ ] A curl `POST /api/messages` with no Authorization → `401`, and a `[teams-sdk] warn` line in
+      Settings → Chat bots.
+
+General:
+
 
 - [ ] Server starts and logs detected CLIs.
 - [ ] @Bean hello → replies in-thread.

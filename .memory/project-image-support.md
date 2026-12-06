@@ -30,8 +30,11 @@
 - **Slow-gen feedback**: the tool's `onStart` drives the desktop 🎨 working bubble
   (`IPC.chatImageProgress`) and the bots' "🎨 Working on your image…" post.
 - **Teams attachment downloads need the bot's bearer token** — inline-image `contentUrl`s sit
-  on the SMBA endpoint and 401 on a plain fetch; `server.ts`'s `downloadImages()` gets the
-  token via `credentialsFactory.createCredentials(...).getToken()`.
+  on the SMBA endpoint and 401 on a plain fetch. `images.ts` `downloadImages()` reads them via the
+  SDK's `ctx.files.list({ attachmentStyle: "inlineImage" })` (token only to https URLs under the
+  activity's JWT-checked service URL, no https→http redirects, token dropped cross-host) and
+  `file.stream()` under its own 10 MB cap + timeout — never the unbounded `download()`, never a
+  hand-rolled fetch with the token (#1271). Typed from magic bytes.
 - **Agent mode (#628): images are `[Image #N]` labels, never bytes.** The CLIs read an image from
   an absolute path in the prompt. A Finder drop maps the label to the file's own path; a paste or
   browser drag is written by core `stageImages()` (via `IPC.chatStageImage`, mount-checked) to a
