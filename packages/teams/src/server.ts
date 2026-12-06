@@ -25,7 +25,7 @@ import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
 import { createTeamsApp } from "./teams-app.js";
 import { plainMentions, teamsText } from "./teams-text.js";
-import { refOf, sendTo, type ActivitiesFor, type TeamsConversationRef } from "./teams-transport.js";
+import { brainReactor, refOf, sendTo, type ActivitiesFor, type ReactionsFor, type TeamsConversationRef } from "./teams-transport.js";
 
 const dir = beanDir();
 ensurePrivateBeanDir(dir);
@@ -237,10 +237,12 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
     const scopeId = scopeOf(a);
     if (scopeId) {
       const conv = a.conversation.id;
+      const react = brainReactor(a, reactionsFor);
       bot.onAmbient(conv, scopeId, { fetchRecent: async (sinceMs) => ambient.since(conv, sinceMs), post: postHere(a) }, {
         // Household memory capture (#463): the id gates (role), the name only labels a saved fact.
-        // `text` already has any quote-reply split out (parseQuote). No receipt on Teams.
+        // `text` already has any quote-reply split out (parseQuote). Receipt: a 🧠 reaction.
         ...lineOf(a, text), place: capturePlace({ conversation: a.conversation, bot: a.recipient }),
+        ...(react ? { react } : {}),
       });
     }
     return;
@@ -297,6 +299,7 @@ const teamsApp = createTeamsApp(teamsConfig, expressApp, onMessage);
 // Each send goes to the ref's own regional service URL with the app's bot token.
 const activitiesFor: ActivitiesFor = (serviceUrl, conversationId) =>
   teamsApp.api.clone({ serviceUrl }).conversations.activities(conversationId);
+const reactionsFor: ReactionsFor = (serviceUrl) => teamsApp.api.clone({ serviceUrl }).reactions;
 await teamsApp.initialize();
 
 // Desk ingress: the desktop app sends a turn into a catalogued conversation (core's onDeskTurn
