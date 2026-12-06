@@ -5,7 +5,8 @@ import {
 
 // Desktop reactions (#1286): Chat and Home (local or a remote shell) go through core's
 // `dispatchReaction` as the owner. A Home message's id is its main-log turn key — `post:<id>` for a
-// post (bound at insert), `desktop:<turn>:reply` for Bean's reply (bound here once the log shows it).
+// post (bound at insert), `desktop:<turn>:reply` for Bean's reply (bound as it's logged; any other
+// assistant turn the log holds is bound here on its first reaction).
 
 /** What a chat sends: the message's id, the emoji, and its text (the 🧠/🌱/👍 excerpt). `removed`
  * = toggled off: the shell clears its own pill; nothing on the core changes. */
@@ -32,16 +33,17 @@ function checkRequest(req: unknown): ChatReactRequest {
   return r as ChatReactRequest;
 }
 
-/** `chat.main` = this chat is Home on the main log; `chat.incognito` = its 🕶 is on. Rejects only a
- * malformed request; anything that doesn't apply resolves ignored. */
+/** `chat.main` = this chat is Home on the main log; `chat.offRecord` = its 🕶 is on now (read live, so
+ * a 🧠 still extracting when it turns on saves nothing). Rejects only a malformed request; anything
+ * that doesn't apply resolves ignored. */
 export function buildChatReact(deps: ChatReactDeps) {
-  return async (chat: { main: boolean; incognito: boolean }, raw: unknown): Promise<ReactionOutcome> => {
+  return async (chat: { main: boolean; offRecord: () => boolean }, raw: unknown): Promise<ReactionOutcome> => {
     const req = checkRequest(raw);
     if (req.removed) return { ignored: "removed" };
     const emoji = parseReactionEmoji(req.emoji);
     if (!emoji) return { ignored: "unknown" };
     // Off the record: no memory, Seed or history line from this chat. ✅ only closes a Seed.
-    if (chat.incognito && emoji !== "check") return { ignored: "forbidden" };
+    if (chat.offRecord() && emoji !== "check") return { ignored: "forbidden" };
     const log = chat.main ? deps.mainLog() : undefined;
     // A task chat has no Home posts and no history on the core: only 🧠/🌱 apply there.
     if (!log && emoji !== "brain" && emoji !== "seedling") return { ignored: "no-verb" };
@@ -60,7 +62,7 @@ export function buildChatReact(deps: ChatReactDeps) {
     }, {
       dbFile: deps.dbFile,
       roleOf: () => "owner",
-      ...(deps.remember ? { remember: deps.remember } : {}),
+      ...(deps.remember ? { remember: (m) => deps.remember!({ ...m, offRecord: chat.offRecord }) } : {}),
       ...(deps.plantSeed ? { plantSeed: deps.plantSeed } : {}),
       appendTurn: (id, turn, opts) => {
         if (!log || id !== MAIN_CONVERSATION_ID) throw new Error("no history for this chat");

@@ -351,7 +351,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     react: (client: ClientId, mountId: unknown, req: unknown) => {
       const k = key(client, mountId);
       if (!deps.react) throw new Error("Reactions aren't available here.");
-      return deps.react({ main: deps.threads.isMain(k), incognito: deps.memory.isIncognito(k) }, req);
+      return deps.react({ main: deps.threads.isMain(k), offRecord: () => deps.memory.isIncognito(k) }, req);
     },
     /** Home's owner-DM rows past its cursor (#1000); refused for any chat but Home on the main log. */
     mainSince: (client: ClientId, mountId: unknown, cursor: unknown) => deps.threads.mainSince(key(client, mountId), cursor),

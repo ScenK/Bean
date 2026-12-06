@@ -52,7 +52,7 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
 - **Desktop (#1286)**: `chatReact` (core channel, in `REMOTE_OPS`) → `host/src/chat-react.ts` → `dispatchReaction` as
   the owner (`OWNER_SUBJECT`). A desktop message id is its **main-log turn key**: `post:<id>` for a Home post (bound
   by `insertHomePost` with the Pulse post's one Seed — same key as its DM copies), `desktop:<turnId>:reply` for Bean's
-  Home reply (bound as `reply` only once the main log holds it as an assistant turn). Home vs task chat and incognito
+  Home reply (bound as `reply` as chat.ts logs it, so compaction can't orphan it; any other assistant turn is bound on first react). Home vs task chat and incognito
   come from the mount (chat sessions), never the request. Task chats (no core history) and Home before the cutover:
-  🧠/🌱 only. Incognito: ✅ only. `removed` (the 👍❤️👎 toggle-off) changes nothing on the core. Desktop 🧠 is a
+  🧠/🌱 only. Incognito: ✅ only, read live — a 🧠 still extracting when 🕶 turns on saves nothing (`ReactionMemory.offRecord`). `removed` (the 👍❤️👎 toggle-off) changes nothing on the core. Desktop 🧠 is a
   private owner save via `makeAmbientCapture` with a channel-less chatter (memory switch always off).
