@@ -6,9 +6,9 @@ import {
   parseDeskTurn, parseDeskResume, type DeskAckResult, watchCliModels, clisFile, LiveSessionProposalStore,
   LiveSessionRegistry, isLiveCli, findDelegateRun,
   makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, parentSproutExtend, processParentPort, sproutRunFacts,
-  recordDestination, sharedBotDeps, type AmbientLine, MAX_IMAGES_PER_MESSAGE,
+  recordDestination, sharedBotDeps, type AmbientLine, MAX_IMAGES_PER_MESSAGE, outboxBeanMessage,
 } from "@bean/core";
-import { stripMentionsText, type IMessageActivity } from "@microsoft/teams.api";
+import { stripMentionsText, type IMessageActivity, type IMessageReactionActivity } from "@microsoft/teams.api";
 import type { IActivityContext } from "@microsoft/teams.apps";
 import express from "express";
 import { randomUUID } from "node:crypto";
@@ -25,7 +25,8 @@ import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
 import { createTeamsApp } from "./teams-app.js";
 import { plainMentions, teamsText } from "./teams-text.js";
-import { brainReactor, refOf, sendTo, type ActivitiesFor, type ReactionsFor, type TeamsConversationRef } from "./teams-transport.js";
+import { brainReactor, emojiReactor, refOf, sendTo, type ActivitiesFor, type ReactionsFor, type TeamsConversationRef } from "./teams-transport.js";
+import { makeSentLog, TEAMS_REACTION, teamsReactions } from "./reactions.js";
 
 const dir = beanDir();
 ensurePrivateBeanDir(dir);
@@ -62,6 +63,11 @@ async function rememberConversation(ref: TeamsConversationRef): Promise<void> {
   await mkdir(dirname(conversationRefsFile), { recursive: true });
   await writeFile(conversationRefsFile, JSON.stringify(conversationRefs, null, 2) + "\n", "utf8");
 }
+
+// What Bean sent, so a reaction on it resolves (#1285): replies (👍❤️👎), chime-ins (🤫), and
+// outbox posts — fired reminders (⏰), Pulse check-ins with their one Seed (✅), sprout digests.
+const sentLog = makeSentLog(dbFile(dir));
+const recordReply = (id: string, text: string): void => sentLog.record(id, { kind: "reply" }, text);
 
 // Named-destination discovery (#685): every conversation Bean reads a message in (addressed or
 // ambient, via the manifest's RSC read permissions) or delivers to, with the names channelData
@@ -192,7 +198,7 @@ function scopeOf(a: IMessageActivity): string | undefined {
 function effectsFor(a: IMessageActivity): BotEffects {
   const ref = refOf(a);
   void rememberConversation(ref);
-  return proactiveEffects(ref, activitiesFor, quoteMessageIdFor(a));
+  return proactiveEffects(ref, activitiesFor, quoteMessageIdFor(a), recordReply);
 }
 
 async function onMessage(ctx: IActivityContext<IMessageActivity>): Promise<void> {
@@ -239,7 +245,16 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
     if (scopeId) {
       const conv = a.conversation.id;
       const react = brainReactor(a, reactionsFor);
-      bot.onAmbient(conv, scopeId, { fetchRecent: async (sinceMs) => ambient.since(conv, sinceMs), post: postHere(a) }, {
+      // An emoji-only chime-in (#1283) lands on this message: core fires the fx of the newest one,
+      // and drops the reaction when anything newer arrived. Never on a bot's or a targeted message.
+      const chimeReact = a.from.role === "bot" || a.recipient.isTargeted === true ? undefined
+        : emojiReactor({ serviceUrl: a.serviceUrl, conversationId: conv, activityId: a.id }, reactionsFor);
+      bot.onAmbient(conv, scopeId, {
+        fetchRecent: async (sinceMs) => ambient.since(conv, sinceMs), post: postHere(a),
+        // Recorded so 🤫 on it hushes the channel (#1285).
+        postChimeIn: proactiveEffects(refOf(a), activitiesFor, undefined, (id, t) => sentLog.record(id, { kind: "chime-in" }, t)).post,
+        ...(chimeReact ? { reactLatest: (e) => chimeReact(TEAMS_REACTION[e]) } : {}),
+      }, {
         // Household memory capture (#463): the id gates (role), the name only labels a saved fact.
         // `text` already has any quote-reply split out (parseQuote). Receipt: a 🧠 reaction.
         ...lineOf(a, text), place: capturePlace({ conversation: a.conversation, bot: a.recipient }),
@@ -301,9 +316,16 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
   }
 }
 
+/** Inbound reactions (#1285): additions only, on Bean's own messages (all Teams delivers). Bean's
+ * receipts, bots and unknown types stop in teamsReactions; roles, targets and replays in core. */
+async function onReaction(ctx: IActivityContext<IMessageReactionActivity>): Promise<void> {
+  const events = teamsReactions(ctx.activity, { ownerId: teamsConfig.ownerId, ownerName: teamsConfig.ownerName, reactionsFor, sentText: sentLog.text });
+  for (const ev of events) await bot.onReaction(ev).catch((err: unknown) => console.error("messageReaction error:", err));
+}
+
 const expressApp = express();
 // Registers the JWT-validated POST /api/messages on expressApp; listen() below stays Bean's own.
-const teamsApp = createTeamsApp(teamsConfig, expressApp, onMessage);
+const teamsApp = createTeamsApp(teamsConfig, expressApp, onMessage, onReaction);
 // Each send goes to the ref's own regional service URL with the app's bot token.
 const activitiesFor: ActivitiesFor = (serviceUrl, conversationId) =>
   teamsApp.api.clone({ serviceUrl }).conversations.activities(conversationId);
@@ -321,7 +343,7 @@ process.on("message", (raw) => {
   const effects = async () => {
     const ref = refFor(conversationRefs, req.conversationId);
     if (!ref) throw new Error("no conversation reference");
-    return { fx: proactiveEffects(ref, activitiesFor), scopeId: refScope(ref) };
+    return { fx: proactiveEffects(ref, activitiesFor, undefined, recordReply), scopeId: refScope(ref) };
   };
   const ack = (r: DeskAckResult): void => parentDeskAck(req.requestId, r);
   (req.type === "desk-turn" ? bot.onDeskTurn(req, effects, ack) : bot.onDeskResume(req, effects, ack))
@@ -424,6 +446,7 @@ setInterval(() => {
       try {
         const posted = { id: await sendTo(ref, activitiesFor, { type: "message", text: teamsText(text) }) || undefined };
         delivered = true;
+        sentLog.record(posted.id, outboxBeanMessage(msg), text);
         destinations.delivered(ref);
         // Per-target, because a DM fanout has no msg.channel to append to.
         const save = ref.conversation?.id ? deliveredAppend(msg, ref.conversation, text, posted.id) : null;
@@ -439,7 +462,7 @@ setInterval(() => {
           if (msg.diagnose && msg.sprout && at && (ownerDm || !isDirect(ref))) {
             bot.onSproutFailure({
               conversationId: save.key, deliveryId: msg.id, sprout: msg.sprout, direct: isDirect(ref), ...(scopeId ? { scopeId } : {}),
-            }, proactiveEffects(at, activitiesFor)).catch((err: unknown) => console.error("outbox: sprout diagnosis failed:", outboxErrorLine(err)));
+            }, proactiveEffects(at, activitiesFor, undefined, recordReply)).catch((err: unknown) => console.error("outbox: sprout diagnosis failed:", outboxErrorLine(err)));
           }
         }
       } catch (err) {
