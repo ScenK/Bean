@@ -1,4 +1,5 @@
 import { MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, safeFetch, type ImageAttachment, type Role } from "@bean/core";
+import { FILE_DOWNLOAD_INFO_CONTENT_TYPE } from "@microsoft/teams.api";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const IMAGE_TIMEOUT_MS = 30_000;
@@ -13,17 +14,18 @@ export interface InlineImageFiles {
 
 /** Posted when a paperclip upload was sent but no image from the message got through. */
 export const UPLOAD_FALLBACK_NOTICE =
-  "I couldn't read that uploaded file. Paste the image inline, or resend it in our 1:1 chat (PNG, JPEG, GIF or WebP, up to 10 MB).";
+  "I couldn't read that uploaded file. Paste the image inline, or resend it in our 1:1 chat (PNG, JPEG or WebP, up to 10 MB).";
 
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+// Matches SUPPORTED_IMAGE_MIMES (no GIF), so an upload that can never pass isn't fetched.
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
 
-/** A paperclip upload (`file.download.info`): Teams sends a short-lived, pre-authorized
+/** A paperclip upload (`application/vnd.microsoft.teams.file.download.info`): Teams sends a short-lived, pre-authorized
  * `downloadUrl`, delivered only in personal scope once the manifest's `supportsFiles` is on. */
 export interface UploadedFile { downloadUrl?: string; fileType?: string }
 
 /** The activity's uploaded-file attachments (any type; `downloadUploadedImages` sorts them). */
 export function uploadedFiles(attachments: readonly { contentType?: string; content?: unknown }[] | undefined): UploadedFile[] {
-  return (attachments ?? []).filter((x) => x.contentType === "file.download.info").map((x) => {
+  return (attachments ?? []).filter((x) => x.contentType === FILE_DOWNLOAD_INFO_CONTENT_TYPE).map((x) => {
     const c = (typeof x.content === "object" && x.content !== null ? x.content : {}) as Record<string, unknown>;
     return {
       ...(typeof c.downloadUrl === "string" ? { downloadUrl: c.downloadUrl } : {}),

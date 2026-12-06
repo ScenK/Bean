@@ -35,7 +35,8 @@
   activity's JWT-checked service URL, no https→http redirects, token dropped cross-host) and
   `file.stream()` under its own 10 MB cap + timeout — never the unbounded `download()`, never a
   hand-rolled fetch with the token (#1271). Typed from magic bytes.
-- **Teams paperclip uploads (#1274) are 1:1-DM-only**: `file.download.info` carries a
+- **Teams paperclip uploads (#1274) are 1:1-DM-only**: the `application/vnd.microsoft.teams.file.download.info` attachment
+  (SDK `FILE_DOWNLOAD_INFO_CONTENT_TYPE` — not bare `file.download.info`) carries a
   pre-authorized `downloadUrl` (a bearer secret — never log/persist it). `downloadUploadedImages()`
   fetches it via core `safeFetch({ httpsOnly, binary })` with **no** token, only when `direct`
   (a `/` pick in a shared chat isn't). Shared chats/channels would need Graph — not built. No image

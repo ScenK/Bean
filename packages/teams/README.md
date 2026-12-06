@@ -232,8 +232,9 @@ What changed under the hood (`src/server.ts`, `src/teams-app.ts`, `src/teams-tra
   token is dropped on a cross-host hop. Bean streams each with a 10 MB cap and a 30 s timeout and
   types it from its bytes (a pasted GIF arrives as a PNG). The role/DM/live-steer gate still runs
   before any download.
-- Paperclip-uploaded images (PNG/JPEG/GIF/WebP) work in **1:1 DMs only**: Teams hands the bot a
-  short-lived pre-authorized `downloadUrl` (`file.download.info`, needs the manifest's
+- Paperclip-uploaded images (PNG/JPEG/WebP; the image pipeline takes no GIF) work in **1:1 DMs
+  only**: Teams hands the bot a short-lived pre-authorized `downloadUrl` (an
+  `application/vnd.microsoft.teams.file.download.info` attachment, needs the manifest's
   `supportsFiles: true`, shipped in `1.3.0`). Bean fetches it through core's `safeFetch`
   (https-only on every hop, private addresses refused, 10 MB cap, 30 s timeout) with **no** bot
   token, never logs the URL, and types the file from its bytes. Group chats and channels still take

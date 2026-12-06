@@ -97,8 +97,9 @@ const fetched = (status: number, body: Uint8Array) => async () => ({ status, ok:
 
 test("uploadedFiles reads only file.download.info attachments, dropping wrong-typed fields", () => {
   expect(uploadedFiles([
-    { contentType: "file.download.info", content: { downloadUrl: "https://x/dl", fileType: "png", uniqueId: "u" } },
-    { contentType: "file.download.info", content: { downloadUrl: 7, fileType: "jpg" } },
+    { contentType: "application/vnd.microsoft.teams.file.download.info", content: { downloadUrl: "https://x/dl", fileType: "png", uniqueId: "u" } },
+    { contentType: "application/vnd.microsoft.teams.file.download.info", content: { downloadUrl: 7, fileType: "jpg" } },
+    { contentType: "file.download.info", content: { downloadUrl: "https://x/short-name" } },
     { contentType: "image/png", content: { downloadUrl: "https://x/inline" } },
     { contentType: "text/html", content: "<p>hi</p>" },
   ])).toEqual([{ downloadUrl: "https://x/dl", fileType: "png" }, { fileType: "jpg" }]);
@@ -123,7 +124,7 @@ test("a group chat, channel or targeted pick (not direct) never fetches an uploa
 test("non-image, expired, wrong-bytes and failing uploads are skipped without logging the URL", async () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const pdf = vi.fn(fetched(200, PNG));
-  expect(await downloadUploadedImages([upload("pdf"), { fileType: "png" }], { direct: true, max: 4 }, { fetch: pdf as never })).toEqual([]);
+  expect(await downloadUploadedImages([upload("pdf"), upload("gif"), { fileType: "png" }], { direct: true, max: 4 }, { fetch: pdf as never })).toEqual([]);
   expect(pdf).not.toHaveBeenCalled();
   expect(await downloadUploadedImages([upload()], { direct: true, max: 4 }, { fetch: fetched(403, new Uint8Array()) as never })).toEqual([]);
   expect(await downloadUploadedImages([upload("png")], { direct: true, max: 4 }, { fetch: fetched(200, new TextEncoder().encode("<html>")) as never })).toEqual([]);
