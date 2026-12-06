@@ -241,9 +241,16 @@ Migration sign-off (tenant testing; not a merge gate):
 - [ ] 1:1 DM: hello → reply; a card tap works; `whoami` answers.
 - [ ] Group chat: @Bean → reply in the chat; untagged chatter gets no reply.
 - [ ] Meeting chat: @Bean once → the destination shows the meeting's title (Settings destinations).
+- [ ] Group chat and meeting chat: @Bean twice quickly → each answer shows a native quote bubble of
+  the message it answers; a card, a `/` pick's reply, a DM or channel reply, and a digest carry none.
 - [ ] Channel: @Bean in a new post → reply lands in that post's thread; a sprout digest to the
       channel lands as a **new** post; an interrupted-run notice lands in the `;messageid=` thread.
 - [ ] (RSC) ambient context and `chatty on` chime-ins behave as below.
+- [ ] (RSC) Household memory receipt: untagged channel/group chatter with a durable fact → after
+      the ~10-min lull Bean adds a 🧠 reaction (`1f9e0_brain`) to the message the memory rests on;
+      a DM, an @mention and a `/` pick get none. Bot reactions are a Microsoft **preview** API: a
+      403/404 or timeout (5 s, no retry) only logs `teams 🧠 reaction failed:` — the memory is still
+      saved. Check a meeting chat too (reactions there may be refused; note what you see).
 - [ ] `/` command pick in a group chat → the reply and any card are visible to everyone (not "only
       you can see this"); it is not treated as a DM.
 - [ ] Paste a PNG, a JPEG and a GIF → Bean sees the images (the GIF as a still); a >10 MB image is

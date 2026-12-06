@@ -50,6 +50,8 @@ export function refOf(a: RefActivity): TeamsConversationRef {
 export interface OutboundActivity {
   type: "message" | "typing";
   text?: string;
+  /** A quote reply's entity (MessageActivity.prependQuote). */
+  entities?: { type: "quotedReply"; quotedReply: { messageId: string } }[];
   attachments?: { contentType: string; content: unknown }[];
 }
 
@@ -79,4 +81,36 @@ export async function sendTo(ref: TeamsConversationRef, activitiesFor: Activitie
 /** Replaces activity `id` in the ref's conversation. */
 export async function updateIn(ref: TeamsConversationRef, activitiesFor: ActivitiesFor, id: string, activity: OutboundActivity): Promise<void> {
   await activitiesOf(ref, activitiesFor).update(id, { ...activity, id, from: ref.bot, conversation: ref.conversation });
+}
+
+/** `PUT /v3/conversations/{id}/activities/{activityId}/reactions/{type}` on one service URL —
+ * `app.api.clone({ serviceUrl }).reactions` in production. Rejects on an HTTP failure. */
+export type ReactionsFor = (serviceUrl: string) => {
+  add(conversationId: string, activityId: string, reactionType: string): Promise<unknown>;
+};
+
+export const BRAIN_REACTION = "1f9e0_brain";
+const REACTION_TIMEOUT_MS = 5000;
+
+/** The 🧠 receipt core's ambient capture fires after it saves a household memory from this
+ * message (`AmbientLine.react`) — on a lull timer long after the turn, so the ids are captured now.
+ * None without an activity id or service URL, or on a targeted message. Cosmetic: one bounded try,
+ * no retry, and every failure (403/404/timeout — bot reactions are preview) is logged, never thrown. */
+export function brainReactor(a: RefActivity, reactionsFor: ReactionsFor, timeoutMs = REACTION_TIMEOUT_MS): (() => Promise<void>) | undefined {
+  const { id: activityId, serviceUrl } = a;
+  const conversationId = a.conversation.id;
+  if (!activityId || !serviceUrl || a.recipient.isTargeted === true) return undefined;
+  return async () => {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+    });
+    try {
+      await Promise.race([reactionsFor(serviceUrl).add(conversationId, activityId, BRAIN_REACTION), timeout]);
+    } catch (error) {
+      console.warn("teams 🧠 reaction failed:", error instanceof Error ? error.message : error);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }

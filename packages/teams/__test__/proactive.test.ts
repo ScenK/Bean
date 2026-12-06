@@ -1,6 +1,6 @@
 import { ownerDmRefs } from "@bean/core";
-import { expect, test } from "vitest";
-import { capturePlace, cardActionOf, isDirect, messageLink, placeOf, proactiveEffects, refFor, refScope, sproutSinkRefusal } from "../src/proactive.js";
+import { describe, expect, test } from "vitest";
+import { capturePlace, cardActionOf, isDirect, messageLink, placeOf, proactiveEffects, quoteMessageIdFor, refFor, refScope, sproutSinkRefusal } from "../src/proactive.js";
 import { refOf, type ActivitiesFor, type TeamsConversationRef } from "../src/teams-transport.js";
 
 const CHANNEL = "19:abc@thread.tacv2";
@@ -155,4 +155,63 @@ test("a sprout sink never DMs on Teams (#1221): no channel or a 1:1 is refused; 
   expect(sproutSinkRefusal({ sproutSink: true, channel: CHANNEL }, refFor(refs, CHANNEL))).toBeUndefined();
   expect(sproutSinkRefusal({ channel: DM }, refFor(refs, DM))).toBeUndefined(); // propose_send, notices
   expect(sproutSinkRefusal({}, undefined)).toBeUndefined();
+});
+
+describe("quoteMessageIdFor (#1273)", () => {
+  const act = (conversationType: string | undefined, id: string | undefined, extra: { isTargeted?: boolean; value?: unknown } = {}) => ({
+    id, from: { id: "29:u" }, recipient: { id: "28:bot", isTargeted: extra.isTargeted },
+    conversation: { id: "19:chat@thread.v2", conversationType }, value: extra.value,
+  });
+
+  test("quotes an ordinary message in a group or meeting chat", () => {
+    expect(quoteMessageIdFor(act("groupChat", "1700000000123"))).toBe("1700000000123");
+    expect(quoteMessageIdFor({ ...act("groupChat", "1700000000124"), conversation: { id: "19:meeting_abc@thread.v2", conversationType: "groupChat" } })).toBe("1700000000124");
+  });
+
+  test.each([
+    ["a 1:1 DM", act("personal", "1700000000123")],
+    ["a channel post", act("channel", "1700000000123")],
+    ["a channel thread reply", { ...act("channel", "1700000000123"), conversation: { id: POST, conversationType: "channel" } }],
+    ["no conversation type", act(undefined, "1700000000123")],
+    ["a targeted / pick", act("groupChat", "1700000000123", { isTargeted: true })],
+    ["a card submit", act("groupChat", "1700000000123", { value: { beanAction: "confirm" } })],
+    ["no id", act("groupChat", undefined)],
+    ["an empty id", act("groupChat", "")],
+    ["a zero id", act("groupChat", "0")],
+    ["an all-zero id", act("groupChat", "0000")],
+    ["a non-numeric id", act("groupChat", "f:abc-123")],
+    ["a quote-breaking id", act("groupChat", '1"/><x')],
+  ])("never quotes %s", (_, a) => {
+    expect(quoteMessageIdFor(a)).toBeUndefined();
+  });
+});
+
+test("only reply carries the quote; posts, cards and stream edits stay plain", async () => {
+  const { calls, cont } = recorder();
+  const ref: TeamsConversationRef = { serviceUrl: "https://smba", conversation: { id: "19:chat@thread.v2", conversationType: "groupChat" } };
+  const fx = proactiveEffects(ref, cont, "1700000000123");
+  await fx.reply("line one\nline two");
+  await fx.post("echo");
+  await fx.postCard({ type: "AdaptiveCard" });
+  await fx.postStream!("streaming");
+  await fx.editStream!("act-4", "streamed");
+  expect(calls[0]?.activity).toMatchObject({
+    type: "message",
+    text: '<quoted messageId="1700000000123"/> line one\n\nline two',
+    entities: [{ type: "quotedReply", quotedReply: { messageId: "1700000000123" } }],
+    conversation: { id: "19:chat@thread.v2" },
+  });
+  // Public: no targeting on the outbound reply.
+  expect(calls[0]?.activity).not.toHaveProperty("recipient");
+  for (const c of calls.slice(1)) {
+    expect(c.activity.entities).toBeUndefined();
+    expect(String(c.activity.text ?? "")).not.toContain("<quoted");
+  }
+});
+
+test("without a quote id the reply is plain text", async () => {
+  const { calls, cont } = recorder();
+  await proactiveEffects(refFor(refs, DM)!, cont).reply("hi");
+  expect(calls[0]?.activity).toMatchObject({ type: "message", text: "hi" });
+  expect(calls[0]?.activity.entities).toBeUndefined();
 });
