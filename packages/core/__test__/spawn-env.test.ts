@@ -1,7 +1,10 @@
 // packages/core/__test__/spawn-env.test.ts
-import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createHttpsServer, globalAgent } from "node:https";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { defaultDelegateSpawn } from "../src/delegate.js";
@@ -48,6 +51,7 @@ describe("safeFetch", () => {
       if (req.url === "/to-metadata") { res.writeHead(302, { location: "http://169.254.169.254/latest" }); res.end(); return; }
       if (req.url === "/to-localhost") { res.writeHead(302, { location: `http://localhost:${port}/ok` }); res.end(); return; }
       if (req.url === "/big") { res.end("x".repeat(2048)); return; }
+      if (req.url === "/bytes") { res.end(BYTES); return; }
       res.end("hello");
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -55,6 +59,7 @@ describe("safeFetch", () => {
   });
   afterAll(() => { server.close(); });
 
+  const BYTES = Buffer.from([0x89, 0x50, 0xff, 0xfe, 0x00, 0xc3, 0x28]); // not valid UTF-8
   const opts = { timeoutMs: 5_000, maxBytes: 1024 };
   // Pretend 127.0.0.1 is a public host so the server can play the "public URL" that redirects.
   const only127 = { ...opts, isBlocked: (a: string) => a !== "127.0.0.1" };
@@ -91,5 +96,39 @@ describe("safeFetch", () => {
     await expect(safeFetch(`http://127.0.0.1:${port}/to-metadata`, { ...only127, signal })).rejects.toThrow(/refusing/);
     await expect(safeFetch(`http://127.0.0.1:${port}/big`, { ...only127, signal })).rejects.toThrow(/larger than/);
     await expect(safeFetch(`http://127.0.0.1:${port}/`, { ...only127, signal })).resolves.toMatchObject({ body: "hello" });
+  });
+
+  it("binary returns the exact bytes; string callers still get utf8", async () => {
+    const bin = await safeFetch(`http://127.0.0.1:${port}/bytes`, { ...only127, binary: true });
+    expect(Buffer.isBuffer(bin.body) && bin.body.equals(BYTES)).toBe(true);
+    await expect(safeFetch(`http://127.0.0.1:${port}/big`, { ...only127, binary: true })).rejects.toThrow(/larger than/);
+    expect(typeof (await safeFetch(`http://127.0.0.1:${port}/`, only127)).body).toBe("string");
+  });
+
+  it("httpsOnly refuses an http: start and an https→http redirect", async () => {
+    // A throwaway self-signed cert for 127.0.0.1 (never committed), trusted only for this test.
+    const dir = mkdtempSync(join(tmpdir(), "safe-fetch-tls-"));
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+      "-pkeyopt", "ec_param_enc:named_curve", "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
+    const cert = readFileSync(join(dir, "cert.pem"));
+    const tls = createHttpsServer({ key: readFileSync(join(dir, "key.pem")), cert }, (req, res) => {
+      if (req.url === "/to-http") { res.writeHead(302, { location: `http://127.0.0.1:${port}/` }); res.end(); return; }
+      res.end("secure");
+    });
+    await new Promise<void>((r) => tls.listen(0, "127.0.0.1", r));
+    const tlsPort = (tls.address() as AddressInfo).port;
+    const prevCa = globalAgent.options.ca;
+    globalAgent.options.ca = cert;
+    try {
+      const strict = { ...only127, httpsOnly: true };
+      await expect(safeFetch(`http://127.0.0.1:${port}/`, strict)).rejects.toThrow(/only https/);
+      await expect(safeFetch(`https://127.0.0.1:${tlsPort}/`, strict)).resolves.toMatchObject({ ok: true, body: "secure" });
+      await expect(safeFetch(`https://127.0.0.1:${tlsPort}/to-http`, strict)).rejects.toThrow(/only https/);
+      await expect(safeFetch(`https://127.0.0.1:${tlsPort}/to-http`, only127)).resolves.toMatchObject({ body: "hello" });
+    } finally {
+      globalAgent.options.ca = prevCa;
+      tls.close();
+    }
   });
 });
