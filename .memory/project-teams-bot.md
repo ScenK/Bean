@@ -8,6 +8,12 @@ Bean has two chat adapters over one shared brain:
 - **Adapters**: `packages/teams/` (Azure Bot + Adaptive Cards + tunnel; work group) and
   `packages/discord/` (gateway + embeds/buttons; personal, allowlist-only). Each is
   config + card builders + one impure `server.ts`.
+- **Teams SDK** (`@microsoft/teams.apps`/`.api`, replaced archived botbuilder in #1271): SDK
+  imports live only in `server.ts` and `teams-app.ts`; refs are Bean's own `TeamsConversationRef`
+  (`teams-transport.ts`, the `teams-conversations.json` schema core reads). Sends go per ref's
+  `serviceUrl` through the `ActivitiesFor` seam — never `app.send` (one app-wide service URL) or
+  `ctx.send`/`ctx.reply` (auto-targeted replies); `listen()` stays Bean's (never `app.start()`,
+  it swallows bind errors); the tenant guard middleware drops other-tenant activities.
 - `converse()` grew a trailing `availableClis` param; `ProposedDelegate` has optional
   `cli`/`model` (chat-stated). Backward-compatible; the desktop ignores them so far.
 - Model memory keys `teams:cli` / `teams:model:<cli>` are intentionally shared by ALL chat
@@ -118,3 +124,8 @@ Bean has two chat adapters over one shared brain:
   (`parentSproutTrigger`): a reply settles only a request it is waiting on; app disconnect, a failed
   send or 2 min silence → "Bean's desktop app isn't reachable"/"didn't answer". No resend. Taps
   before the host's scheduler exists (bots autostart first) answer `unavailable`.
+
+**Quote replies (#1273).** In a `groupChat` (group + meeting chats) the turn's `fx.reply` quotes the
+triggering message (`quoteMessageIdFor` → `proactiveEffects(..., quoteId)` → SDK `prependQuote`, after
+`teamsText`). Only `reply` from `effectsFor`; posts, cards, streams, chime-ins, desk/outbox sends stay
+plain, and core's history never sees the `<quoted/>` markup. Numeric non-zero ids only.

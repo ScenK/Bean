@@ -80,10 +80,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   its `postCard` wraps the arg as an adaptive-card attachment and `{content: text}` is not a
   valid AdaptiveCard — it would render broken. This is why Teams was originally hard-disabled;
   it is now **enabled** (`liveSessionsEnabled: () => clis().some(isLiveCli)`, same as Discord)
-  with those effects wired. Both Teams stream effects post **proactively**
-  (`continueConversationAsync`), not on the turn context — turns stream in after the triggering
-  turn's context is dead, and a stale-context send is silently dropped (same reason Teams'
-  `post`/`updateCard` already go proactive). Do not re-route the live stream through `postCard`
+  with those effects wired. Every Teams effect (stream ones included) posts on the stored ref's
+  own `serviceUrl` via `proactiveEffects` (`app.api.clone({ serviceUrl })…activities(id)`), never
+  the turn context — turns stream in after the triggering turn ends (#1271). Do not re-route the live stream through `postCard`
   on Teams.
 - Each surface exports one `CardBuilders` object — Teams `teamsCards` (`cards.ts`), Discord
   `discordCards` (`components.ts`) — and its `server.ts` passes it as `cards`.

@@ -19,7 +19,7 @@ export interface AmbientLine {
   at: number;
   /** Sent by a bot/app — never citable. */
   bot?: boolean;
-  /** Best-effort receipt on the source message (Discord's 🧠); absent = silent (Teams). */
+  /** Best-effort receipt on the source message (a 🧠 reaction on Discord and Teams); absent = silent. */
   react?: () => Promise<void>;
   /** The conversation as the surface sees it (its catalog `placeOf`) — titles a saved fact's source. */
   place?: ConversationPlace;
@@ -138,7 +138,7 @@ export function makeAmbientCapture(deps: AmbientCaptureDeps): AmbientCapture {
       id: randomUUID(), text: c.text, createdAt: at, ...source,
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     })));
-    // The receipt goes on the first new line each memory rests on (Discord's 🧠).
+    // The receipt goes on the first new line each memory rests on (the 🧠 reaction).
     for (const line of new Set(kept.flatMap((c) => all[(c.lines?.find((n) => n > context.length) ?? 0) - 1] ?? []))) {
       await line.react?.().catch(() => {});
     }

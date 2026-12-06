@@ -1,11 +1,9 @@
 import type { SeenDestination } from "@bean/core";
-import type { ConversationReference } from "botbuilder";
 import { expect, test, vi } from "vitest";
 import { teamsDestination, teamsDestinationRecorder } from "../src/destinations.js";
+import type { TeamsConversation, TeamsConversationRef } from "../src/teams-transport.js";
 
-type Conv = ConversationReference["conversation"];
-const ref = (conversation: Partial<Conv>, extra: Partial<ConversationReference> = {}): Partial<ConversationReference> =>
-  ({ conversation: conversation as Conv, ...extra });
+const ref = (conversation: TeamsConversation, extra: TeamsConversationRef = {}): TeamsConversationRef => ({ conversation, ...extra });
 const noTitle = async (): Promise<undefined> => undefined;
 
 test("a channel post is recorded under its bare channel id with channelData's names", () => {
@@ -25,7 +23,7 @@ test("group chats, meetings and real DMs; a targeted personal ref is skipped", (
     .toMatchObject({ kind: "meeting" });
   expect(teamsDestination(ref({ id: "a:dm", conversationType: "personal" }, { user: { id: "29:u", name: "Ana" } })))
     .toEqual({ surface: "teams", conversationId: "a:dm", kind: "dm", platformName: "Ana" });
-  const picked = ref({ id: "a:pick", conversationType: "personal" }, { bot: { id: "28:bean", name: "Bean", isTargeted: true } as ConversationReference["bot"] });
+  const picked = ref({ id: "a:pick", conversationType: "personal" }, { bot: { id: "28:bean", name: "Bean", isTargeted: true } });
   expect(teamsDestination(picked)).toBeUndefined();
 });
 

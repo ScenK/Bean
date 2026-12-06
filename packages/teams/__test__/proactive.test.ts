@@ -1,24 +1,25 @@
-import type { ConversationReference, TurnContext } from "botbuilder";
-import { expect, test } from "vitest";
-import { capturePlace, cardActionOf, isDirect, messageLink, placeOf, proactiveEffects, refFor, refScope, sproutSinkRefusal, type ContinueConversation } from "../src/proactive.js";
+import { ownerDmRefs } from "@bean/core";
+import { describe, expect, test } from "vitest";
+import { capturePlace, cardActionOf, isDirect, messageLink, placeOf, proactiveEffects, quoteMessageIdFor, refFor, refScope, sproutSinkRefusal } from "../src/proactive.js";
+import { refOf, type ActivitiesFor, type TeamsConversationRef } from "../src/teams-transport.js";
 
 const CHANNEL = "19:abc@thread.tacv2";
 const POST = `${CHANNEL};messageid=1700`;
 const DM = "a:personal-1";
-const refs: Record<string, Partial<ConversationReference>> = {
-  [DM]: { serviceUrl: "https://smba", conversation: { id: DM, conversationType: "personal" } as ConversationReference["conversation"] },
-  [CHANNEL]: { serviceUrl: "https://smba", conversation: { id: CHANNEL, conversationType: "channel" } as ConversationReference["conversation"] },
+const refs: Record<string, TeamsConversationRef> = {
+  [DM]: { serviceUrl: "https://smba", conversation: { id: DM, conversationType: "personal" } },
+  [CHANNEL]: { serviceUrl: "https://smba", conversation: { id: CHANNEL, conversationType: "channel" } },
 };
 
-/** Records which conversation each proactive activity went to. */
-function recorder(): { calls: { conversationId?: string; activity: Record<string, unknown> }[]; cont: ContinueConversation } {
-  const calls: { conversationId?: string; activity: Record<string, unknown> }[] = [];
-  const cont: ContinueConversation = async (ref, fn) => {
+/** Records which service URL and conversation each activity went to. */
+function recorder(): { calls: { serviceUrl?: string; conversationId?: string; activity: Record<string, unknown> }[]; cont: ActivitiesFor } {
+  const calls: { serviceUrl?: string; conversationId?: string; activity: Record<string, unknown> }[] = [];
+  const cont: ActivitiesFor = (serviceUrl, conversationId) => {
     const record = async (activity: Record<string, unknown>) => {
-      calls.push({ conversationId: ref.conversation?.id, activity });
+      calls.push({ serviceUrl, conversationId, activity });
       return { id: `act-${calls.length}` };
     };
-    await fn({ sendActivity: record, updateActivity: record } as unknown as TurnContext);
+    return { create: record, update: async (_id, activity) => record(activity) };
   };
   return { calls, cont };
 }
@@ -63,24 +64,59 @@ test("every proactive effect lands in the exact channel post", async () => {
 test("proactive effects for a DM post to that DM", async () => {
   const { calls, cont } = recorder();
   await proactiveEffects(refFor(refs, DM)!, cont).post("hi");
-  expect(calls).toEqual([{ conversationId: DM, activity: { type: "message", text: "hi" } }]);
+  expect(calls).toMatchObject([{ serviceUrl: "https://smba", conversationId: DM, activity: { type: "message", text: "hi", conversation: { id: DM } } }]);
+});
+
+test("each ref posts and edits on its own regional service URL", async () => {
+  const { calls, cont } = recorder();
+  const amer: TeamsConversationRef = { serviceUrl: "https://smba.trafficmanager.net/amer/", conversation: { id: "a:1", conversationType: "personal" } };
+  const emea: TeamsConversationRef = { serviceUrl: "https://smba.trafficmanager.net/emea/", conversation: { id: "a:2", conversationType: "personal" } };
+  await proactiveEffects(amer, cont).post("one");
+  await proactiveEffects(emea, cont).postCard({ type: "AdaptiveCard" });
+  await proactiveEffects(emea, cont).editStream!("act-2", "two");
+  expect(calls.map((c) => [c.serviceUrl, c.conversationId])).toEqual([
+    ["https://smba.trafficmanager.net/amer/", "a:1"], ["https://smba.trafficmanager.net/emea/", "a:2"], ["https://smba.trafficmanager.net/emea/", "a:2"],
+  ]);
+});
+
+test("a send failure rejects (so the outbox retries); a ref with no service URL refuses", async () => {
+  const failing: ActivitiesFor = () => ({ create: async () => { throw new Error("502"); }, update: async () => { throw new Error("502"); } });
+  const fx = proactiveEffects(refs[DM]!, failing);
+  await expect(fx.post("x")).rejects.toThrow("502");
+  await expect(fx.updateCard("id", {})).rejects.toThrow("502");
+  await expect(proactiveEffects({ conversation: { id: DM } }, recorder().cont).post("x")).rejects.toThrow(/serviceUrl/);
+});
+
+test("replies to a targeted / pick stay public: no recipient, never the targeted endpoint", async () => {
+  const { calls, cont } = recorder();
+  const picked = refOf({
+    id: "1", serviceUrl: "https://smba", from: { id: "29:u" }, recipient: { id: "28:bean", isTargeted: true },
+    conversation: { id: "a:pick", conversationType: "personal" },
+  });
+  const fx = proactiveEffects(picked, cont);
+  await fx.reply("public");
+  await fx.postCard({ type: "AdaptiveCard" });
+  for (const c of calls) expect(c.activity).not.toHaveProperty("recipient");
+  // ...and such a ref is never treated as the owner's DM.
+  expect(ownerDmRefs({ "a:pick": picked }, "29:u")).toEqual([]);
+  expect(ownerDmRefs({ "a:dm": refOf({ from: { id: "29:u" }, recipient: { id: "28:bean" }, conversation: { id: "a:dm", conversationType: "personal" } }) }, "29:u")).toHaveLength(1);
 });
 
 test("a real 1:1 DM is direct; a targeted personal conversation (a / pick in a shared chat) is not", () => {
-  const conversation = { id: DM, conversationType: "personal" } as ConversationReference["conversation"];
+  const conversation = { id: DM, conversationType: "personal" };
   const dm = { conversation, bot: { id: "28:bean", name: "Bean" } };
   expect(isDirect(dm)).toBe(true);
   expect(placeOf(dm)).toEqual({ kind: "dm", title: "DM" });
-  const picked = { conversation, bot: { id: "28:bean", name: "Bean", isTargeted: true } as ConversationReference["bot"] };
+  const picked = { conversation, bot: { id: "28:bean", name: "Bean", isTargeted: true } };
   expect(isDirect(picked)).toBe(false);
   expect(placeOf(picked)).toEqual({ kind: "channel", title: "Teams chat" });
   expect(refScope(picked)).toBeUndefined(); // the a: id isn't the shared chat's: unscoped
   // Only a strict true targets: a stray truthy value never demotes a real DM.
-  expect(isDirect({ conversation, bot: { id: "28:bean", name: "Bean", isTargeted: "true" } as unknown as ConversationReference["bot"] })).toBe(true);
+  expect(isDirect({ conversation, bot: { id: "28:bean", name: "Bean", isTargeted: "true" } as unknown })).toBe(true);
 });
 
 test("capturePlace titles an unnamed group chat with a short id; a named one keeps its name", () => {
-  const group = (name?: string) => ({ conversation: { id: "19:abcdef123456@thread.v2", conversationType: "groupChat", name } as ConversationReference["conversation"] });
+  const group = (name?: string) => ({ conversation: { id: "19:abcdef123456@thread.v2", conversationType: "groupChat", name } });
   expect(capturePlace(group())).toEqual({ kind: "channel", title: "Teams chat abcdef12" });
   expect(capturePlace(group("Weekend crew"))).toEqual({ kind: "channel", title: "Weekend crew" });
 });
@@ -119,4 +155,63 @@ test("a sprout sink never DMs on Teams (#1221): no channel or a 1:1 is refused; 
   expect(sproutSinkRefusal({ sproutSink: true, channel: CHANNEL }, refFor(refs, CHANNEL))).toBeUndefined();
   expect(sproutSinkRefusal({ channel: DM }, refFor(refs, DM))).toBeUndefined(); // propose_send, notices
   expect(sproutSinkRefusal({}, undefined)).toBeUndefined();
+});
+
+describe("quoteMessageIdFor (#1273)", () => {
+  const act = (conversationType: string | undefined, id: string | undefined, extra: { isTargeted?: boolean; value?: unknown } = {}) => ({
+    id, from: { id: "29:u" }, recipient: { id: "28:bot", isTargeted: extra.isTargeted },
+    conversation: { id: "19:chat@thread.v2", conversationType }, value: extra.value,
+  });
+
+  test("quotes an ordinary message in a group or meeting chat", () => {
+    expect(quoteMessageIdFor(act("groupChat", "1700000000123"))).toBe("1700000000123");
+    expect(quoteMessageIdFor({ ...act("groupChat", "1700000000124"), conversation: { id: "19:meeting_abc@thread.v2", conversationType: "groupChat" } })).toBe("1700000000124");
+  });
+
+  test.each([
+    ["a 1:1 DM", act("personal", "1700000000123")],
+    ["a channel post", act("channel", "1700000000123")],
+    ["a channel thread reply", { ...act("channel", "1700000000123"), conversation: { id: POST, conversationType: "channel" } }],
+    ["no conversation type", act(undefined, "1700000000123")],
+    ["a targeted / pick", act("groupChat", "1700000000123", { isTargeted: true })],
+    ["a card submit", act("groupChat", "1700000000123", { value: { beanAction: "confirm" } })],
+    ["no id", act("groupChat", undefined)],
+    ["an empty id", act("groupChat", "")],
+    ["a zero id", act("groupChat", "0")],
+    ["an all-zero id", act("groupChat", "0000")],
+    ["a non-numeric id", act("groupChat", "f:abc-123")],
+    ["a quote-breaking id", act("groupChat", '1"/><x')],
+  ])("never quotes %s", (_, a) => {
+    expect(quoteMessageIdFor(a)).toBeUndefined();
+  });
+});
+
+test("only reply carries the quote; posts, cards and stream edits stay plain", async () => {
+  const { calls, cont } = recorder();
+  const ref: TeamsConversationRef = { serviceUrl: "https://smba", conversation: { id: "19:chat@thread.v2", conversationType: "groupChat" } };
+  const fx = proactiveEffects(ref, cont, "1700000000123");
+  await fx.reply("line one\nline two");
+  await fx.post("echo");
+  await fx.postCard({ type: "AdaptiveCard" });
+  await fx.postStream!("streaming");
+  await fx.editStream!("act-4", "streamed");
+  expect(calls[0]?.activity).toMatchObject({
+    type: "message",
+    text: '<quoted messageId="1700000000123"/> line one\n\nline two',
+    entities: [{ type: "quotedReply", quotedReply: { messageId: "1700000000123" } }],
+    conversation: { id: "19:chat@thread.v2" },
+  });
+  // Public: no targeting on the outbound reply.
+  expect(calls[0]?.activity).not.toHaveProperty("recipient");
+  for (const c of calls.slice(1)) {
+    expect(c.activity.entities).toBeUndefined();
+    expect(String(c.activity.text ?? "")).not.toContain("<quoted");
+  }
+});
+
+test("without a quote id the reply is plain text", async () => {
+  const { calls, cont } = recorder();
+  await proactiveEffects(refFor(refs, DM)!, cont).reply("hi");
+  expect(calls[0]?.activity).toMatchObject({ type: "message", text: "hi" });
+  expect(calls[0]?.activity.entities).toBeUndefined();
 });

@@ -1,9 +1,9 @@
 import type { SeenDestination } from "@bean/core";
-import type { ConversationReference } from "botbuilder";
 import { bareChannelId, isDirect } from "./proactive.js";
+import type { TeamsConversationRef } from "./teams-transport.js";
 
 /** The bits of a Teams activity's `channelData` that name a conversation. A stored
- * ConversationReference drops channelData, so only addressed ingress carries them. */
+ * conversation ref drops channelData, so only addressed ingress carries them. */
 export interface TeamsChannelData {
   channel?: { id?: string; name?: string };
   team?: { id?: string; name?: string };
@@ -14,7 +14,7 @@ export interface TeamsChannelData {
  * Channels are keyed by the bare channel id; a targeted `/` pick's `a:` id isn't the shared
  * chat's, so it isn't a destination. A real DM is named after the other person. */
 export function teamsDestination(
-  ref: Partial<ConversationReference>, channelData?: TeamsChannelData,
+  ref: TeamsConversationRef, channelData?: TeamsChannelData,
 ): SeenDestination | undefined {
   const c = ref.conversation;
   if (!c?.id) return undefined;
@@ -34,9 +34,9 @@ export function teamsDestination(
 export interface TeamsDestinationRecorder {
   /** Ingress, addressed or ambient. A meeting's title is fetched once per meeting id (awaited — call it while
    * the turn context is live). Never throws. */
-  seen(ref: Partial<ConversationReference>, channelData: TeamsChannelData | undefined, meetingTitle: (meetingId: string) => Promise<string | undefined>): Promise<void>;
+  seen(ref: TeamsConversationRef, channelData: TeamsChannelData | undefined, meetingTitle: (meetingId: string) => Promise<string | undefined>): Promise<void>;
   /** After a successful outbox post — the ref alone, so known names are kept. Never throws. */
-  delivered(ref: Partial<ConversationReference>): void;
+  delivered(ref: TeamsConversationRef): void;
 }
 
 /** Wraps `record` so a failure is logged and never fails the turn or the delivery (a thrown

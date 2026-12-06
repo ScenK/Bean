@@ -1,10 +1,7 @@
 import type { BotEffects, CardAction, ConversationPlace } from "@bean/core";
-import { ActivityTypes, type Activity, type ConversationReference, type TurnContext } from "botbuilder";
+import { MessageActivity } from "@microsoft/teams.api";
 import { teamsText } from "./teams-text.js";
-
-/** `adapter.continueConversationAsync` bound to the bot's app id — the only way to post outside
- * a live turn context. */
-export type ContinueConversation = (ref: Partial<ConversationReference>, fn: (ctx: TurnContext) => Promise<void>) => Promise<void>;
+import { sendTo, updateIn, type ActivitiesFor, type OutboundActivity, type RefActivity, type TeamsConversationRef } from "./teams-transport.js";
 
 // Teams channel conversation ids carry the thread: `19:...@thread.tacv2;messageid=<rootPost>`.
 // Sending to the bare id (no `;messageid=`) creates a NEW post in the channel; the full id
@@ -36,8 +33,8 @@ export function messageLink(
  * its bare id but sends to the id given (bare = new post, `;messageid=` = reply in that post).
  * Undefined = Bean has never seen the conversation. */
 export function refFor(
-  refs: Record<string, Partial<ConversationReference>>, id: string,
-): Partial<ConversationReference> | undefined {
+  refs: Record<string, TeamsConversationRef>, id: string,
+): TeamsConversationRef | undefined {
   const known = refs[id] ?? refs[bareChannelId(id)];
   return known?.conversation ? { ...known, conversation: { ...known.conversation, id } } : undefined;
 }
@@ -46,14 +43,14 @@ export function refFor(
  * `personal` (its own `a:` id), but targeted (`bot.isTargeted`, the activity's `recipient`) —
  * it's a shared conversation: no private recall/capture, no guest-DM gate, no "DM" row (#551).
  * Microsoft only targets messages in shared conversations, so a real DM is never targeted. */
-export function isDirect(ref: Partial<ConversationReference>): boolean {
-  return ref.conversation?.conversationType === "personal" && (ref.bot as { isTargeted?: unknown } | undefined)?.isTargeted !== true;
+export function isDirect(ref: TeamsConversationRef): boolean {
+  return ref.conversation?.conversationType === "personal" && ref.bot?.isTargeted !== true;
 }
 
 /** Why a sprout chat-sink message (`sproutSink`) must not go out, or undefined (#1221): no
  * channel (the retired DM-to-owner sink) or a known 1:1 conversation — owner news goes through
  * feedBrain, and Teams has no member DMs. Dropped by the drain with a log line, never retried. */
-export function sproutSinkRefusal(msg: { sproutSink?: true; channel?: string }, known: Partial<ConversationReference> | undefined): string | undefined {
+export function sproutSinkRefusal(msg: { sproutSink?: true; channel?: string }, known: TeamsConversationRef | undefined): string | undefined {
   if (!msg.sproutSink) return undefined;
   if (!msg.channel) return "it has no target (the retired DM-to-owner sink)";
   return known && isDirect(known) ? `conversation ${msg.channel} is a DM` : undefined;
@@ -61,7 +58,7 @@ export function sproutSinkRefusal(msg: { sproutSink?: true; channel?: string }, 
 
 /** The conversation catalog's kind and title (display only). A channel conversation id carrying
  * `;messageid=` is one post's reply chain. */
-export function placeOf(ref: Partial<ConversationReference>): ConversationPlace {
+export function placeOf(ref: TeamsConversationRef): ConversationPlace {
   const c = ref.conversation;
   if (isDirect(ref)) return { kind: "dm", title: "DM" };
   if (c?.conversationType === "channel" && c.id.includes(";")) return { kind: "post", title: c.name || "Teams post" };
@@ -70,7 +67,7 @@ export function placeOf(ref: Partial<ConversationReference>): ConversationPlace 
 
 /** `placeOf` for a captured fact's source title: an unnamed group chat gets a short id instead of
  * the generic "Teams chat"/"Teams post" alone, so two unnamed chats stay tellable apart. */
-export function capturePlace(ref: Partial<ConversationReference>): ConversationPlace {
+export function capturePlace(ref: TeamsConversationRef): ConversationPlace {
   const place = placeOf(ref);
   const id = ref.conversation?.id.replace(/^\d+:/, "").slice(0, 8);
   return ref.conversation?.name || !id ? place : { ...place, title: `${place.title} ${id}` };
@@ -80,15 +77,25 @@ export function capturePlace(ref: Partial<ConversationReference>): ConversationP
  * chat, none for a personal chat (same rule as the server's `scopeOf(activity)`). A targeted
  * `personal` conversation is shared but unscoped: its `a:` id isn't the shared chat's, and the
  * payload shows no parent id (yet), so no admins or `chatty` settings apply there. */
-export function refScope(ref: Partial<ConversationReference>): string | undefined {
+export function refScope(ref: TeamsConversationRef): string | undefined {
   const c = ref.conversation;
   if (!c || c.conversationType === "personal") return undefined;
   return c.conversationType === "channel" ? bareChannelId(c.id) : c.id;
 }
 
+/** The triggering message to quote on Bean's turn reply (#1273), or undefined. Only a shared flat
+ * chat (`groupChat`: group and meeting chats) needs the anchor — a channel threads replies already
+ * and a DM has one asker. Never a card submit or a targeted `/` pick, and only a real (numeric,
+ * non-zero) Teams message id, so no malformed `quotedReply` entity goes out. */
+export function quoteMessageIdFor(a: RefActivity & { value?: unknown }): string | undefined {
+  if (a.conversation.conversationType !== "groupChat" || a.recipient.isTargeted === true) return undefined;
+  if ((a.value as { beanAction?: unknown } | undefined)?.beanAction) return undefined;
+  return a.id && /^\d+$/.test(a.id) && !/^0+$/.test(a.id) ? a.id : undefined;
+}
+
 /** A card submit's CardAction. Teams merges every `Input.*` into the submit, so only these value
  * fields are copied (an unlisted field never reaches core); `direct` is the real-DM flag (#689). */
-export function cardActionOf(a: Activity, value: Record<string, string | undefined>): CardAction {
+export function cardActionOf(a: RefActivity, value: Record<string, string | undefined>): CardAction {
   const ref = { conversation: a.conversation, bot: a.recipient };
   return {
     conversationId: a.conversation.id,
@@ -106,37 +113,38 @@ export function cardActionOf(a: Activity, value: Record<string, string | undefin
   };
 }
 
-/** Every effect posted proactively on `ref` — for work with no turn context (a desk turn) and for
- * whatever streams in after the triggering turn's context is dead. */
-export function proactiveEffects(ref: Partial<ConversationReference>, proactive: ContinueConversation): BotEffects {
-  const send = async (activity: Partial<Activity>): Promise<string> => {
-    let id = "";
-    await proactive(ref, async (ctx) => { id = (await ctx.sendActivity(activity))?.id ?? ""; });
-    return id;
-  };
-  const update = async (activity: Partial<Activity>): Promise<void> => {
-    await proactive(ref, async (ctx) => {
-      await ctx.updateActivity({ ...activity, type: ActivityTypes.Message, conversation: ref.conversation } as Activity);
-    });
-  };
-  const card = (content: object): Partial<Activity> => ({
-    type: ActivityTypes.Message,
+/** Every effect posted on `ref`'s own service URL via `activitiesFor` — for a live turn, a desk turn,
+ * and whatever streams in after the triggering turn ends. Never the SDK's `ctx.send`/`ctx.reply`:
+ * those auto-target the reply when the inbound message was targeted (a `/` pick), and Bean's replies
+ * stay public. Every send rejects on an HTTP failure (the outbox retries on that). */
+export function proactiveEffects(ref: TeamsConversationRef, activitiesFor: ActivitiesFor, quoteId?: string): BotEffects {
+  const send = (activity: OutboundActivity): Promise<string> => sendTo(ref, activitiesFor, activity);
+  const update = (id: string, activity: OutboundActivity): Promise<void> => updateIn(ref, activitiesFor, id, activity);
+  const card = (content: object): OutboundActivity => ({
+    type: "message",
     attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content }],
   });
-  const text = (t: string): Partial<Activity> => ({ type: ActivityTypes.Message, text: teamsText(t) });
+  const text = (t: string): OutboundActivity => ({ type: "message", text: teamsText(t) });
+  // teamsText first, so its newline doubling never touches the `<quoted .../>` placeholder.
+  const quoted = (t: string): OutboundActivity => {
+    const m = new MessageActivity(teamsText(t)).prependQuote(quoteId!);
+    return { type: "message", text: m.text, entities: m.entities as OutboundActivity["entities"] };
+  };
   return {
-    reply: async (t) => { await send(text(t)); },
+    // Only the turn's own reply quotes its trigger (`quoteId`, see quoteMessageIdFor); core keeps the
+    // plain text in history.
+    reply: async (t) => { await send(quoteId ? quoted(t) : text(t)); },
     post: async (t) => { await send(text(t)); },
     postCard: (c) => send(card(c)),
-    updateCard: (id, c) => update({ id, ...card(c) }),
+    updateCard: (id, c) => update(id, card(c)),
     // Live-session streaming rides these (not postCard, which is adaptive-card-only on Teams):
     // real text messages. postStream returns the activity id so editStream can revise it.
     postStream: (t) => send(text(t)),
-    editStream: (id, t) => update({ id, ...text(t) }),
+    editStream: (id, t) => update(id, text(t)),
     // Live-session turn indicator: fire-and-forget. The registry re-pings it.
     // No sendFile on purpose: Teams rejects large inline base64 activities, and hosting the
     // file (public route + auth tokens + rate limiting) isn't worth it — core's fallback
     // posts the saved file's path instead, and the user opens it locally.
-    sendTyping: () => { proactive(ref, async (ctx) => { await ctx.sendActivity({ type: ActivityTypes.Typing }); }).catch(() => {}); },
+    sendTyping: () => { send({ type: "typing" }).catch(() => {}); },
   };
 }
