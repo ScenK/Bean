@@ -215,12 +215,22 @@ describe("✅ resolve", () => {
 describe("⏰ snooze", () => {
   const fired = { id: "r1", text: "stretch", at: "2026-12-06T11:00:00.000Z", firedAt: "2026-12-06T11:00:00.000Z", setBy: "mia", target: { transport: "discord" as const, channelId: "chan-1" } };
 
-  test("snoozeReminder re-arms a fired reminder an hour out, keeping text, setBy and target; a repeat is missing", async () => {
+  test("snoozeReminder re-arms a fired reminder an hour out under a fresh id, keeping text, setBy and target", async () => {
     await saveReminders(remFile, [fired]);
-    expect(await snoozeReminder(remFile, "r1", undefined, { ids: ["mia"], owner: false }, NOW))
-      .toEqual({ outcome: "snoozed", at: new Date(NOW.getTime() + SNOOZE_DEFAULT_MS).toISOString() });
-    expect(await loadReminders(remFile)).toEqual([{ id: "r1", text: "stretch", at: "2026-12-06T13:00:00.000Z", setBy: "mia", target: fired.target }]);
-    expect(await snoozeReminder(remFile, "r1", undefined, { ids: ["mia"], owner: true }, NOW)).toEqual({ outcome: "missing" });
+    const out = await snoozeReminder(remFile, "r1", undefined, { ids: ["mia"], owner: false }, NOW);
+    expect(out).toEqual({ outcome: "snoozed", id: expect.any(String), at: new Date(NOW.getTime() + SNOOZE_DEFAULT_MS).toISOString() });
+    const id = (out as { id: string }).id;
+    expect(id).not.toBe("r1");
+    expect(await loadReminders(remFile)).toEqual([{ id, text: "stretch", at: "2026-12-06T13:00:00.000Z", setBy: "mia", target: fired.target }]);
+  });
+
+  test("the old post never snoozes a later firing: its id is gone even after the reminder fires again", async () => {
+    await saveReminders(remFile, [fired]);
+    const out = await snoozeReminder(remFile, "r1", undefined, { ids: ["mia"], owner: false }, NOW);
+    const id = (out as { id: string }).id;
+    await saveReminders(remFile, (await loadReminders(remFile)).map((r) => ({ ...r, firedAt: "2026-12-06T13:00:00.000Z" })));
+    expect(await snoozeReminder(remFile, "r1", undefined, { ids: ["own"], owner: true }, NOW)).toEqual({ outcome: "missing" });
+    expect((await snoozeReminder(remFile, id, undefined, { ids: ["own"], owner: true }, NOW)).outcome).toBe("snoozed");
   });
 
   test("only the setter or the owner may snooze; an owner reminder (no setBy) is the owner's", async () => {

@@ -5,7 +5,8 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
 
 - **Vocabulary** (one meaning everywhere): 🧠 remember (member+), 🌱 plant a Seed (owner), ✅ cross off
   a single-Seed Pulse post's Seed (owner, at the version the post showed), ⏰ snooze a fired reminder
-  1 h (its `setBy` or the owner — checked inside `snoozeReminder` under the `updateReminders` lock),
+  1 h (its `setBy` or the owner — checked inside `snoozeReminder` under the `updateReminders` lock;
+  re-armed under a fresh id so the old post never snoozes a later firing),
   🤫 hush a chime-in's channel 30 min (anyone there, like typed `quiet`; never touches memory),
   👍❤️👎 inert feedback (member+ in channels, owner in DMs/Home).
 - **Silent and cheap first**: removals, bots, Bean's own receipts (`botId`), unknown emoji, a verb that
@@ -23,4 +24,6 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   `autoMemory` — it's an ask): channel = shared with source fields, refused under `memory off`;
   DM = private to the reactor (`OWNER_SUBJECT` for the owner); no scope and no subject = refused.
 - Pulse posts carry `PulseResult.seed` only when the model names exactly one seed (`seedKey`) that is
-  active after the commit; delivery records it so ✅ never closes several Seeds.
+  active after the commit **at a version the pass showed or wrote** (read and untouched, its own reword,
+  or 1 if it planted it); an owner edit during the model call leaves the post untagged. Delivery records
+  it so ✅ never closes several Seeds or unseen wording.

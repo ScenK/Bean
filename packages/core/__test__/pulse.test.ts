@@ -6,7 +6,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import { appendMemories } from "../src/memory/store.js";
 import { MAIN_CONVERSATION_ID } from "../src/main-conversation.js";
-import { applyPulsePlan, getMindItem, listMindItems, resolveMindItem } from "../src/mind-store.js";
+import { applyPulsePlan, getMindItem, listMindItems, plantMindItem, resolveMindItem } from "../src/mind-store.js";
 import {
   PULSE_INTRO, loadPulseState, notePulsePosted, runProactivePulse, updatePulseState,
   type PulseDeps,
@@ -268,6 +268,26 @@ describe("runProactivePulse — when to post", () => {
     const unknown = await runProactivePulse(deps({ now: () => at(27, 16), chat: reply({ seeds: [], resolve: [], post: "Hi.", seedKey: "made-up" }) }));
     expect(unknown.post).toContain("Hi.");
     expect(unknown.seed).toBeUndefined();
+  });
+
+  it("a seed the owner rewords during the model call gets no tag — the post showed the old wording (#1282)", async () => {
+    applyPulsePlan(file, { upserts: [{ topicKey: "bill", text: "Power bill" }], resolve: [] }, at(26, 10));
+    const id = listMindItems(file)[0]!.id;
+    const chat: Chat = vi.fn(async () => {
+      plantMindItem(file, { topicKey: "bill", text: "Power bill — paid already?" }, at(27, 10));
+      return { content: JSON.stringify({ seeds: [], resolve: [], post: "Your power bill is due.", seedKey: "bill" }), toolCalls: [] };
+    });
+    const r = await runProactivePulse(deps({ chat }));
+    expect(r.post).toContain("Your power bill is due.");
+    expect(getMindItem(file, id)?.version).toBe(2);
+    expect(r.seed).toBeUndefined();
+  });
+
+  it("an untouched seed the pass was shown is tagged at the version it read", async () => {
+    applyPulsePlan(file, { upserts: [{ topicKey: "bill", text: "Power bill" }], resolve: [] }, at(26, 10));
+    const seed = listMindItems(file)[0]!;
+    const r = await runProactivePulse(deps({ chat: reply({ seeds: [], resolve: [], post: "Bill due.", seedKey: "bill" }) }));
+    expect(r.seed).toEqual({ seedId: seed.id, seedVersion: seed.version });
   });
 
   it("never silently steps down the owner's chosen proactivity level across unanswered check-ins", async () => {

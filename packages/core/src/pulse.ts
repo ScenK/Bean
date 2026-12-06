@@ -415,11 +415,19 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     const post = reply.post.trim().slice(0, POST_MAX);
     result.post = state.introduced ? post : `${PULSE_INTRO}\n\n${post}`;
     if (morning) result.includesMorningSchedule = true;
-    // Looked up after the commit, so a seed this pass just planted or reworded carries its new version.
+    // Only a wording this pass showed or wrote: the version it read (untouched), the one its own reword
+    // made, or 1 for a seed it planted. A seed the owner changed meanwhile carries no tag, so ✅ never
+    // closes wording the post didn't show.
     const one = str(reply.seedKey)
       ? listMindItems(file).find((s) => s.status === "active" && s.topicKey === (reply.seedKey as string).trim())
       : undefined;
-    if (one) result.seed = { seedId: one.id, seedVersion: one.version };
+    const shown = one ? active.get(one.id) : undefined;
+    const expected = !one ? undefined
+      : result.outcome.added.includes(one.id) ? 1
+      : shown && result.outcome.updated.includes(one.id) ? shown.version + 1
+      : shown && !result.outcome.conflicts.includes(one.id) ? shown.version
+      : undefined;
+    if (one && one.version === expected) result.seed = { seedId: one.id, seedVersion: one.version };
   }
   return result;
 }
