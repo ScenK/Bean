@@ -20,7 +20,7 @@ import { addressedToBot } from "./addressing.js";
 import { teamsDestinationRecorder, type TeamsChannelData } from "./destinations.js";
 import { startDevtunnel } from "./devtunnel.js";
 import { downloadImages, mayDownloadImages } from "./images.js";
-import { bareChannelId, capturePlace, messageLink, cardActionOf, isDirect, placeOf, proactiveEffects, refFor, refScope, sproutSinkRefusal } from "./proactive.js";
+import { bareChannelId, capturePlace, messageLink, cardActionOf, isDirect, placeOf, proactiveEffects, quoteMessageIdFor, refFor, refScope, sproutSinkRefusal } from "./proactive.js";
 import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
 import { createTeamsApp } from "./teams-app.js";
@@ -187,11 +187,12 @@ function scopeOf(a: IMessageActivity): string | undefined {
 }
 
 /** Effects bound to the incoming turn's conversation, all posted on its own service URL (never
- * `ctx.send`/`ctx.reply`, which would target the reply to a `/` pick — see proactiveEffects). */
+ * `ctx.send`/`ctx.reply`, which would target the reply to a `/` pick — see proactiveEffects).
+ * In a group or meeting chat `reply` quotes the triggering message (quoteMessageIdFor). */
 function effectsFor(a: IMessageActivity): BotEffects {
   const ref = refOf(a);
   void rememberConversation(ref);
-  return proactiveEffects(ref, activitiesFor);
+  return proactiveEffects(ref, activitiesFor, quoteMessageIdFor(a));
 }
 
 async function onMessage(ctx: IActivityContext<IMessageActivity>): Promise<void> {

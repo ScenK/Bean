@@ -1,4 +1,5 @@
 import type { BotEffects, CardAction, ConversationPlace } from "@bean/core";
+import { MessageActivity } from "@microsoft/teams.api";
 import { teamsText } from "./teams-text.js";
 import { sendTo, updateIn, type ActivitiesFor, type OutboundActivity, type RefActivity, type TeamsConversationRef } from "./teams-transport.js";
 
@@ -82,6 +83,16 @@ export function refScope(ref: TeamsConversationRef): string | undefined {
   return c.conversationType === "channel" ? bareChannelId(c.id) : c.id;
 }
 
+/** The triggering message to quote on Bean's turn reply (#1273), or undefined. Only a shared flat
+ * chat (`groupChat`: group and meeting chats) needs the anchor — a channel threads replies already
+ * and a DM has one asker. Never a card submit or a targeted `/` pick, and only a real (numeric,
+ * non-zero) Teams message id, so no malformed `quotedReply` entity goes out. */
+export function quoteMessageIdFor(a: RefActivity & { value?: unknown }): string | undefined {
+  if (a.conversation.conversationType !== "groupChat" || a.recipient.isTargeted === true) return undefined;
+  if ((a.value as { beanAction?: unknown } | undefined)?.beanAction) return undefined;
+  return a.id && /^\d+$/.test(a.id) && !/^0+$/.test(a.id) ? a.id : undefined;
+}
+
 /** A card submit's CardAction. Teams merges every `Input.*` into the submit, so only these value
  * fields are copied (an unlisted field never reaches core); `direct` is the real-DM flag (#689). */
 export function cardActionOf(a: RefActivity, value: Record<string, string | undefined>): CardAction {
@@ -106,7 +117,7 @@ export function cardActionOf(a: RefActivity, value: Record<string, string | unde
  * and whatever streams in after the triggering turn ends. Never the SDK's `ctx.send`/`ctx.reply`:
  * those auto-target the reply when the inbound message was targeted (a `/` pick), and Bean's replies
  * stay public. Every send rejects on an HTTP failure (the outbox retries on that). */
-export function proactiveEffects(ref: TeamsConversationRef, activitiesFor: ActivitiesFor): BotEffects {
+export function proactiveEffects(ref: TeamsConversationRef, activitiesFor: ActivitiesFor, quoteId?: string): BotEffects {
   const send = (activity: OutboundActivity): Promise<string> => sendTo(ref, activitiesFor, activity);
   const update = (id: string, activity: OutboundActivity): Promise<void> => updateIn(ref, activitiesFor, id, activity);
   const card = (content: object): OutboundActivity => ({
@@ -114,8 +125,15 @@ export function proactiveEffects(ref: TeamsConversationRef, activitiesFor: Activ
     attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content }],
   });
   const text = (t: string): OutboundActivity => ({ type: "message", text: teamsText(t) });
+  // teamsText first, so its newline doubling never touches the `<quoted .../>` placeholder.
+  const quoted = (t: string): OutboundActivity => {
+    const m = new MessageActivity(teamsText(t)).prependQuote(quoteId!);
+    return { type: "message", text: m.text, entities: m.entities as OutboundActivity["entities"] };
+  };
   return {
-    reply: async (t) => { await send(text(t)); },
+    // Only the turn's own reply quotes its trigger (`quoteId`, see quoteMessageIdFor); core keeps the
+    // plain text in history.
+    reply: async (t) => { await send(quoteId ? quoted(t) : text(t)); },
     post: async (t) => { await send(text(t)); },
     postCard: (c) => send(card(c)),
     updateCard: (id, c) => update(id, card(c)),
