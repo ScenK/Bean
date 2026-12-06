@@ -49,3 +49,10 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   stripped; outbound names → `TEAMS_REACTION` (😂 = `cwl`, not `laugh` 😆). Never guess an ID from the glyph. Recorded: `proactiveEffects`' `onReply` (reply/post — never
   `postHere`, which carries notices), chime-ins via `postChimeIn`, outbox posts via `outboxBeanMessage`.
   Every Bean reaction goes through `emojiReactor` (one 5 s try, warns, never throws).
+- **Desktop (#1286)**: `chatReact` (core channel, in `REMOTE_OPS`) → `host/src/chat-react.ts` → `dispatchReaction` as
+  the owner (`OWNER_SUBJECT`). A desktop message id is its **main-log turn key**: `post:<id>` for a Home post (bound
+  by `insertHomePost` with the Pulse post's one Seed — same key as its DM copies), `desktop:<turnId>:reply` for Bean's
+  Home reply (bound as `reply` only once the main log holds it as an assistant turn). Home vs task chat and incognito
+  come from the mount (chat sessions), never the request. Task chats (no core history) and Home before the cutover:
+  🧠/🌱 only. Incognito: ✅ only. `removed` (the 👍❤️👎 toggle-off) changes nothing on the core. Desktop 🧠 is a
+  private owner save via `makeAmbientCapture` with a channel-less chatter (memory switch always off).

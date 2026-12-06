@@ -8,6 +8,7 @@ import { saveDesktopChat, type DesktopChatInput } from "./desktop-chats.js";
 import { insertTurn } from "./chatops/conversation.js";
 import { MAIN_CONVERSATION_ID, postTurnKey } from "./main-conversation.js";
 import { postTurn } from "./prompt.js";
+import { recordBeanMessage } from "./chatops/bean-messages.js";
 
 export interface HomePost {
   id: string;
@@ -54,9 +55,11 @@ export const homePostTurn = (kind: HomePostKind, sprout: string, body: string): 
   kind === "pulse" ? { role: "assistant", content: body } : { role: "user", content: postTurn({ sprout, text: body }) };
 
 /** Adds one pending post (`ttlMinutes` = expires that long after now) and drops the oldest
- * undrained rows past HOME_PENDING_CAP. Returns the post id. */
+ * undrained rows past HOME_PENDING_CAP. Returns the post id. The post is bound in `bean_messages`
+ * as desktop `post:<id>` (#1286) — the same key as its main-log turn and its DM copies — with a
+ * Pulse post's one Seed (`seed`), so a desktop reaction knows what it is. */
 export function insertHomePost(
-  file: string, p: { sprout: string; body: string; ttlMinutes?: number; kind?: HomePostKind },
+  file: string, p: { sprout: string; body: string; ttlMinutes?: number; kind?: HomePostKind; seed?: { seedId: string; seedVersion: number } },
   newId: () => string = randomUUID, now: () => Date = () => new Date(),
 ): string {
   const id = newId();
@@ -77,6 +80,14 @@ export function insertHomePost(
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;
+  }
+  try {
+    recordBeanMessage(file, "desktop", [postTurnKey(id)], p.kind === "pulse"
+      ? { kind: "pulse", ...(p.seed ? { ref: p.seed.seedId, version: p.seed.seedVersion } : {}) }
+      : { kind: "sprout" }, at);
+  } catch (err) {
+    // The post is in; without its binding a reaction on it is just ignored.
+    console.error("bean: home post binding failed:", err instanceof Error ? err.message : String(err));
   }
   return id;
 }

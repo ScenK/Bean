@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ConversationStore, MAIN_CONVERSATION_ID, OWNER_SUBJECT, dbFile, getMindItem, insertHomePost, lookupBeanMessage, plantMindItem,
+} from "@bean/core";
+import { buildChatReact, type ChatReactDeps } from "../src/chat-react.js";
+import { buildChatThreadHandlers } from "../src/chat.js";
+import { createChatSessions } from "../src/chat-sessions.js";
+
+let dir: string;
+let file: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "bean-chat-react-"));
+  file = dbFile(dir);
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const HOME = { main: true, incognito: false };
+const TASK = { main: false, incognito: false };
+
+function setup(over: Partial<ChatReactDeps> = {}) {
+  const log = new ConversationStore(file);
+  const remember = vi.fn<NonNullable<ChatReactDeps["remember"]>>(async () => "saved");
+  const plantSeed = vi.fn<NonNullable<ChatReactDeps["plantSeed"]>>(async (s) => plantMindItem(file, s));
+  const react = buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => log, remember, plantSeed, ...over });
+  return { log, remember, plantSeed, react };
+}
+const lines = (log: ConversationStore): string[] => log.history(MAIN_CONVERSATION_ID).map((t) => t.content);
+
+describe("chatReact (#1286)", () => {
+  test("rejects a malformed request before anything runs", async () => {
+    const { react, remember } = setup();
+    for (const bad of [null, "🧠", { messageId: "", emoji: "🧠", text: "x" }, { messageId: "m", emoji: "🧠" },
+      { messageId: "m", emoji: "🧠", text: "x", removed: "yes" }, { messageId: "m".repeat(201), emoji: "🧠", text: "x" }]) {
+      await expect(react(HOME, bad)).rejects.toThrow(/malformed/);
+    }
+    expect(remember).not.toHaveBeenCalled();
+  });
+
+  test("👍 on Bean's Home reply: bound from the main log, one framed line, a replay adds none; toggling off does nothing", async () => {
+    const { react, log } = setup();
+    log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: "Dentist at 3." }, { turnKey: "desktop:t1:reply" });
+    const req = { messageId: "desktop:t1:reply", emoji: "👍", text: "Dentist at 3." };
+    expect(await react(HOME, req)).toEqual({ verb: "feedback", done: true });
+    expect(await react(HOME, req)).toEqual({ verb: "feedback", done: true });
+    expect(lookupBeanMessage(file, "desktop", "desktop:t1:reply")).toEqual({ kind: "reply" });
+    expect(lines(log)).toEqual(["Dentist at 3.", '[reaction: 👍 from the owner on "Dentist at 3."]']);
+    expect(await react(HOME, { ...req, removed: true })).toEqual({ ignored: "removed" });
+    expect(lines(log)).toHaveLength(2);
+  });
+
+  test("👍 on a message the log doesn't hold as Bean's (a user turn, an unknown id) does nothing", async () => {
+    const { react, log } = setup();
+    log.append(MAIN_CONVERSATION_ID, { role: "user", content: "hi" }, { turnKey: "desktop:t1" });
+    expect(await react(HOME, { messageId: "desktop:t1", emoji: "👍", text: "hi" })).toEqual({ ignored: "no-verb" });
+    expect(await react(HOME, { messageId: "desktop:nope:reply", emoji: "❤️", text: "x" })).toEqual({ ignored: "no-verb" });
+    expect(lookupBeanMessage(file, "desktop", "desktop:t1")).toBeUndefined();
+  });
+
+  test("✅ on a single-Seed Home post crosses that Seed off at the shown version, once", async () => {
+    const { react } = setup();
+    const out = plantMindItem(file, { topicKey: "dentist", text: "Dentist follow-up" });
+    const seed = "added" in out ? out.added : undefined;
+    const id = insertHomePost(file, { sprout: "Pip", body: "Dentist?", kind: "pulse", seed: { seedId: seed!.id, seedVersion: seed!.version } });
+    const req = { messageId: `post:${id}`, emoji: "✅", text: "Dentist?" };
+    expect(await react(HOME, req)).toEqual({ verb: "resolve", done: true });
+    expect(getMindItem(file, seed!.id)?.status).toBe("done");
+    expect(await react(HOME, req)).toEqual({ ignored: "replay" });
+  });
+
+  test("✅ on a multi-Seed or sprout post, or one whose Seed changed since, does nothing", async () => {
+    const { react } = setup();
+    const out = plantMindItem(file, { topicKey: "dentist", text: "Dentist follow-up" });
+    const seed = "added" in out ? out.added : undefined;
+    const stale = insertHomePost(file, { sprout: "Pip", body: "a", kind: "pulse", seed: { seedId: seed!.id, seedVersion: seed!.version + 1 } });
+    const none = insertHomePost(file, { sprout: "Pip", body: "b", kind: "pulse" });
+    const sprout = insertHomePost(file, { sprout: "Digest", body: "c" });
+    expect(lookupBeanMessage(file, "desktop", `post:${sprout}`)).toEqual({ kind: "sprout" });
+    expect(await react(HOME, { messageId: `post:${stale}`, emoji: "✅", text: "a" })).toEqual({ verb: "resolve", done: false });
+    expect(await react(HOME, { messageId: `post:${none}`, emoji: "✅", text: "b" })).toEqual({ ignored: "no-verb" });
+    expect(await react(HOME, { messageId: `post:${sprout}`, emoji: "✅", text: "c" })).toEqual({ ignored: "no-verb" });
+    expect(getMindItem(file, seed!.id)?.status).toBe("active");
+  });
+
+  test("🧠 saves privately to the owner; 🌱 plants a Seed from the text", async () => {
+    const { react, remember, plantSeed } = setup();
+    expect(await react(TASK, { messageId: "r1", emoji: "🧠", text: "Lunch is Thai on Friday." })).toEqual({ verb: "remember", done: true });
+    expect(remember).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: "desktop", text: "Lunch is Thai on Friday.", author: { name: "Pip" },
+      subject: { id: OWNER_SUBJECT, dedupe: [OWNER_SUBJECT, OWNER_SUBJECT] },
+    }));
+    expect(remember.mock.calls[0]![0].scopeId).toBeUndefined();
+    expect(await react(HOME, { messageId: "post:p1", emoji: "🌱", text: "Renew the passport" })).toEqual({ verb: "plant", done: true });
+    expect(plantSeed).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Renew the passport") }));
+  });
+
+  test("a task chat has no history on the core: 👍/✅ there do nothing", async () => {
+    const { react, log } = setup();
+    const id = insertHomePost(file, { sprout: "Pip", body: "x", kind: "pulse" });
+    expect(await react(TASK, { messageId: `post:${id}`, emoji: "👍", text: "x" })).toEqual({ ignored: "no-verb" });
+    expect(await react(TASK, { messageId: `post:${id}`, emoji: "✅", text: "x" })).toEqual({ ignored: "no-verb" });
+    expect(lines(log)).toEqual([]);
+  });
+
+  test("incognito: no memory, Seed or history line", async () => {
+    const { react, remember, plantSeed, log } = setup();
+    log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: "ok" }, { turnKey: "desktop:t1:reply" });
+    const off = { main: true, incognito: true };
+    for (const emoji of ["🧠", "🌱", "👍", "❤️", "👎"]) {
+      expect(await react(off, { messageId: "desktop:t1:reply", emoji, text: "ok" }), emoji).toEqual({ ignored: "forbidden" });
+    }
+    expect(remember).not.toHaveBeenCalled();
+    expect(plantSeed).not.toHaveBeenCalled();
+    expect(lines(log)).toEqual(["ok"]);
+  });
+
+  test("before the main-log cutover Home behaves like a task chat", async () => {
+    const { react } = setup({ mainLog: () => undefined });
+    expect(await react(HOME, { messageId: "desktop:t1:reply", emoji: "👍", text: "x" })).toEqual({ ignored: "no-verb" });
+  });
+});
+
+describe("chat sessions' react (#1286)", () => {
+  const CLIENT = 1;
+  const A = "a0000000-0000-4000-8000-000000000001";
+  test("mount-checked, and the chat's own 🕶 decides — never the request", async () => {
+    const incognito = new Set<string>();
+    const react = vi.fn(async () => ({ ignored: "forbidden" as const }));
+    const sessions = createChatSessions({
+      isChatClient: (c) => c === CLIENT,
+      chat: (async () => ({ reply: "ok" })) as never,
+      memory: { release: vi.fn(), isIncognito: (k: string) => incognito.has(k), setIncognito: (k: string, on: boolean) => { if (on) incognito.add(k); } } as never,
+      threads: buildChatThreadHandlers({
+        dbFile: file, saveDesktopChat: () => "t", getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
+        starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
+        renameDesktopChatGroup: () => [], listDesktopChats: () => [],
+      }),
+      delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
+      push: vi.fn(),
+      react,
+    });
+    const req = { messageId: "m", emoji: "🧠", text: "x", incognito: false };
+    expect(() => sessions.react(CLIENT, A, req)).toThrow();
+    sessions.attach(CLIENT, A);
+    sessions.incognito(CLIENT, A, true);
+    await sessions.react(CLIENT, A, req);
+    expect(react).toHaveBeenCalledWith({ main: false, incognito: true }, req);
+  });
+});

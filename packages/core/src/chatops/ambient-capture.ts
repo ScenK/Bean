@@ -38,7 +38,8 @@ export interface CaptureFx {
 }
 
 export interface AmbientCaptureDeps {
-  chatter: Chatter;
+  /** Only its memory switch and source prefix: the desktop's 🧠 (#1286) never passes a channel. */
+  chatter: Pick<Chatter, "memoryOn" | "claimMemoryNotice"> & { readonly surface: string };
   chat: ConverseDeps["chat"];
   model: string;
   roleOf: (s: Speaker) => Role;

@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted } from "./chat.js";
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
+import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
 import type { createLiveTasks, LiveOwner } from "./live-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
@@ -50,6 +51,8 @@ export interface ChatSessionsDeps {
   sproutOutcomes?: (thread: string) => SproutOutcome[];
   /** Epoch ms, for the task grants' idle clock (tests). */
   now?: () => number;
+  /** A reaction on a message in a chat (#1286, `buildChatReact`). Absent = refused. */
+  react?: ReturnType<typeof buildChatReact>;
 }
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
@@ -344,6 +347,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       try { deps.threads.setIncognito(k, on === true); } catch (err) { console.error("chat history delete failed:", err); }
     },
     threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }) => deps.threads.save(key(client, mountId), req, opts),
+    /** A reaction on one of this chat's messages (#1286): Home vs task chat and its 🕶 decided here, per mount. */
+    react: (client: ClientId, mountId: unknown, req: unknown) => {
+      const k = key(client, mountId);
+      if (!deps.react) throw new Error("Reactions aren't available here.");
+      return deps.react({ main: deps.threads.isMain(k), incognito: deps.memory.isIncognito(k) }, req);
+    },
     /** Home's owner-DM rows past its cursor (#1000); refused for any chat but Home on the main log. */
     mainSince: (client: ClientId, mountId: unknown, cursor: unknown) => deps.threads.mainSince(key(client, mountId), cursor),
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
