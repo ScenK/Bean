@@ -170,5 +170,52 @@ describe("chat sessions' react (#1286)", () => {
     expect(chat.offRecord()).toBe(true);
     sessions.incognito(CLIENT, A, false);
     expect(chat.offRecord()).toBe(false); // read live, not a snapshot
+    // 🕶 on, then the chat closes while 🧠 is still extracting: release drops the 🕶 state, the save stays off.
+    sessions.incognito(CLIENT, A, true);
+    sessions.release(CLIENT, A);
+    incognito.clear();
+    expect(chat.offRecord()).toBe(true);
+  });
+});
+
+describe("🧠 when the chat closes mid-extraction (#1286)", () => {
+  const CLIENT = 1;
+  const A = "a0000000-0000-4000-8000-000000000002";
+  test("🕶 on, then release while the save awaits the model: the insert-time check reads off the record", async () => {
+    const incognito = new Set<string>();
+    let finish!: () => void;
+    const extracted = new Promise<void>((r) => { finish = r; });
+    const saved: string[] = [];
+    // Stands in for AmbientCapture.remember: the model call, then the off-record re-check before the insert.
+    const remember: NonNullable<ChatReactDeps["remember"]> = async (m) => {
+      await extracted;
+      if (m.offRecord?.()) return "off";
+      saved.push(m.text);
+      return "saved";
+    };
+    const sessions = createChatSessions({
+      isChatClient: (c) => c === CLIENT,
+      chat: (async () => ({ reply: "ok" })) as never,
+      // Like the real memory handlers: release drops the chat's 🕶 state.
+      memory: { release: (k: string) => { incognito.delete(k); }, isIncognito: (k: string) => incognito.has(k),
+        setIncognito: (k: string, on: boolean) => { if (on) incognito.add(k); else incognito.delete(k); } } as never,
+      threads: buildChatThreadHandlers({
+        dbFile: file, saveDesktopChat: () => "t", getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
+        starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
+        renameDesktopChatGroup: () => [], listDesktopChats: () => [],
+      }),
+      delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
+      push: vi.fn(),
+      react: buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => undefined, remember }),
+    });
+    sessions.attach(CLIENT, A);
+    const pending = sessions.react(CLIENT, A, { messageId: "r1", emoji: "🧠", text: "secret" });
+    sessions.incognito(CLIENT, A, true);
+    sessions.release(CLIENT, A);
+    expect(incognito.size).toBe(0); // the 🕶 state is gone with the chat
+    finish();
+    expect(await pending).toEqual({ verb: "remember", done: false });
+    expect(saved).toEqual([]);
   });
 });

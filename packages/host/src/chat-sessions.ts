@@ -347,11 +347,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       try { deps.threads.setIncognito(k, on === true); } catch (err) { console.error("chat history delete failed:", err); }
     },
     threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }) => deps.threads.save(key(client, mountId), req, opts),
-    /** A reaction on one of this chat's messages (#1286): Home vs task chat and its 🕶 decided here, per mount. */
+    /** A reaction on one of this chat's messages (#1286): Home vs task chat and its 🕶 decided here, per mount.
+     * Read live; a chat released mid-save counts as off the record, since release drops its 🕶 state. */
     react: (client: ClientId, mountId: unknown, req: unknown) => {
       const k = key(client, mountId);
       if (!deps.react) throw new Error("Reactions aren't available here.");
-      return deps.react({ main: deps.threads.isMain(k), offRecord: () => deps.memory.isIncognito(k) }, req);
+      return deps.react({ main: deps.threads.isMain(k), offRecord: () => mounts.holder(k) === undefined || deps.memory.isIncognito(k) }, req);
     },
     /** Home's owner-DM rows past its cursor (#1000); refused for any chat but Home on the main log. */
     mainSince: (client: ClientId, mountId: unknown, cursor: unknown) => deps.threads.mainSince(key(client, mountId), cursor),
