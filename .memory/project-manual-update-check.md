@@ -27,7 +27,12 @@ its release codesignature when `codesign --verify` passes (ad-hoc re-sign only a
 so macOS privacy grants survive the update — that's codesigning for AMFI/TCC, not a
 substitute for the EdDSA check.
 
-**Install mechanism:** `installAndRelaunch` (`packages/app/src/updater.ts`) does the same
+**Windows (#1279):** same check/verify flow on the NSIS installer (`checkForUpdate(..., "win32")`);
+install hands off to the installer instead of swapping a bundle — see
+[convention-windows-shell.md](convention-windows-shell.md). Downloads are bounded on both
+platforms: HTTPS only, a timeout, and byte caps (metadata 1 MB, `.sig` 4 KB, asset 300 MB).
+
+**Install mechanism (macOS):** `installAndRelaunch` (`packages/app/src/updater.ts`) does the same
 rename-dance Sparkle/Squirrel use — current `Bean.app` → `.old`, extracted bundle → the live
 path (EXDEV falls back to a recursive copy), roll back on failure — then `app.relaunch();
 app.exit()`. Before the backup rename it clears any pre-existing `.old` by renaming it aside

@@ -140,13 +140,13 @@ export interface UpdateHandlerDeps {
   // `electron dist/main.js` (no packaged .app) — see .memory and the design spec's dev-build gate.
   isPackaged: boolean;
   checkAndDownloadUpdate: (currentVersion: string) => Promise<UpdateCheckOutcome>;
-  installUpdate: (extractedAppPath: string) => Promise<void>;
+  installUpdate: (stagedUpdatePath: string) => Promise<void>;
   pendingUpdateStore: ReturnType<typeof buildPendingUpdateStore>;
   openReleasesPage: () => void;
   // Removes a previously-downloaded, not-yet-installed update's temp dir when a later check
   // supersedes it with a new one — otherwise each repeated "Check for Updates" orphans the
-  // prior ~125MB extracted bundle forever. See updater.ts's cleanupExtractedBundle.
-  cleanupExtractedBundle: (extractedAppPath: string) => Promise<void>;
+  // prior download (~125MB bundle or installer) forever. See updater.ts's cleanupStagedUpdate.
+  cleanupStagedUpdate: (stagedUpdatePath: string) => Promise<void>;
 }
 
 const DEV_BUILD_MESSAGE = "Updates aren't available in a dev build.";
@@ -157,12 +157,12 @@ export function buildUpdateHandlers(deps: UpdateHandlerDeps) {
       if (!deps.isPackaged) return { status: "error", message: DEV_BUILD_MESSAGE };
       const outcome = await deps.checkAndDownloadUpdate(deps.currentVersion);
       if (outcome.result.status === "available") {
-        if (outcome.extractedAppPath) {
+        if (outcome.stagedUpdatePath) {
           const previous = deps.pendingUpdateStore.get();
-          if (previous && previous !== outcome.extractedAppPath) {
-            await deps.cleanupExtractedBundle(previous);
+          if (previous && previous !== outcome.stagedUpdatePath) {
+            await deps.cleanupStagedUpdate(previous);
           }
-          deps.pendingUpdateStore.set(outcome.extractedAppPath);
+          deps.pendingUpdateStore.set(outcome.stagedUpdatePath);
         }
         return { status: "available", version: outcome.result.version, notes: outcome.result.notes };
       }
@@ -170,10 +170,10 @@ export function buildUpdateHandlers(deps: UpdateHandlerDeps) {
     },
     install: async (): Promise<InstallUpdateResult | undefined> => {
       if (!deps.isPackaged) return { status: "error", message: DEV_BUILD_MESSAGE };
-      const extractedAppPath = deps.pendingUpdateStore.get();
-      if (!extractedAppPath) return { status: "error", message: "No update is ready to install — check for updates again." };
+      const stagedUpdatePath = deps.pendingUpdateStore.get();
+      if (!stagedUpdatePath) return { status: "error", message: "No update is ready to install — check for updates again." };
       try {
-        await deps.installUpdate(extractedAppPath);
+        await deps.installUpdate(stagedUpdatePath);
         return undefined; // unreachable in practice: installUpdate exits the process on success
       } catch (err) {
         return { status: "error", message: err instanceof Error ? err.message : String(err) };

@@ -13,7 +13,7 @@ export interface GithubReleaseInfo {
 
 export type UpdateCheckResult =
   | { status: "up-to-date" }
-  | { status: "available"; version: string; notes: string; zipUrl: string; sigUrl: string }
+  | { status: "available"; version: string; notes: string; assetUrl: string; sigUrl: string }
   | { status: "error"; message: string };
 
 /** Compares two "vX.Y.Z"/"X.Y.Z" version strings. Positive when `a` is newer than `b`. */
@@ -29,23 +29,34 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** Decides whether `release` is newer than `currentVersion` and picks the arm64 mac zip +
- * its signature sidecar. Pure — takes an already-fetched release payload, no network IO. */
-export function checkForUpdate(currentVersion: string, release: GithubReleaseInfo): UpdateCheckResult {
+/** The desktop shell an update is for: the macOS arm64 zip or the Windows NSIS installer. */
+export type UpdateTarget = "darwin" | "win32";
+
+/** Decides whether `release` is newer than `currentVersion` and picks the `target`'s asset (the
+ * arm64 mac zip, or the exact versioned Windows installer) + its signature sidecar. Pure — takes
+ * an already-fetched release payload, no network IO. */
+export function checkForUpdate(currentVersion: string, release: GithubReleaseInfo, target: UpdateTarget = "darwin"): UpdateCheckResult {
   const latestVersion = release.tagName.replace(/^v/, "");
   if (compareVersions(latestVersion, currentVersion) <= 0) return { status: "up-to-date" };
 
-  const zipAsset = release.assets.find((a) => a.name.endsWith("-arm64-mac.zip"));
-  if (!zipAsset) return { status: "error", message: `Release ${release.tagName} has no arm64 mac zip asset.` };
-
-  const sigAsset = release.assets.find((a) => a.name === `${zipAsset.name}.sig`);
-  if (!sigAsset) return { status: "error", message: `Release ${release.tagName} is missing its update signature.` };
+  // electron-builder names it "Bean Setup <ver>.exe"; GitHub's upload turns the spaces into dots.
+  const winNames = [`Bean.Setup.${latestVersion}.exe`, `Bean Setup ${latestVersion}.exe`];
+  const asset = target === "win32"
+    ? release.assets.find((a) => winNames.includes(a.name))
+    : release.assets.find((a) => a.name.endsWith("-arm64-mac.zip"));
+  const sigAsset = asset && release.assets.find((a) => a.name === `${asset.name}.sig`);
+  if (!asset || !sigAsset) {
+    // The Windows workflow uploads after the macOS one may already have published the release.
+    if (target === "win32") return { status: "error", message: `Windows installer isn't published for v${latestVersion} yet — try again in a few minutes.` };
+    if (!asset) return { status: "error", message: `Release ${release.tagName} has no arm64 mac zip asset.` };
+    return { status: "error", message: `Release ${release.tagName} is missing its update signature.` };
+  }
 
   return {
     status: "available",
     version: latestVersion,
     notes: release.body,
-    zipUrl: zipAsset.browserDownloadUrl,
+    assetUrl: asset.browserDownloadUrl,
     sigUrl: sigAsset.browserDownloadUrl,
   };
 }

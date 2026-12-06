@@ -38,7 +38,7 @@ test("checkForUpdate reports the zip+sig asset URLs when a newer release exists"
     status: "available",
     version: "0.8.13",
     notes: "## What's Changed\n* fix: something",
-    zipUrl: "https://example.com/zip",
+    assetUrl: "https://example.com/zip",
     sigUrl: "https://example.com/sig",
   });
 });
@@ -49,7 +49,7 @@ test("checkForUpdate ignores the bean-core tarball attached to the same release"
     { name: "bean-core-0.8.13.tar.gz", browserDownloadUrl: "https://example.com/core" },
     { name: "bean-core-0.8.13.tar.gz.sig", browserDownloadUrl: "https://example.com/core-sig" },
   );
-  expect(checkForUpdate("0.8.12", r)).toMatchObject({ zipUrl: "https://example.com/zip", sigUrl: "https://example.com/sig" });
+  expect(checkForUpdate("0.8.12", r)).toMatchObject({ assetUrl: "https://example.com/zip", sigUrl: "https://example.com/sig" });
 });
 
 test("checkForUpdate errors when the release has no arm64 mac zip asset", () => {
@@ -58,6 +58,47 @@ test("checkForUpdate errors when the release has no arm64 mac zip asset", () => 
     status: "error",
     message: "Release v0.8.13 has no arm64 mac zip asset.",
   });
+});
+
+function winRelease(assets: { name: string; browserDownloadUrl: string }[]): GithubReleaseInfo {
+  return release({ assets: [...release().assets, ...assets] });
+}
+
+test("checkForUpdate on win32 picks the exact versioned installer + sig out of a mixed release", () => {
+  const r = winRelease([
+    { name: "Bean.Setup.0.8.12.exe", browserDownloadUrl: "https://example.com/old-exe" },
+    { name: "Bean.Setup.0.8.13.exe", browserDownloadUrl: "https://example.com/exe" },
+    { name: "Bean.Setup.0.8.13.exe.sig", browserDownloadUrl: "https://example.com/exe-sig" },
+    { name: "bean-core-0.8.13.tar.gz", browserDownloadUrl: "https://example.com/core" },
+  ]);
+  expect(checkForUpdate("0.8.12", r, "win32")).toEqual({
+    status: "available", version: "0.8.13", notes: "## What's Changed\n* fix: something",
+    assetUrl: "https://example.com/exe", sigUrl: "https://example.com/exe-sig",
+  });
+  // The mac default still ignores the installer.
+  expect(checkForUpdate("0.8.12", r)).toMatchObject({ assetUrl: "https://example.com/zip" });
+});
+
+test("checkForUpdate on win32 accepts electron-builder's un-normalized spaced name", () => {
+  const r = winRelease([
+    { name: "Bean Setup 0.8.13.exe", browserDownloadUrl: "https://example.com/exe" },
+    { name: "Bean Setup 0.8.13.exe.sig", browserDownloadUrl: "https://example.com/exe-sig" },
+  ]);
+  expect(checkForUpdate("0.8.12", r, "win32")).toMatchObject({ assetUrl: "https://example.com/exe", sigUrl: "https://example.com/exe-sig" });
+});
+
+test("checkForUpdate on win32 says the installer isn't published yet when the .exe or its .sig is missing", () => {
+  const message = "Windows installer isn't published for v0.8.13 yet — try again in a few minutes.";
+  expect(checkForUpdate("0.8.12", release(), "win32")).toEqual({ status: "error", message });
+  const noSig = winRelease([{ name: "Bean.Setup.0.8.13.exe", browserDownloadUrl: "https://example.com/exe" }]);
+  expect(checkForUpdate("0.8.12", noSig, "win32")).toEqual({ status: "error", message });
+  // Another version's installer never stands in.
+  const wrongVersion = winRelease([
+    { name: "Bean.Setup.0.8.12.exe", browserDownloadUrl: "https://example.com/exe" },
+    { name: "Bean.Setup.0.8.12.exe.sig", browserDownloadUrl: "https://example.com/exe-sig" },
+  ]);
+  expect(checkForUpdate("0.8.11", wrongVersion, "win32")).toEqual({ status: "error", message });
+  expect(checkForUpdate("0.8.13", release(), "win32")).toEqual({ status: "up-to-date" });
 });
 
 test("checkForUpdate errors when the zip has no matching .sig asset", () => {
