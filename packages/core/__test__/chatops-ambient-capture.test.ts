@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { makeChatter } from "../src/chatops/chatter.js";
 import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, type AmbientLine } from "../src/chatops/ambient-capture.js";
 import type { Role } from "../src/chatops/roles.js";
@@ -230,4 +230,43 @@ test("live steering (#861) shares the scope's daily call cap and obeys `memory o
   expect(h.posts).toEqual([]); // no one-time notice from a steer
   for (let i = 2; i < CAPTURE_DAILY_CALLS + 3; i++) await steer();
   expect(h.chat).toHaveBeenCalledTimes(CAPTURE_DAILY_CALLS);
+});
+
+describe("🧠 reaction remember (#1282)", () => {
+  const msg = { conversationId: "c", text: "Mia's team deploys on Tuesdays", author: { name: "Mia" } };
+
+  test("a channel save is shared under the channel's source — an explicit ask, so autoMemory off doesn't block it", async () => {
+    const h = harness(deploy);
+    h.setAuto(false);
+    expect(await h.capture.remember({ ...msg, scopeId: "s", title: "#eng" })).toBe("saved");
+    expect(h.saved).toEqual([expect.objectContaining({ text: "Mia's team deploys on Tuesdays", sourceId: "discord:s", sourceTitle: "#eng" })]);
+    expect(h.saved[0]?.subjectId).toBeUndefined();
+    expect(h.prompts[0]).toContain("[1] Mia: Mia's team deploys on Tuesdays");
+  });
+
+  test("`memory off` refuses before the model call; a DM save is private to its subject; no subject fails closed", async () => {
+    const h = harness(deploy);
+    h.chatter.setMemoryOn("s", false);
+    expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("off");
+    expect(h.chat).not.toHaveBeenCalled();
+    expect(await h.capture.remember(msg)).toBe("off");
+    expect(h.chat).not.toHaveBeenCalled();
+    expect(await h.capture.remember({ ...msg, subject: { id: "bean:owner", dedupe: ["bean:owner", "u1"] } })).toBe("saved");
+    expect(h.saved[0]).toEqual(expect.objectContaining({ subjectId: "bean:owner" }));
+    expect(h.saved[0]?.sourceId).toBeUndefined();
+  });
+
+  test("shares the channel's daily call cap", async () => {
+    const h = harness(() => []);
+    for (let i = 0; i < CAPTURE_DAILY_CALLS; i++) expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("none");
+    expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("capped");
+    expect(h.chat).toHaveBeenCalledTimes(CAPTURE_DAILY_CALLS);
+  });
+
+  test("a failed model call rejects to the caller and leaves the capture chain working", async () => {
+    const h = harness(deploy);
+    h.chat.mockRejectedValueOnce(new Error("down"));
+    await expect(h.capture.remember({ ...msg, scopeId: "s" })).rejects.toThrow("extraction model call failed");
+    expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("saved");
+  });
 });

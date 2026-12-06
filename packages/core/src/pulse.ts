@@ -134,6 +134,9 @@ export interface PulseResult {
   historyUnavailable?: true;
   /** The post carries today's schedule overview (the host records it via `markMorningBriefPosted`). */
   includesMorningSchedule?: true;
+  /** The post is about exactly one active Seed (#1282): delivery records it in `bean_messages` so a ✅
+   * reaction crosses off that Seed at this version. Absent when it covers none or several. */
+  seed?: { seedId: string; seedVersion: number };
 }
 
 export const PULSE_INTRO = "(This is me checking in on my own — I'll do it now and then. Turn it down or off any time in Settings.)";
@@ -166,6 +169,7 @@ const PULSE_SYSTEM = [
   ' "resolve":[{"id":"<seed id>","status":"done|expired"}],',
   ' "post":"<one short, warm, plain-text check-in for the owner, or null>",',
   ' "includesMorningSchedule":<true only when post includes today\'s schedule overview>,',
+  ' "seedKey":"<only when post is about exactly one seed: that seed\'s topicKey; otherwise null>",',
   ' "events":[{"key":"<the calendar item\'s stable id or a short-kebab-key>","sprout":"<source sprout name>","startedAt":"<source run startedAt>","start":"<ISO 8601 with offset>","end":"<ISO 8601 with offset>","title":"<short title>","participation":"accepted|organizer|tentative|needs-action","status":"scheduled|cancelled","context":"<optional one line: place, who, or a related seed>"}]}',
   "Rules: a seed is something the owner would want followed up (a deadline, an open question, a",
   "change worth knowing). Keep at most 10 active; prefer fewer. Reuse a seed's id instead of adding",
@@ -411,6 +415,11 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     const post = reply.post.trim().slice(0, POST_MAX);
     result.post = state.introduced ? post : `${PULSE_INTRO}\n\n${post}`;
     if (morning) result.includesMorningSchedule = true;
+    // Looked up after the commit, so a seed this pass just planted or reworded carries its new version.
+    const one = str(reply.seedKey)
+      ? listMindItems(file).find((s) => s.status === "active" && s.topicKey === (reply.seedKey as string).trim())
+      : undefined;
+    if (one) result.seed = { seedId: one.id, seedVersion: one.version };
   }
   return result;
 }

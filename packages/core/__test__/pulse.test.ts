@@ -256,6 +256,20 @@ describe("runProactivePulse — when to post", () => {
     expect((await runProactivePulse(deps({ proactivity: "medium", loadRoutineStates: async () => freshRun(11, 31), chat: post(), now: () => at(27, 11, 32) }))).post).toBe("Your passport renewal is coming up.");
   });
 
+  it("tags a post about exactly one seed with that seed's id and post-commit version; none or unknown = untagged (#1282)", async () => {
+    const one = await runProactivePulse(deps({
+      chat: reply({ seeds: [{ topicKey: "bill", text: "Power bill due Friday" }], resolve: [], post: "Your power bill is due Friday.", seedKey: "bill" }),
+    }));
+    const bill = listMindItems(file).find((s) => s.topicKey === "bill")!;
+    expect(one.seed).toEqual({ seedId: bill.id, seedVersion: bill.version });
+    const none = await runProactivePulse(deps({ now: () => at(27, 13), chat: reply({ seeds: [], resolve: [], post: "Two things today.", seedKey: null }) }));
+    expect(none.post).toBeDefined();
+    expect(none.seed).toBeUndefined();
+    const unknown = await runProactivePulse(deps({ now: () => at(27, 16), chat: reply({ seeds: [], resolve: [], post: "Hi.", seedKey: "made-up" }) }));
+    expect(unknown.post).toContain("Hi.");
+    expect(unknown.seed).toBeUndefined();
+  });
+
   it("never silently steps down the owner's chosen proactivity level across unanswered check-ins", async () => {
     for (let i = 0; i < 5; i++) notePulsePosted(file, at(27, 8 + i));
     const r = await runProactivePulse(deps({ proactivity: "high", chat: post(), now: () => at(27, 14) }));

@@ -121,6 +121,26 @@ export function cancelReminder(file: string, id: string, setBy?: string): Promis
   });
 }
 
+export const SNOOZE_DEFAULT_MS = 60 * 60_000;
+
+/** Snoozes a fired reminder (#1282, the ⏰ reaction): the same reminder — id, `text`, `setBy`,
+ * `target` kept — goes back to pending at `now + delayMs`, so it fires again where it fired before.
+ * `actor.owner` may snooze any; anyone else only one whose `setBy` is among `actor.ids`. A pending or
+ * unknown id is "missing", so a second snooze of the same post does nothing until it fires again. */
+export function snoozeReminder(
+  file: string, id: string, delayMs: number = SNOOZE_DEFAULT_MS,
+  actor: { ids: readonly string[]; owner: boolean }, now: Date = new Date(),
+): Promise<{ outcome: "snoozed"; at: string } | { outcome: "missing" | "forbidden" }> {
+  return updateReminders(file, (reminders) => {
+    const r = reminders.find((x) => x.id === id && x.firedAt !== undefined);
+    if (!r) return { outcome: "missing" as const };
+    if (!actor.owner && (r.setBy === undefined || !actor.ids.includes(r.setBy))) return { outcome: "forbidden" as const };
+    r.at = new Date(now.getTime() + delayMs).toISOString();
+    delete r.firedAt;
+    return { outcome: "snoozed" as const, at: r.at };
+  });
+}
+
 /** The outbox message for a targeted reminder. Throws on a malformed target — never falls
  * back to the owner's DM. */
 export function reminderOutbox(r: Reminder): Omit<OutboxMessage, "id" | "createdAt"> {

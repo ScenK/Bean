@@ -1,0 +1,26 @@
+# Reactions (#1281 epic; core #1282)
+
+One Electron-free policy for inbound reactions on every surface: `dispatchReaction(event, deps)`
+in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event and inject deps.
+
+- **Vocabulary** (one meaning everywhere): 🧠 remember (member+), 🌱 plant a Seed (owner), ✅ cross off
+  a single-Seed Pulse post's Seed (owner, at the version the post showed), ⏰ snooze a fired reminder
+  1 h (its `setBy` or the owner — checked inside `snoozeReminder` under the `updateReminders` lock),
+  🤫 hush a chime-in's channel 30 min (anyone there, like typed `quiet`; never touches memory),
+  👍❤️👎 inert feedback (member+ in channels, owner in DMs/Home).
+- **Silent and cheap first**: removals, bots, Bean's own receipts (`botId`), unknown emoji, a verb that
+  doesn't fit the target kind, and a role that may not use it are dropped before `event.target()`
+  (the message fetch) or any model call. Nothing is ever said back to a refused actor.
+- **Target kinds** come from `bean_messages` (`chatops/bean-messages.ts`): metadata only, never text,
+  30-day prune. Untracked messages are "not Bean's" — only 🧠/🌱 apply there.
+- **Idempotency**: action verbs claim `reaction_receipts(surface, message_id, actor_id, verb)`
+  before acting; an action that changed nothing (memory off, capped, stale Seed, forbidden snooze,
+  failed call) releases the claim so a later try works. Success → the 1 → 2 same-emoji receipt.
+- **Feedback is Option A** (owner decision 2026-12-06): one framed user-role history line
+  `[reaction: 👍 from <name> on "<excerpt>"]`, deduped by `turn_key`; no score table, no receipt row,
+  no reaction back. Removals are ignored in core (the desktop toggle is #1286's call).
+- 🧠 goes through `AmbientCapture.remember` (same daily caps and chain as channel capture; not gated by
+  `autoMemory` — it's an ask): channel = shared with source fields, refused under `memory off`;
+  DM = private to the reactor (`OWNER_SUBJECT` for the owner); no scope and no subject = refused.
+- Pulse posts carry `PulseResult.seed` only when the model names exactly one seed (`seedKey`) that is
+  active after the commit; delivery records it so ✅ never closes several Seeds.
