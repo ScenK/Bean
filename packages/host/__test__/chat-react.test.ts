@@ -8,6 +8,7 @@ import {
 import { buildChatReact, type ChatReactDeps } from "../src/chat-react.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { buildMemoryHandlers } from "../src/memory.js";
 
 let dir: string;
 let file: string;
@@ -214,6 +215,46 @@ describe("🧠 when the chat closes mid-extraction (#1286)", () => {
     sessions.incognito(CLIENT, A, true);
     sessions.release(CLIENT, A);
     expect(incognito.size).toBe(0); // the 🕶 state is gone with the chat
+    finish();
+    expect(await pending).toEqual({ verb: "remember", done: false });
+    expect(saved).toEqual([]);
+  });
+});
+
+describe("🧠 across the close handoff (#1286)", () => {
+  const CLIENT = 1;
+  const A = "a0000000-0000-4000-8000-000000000003";
+  test("🕶 on, then the close catch-up (before chatRelease) while the save awaits the model: nothing saved", async () => {
+    let finish!: () => void;
+    const extracted = new Promise<void>((r) => { finish = r; });
+    const saved: string[] = [];
+    const remember: NonNullable<ChatReactDeps["remember"]> = async (m) => {
+      await extracted;
+      if (m.offRecord?.()) return "off";
+      saved.push(m.text);
+      return "saved";
+    };
+    // The real memory handlers: their close catch-up drops the chat's 🕶 state while its mount is still attached.
+    const memory = buildMemoryHandlers({ autoMemory: () => false, dbFile: file } as unknown as Parameters<typeof buildMemoryHandlers>[0]);
+    const sessions = createChatSessions({
+      isChatClient: (c) => c === CLIENT,
+      chat: (async () => ({ reply: "ok" })) as never,
+      memory,
+      threads: buildChatThreadHandlers({
+        dbFile: file, saveDesktopChat: () => "t", getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
+        starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
+        renameDesktopChatGroup: () => [], listDesktopChats: () => [],
+      }),
+      delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
+      push: vi.fn(),
+      react: buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => undefined, remember }),
+    });
+    sessions.attach(CLIENT, A);
+    const pending = sessions.react(CLIENT, A, { messageId: "r1", emoji: "🧠", text: "secret" });
+    sessions.incognito(CLIENT, A, true);
+    sessions.rememberOnClose(CLIENT, [], { incognito: true, rejected: [], mountId: A });
+    expect(sessions.holder(A)).toBe(CLIENT); // not released yet
     finish();
     expect(await pending).toEqual({ verb: "remember", done: false });
     expect(saved).toEqual([]);
