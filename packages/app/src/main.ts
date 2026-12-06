@@ -34,15 +34,16 @@ import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake, type KeepAwakeState } from "./keep-awake.js";
-import { checkAndDownloadUpdate, installAndRelaunch, cleanupExtractedBundle } from "./updater.js";
+import { checkAndDownloadUpdate, installAndRelaunch, installWindowsUpdate, cleanupStagedUpdate, cleanupStaleUpdates } from "./updater.js";
 import { TRAY_TINT, tintBitmap } from "./tray-icon.js";
 
 // dist/main.js sits next to package.json (esbuild output isn't relocated).
 const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8"));
 
 // The shell's own OS. Off macOS (Windows) the shell is remote-only: no local core, no SF Symbols, Ctrl
-// for Cmd, and the updater only links to the releases page (#813).
+// for Cmd, and self-update hands off to the NSIS installer instead of swapping a bundle (#813, #1279).
 const IS_MAC = process.platform === "darwin";
+const IS_WIN = process.platform === "win32";
 // How long a local-core quit waits for the chat window's close and its memory catch-up (one model
 // call per chat) before exiting anyway.
 const QUIT_MEMORY_WAIT_MS = 10_000;
@@ -98,6 +99,8 @@ app.whenReady().then(async () => {
   // core (#810), or a remote core over SSH (#811). With no core attached Bean never touches ~/.bean: the
   // avatar opens Add a core instead. Switching cores saves the pick and restarts Bean.
   const userData = app.getPath("userData");
+  // The last update's installer can't delete itself while it runs; sweep it (best-effort) now.
+  if (IS_WIN) void cleanupStaleUpdates();
   const corePath = coreFile(userData);
   let coreChoice: CoreChoice = await loadCoreChoice(corePath, process.platform);
   const localCore = coreChoice.selected === "local";
@@ -801,13 +804,12 @@ app.whenReady().then(async () => {
         author: pkg.author,
         description: pkg.description,
         isPackaged: app.isPackaged,
-        selfUpdate: IS_MAC,
+        selfUpdate: IS_MAC || IS_WIN,
       }),
       currentVersion: pkg.version,
       isPackaged: app.isPackaged,
-      // The install is a macOS bundle swap (ditto + codesign); off macOS nothing is downloaded, so
-      // install has nothing to swap either — About shows only the releases link there.
-      checkAndDownloadUpdate: (currentVersion: string) => (IS_MAC ? checkAndDownloadUpdate(currentVersion)
+      // macOS swaps the app bundle (ditto + codesign); Windows stages the signed NSIS installer.
+      checkAndDownloadUpdate: (currentVersion: string) => (IS_MAC || IS_WIN ? checkAndDownloadUpdate(currentVersion)
         : Promise.resolve({ result: { status: "error" as const, message: "Download new versions from the releases page." } })),
       // The install ends in app.relaunch() + app.exit(), which skips before-quit — so the only
       // thing that would reap the chatops children is each server's 5s exitWhenOrphaned() poll,
@@ -820,14 +822,19 @@ app.whenReady().then(async () => {
       // failed install therefore leaves the bots running and untouched, instead of killing them
       // for an update that never happened and leaving the toggles showing Stop. Live agent
       // sessions likewise: their permissions-bypassed trees must not outlive their chat window.
-      installUpdate: (extractedAppPath: string) => installAndRelaunch(extractedAppPath, {
-        relaunch: () => {
-          stopCore();
-          app.relaunch();
-        },
-      }),
+      //
+      // Windows likewise stops (detaches the remote core) only once the installer is running; NSIS
+      // relaunches Bean itself, so there is no app.relaunch() there.
+      installUpdate: (stagedUpdatePath: string) => (IS_WIN
+        ? installWindowsUpdate(stagedUpdatePath, { onSpawned: () => stopCore() })
+        : installAndRelaunch(stagedUpdatePath, {
+          relaunch: () => {
+            stopCore();
+            app.relaunch();
+          },
+        })),
       pendingUpdateStore,
-      cleanupExtractedBundle: (extractedAppPath: string) => cleanupExtractedBundle(extractedAppPath),
+      cleanupStagedUpdate: (stagedUpdatePath: string) => cleanupStagedUpdate(stagedUpdatePath),
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
       getCurrentTheme, setCurrentTheme,
       // Opening chat from the avatar always lands on the main conversation (#1001); a drop still opens its chat.

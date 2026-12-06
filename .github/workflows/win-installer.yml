@@ -24,11 +24,38 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # ponytail: unsigned build (SmartScreen warns, see the release note below); add
-      # CSC_LINK/CSC_KEY_PASSWORD secrets when a code-signing cert exists.
+      # ponytail: no Authenticode signature (SmartScreen may warn); add CSC_LINK/CSC_KEY_PASSWORD
+      # secrets when a code-signing cert exists.
       - run: pnpm dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # The Ed25519 .exe.sig the shell's self-update verifies (#1279), same key as mac-installer.yml.
+      - run: node packages/app/scripts/sign-release.mjs packages/app/release/*.exe
+        if: ${{ env.UPDATE_ED_PRIVATE_KEY != '' }}
+        env:
+          UPDATE_ED_PRIVATE_KEY: ${{ secrets.UPDATE_ED_PRIVATE_KEY }}
+      # Installed shells reject a .sig the committed public key can't verify — catch a wrong secret here.
+      - name: Verify update signature
+        if: ${{ env.UPDATE_ED_PRIVATE_KEY != '' }}
+        env:
+          UPDATE_ED_PRIVATE_KEY: ${{ secrets.UPDATE_ED_PRIVATE_KEY }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync, readdirSync } from "node:fs";
+            import { createPublicKey, verify } from "node:crypto";
+            const pem = readFileSync("packages/core/src/update-public-key.ts", "utf8")
+              .match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/)[0];
+            const dir = "packages/app/release";
+            const exes = readdirSync(dir).filter((f) => f.endsWith(".exe"));
+            if (exes.length !== 1) throw new Error(`expected one installer, got ${exes}`);
+            for (const f of exes) {
+              const sig = Buffer.from(readFileSync(`${dir}/${f}.sig`, "utf8").trim(), "base64");
+              if (!verify(null, readFileSync(`${dir}/${f}`), createPublicKey(pem), sig)) {
+                throw new Error(`${f}.sig does not verify against UPDATE_PUBLIC_KEY_PEM`);
+              }
+              console.log(`verified ${f}.sig`);
+            }
+          '
       # Smoke the installed app, not the build tree: silent per-user install, then the no-core spec
       # against the installed Bean.exe — it must boot to Add a core with no data directory.
       - name: Install and smoke
@@ -42,6 +69,42 @@ jobs:
           [ -n "$exe" ] || { echo "::error::Bean.exe not installed under %LOCALAPPDATA%/Programs"; exit 1; }
           echo "installed: $exe"
           DEBUG=pw:browser BEAN_E2E_EXECUTABLE="$(cygpath -w "$exe")" pnpm --filter @bean/app exec playwright test e2e/no-core.e2e.ts --trace retain-on-failure
+      # The self-update handoff (#1279) for real: with Bean.exe running, start the installer the way
+      # Install & Relaunch does (--updated --force-run, no /S — the one-click banner); it must take
+      # over from the running Bean, reinstall, relaunch Bean itself and keep userData. A same-version
+      # reinstall (the only build this run has) runs the same NSIS path an upgrade takes.
+      - name: Upgrade handoff smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = (Get-ChildItem packages/app/release/*.exe).FullName
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Depth 1 -Filter Bean.exe | Select-Object -First 1).FullName
+          $userData = Join-Path $env:APPDATA "Bean"
+          New-Item -ItemType Directory -Force $userData | Out-Null
+          Set-Content (Join-Path $userData "cores.json") '{"selected":null}'
+          Set-Content (Join-Path $userData "upgrade-smoke.marker") "kept"
+          Start-Process -FilePath $exe
+          Start-Sleep -Seconds 10
+          if (-not (Get-Process Bean -ErrorAction SilentlyContinue)) { throw "Bean.exe didn't start" }
+          $started = Get-Date
+          $p = Start-Process -PassThru -FilePath $installer -ArgumentList "--updated","--force-run"
+          $null = $p.Handle # without a cached handle ExitCode reads back empty
+          if (-not $p.WaitForExit(300000)) { Stop-Process $p -Force; throw "installer didn't finish in 5 min" }
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+          $relaunched = $null
+          for ($i = 0; $i -lt 60 -and -not $relaunched; $i++) {
+            Start-Sleep -Seconds 1
+            $relaunched = Get-Process Bean -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $started }
+          }
+          if (-not $relaunched) { throw "NSIS didn't relaunch Bean.exe" }
+          Write-Host "relaunched: $($relaunched[0].Path)"
+          Stop-Process -Name Bean -Force
+          foreach ($f in "cores.json", "upgrade-smoke.marker") {
+            if (-not (Test-Path (Join-Path $userData $f))) { throw "the upgrade lost userData/$f" }
+          }
+          $env:BEAN_E2E_EXECUTABLE = $exe
+          pnpm --filter @bean/app exec playwright test e2e/no-core.e2e.ts --trace retain-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -50,15 +113,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: bean-win
-          path: packages/app/release/*.exe
+          path: |
+            packages/app/release/*.exe
+            packages/app/release/*.exe.sig
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          assets=(packages/app/release/*.exe)
-          note="Windows: the installer is unsigned, so SmartScreen warns on first run — choose More info → Run anyway."
+          assets=(packages/app/release/*.exe packages/app/release/*.exe.sig)
 
           # Same retry + idempotency as mac-installer.yml (.memory/safety-release-attach-must-retry.md):
           # either workflow may create the release first; the other uploads into it.
@@ -66,12 +130,9 @@ jobs:
           max=5
           until [ "$attempt" -gt "$max" ]; do
             if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-              gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber \
-                && body="$(gh release view "${GITHUB_REF_NAME}" --json body -q .body)" \
-                && { grep -qF "SmartScreen" <<<"$body" || gh release edit "${GITHUB_REF_NAME}" --notes "${body}"$'\n\n'"${note}"; } \
-                && exit 0
+              gh release upload "${GITHUB_REF_NAME}" "${assets[@]}" --clobber && exit 0
             else
-              gh release create "${GITHUB_REF_NAME}" "${assets[@]}" --generate-notes && continue
+              gh release create "${GITHUB_REF_NAME}" "${assets[@]}" --generate-notes && exit 0
             fi
             echo "Attach-to-release attempt ${attempt}/${max} failed; retrying in $((attempt * 10))s..." >&2
             sleep "$((attempt * 10))"

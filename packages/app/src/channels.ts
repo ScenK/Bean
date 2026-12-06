@@ -47,7 +47,7 @@ export interface AppInfo {
   author: string;
   description: string;
   isPackaged: boolean;
-  /** Bean can download and install its own updates (macOS); elsewhere About only links the releases page. */
+  /** Bean can download and install its own updates (macOS, Windows); elsewhere About only links the releases page. */
   selfUpdate: boolean;
 }
 
