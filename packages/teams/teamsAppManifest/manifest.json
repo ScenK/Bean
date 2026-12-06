@@ -31,7 +31,7 @@
         "groupChat",
         "team"
       ],
-      "supportsFiles": false,
+      "supportsFiles": true,
       "isNotificationOnly": false,
       "supportsTargetedMessages": true,
       "commandLists": [

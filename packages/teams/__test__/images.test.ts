@@ -1,6 +1,6 @@
 import express from "express";
 import { afterEach, expect, test, vi } from "vitest";
-import { downloadImages, mayDownloadImages, sniffImageMime, type InlineImageFiles } from "../src/images.js";
+import { downloadImages, downloadUploadedImages, IMAGE_TIMEOUT_MS, MAX_IMAGE_BYTES, mayDownloadImages, sniffImageMime, uploadedFiles, type InlineImageFiles } from "../src/images.js";
 import { createTeamsApp } from "../src/teams-app.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -90,4 +90,52 @@ test("the SDK's ctx.files lists only https inline images under the activity's se
     token,
   });
   expect(listed).toEqual([[ok]]);
+});
+
+const upload = (fileType = "png", downloadUrl = "https://tenant-my.sharepoint.com/dl?tempauth=secret") => ({ downloadUrl, fileType });
+const fetched = (status: number, body: Uint8Array) => async () => ({ status, ok: status >= 200 && status < 300, url: "", body: Buffer.from(body) });
+
+test("uploadedFiles reads only file.download.info attachments, dropping wrong-typed fields", () => {
+  expect(uploadedFiles([
+    { contentType: "file.download.info", content: { downloadUrl: "https://x/dl", fileType: "png", uniqueId: "u" } },
+    { contentType: "file.download.info", content: { downloadUrl: 7, fileType: "jpg" } },
+    { contentType: "image/png", content: { downloadUrl: "https://x/inline" } },
+    { contentType: "text/html", content: "<p>hi</p>" },
+  ])).toEqual([{ downloadUrl: "https://x/dl", fileType: "png" }, { fileType: "jpg" }]);
+  expect(uploadedFiles(undefined)).toEqual([]);
+});
+
+test("an uploaded image in a 1:1 DM is fetched https-only, capped, with no credentials, and typed from its bytes", async () => {
+  const fetch = vi.fn(fetched(200, PNG));
+  const out = await downloadUploadedImages([upload("PNG")], { direct: true, max: 4 }, { fetch: fetch as never });
+  expect(out).toEqual([{ data: Buffer.from(PNG).toString("base64"), mimeType: "image/png" }]);
+  expect(fetch).toHaveBeenCalledWith(upload().downloadUrl, { timeoutMs: IMAGE_TIMEOUT_MS, maxBytes: MAX_IMAGE_BYTES, httpsOnly: true, binary: true });
+  // safeFetch has no header option: nothing but a user-agent goes to the pre-authorized URL.
+  expect(Object.keys(fetch.mock.calls[0]?.[1] ?? {})).not.toContain("headers");
+});
+
+test("a group chat, channel or targeted pick (not direct) never fetches an upload", async () => {
+  const fetch = vi.fn(fetched(200, PNG));
+  expect(await downloadUploadedImages([upload()], { direct: false, max: 4 }, { fetch: fetch as never })).toEqual([]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("non-image, expired, wrong-bytes and failing uploads are skipped without logging the URL", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const pdf = vi.fn(fetched(200, PNG));
+  expect(await downloadUploadedImages([upload("pdf"), { fileType: "png" }], { direct: true, max: 4 }, { fetch: pdf as never })).toEqual([]);
+  expect(pdf).not.toHaveBeenCalled();
+  expect(await downloadUploadedImages([upload()], { direct: true, max: 4 }, { fetch: fetched(403, new Uint8Array()) as never })).toEqual([]);
+  expect(await downloadUploadedImages([upload("png")], { direct: true, max: 4 }, { fetch: fetched(200, new TextEncoder().encode("<html>")) as never })).toEqual([]);
+  const over = async () => { throw new Error("response is larger than 10 MB"); };
+  expect(await downloadUploadedImages([upload()], { direct: true, max: 4 }, { fetch: over as never })).toEqual([]);
+  expect(errors.mock.calls.flat().join(" ")).not.toContain("tempauth");
+});
+
+test("uploads share MAX_IMAGES_PER_MESSAGE with inline images", async () => {
+  const fetch = vi.fn(fetched(200, PNG));
+  const out = await downloadUploadedImages([upload(), upload(), upload()], { direct: true, max: 1 }, { fetch: fetch as never });
+  expect(out).toHaveLength(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await downloadUploadedImages([upload()], { direct: true, max: 0 }, { fetch: fetch as never })).toEqual([]);
 });

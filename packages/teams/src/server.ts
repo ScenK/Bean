@@ -6,7 +6,7 @@ import {
   parseDeskTurn, parseDeskResume, type DeskAckResult, watchCliModels, clisFile, LiveSessionProposalStore,
   LiveSessionRegistry, isLiveCli, findDelegateRun,
   makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, parentSproutExtend, processParentPort, sproutRunFacts,
-  recordDestination, sharedBotDeps, type AmbientLine,
+  recordDestination, sharedBotDeps, type AmbientLine, MAX_IMAGES_PER_MESSAGE,
 } from "@bean/core";
 import { stripMentionsText, type IMessageActivity } from "@microsoft/teams.api";
 import type { IActivityContext } from "@microsoft/teams.apps";
@@ -19,7 +19,7 @@ import { teamsCards } from "./cards.js";
 import { addressedToBot } from "./addressing.js";
 import { teamsDestinationRecorder, type TeamsChannelData } from "./destinations.js";
 import { startDevtunnel } from "./devtunnel.js";
-import { downloadImages, mayDownloadImages } from "./images.js";
+import { downloadImages, downloadUploadedImages, mayDownloadImages, UPLOAD_FALLBACK_NOTICE, uploadedFiles } from "./images.js";
 import { bareChannelId, capturePlace, messageLink, cardActionOf, isDirect, placeOf, proactiveEffects, quoteMessageIdFor, refFor, refScope, sproutSinkRefusal } from "./proactive.js";
 import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
@@ -265,7 +265,14 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
   const canDownload = mayDownloadImages({
     dmBlocked, capturing, role, canSteer: () => liveSessions.canSteer(a.conversation.id, a.from.id),
   });
-  const images = canDownload ? await downloadImages(ctx.files) : [];
+  const inline = canDownload ? await downloadImages(ctx.files) : [];
+  // Paperclip uploads: real 1:1 DMs only (a `/` pick in a shared chat is not `direct`).
+  const uploads = canDownload ? uploadedFiles(a.attachments) : [];
+  const uploaded = await downloadUploadedImages(uploads, { direct, max: MAX_IMAGES_PER_MESSAGE - inline.length });
+  const images = [...inline, ...uploaded];
+  if (uploads.length > 0 && images.length === 0) {
+    await postHere(a)(UPLOAD_FALLBACK_NOTICE).catch((err) => console.error("teams upload notice failed:", err instanceof Error ? err.message : err));
+  }
   // An image-only message still gets a turn; pure empty messages stay ignored.
   // A blocked DM still reaches core (as "(image)") so its one refusal line is sent.
   if (!text && images.length === 0 && !dmBlocked) return;

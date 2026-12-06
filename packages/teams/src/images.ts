@@ -1,4 +1,4 @@
-import { MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, type ImageAttachment, type Role } from "@bean/core";
+import { MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, safeFetch, type ImageAttachment, type Role } from "@bean/core";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const IMAGE_TIMEOUT_MS = 30_000;
@@ -9,6 +9,27 @@ export const IMAGE_TIMEOUT_MS = 30_000;
  * `Authorization` on a cross-host hop. */
 export interface InlineImageFiles {
   list(options: { attachmentStyle: "inlineImage" }): Promise<{ stream(options: { signal: AbortSignal }): Promise<ReadableStream<Uint8Array>> }[]>;
+}
+
+/** Posted when a paperclip upload was sent but no image from the message got through. */
+export const UPLOAD_FALLBACK_NOTICE =
+  "I couldn't read that uploaded file. Paste the image inline, or resend it in our 1:1 chat (PNG, JPEG, GIF or WebP, up to 10 MB).";
+
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+
+/** A paperclip upload (`file.download.info`): Teams sends a short-lived, pre-authorized
+ * `downloadUrl`, delivered only in personal scope once the manifest's `supportsFiles` is on. */
+export interface UploadedFile { downloadUrl?: string; fileType?: string }
+
+/** The activity's uploaded-file attachments (any type; `downloadUploadedImages` sorts them). */
+export function uploadedFiles(attachments: readonly { contentType?: string; content?: unknown }[] | undefined): UploadedFile[] {
+  return (attachments ?? []).filter((x) => x.contentType === "file.download.info").map((x) => {
+    const c = (typeof x.content === "object" && x.content !== null ? x.content : {}) as Record<string, unknown>;
+    return {
+      ...(typeof c.downloadUrl === "string" ? { downloadUrl: c.downloadUrl } : {}),
+      ...(typeof c.fileType === "string" ? { fileType: c.fileType } : {}),
+    };
+  });
 }
 
 /** Whether this message may pay for token-authenticated image downloads: never for a blocked DM;
@@ -67,6 +88,39 @@ export async function downloadImages(
       console.error("teams attachment download failed:", err instanceof Error ? err.message : err);
     } finally {
       clearTimeout(timer);
+    }
+  }
+  return out;
+}
+
+/** Paperclip-uploaded images, at most `max`, after `mayDownloadImages`. Only a real 1:1 DM
+ * (`direct`; never a targeted `/` pick, a shared chat or a channel) fetches anything. Each pre-authorized URL goes
+ * through core's `safeFetch` (https-only on every hop, private addresses refused, byte cap,
+ * deadline, no credentials sent); a non-image extension is skipped without a fetch, and the type
+ * comes from the bytes. The URL is a bearer secret: never logged — failures log the message only. */
+export async function downloadUploadedImages(
+  uploads: readonly UploadedFile[], o: { direct: boolean; max: number },
+  deps: { fetch?: typeof safeFetch; maxBytes?: number; timeoutMs?: number } = {},
+): Promise<ImageAttachment[]> {
+  const fetch = deps.fetch ?? safeFetch;
+  const out: ImageAttachment[] = [];
+  if (!o.direct) return out;
+  for (const file of uploads) {
+    if (out.length >= o.max) break;
+    if (!file.downloadUrl || !IMAGE_EXTENSIONS.has((file.fileType ?? "").toLowerCase())) {
+      console.error("teams upload skipped: not an image file");
+      continue;
+    }
+    try {
+      const res = await fetch(file.downloadUrl, {
+        timeoutMs: deps.timeoutMs ?? IMAGE_TIMEOUT_MS, maxBytes: deps.maxBytes ?? MAX_IMAGE_BYTES, httpsOnly: true, binary: true,
+      });
+      if (!res.ok) { console.error(`teams upload skipped: HTTP ${res.status} (expired link?)`); continue; }
+      const mime = sniffImageMime(res.body);
+      if (!mime || !(SUPPORTED_IMAGE_MIMES as readonly string[]).includes(mime)) { console.error("teams upload skipped: unsupported image type"); continue; }
+      out.push({ data: res.body.toString("base64"), mimeType: mime });
+    } catch (err) {
+      console.error("teams upload download failed:", err instanceof Error ? err.message : err);
     }
   }
   return out;

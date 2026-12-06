@@ -232,6 +232,14 @@ What changed under the hood (`src/server.ts`, `src/teams-app.ts`, `src/teams-tra
   token is dropped on a cross-host hop. Bean streams each with a 10 MB cap and a 30 s timeout and
   types it from its bytes (a pasted GIF arrives as a PNG). The role/DM/live-steer gate still runs
   before any download.
+- Paperclip-uploaded images (PNG/JPEG/GIF/WebP) work in **1:1 DMs only**: Teams hands the bot a
+  short-lived pre-authorized `downloadUrl` (`file.download.info`, needs the manifest's
+  `supportsFiles: true`, shipped in `1.3.0`). Bean fetches it through core's `safeFetch`
+  (https-only on every hop, private addresses refused, 10 MB cap, 30 s timeout) with **no** bot
+  token, never logs the URL, and types the file from its bytes. Group chats and channels still take
+  pasted inline images only (uploads there need Microsoft Graph), and a `/` pick in a shared chat is
+  not a DM. When an upload can't be read and no image got through, Bean replies asking to paste the
+  image inline or resend it in the 1:1 chat.
 - SDK warnings/errors go to stderr as `[teams-sdk] …` (Settings → Chat bots, `main.log`).
 
 ## Manual verification checklist
@@ -255,6 +263,8 @@ Migration sign-off (tenant testing; not a merge gate):
       you can see this"); it is not treated as a DM.
 - [ ] Paste a PNG, a JPEG and a GIF → Bean sees the images (the GIF as a still); a >10 MB image is
       skipped; a guest DM with guest DMs off gets the refusal line and no download.
+- [ ] (after the `1.3.0` manifest upload) 1:1 DM: attach a PNG via the paperclip → Bean sees it;
+      attach a PDF → the "paste the image inline or resend" notice.
 - [ ] Live session: streamed text edits in place; the typing indicator shows while it works.
 - [ ] Reminder fires back in place; a digest queued while the bot was down is delivered on restart
       (outbox).

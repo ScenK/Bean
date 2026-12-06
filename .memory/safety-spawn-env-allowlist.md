@@ -13,3 +13,5 @@ discovery) go through `safeFetch()`: http(s) only, IP literals checked up front,
 inside the socket's own `lookup` (so the connection is pinned to the checked address — no
 rebinding window), every redirect hop re-checked, one deadline + byte cap. It does not send
 `Accept-Encoding`, so bodies arrive uncompressed. Don't swap it back to global `fetch`.
+It sends no credentials, so it also guards pre-authorized download URLs (Teams uploads):
+`httpsOnly` refuses `http:` on every hop, `binary` returns a `Buffer`.

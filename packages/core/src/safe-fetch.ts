@@ -31,18 +31,26 @@ export interface SafeFetchOptions {
   signal?: AbortSignal;
   /** Test seam; defaults to `isPrivateAddress`. */
   isBlocked?: (address: string) => boolean;
+  /** Refuse `http:` on the first request and on every redirect hop. */
+  httpsOnly?: boolean;
+  /** Return the raw bytes instead of a utf8 string (images, other binary bodies). */
+  binary?: boolean;
 }
 
-export interface SafeFetchResult { status: number; ok: boolean; url: string; body: string }
+export interface SafeFetchResult<B = string> { status: number; ok: boolean; url: string; body: B }
 
 /** GET `url` (http/https only), refusing private addresses after DNS resolution and on every
- * redirect hop. One deadline covers the whole chain + body; the body aborts past `maxBytes`. */
-export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<SafeFetchResult> {
+ * redirect hop. One deadline covers the whole chain + body; the body aborts past `maxBytes`.
+ * Sends no credentials (only a user-agent), so it is safe for pre-authorized download URLs. */
+export async function safeFetch(url: string, opts: SafeFetchOptions & { binary: true }): Promise<SafeFetchResult<Buffer>>;
+export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<SafeFetchResult>;
+export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<SafeFetchResult<string | Buffer>> {
   const isBlocked = opts.isBlocked ?? isPrivateAddress;
   const deadline = AbortSignal.timeout(opts.timeoutMs);
   const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   let current = new URL(url);
   for (let hop = 0; ; hop++) {
+    if (opts.httpsOnly && current.protocol !== "https:") throw new Error(`only https URLs can be fetched, got ${current.protocol}`);
     const res = await get(current, isBlocked, signal);
     const location = res.headers.location;
     if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && location) {
@@ -52,7 +60,8 @@ export async function safeFetch(url: string, opts: SafeFetchOptions): Promise<Sa
       continue;
     }
     const status = res.statusCode ?? 0;
-    const body = await readCapped(res, opts.maxBytes);
+    const bytes = await readCapped(res, opts.maxBytes);
+    const body = opts.binary ? bytes : bytes.toString("utf8");
     return { status, ok: status >= 200 && status < 300, url: current.toString(), body };
   }
 }
@@ -86,7 +95,7 @@ function get(url: URL, isBlocked: (address: string) => boolean, signal: AbortSig
 const refused = (address: string, host: string): Error =>
   new Error(`refusing to fetch ${host}: ${address} is a private/loopback/link-local address`);
 
-async function readCapped(res: IncomingMessage, max: number): Promise<string> {
+async function readCapped(res: IncomingMessage, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of res as AsyncIterable<Buffer>) {
@@ -97,5 +106,5 @@ async function readCapped(res: IncomingMessage, max: number): Promise<string> {
     }
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
