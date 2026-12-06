@@ -446,7 +446,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     fx: BotEffects,
   ) => Promise<string>;
   /** An un-addressed message in a channel conversation (scope = its channel): may lead to a
-   * text-only chime-in after a lull, if `chatty on` there, and feeds household memory capture
+   * chime-in (text, or an emoji reaction via `fx.reactLatest`) after a lull, if `chatty on` there, and feeds household memory capture
    * (#463, unless `memory off` there or config `autoMemory` is off). No-op without `deps.chatter`. */
   onAmbient: (conversationId: string, scopeId: string, fx: ChimeInFx, line: AmbientLine) => void;
   /** A message addressed to Bean in a channel, group chat or thread (not a DM, not a live
@@ -2291,7 +2291,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       chatter.setEnabled(scopeId, c.arg === "on");
       if (c.arg === "on") {
         await (fx.announce ?? fx.reply)(`Chatty mode is on${msg.channelName ? ` in ${msg.channelName}` : ""} — ` +
-          "I may chime in when I can help. Mention me with `quiet 30m` to mute me for a while, or `unmute`.");
+          "I may chime in when I can help. Mention me with `quiet 30m` to mute me for a while, or `unmute` — or react 🤫 on my message to hush me.");
       } else {
         await fx.reply("Chatty mode is off — I'll only answer when addressed.");
       }

@@ -27,3 +27,8 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   active after the commit **at a version the pass showed or wrote** (read and untouched, its own reword,
   or 1 if it planted it); an owner edit during the model call leaves the post untagged. Delivery records
   it so ✅ never closes several Seeds or unseen wording.
+- **Outbound emoji chime-ins (#1283)**: in a `chatty` channel the chime-in model may answer with exactly one
+  of `CHIME_EMOJI` (👍😂❤️🎉, semantic names — the surface maps them) → `ChimeInFx.reactLatest` on the newest
+  message, no text. Same claim/mute/stale/live re-checks as a text reply; `release(…, "reacted")` restarts the
+  cooldown but never counts against the 24/day spoken cap; the ambient block is persisted (the advanced cutoff
+  would otherwise hide it from the next turn) with no assistant turn. No `reactLatest` = silent.

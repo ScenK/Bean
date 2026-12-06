@@ -21,13 +21,14 @@ export const REACTION_EMOJI = {
 } as const;
 export type ReactionEmoji = keyof typeof REACTION_EMOJI;
 
-const bare = (s: string): string => s.replace(/[︎️]|\p{Emoji_Modifier}/gu, "").trim();
+/** An emoji with variation selectors and skin tones stripped, for comparing. */
+export const bareEmoji = (s: string): string => s.replace(/[︎️]|\p{Emoji_Modifier}/gu, "").trim();
 
 /** A semantic name or the emoji itself (variation selectors and skin tones ignored); else undefined. */
 export function parseReactionEmoji(raw: string): ReactionEmoji | undefined {
   if (Object.hasOwn(REACTION_EMOJI, raw)) return raw as ReactionEmoji;
-  const t = bare(raw);
-  return (Object.keys(REACTION_EMOJI) as ReactionEmoji[]).find((k) => bare(REACTION_EMOJI[k]) === t);
+  const t = bareEmoji(raw);
+  return (Object.keys(REACTION_EMOJI) as ReactionEmoji[]).find((k) => bareEmoji(REACTION_EMOJI[k]) === t);
 }
 
 /** remember = 🧠, plant = 🌱 (a Seed), resolve = ✅ (a single-Seed Pulse post's Seed done),
