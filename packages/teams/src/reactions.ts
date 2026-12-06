@@ -6,22 +6,28 @@ import { emojiReactor, type ReactionsFor, type RefActivity } from "./teams-trans
 // delivers one only for a message Bean sent (1:1 chats and channels), with no text — so the text
 // of what Bean sent is kept here, in memory, for the excerpt a 👍 line or a 🧠/🌱 needs.
 
-/** The Teams reaction type for each semantic name Bean reacts with (receipts and chime-ins). */
+/** The Teams reaction ID for each semantic name Bean reacts with (receipts and chime-ins), per
+ * Microsoft's Teams reactions reference. */
 export const TEAMS_REACTION: Record<ReactionEmoji | ChimeEmoji, string> = {
-  brain: "1f9e0_brain", seedling: "1f331_seedling", check: "2705_whiteheavycheckmark", alarm: "23f0_alarmclock",
-  shush: "1f92b_shushingface", thumbs_up: "like", heart: "heart", thumbs_down: "1f44e_thumbsdown",
-  joy: "laugh", tada: "1f389_partypopper",
+  brain: "1f9e0_brain", seedling: "seedling", check: "2705_whiteheavycheckmark", alarm: "23f0_alarmclock",
+  shush: "lipssealed", thumbs_up: "like", heart: "heart", thumbs_down: "no",
+  joy: "cwl", tada: "1f389_partypopper",
 };
 
-/** An inbound reaction type in the core vocabulary: Teams' named classics (`like`, `heart`) or the
- * `<codepoints>_<name>` form (`1f9e0_brain`, `1f44d-1f3fd_…` with a skin tone); else undefined. */
+// Teams' plain-name IDs in the vocabulary (`yes` is the hand-gesture 👍 beside the `like` reaction).
+const NAMED: Readonly<Record<string, ReactionEmoji>> = {
+  like: "thumbs_up", yes: "thumbs_up", heart: "heart", no: "thumbs_down", seedling: "seedling", lipssealed: "shush",
+};
+
+/** An inbound reaction ID in the core vocabulary: a plain name (`seedling`, `lipssealed`) or the
+ * `<hex codepoint>_<name>` form (`1f9e0_brain`), with any skin tone (`yes-tone3`) ignored; else undefined. */
 export function teamsReactionEmoji(type: string): ReactionEmoji | undefined {
-  if (type === "like") return "thumbs_up";
-  if (type === "heart") return "heart";
-  const hex = /^([0-9a-f]{2,6}(?:-[0-9a-f]{2,6})*)_/i.exec(type)?.[1];
+  const id = type.replace(/-tone[1-5]$/, "");
+  if (Object.hasOwn(NAMED, id)) return NAMED[id];
+  const hex = /^([0-9a-f]{2,6})_/.exec(id)?.[1];
   if (!hex) return undefined;
   try {
-    return parseReactionEmoji(String.fromCodePoint(...hex.split("-").map((h) => parseInt(h, 16))));
+    return parseReactionEmoji(String.fromCodePoint(parseInt(hex, 16)));
   } catch {
     return undefined; // not a code point
   }

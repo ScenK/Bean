@@ -267,7 +267,7 @@ Migration sign-off (tenant testing; not a merge gate):
       the channel is hushed 30 min; 🧠/🌱 on a reply → a memory / a Seed. Each action adds Bean's
       same emoji back (1 → 2). A guest's reaction, a removal and any other emoji do nothing. After a
       restart, 👍/🧠/🌱 on a message sent before it do nothing (its text is held in memory only).
-      In a `chatty on` channel, an emoji-only chime-in shows as Bean's reaction (👍😂❤️🎉) on the
+      In a `chatty on` channel, an emoji-only chime-in shows as Bean's reaction (`like`, `cwl` 😂, `heart`, `1f389_partypopper`) on the
       newest message.
 - [ ] `/` command pick in a group chat → the reply and any card are visible to everyone (not "only
       you can see this"); it is not treated as a DM.

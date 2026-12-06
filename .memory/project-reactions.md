@@ -43,8 +43,9 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   failures only log: throwing after delivery would make the outbox resend.
 - **Teams (#1285)**: `app.on("messageReaction")` behind the same cross-tenant drop. Teams sends it only for
   Bean's own messages and with no text, so `teams/src/reactions.ts`'s `makeSentLog` keeps the sent text in
-  memory (500, lost on restart: 👍/🧠/🌱 on an older post then skip; ✅/⏰/🤫 don't need text). Types map
-  `like`/`heart` plus the `<hex codepoints>_<name>` form (`1f9e0_brain`) via `parseReactionEmoji`;
-  outbound names → `TEAMS_REACTION`. Recorded: `proactiveEffects`' `onReply` (reply/post — never
+  memory (500, lost on restart: 👍/🧠/🌱 on an older post then skip; ✅/⏰/🤫 don't need text). IDs follow
+  Microsoft's Teams reactions reference: plain names (`like`, `yes`, `heart`, `no`, `seedling`, `lipssealed`)
+  plus the `<hex>_<name>` form (`1f9e0_brain`, `2705_…`, `23f0_…`) via `parseReactionEmoji`, `-toneN`
+  stripped; outbound names → `TEAMS_REACTION` (😂 = `cwl`, not `laugh` 😆). Never guess an ID from the glyph. Recorded: `proactiveEffects`' `onReply` (reply/post — never
   `postHere`, which carries notices), chime-ins via `postChimeIn`, outbox posts via `outboxBeanMessage`.
   Every Bean reaction goes through `emojiReactor` (one 5 s try, warns, never throws).

@@ -24,25 +24,24 @@ function recorder(add: () => Promise<unknown> = async () => {}) {
 const ctx = (o: Partial<Parameters<typeof teamsReactions>[1]> = {}) =>
   ({ ownerId: "aad-own", ownerName: "Scen", reactionsFor: recorder().reactionsFor, sentText: () => undefined, ...o });
 
-test("maps Teams reaction types to the core vocabulary; unsupported types are undefined", () => {
-  expect(teamsReactionEmoji("like")).toBe("thumbs_up");
-  expect(teamsReactionEmoji("heart")).toBe("heart");
-  expect(teamsReactionEmoji("1f44e_thumbsdown")).toBe("thumbs_down");
-  expect(teamsReactionEmoji("1f44d-1f3fd_thumbsupmediumskintone")).toBe("thumbs_up");
-  expect(teamsReactionEmoji("1f9e0_brain")).toBe("brain");
-  expect(teamsReactionEmoji("1f331_seedling")).toBe("seedling");
-  expect(teamsReactionEmoji("2705_whiteheavycheckmark")).toBe("check");
-  expect(teamsReactionEmoji("23f0_alarmclock")).toBe("alarm");
-  expect(teamsReactionEmoji("1f92b_shushingface")).toBe("shush");
-  for (const t of ["laugh", "surprised", "1f440_eyes", "launch", "ffffff_bogus", "brain", ""]) expect(teamsReactionEmoji(t)).toBeUndefined();
-  // Every outbound type reads back as the name it came from (receipts and chime-ins).
+test("maps Microsoft's documented reaction IDs (and skin tones) to the core vocabulary; others are undefined", () => {
+  for (const [id, name] of [
+    ["like", "thumbs_up"], ["yes", "thumbs_up"], ["yes-tone3", "thumbs_up"], ["heart", "heart"],
+    ["no", "thumbs_down"], ["no-tone5", "thumbs_down"], ["1f9e0_brain", "brain"], ["seedling", "seedling"],
+    ["2705_whiteheavycheckmark", "check"], ["23f0_alarmclock", "alarm"], ["lipssealed", "shush"],
+  ] as const) expect(teamsReactionEmoji(id)).toBe(name);
+  for (const t of ["laugh", "cwl", "tmi", "cactuslove", "2714_heavycheckmark", "1f440_eyes", "launch", "ffffff_bogus", "brain", "thumbs_up", ""]) {
+    expect(teamsReactionEmoji(t)).toBeUndefined();
+  }
+  // Every outbound ID reads back as the name it came from (receipts), and every chime-in name has one.
   for (const k of Object.keys(REACTION_EMOJI) as (keyof typeof REACTION_EMOJI)[]) expect(teamsReactionEmoji(TEAMS_REACTION[k])).toBe(k);
   expect(Object.keys(CHIME_EMOJI).every((k) => k in TEAMS_REACTION)).toBe(true);
+  expect([TEAMS_REACTION.joy, TEAMS_REACTION.tada]).toEqual(["cwl", "1f389_partypopper"]);
 });
 
 test("a channel reaction becomes one event on the reacted message, with scope, title and ids", async () => {
   const sentText = vi.fn((id: string) => (id === "1712" ? "we ship Friday" : undefined));
-  const [ev, ...rest] = teamsReactions(reaction({ reactionsAdded: [{ type: "like" }, { type: "like" }, { type: "laugh" }] }), ctx({ sentText }));
+  const [ev, ...rest] = teamsReactions(reaction({ reactionsAdded: [{ type: "like" }, { type: "yes-tone2" }, { type: "laugh" }] }), ctx({ sentText }));
   expect(rest).toEqual([]);
   expect(ev).toMatchObject({
     surface: "teams", conversationId: POST, scopeId: "19:abc@thread.tacv2", title: "General", messageId: "1712",
