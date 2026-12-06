@@ -241,6 +241,8 @@ Migration sign-off (tenant testing; not a merge gate):
 - [ ] 1:1 DM: hello → reply; a card tap works; `whoami` answers.
 - [ ] Group chat: @Bean → reply in the chat; untagged chatter gets no reply.
 - [ ] Meeting chat: @Bean once → the destination shows the meeting's title (Settings destinations).
+- [ ] Group chat and meeting chat: @Bean twice quickly → each answer shows a native quote bubble of
+  the message it answers; a card, a `/` pick's reply, a DM or channel reply, and a digest carry none.
 - [ ] Channel: @Bean in a new post → reply lands in that post's thread; a sprout digest to the
       channel lands as a **new** post; an interrupted-run notice lands in the `;messageid=` thread.
 - [ ] (RSC) ambient context and `chatty on` chime-ins behave as below.

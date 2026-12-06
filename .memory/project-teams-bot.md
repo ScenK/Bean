@@ -124,3 +124,8 @@ Bean has two chat adapters over one shared brain:
   (`parentSproutTrigger`): a reply settles only a request it is waiting on; app disconnect, a failed
   send or 2 min silence → "Bean's desktop app isn't reachable"/"didn't answer". No resend. Taps
   before the host's scheduler exists (bots autostart first) answer `unavailable`.
+
+**Quote replies (#1273).** In a `groupChat` (group + meeting chats) the turn's `fx.reply` quotes the
+triggering message (`quoteMessageIdFor` → `proactiveEffects(..., quoteId)` → SDK `prependQuote`, after
+`teamsText`). Only `reply` from `effectsFor`; posts, cards, streams, chime-ins, desk/outbox sends stay
+plain, and core's history never sees the `<quoted/>` markup. Numeric non-zero ids only.
