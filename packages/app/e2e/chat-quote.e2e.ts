@@ -3,6 +3,9 @@ import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
+import { ConversationStore, MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY, dbFile, formatRepliedBlock, speakerLine } from "@bean/core";
 
 async function openChat(app: ElectronApplication): Promise<Page> {
   const avatar = await app.firstWindow();
@@ -71,5 +74,46 @@ test("chat quote: replying to an earlier message", async () => {
     await app.close();
     await stub.close();
     await home.cleanup();
+  }
+});
+
+// #1307: a Discord reply-to-message pulled into Home shows its quote caption, and a pulled DM row
+// offers Reply like any other bubble — the quote reaches the model through the same framed turn.
+test("chat quote: a pulled DM row shows its platform quote and can be replied to", async () => {
+  const home = await makeBeanHome({ autoMemory: false });
+  const file = dbFile(join(home.homeDir, ".bean"));
+  const store = new ConversationStore(file);
+  new DatabaseSync(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, new Date().toISOString());
+  const dm = { surface: "discord" as const };
+  store.append(MAIN_CONVERSATION_ID, { role: "user", content: formatRepliedBlock({ fromName: "Bean", byBean: true, text: "Ship it Friday?", at: Date.now() }) }, dm);
+  store.append(MAIN_CONVERSATION_ID, { role: "user", content: speakerLine("Scen", "yes, Friday") }, dm);
+  store.append(MAIN_CONVERSATION_ID, { role: "assistant", content: "Booked for Friday." }, dm);
+  const stub = await startStubOpenAI();
+  stub.queue({ content: "Moved to Monday." });
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
+  try {
+    const chat = await openChat(app);
+    await chat.locator(".bean-chat-sidebar-home .bean-chat-sidebar-open").click();
+    const shown = chat.locator(".bean-chat:not([hidden])");
+    await expect(shown.locator(".bean-dm .bean-bubble--user")).toContainText("yes, Friday");
+    await expect(shown.locator(".bean-dm .bean-quote")).toContainText("Ship it Friday?");
+
+    const booked = shown.locator(".bean-bubble--bean").filter({ hasText: "Booked for Friday." });
+    await booked.hover();
+    await booked.locator(".bean-reaction--reply").click();
+    await expect(shown.locator(".bean-quote-draft")).toContainText("Booked for Friday.");
+    const composer = shown.locator(".bean-input--composer");
+    await composer.fill("make it Monday");
+    await composer.press("Enter");
+    const sent = shown.locator(".bean-bubble--user").filter({ hasText: "make it Monday" });
+    await expect(sent.locator(".bean-quote")).toContainText("Booked for Friday.");
+    await expect(shown.locator(".bean-bubble--bean").filter({ hasText: "Moved to Monday." })).toBeVisible();
+    const body = JSON.stringify(stub.requests[0]);
+    expect(body).toContain("The user is replying to this earlier message by you (Bean)");
+    expect(body).toContain("> Booked for Friday.");
+    await sent.locator(".bean-quote").click();
+    await expect(booked).toHaveClass(/bean-quote-flash/);
+  } finally {
+    await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
 });

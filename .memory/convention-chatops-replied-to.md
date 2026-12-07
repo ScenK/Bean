@@ -13,6 +13,11 @@ command gates) treats it like the ambient block — see
   the ambient block, before the speaker's turn, and saved. The block has **no "now" anchor** on
   purpose: it must be byte-identical across replies so an exact-content match against history
   dedupes it — don't add a current-time line.
+- **Desktop caption (#1307).** `parseRepliedBlock()` is the block's exact inverse: `mainSince` reads
+  the same-surface row just before an owner DM line in the main log and, when it parses, sends it as
+  the Home `dm` row's `quote`. Change `formatRepliedBlock`'s wording and the parser together (the
+  round-trip test catches it). Known gap: a repeat reply to the same message is deduped, not
+  re-saved, so that line shows no caption.
 - **`unavailable`** adds `REPLIED_UNAVAILABLE` to the history passed to both model hops (the
   chat-skill second hop re-reads the store, so it's appended there too) and is never saved.
 - **Discord** (`packages/discord/src/replied-to.ts`) resolves `message.reference` before

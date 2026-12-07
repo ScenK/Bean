@@ -63,3 +63,24 @@ export function deskExcerpt(
   const final = finalText ? quoteBlock({ emoji: "🤖", label: finalBy }, finalText, finalMax) : undefined;
   return [ask, final].filter(Boolean).join("\n\n") || undefined;
 }
+
+// A generated mirror header line: 🖥 the desk, 📱 the other DM, ↩️ the quoted message (#1308).
+const MIRROR_HEADER = /^> (?:🖥|📱|↩)️? \*\*.*\*\*$/u;
+
+/** A reacted mirror's own words (#1308): the leading generated header blocks (`MIRROR_HEADER` plus
+ * their `> ` lines, stacked with blank lines between) stripped, leaving Bean's reply — any other
+ * blockquote is kept. Nothing left = the last block's quoted text, unquoted and unescaped. */
+export function mirrorReplyText(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let i = 0;
+  let quoted: string[] = [];
+  while (MIRROR_HEADER.test(lines[i] ?? "")) {
+    quoted = [];
+    for (i++; lines[i]?.startsWith(">"); i++) quoted.push(lines[i]!.replace(/^> ?/, ""));
+    while (lines[i]?.trim() === "") i++;
+  }
+  if (i === 0) return text;
+  const rest = lines.slice(i).join("\n").trim();
+  // escapeQuoted's inverse: drop the backslashes and the zero-width break in @everyone / @here.
+  return rest || quoted.join("\n").replace(/\\([\\`*_~|<>[\]#+\-.)])/g, "$1").replace(/@​/g, "@").trim();
+}
