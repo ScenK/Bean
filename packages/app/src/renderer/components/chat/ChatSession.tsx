@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type PinnedPdf } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import {
@@ -924,7 +925,8 @@ export function ChatSession({
           (g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string",
         );
         if (res.reply.trim() || generated?.length) {
-          next.push({ kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString() });
+          // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
+          next.push({ kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString(), target: `desktop:${turnId}:reply` });
         }
         if (res.proposedRun) {
           next.push({ kind: "proposal", id: newId(), run: res.proposedRun, state: "pending" });
@@ -1513,6 +1515,33 @@ export function ChatSession({
     }
   };
 
+  // A reaction on a Bean reply or Home post (#1287). 👍❤️👎 toggle in place at once (inert: a failed
+  // call puts the pick back); 🧠🌱✅ keep their pill only once the core says it took. Never a dialog.
+  const [reactBusy, setReactBusy] = useState<ReadonlySet<string>>(new Set());
+  const [reactFailed, setReactFailed] = useState<ReadonlySet<string>>(new Set());
+  const mark = (set: typeof setReactBusy, key: string, on: boolean): void =>
+    set((prev) => { const n = new Set(prev); if (on) n.add(key); else n.delete(key); return n; });
+  const react = (id: string, r: ReactionName): void => {
+    const it = itemsRef.current.find((x) => x.id === id);
+    const req = it && reactionRequest(it);
+    if (!it || !req || (it.kind !== "reply" && it.kind !== "post")) return;
+    const key = `${id}:${r}`;
+    const had = it.reactions?.includes(r) ?? false;
+    const put = (on: boolean): void => setItems((prev) => prev.map((x) => (x.id === id && (x.kind === "reply" || x.kind === "post") ? withReaction(x, r, on) : x)));
+    mark(setReactFailed, key, false);
+    if (isFeedback(r)) {
+      put(!had);
+      window.bean.chatReact({ ...req, emoji: r, ...(had ? { removed: true } : {}) }, mountId).catch(() => { put(had); mark(setReactFailed, key, true); });
+      return;
+    }
+    if (had || reactBusy.has(key)) return;
+    mark(setReactBusy, key, true);
+    window.bean.chatReact({ ...req, emoji: r }, mountId).then(
+      (out) => { if (actionTook(out)) put(true); else mark(setReactFailed, key, true); },
+      () => mark(setReactFailed, key, true),
+    ).finally(() => mark(setReactBusy, key, false));
+  };
+
   const dismissNote = (id: string): void => {
     setItems((prev) => prev.map((it) => (it.id === id && it.kind === "note" ? { ...it, state: "dismissed" } : it)));
   };
@@ -2098,6 +2127,9 @@ export function ChatSession({
         onCancel={cancelProposal}
         onNoteSave={(id, edited, asNew, images) => void saveNote(id, edited, asNew, images)}
         onNoteDismiss={dismissNote}
+        onReact={react}
+        reactBusy={reactBusy}
+        reactFailed={reactFailed}
         onSkillSave={(id, edited) => void saveSkill(id, edited)}
         onSkillDismiss={dismissSkill}
         onTodoDispatch={(id, mode) => void dispatchTodo(id, mode)}

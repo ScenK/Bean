@@ -117,7 +117,11 @@ export function cardActionOf(a: RefActivity, value: Record<string, string | unde
  * and whatever streams in after the triggering turn ends. Never the SDK's `ctx.send`/`ctx.reply`:
  * those auto-target the reply when the inbound message was targeted (a `/` pick), and Bean's replies
  * stay public. Every send rejects on an HTTP failure (the outbox retries on that). */
-export function proactiveEffects(ref: TeamsConversationRef, activitiesFor: ActivitiesFor, quoteId?: string): BotEffects {
+export function proactiveEffects(
+  ref: TeamsConversationRef, activitiesFor: ActivitiesFor, quoteId?: string,
+  /** Bean's answer was posted (`reply`/`post`): its activity id and plain text, for reactions (#1285). */
+  onReply?: (id: string, text: string) => void,
+): BotEffects {
   const send = (activity: OutboundActivity): Promise<string> => sendTo(ref, activitiesFor, activity);
   const update = (id: string, activity: OutboundActivity): Promise<void> => updateIn(ref, activitiesFor, id, activity);
   const card = (content: object): OutboundActivity => ({
@@ -133,8 +137,8 @@ export function proactiveEffects(ref: TeamsConversationRef, activitiesFor: Activ
   return {
     // Only the turn's own reply quotes its trigger (`quoteId`, see quoteMessageIdFor); core keeps the
     // plain text in history.
-    reply: async (t) => { await send(quoteId ? quoted(t) : text(t)); },
-    post: async (t) => { await send(text(t)); },
+    reply: async (t) => { const id = await send(quoteId ? quoted(t) : text(t)); onReply?.(id, t); },
+    post: async (t) => { const id = await send(text(t)); onReply?.(id, t); },
     postCard: (c) => send(card(c)),
     updateCard: (id, c) => update(id, card(c)),
     // Live-session streaming rides these (not postCard, which is adaptive-card-only on Teams):

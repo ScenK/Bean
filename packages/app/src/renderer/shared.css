@@ -4115,3 +4115,23 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-routines-fix-btn { font-size: 12px; padding: 1px 0; }
 .bean-routines-listed { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .bean-routines-listed-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* Reactions (#1287): a bar of pills on a Bean reply or Home post's bottom edge. At rest only the picks
+   show; the rest are opacity 0 (never visibility/display — they stay in the tab order) until the bubble
+   is hovered or a pill is focused. */
+.bean-reactable { position: relative; margin-bottom: 12px; }
+.bean-reactions { position: absolute; left: 10px; bottom: -13px; display: flex; gap: 3px; white-space: nowrap; }
+.bean-reaction {
+  min-width: 26px; height: 22px; padding: 0 5px;
+  border: 1px solid var(--bean-control-border); border-radius: 11px;
+  background: var(--bean-surface); color: var(--bean-text);
+  font: inherit; font-size: 12px; line-height: 1; cursor: pointer;
+  opacity: 0; transition: opacity 0.12s ease;
+}
+.bean-reactable:hover .bean-reaction, .bean-reactions:focus-within .bean-reaction,
+.bean-reaction--on, .bean-reaction--failed { opacity: 1; }
+.bean-reaction:hover:not(:disabled) { background: var(--bean-surface-2); }
+.bean-reaction:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 1px; }
+.bean-reaction--on { border-color: var(--bean-accent-text); }
+.bean-reaction--failed { border-color: var(--bean-error); }
+.bean-reaction:disabled { cursor: default; }
+@media (prefers-reduced-motion: reduce) { .bean-reaction { transition: none; } }

@@ -32,11 +32,11 @@ export interface PulseDelivery {
 
 /** Bean's check-in as a Home post (`kind: "pulse"`) and a copy to every reachable owner DM (#1184):
  * no `Sprout:` title, the same `post:<id>` main-log key as the drain, logged as Bean's turn on either
- * path. Returns the post id and how many DM copies were enqueued. */
+ * path. `seed` rides on both, so ✅ on Home or a DM copy crosses off that one Seed (#1284, #1286). Returns the post id and how many DM copies were enqueued. */
 export async function deliverPulsePost(
   d: PulseDelivery, text: string, opts?: { ttlMinutes?: number; seed?: PulseResult["seed"] },
 ): Promise<{ id: string; dms: number }> {
-  const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse", ...(opts?.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}) });
+  const id = insertHomePost(d.dbFile, { sprout: d.name(), body: text, kind: "pulse", ...(opts?.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}), ...(opts?.seed ? { seed: opts.seed } : {}) });
   d.onHomePost();
   const reach = await d.reach().catch(() => ({} as { discord?: number; teams?: number }));
   let dms = 0;

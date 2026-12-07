@@ -14,7 +14,7 @@ import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
-import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ReactionName } from "../../shared/chat-types.js";
 import {
   HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, type ImageLabels,
 } from "./agent-mode.js";
@@ -31,6 +31,8 @@ import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, Pro
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
+import { ReactionBar } from "./ReactionBar.js";
+import { offeredReactions } from "./reactions.js";
 import { activeSeeds, discussText, refreshSeeds, useSeeds } from "./seeds.js";
 
 /** Esc Esc: the window for the second press. */
@@ -89,6 +91,8 @@ function ImagePreview({ image, onClose }: { image: { dataUrl: string; path?: str
   );
 }
 
+const NO_KEYS: ReadonlySet<string> = new Set();
+
 export function ChatPanel({
   hidden,
   homePosts = false,
@@ -128,6 +132,9 @@ export function ChatPanel({
   onCancel,
   onNoteSave,
   onNoteDismiss,
+  onReact,
+  reactBusy = NO_KEYS,
+  reactFailed = NO_KEYS,
   onSkillSave,
   onSkillDismiss,
   onTodoDispatch,
@@ -231,6 +238,11 @@ export function ChatPanel({
   onCancel: (id: string) => void;
   onNoteSave: (id: string, edited: ProposedNote, asNew: boolean, images?: string[]) => void;
   onNoteDismiss: (id: string) => void;
+  /** A reaction on a Bean reply or Home post (#1287); absent = no bars. `reactBusy`/`reactFailed`:
+   * `<item id>:<emoji>` keys of actions in flight / that didn't take. */
+  onReact?: (id: string, r: ReactionName) => void;
+  reactBusy?: ReadonlySet<string>;
+  reactFailed?: ReadonlySet<string>;
   onSkillSave: (id: string, edited: ProposedSkill) => void;
   onSkillDismiss: (id: string) => void;
   onTodoDispatch: (id: string, mode: "run" | "queue") => void;
@@ -721,6 +733,11 @@ export function ChatPanel({
     );
   };
   const header = chatHeader({ live, status, model });
+  const reactions = (it: ChatItem) => (onReact && offeredReactions(it, incognito).length > 0
+    ? <ReactionBar item={it} incognito={incognito} busy={reactBusy} failed={reactFailed} onReact={onReact} />
+    : null);
+  // The bar sits on the bubble's bottom edge: a bubble with one is its positioning box, with room below.
+  const reactable = (it: ChatItem): string => (onReact && offeredReactions(it, incognito).length > 0 ? " bean-reactable" : "");
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
 
   return (
@@ -826,7 +843,7 @@ export function ChatPanel({
           }
           if (it.kind === "reply") {
             return agentRow(it, i, (
-              <div class="bean-bubble bean-bubble--bean">
+              <div class={`bean-bubble bean-bubble--bean${reactable(it)}`}>
                 {speaker(it)}
                 {it.streaming ? <span class="bean-bubble--working">Working<span class="bean-dots"><span /><span /><span /></span></span> : null}
                 {it.text || it.display ? <Markdown text={it.display ?? it.text} /> : null}
@@ -851,6 +868,7 @@ export function ChatPanel({
                     <img src={img.dataUrl} alt="generated image" />
                   </button>
                 ))}
+                {reactions(it)}
               </div>
             ));
           }
@@ -901,12 +919,13 @@ export function ChatPanel({
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
-                <div class="bean-bubble bean-bubble--bean bean-pulse">
+                <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`}>
                   <span class="bean-sr-only">{beanName}: </span>
                   <Markdown text={it.text} />
                   {showSeeds
                     ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
                     : <div class="bean-pulse-caption">{caption}</div>}
+                  {reactions(it)}
                 </div>
               </div>
             );
@@ -918,9 +937,10 @@ export function ChatPanel({
             const one = (p: typeof it) => <Fragment key={p.id}>{p === batch[0] ? null : divider(p.id)}{(
               <div key={p.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
-                <div class="bean-bubble bean-bubble--bean bean-post">
+                <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`}>
                   <div class="bean-post-head">🌱 {p.sprout} · {new Date(p.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
                   <Markdown text={p.text} />
+                  {reactions(p)}
                 </div>
               </div>
             )}</Fragment>;

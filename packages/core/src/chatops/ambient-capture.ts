@@ -38,7 +38,8 @@ export interface CaptureFx {
 }
 
 export interface AmbientCaptureDeps {
-  chatter: Chatter;
+  /** Only its memory switch and source prefix: the desktop's 🧠 (#1286) never passes a channel. */
+  chatter: Pick<Chatter, "memoryOn" | "claimMemoryNotice"> & { readonly surface: string };
   chat: ConverseDeps["chat"];
   model: string;
   roleOf: (s: Speaker) => Role;
@@ -76,6 +77,8 @@ export interface ReactionMemory {
   /** Who wrote the reacted message — a label, never an identity. */
   author: { name: string; owner?: boolean; bot?: boolean };
   text: string;
+  /** The chat went off the record (the desktop's 🕶, #1286): re-checked right before the insert. */
+  offRecord?: () => boolean;
 }
 
 export const CAPTURE_DAILY_CALLS = 200;
@@ -213,8 +216,8 @@ export function makeAmbientCapture(deps: AmbientCaptureDeps): AmbientCapture {
     if (failed) throw new Error("extraction model call failed");
     const kept = candidates.slice(0, Math.max(0, CAPTURE_DAILY_SAVES - b.saves));
     if (kept.length === 0) return "none";
-    // Re-checked right before the insert: `memory off` during the call wins.
-    if (m.scopeId !== undefined && !deps.chatter.memoryOn(m.scopeId)) return "off";
+    // Re-checked right before the insert: `memory off` (or 🕶 on) during the call wins.
+    if ((m.scopeId !== undefined && !deps.chatter.memoryOn(m.scopeId)) || m.offRecord?.()) return "off";
     b.saves += kept.length;
     const at = new Date(now()).toISOString();
     await deps.appendMemories(kept.map((c): Memory => ({

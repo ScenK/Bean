@@ -258,6 +258,17 @@ describe("🧠 reaction remember (#1282)", () => {
     expect(h.saved[0]?.sourceId).toBeUndefined();
   });
 
+  test("going off the record during the model call (the desktop's 🕶, #1286) saves nothing", async () => {
+    const h = harness(deploy);
+    let off = false;
+    const real = h.chat.getMockImplementation()!;
+    h.chat.mockImplementationOnce(async (...a: Parameters<typeof real>) => { off = true; return real(...a); });
+    const subject = { id: "bean:owner", dedupe: ["bean:owner"] };
+    expect(await h.capture.remember({ ...msg, subject, offRecord: () => off })).toBe("off");
+    expect(h.chat).toHaveBeenCalledTimes(1);
+    expect(h.saved).toEqual([]);
+  });
+
   test("shares the channel's daily call cap", async () => {
     const h = harness(() => []);
     for (let i = 0; i < CAPTURE_DAILY_CALLS; i++) expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("none");

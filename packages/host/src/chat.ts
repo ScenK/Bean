@@ -6,7 +6,7 @@ import {
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
-  mainSince, homeMainCursor, setHomeMainCursor, type MainSince, quoteBlock, quoteWithReply, outboxErrorLine, type OutboxMessage,
+  mainSince, homeMainCursor, setHomeMainCursor, type MainSince, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -320,8 +320,15 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         ...(documents ?? []).map((d) => `[PDF attached: ${d.filename}]`),
       ].join("\n");
       const userNew = log.append(MAIN_CONVERSATION_ID, { role: "user", content: said }, { surface: "desktop", turnKey: desktopTurnKey(key) });
+      const replyKey = desktopTurnKey(`${key}:reply`);
       const replyNew = result.reply.trim() !== ""
-        && log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: result.reply }, { surface: "desktop", turnKey: desktopTurnKey(`${key}:reply`) });
+        && log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: result.reply }, { surface: "desktop", turnKey: replyKey });
+      // Bound now (#1286), so 👍❤️👎 on it still apply after compaction folds the turn away.
+      if (replyNew) {
+        try { recordBeanMessage(deps.dbFile, "desktop", [replyKey], { kind: "reply" }); } catch (err) {
+          console.error("bean: Home reply binding failed:", outboxErrorLine(err));
+        }
+      }
       // Newly stored = exactly once (a re-sent turn key stores nothing). Raw text, not the log's (no gap marker).
       const typed = userNew && req.source === "typed"
         ? [req.message, ...(req.images?.length ? ["🖼 image (on your Mac)"] : [])].filter((l) => l.trim()).join("\n")

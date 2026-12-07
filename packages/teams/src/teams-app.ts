@@ -1,5 +1,5 @@
 import { App, ExpressAdapter, type AppOptions, type IActivityContext } from "@microsoft/teams.apps";
-import type { IMessageActivity } from "@microsoft/teams.api";
+import type { IMessageActivity, IMessageReactionActivity } from "@microsoft/teams.api";
 import type { Express } from "express";
 
 type Logger = NonNullable<AppOptions<never>["logger"]>;
@@ -23,10 +23,11 @@ export interface TeamsAppConfig { botAppId: string; botAppPassword: string; tena
 
 /** The SDK app on Bean's own Express app. `app.initialize()` registers `POST /api/messages`
  * (JWT-validated: no or bad token = 401); the caller owns `listen()` — never `app.start()`, which
- * swallows bind errors. A message naming another tenant is dropped before `onMessage`: the SDK's
- * Entra branch validates a token against the tenant the token itself names. */
+ * swallows bind errors. A message or reaction naming another tenant is dropped before its handler:
+ * the SDK's Entra branch validates a token against the tenant the token itself names. */
 export function createTeamsApp(
   config: TeamsAppConfig, expressApp: Express, onMessage: (ctx: IActivityContext<IMessageActivity>) => Promise<void>,
+  onReaction?: (ctx: IActivityContext<IMessageReactionActivity>) => Promise<void>,
 ): App {
   const app = new App({
     clientId: config.botAppId,
@@ -45,5 +46,6 @@ export function createTeamsApp(
     await ctx.next();
   });
   app.on("message", onMessage);
+  if (onReaction) app.on("messageReaction", onReaction);
   return app;
 }
