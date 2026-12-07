@@ -1,6 +1,6 @@
-import { ChannelType, PermissionFlagsBits, ThreadAutoArchiveDuration } from "discord.js";
+import { ChannelType, MessagePayload, PermissionFlagsBits, ThreadAutoArchiveDuration, type MessageCreateOptions } from "discord.js";
 import { expect, test } from "vitest";
-import { openContinueThread, ownerOnly, quietPost } from "../src/desk-continue.js";
+import { DEFAULT_ALLOWED_MENTIONS, openContinueThread, ownerOnly, quietPost } from "../src/desk-continue.js";
 
 const me = { id: "bot" };
 const home = (type: ChannelType, perms: bigint[]) => {
@@ -37,7 +37,22 @@ test("no fallback: a non-text channel or a missing permission throws without cre
 
 test("the first post may ping the owner only, whatever the text holds", () => {
   expect(ownerOnly("u1", "<@u1> hi @everyone <@u2> <@&r1>"))
-    .toEqual({ content: "<@u1> hi @everyone <@u2> <@&r1>", allowedMentions: { users: ["u1"] } });
+    .toEqual({ content: "<@u1> hi @everyone <@u2> <@&r1>", allowedMentions: { parse: [], users: ["u1"] } });
+});
+
+// What discord.js puts on the wire for a channel send from a Client built with the default: the
+// reply/post/postResult/postStream text of `effectsFor` sets no allowedMentions of its own.
+const wireMentions = (options: string | MessageCreateOptions) =>
+  (MessagePayload.create({ client: { options: { allowedMentions: DEFAULT_ALLOWED_MENTIONS } } } as never, options)
+    .resolveBody().body as { allowed_mentions?: unknown }).allowed_mentions;
+
+test("by default no mention in Bean's text is parsed; only the replied-to author is pinged (#1297)", () => {
+  for (const text of ["@everyone look", "@here look", "<@&r1> look", "<@u2> look"]) {
+    expect(wireMentions(text)).toEqual({ parse: [], replied_user: true });
+    expect(wireMentions({ content: text })).toEqual({ parse: [], replied_user: true });
+  }
+  // An explicit per-message setting still wins over the client default.
+  expect(wireMentions(ownerOnly("u1", "<@u1> @everyone"))).toEqual({ parse: [], users: ["u1"] });
 });
 
 test("the continue excerpt is sent with no mention parsed and no buzz (#1189)", async () => {
