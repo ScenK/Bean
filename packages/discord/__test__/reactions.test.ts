@@ -15,12 +15,12 @@ const user = (o: Partial<{ id: string; bot: boolean | null; displayName: string 
   ({ id: "own", bot: false, displayName: "Scen", ...o });
 const ctx = (o: Partial<Parameters<typeof discordReaction>[2]> = {}) => ({
   botId: "bean", ownerId: "own", ownerName: "Scen",
-  place: vi.fn(() => ({ conversationId: "t1", scopeId: "c1", title: "#general" })), ...o,
+  place: vi.fn(() => ({ conversationId: "t1", scopeId: "c1" })), ...o,
 });
 const react = (name: string | null, message: ReactedMessage = full(), id: string | null = null) => ({ emoji: { id, name }, message });
 
 test("normalizes emoji to the core vocabulary: variation selectors, ♥️ as heart, skin tones", () => {
-  expect(discordReaction(react("🧠"), user(), ctx())?.emoji).toBe("brain");
+  expect(discordReaction(react("🌱"), user(), ctx())?.emoji).toBe("seedling");
   expect(discordReaction(react("♥️"), user(), ctx())?.emoji).toBe("heart");
   expect(discordReaction(react("♥"), user(), ctx())?.emoji).toBe("heart");
   expect(discordReaction(react("❤"), user(), ctx())?.emoji).toBe("heart");
@@ -32,9 +32,10 @@ test("Bean's own receipts, other bots, custom and unknown emoji stop before anyt
   const message = full();
   const c = ctx();
   for (const [r, u] of [
-    [react("🧠", message), user({ id: "bean" })], // Bean's 1 → 2 receipt coming back
-    [react("🧠", message), user({ id: "b2", bot: true })],
-    [react("brain", message, "123"), user()], // a server's custom emoji named "brain"
+    [react("🌱", message), user({ id: "bean" })], // Bean's 1 → 2 receipt coming back
+    [react("🌱", message), user({ id: "b2", bot: true })],
+    [react("seedling", message, "123"), user()], // a server's custom emoji named "seedling"
+    [react("🧠", message), user()],
     [react("🍕", message), user()],
     [react(null, message), user()],
   ] as const) expect(discordReaction(r, u, c)).toBeUndefined();
@@ -45,7 +46,7 @@ test("Bean's own receipts, other bots, custom and unknown emoji stop before anyt
 test("builds the event without any fetch; a partial message is fetched only when core reads the target", async () => {
   const m = partial(async () => full({ author: { id: "own", bot: false, displayName: "scen" }, member: null }));
   const ev = discordReaction(react("🌱", m), user(), ctx())!;
-  expect(ev).toMatchObject({ surface: "discord", conversationId: "t1", scopeId: "c1", title: "#general", messageId: "m1", emoji: "seedling", actor: { id: "own", name: "Scen" }, botId: "bean" });
+  expect(ev).toMatchObject({ surface: "discord", conversationId: "t1", scopeId: "c1", messageId: "m1", emoji: "seedling", actor: { id: "own", name: "Scen" }, botId: "bean" });
   expect(m.fetch).not.toHaveBeenCalled();
   expect(await ev.target()).toEqual({ text: "we ship Friday", authorName: "scen", authorIsOwner: true });
   expect(m.fetch).toHaveBeenCalledTimes(1);
@@ -57,7 +58,7 @@ test("builds the event without any fetch; a partial message is fetched only when
 
 test("an unreadable partial (deleted, no access) is undefined, never a throw", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const ev = discordReaction(react("🧠", partial(async () => { throw new Error("Unknown Message"); })), user(), ctx())!;
+  const ev = discordReaction(react("🌱", partial(async () => { throw new Error("Unknown Message"); })), user(), ctx())!;
   await expect(ev.target()).resolves.toBeUndefined();
   warn.mockRestore();
 });

@@ -479,7 +479,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * never pings. Never rejects. */
   onAwayTag: (conversationId: string, line: AmbientLine, post: (text: string) => Promise<void>) => Promise<void>;
   /** An inbound reaction (#1282), normalized by the surface: core's `dispatchReaction` with this
-   * bot's roles, 🧠 capture, Seeds, reminders and chatter. A DM's `conversationId` is the real one —
+   * bot's roles, Seeds, reminders and chatter. A DM's `conversationId` is the real one —
    * the owner's own 1:1 maps to the main conversation here, as its history does. Never rejects. */
   onReaction: (ev: ReactionEvent) => Promise<ReactionOutcome>;
   /** Synchronous, for shutdown: stops a running away prepare and marks it interrupted (#909). */
@@ -2740,7 +2740,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (!deps.dbFile) return { ignored: "unknown" };
       return dispatchReaction({ ...ev, conversationId: ev.scopeId === undefined ? historyId(ev.conversationId) : ev.conversationId }, {
         dbFile: deps.dbFile, roleOf: (sp) => deps.roles.roleOf(sp),
-        ...(channelCapture ? { remember: (m) => channelCapture.remember(m) } : {}),
         ...(deps.plantSeed ? { plantSeed: deps.plantSeed } : {}),
         ...(deps.reminders ? { remindersFile: deps.reminders.file } : {}),
         ...(deps.chatter ? { chatter: deps.chatter } : {}),

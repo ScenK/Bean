@@ -191,8 +191,7 @@ export function buildMemoryHandlers(deps: MemoryHandlerDeps) {
       if (!closed.has(key)) windowState(key).incognito = on;
     },
     /** A chat's live 🕶 chip — also keeps its delegate instructions out of `delegate_runs`. A closed or
-     * released chat reads on (its chip is gone with its state): a 🧠 still extracting across the close
-     * handoff — close catch-up first, release after — must never save (#1286). */
+     * released chat reads on (its chip is gone with its state). */
     isIncognito: (key: string): boolean => closed.has(key) || (windows.get(key)?.incognito ?? false),
     /** The chat mount is gone without a close catch-up: drop its state; nothing more is written. */
     release: close,

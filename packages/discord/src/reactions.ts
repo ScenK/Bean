@@ -16,8 +16,8 @@ export interface ReactedMessage {
   react(emoji: string): Promise<unknown>;
 }
 
-/** Where the reacted message lives: its conversation, plus the channel scope and title unless a DM. */
-export interface ReactionPlace { conversationId: string; scopeId?: string; title?: string }
+/** Where the reacted message lives: its conversation, plus the channel scope unless a DM. */
+export interface ReactionPlace { conversationId: string; scopeId?: string }
 
 export function discordReaction(
   reaction: { emoji: { id: string | null; name: string | null }; message: ReactedMessage },

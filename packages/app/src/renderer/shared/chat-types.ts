@@ -71,7 +71,7 @@ export type ChatItem =
   // `stepCount` = total tool steps seen in this bubble, `streaming` until the turn's result lands
   // in `text`, then `footer` ("— turn done (12.3s, $0.04)").
   // `target` (#1287) = Bean's reply's main-log turn key (`desktop:<turn id>:reply`), what a reaction
-  // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🧠🌱✅ that took).
+  // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🌱✅ that took).
   | { kind: "reply"; id: string; text: string; display?: string; images?: Array<{ path: string; dataUrl: string }>; agent?: AgentId; at?: string;
       session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[] }
   | { kind: "working"; id: string; text: string; agent?: AgentId }

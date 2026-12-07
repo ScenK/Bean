@@ -1516,7 +1516,7 @@ export function ChatSession({
   };
 
   // A reaction on a Bean reply or Home post (#1287). 👍❤️👎 toggle in place at once (inert: a failed
-  // call puts the pick back); 🧠🌱✅ keep their pill only once the core says it took. Never a dialog.
+  // call puts the pick back); 🌱✅ keep their pill only once the core says it took. Never a dialog.
   const [reactBusy, setReactBusy] = useState<ReadonlySet<string>>(new Set());
   const [reactFailed, setReactFailed] = useState<ReadonlySet<string>>(new Set());
   const mark = (set: typeof setReactBusy, key: string, on: boolean): void =>

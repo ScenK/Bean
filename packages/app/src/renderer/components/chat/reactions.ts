@@ -4,11 +4,11 @@ import type { ChatItem, ReactionName } from "../../shared/chat-types.js";
 // and how the item keeps the owner's picks. Pure and node-free (tests without a DOM).
 
 export const REACTION_GLYPH: Record<ReactionName, string> = {
-  thumbs_up: "👍", heart: "❤️", thumbs_down: "👎", brain: "🧠", seedling: "🌱", check: "✅",
+  thumbs_up: "👍", heart: "❤️", thumbs_down: "👎", seedling: "🌱", check: "✅",
 };
 export const REACTION_LABEL: Record<ReactionName, string> = {
   thumbs_up: "Thumbs up", heart: "Love it", thumbs_down: "Thumbs down",
-  brain: "Remember this", seedling: "Plant a Seed", check: "Mark the Seed done",
+  seedling: "Plant a Seed", check: "Mark the Seed done",
 };
 /** 👍❤️👎: inert toggles, a second click takes the pick back. The rest are one-shot actions. */
 export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_down"];
@@ -34,13 +34,13 @@ export function reactionRequest(it: ChatItem): { messageId: string; text: string
   return { messageId: it.target, text: it.text.slice(0, TEXT_MAX) };
 }
 
-/** The bar's emoji for `it`, in order: 👍❤️👎 always, 🧠🌱 off the record never, ✅ only on a
+/** The bar's emoji for `it`, in order: 👍❤️👎 always, 🌱 off the record never, ✅ only on a
  * check-in that showed exactly one Seed. Empty = no bar. */
 export function offeredReactions(it: ChatItem, incognito: boolean): ReactionName[] {
   if (!reactionRequest(it)) return [];
   return [
     ...FEEDBACK,
-    ...(incognito ? [] : (["brain", "seedling"] as const)),
+    ...(incognito ? [] : (["seedling"] as const)),
     ...(it.kind === "post" && it.postKind === "pulse" && it.seed ? (["check"] as const) : []),
   ];
 }

@@ -12,10 +12,8 @@ and from un-addressed channel/thread chatter (#463, household-shared).
   sentence naming who said what — no `Name:` prefix, no role gate on whose line counts. Saved
   shared (`subject_id` NULL) and recalled only in that conversation and on the owner's surfaces.
   `memory on|off|status` (`chatops_chatty.memory_off`, missing row = on; on/off = `channelMemory`,
-  admin; channel scope) and `autoMemory` are re-checked right before the insert. Receipt: 🧠 on the
-  first cited line (best-effort; Teams via the preview `reactions.add(…, "1f9e0_brain")` on the
-  ingress-captured service URL, 5 s bound, no retry, fail-open — `brainReactor` in `teams-transport.ts`); the first save per scope posts
-  `MEMORY_NOTICE` once. Daily cap 200 calls / 60 saves per scope is in-process.
+  admin; channel scope) and `autoMemory` are re-checked right before the insert. Silent (no per-message
+  🧠 reaction); the first save per scope posts `MEMORY_NOTICE` once. Daily cap 200 calls / 60 saves per scope is in-process.
   Each row records its source (#649): `source_id` = `<chatter.surface>:<scopeId>`, `source_title`
   = the adapter's `AmbientLine.place.title` (its catalog `placeOf`; Teams' `capturePlace` adds a
   short id to an unnamed chat), one line ≤80 chars. Never from the model's tool args.
