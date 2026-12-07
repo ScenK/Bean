@@ -4,14 +4,14 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, LiveEvent, LiveResumeResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, LiveEvent, LiveResumeResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
 import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatEvent, SyncedChatListing, SyncedChatRow, SyncedSendResult } from "../synced-chats.js";
 import type { DeskContinueReply, DeskContinueRequest } from "../desk-continue.js";
-import type { AliasResult } from "@bean/core";
+import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
 
 declare global {
@@ -216,6 +216,8 @@ declare global {
       chatThreadGet(id: string, mountId: string): Promise<PendingChatThread>;
       /** Home on the main log (#1000): the owner's DM rows past `cursor`; refused for any other chat. */
       chatMainSince(cursor: number, mountId: string): Promise<MainPull>;
+      /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */
+      chatReact(req: ChatReactRequest, mountId: string): Promise<ReactionOutcome>;
       /** A bot wrote the main log: the chat (mount) holding Home should pull. */
       onChatMainChanged(cb: (mountId: string) => void): void;
       /** Saved threads, newest first (main prunes past 90 days on each list). */
