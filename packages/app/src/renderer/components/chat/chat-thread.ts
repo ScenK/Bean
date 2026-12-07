@@ -1,6 +1,7 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
-import { newId, type ChatItem } from "../../shared/chat-types.js";
+import { newId, type ChatItem, type ReactionName } from "../../shared/chat-types.js";
+import { validReactions } from "./reactions.js";
 
 // A desktop chat thread's saved form — pure and node-free, so it tests without a DOM. Every save and
 // every restore passes through normalizeForSave: nothing transient (task ids, live session ids,
@@ -29,6 +30,21 @@ const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:
 const validAt = (at: unknown): { at?: string } =>
   (typeof at === "string" && ISO_AT.test(at) && !Number.isNaN(Date.parse(at)) ? { at } : {});
 
+/** A reply's reaction key (`desktop:<turn>:reply`, bounded like the host's id check) and kept picks
+ * (#1287); anything malformed is dropped, never half-kept. */
+const validReactionFields = (target: unknown, reactions: unknown): { target?: string; reactions?: ReactionName[] } => {
+  const r = validReactions(reactions);
+  return {
+    ...(typeof target === "string" && target.length > 0 && target.length <= 200 ? { target } : {}),
+    ...(r ? { reactions: r } : {}),
+  };
+};
+const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => {
+  const o = s as { seedId?: unknown; seedVersion?: unknown } | null | undefined;
+  return typeof o === "object" && o !== null && typeof o.seedId === "string" && o.seedId.length > 0 && o.seedId.length <= 100
+    && Number.isSafeInteger(o.seedVersion) && (o.seedVersion as number) > 0;
+};
+
 function normalizeItem(it: ChatItem): ChatItem | undefined {
   switch (it.kind) {
     case "working":
@@ -43,9 +59,9 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       };
     }
     case "reply": {
-      const { images, session: _s, tail: _t, stepCount: _sc, streaming, at, ...rest } = it;
+      const { images, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, ...rest } = it;
       return {
-        ...rest, ...validAt(at),
+        ...rest, ...validAt(at), ...validReactionFields(target, reactions),
         text: cap(withPlaceholder(it.text, !!images?.length)),
         ...(it.display !== undefined ? { display: capEnd(it.display) } : {}),
         ...(streaming ? { footer: "— turn interrupted" } : {}),
@@ -100,6 +116,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
           ...(typeof it.batch === "string" ? { batch: it.batch.slice(0, 100) } : {}),
           // Kept in step with host chat.ts postShape: an unknown postKind is dropped, never half-kept.
           ...(it.postKind === "sprout" || it.postKind === "pulse" ? { postKind: it.postKind } : {}),
+          ...(it.postKind === "pulse" && validSeed(it.seed) ? { seed: { seedId: it.seed.seedId, seedVersion: it.seed.seedVersion } } : {}),
+          ...validReactionFields(undefined, it.reactions),
         }
         : undefined;
     case "summary":
@@ -306,13 +324,14 @@ export const dividerLabel = (at: string): string => {
   return `${d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 };
 
-type PostIn = { id: string; sprout: string; body: string; createdAt: string; kind?: "pulse" };
+type PostIn = { id: string; sprout: string; body: string; createdAt: string; kind?: "pulse"; seed?: { seedId: string; seedVersion: number } };
 
 /** A Home post as a chat item. Posts drained together share `batch`. */
 export function postItem(p: PostIn, batch?: string): Extract<ChatItem, { kind: "post" }> {
   return {
     kind: "post", id: newId(), postId: p.id, sprout: p.sprout, at: p.createdAt, text: cap(p.body),
     ...(batch ? { batch } : {}), ...(p.kind === "pulse" ? { postKind: "pulse" as const } : {}),
+    ...(p.kind === "pulse" && validSeed(p.seed) ? { seed: { seedId: p.seed.seedId, seedVersion: p.seed.seedVersion } } : {}),
   };
 }
 
