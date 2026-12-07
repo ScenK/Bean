@@ -27,10 +27,10 @@ const ctx = (o: Partial<Parameters<typeof teamsReactions>[1]> = {}) =>
 test("maps Microsoft's documented reaction IDs (and skin tones) to the core vocabulary; others are undefined", () => {
   for (const [id, name] of [
     ["like", "thumbs_up"], ["yes", "thumbs_up"], ["yes-tone3", "thumbs_up"], ["heart", "heart"],
-    ["no", "thumbs_down"], ["no-tone5", "thumbs_down"], ["1f9e0_brain", "brain"], ["seedling", "seedling"],
+    ["no", "thumbs_down"], ["no-tone5", "thumbs_down"], ["seedling", "seedling"],
     ["2705_whiteheavycheckmark", "check"], ["23f0_alarmclock", "alarm"], ["lipssealed", "shush"],
   ] as const) expect(teamsReactionEmoji(id)).toBe(name);
-  for (const t of ["laugh", "cwl", "tmi", "cactuslove", "2714_heavycheckmark", "1f440_eyes", "launch", "ffffff_bogus", "brain", "thumbs_up", ""]) {
+  for (const t of ["laugh", "cwl", "tmi", "cactuslove", "2714_heavycheckmark", "1f440_eyes", "1f9e0_brain", "launch", "ffffff_bogus", "brain", "thumbs_up", ""]) {
     expect(teamsReactionEmoji(t)).toBeUndefined();
   }
   // Every outbound ID reads back as the name it came from (receipts), and every chime-in name has one.
@@ -39,12 +39,12 @@ test("maps Microsoft's documented reaction IDs (and skin tones) to the core voca
   expect([TEAMS_REACTION.joy, TEAMS_REACTION.tada]).toEqual(["cwl", "1f389_partypopper"]);
 });
 
-test("a channel reaction becomes one event on the reacted message, with scope, title and ids", async () => {
+test("a channel reaction becomes one event on the reacted message, with scope and ids", async () => {
   const sentText = vi.fn((id: string) => (id === "1712" ? "we ship Friday" : undefined));
   const [ev, ...rest] = teamsReactions(reaction({ reactionsAdded: [{ type: "like" }, { type: "yes-tone2" }, { type: "laugh" }] }), ctx({ sentText }));
   expect(rest).toEqual([]);
   expect(ev).toMatchObject({
-    surface: "teams", conversationId: POST, scopeId: "19:abc@thread.tacv2", title: "General", messageId: "1712",
+    surface: "teams", conversationId: POST, scopeId: "19:abc@thread.tacv2", messageId: "1712",
     emoji: "thumbs_up", actor: { id: "29:alice", altId: "aad-alice", name: "Alice" }, botId: "28:bean",
   });
   expect(sentText).not.toHaveBeenCalled();

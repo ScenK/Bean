@@ -12,11 +12,11 @@ const reply = (over: Partial<Extract<ChatItem, { kind: "reply" }>> = {}): Extrac
 const seed = { seedId: "s1", seedVersion: 2 };
 
 describe("reaction helpers (#1287)", () => {
-  it("offers 👍❤️👎🧠🌱 on Bean's reply, ✅ only on a single-Seed check-in, never 🧠🌱 off the record", () => {
-    expect(offeredReactions(reply(), false)).toEqual(["thumbs_up", "heart", "thumbs_down", "brain", "seedling"]);
+  it("offers 👍❤️👎🌱 on Bean's reply, ✅ only on a single-Seed check-in, never 🌱 off the record", () => {
+    expect(offeredReactions(reply(), false)).toEqual(["thumbs_up", "heart", "thumbs_down", "seedling"]);
     expect(offeredReactions(reply(), true)).toEqual(["thumbs_up", "heart", "thumbs_down"]);
     const pulse = postItem({ id: "p1", sprout: "Bean", body: "Dentist?", createdAt: "2026-12-06T10:00:00.000Z", kind: "pulse", seed });
-    expect(offeredReactions(pulse, false)).toEqual(["thumbs_up", "heart", "thumbs_down", "brain", "seedling", "check"]);
+    expect(offeredReactions(pulse, false)).toEqual(["thumbs_up", "heart", "thumbs_down", "seedling", "check"]);
     expect(offeredReactions(pulse, true)).toEqual(["thumbs_up", "heart", "thumbs_down", "check"]);
     const sprout = postItem({ id: "p2", sprout: "digest", body: "3 PRs", createdAt: "2026-12-06T10:00:00.000Z", seed });
     expect(sprout.seed).toBeUndefined();
@@ -35,24 +35,24 @@ describe("reaction helpers (#1287)", () => {
     const on = withReaction(withReaction(reply(), "heart", true), "heart", true);
     expect(on.reactions).toEqual(["heart"]);
     expect(withReaction(on, "heart", false)).not.toHaveProperty("reactions");
-    expect(validReactions(["brain", "brain", "alarm", 3, "nope"])).toEqual(["brain"]);
+    expect(validReactions(["seedling", "seedling", "brain", "alarm", 3, "nope"])).toEqual(["seedling"]);
     expect(validReactions([])).toBeUndefined();
-    expect(actionTook({ verb: "remember", done: true })).toBe(true);
+    expect(actionTook({ verb: "plant", done: true })).toBe(true);
     expect(actionTook({ ignored: "replay" })).toBe(true);
-    expect(actionTook({ verb: "remember", done: false })).toBe(false);
+    expect(actionTook({ verb: "plant", done: false })).toBe(false);
     expect(actionTook({ ignored: "forbidden" })).toBe(false);
     expect(actionTook(undefined)).toBe(false);
   });
 
   it("a saved thread keeps a reply's target, a check-in's Seed and the picks; malformed ones are dropped", () => {
     const saved = normalizeForSave([
-      reply({ reactions: ["thumbs_up", "brain"] }),
+      reply({ reactions: ["thumbs_up", "seedling"] }),
       { ...postItem({ id: "p1", sprout: "Bean", body: "Dentist?", createdAt: "2026-12-06T10:00:00.000Z", kind: "pulse", seed }), reactions: ["check"] },
       { ...reply({ id: "r2" }), target: "x".repeat(201), reactions: ["alarm"] } as unknown as ChatItem,
       { ...postItem({ id: "p2", sprout: "Bean", body: "Hi", createdAt: "2026-12-06T10:00:00.000Z", kind: "pulse" }), seed: { seedId: "s", seedVersion: "2" } } as unknown as ChatItem,
     ]);
     const back = restoreItems(JSON.parse(JSON.stringify(saved)));
-    expect(back[0]).toMatchObject({ kind: "reply", target: "desktop:t1:reply", reactions: ["thumbs_up", "brain"] });
+    expect(back[0]).toMatchObject({ kind: "reply", target: "desktop:t1:reply", reactions: ["thumbs_up", "seedling"] });
     expect(back[1]).toMatchObject({ kind: "post", seed, reactions: ["check"] });
     expect(back[2]).not.toHaveProperty("target");
     expect(back[2]).not.toHaveProperty("reactions");
@@ -113,7 +113,7 @@ describe("Home reaction bar (#1287)", () => {
     const bubble = shownChat().querySelector(".bean-pulse")!;
     expect(bubble.classList.contains("bean-reactable")).toBe(true);
     const labels = [...bubble.querySelectorAll(".bean-reaction")].map((b) => b.getAttribute("aria-label"));
-    expect(labels).toEqual(["Thumbs up", "Love it", "Thumbs down", "Remember this", "Plant a Seed", "Mark the Seed done"]);
+    expect(labels).toEqual(["Thumbs up", "Love it", "Thumbs down", "Plant a Seed", "Mark the Seed done"]);
 
     const up = pill(bubble, "Thumbs up")!;
     expect(up.getAttribute("aria-pressed")).toBe("false");
@@ -151,9 +151,10 @@ describe("Home reaction bar (#1287)", () => {
     const turnId = (bean.chat!.mock.calls[0]![0] as { turnId: string }).turnId;
     const bubble = [...shownChat().querySelectorAll(".bean-bubble--bean")].find((b) => b.textContent?.includes("Sounds good"))!;
     expect([...bubble.querySelectorAll(".bean-reaction")].map((b) => b.getAttribute("aria-label"))).not.toContain("Mark the Seed done");
-    await click(pill(bubble, "Remember this"));
-    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: `desktop:${turnId}:reply`, text: "Sounds good", emoji: "brain" }, expect.any(String));
-    expect(pill(bubble, "Remember this")!.disabled).toBe(true);
+    bean.chatReact!.mockResolvedValueOnce({ verb: "plant", done: true });
+    await click(pill(bubble, "Plant a Seed"));
+    expect(bean.chatReact).toHaveBeenLastCalledWith({ messageId: `desktop:${turnId}:reply`, text: "Sounds good", emoji: "seedling" }, expect.any(String));
+    expect(pill(bubble, "Plant a Seed")!.disabled).toBe(true);
 
     bean.chatReact!.mockRejectedValueOnce(new Error("offline"));
     await click(pill(bubble, "Love it"));

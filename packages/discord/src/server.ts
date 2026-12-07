@@ -357,7 +357,7 @@ client.on("messageCreate", async (message) => {
             await latest?.react(CHIME_EMOJI[e]);
           },
         }, {
-          ...line, place: placeOf(here), react: async () => { await message.react("🧠"); },
+          ...line, place: placeOf(here),
         });
       }
       return;
@@ -776,7 +776,7 @@ client.on("messageReactionAdd", (reaction, user) => {
     place: () => {
       const ch = reaction.message.channel;
       if (!ch) return undefined;
-      return ch.isDMBased() ? { conversationId: ch.id } : { conversationId: ch.id, scopeId: scopeOf(ch), title: placeOf(ch).title };
+      return ch.isDMBased() ? { conversationId: ch.id } : { conversationId: ch.id, scopeId: scopeOf(ch) };
     },
   });
   if (ev) bot.onReaction(ev).catch((err: unknown) => console.error("messageReactionAdd error:", err));

@@ -1,15 +1,15 @@
 import { parseReactionEmoji, recordBeanMessage, type BeanMessage, type ChimeEmoji, type ReactionEmoji, type ReactionEvent } from "@bean/core";
-import { capturePlace, refScope } from "./proactive.js";
+import { refScope } from "./proactive.js";
 import { emojiReactor, type ReactionsFor, type RefActivity } from "./teams-transport.js";
 
 // Inbound reactions (#1285): a Teams `messageReaction` activity as core's ReactionEvents. Teams
 // delivers one only for a message Bean sent (1:1 chats and channels), with no text — so the text
-// of what Bean sent is kept here, in memory, for the excerpt a 👍 line or a 🧠/🌱 needs.
+// of what Bean sent is kept here, in memory, for the excerpt a 👍 line or a 🌱 needs.
 
 /** The Teams reaction ID for each semantic name Bean reacts with (receipts and chime-ins), per
  * Microsoft's Teams reactions reference. */
 export const TEAMS_REACTION: Record<ReactionEmoji | ChimeEmoji, string> = {
-  brain: "1f9e0_brain", seedling: "seedling", check: "2705_whiteheavycheckmark", alarm: "23f0_alarmclock",
+  seedling: "seedling", check: "2705_whiteheavycheckmark", alarm: "23f0_alarmclock",
   shush: "lipssealed", thumbs_up: "like", heart: "heart", thumbs_down: "no",
   joy: "cwl", tada: "1f389_partypopper",
 };
@@ -20,7 +20,7 @@ const NAMED: Readonly<Record<string, ReactionEmoji>> = {
 };
 
 /** An inbound reaction ID in the core vocabulary: a plain name (`seedling`, `lipssealed`) or the
- * `<hex codepoint>_<name>` form (`1f9e0_brain`), with any skin tone (`yes-tone3`) ignored; else undefined. */
+ * `<hex codepoint>_<name>` form (`2705_whiteheavycheckmark`), with any skin tone (`yes-tone3`) ignored; else undefined. */
 export function teamsReactionEmoji(type: string): ReactionEmoji | undefined {
   const id = type.replace(/-tone[1-5]$/, "");
   if (Object.hasOwn(NAMED, id)) return NAMED[id];
@@ -35,7 +35,7 @@ export function teamsReactionEmoji(type: string): ReactionEmoji | undefined {
 
 /** What Bean sent on Teams: each activity id bound in `bean_messages` (metadata only), its text
  * kept in memory. shortcut: the text is lost on restart (a reaction on an older post then has no
- * excerpt, so 👍/🧠/🌱 skip it while ✅/⏰/🤫 still work); persist it only if that bites. */
+ * excerpt, so 👍/🌱 skip it while ✅/⏰/🤫 still work); persist it only if that bites. */
 export function makeSentLog(file: string, cap = 500): {
   /** Only logs on failure — throwing after delivery would make the outbox resend the post. */
   record: (id: string | undefined, msg: BeanMessage | undefined, text: string) => void;
@@ -77,7 +77,7 @@ export function teamsReactions(
   const isOwner = !!ctx.ownerId && (a.from.id === ctx.ownerId || a.from.aadObjectId === ctx.ownerId);
   const emojis = new Set((a.reactionsAdded ?? []).map((r) => teamsReactionEmoji(r.type)));
   return [...emojis].filter((e): e is ReactionEmoji => e !== undefined).map((emoji) => ({
-    surface: "teams", conversationId: a.conversation.id, ...(scopeId ? { scopeId, title: capturePlace(ref).title } : {}),
+    surface: "teams", conversationId: a.conversation.id, ...(scopeId ? { scopeId } : {}),
     messageId, emoji,
     actor: { id: a.from.id, ...(a.from.aadObjectId ? { altId: a.from.aadObjectId } : {}), name: a.from.name ?? (isOwner ? ctx.ownerName : undefined) ?? "someone" },
     botId: a.recipient.id,

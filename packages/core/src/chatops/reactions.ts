@@ -1,8 +1,7 @@
 import type { ChatTurn } from "../converse.js";
-import { OWNER_SUBJECT, speakerLabel } from "../memory/memory.js";
+import { speakerLabel } from "../memory/memory.js";
 import { resolveMindItem, type PlantOutcome } from "../mind-store.js";
 import { snoozeReminder, SNOOZE_DEFAULT_MS } from "../reminders.js";
-import type { AmbientCapture } from "./ambient-capture.js";
 import {
   claimReactionReceipt, lookupBeanMessage, releaseReactionReceipt,
   type BeanMessage, type MessageSurface, type ReceiptKey,
@@ -16,7 +15,7 @@ import { atLeast, can, type Role, type Speaker } from "./roles.js";
 // apply — or comes from someone without the right — is ignored silently, before any fetch or model call.
 
 export const REACTION_EMOJI = {
-  brain: "🧠", seedling: "🌱", check: "✅", alarm: "⏰", shush: "🤫",
+  seedling: "🌱", check: "✅", alarm: "⏰", shush: "🤫",
   thumbs_up: "👍", heart: "❤️", thumbs_down: "👎",
 } as const;
 export type ReactionEmoji = keyof typeof REACTION_EMOJI;
@@ -31,17 +30,16 @@ export function parseReactionEmoji(raw: string): ReactionEmoji | undefined {
   return (Object.keys(REACTION_EMOJI) as ReactionEmoji[]).find((k) => bareEmoji(REACTION_EMOJI[k]) === t);
 }
 
-/** remember = 🧠, plant = 🌱 (a Seed), resolve = ✅ (a single-Seed Pulse post's Seed done),
+/** plant = 🌱 (a Seed), resolve = ✅ (a single-Seed Pulse post's Seed done),
  * snooze = ⏰ (a fired reminder, 1 h), hush = 🤫 (a chime-in's channel, 30 min), feedback = 👍❤️👎
  * (an inert line in the conversation's history). */
-export type ReactionVerb = "remember" | "plant" | "resolve" | "snooze" | "hush" | "feedback";
+export type ReactionVerb = "plant" | "resolve" | "snooze" | "hush" | "feedback";
 
 const FEEDBACK_KINDS: ReadonlySet<BeanMessage["kind"]> = new Set(["reply", "sprout", "pulse"]);
 
 /** What `emoji` means on `target` (undefined = not a recorded Bean message); undefined = nothing. */
 export function reactionVerb(target: BeanMessage | undefined, emoji: ReactionEmoji): ReactionVerb | undefined {
   switch (emoji) {
-    case "brain": return "remember";
     case "seedling": return "plant";
     case "check": return target?.kind === "pulse" && target.ref !== undefined && target.version !== undefined ? "resolve" : undefined;
     case "alarm": return target?.kind === "reminder" && target.ref !== undefined ? "snooze" : undefined;
@@ -67,8 +65,6 @@ export interface ReactionEvent {
   conversationId: string;
   /** Channel scope (admins, chatty, `memory off`); absent = a DM or Home. */
   scopeId?: string;
-  /** The channel's display name, for a 🧠 memory's source title. */
-  title?: string;
   messageId: string;
   /** As the platform gave it: an emoji or a semantic name (the surface maps its own reaction types). */
   emoji: string;
@@ -89,8 +85,6 @@ export interface ReactionDeps {
   dbFile: string;
   /** The surface's roles (the desktop: always the owner). */
   roleOf: (s: Speaker) => Role;
-  /** Absent = no 🧠 here. */
-  remember?: AmbientCapture["remember"];
   /** Resolves "off" while the proactivity dial hides Seeds. Absent = no 🌱 here. */
   plantSeed?: (seed: { topicKey: string; text: string }) => Promise<PlantOutcome | "off">;
   /** Absent = no ⏰ here. */
@@ -108,7 +102,6 @@ export type ReactionOutcome =
 
 function allowed(verb: ReactionVerb, role: Role, ev: ReactionEvent): boolean {
   switch (verb) {
-    case "remember": return can(role, "memory");
     case "plant": case "resolve": return role === "owner";
     // The setter check is snoozeReminder's, under the reminders lock.
     case "snooze": return can(role, "reminders");
@@ -170,21 +163,6 @@ export async function dispatchReaction(ev: ReactionEvent, deps: ReactionDeps): P
 
 async function act(verb: Exclude<ReactionVerb, "feedback">, ev: ReactionEvent, deps: ReactionDeps, role: Role, msg: BeanMessage | undefined, now: Date): Promise<boolean> {
   switch (verb) {
-    case "remember": {
-      if (!deps.remember) return false;
-      const target = await ev.target();
-      if (!target) return false;
-      // A DM save is private to whoever reacted (the owner as OWNER_SUBJECT); a channel's is shared.
-      const ids = [ev.actor.id, ...(ev.actor.altId ? [ev.actor.altId] : [])];
-      const subject = ev.scopeId !== undefined ? undefined
-        : role === "owner" ? { id: OWNER_SUBJECT, dedupe: [OWNER_SUBJECT, ...ids] } : { id: ev.actor.id, dedupe: ids };
-      const out = await deps.remember({
-        conversationId: ev.conversationId, text: target.text,
-        author: { name: target.authorName, ...(target.authorIsOwner ? { owner: true } : {}), ...(target.authorIsBot ? { bot: true } : {}) },
-        ...(ev.scopeId !== undefined ? { scopeId: ev.scopeId } : {}), ...(ev.title ? { title: ev.title } : {}), ...(subject ? { subject } : {}),
-      });
-      return out === "saved";
-    }
     case "plant": {
       if (!deps.plantSeed) return false;
       const target = await ev.target();
