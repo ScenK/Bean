@@ -121,7 +121,26 @@ export interface IncomingMessage {
    * conversation, before its downloads. If that session ended (or was replaced) meanwhile, the
    * message is dropped — it was meant for that session, never for a Bean turn. */
   liveRun?: string;
+  /** The surface's id of this message, for a quote-reply to it (#1295). Absent = no quote. */
+  replyToId?: string;
 }
+
+/** A shared chat's notification target (#1295): the requester to @mention and the message to
+ * quote-reply. Never sent in a 1:1 DM. Surfaces that can't mention or quote ignore it. */
+export interface NotifyOptions {
+  mention?: { id: string; name: string };
+  replyToId?: string;
+}
+
+/** The delegate-outcome send: `postResult` (with the notify target, if any), else plain `post`. */
+const postResultTo = (fx: BotEffects, text: string, notify?: NotifyOptions): Promise<void> =>
+  !fx.postResult ? fx.post(text) : notify ? fx.postResult(text, notify) : fx.postResult(text);
+
+/** A non-DM requester's notify target; undefined in a 1:1 DM. */
+const notifyOf = (direct: boolean | undefined, id: string, name: string, replyToId?: string): NotifyOptions | undefined =>
+  direct ? undefined : { mention: { id, name }, ...(replyToId ? { replyToId } : {}) };
+
+const withNotify = (notify: NotifyOptions | undefined): { notify?: NotifyOptions } => (notify ? { notify } : {});
 
 const NO_RUN_RECORD = "I have no record of that run.";
 const liveBusyLine = (cli: LiveCli): string => `A ${cli} session is already running here — \`stop\` it first.`;
@@ -150,7 +169,8 @@ export interface CardAction {
 }
 
 export interface BotEffects {
-  reply: (text: string) => Promise<void>;
+  /** `opts` (#1295): only on a delegate card's lead in a shared chat — mention its requester. */
+  reply: (text: string, opts?: NotifyOptions) => Promise<void>;
   postCard: (card: object) => Promise<string>;
   updateCard: (activityId: string, card: object) => Promise<void>;
   post: (text: string) => Promise<void>;
@@ -171,7 +191,7 @@ export interface BotEffects {
   /** Deliver a delegate run's result — the late answer to an earlier turn. Optional, falls back
    * to `post`; Discord uses it to speak the result when that turn was a voice message. Not
    * `reply`: Teams' reply rides the original turn context, long gone by the time a run ends. */
-  postResult?: (text: string) => Promise<void>;
+  postResult?: (text: string, opts?: NotifyOptions) => Promise<void>;
   /** A public receipt (a real admin change) on surfaces where `reply` may be private. Optional,
    * falls back to `reply`. */
   announce?: (text: string) => Promise<void>;
@@ -733,7 +753,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * cardless continuation of that grant — resumes its session strictly and posts the compact card itself. */
   async function startRun(
     p: Pick<PendingProposal, "proposal" | "conversationId" | "cardActivityId" | "fresh">
-      & Partial<Pick<PendingProposal, "proposedBy" | "proposedById" | "channelName" | "instructionProposed">>,
+      & Partial<Pick<PendingProposal, "proposedBy" | "proposedById" | "channelName" | "instructionProposed">>
+      & { /** Whom the run's final answer notifies in a shared chat (#1295); absent in a DM. */ notify?: NotifyOptions },
     cli: CliName, model: string | undefined,
     startedBy: string, fx: BotEffects, confirmed?: { actorId: string; resets: number },
     continued?: {
@@ -898,8 +919,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         ? outcomeTurn({
             endKey, conv, actor, fx, raw, turn, spokeAtEnd, card: p.cardActivityId,
             ...(generation !== undefined ? { generation } : {}), ...(failure !== undefined ? { failure } : {}),
+            ...(p.notify ? { notify: p.notify } : {}),
           })
-        : (fx.postResult ?? fx.post)(raw);
+        : postResultTo(fx, raw, p.notify);
     };
     const started = await deps.runs.start(
       req,
@@ -994,6 +1016,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     await startRun({
       proposal, conversationId: conv, proposedBy: msg.fromName, proposedById: msg.fromId,
       ...(msg.channelName ? { channelName: msg.channelName } : {}),
+      ...withNotify(notifyOf(msg.direct, msg.fromId, msg.fromName, msg.replyToId)),
     }, g.cli, g.model, msg.fromName, fx, undefined, { grant: g, recheck }, {
       id: msg.fromId, ...(msg.fromAltId ? { altId: msg.fromAltId } : {}),
       ...(msg.direct || !msg.scopeId ? {} : { scopeId: msg.scopeId }), name: msg.fromName,
@@ -1011,12 +1034,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     /** One per run (its end may be delivered twice): the execution dedupe and the cap's turn id. */
     endKey: string; conv: string; actor: RunActor; fx: BotEffects; raw: string; turn: string; spokeAtEnd: number;
     card?: string; generation?: number; failure?: string;
+    /** The original requester's notify target (#1295), carried across follow-ups; only this
+     * turn's own final message uses it — a follow-up that runs posts nothing here. */
+    notify?: NotifyOptions;
   }): Promise<void> {
     const { conv, actor, fx } = o;
     if (answeredRuns.has(o.endKey)) return;
     if (answeredRuns.size >= 1000) answeredRuns.clear();
     answeredRuns.add(o.endKey);
-    const post = (text: string): Promise<void> => (fx.postResult ?? fx.post)(text);
+    const post = (text: string): Promise<void> => postResultTo(fx, text, o.notify);
     const role = deps.roles.roleOf({ fromId: actor.id, fromAltId: actor.altId, scopeId: actor.scopeId });
     // Stable per completion, so a redelivery is never counted twice (the cap admits a known id again).
     if (role !== "owner" && deps.turnCap && !deps.turnCap.admit({ turnId: `delegate-outcome:${o.endKey}`, userId: actor.id, userName: actor.name })) {
@@ -1100,7 +1126,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return live.ok ? undefined : followUpRefusedText(live.reason);
     };
     await startRun(
-      { proposal, conversationId: conv, ...(o.card !== undefined ? { cardActivityId: o.card } : {}) }, g.cli, g.model, actor.name, fx, undefined,
+      { proposal, conversationId: conv, ...(o.card !== undefined ? { cardActivityId: o.card } : {}), ...withNotify(o.notify) }, g.cli, g.model, actor.name, fx, undefined,
       { grant: next, recheck: dispatchCheck, followUp: next.followUps ?? 1, refused: skipped }, actor,
     );
   }
@@ -3045,7 +3071,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         if (reply) {
           appendHistory(msg.conversationId, { role: "assistant", content: reply }, hid);
           // The owner talking to Bean while away here: a reminder, kept out of history.
-          await fx.reply(isOwner && deps.away?.get().on ? `${reply}\n\n${awayReminder(deps.away)}` : reply);
+          const text = isOwner && deps.away?.get().on ? `${reply}\n\n${awayReminder(deps.away)}` : reply;
+          // A delegate card's lead in a shared chat tells its requester it's picked up (#1295) — not a
+          // cardless continuation, whose pickup stays quiet (its end notifies).
+          const lead = result.proposedDelegate && !result.proposedDelegate.continue ? notifyOf(msg.direct, msg.fromId, msg.fromName) : undefined;
+          await (lead ? fx.reply(text, lead) : fx.reply(text));
         }
         // The owner's main-log exchange shows in the other owner DM too (#1188). Ambient / replied-to
         // blocks, the away reminder and a card's lead-in (v1: its card isn't mirrored) stay here.
@@ -3248,6 +3278,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           proposal, conversationId: msg.conversationId, proposedBy: msg.fromName, proposedById: msg.fromId,
           ...(msg.channelName ? { channelName: msg.channelName } : {}),
           defaultCli: choice.cli, defaultModel: choice.model, ...(fresh ? { fresh: true as const } : {}),
+          ...(msg.direct ? { direct: true as const } : msg.replyToId ? { replyToId: msg.replyToId } : {}),
         });
         const activityId = await fx.postCard(deps.cards.proposalCard({
           proposalId: pending.id, skillName: proposal.skillName,
@@ -3499,7 +3530,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         await fx.post(NO_CLI);
         return;
       }
-      await startRun(p, choice.cli, choice.model, action.fromName, fx, { actorId: action.fromId, resets: resetsAtTap }, undefined, {
+      // The requester (#1295), not the confirmer: an admin's tap still notifies who asked.
+      const notified = { ...p, ...withNotify(notifyOf(p.direct, p.proposedById, p.proposedBy, p.replyToId)) };
+      await startRun(notified, choice.cli, choice.model, action.fromName, fx, { actorId: action.fromId, resets: resetsAtTap }, undefined, {
         id: action.fromId, ...(action.fromAltId ? { altId: action.fromAltId } : {}),
         ...(action.scopeId ? { scopeId: action.scopeId } : {}), name: action.fromName,
       });

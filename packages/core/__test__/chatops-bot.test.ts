@@ -6730,3 +6730,116 @@ describe("channel project scope (#1253)", () => {
     expect(global.posted).toContain("skill reply");
   });
 });
+
+describe("delegate requester notifications (#1295)", () => {
+  type Call = [string, ...unknown[]];
+  /** fx() that keeps every reply / postResult call's full argument list. */
+  function notifyFx() {
+    const e = fx();
+    const replies: Call[] = [];
+    const results: Call[] = [];
+    e.reply = async (...a) => { replies.push(a); e.posted.push(a[0]); };
+    e.postResult = async (...a) => { results.push(a); };
+    return Object.assign(e, { replies, results });
+  }
+  const alice = { mention: { id: "u1", name: "alice" } };
+  const confirm = (id: string, who = { fromId: "u1", fromName: "alice" }) =>
+    ({ conversationId: "c1", ...who, value: { beanAction: "confirm", proposalId: id, cli: "claude" } });
+  const proposalId = (e: { cards: object[] }): string => (e.cards[0] as { proposalId: string }).proposalId;
+
+  test("a shared chat's delegate card lead mentions the requester; a plain reply and a DM don't", async () => {
+    const shared = makeDeps({ converseResult: delegateResult });
+    const e1 = notifyFx();
+    await buildTeamsBot(shared.deps).onMessage(msg, e1);
+    expect(e1.replies).toEqual([["delegating", alice]]);
+
+    const plain = makeDeps();
+    const e2 = notifyFx();
+    await buildTeamsBot(plain.deps).onMessage(msg, e2);
+    expect(e2.replies).toEqual([["hello there"]]);
+
+    const dm = makeDeps({ converseResult: delegateResult });
+    const e3 = notifyFx();
+    await buildTeamsBot(dm.deps).onMessage({ ...msg, direct: true }, e3);
+    expect(e3.replies).toEqual([["delegating"]]);
+  });
+
+  test("the outcome mentions and quotes the requester, not a different confirmer — on done and on failure", async () => {
+    for (const end of ["done", "failed"] as const) {
+      const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+      const bot = buildTeamsBot(deps);
+      const e = notifyFx();
+      await bot.onMessage({ ...msg, replyToId: "m-42" }, e);
+      await bot.onCardAction(confirm(proposalId(e), { fromId: "u2", fromName: "bob" }), e);
+      if (end === "done") delegateCalls[0]!.cb.onDone("all fixed");
+      else delegateCalls[0]!.cb.onError(new Error("boom"));
+      await vi.waitFor(() => expect(e.results).toHaveLength(1));
+      expect(e.results[0]![1]).toEqual({ ...alice, replyToId: "m-42" });
+    }
+  });
+
+  test("a DM outcome carries no mention or quote; a cancelled run doesn't mention", async () => {
+    const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+    const bot = buildTeamsBot(deps);
+    const e = notifyFx();
+    await bot.onMessage({ ...msg, direct: true, replyToId: "m-1" }, e);
+    await bot.onCardAction(confirm(proposalId(e)), e);
+    delegateCalls[0]!.cb.onDone("all fixed");
+    await vi.waitFor(() => expect(e.results).toEqual([["all fixed"]]));
+
+    const c = makeDeps({ converseResult: delegateResult });
+    const cbot = buildTeamsBot(c.deps);
+    const ce = notifyFx();
+    await cbot.onMessage(msg, ce);
+    await cbot.onCardAction(confirm(proposalId(ce)), ce);
+    const runId = (ce.updates.at(-1)?.card as { runId?: string }).runId;
+    await cbot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "alice", value: { beanAction: "cancel-run", runId } }, ce);
+    await vi.waitFor(() => expect(ce.posted).toContain("Run cancelled."));
+    expect(ce.results).toEqual([]);
+  });
+
+  test("Bean's follow-up keeps the requester and mentions only on the final answer", async () => {
+    let outcomes = 0;
+    const chat: TeamsBotDeps["chat"] = async ({ messages }) => {
+      const all = messages.map((m) => String(m.content));
+      if (!all.some((c) => c.includes(OUTCOME_ASK))) {
+        return { content: "delegating", toolCalls: [{ name: "propose_delegate", args: { project: "/p/bean", instruction: "fix it" } }] };
+      }
+      outcomes += 1;
+      return outcomes === 1 && all.some((c) => c.startsWith("Active agent session"))
+        ? { content: "finishing the rest", toolCalls: [{ name: "propose_delegate", args: { project: "/p/bean", instruction: "finish", continue: true } }] }
+        : { content: "all settled", toolCalls: [] };
+    };
+    const { deps, delegateCalls } = makeDeps({ chat });
+    const bot = buildTeamsBot(deps);
+    const e = notifyFx();
+    await bot.onMessage({ ...msg, scopeId: "s1", replyToId: "m-7" }, e);
+    await bot.onCardAction({ ...confirm(proposalId(e)), scopeId: "s1" }, e);
+    delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
+    delegateCalls[0]!.cb.onError(new Error("half done"), "FAILED: half done");
+    await vi.waitFor(() => expect(delegateCalls).toHaveLength(2));
+    expect(e.results).toEqual([]);
+    delegateCalls[1]!.cb.onSessionStart?.(2, "sess-1");
+    delegateCalls[1]!.cb.onDone("done now", "sess-1");
+    await vi.waitFor(() => expect(e.results).toHaveLength(1));
+    expect(e.results[0]).toEqual(["all settled", { ...alice, replyToId: "m-7" }]);
+  });
+
+  test("a cardless continuation: no mention on pickup, the requester's on completion", async () => {
+    const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+    const bot = buildTeamsBot(deps);
+    const e = notifyFx();
+    await bot.onMessage(msg, e);
+    await bot.onCardAction(confirm(proposalId(e)), e);
+    delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
+    delegateCalls[0]!.cb.onDone("first pass", "sess-1");
+    await vi.waitFor(() => expect(e.results).toHaveLength(1));
+    deps.chat = grantChat([]);
+    const next = notifyFx();
+    await bot.onMessage({ ...msg, text: "now the tests", replyToId: "m-9" }, next);
+    expect(delegateCalls).toHaveLength(2);
+    expect(next.replies).toEqual([["on it"]]);
+    delegateCalls[1]!.cb.onDone("tests pass", "sess-1");
+    await vi.waitFor(() => expect(next.results).toEqual([["tests pass", { ...alice, replyToId: "m-9" }]]));
+  });
+});
