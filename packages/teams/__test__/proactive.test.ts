@@ -215,3 +215,15 @@ test("without a quote id the reply is plain text", async () => {
   expect(calls[0]?.activity).toMatchObject({ type: "message", text: "hi" });
   expect(calls[0]?.activity.entities).toBeUndefined();
 });
+
+test("onReply gets each reply's and post's activity id with the plain text; cards and streams aren't reported", async () => {
+  const { cont } = recorder();
+  const seen: [string, string][] = [];
+  const ref: TeamsConversationRef = { serviceUrl: "https://smba", conversation: { id: "19:chat@thread.v2", conversationType: "groupChat" } };
+  const fx = proactiveEffects(ref, cont, "1700000000123", (id, t) => seen.push([id, t]));
+  await fx.reply("**hi**");
+  await fx.postCard({ type: "AdaptiveCard" });
+  await fx.postStream!("streaming");
+  await fx.post("echo");
+  expect(seen).toEqual([["act-1", "**hi**"], ["act-4", "echo"]]);
+});

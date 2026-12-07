@@ -51,6 +51,22 @@ test("an activity naming another tenant is dropped before the message handler", 
   expect(onMessage).toHaveBeenCalledTimes(2);
 });
 
+test("messageReaction reaches its handler behind the same cross-tenant drop", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const onMessage = vi.fn(async () => {});
+  const onReaction = vi.fn(async () => {});
+  const app = createTeamsApp(CONFIG, express(), onMessage, onReaction);
+  await app.initialize();
+  const token = { appId: "", from: "azure" as const, fromId: "", serviceUrl: "https://smba.trafficmanager.net/amer/", isExpired: () => false };
+  const reaction = (tenantId: string) => ({ ...activity(tenantId), type: "messageReaction", text: undefined, replyToId: "9", reactionsAdded: [{ type: "like" }] });
+  await app.process({ body: reaction("tenant-b") as never, token });
+  expect(onReaction).not.toHaveBeenCalled();
+  await app.process({ body: reaction("tenant-a") as never, token });
+  expect(onReaction).toHaveBeenCalledTimes(1);
+  expect(onReaction.mock.calls[0]![0]).toMatchObject({ activity: { replyToId: "9", reactionsAdded: [{ type: "like" }] } });
+  expect(onMessage).not.toHaveBeenCalled();
+});
+
 test("activityTenant reads the conversation's tenant, else channelData's", () => {
   expect(activityTenant({ conversation: { tenantId: "x" }, channelData: { tenant: { id: "y" } } })).toBe("x");
   expect(activityTenant({ channelData: { tenant: { id: "y" } } })).toBe("y");

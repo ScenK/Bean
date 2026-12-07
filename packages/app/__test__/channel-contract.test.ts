@@ -63,6 +63,19 @@ describe("service contract (#807)", () => {
     expect(local("slack", "c1", [])).toBe(false);
   });
 
+  it("chat reactions (#1286) are core and reach a remote shell with the same guards", () => {
+    expect(CHANNEL_CONTRACT.chatReact.owner).toBe("core");
+    const c = CHANNEL_CONTRACT.chatReact;
+    const local = (...args: unknown[]): boolean => c.owner === "core" && c.args.every((g, i) => g(args[i]));
+    const remote = (...args: unknown[]): boolean => REMOTE_OPS.chatReact!.args.every((g, i) => g(args[i]));
+    const req = { messageId: "post:p1", emoji: "✅", text: "Dentist?" };
+    for (const args of [[req, "m1"], [{ ...req, removed: true }, "m1"], [{ ...req, removed: "yes" }, "m1"], [{ messageId: "p", emoji: "👍" }, "m1"], [req, 1]]) {
+      expect(local(...args), JSON.stringify(args)).toBe(remote(...args));
+    }
+    expect(local(req, "m1")).toBe(true);
+    expect(local({ messageId: "p", emoji: "👍" }, "m1")).toBe(false);
+  });
+
   it("every channel main registers or the preload calls is in IPC (no string-literal side doors)", () => {
     const src = ["ipc.ts", "main.ts", "avatar-window.ts", "preload.ts"].map((f) => readFileSync(join(__dirname, "../src", f), "utf8")).join("\n");
     expect(src).not.toMatch(/ipc(Main|Renderer)\.(on|handle|send|invoke)\(\s*["'`]/);

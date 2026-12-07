@@ -11,6 +11,7 @@ import {
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
   parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, processParentPort,
   sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
+  CHIME_EMOJI, outboxBeanMessage,
 } from "@bean/core";
 import {
   ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, PermissionFlagsBits, ThreadAutoArchiveDuration,
@@ -28,6 +29,7 @@ import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js"
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
 import { discordConfigFile, loadDiscordConfig } from "./discord-config.js";
 import { answerSlash, slashCommands, slashMessage } from "./slash.js";
+import { discordReaction, recordSent } from "./reactions.js";
 
 const dir = beanDir();
 ensurePrivateBeanDir(dir);
@@ -115,12 +117,15 @@ const bot = buildTeamsBot({
 
 // Partials.Channel is REQUIRED for DM message events in discord.js v14 (DM channels
 // arrive uncached); Message Content intent must also be enabled in the developer portal.
+// Reactions (#1284, non-privileged intents): Message + Reaction partials deliver a reaction on a
+// message sent before this process started, and User one from a DM reactor not cached yet.
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages,
     GatewayIntentBits.DirectMessages, GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.DirectMessageReactions,
   ],
-  partials: [Partials.Channel],
+  partials: [Partials.Channel, Partials.Message, Partials.Reaction, Partials.User],
 });
 
 // Named-destination discovery (#685): postable guild channels, plus every conversation Bean is
@@ -228,8 +233,9 @@ function effectsFor(channel: TextBasedChannel, triggeringMessageId?: string, voi
     const o: MessageCreateOptions = typeof options === "string" ? { content: options } : options;
     return channel.send(replyTo ? { ...o, reply: { messageReference: replyTo, failIfNotExists: false } } : o);
   };
+  // Bean's answers are recorded so a reaction on one resolves (#1284): 👍❤️👎 feedback.
   const reply = async (text: string): Promise<void> => {
-    await sendChunks(text, send, chunkGroups);
+    recordSent(dbFile(dir), await sendChunks(text, send, chunkGroups), { kind: "reply" });
     if (!voiceReply || !text.trim()) return;
     // Audio is a bonus on top of the text already sent — a TTS failure must not fail the turn.
     try {
@@ -243,7 +249,7 @@ function effectsFor(channel: TextBasedChannel, triggeringMessageId?: string, voi
     postResult: reply,
     // Live sessions re-ping this for a whole turn; fire-and-forget, so it must catch.
     sendTyping: () => { if ("sendTyping" in channel) channel.sendTyping().catch(() => {}); },
-    post: async (text) => { await sendChunks(text, send, chunkGroups); },
+    post: async (text) => { recordSent(dbFile(dir), await sendChunks(text, send, chunkGroups), { kind: "reply" }); },
     postCard: async (card) => {
       const { id } = await send(card as MessageCreateOptions);
       if (voiceReply) voiceCards.add(id);
@@ -313,10 +319,11 @@ client.on("messageCreate", async (message) => {
       message.mentions.repliedUser?.id === client.user?.id;
     const here = message.channel;
     // Same channel/thread, never a new thread; nothing in it pings anyone.
-    const postHere = async (text: string): Promise<void> => {
-      if (!("send" in here)) return;
-      await sendChunks(text, async (chunk): Promise<{ id: string }> => here.send({ content: chunk, allowedMentions: { parse: [] } }), chunkGroups);
+    const postHere = async (text: string): Promise<{ id: string }[]> => {
+      if (!("send" in here)) return [];
+      return sendChunks(text, async (chunk): Promise<{ id: string }> => here.send({ content: chunk, allowedMentions: { parse: [] } }), chunkGroups);
     };
+    const postQuiet = async (text: string): Promise<void> => { await postHere(text); };
     const line = {
       // Household memory capture (#463): the id gates (role), the name only labels a saved fact.
       fromId: message.author.id, name: message.member?.displayName ?? message.author.displayName,
@@ -328,7 +335,18 @@ client.on("messageCreate", async (message) => {
       // Chatter in a channel or user-made thread may earn a text-only chime-in (if `chatty on` in
       // its channel). DMs and Bean threads are always addressed, and capturing never gets here.
       if (message.content && "send" in here) {
-        bot.onAmbient(here.id, scopeId, { fetchRecent: effectsFor(here).fetchRecent!, post: postHere }, {
+        bot.onAmbient(here.id, scopeId, {
+          fetchRecent: effectsFor(here).fetchRecent!, post: postQuiet,
+          // Recorded so 🤫 on it hushes the channel (#1284).
+          postChimeIn: async (text) => { recordSent(dbFile(dir), await postHere(text), { kind: "chime-in" }); },
+          // An emoji-only chime-in (#1283): on the newest human message, which is the chatter it read
+          // (core drops the reaction when anything newer arrived).
+          reactLatest: async (e) => {
+            const latest = [...(await here.messages.fetch({ limit: 10 })).values()]
+              .filter((m) => !m.author.bot).sort((a, b) => b.createdTimestamp - a.createdTimestamp)[0];
+            await latest?.react(CHIME_EMOJI[e]);
+          },
+        }, {
           ...line, place: placeOf(here), react: async () => { await message.react("🧠"); },
         });
       }
@@ -337,7 +355,7 @@ client.on("messageCreate", async (message) => {
     // Tagging Bean and the owner: the normal answer below, plus the away record + line here,
     // in the message's own channel/thread (never the thread a channel turn opens). Never rejects.
     // A live session here bypasses it (documented gap).
-    if (!isDm && !capturing && message.content) void bot.onAwayTag(here.id, line, postHere);
+    if (!isDm && !capturing && message.content) void bot.onAwayTag(here.id, line, postQuiet);
     if (!dmBlocked) destinations.seen(message.channel, isDm ? message.author.displayName : undefined);
     let text = message.content.replace(new RegExp(`<@!?${client.user?.id ?? ""}>`, "g"), "").trim();
     // A forward arrives with empty content; its snapshot is the thing to talk about.
@@ -737,6 +755,20 @@ client.on("interactionCreate", async (interaction: Interaction) => {
   }
 });
 
+// Inbound reactions (#1284): additions only — a removal never undoes anything. Bean's own receipts,
+// bots and unknown emoji stop in discordReaction; roles, targets and replays in core.
+client.on("messageReactionAdd", (reaction, user) => {
+  const ev = discordReaction(reaction, user, {
+    botId: client.user?.id, ownerId: discordConfig.ownerId || undefined, ownerName: discordConfig.ownerName,
+    place: () => {
+      const ch = reaction.message.channel;
+      if (!ch) return undefined;
+      return ch.isDMBased() ? { conversationId: ch.id } : { conversationId: ch.id, scopeId: scopeOf(ch), title: placeOf(ch).title };
+    },
+  });
+  if (ev) bot.onReaction(ev).catch((err: unknown) => console.error("messageReactionAdd error:", err));
+});
+
 client.on("error", (err) => console.error("client error:", err));
 
 // Desk ingress: the desktop app sends a turn into a catalogued conversation (core's onDeskTurn
@@ -863,11 +895,13 @@ setInterval(() => {
       const refused = sproutSinkRefusal(msg, discordConfig);
       if (refused) return refuse(refused);
       // No channel = DM `msg.userId` (a routine sink's `user`), else the owner (the default).
-      const { channelId: dmChannelId, messageId } = await deliverOutboxDm(msg, text, {
+      const { channelId: dmChannelId, messageId, messageIds } = await deliverOutboxDm(msg, text, {
         ownerId: discordConfig.ownerId,
         fetchUser: (id) => client.users.fetch(id),
         groups: chunkGroups,
       });
+      // Reminders, Pulse check-ins and sprout digests: what a reaction on them acts on (#1284).
+      recordSent(dbFile(dir), messageIds.map((id) => ({ id })), outboxBeanMessage(msg));
       if (dmChannelId) {
         destinations.seen({ id: dmChannelId, type: ChannelType.DM }, client.users.cache.get(msg.userId ?? discordConfig.ownerId)?.displayName);
       }
@@ -882,6 +916,7 @@ setInterval(() => {
     const refused = sproutSinkRefusal(msg, discordConfig, channel.type);
     if (refused) return refuse(refused);
     const sent = await sendChunks(text, async (chunk): Promise<{ id: string }> => channel.send(chunk), chunkGroups, msg.sprout);
+    recordSent(dbFile(dir), sent, outboxBeanMessage(msg));
     destinations.seen(channel);
     // A named destination can be the owner's own DM channel: that one maps too (#998).
     const ownerDm = channel.type === ChannelType.DM && !!discordConfig.ownerId && channel.recipientId === discordConfig.ownerId;

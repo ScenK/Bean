@@ -275,6 +275,19 @@ test("isIncognito reports each chat's live chip (delegate starts read it)", () =
   expect(handlers.isIncognito("m5")).toBe(false);
 });
 
+test("a closed or released chat reads off the record: its chip is gone, so the read fails closed (#1286)", async () => {
+  const { handlers } = memoryHandlersFor({});
+  handlers.setIncognito("a", true);
+  // The close catch-up drops the chat's state before chatRelease removes its mount.
+  expect(await handlers.rememberOnClose([], { key: "a", incognito: true })).toEqual([]);
+  expect(handlers.isIncognito("a")).toBe(true);
+  expect(await handlers.rememberOnClose([], { key: "b" })).toEqual([]);
+  expect(handlers.isIncognito("b")).toBe(true);
+  handlers.release("c");
+  expect(handlers.isIncognito("c")).toBe(true);
+  expect(handlers.isIncognito("d")).toBe(false); // open, chip off
+});
+
 test("memory state is per chat mount: closing or releasing one leaves a new mount's episodes working", async () => {
   const { handlers, appended } = memoryHandlersFor({
     extractMemories: async () => ({ candidates: [{ text: "Lives in Seattle" }], rejected: 0, failed: false }),

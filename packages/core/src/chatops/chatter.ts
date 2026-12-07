@@ -5,6 +5,7 @@ import { composePersonaPrompt, type Persona } from "../persona.js";
 import { memoriesBlock, type Memory } from "../memory/memory.js";
 import { selectRelevantMemories } from "../memory/store.js";
 import { formatAmbientBlock, type AmbientMessage } from "./ambient.js";
+import { bareEmoji, REACTION_EMOJI } from "./reactions.js";
 import { localDay } from "./turn-cap.js";
 
 /** Per-channel chime-in state (`chatops_chatty`). A missing row means off. */
@@ -24,8 +25,9 @@ export interface Chatter {
   /** Atomically admit one chime-in attempt at `now` (enabled, unmuted, cooled down, under the
    * daily caps, nothing in flight) and count it. False = not admitted. */
   claim(scopeId: string, now: number): boolean;
-  /** Ends a claimed attempt; `spoke` counts a chime-in and restarts the cooldown. */
-  release(scopeId: string, spoke: boolean, now: number): void;
+  /** Ends a claimed attempt: `spoke` counts a text chime-in and restarts the cooldown; `reacted`
+   * (an emoji-only chime-in) only restarts the cooldown; `silent` changes neither. */
+  release(scopeId: string, outcome: "silent" | "reacted" | "spoke", now: number): void;
   /** Channel memory capture (#463): on unless `memory off` here — a missing row means on. */
   memoryOn(scopeId: string): boolean;
   setMemoryOn(scopeId: string, on: boolean): void;
@@ -77,12 +79,12 @@ export function makeChatter(opts: { dbPath: string; surface: "discord" | "teams"
       ).run(day, day, day, now + CLAIM_TTL_MS, surface, scopeId, now, now - CHIME_COOLDOWN_MS,
         day, CHIME_DAILY_SPOKEN, CHIME_DAILY_ATTEMPTS, now).changes === 1;
     },
-    release(scopeId, spoke, now) {
+    release(scopeId, outcome, now) {
       db.prepare(
         `UPDATE chatops_chatty SET inflight_until = NULL,
            spoken = spoken + ?, last_spoke_at = CASE WHEN ? THEN ? ELSE last_spoke_at END
          WHERE surface = ? AND scope_id = ?`,
-      ).run(spoke ? 1 : 0, spoke ? 1 : 0, now, surface, scopeId);
+      ).run(outcome === "spoke" ? 1 : 0, outcome === "silent" ? 0 : 1, now, surface, scopeId);
     },
     memoryOn(scopeId) {
       const row = db.prepare("SELECT memory_off FROM chatops_chatty WHERE surface = ? AND scope_id = ?")
@@ -146,11 +148,24 @@ const CHIME_TIMEOUT_MS = 30_000;
 const CHIME_MAX_CHARS = 500;
 export const SILENT = "<silent>";
 
+/** The emoji a chime-in may react with (#1283): semantic names, shared with inbound reactions where
+ * they overlap, so each surface maps a name to its own reaction type. */
+export const CHIME_EMOJI = { thumbs_up: REACTION_EMOJI.thumbs_up, joy: "😂", heart: REACTION_EMOJI.heart, tada: "🎉" } as const;
+export type ChimeEmoji = keyof typeof CHIME_EMOJI;
+
+/** The whole reply is one allowlisted emoji (variation selectors and skin tones ignored); else undefined. */
+export function parseChimeEmoji(text: string): ChimeEmoji | undefined {
+  const t = bareEmoji(text);
+  return t === "" ? undefined : (Object.keys(CHIME_EMOJI) as ChimeEmoji[]).find((k) => bareEmoji(CHIME_EMOJI[k]) === t);
+}
+
 const CHIME_INSTRUCTION =
   "You are reading a group channel. Nobody addressed you; you may add one short message to the " +
   "conversation, the way a person in a group chat speaks up once it pauses. Only speak if you add " +
   "something genuinely useful (a fact, an answer, a pointer). If you do, reply in at most 2 short " +
-  `sentences of plain text. Otherwise output exactly ${SILENT} and nothing else — most of the time, ` +
+  "sentences of plain text. If a light reaction to the latest message fits better than words (a " +
+  `joke, good news, thanks), output exactly one of ${Object.values(CHIME_EMOJI).join(" ")} and nothing ` +
+  `else. Otherwise output exactly ${SILENT} and nothing else — most of the time, ` +
   "that is the right answer. You can't run anything here: never offer or claim to do something.";
 
 /** The reply cut at its last sentence end within 500 chars; undefined when there is none. */
@@ -168,6 +183,11 @@ export interface ChimeInFx {
   /** Un-addressed messages in this conversation since the epoch ms, oldest first. */
   fetchRecent: (sinceMs: number) => Promise<AmbientMessage[]>;
   post: (text: string) => Promise<void>;
+  /** The text chime-in's own post, so the surface can record it as a chime-in (🤫 hushes there,
+   * #1284) — `post` also carries the memory notice and the away line. Absent = `post`. */
+  postChimeIn?: (text: string) => Promise<void>;
+  /** Adds the emoji as a reaction on the newest message here. Absent = an emoji-only reply is silent. */
+  reactLatest?: (emoji: ChimeEmoji) => Promise<void>;
 }
 
 export interface ChimeInDeps {
@@ -200,7 +220,8 @@ export interface ChimeIn {
 const CHIME_QUERY_CHARS = 2000;
 
 /** Waits for a lull per conversation, then makes one tool-less call that is both the decision and
- * the reply. Silent outcomes persist nothing and leave the ambient cutoff alone. */
+ * the reply (text, or one emoji reacted onto the newest message). Silent outcomes persist nothing
+ * and leave the ambient cutoff alone. */
 export function makeChimeIn(deps: ChimeInDeps): ChimeIn {
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? ((fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); });
@@ -219,7 +240,7 @@ export function makeChimeIn(deps: ChimeInDeps): ChimeIn {
     }
     pending.delete(conv);
     const myEpoch = epoch.get(conv);
-    let spoke = false;
+    let released = false;
     try {
       const startedAt = now();
       const window = (await fx.fetchRecent(Math.max(startedAt - 15 * 60_000, deps.conversations.ambientCutoff(conv)))).slice(-50);
@@ -249,21 +270,27 @@ export function makeChimeIn(deps: ChimeInDeps): ChimeIn {
       ]).finally(() => timer?.());
       if (!res || res.toolCalls.length > 0) return;
       const out = res.content.trim();
-      const reply = out === "" || out === SILENT ? undefined : trimChimeIn(out);
-      if (!reply) return;
+      if (out === "" || out === SILENT) return;
+      const emoji = parseChimeEmoji(out);
+      const reply = emoji ? undefined : trimChimeIn(out);
+      const react = emoji ? fx.reactLatest : undefined;
+      if (!reply && !react) return;
       // Re-check: muted/turned off, newer chatter, an addressed turn, or a live session drops it.
       const state = deps.chatter.get(scopeId);
       const t = now();
       if (!state.enabled || (state.mutedUntil ?? 0) > t || epoch.get(conv) !== myEpoch || deps.liveSession(conv)) return;
-      // Persisted synchronously before the send, so no addressed turn can interleave.
+      // Persisted synchronously before the send, so no addressed turn can interleave. A reaction
+      // keeps the chatter it read (the cutoff hides it from later turns) but says nothing.
       deps.conversations.append(conv, { role: "user", content: block });
-      deps.conversations.append(conv, { role: "assistant", content: reply });
+      if (reply) deps.conversations.append(conv, { role: "assistant", content: reply });
       deps.conversations.setAmbientCutoff(conv, Math.max(deps.conversations.ambientCutoff(conv), window[window.length - 1]!.at + 1));
-      spoke = true;
-      deps.chatter.release(scopeId, true, t);
-      await fx.post(reply);
+      released = true;
+      deps.chatter.release(scopeId, reply ? "spoke" : "reacted", t);
+      if (reply) await (fx.postChimeIn ?? fx.post)(reply);
+      // Best-effort: a failed reaction is reported, never thrown.
+      else await react!(emoji!).catch((err: unknown) => deps.onError?.(err));
     } finally {
-      if (!spoke) deps.chatter.release(scopeId, false, now());
+      if (!released) deps.chatter.release(scopeId, "silent", now());
     }
   }
 

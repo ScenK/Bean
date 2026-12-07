@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   ConversationStore, deleteDesktopChat, formatSummaryBlock, getDesktopChat, groupDesktopChats, HOME_THREAD_ID, insertHomePost, listDesktopChats,
-  listPendingHomePosts, MAIN_CONVERSATION_ID, MAX_DISPLAY_CHARS, renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, saveDesktopChatDraining,
+  listPendingHomePosts, lookupBeanMessage, MAIN_CONVERSATION_ID, MAX_DISPLAY_CHARS, renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, saveDesktopChatDraining,
   starDesktopChat, type ChatMessage,
 } from "@bean/core";
 import { buildChatHandler, buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
@@ -67,6 +67,15 @@ describe("Home on the main log", () => {
     await chat({ history: [], message: "second", turnId: "t2", delta: [...delta, { key: "t1", role: "user", content: "first" }] }, 1, "a");
     expect(said(seen[1]!)).toEqual(expect.arrayContaining(["first", "reply", "[card: note — saved]"]));
     expect(log().map((t) => t.content)).toEqual(["[card: note — saved]", "first", "reply", "second", "reply"]);
+  });
+
+  it("Bean's Home reply is bound for reactions as it's logged (#1286), so compaction can't orphan it", async () => {
+    const { dbFile, flags, threads, chat } = setup();
+    flags.cutover = true;
+    threads.get("a", HOME_TARGET);
+    await chat({ history: [], message: "hi", turnId: "t1" }, 1, "a");
+    expect(lookupBeanMessage(dbFile, "desktop", "desktop:t1:reply")).toEqual({ kind: "reply" });
+    expect(lookupBeanMessage(dbFile, "desktop", "desktop:t1")).toBeUndefined();
   });
 
   it("a non-Home chat never touches the log", async () => {

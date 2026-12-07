@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  applyPulsePlan, claimDueScheduleNudge, dbFile, getMindItem, listPendingHomePosts, loadPulseSchedule, loadPulseState,
+  applyPulsePlan, claimDueScheduleNudge, dbFile, getMindItem, listPendingHomePosts, lookupBeanMessage, loadPulseSchedule, loadPulseState,
   reconcilePulseSchedule, updatePulseState, type DeliverMessage, type OutboxMessage, type Proactivity, type PulseResult,
 } from "@bean/core";
 import {
@@ -58,6 +58,22 @@ describe("deliverPulsePost (#1157)", () => {
 });
 
 describe("runPulseIfDue (#1157)", () => {
+  test("a single-Seed post carries its Seed on the DM copy so ✅ there crosses it off (#1284)", async () => {
+    const { sent, check } = setup({ level: "medium", post: "Dentist?", seed: { seedId: "s1", seedVersion: 2 } });
+    await check();
+    expect(sent).toEqual([expect.objectContaining({ kind: "pulse", seed: { seedId: "s1", seedVersion: 2 } })]);
+    // …and Home's copy is bound with it under the same post:<id> key (#1286).
+    const [post] = listPendingHomePosts(file);
+    expect(lookupBeanMessage(file, "desktop", `post:${post!.id}`)).toEqual({ kind: "pulse", ref: "s1", version: 2 });
+  });
+
+  test("a post about no single Seed is bound with none (#1286)", async () => {
+    const { check } = setup();
+    await check();
+    const [post] = listPendingHomePosts(file);
+    expect(lookupBeanMessage(file, "desktop", `post:${post!.id}`)).toEqual({ kind: "pulse" });
+  });
+
   test("posts the check-in once per cadence and counts it as a nudge", async () => {
     const { h, sent, check } = setup();
     await check();

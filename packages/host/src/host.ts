@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
-  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
+  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, makeAmbientCapture, type AmbientCapture, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
@@ -25,6 +25,7 @@ import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
 import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
+import { buildChatReact } from "./chat-react.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
 import { createDelegateTasks, resolvedPathSpawnFn } from "./delegate-tasks.js";
 import { buildChannelProjectHandlers } from "./channel-projects.js";
@@ -586,8 +587,29 @@ export async function createHost(deps: HostDeps) {
   });
   homeBubble.refresh(); // boot: posts left pending bring the bubble back
   deps.onQuit(() => homeBubble?.stop());
+  // 🧠 on a desktop message (#1286): the owner's private save under the reaction caps. Rebuilt when the
+  // model changes; a desktop save never names a channel, so the capture's channel switch stays off.
+  let reactCapture: { model: string; capture: AmbientCapture } | undefined;
+  const desktopRemember: AmbientCapture["remember"] = (m) => {
+    const model = runtime.getModel();
+    if (reactCapture?.model !== model) {
+      reactCapture = { model, capture: makeAmbientCapture({
+        chatter: { surface: "desktop", memoryOn: () => false, claimMemoryNotice: () => false },
+        chat: runtime.converse, model, roleOf: () => "owner",
+        loadMemories: (subject, scope) => loadMemories(db, subject, scope),
+        appendMemories: (adds) => appendMemories(db, adds),
+      }) };
+    }
+    return reactCapture.capture.remember(m);
+  };
+  const react = buildChatReact({
+    dbFile: db, mainLog, remember: desktopRemember,
+    personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
+    plantSeed: async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)),
+    onError: (err) => console.error(`[reactions] desktop reaction failed: ${err instanceof Error ? err.message : String(err)}`),
+  });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react,
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,
     refuseStart,

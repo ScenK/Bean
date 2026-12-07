@@ -1,4 +1,5 @@
 import { openDb } from "../db.js";
+import type { OutboxMessage } from "../outbox.js";
 
 // Which sent message was what (#1282): a reaction arrives with only a platform message id, so the
 // surfaces record each Bean-authored message they send here — metadata only, never its text.
@@ -34,6 +35,14 @@ export function recordBeanMessage(file: string, surface: MessageSurface, message
     db.exec("ROLLBACK");
     throw err;
   }
+}
+
+/** What a delivered outbox post is, for `recordBeanMessage` (#1284): a fired reminder, a Pulse
+ * check-in (with its one Seed when it showed exactly one), or a sprout digest; else untracked. */
+export function outboxBeanMessage(msg: OutboxMessage): BeanMessage | undefined {
+  if (msg.reminderId) return { kind: "reminder", ref: msg.reminderId };
+  if (msg.kind === "pulse") return { kind: "pulse", ...(msg.seed ? { ref: msg.seed.seedId, version: msg.seed.seedVersion } : {}) };
+  return msg.sprout ? { kind: "sprout" } : undefined;
 }
 
 export function lookupBeanMessage(file: string, surface: MessageSurface, messageId: string): BeanMessage | undefined {
