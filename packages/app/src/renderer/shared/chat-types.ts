@@ -51,6 +51,10 @@ export type AgentId = "bean" | CliName;
 /** The emoji the desktop's reaction bar offers (#1287) — core's names, minus ⏰/🤫 (no desktop target). */
 export type ReactionName = Exclude<ReactionEmoji, "alarm" | "shush">;
 
+/** The earlier message a user turn replies to: a snapshot (author + capped text), so it still reads
+ * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't). */
+export interface ChatQuote { id: string; from: AgentId | "user"; text: string }
+
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
   // `text` (what the model gets) still drives the history.
@@ -62,8 +66,8 @@ export type ChatItem =
   // ("Not read yet", #746). Transient: never saved.
   // `at` (ISO, user and reply items, #977) = when it was made — drives the chat's time dividers; older
   // items have none. `marker` = the core's gap line this turn went to Bean under, kept so its history
-  // turn reads the same once it is history.
-  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string }
+  // turn reads the same once it is history. `quote` = the earlier message this turn replies to.
+  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote }
   // Same `display`/`text` split as above, in the other direction: an interrupted-run notice
   // needs its full instruction in `text` so a later "retry" has context (it drives history the
   // same as any other reply), but shows a short `display` instead of dumping that wall of text.

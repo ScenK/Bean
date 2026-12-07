@@ -14,7 +14,8 @@ import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
-import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
+import { quoteOf } from "./quote.js";
 import {
   HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, type ImageLabels,
 } from "./agent-mode.js";
@@ -220,7 +221,7 @@ export function ChatPanel({
   /** Settings' delegate CLI preference — a terminal skill's `/` caption names the CLI main picks. */
   delegateCli: string;
   onSlashOpen: () => void;
-  onSend: (text: string, images?: ImageAttachment[]) => void;
+  onSend: (text: string, images?: ImageAttachment[], quote?: ChatQuote) => void;
   /** The chat's pinned PDF (Bean mode only): `sent` once a turn carried it. */
   pdf?: { filename: string; size: number; sent: boolean };
   onAttachPdf: (pdf: PinnedPdf) => void;
@@ -322,6 +323,8 @@ export function ChatPanel({
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
+  // The message the next send replies to (the strip above the composer); cleared by a send or ✕.
+  const [quote, setQuote] = useState<ChatQuote | undefined>(undefined);
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
   const [imageReadsInFlight, setImageReadsInFlight] = useState(0);
@@ -655,7 +658,8 @@ export function ChatPanel({
     const images = pendingImages.map((p) => p.attachment);
     setPendingImages([]);
     setImageError(null);
-    onSend(text, images.length > 0 ? images : undefined);
+    setQuote(undefined);
+    onSend(text, images.length > 0 ? images : undefined, quote);
   };
 
   // A menu pick runs its command as if typed: an agent switches, a skill runs with no instruction.
@@ -733,12 +737,44 @@ export function ChatPanel({
     );
   };
   const header = chatHeader({ live, status, model });
-  const reactions = (it: ChatItem) => (onReact && offeredReactions(it, incognito).length > 0
-    ? <ReactionBar item={it} incognito={incognito} busy={reactBusy} failed={reactFailed} onReact={onReact} />
-    : null);
-  // The bar sits on the bubble's bottom edge: a bubble with one is its positioning box, with room below.
-  const reactable = (it: ChatItem): string => (onReact && offeredReactions(it, incognito).length > 0 ? " bean-reactable" : "");
+  const canReact = (it: ChatItem): boolean => !!onReact && offeredReactions(it, incognito).length > 0;
+  // Reply is offered only while there's a composer to reply from.
+  const quotable = (it: ChatItem) => (continued ? undefined : quoteOf(it));
+  // One action bar on the bubble's top-right corner: the reactions, then Reply.
+  const reactions = (it: ChatItem) => {
+    const q = quotable(it);
+    const reply = q ? (
+      <button type="button" class="bean-reaction bean-reaction--reply" aria-label="Reply to this message" title="Reply"
+        onClick={() => { setQuote(q); inputRef.current?.focus(); }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+      </button>
+    ) : null;
+    if (canReact(it)) return <ReactionBar item={it} incognito={incognito} busy={reactBusy} failed={reactFailed} onReact={onReact!}>{reply}</ReactionBar>;
+    return reply ? <div class="bean-reactions"><div class="bean-reactions-card" role="group" aria-label="Message actions">{reply}</div></div> : null;
+  };
+  // A bubble with an action bar is its positioning box.
+  const reactable = (it: ChatItem): string => (canReact(it) || quotable(it) ? " bean-reactable" : "");
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
+  const quoteFrom = (q: ChatQuote): string => (q.from === "user" ? "You" : agentLabel(q.from, beanName));
+  // Scrolls the quoted message into view and flashes it; nothing when it has left the chat.
+  const jumpTo = (id: string): void => {
+    const el = id ? scrollRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`) : null;
+    if (!el) return;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+    el.classList.remove("bean-quote-flash");
+    void el.offsetWidth; // restart the animation on a second click
+    el.classList.add("bean-quote-flash");
+    setTimeout(() => el.classList.remove("bean-quote-flash"), 1600);
+  };
+  // The quoted message atop a sent bubble: click jumps back to it.
+  const quotedInBubble = (q: ChatQuote) => (
+    <button type="button" class="bean-quote" disabled={!q.id} title={q.id ? "Show the original message" : undefined} onClick={() => jumpTo(q.id)}>
+      <svg class="bean-quote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+      <span class="bean-quote-from"><span class="bean-sr-only">Replying to </span>{quoteFrom(q)}</span>
+      <span class="bean-quote-text">{q.text}</span>
+    </button>
+  );
 
   return (
     <div class={`bean-chat${pty && terminalOpen ? " bean-chat--term" : ""}`} hidden={hidden}>
@@ -815,10 +851,12 @@ export function ChatPanel({
         {withDividers(items.map((it, i) => {
           if (it.kind === "user") {
             const bubble = (
-              <div key={it.id} class="bean-bubble bean-bubble--user">
+              <div key={it.id} class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
+                {it.quote ? quotedInBubble(it.quote) : null}
                 <span class="bean-sr-only">You: </span>
                 {it.display ?? it.text}
                 {it.pending ? <span class="bean-sr-only"> (not read yet)</span> : null}
+                {reactions(it)}
                 {it.pdf ? <span class="bean-chat-file">📄 {it.pdf.name} · {formatSize(it.pdf.size)}</span> : null}
                 {it.images?.map((src) => (
                   <button type="button" class="bean-chat-thumb" title="Preview" onClick={() => setPreview({ dataUrl: src })}>
@@ -843,7 +881,7 @@ export function ChatPanel({
           }
           if (it.kind === "reply") {
             return agentRow(it, i, (
-              <div class={`bean-bubble bean-bubble--bean${reactable(it)}`}>
+              <div class={`bean-bubble bean-bubble--bean${reactable(it)}`} data-item-id={it.id}>
                 {speaker(it)}
                 {it.streaming ? <span class="bean-bubble--working">Working<span class="bean-dots"><span /><span /><span /></span></span> : null}
                 {it.text || it.display ? <Markdown text={it.display ?? it.text} /> : null}
@@ -1226,6 +1264,18 @@ export function ChatPanel({
             ))}
           </div>
         ) : null}
+        {quote ? (
+          <div class="bean-quote-draft">
+            <svg class="bean-quote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+            <button type="button" class="bean-quote-draft-body" title="Show the original message" onClick={() => jumpTo(quote.id)}>
+              <span class="bean-quote-draft-label">Replying to</span>{" "}
+              <span class="bean-quote-from">{quoteFrom(quote)}</span>
+              <span class="bean-quote-text">{quote.text}</span>
+            </button>
+            <button type="button" class="bean-quote-draft-close" aria-label="Cancel reply" title="Cancel reply (Esc)"
+              onClick={() => { setQuote(undefined); inputRef.current?.focus(); }}>✕</button>
+          </div>
+        ) : null}
         <div class="bean-chat-input-shell">
           <textarea
             ref={inputRef}
@@ -1275,6 +1325,7 @@ export function ChatPanel({
                   return;
                 }
               }
+              if (e.key === "Escape" && quote && !canStop) { e.preventDefault(); setQuote(undefined); return; }
               if (e.key === "Escape" && canStop) {
                 if (e.repeat) return;
                 if (escArmed) { e.preventDefault(); disarmEsc(); onStopTurn(); return; }
