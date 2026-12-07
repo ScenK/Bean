@@ -991,8 +991,8 @@ export function ChatPanel({
             );
           }
           if (it.kind === "dm") {
-            // The owner's DM exchange (#1000), labelled with its surface: Reply only (#1307), and an owner
-            // line shows the quote it replied to on its platform.
+            // The owner's DM exchange (#1000), labelled with its surface: Reply (#1307), reactions on Bean's
+            // rows (#1309), and an owner line shows the quote it replied to on its platform.
             const via = `via ${it.via === "discord" ? "Discord" : "Teams"}`;
             if (it.role === "status") return <div key={it.id} class="bean-status bean-status--info">{it.text} · {via}</div>;
             if (it.role === "user") {

@@ -137,6 +137,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
           kind: "dm", id: it.id, seq: it.seq, via: it.via, role: it.role, text: cap(it.text),
           ...(it.agent === "claude" || it.agent === "codex" || it.agent === "opencode" || it.agent === "agy" ? { agent: it.agent } : {}),
           ...dmQuote(it.role, it.quote),
+          ...(it.role === "bean" ? validReactionFields(undefined, it.reactions) : {}),
         }
         : undefined;
   }

@@ -62,3 +62,8 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   ✅ shows only when the post carries `seed` (`listPendingHomePosts` joins its desktop `bean_messages` binding).
   `reactions` on the item = kept picks (saved; `chat-thread.ts` validates). 👍❤️👎 toggle locally first (a rejected
   call puts it back); 🌱✅ keep a pill only when the core answers `done` or `replay`. Pills hide with `opacity: 0`.
+- **Home DM rows (#1309)**: a `dm` Bean row reacts as `main:<seq>` (its main-log seq; renderer `reactionRequest`).
+  The host re-reads that row on **every** call via core `mainDmBeanText` (Home only; main log, discord/teams surface,
+  `mapSyncedTurn` → `bean`) — a stale `bean_messages` binding never short-circuits it, since compaction can take
+  the seq — and uses the log's text as the excerpt, never the request's. Owner/agent/status rows get no bar; no ✅.
+  An old core doesn't know `main:` and answers untracked, so only 🌱 applies there.

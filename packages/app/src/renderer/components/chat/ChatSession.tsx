@@ -1538,10 +1538,10 @@ export function ChatSession({
   const react = (id: string, r: ReactionName): void => {
     const it = itemsRef.current.find((x) => x.id === id);
     const req = it && reactionRequest(it);
-    if (!it || !req || (it.kind !== "reply" && it.kind !== "post")) return;
+    if (!it || !req || (it.kind !== "reply" && it.kind !== "post" && it.kind !== "dm")) return;
     const key = `${id}:${r}`;
     const had = it.reactions?.includes(r) ?? false;
-    const put = (on: boolean): void => setItems((prev) => prev.map((x) => (x.id === id && (x.kind === "reply" || x.kind === "post") ? withReaction(x, r, on) : x)));
+    const put = (on: boolean): void => setItems((prev) => prev.map((x) => (x.id === id && (x.kind === "reply" || x.kind === "post" || x.kind === "dm") ? withReaction(x, r, on) : x)));
     mark(setReactFailed, key, false);
     if (isFeedback(r)) {
       put(!had);

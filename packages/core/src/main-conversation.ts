@@ -131,6 +131,18 @@ export function mainSince(file: string, cursor: number): MainSince {
   }
 }
 
+/** What Bean said in the owner's DM at main-log `seq` (#1309), as Home shows it — undefined unless that
+ * row is a discord/teams turn `mapSyncedTurn` reads as Bean's (not a live-agent final, a card record,
+ * an owner line or a summary). Read fresh: compaction may have folded the seq away. */
+export function mainDmBeanText(file: string, seq: number): string | undefined {
+  if (!Number.isSafeInteger(seq) || seq <= 0) return undefined;
+  const r = openDb(file).prepare(
+    "SELECT role, content FROM chatops_turns WHERE conversation_id = ? AND seq = ? AND surface IN ('discord', 'teams')",
+  ).get(MAIN_CONVERSATION_ID, seq) as { role: ChatTurn["role"]; content: string } | undefined;
+  const rows = r ? mapSyncedTurn({ role: r.role, content: r.content }, { kind: "dm" }, "") : [];
+  return rows.length === 1 && rows[0]!.role === "bean" ? rows[0]!.text : undefined;
+}
+
 // Home's pull cursor (#1000), kept beside the thread by the host (memory_meta, plain KV): the shell
 // stores it with each save, so a reopened Home pulls only what it hasn't shown.
 const HOME_CURSOR_KEY = "mainConversationHomeCursor";
