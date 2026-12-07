@@ -67,3 +67,7 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   `mapSyncedTurn` → `bean`) — a stale `bean_messages` binding never short-circuits it, since compaction can take
   the seq — and uses the log's text as the excerpt, never the request's. Owner/agent/status rows get no bar; no ✅.
   An old core doesn't know `main:` and answers untracked, so only 🌱 applies there.
+- **DM feedback on Home (#1310)**: `mainSince` turns a discord/teams user row matching core `parseFeedbackLine`
+  (the whole `feedbackLine` grammar, 👍❤️👎 only, beside its writer) into a status row `<glyph> on “<excerpt>”`; the
+  renderer's `· via Discord|Teams` names the surface. Display only. Typed text is always `[Name]: `-prefixed, so it
+  can't imitate one; change the writer and the parser together.
