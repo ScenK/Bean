@@ -14,6 +14,8 @@ import { delegateOutcomeRecord, postTurn } from "../src/prompt.js";
 import { MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY, mainCutover } from "../src/main-conversation.js";
 import type { ChatTurn } from "../src/converse.js";
 import { ConversationCatalog, chatopsConversationTurns, listChatopsConversations } from "../src/chatops/catalog.js";
+import { recordBeanMessage } from "../src/chatops/bean-messages.js";
+import type { ReactionEvent } from "../src/chatops/reactions.js";
 import { openDb } from "../src/db.js";
 import { MAX_DESK_TEXT } from "../src/chatops/desk.js";
 import { speakerLine } from "../src/converse.js";
@@ -4271,6 +4273,29 @@ test("admin changes announce only on a real change; without announce the line go
 });
 
 // ---- Chatty setting + addressed mute (#444) ----
+
+test("onReaction: the owner's own DM feeds the main conversation, a channel its own; no dbFile = ignored (#1284)", async () => {
+  const h = await household();
+  h.deps.mainLog = { surface: "discord", cutover: () => true };
+  h.deps.catalog = new ConversationCatalog(h.file, "discord");
+  h.deps.catalog.upsert({ conversationId: "dm-u1", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
+  h.deps.dbFile = h.file;
+  const bot = buildTeamsBot(h.deps);
+  recordBeanMessage(h.file, "discord", ["m1", "m2"], { kind: "reply" });
+  const ev = (o: Partial<ReactionEvent> = {}): ReactionEvent => ({
+    surface: "discord", conversationId: "dm-u1", messageId: "m1", emoji: "👍", actor: { id: "u1", name: "Scen" },
+    target: async () => ({ text: "Tuesdays work", authorName: "Bean", authorIsBot: true }), ...o,
+  });
+  expect(await bot.onReaction(ev())).toEqual({ verb: "feedback", done: true });
+  expect(h.deps.conversations.history(MAIN_CONVERSATION_ID).at(-1)?.content).toMatch(/^\[reaction: 👍 from .*Scen.* on "Tuesdays work"\]$/);
+  expect(h.deps.conversations.history("dm-u1")).toEqual([]);
+  expect(await bot.onReaction(ev({ conversationId: "c1", scopeId: "s1", messageId: "m2", emoji: "❤️", actor: { id: "mia", name: "mia" } })))
+    .toEqual({ verb: "feedback", done: true });
+  expect(h.deps.conversations.history("c1").at(-1)?.content).toMatch(/^\[reaction: ❤️/);
+  // A guest in the channel: silently refused.
+  expect(await bot.onReaction(ev({ conversationId: "c1", scopeId: "s1", messageId: "m2", actor: { id: "g1", name: "g" } }))).toEqual({ ignored: "forbidden" });
+  expect(await buildTeamsBot({ ...h.deps, dbFile: undefined }).onReaction(ev())).toEqual({ ignored: "unknown" });
+});
 
 function withChatter() {
   const made = withRoles({ chat: async () => { throw new Error("model called"); } });

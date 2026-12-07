@@ -258,8 +258,17 @@ Migration sign-off (tenant testing; not a merge gate):
 - [ ] (RSC) Household memory receipt: untagged channel/group chatter with a durable fact → after
       the ~10-min lull Bean adds a 🧠 reaction (`1f9e0_brain`) to the message the memory rests on;
       a DM, an @mention and a `/` pick get none. Bot reactions are a Microsoft **preview** API: a
-      403/404 or timeout (5 s, no retry) only logs `teams 🧠 reaction failed:` — the memory is still
+      403/404 or timeout (5 s, no retry) only logs `teams 1f9e0_brain reaction failed:` — the memory is still
       saved. Check a meeting chat too (reactions there may be refused; note what you see).
+- [ ] Reactions on Bean's own messages (#1285; Teams delivers `messageReaction` only for messages the
+      bot sent, in 1:1 chats and channels — no manifest change): 👍/❤️/👎 on a reply → a silent
+      `[reaction: …]` line in that history (DM: owner only; channel: member+); ✅ on a single-Seed
+      Pulse check-in → the Seed is done; ⏰ on a fired reminder → snoozed 1 h; 🤫 on a chime-in →
+      the channel is hushed 30 min; 🧠/🌱 on a reply → a memory / a Seed. Each action adds Bean's
+      same emoji back (1 → 2). A guest's reaction, a removal and any other emoji do nothing. After a
+      restart, 👍/🧠/🌱 on a message sent before it do nothing (its text is held in memory only).
+      In a `chatty on` channel, an emoji-only chime-in shows as Bean's reaction (`like`, `cwl` 😂, `heart`, `1f389_partypopper`) on the
+      newest message.
 - [ ] `/` command pick in a group chat → the reply and any card are visible to everyone (not "only
       you can see this"); it is not treated as a DM.
 - [ ] Paste a PNG, a JPEG and a GIF → Bean sees the images (the GIF as a still); a >10 MB image is

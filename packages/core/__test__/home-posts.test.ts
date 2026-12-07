@@ -44,6 +44,14 @@ describe("home posts", () => {
     expect(countPendingHomePosts(file, at(6))).toBe(1);
   });
 
+  it("lists a Pulse post's one Seed (#1287); a sprout or seedless check-in has none", () => {
+    n = 0;
+    insertHomePost(file, { sprout: "Bean", body: "Dentist?", kind: "pulse", seed: { seedId: "s1", seedVersion: 3 } }, id, at(0));
+    insertHomePost(file, { sprout: "Bean", body: "Hi", kind: "pulse" }, id, at(1));
+    insertHomePost(file, { sprout: "a", body: "digest", seed: { seedId: "s2", seedVersion: 1 } }, id, at(2));
+    expect(listPendingHomePosts(file, at(3)).map((p) => p.seed)).toEqual([{ seedId: "s1", seedVersion: 3 }, undefined, undefined]);
+  });
+
   it("marking drained is idempotent and ignores unknown ids", () => {
     n = 0;
     insertHomePost(file, { sprout: "a", body: "one" }, id, at(0));

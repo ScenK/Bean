@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { makeChatter } from "../src/chatops/chatter.js";
-import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, type AmbientLine } from "../src/chatops/ambient-capture.js";
+import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, memoryNotice, type AmbientLine } from "../src/chatops/ambient-capture.js";
 import type { Role } from "../src/chatops/roles.js";
 import type { ConverseDeps } from "../src/converse.js";
 import type { Memory } from "../src/memory/memory.js";
@@ -66,11 +66,13 @@ test("an episode is written once the chat has been quiet for 10 minutes: one sha
   expect(h.saved[0]!.subjectId).toBeUndefined();
   expect(h.saved[0]!.category).toBeUndefined();
   expect(h.reacted).toEqual(["fyi we deploy on Tuesdays"]);
-  expect(h.posts).toEqual([MEMORY_NOTICE]);
+  // Discord's notice carries the 🧠 reaction hint (#1284); a surface without reactions wired doesn't.
+  expect(h.posts).toEqual([`${MEMORY_NOTICE} · react 🧠 on a message to save it`]);
+  expect(memoryNotice("teams")).toBe(MEMORY_NOTICE);
   // A second save in the channel: no second notice (persisted, so a new engine wouldn't either).
   h.say("mia", "and we freeze on Fridays");
   await h.advance(LULL);
-  expect(h.posts).toEqual([MEMORY_NOTICE]);
+  expect(h.posts).toHaveLength(1);
   expect(h.chatter.claimMemoryNotice("s")).toBe(false);
 });
 
@@ -254,6 +256,17 @@ describe("🧠 reaction remember (#1282)", () => {
     expect(await h.capture.remember({ ...msg, subject: { id: "bean:owner", dedupe: ["bean:owner", "u1"] } })).toBe("saved");
     expect(h.saved[0]).toEqual(expect.objectContaining({ subjectId: "bean:owner" }));
     expect(h.saved[0]?.sourceId).toBeUndefined();
+  });
+
+  test("going off the record during the model call (the desktop's 🕶, #1286) saves nothing", async () => {
+    const h = harness(deploy);
+    let off = false;
+    const real = h.chat.getMockImplementation()!;
+    h.chat.mockImplementationOnce(async (...a: Parameters<typeof real>) => { off = true; return real(...a); });
+    const subject = { id: "bean:owner", dedupe: ["bean:owner"] };
+    expect(await h.capture.remember({ ...msg, subject, offRecord: () => off })).toBe("off");
+    expect(h.chat).toHaveBeenCalledTimes(1);
+    expect(h.saved).toEqual([]);
   });
 
   test("shares the channel's daily call cap", async () => {

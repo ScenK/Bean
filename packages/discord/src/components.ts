@@ -371,6 +371,7 @@ function reminderCard(input: ReminderCardInput): object {
       title: "⏰ Reminder set",
       description: input.text.slice(0, 4096),
       fields: [{ name: "When", value: `<t:${Math.floor(Date.parse(input.at) / 1000)}:F>` }],
+      footer: { text: "React ⏰ on the reminder when it fires to snooze it 1h" },
     }],
     components: [row([
       { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-reminder:${input.reminderId}` },

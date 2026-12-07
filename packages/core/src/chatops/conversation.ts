@@ -109,6 +109,12 @@ export class ConversationStore {
     return stored;
   }
 
+  /** Whether a `role` turn keyed `turnKey` is (still) in this conversation. */
+  hasTurn(conversationId: string, turnKey: string, role: ChatTurn["role"]): boolean {
+    return this.db.prepare("SELECT 1 FROM chatops_turns WHERE conversation_id = ? AND turn_key = ? AND role = ?")
+      .get(conversationId, turnKey, role) !== undefined;
+  }
+
   /** When the newest turn (highest seq) was written, or undefined for an empty conversation. */
   lastTurnAt(conversationId: string): string | undefined {
     const row = this.db.prepare(

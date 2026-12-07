@@ -75,6 +75,7 @@ import {
   type Capability, type Role, type Roles,
 } from "./roles.js";
 import { makeAmbientCapture, type AmbientLine } from "./ambient-capture.js";
+import { dispatchReaction, type ReactionEvent, type ReactionOutcome } from "./reactions.js";
 import { makeDmEpisodes } from "./dm-episodes.js";
 import { awayLine, awayRefusal, awayReminder, awaySuggestion, parseAwayCommand, runAwayCommand, type Away } from "./away.js";
 import { makeAwayPrepare } from "./away-prepare.js";
@@ -301,6 +302,9 @@ export interface TeamsBotDeps {
    * outbox transport. Teams targets are always the asking conversation (its outbox can't DM
    * a specific user); Discord DMs target the speaker. */
   reminders?: { file: string; transport: "discord" | "teams" };
+  /** bean.db, where inbound reactions (#1282) look up Bean's sent messages and claim receipts.
+   * Absent = `onReaction` ignores everything. */
+  dbFile?: string;
   /** Owner-DM sends (#689): propose_send is offered only in the owner's real DM with the bot,
    * resolving names among this surface's destinations. Absent = never offered. */
   send?: {
@@ -454,6 +458,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * ambient path runs the same check itself. `post` lands in the message's own conversation and
    * never pings. Never rejects. */
   onAwayTag: (conversationId: string, line: AmbientLine, post: (text: string) => Promise<void>) => Promise<void>;
+  /** An inbound reaction (#1282), normalized by the surface: core's `dispatchReaction` with this
+   * bot's roles, 🧠 capture, Seeds, reminders and chatter. A DM's `conversationId` is the real one —
+   * the owner's own 1:1 maps to the main conversation here, as its history does. Never rejects. */
+  onReaction: (ev: ReactionEvent) => Promise<ReactionOutcome>;
   /** Synchronous, for shutdown: stops a running away prepare and marks it interrupted (#909). */
   interruptAwayPrepares: () => void;
   /** A failed / needs-attention sprout delivery (`OutboxMessage.diagnose`, #1136), already posted and
@@ -2701,6 +2709,19 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     },
 
     onAwayTag: awayTag,
+
+    async onReaction(ev) {
+      if (!deps.dbFile) return { ignored: "unknown" };
+      return dispatchReaction({ ...ev, conversationId: ev.scopeId === undefined ? historyId(ev.conversationId) : ev.conversationId }, {
+        dbFile: deps.dbFile, roleOf: (sp) => deps.roles.roleOf(sp),
+        ...(channelCapture ? { remember: (m) => channelCapture.remember(m) } : {}),
+        ...(deps.plantSeed ? { plantSeed: deps.plantSeed } : {}),
+        ...(deps.reminders ? { remindersFile: deps.reminders.file } : {}),
+        ...(deps.chatter ? { chatter: deps.chatter } : {}),
+        appendTurn: (id, turn, opts) => deps.conversations.append(id, turn, id === MAIN_CONVERSATION_ID && deps.mainLog ? { ...opts, surface: deps.mainLog.surface } : opts),
+        onError: (err) => console.error(`[reactions] ${ev.surface} reaction failed: ${err instanceof Error ? err.message : String(err)}`),
+      });
+    },
 
     interruptAwayPrepares: () => awayPrepare?.interrupt(),
 

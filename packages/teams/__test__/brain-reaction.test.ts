@@ -44,7 +44,7 @@ test("a rejected reaction (403/404) fails open with one try and a warning", asyn
   const { calls, reactionsFor } = recorder(async () => { throw new Error("403 Forbidden"); });
   await expect(brainReactor(activity(), reactionsFor)!()).resolves.toBeUndefined();
   expect(calls).toHaveLength(1);
-  expect(warn).toHaveBeenCalledWith("teams 🧠 reaction failed:", "403 Forbidden");
+  expect(warn).toHaveBeenCalledWith("teams 1f9e0_brain reaction failed:", "403 Forbidden");
 });
 
 test("a hung reaction is abandoned after the timeout", async () => {
@@ -55,5 +55,5 @@ test("a hung reaction is abandoned after the timeout", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   await expect(done).resolves.toBeUndefined();
   expect(calls).toHaveLength(1);
-  expect(warn).toHaveBeenCalledWith("teams 🧠 reaction failed:", "timed out after 5000 ms");
+  expect(warn).toHaveBeenCalledWith("teams 1f9e0_brain reaction failed:", "timed out after 5000 ms");
 });

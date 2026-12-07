@@ -93,9 +93,9 @@ test("fireDueReminders: targeted → outbox (DM or channel), untargeted → desk
   });
   expect(desktop).toEqual(["desk"]);
   expect(queued).toEqual([
-    { transport: "discord", title: "⏰ Reminder", body: "stretch", userId: "mia" },
-    { transport: "discord", title: "⏰ Reminder", body: "stretch", channel: "c1" },
-    { transport: "teams", title: "⏰ Reminder", body: "stretch", channel: "19:ch@thread.tacv2;messageid=1" },
+    { transport: "discord", title: "⏰ Reminder", body: "stretch", reminderId: "dm", userId: "mia" },
+    { transport: "discord", title: "⏰ Reminder", body: "stretch", reminderId: "chan", channel: "c1" },
+    { transport: "teams", title: "⏰ Reminder", body: "stretch", reminderId: "teams", channel: "19:ch@thread.tacv2;messageid=1" },
   ]);
   expect(failed).toEqual(["bad", "both", "null", "teamsUser", "teamsBoth", "teamsEmpty", "slack"]);
   expect((await loadReminders(file)).every((x) => x.firedAt)).toBe(true);
@@ -113,7 +113,7 @@ test("deliverUntargeted: desktop notification plus every reachable owner DM; hea
     return { notified, queued, ok: outcomes.every((o) => o.ok) };
   };
   expect(await run({ discord: 1, teams: 0 }, false)).toEqual({
-    notified: ["stretch"], queued: [{ transport: "discord", title: "⏰ Reminder", body: "stretch" }], ok: true,
+    notified: ["stretch"], queued: [{ transport: "discord", title: "⏰ Reminder", body: "stretch", reminderId: "1" }], ok: true,
   });
   // Headless: `notification` is itself an owner DM — not a second copy.
   expect(await run({ discord: 1 }, true)).toMatchObject({ notified: [], queued: [{ transport: "discord" }] });
