@@ -1,9 +1,9 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { makeChatter } from "../src/chatops/chatter.js";
-import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, type AmbientLine } from "../src/chatops/ambient-capture.js";
+import { CAPTURE_DAILY_CALLS, EPISODE_FORCE_MS, EPISODE_LULL_MS, MEMORY_NOTICE, makeAmbientCapture, memoryNotice, type AmbientLine } from "../src/chatops/ambient-capture.js";
 import type { Role } from "../src/chatops/roles.js";
 import type { ConverseDeps } from "../src/converse.js";
 import type { Memory } from "../src/memory/memory.js";
@@ -66,11 +66,13 @@ test("an episode is written once the chat has been quiet for 10 minutes: one sha
   expect(h.saved[0]!.subjectId).toBeUndefined();
   expect(h.saved[0]!.category).toBeUndefined();
   expect(h.reacted).toEqual(["fyi we deploy on Tuesdays"]);
-  expect(h.posts).toEqual([MEMORY_NOTICE]);
+  // Discord's notice carries the 🧠 reaction hint (#1284); a surface without reactions wired doesn't.
+  expect(h.posts).toEqual([`${MEMORY_NOTICE} · react 🧠 on a message to save it`]);
+  expect(memoryNotice("teams")).toBe(MEMORY_NOTICE);
   // A second save in the channel: no second notice (persisted, so a new engine wouldn't either).
   h.say("mia", "and we freeze on Fridays");
   await h.advance(LULL);
-  expect(h.posts).toEqual([MEMORY_NOTICE]);
+  expect(h.posts).toHaveLength(1);
   expect(h.chatter.claimMemoryNotice("s")).toBe(false);
 });
 
@@ -230,4 +232,54 @@ test("live steering (#861) shares the scope's daily call cap and obeys `memory o
   expect(h.posts).toEqual([]); // no one-time notice from a steer
   for (let i = 2; i < CAPTURE_DAILY_CALLS + 3; i++) await steer();
   expect(h.chat).toHaveBeenCalledTimes(CAPTURE_DAILY_CALLS);
+});
+
+describe("🧠 reaction remember (#1282)", () => {
+  const msg = { conversationId: "c", text: "Mia's team deploys on Tuesdays", author: { name: "Mia" } };
+
+  test("a channel save is shared under the channel's source — an explicit ask, so autoMemory off doesn't block it", async () => {
+    const h = harness(deploy);
+    h.setAuto(false);
+    expect(await h.capture.remember({ ...msg, scopeId: "s", title: "#eng" })).toBe("saved");
+    expect(h.saved).toEqual([expect.objectContaining({ text: "Mia's team deploys on Tuesdays", sourceId: "discord:s", sourceTitle: "#eng" })]);
+    expect(h.saved[0]?.subjectId).toBeUndefined();
+    expect(h.prompts[0]).toContain("[1] Mia: Mia's team deploys on Tuesdays");
+  });
+
+  test("`memory off` refuses before the model call; a DM save is private to its subject; no subject fails closed", async () => {
+    const h = harness(deploy);
+    h.chatter.setMemoryOn("s", false);
+    expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("off");
+    expect(h.chat).not.toHaveBeenCalled();
+    expect(await h.capture.remember(msg)).toBe("off");
+    expect(h.chat).not.toHaveBeenCalled();
+    expect(await h.capture.remember({ ...msg, subject: { id: "bean:owner", dedupe: ["bean:owner", "u1"] } })).toBe("saved");
+    expect(h.saved[0]).toEqual(expect.objectContaining({ subjectId: "bean:owner" }));
+    expect(h.saved[0]?.sourceId).toBeUndefined();
+  });
+
+  test("going off the record during the model call (the desktop's 🕶, #1286) saves nothing", async () => {
+    const h = harness(deploy);
+    let off = false;
+    const real = h.chat.getMockImplementation()!;
+    h.chat.mockImplementationOnce(async (...a: Parameters<typeof real>) => { off = true; return real(...a); });
+    const subject = { id: "bean:owner", dedupe: ["bean:owner"] };
+    expect(await h.capture.remember({ ...msg, subject, offRecord: () => off })).toBe("off");
+    expect(h.chat).toHaveBeenCalledTimes(1);
+    expect(h.saved).toEqual([]);
+  });
+
+  test("shares the channel's daily call cap", async () => {
+    const h = harness(() => []);
+    for (let i = 0; i < CAPTURE_DAILY_CALLS; i++) expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("none");
+    expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("capped");
+    expect(h.chat).toHaveBeenCalledTimes(CAPTURE_DAILY_CALLS);
+  });
+
+  test("a failed model call rejects to the caller and leaves the capture chain working", async () => {
+    const h = harness(deploy);
+    h.chat.mockRejectedValueOnce(new Error("down"));
+    await expect(h.capture.remember({ ...msg, scopeId: "s" })).rejects.toThrow("extraction model call failed");
+    expect(await h.capture.remember({ ...msg, scopeId: "s" })).toBe("saved");
+  });
 });

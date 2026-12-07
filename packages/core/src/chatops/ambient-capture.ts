@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatTurn, ConverseDeps } from "../converse.js";
 import type { Project } from "../types.js";
+import type { RecallScope } from "../memory/store.js";
 import { speakerLabel as label, type Memory } from "../memory/memory.js";
 import { extractMemories, synthesizeEpisode, type EpisodeLine } from "../memory/extract.js";
 import type { ConversationPlace } from "./catalog.js";
@@ -37,12 +38,14 @@ export interface CaptureFx {
 }
 
 export interface AmbientCaptureDeps {
-  chatter: Chatter;
+  /** Only its memory switch and source prefix: the desktop's 🧠 (#1286) never passes a channel. */
+  chatter: Pick<Chatter, "memoryOn" | "claimMemoryNotice"> & { readonly surface: string };
   chat: ConverseDeps["chat"];
   model: string;
   roleOf: (s: Speaker) => Role;
-  /** Shared rows this conversation may recall (dedupe context). */
-  loadMemories: (subject: null, scope: { source: string }) => Promise<Memory[]>;
+  /** Dedupe context: shared rows this conversation may recall (`null`), or a 🧠 DM save's own
+   * private rows (the subject ids). */
+  loadMemories: (subject: string[] | null, scope: RecallScope) => Promise<Memory[]>;
   appendMemories: (additions: Memory[]) => Promise<void>;
   /** Config `autoMemory`, read per batch. Absent = off. */
   autoMemoryEnabled?: () => Promise<boolean>;
@@ -59,6 +62,23 @@ export interface AmbientCapture {
    * turn's facts saved shared, under the same memory switch, daily caps and source fields as
    * channel capture (`title` from the adapter). No category, no receipt, no notice. Never rejects. */
   steer(scopeId: string, title: string | undefined, transcript: ChatTurn[], projects: Project[]): Promise<void>;
+  /** A 🧠 reaction (#1282): one message saved on an explicit ask, under the same daily caps.
+   * `scopeId` = a channel: shared with its source fields, refused under `memory off`. Absent = a DM:
+   * private to `subject.id`, deduped against `subject.dedupe`; caps count per conversation. Not
+   * gated by `autoMemory` — it's an ask, like the `remember` tool. Rejects when the model call fails. */
+  remember(input: ReactionMemory): Promise<"saved" | "none" | "off" | "capped">;
+}
+
+export interface ReactionMemory {
+  conversationId: string;
+  scopeId?: string;
+  subject?: { id: string; dedupe: string[] };
+  title?: string;
+  /** Who wrote the reacted message — a label, never an identity. */
+  author: { name: string; owner?: boolean; bot?: boolean };
+  text: string;
+  /** The chat went off the record (the desktop's 🕶, #1286): re-checked right before the insert. */
+  offRecord?: () => boolean;
 }
 
 export const CAPTURE_DAILY_CALLS = 200;
@@ -72,12 +92,19 @@ const MAX_LINE_CHARS = 1000;
 const CONTEXT_LINES = 10;
 const CONTEXT_MS = 60 * 60_000;
 export const MEMORY_NOTICE = "I'll remember what matters from this chat · `memory off` to stop";
+/** Discord delivers a 🧠 on any message (#1284); a surface adds its hint once it wires reactions. */
+export const memoryNotice = (surface: string): string =>
+  surface === "discord" ? `${MEMORY_NOTICE} · react 🧠 on a message to save it` : MEMORY_NOTICE;
 
 const CHANNEL_AUDIENCE =
   "This is a group chat nobody addressed you in. Lines marked (owner) are your owner's; the " +
   "others are people your owner talks with, and (bot) lines are automated. Keep what your owner " +
   "would want you to know later: what they agreed to or decided, and what the people here said " +
   "about themselves, their work and their plans. Name who said or agreed to what.";
+
+const REACTION_AUDIENCE =
+  "Someone reacted 🧠 to this one message to ask you to remember it. (owner) marks your owner's " +
+  "words, (bot) automated ones; Bean is you. Keep what is worth knowing later, and name who said it.";
 
 const SOURCE_TITLE_MAX = 80;
 /** A source title is the adapter's display name for the conversation: one line, ≤80 chars. */
@@ -142,7 +169,7 @@ export function makeAmbientCapture(deps: AmbientCaptureDeps): AmbientCapture {
     for (const line of new Set(kept.flatMap((c) => all[(c.lines?.find((n) => n > context.length) ?? 0) - 1] ?? []))) {
       await line.react?.().catch(() => {});
     }
-    if (deps.chatter.claimMemoryNotice(scopeId)) await fx.post(MEMORY_NOTICE);
+    if (deps.chatter.claimMemoryNotice(scopeId)) await fx.post(memoryNotice(deps.chatter.surface));
   }
 
   async function steer(scopeId: string, title: string | undefined, transcript: ChatTurn[], projects: Project[]): Promise<void> {
@@ -167,6 +194,38 @@ export function makeAmbientCapture(deps: AmbientCaptureDeps): AmbientCapture {
       ...(c.projectPath ? { projectPath: c.projectPath } : {}),
       ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
     })));
+  }
+
+  async function remember(m: ReactionMemory): Promise<"saved" | "none" | "off" | "capped"> {
+    // Fail closed: a DM save with no subject would land household-shared.
+    if (m.scopeId === undefined && !m.subject) return "off";
+    if (m.scopeId !== undefined && !deps.chatter.memoryOn(m.scopeId)) return "off";
+    const b = today(m.scopeId ?? `dm:${m.conversationId}`);
+    if (b.calls >= CAPTURE_DAILY_CALLS || b.saves >= CAPTURE_DAILY_SAVES) return "capped";
+    b.calls++;
+    const source = m.scopeId !== undefined
+      ? { sourceId: `${deps.chatter.surface}:${m.scopeId}`, sourceTitle: sourceTitle(m.title) }
+      : undefined;
+    const who = `${label(m.author.name)}${m.author.bot ? " (bot)" : m.author.owner ? " (owner)" : ""}`;
+    const { candidates, rejected, failed } = await synthesizeEpisode({
+      lines: [{ who, text: m.text.slice(0, MAX_LINE_CHARS) }], firstNew: 0,
+      existing: source ? await deps.loadMemories(null, { source: source.sourceId }) : await deps.loadMemories(m.subject?.dedupe ?? [], {}),
+      projects: [], audience: REACTION_AUDIENCE, now: new Date(now()),
+    }, { chat: deps.chat, model: deps.model });
+    if (rejected > 0) console.warn(`[memory] reaction capture rejected ${rejected} candidate(s)`);
+    if (failed) throw new Error("extraction model call failed");
+    const kept = candidates.slice(0, Math.max(0, CAPTURE_DAILY_SAVES - b.saves));
+    if (kept.length === 0) return "none";
+    // Re-checked right before the insert: `memory off` (or 🕶 on) during the call wins.
+    if ((m.scopeId !== undefined && !deps.chatter.memoryOn(m.scopeId)) || m.offRecord?.()) return "off";
+    b.saves += kept.length;
+    const at = new Date(now()).toISOString();
+    await deps.appendMemories(kept.map((c): Memory => ({
+      id: randomUUID(), text: c.text, createdAt: at,
+      ...(source ?? (m.subject ? { subjectId: m.subject.id } : {})),
+      ...(c.kind ? { kind: c.kind } : {}), ...(c.expiresAt ? { expiresAt: c.expiresAt } : {}), ...(c.evidence ? { evidence: c.evidence } : {}),
+    })));
+    return "saved";
   }
 
   function fire(conv: string): void {
@@ -194,6 +253,12 @@ export function makeAmbientCapture(deps: AmbientCaptureDeps): AmbientCapture {
     // On the batch chain, so a steer and a channel batch each see what the other saved.
     steer(scopeId, title, transcript, projects) {
       return chain = chain.then(() => steer(scopeId, title, transcript, projects)).catch((err: unknown) => deps.onError?.(err));
+    },
+    // On the chain too; the caller sees its outcome (or the failure), the chain never breaks.
+    remember(m) {
+      const run = chain.then(() => remember(m));
+      chain = run.then(() => {}, () => {});
+      return run;
     },
   };
 }

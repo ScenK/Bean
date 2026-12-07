@@ -277,6 +277,30 @@ CREATE TABLE IF NOT EXISTS chatops_chunks (
 );
 CREATE INDEX IF NOT EXISTS chatops_chunks_group ON chatops_chunks(first_id, seq);
 
+-- Bean-authored messages a reaction can act on (chatops/bean-messages.ts, #1282): what each sent
+-- platform message id was (kind) and what it points at (ref: a reminder id, a single Seed id; version:
+-- that Seed's version when posted). Metadata only, never message text; created_at is epoch ms, rows
+-- past 30 days pruned on insert.
+CREATE TABLE IF NOT EXISTS bean_messages (
+  surface    TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  ref        TEXT,
+  version    INTEGER,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (surface, message_id)
+);
+-- One row per reaction action taken (chatops/reactions.ts): a replayed or re-added reaction finds
+-- its row and does nothing. created_at is epoch ms, rows past 30 days pruned on insert.
+CREATE TABLE IF NOT EXISTS reaction_receipts (
+  surface    TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  actor_id   TEXT NOT NULL,
+  verb       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (surface, message_id, actor_id, verb)
+);
+
 -- A thread's resumable delegate session, one per CLI (each CLI keeps its own session store),
 -- so a follow-up delegate in the thread continues the agent that produced the earlier result.
 CREATE TABLE IF NOT EXISTS thread_sessions (

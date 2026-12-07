@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -42,11 +43,11 @@ test("state: missing row is off; on clears a mute; it survives a reopen", () => 
 // --- chime-in engine (#445) ---
 
 import { vi } from "vitest";
-import { CHIME_COOLDOWN_MS, makeChimeIn, trimChimeIn, type ChimeInDeps } from "../src/chatops/chatter.js";
+import { CHIME_COOLDOWN_MS, makeChimeIn, parseChimeEmoji, trimChimeIn, type ChimeEmoji, type ChimeInDeps, type ChimeInFx } from "../src/chatops/chatter.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import type { Memory } from "../src/memory/memory.js";
 
-function harness(reply: () => Promise<{ content: string; toolCalls: { name: string; args: unknown }[] }> | { content: string; toolCalls: [] } = () => ({ content: "Try `pnpm why`. It lists the path.", toolCalls: [] }), extra: Partial<ChimeInDeps> = {}) {
+function harness(reply: () => Promise<{ content: string; toolCalls: { name: string; args: unknown }[] }> | { content: string; toolCalls: [] } = () => ({ content: "Try `pnpm why`. It lists the path.", toolCalls: [] }), extra: Partial<ChimeInDeps> = {}, fxExtra: { reactLatest?: ChimeInFx["reactLatest"] | null; postChimeIn?: ChimeInFx["postChimeIn"] } = {}) {
   const dbPath = db();
   const chatter = makeChatter({ dbPath, surface: "discord" });
   chatter.setEnabled("s", true);
@@ -70,14 +71,19 @@ function harness(reply: () => Promise<{ content: string; toolCalls: { name: stri
   });
   const chatterMsgs: { fromName: string; text: string; at: number }[] = [];
   const posts: string[] = [];
-  const fx = { fetchRecent: async (since: number) => chatterMsgs.filter((m) => m.at >= since), post: async (t: string) => { posts.push(t); } };
+  const reacts: ChimeEmoji[] = [];
+  const fx: ChimeInFx = {
+    fetchRecent: async (since: number) => chatterMsgs.filter((m) => m.at >= since), post: async (t: string) => { posts.push(t); },
+    ...(fxExtra.postChimeIn ? { postChimeIn: fxExtra.postChimeIn } : {}),
+    ...(fxExtra.reactLatest === null ? {} : { reactLatest: fxExtra.reactLatest ?? (async (e: ChimeEmoji) => { reacts.push(e); }) }),
+  };
   const say = (text: string): void => { chatterMsgs.push({ fromName: "Ann", text, at: clock }); engine.onAmbient("c", "s", fx); };
   const advance = async (ms: number): Promise<void> => {
     clock += ms;
     for (const t of timers.filter((x) => !x.dead && x.at <= clock)) { t.dead = true; t.fn(); }
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
-  return { chatter, conversations, chat, loadMemories, engine, posts, say, advance, setLive: (v: boolean) => { live = v; }, tick: (ms: number) => { clock += ms; } };
+  return { dbPath, chatter, conversations, chat, loadMemories, engine, posts, reacts, say, advance, setLive: (v: boolean) => { live = v; }, tick: (ms: number) => { clock += ms; } };
 }
 
 test("a burst gets one call after the lull; under 2 new messages gets none", async () => {
@@ -106,6 +112,15 @@ test("a burst gets one call after the lull; under 2 new messages gets none", asy
   expect(h.conversations.history("c").map((t) => t.role)).toEqual(["user", "assistant"]);
   expect(JSON.stringify(h.conversations.history("c"))).not.toContain("household uses pnpm");
   expect(h.conversations.ambientCutoff("c")).toBeGreaterThan(0);
+});
+
+test("a text chime-in goes through postChimeIn when the surface gives one (#1284)", async () => {
+  const own: string[] = [];
+  const h = harness(undefined, {}, { postChimeIn: async (t) => { own.push(t); } });
+  h.say("a"); h.say("b");
+  await h.advance(31_000);
+  expect(own).toEqual(["Try `pnpm why`. It lists the path."]);
+  expect(h.posts).toEqual([]);
 });
 
 test("recall by meaning ranks shared rows only, against the chatter window", async () => {
@@ -161,14 +176,14 @@ test("claim: cooldown, daily caps and one attempt in flight hold", () => {
   const t = 1_800_000_000_000;
   expect(h.chatter.claim("s", t)).toBe(true);
   expect(h.chatter.claim("s", t)).toBe(false); // in flight
-  h.chatter.release("s", true, t);
+  h.chatter.release("s", "spoke", t);
   expect(h.chatter.claim("s", t + CHIME_COOLDOWN_MS - 1)).toBe(false); // cooldown
   expect(h.chatter.claim("s", t + CHIME_COOLDOWN_MS)).toBe(true);
-  h.chatter.release("s", false, t + CHIME_COOLDOWN_MS);
+  h.chatter.release("s", "silent", t + CHIME_COOLDOWN_MS);
   expect(h.chatter.claim("other", t)).toBe(false); // not enabled
   // Attempts cap: 2 used, 98 more, then refused for the day.
   let n = 0;
-  while (h.chatter.claim("s", t + CHIME_COOLDOWN_MS)) { h.chatter.release("s", false, t + CHIME_COOLDOWN_MS); n++; }
+  while (h.chatter.claim("s", t + CHIME_COOLDOWN_MS)) { h.chatter.release("s", "silent", t + CHIME_COOLDOWN_MS); n++; }
   expect(n).toBe(98);
   expect(h.chatter.claim("s", t + 2 * 86_400_000)).toBe(true); // a new day resets
   // Expired claim (crash) is reclaimable.
@@ -179,7 +194,7 @@ test("spoken cap: 24 chime-ins a day", () => {
   const h = harness();
   let t = new Date(2027, 0, 5, 1, 0).getTime(); // local 1am: 30 tries at 10-min steps stay in one day
   let n = 0;
-  for (let i = 0; i < 30; i++, t += CHIME_COOLDOWN_MS) if (h.chatter.claim("s", t)) { h.chatter.release("s", true, t); n++; }
+  for (let i = 0; i < 30; i++, t += CHIME_COOLDOWN_MS) if (h.chatter.claim("s", t)) { h.chatter.release("s", "spoke", t); n++; }
   expect(n).toBe(24);
 });
 
@@ -189,4 +204,76 @@ test("trim stops at the last sentence end within 500 chars, never mid-sentence",
   expect(trimChimeIn("Pi is 3.14 roughly")).toBeUndefined();
   const long = `${"a".repeat(480)}. ${"b".repeat(100)}.`;
   expect(trimChimeIn(long)).toBe(`${"a".repeat(480)}.`);
+});
+
+// --- emoji-only chime-ins (#1283) ---
+
+test("parseChimeEmoji: only a whole-reply allowlisted emoji, variation selectors and skin tones ignored", () => {
+  expect(parseChimeEmoji("👍")).toBe("thumbs_up");
+  expect(parseChimeEmoji(" 👍🏽 ")).toBe("thumbs_up");
+  expect(parseChimeEmoji("❤️")).toBe("heart");
+  expect(parseChimeEmoji("❤")).toBe("heart");
+  expect(parseChimeEmoji("😂")).toBe("joy");
+  expect(parseChimeEmoji("🎉")).toBe("tada");
+  for (const t of ["🔥", "🤫", "🧠", "👍👍", "👍 nice.", "thumbs_up", ":+1:", "", "️", "*"]) expect(parseChimeEmoji(t), t).toBeUndefined();
+});
+
+test("an allowlisted emoji reacts instead of posting: block kept, no assistant turn, cooldown but no spoken count", async () => {
+  const h = harness(() => ({ content: "🎉", toolCalls: [] }));
+  h.say("we shipped it"); h.say("finally");
+  await h.advance(31_000);
+  expect(h.reacts).toEqual(["tada"]);
+  expect(h.posts).toEqual([]);
+  expect(h.conversations.history("c").map((t) => t.role)).toEqual(["user"]);
+  expect(h.conversations.ambientCutoff("c")).toBeGreaterThan(0);
+  const at = 1_800_000_000_000 + 31_000;
+  const row = new DatabaseSync(h.dbPath).prepare("SELECT spoken, last_spoke_at, inflight_until FROM chatops_chatty WHERE scope_id = 's'").get();
+  expect({ ...row }).toEqual({ spoken: 0, last_spoke_at: at, inflight_until: null });
+  expect(h.chatter.claim("s", at + CHIME_COOLDOWN_MS - 1)).toBe(false);
+});
+
+test("an emoji reply with no reactLatest, or a non-allowlisted emoji, is silent", async () => {
+  for (const [content, fxExtra] of [["👍", { reactLatest: null }], ["🔥", {}], ["🤫", {}]] as const) {
+    const h = harness(() => ({ content, toolCalls: [] }), {}, fxExtra);
+    h.say("a"); h.say("b");
+    await h.advance(31_000);
+    expect(h.chat).toHaveBeenCalledTimes(1);
+    expect(h.posts).toEqual([]);
+    expect(h.reacts).toEqual([]);
+    expect(h.conversations.history("c")).toEqual([]);
+    expect(h.conversations.ambientCutoff("c")).toBe(0);
+    expect(h.chatter.claim("s", 1_800_000_000_000 + 31_000)).toBe(true); // released, no cooldown
+  }
+});
+
+test("a mute, turn-off, new message, addressed turn or live session during the call drops the reaction", async () => {
+  const cases: ((h: ReturnType<typeof harness>) => void)[] = [
+    (h) => h.chatter.setMutedUntil("s", Date.now() * 2),
+    (h) => h.chatter.setEnabled("s", false),
+    (h) => h.say("newer"),
+    (h) => h.engine.cancel("c"),
+    (h) => h.setLive(true),
+  ];
+  for (const during of cases) {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const h = harness(async () => { await gate; return { content: "😂", toolCalls: [] }; });
+    h.say("a"); h.say("b");
+    await h.advance(31_000);
+    during(h);
+    release();
+    await h.advance(0);
+    expect(h.reacts).toEqual([]);
+    expect(h.conversations.history("c")).toEqual([]);
+  }
+});
+
+test("a failing reactLatest is reported, never thrown, and the claim is released", async () => {
+  const errors: unknown[] = [];
+  const h = harness(() => ({ content: "👍", toolCalls: [] }), { onError: (e) => errors.push(e) },
+    { reactLatest: async () => { throw new Error("no perms"); } });
+  h.say("a"); h.say("b");
+  await h.advance(31_000);
+  expect(errors.map((e) => (e as Error).message)).toEqual(["no perms"]);
+  expect(h.chatter.claim("s", 1_800_000_000_000 + 31_000 + CHIME_COOLDOWN_MS)).toBe(true); // released, not left in flight
 });

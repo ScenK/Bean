@@ -92,25 +92,34 @@ export type ReactionsFor = (serviceUrl: string) => {
 export const BRAIN_REACTION = "1f9e0_brain";
 const REACTION_TIMEOUT_MS = 5000;
 
-/** The 🧠 receipt core's ambient capture fires after it saves a household memory from this
- * message (`AmbientLine.react`) — on a lull timer long after the turn, so the ids are captured now.
- * None without an activity id or service URL, or on a targeted message. Cosmetic: one bounded try,
- * no retry, and every failure (403/404/timeout — bot reactions are preview) is logged, never thrown. */
-export function brainReactor(a: RefActivity, reactionsFor: ReactionsFor, timeoutMs = REACTION_TIMEOUT_MS): (() => Promise<void>) | undefined {
-  const { id: activityId, serviceUrl } = a;
-  const conversationId = a.conversation.id;
-  if (!activityId || !serviceUrl || a.recipient.isTargeted === true) return undefined;
-  return async () => {
+/** Bean's own reaction of `reactionType` on one activity (the 1 → 2 receipts, emoji-only chime-ins,
+ * the 🧠 capture receipt). The ids are captured now — callers fire it long after the turn. None
+ * without an activity id or service URL. Cosmetic: one bounded try, no retry, and every failure
+ * (403/404/timeout — bot reactions are preview) is logged, never thrown. */
+export function emojiReactor(
+  target: { serviceUrl?: string; conversationId: string; activityId?: string }, reactionsFor: ReactionsFor, timeoutMs = REACTION_TIMEOUT_MS,
+): ((reactionType: string) => Promise<void>) | undefined {
+  const { serviceUrl, conversationId, activityId } = target;
+  if (!activityId || !serviceUrl) return undefined;
+  return async (reactionType) => {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
     });
     try {
-      await Promise.race([reactionsFor(serviceUrl).add(conversationId, activityId, BRAIN_REACTION), timeout]);
+      await Promise.race([reactionsFor(serviceUrl).add(conversationId, activityId, reactionType), timeout]);
     } catch (error) {
-      console.warn("teams 🧠 reaction failed:", error instanceof Error ? error.message : error);
+      console.warn(`teams ${reactionType} reaction failed:`, error instanceof Error ? error.message : error);
     } finally {
       clearTimeout(timer);
     }
   };
+}
+
+/** The 🧠 receipt core's ambient capture fires after it saves a household memory from this
+ * message (`AmbientLine.react`). None on a targeted message (or see emojiReactor). */
+export function brainReactor(a: RefActivity, reactionsFor: ReactionsFor, timeoutMs = REACTION_TIMEOUT_MS): (() => Promise<void>) | undefined {
+  if (a.recipient.isTargeted === true) return undefined;
+  const react = emojiReactor({ serviceUrl: a.serviceUrl, conversationId: a.conversation.id, activityId: a.id }, reactionsFor, timeoutMs);
+  return react && (() => react(BRAIN_REACTION));
 }

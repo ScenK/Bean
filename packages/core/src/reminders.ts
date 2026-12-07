@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { deliver, type DeliverOutcome, type Transport } from "./deliver.js";
@@ -121,6 +122,27 @@ export function cancelReminder(file: string, id: string, setBy?: string): Promis
   });
 }
 
+export const SNOOZE_DEFAULT_MS = 60 * 60_000;
+
+/** Snoozes a fired reminder (#1282, the ⏰ reaction): it goes back to pending at `now + delayMs` —
+ * `text`, `setBy`, `target` kept, so it fires again where it fired before — under a fresh id, so the
+ * old post's binding never matches again (a second ⏰ on it, even after the next firing, is "missing").
+ * `actor.owner` may snooze any; anyone else only one whose `setBy` is among `actor.ids`. */
+export function snoozeReminder(
+  file: string, id: string, delayMs: number = SNOOZE_DEFAULT_MS,
+  actor: { ids: readonly string[]; owner: boolean }, now: Date = new Date(),
+): Promise<{ outcome: "snoozed"; id: string; at: string } | { outcome: "missing" | "forbidden" }> {
+  return updateReminders(file, (reminders) => {
+    const r = reminders.find((x) => x.id === id && x.firedAt !== undefined);
+    if (!r) return { outcome: "missing" as const };
+    if (!actor.owner && (r.setBy === undefined || !actor.ids.includes(r.setBy))) return { outcome: "forbidden" as const };
+    r.id = randomUUID();
+    r.at = new Date(now.getTime() + delayMs).toISOString();
+    delete r.firedAt;
+    return { outcome: "snoozed" as const, id: r.id, at: r.at };
+  });
+}
+
 /** The outbox message for a targeted reminder. Throws on a malformed target — never falls
  * back to the owner's DM. */
 export function reminderOutbox(r: Reminder): Omit<OutboxMessage, "id" | "createdAt"> {
@@ -128,12 +150,12 @@ export function reminderOutbox(r: Reminder): Omit<OutboxMessage, "id" | "created
   const transport = t?.transport;
   if (transport === "teams") {
     if (typeof t?.channelId === "string" && t.channelId && t.userId === undefined) {
-      return { transport, channel: t.channelId, title: "⏰ Reminder", body: r.text };
+      return { transport, channel: t.channelId, title: "⏰ Reminder", body: r.text, reminderId: r.id };
     }
     throw new Error(`reminder ${r.id}: a Teams target needs a channelId and no userId`);
   }
   if (transport !== "discord") throw new Error(`reminder ${r.id}: bad target transport`);
-  const base = { transport, title: "⏰ Reminder", body: r.text } as const;
+  const base = { transport, title: "⏰ Reminder", body: r.text, reminderId: r.id } as const;
   if (typeof t?.userId === "string" && t.userId && t.channelId === undefined) return { ...base, userId: t.userId };
   if (typeof t?.channelId === "string" && t.channelId && t.userId === undefined) return { ...base, channel: t.channelId };
   throw new Error(`reminder ${r.id}: target needs exactly one of userId / channelId`);
@@ -174,7 +196,7 @@ export async function deliverUntargeted(r: Reminder, d: {
   const transports: Transport[] = [
     ...dms.map((transport): Transport => ({
       name: transport, available: () => true,
-      send: async (m) => { await d.enqueue({ transport, title: "⏰ Reminder", body: m.body }); },
+      send: async (m) => { await d.enqueue({ transport, title: "⏰ Reminder", body: m.body, reminderId: r.id }); },
     })),
     ...(d.notificationIsDm && dms.length > 0 ? [] : [d.notification]),
   ];

@@ -196,14 +196,16 @@ export function plantMindItem(
   });
 }
 
-/** The owner's Done / Let it go: no version check — the owner always wins. Only an active seed
- * changes; returns the updated row, or undefined when it wasn't active. */
+/** The owner's Done / Let it go: the owner always wins over the pulse. Only an active seed changes;
+ * `version` set = only at that version (a ✅ reaction on a post showing an older wording, #1282).
+ * Returns the updated row, or undefined when it wasn't active (or at that version). */
 export function resolveMindItem(
-  file: string, id: string, status: "done" | "dismissed", reason?: DismissReason, now: Date = new Date(),
+  file: string, id: string, status: "done" | "dismissed", reason?: DismissReason, now: Date = new Date(), version?: number,
 ): MindItem | undefined {
   const changed = Number(openDb(file).prepare(
-    "UPDATE mind_items SET status = ?, dismiss_reason = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = 'active'",
-  ).run(status, status === "dismissed" ? reason ?? null : null, now.toISOString(), id).changes);
+    "UPDATE mind_items SET status = ?, dismiss_reason = ?, version = version + 1, updated_at = ? " +
+      "WHERE id = ? AND status = 'active' AND (? IS NULL OR version = ?)",
+  ).run(status, status === "dismissed" ? reason ?? null : null, now.toISOString(), id, version ?? null, version ?? null).changes);
   return changed > 0 ? getMindItem(file, id) : undefined;
 }
 
