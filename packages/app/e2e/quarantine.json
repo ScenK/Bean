@@ -4,11 +4,5 @@
     "file": "home-arrival.e2e.ts",
     "issue": 1021,
     "since": "2026-11-21"
-  },
-  {
-    "title": "dream: a due close tidies memory in the background and Undo last dream restores it",
-    "file": "auto-memory.e2e.ts",
-    "issue": 1317,
-    "since": "2026-12-07"
   }
 ]
