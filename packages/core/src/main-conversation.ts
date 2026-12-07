@@ -3,6 +3,7 @@ import type { ChatTurn } from "./converse.js";
 import { mapSyncedTurn, type SyncedChatRow } from "./chatops/transcript.js";
 import { formatSummaryBlock } from "./chatops/compact.js";
 import { parseRepliedBlock } from "./chatops/ambient.js";
+import { parseFeedbackLine } from "./chatops/reactions.js";
 
 // One conversation across the desktop and the owner's DMs (#995): its model history is one
 // chatops_turns log under a fixed id, shared by every surface. Dark until the cutover marker is
@@ -113,7 +114,13 @@ export function mainSince(file: string, cursor: number): MainSince {
       const text = block.truncated ? `${block.text}…` : block.text;
       return { from: block.byBean ? "bean" : "user", text: text.length > DM_QUOTE_MAX ? `${text.slice(0, DM_QUOTE_MAX - 1)}…` : text };
     };
-    const rows = recent.reverse().flatMap((r) => mapSyncedTurn({ role: r.role as ChatTurn["role"], content: r.content }, { kind: "dm" }, "")
+    // A 👍❤️👎 on a DM message (#1310) is display only here: a status row; the renderer adds the surface.
+    const display = (r: { role: string; content: string }): SyncedChatRow[] => {
+      const fb = r.role === "user" ? parseFeedbackLine(r.content) : undefined;
+      return fb ? [{ role: "status", text: `${fb.glyph} on “${fb.excerpt}”` }]
+        : mapSyncedTurn({ role: r.role as ChatTurn["role"], content: r.content }, { kind: "dm" }, "");
+    };
+    const rows = recent.reverse().flatMap((r) => display(r)
       .map((row): MainDmRow => {
         const quote = row.role === "user" ? quoteFor(r.seq, r.surface) : undefined;
         return { seq: r.seq, via: r.surface, row, ...(quote ? { quote } : {}) };
