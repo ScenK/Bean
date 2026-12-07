@@ -19,6 +19,8 @@ export interface HomePost {
   expiresAt?: string;
   /** Set only for Bean's own check-in (#1157); absent = a sprout's post. */
   kind?: "pulse";
+  /** A check-in's one Seed (#1287, from its `bean_messages` binding): the desktop offers ✅ on it. */
+  seed?: { seedId: string; seedVersion: number };
 }
 
 /** The renderer's per-text transcript cap (chat-thread.ts THREAD_TEXT_MAX) — keep in step, so a
@@ -30,12 +32,13 @@ export const HOME_PENDING_CAP = 50;
 /** Drained rows are only bookkeeping: pruned this long after their drain. */
 const DRAINED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
-interface HomePostRow { id: string; sprout: string; body: string; created_at: string; expires_at: string | null; kind: string }
+interface HomePostRow { id: string; sprout: string; body: string; created_at: string; expires_at: string | null; kind: string; ref?: string | null; version?: number | null }
 
 const toPost = (r: HomePostRow): HomePost => ({
   id: r.id, sprout: r.sprout, body: r.body, createdAt: r.created_at,
   ...(r.expires_at !== null ? { expiresAt: r.expires_at } : {}),
   ...(r.kind === "pulse" ? { kind: "pulse" as const } : {}),
+  ...(r.kind === "pulse" && typeof r.ref === "string" && typeof r.version === "number" ? { seed: { seedId: r.ref, seedVersion: r.version } } : {}),
 });
 
 const PENDING = "drained_at IS NULL AND (expires_at IS NULL OR expires_at > ?)";
@@ -94,7 +97,10 @@ export function insertHomePost(
 
 /** Undrained, unexpired posts, oldest first. */
 export function listPendingHomePosts(file: string, now: () => Date = () => new Date()): HomePost[] {
-  return (openDb(file).prepare(`SELECT id, sprout, body, created_at, expires_at, kind FROM home_posts WHERE ${PENDING} ORDER BY created_at, rowid`)
+  // The post's desktop binding (insertHomePost) carries a Pulse post's one Seed.
+  return (openDb(file).prepare(`SELECT p.id, p.sprout, p.body, p.created_at, p.expires_at, p.kind, b.ref, b.version FROM home_posts p
+    LEFT JOIN bean_messages b ON b.surface = 'desktop' AND b.message_id = 'post:' || p.id
+    WHERE ${PENDING} ORDER BY p.created_at, p.rowid`)
     .all(now().toISOString()) as unknown as HomePostRow[]).map(toPost);
 }
 

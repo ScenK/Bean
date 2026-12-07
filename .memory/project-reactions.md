@@ -56,3 +56,9 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
   come from the mount (chat sessions), never the request. Task chats (no core history) and Home before the cutover:
   🧠/🌱 only. Incognito: ✅ only, read live — a 🧠 still extracting when 🕶 turns on saves nothing (`ReactionMemory.offRecord`; a chat closed or released mid-save counts as off the record — `isIncognito` fails closed for closed keys, `mounts.holder` for released ones). `removed` (the 👍❤️👎 toggle-off) changes nothing on the core. Desktop 🧠 is a
   private owner save via `makeAmbientCapture` with a channel-less chatter (memory switch always off).
+- **Desktop bar (#1287)**: `components/chat/ReactionBar.tsx` + pure `reactions.ts`. A reply reacts by `target` =
+  `desktop:<turn id>:reply` (set when the reply lands — the item's own id is remapped on restore, so never use it);
+  older replies without `target`, live-agent turns and streaming replies get no bar. A Home post reacts by `post:<postId>`;
+  ✅ shows only when the post carries `seed` (`listPendingHomePosts` joins its desktop `bean_messages` binding).
+  `reactions` on the item = kept picks (saved; `chat-thread.ts` validates). 👍❤️👎 toggle locally first (a rejected
+  call puts it back); 🧠🌱✅ keep a pill only when the core answers `done` or `replay`. Pills hide with `opacity: 0`.

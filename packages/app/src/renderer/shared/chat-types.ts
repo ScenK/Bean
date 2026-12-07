@@ -1,4 +1,4 @@
-import type { CliName, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
+import type { CliName, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Renderer copies of core's SUPPORTED_IMAGE_MIMES / MAX_IMAGES_PER_MESSAGE (converse.ts) —
@@ -48,6 +48,9 @@ export function readImageFile(file: File): Promise<{ attachment: ImageAttachment
 /** Who wrote a reply/working bubble. Items without `agent` are Bean's. */
 export type AgentId = "bean" | CliName;
 
+/** The emoji the desktop's reaction bar offers (#1287) — core's names, minus ⏰/🤫 (no desktop target). */
+export type ReactionName = Exclude<ReactionEmoji, "alarm" | "shush">;
+
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
   // `text` (what the model gets) still drives the history.
@@ -67,8 +70,10 @@ export type ChatItem =
   // A live agent's turn (`agent` + `session`) streams in: `tail` = its latest tool steps (capped),
   // `stepCount` = total tool steps seen in this bubble, `streaming` until the turn's result lands
   // in `text`, then `footer` ("— turn done (12.3s, $0.04)").
+  // `target` (#1287) = Bean's reply's main-log turn key (`desktop:<turn id>:reply`), what a reaction
+  // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🧠🌱✅ that took).
   | { kind: "reply"; id: string; text: string; display?: string; images?: Array<{ path: string; dataUrl: string }>; agent?: AgentId; at?: string;
-      session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean }
+      session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[] }
   | { kind: "working"; id: string; text: string; agent?: AgentId }
   | { kind: "proposal"; id: string; run: ProposedRun; state: "pending" | "confirmed" | "cancelled" | "expired" }
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;
@@ -125,7 +130,9 @@ export type ChatItem =
   // `batch` = drained together (2+ fold into one "While you were away · N" block); `at` = its ISO time.
   // `postKind: "pulse"` (#1159) = Bean's own check-in: a plain Bean bubble, an assistant turn in history,
   // never batched. Absent = a sprout's post.
-  | { kind: "post"; id: string; postId: string; sprout: string; at: string; text: string; batch?: string; postKind?: "sprout" | "pulse" }
+  // `seed` (#1287) = a check-in's one Seed, at the version it showed: it offers ✅. `reactions` as on a reply.
+  | { kind: "post"; id: string; postId: string; sprout: string; at: string; text: string; batch?: string; postKind?: "sprout" | "pulse";
+      seed?: { seedId: string; seedVersion: number }; reactions?: ReactionName[] }
   // One of the owner's DM exchanges in the main conversation (#1000), pulled from the core's log by
   // `seq` (its identity there — a re-pull dedupes by it). Display only: inert, never model history or
   // close-time memory (the log already holds it), labelled with the surface that wrote it.
