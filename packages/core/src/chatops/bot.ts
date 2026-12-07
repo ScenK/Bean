@@ -280,8 +280,9 @@ export interface TeamsBotDeps {
   mainLog?: { surface: ChatopsSurface; cutover: () => boolean };
   /** Cross-DM mirror (#1188): an owner `direct` turn on the main log and Bean's reply to it (`""` =
    * no reply to show), paired in the invocation that answered it — never re-read from history. The
-   * dep copies it into the other surface's owner DM and owns its errors (fire and forget). */
-  onOwnerExchange?: (said: string, reply: string) => void;
+   * dep copies it into the other surface's owner DM and owns its errors (fire and forget).
+   * `repliedTo` (#1306): the message the owner replied to, when the surface could read it. */
+  onOwnerExchange?: (said: string, reply: string, repliedTo?: RepliedMessage) => void;
   cards: CardBuilders;
   /** Gates the system_control action tool, same as main.ts's desktop wiring. */
   systemControlsEnabled: () => boolean;
@@ -3081,7 +3082,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         if (ownerDm && hid === MAIN_CONVERSATION_ID && deps.mainLog) {
           const where = deps.mainLog.surface === "teams" ? "Teams" : "Discord";
           const said = [msg.text, ...(msg.images?.length ? [`🖼 image (in ${where})`] : [])].filter((l) => l.trim()).join("\n");
-          if (said) deps.onOwnerExchange?.(said, reply === CARD_LEAD ? "" : reply);
+          const repliedTo = msg.repliedTo && !msg.repliedTo.unavailable ? msg.repliedTo : undefined;
+          if (said) deps.onOwnerExchange?.(said, reply === CARD_LEAD ? "" : reply, repliedTo);
         }
         // Drains (splices) the collector so a later pass — the chat-target follow-up below
         // shares this same tool instance — never re-sends already-delivered images.

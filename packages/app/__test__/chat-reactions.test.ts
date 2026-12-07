@@ -31,6 +31,17 @@ describe("reaction helpers (#1287)", () => {
     expect(reactionRequest(postItem({ id: "p9", sprout: "s", body: "b", createdAt: "x" }))).toEqual({ messageId: "post:p9", text: "b" });
   });
 
+  it("a Home DM row (#1309): Bean's takes 👍❤️👎🌱 by its seq, never ✅; owner, agent and status rows none", () => {
+    const row = (role: "user" | "bean" | "agent" | "status"): ChatItem => ({ kind: "dm", id: `d-${role}`, seq: 7, via: "teams", role, text: "Dentist at 3." });
+    expect(reactionRequest(row("bean"))).toEqual({ messageId: "main:7", text: "Dentist at 3." });
+    expect(offeredReactions(row("bean"), false)).toEqual(["thumbs_up", "heart", "thumbs_down", "seedling"]);
+    for (const role of ["user", "agent", "status"] as const) expect(offeredReactions(row(role), false), role).toEqual([]);
+    const saved = normalizeForSave([{ ...row("bean"), reactions: ["heart", "alarm"] } as unknown as ChatItem, { ...row("user"), reactions: ["heart"] }]);
+    const back = restoreItems(JSON.parse(JSON.stringify(saved)));
+    expect(back[0]).toMatchObject({ kind: "dm", seq: 7, reactions: ["heart"] });
+    expect(back[1]).not.toHaveProperty("reactions");
+  });
+
   it("keeps picks deduped and known; an action took on done or replay", () => {
     const on = withReaction(withReaction(reply(), "heart", true), "heart", true);
     expect(on.reactions).toEqual(["heart"]);
@@ -113,7 +124,7 @@ describe("Home reaction bar (#1287)", () => {
     const bubble = shownChat().querySelector(".bean-pulse")!;
     expect(bubble.classList.contains("bean-reactable")).toBe(true);
     const labels = [...bubble.querySelectorAll(".bean-reaction")].map((b) => b.getAttribute("aria-label"));
-    expect(labels).toEqual(["Thumbs up", "Love it", "Thumbs down", "Plant a Seed", "Mark the Seed done"]);
+    expect(labels).toEqual(["Thumbs up", "Love it", "Thumbs down", "Plant a Seed", "Mark the Seed done", "Reply to this message"]);
 
     const up = pill(bubble, "Thumbs up")!;
     expect(up.getAttribute("aria-pressed")).toBe("false");

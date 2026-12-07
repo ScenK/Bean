@@ -24,11 +24,15 @@ function setup(reach: { discord?: number; teams?: number } = {}) {
     personaName: () => "Pip", mirror,
   });
   const seen: ChatMessage[][] = [];
-  const replies = { next: "reply" };
+  const replies = { next: "reply", fail: false };
   const chat = buildChatHandler({
     loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
     loadMemories: async () => [], appendMemories: async () => {}, deleteMemories: async () => [],
-    converse: async ({ messages }) => { seen.push(messages); return { content: replies.next, toolCalls: [] }; },
+    converse: async ({ messages }) => {
+      seen.push(messages);
+      if (replies.fail) throw new Error("model down");
+      return { content: replies.next, toolCalls: [] };
+    },
     getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
     mirror,
@@ -252,6 +256,41 @@ describe("Home mirrored to the owner DMs (#1186)", () => {
       mirror: { reach: async () => ({ discord: 1 }), enqueue: async () => { throw new Error("disk full"); } },
     });
     await expect(chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "a")).resolves.toMatchObject({ reply: "reply" });
+  });
+});
+
+describe("a quoted Home turn mirrors its quote with the exchange (#1306)", () => {
+  const home = () => {
+    const ctx = setup({ discord: 1, teams: 1 });
+    ctx.flags.cutover = true;
+    ctx.threads.get("a", HOME_TARGET);
+    return ctx;
+  };
+  const QUOTE = "> ↩️ **Replying to Bean**\n> the plan";
+  const quoteTurn = (turnId: string) => ({ key: `${turnId}:quote`, role: "user" as const, content: "[framed]\n> the plan", display: QUOTE });
+
+  it("one message per DM: the ↩️ block, the desk quote, then the reply; the log keeps the framed text", async () => {
+    const { chat, sent, log } = home();
+    await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a");
+    expect(sent.map((m) => m.body)).toEqual(Array(2).fill(`${QUOTE}\n\n> 🖥 **You, at the desk**\n> do it\n\nreply`));
+    expect(log()[0]).toEqual({ role: "user", content: "[framed]\n> the plan" });
+  });
+
+  it("a failed turn's exchange goes without the ↩️ block, and its re-sent key never brings it later", async () => {
+    const { chat, sent, replies } = home();
+    replies.fail = true;
+    await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a");
+    replies.fail = false;
+    await chat({ history: [], message: "again", source: "typed", turnId: "t2", delta: [quoteTurn("t1")] }, 1, "a");
+    expect(sent.some((m) => m.body.includes("↩️"))).toBe(false);
+    expect(sent.at(-1)?.body).toBe("> 🖥 **You, at the desk**\n> again\n\nreply");
+  });
+
+  it("a stopped turn mirrors no ↩️ block either", async () => {
+    const { chat, sent } = home();
+    const signal = AbortSignal.abort();
+    await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a", signal).catch(() => undefined);
+    expect(sent.some((m) => m.body.includes("↩️"))).toBe(false);
   });
 });
 

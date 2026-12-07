@@ -1,12 +1,13 @@
 import {
-  dispatchReaction, lookupBeanMessage, MAIN_CONVERSATION_ID, OWNER_SUBJECT, parseReactionEmoji, recordBeanMessage,
+  dispatchReaction, lookupBeanMessage, MAIN_CONVERSATION_ID, mainDmBeanText, OWNER_SUBJECT, parseReactionEmoji, recordBeanMessage,
   HOME_POST_MAX_CHARS, type ConversationStore, type ReactionDeps, type ReactionOutcome,
 } from "@bean/core";
 
 // Desktop reactions (#1286): Chat and Home (local or a remote shell) go through core's
 // `dispatchReaction` as the owner. A Home message's id is its main-log turn key — `post:<id>` for a
 // post (bound at insert), `desktop:<turn>:reply` for Bean's reply (bound as it's logged; any other
-// assistant turn the log holds is bound here on its first reaction).
+// assistant turn the log holds is bound here on its first reaction). A Home `dm` row (#1309) is
+// `main:<seq>`: Bean's reply in an owner DM, re-checked against the log on every reaction.
 
 /** What a chat sends: the message's id, the emoji, and its text (the 🌱/👍 excerpt). `removed`
  * = toggled off: the shell clears its own pill; nothing on the core changes. */
@@ -23,6 +24,7 @@ export interface ChatReactDeps {
 }
 
 const ID_MAX = 200;
+const MAIN_SEQ = /^main:([1-9]\d*)$/;
 
 function checkRequest(req: unknown): ChatReactRequest {
   const r = req as Partial<ChatReactRequest> | null;
@@ -43,9 +45,18 @@ export function buildChatReact(deps: ChatReactDeps) {
     // Off the record: no Seed or history line from this chat. ✅ only closes a Seed.
     if (chat.offRecord() && emoji !== "check") return { ignored: "forbidden" };
     const log = chat.main ? deps.mainLog() : undefined;
-    // A task chat has no Home posts and no history on the core: only 🌱 applies there.
-    if (!log && emoji !== "seedling") return { ignored: "no-verb" };
-    if (log && !lookupBeanMessage(deps.dbFile, "desktop", req.messageId) && log.hasTurn(MAIN_CONVERSATION_ID, req.messageId, "assistant")) {
+    let text = req.text;
+    if (req.messageId.startsWith("main:")) {
+      // A DM row is Home's only, and its excerpt is the log's text, never the request's. Re-read on
+      // every call, so a binding whose seq compaction took never short-circuits the check.
+      const dm = log && mainDmBeanText(deps.dbFile, Number(MAIN_SEQ.exec(req.messageId)?.[1]));
+      if (dm === undefined) return { ignored: "no-verb" };
+      if (!lookupBeanMessage(deps.dbFile, "desktop", req.messageId)) recordBeanMessage(deps.dbFile, "desktop", [req.messageId], { kind: "reply" });
+      text = dm;
+    } else if (!log) {
+      // A task chat has no Home posts and no history on the core: only 🌱 applies there.
+      if (emoji !== "seedling") return { ignored: "no-verb" };
+    } else if (!lookupBeanMessage(deps.dbFile, "desktop", req.messageId) && log.hasTurn(MAIN_CONVERSATION_ID, req.messageId, "assistant")) {
       recordBeanMessage(deps.dbFile, "desktop", [req.messageId], { kind: "reply" });
     }
     const name = deps.personaName();
@@ -55,7 +66,7 @@ export function buildChatReact(deps: ChatReactDeps) {
       messageId: req.messageId,
       emoji: req.emoji,
       actor: { id: OWNER_SUBJECT, name: "the owner" },
-      target: async () => ({ text: req.text, authorName: name }),
+      target: async () => ({ text, authorName: name }),
     }, {
       dbFile: deps.dbFile,
       roleOf: () => "owner",

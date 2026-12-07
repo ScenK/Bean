@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { QUOTE_MAX, agentQuoted, quoteBlock, quoteOf, validQuote } from "../src/renderer/components/chat/quote.js";
-import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
+import { QUOTE_MAX, agentQuoted, mirrorQuote, quoteBlock, quoteOf, validQuote } from "../src/renderer/components/chat/quote.js";
+import { applyMainPull, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import { chatTurns, handoffItems, keyedTurns } from "../src/renderer/components/chat/agent-mode.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 describe("quote replies", () => {
+  it("mirrorQuote: the owner-DM ↩️ block names the author, escapes and caps at 300 (#1306)", () => {
+    expect(mirrorQuote({ id: "r", from: "bean", text: "a *b*\nc" })).toBe("> ↩️ **Replying to Bean**\n> a \\*b\\*\n> c");
+    expect(mirrorQuote({ id: "u", from: "user", text: "hi" })).toBe("> ↩️ **Replying to you**\n> hi");
+    expect(mirrorQuote({ id: "r", from: "claude", text: "y".repeat(400) })).toBe(`> ↩️ **Replying to Claude Code**\n> ${"y".repeat(300)}…(full text on your Mac)`);
+  });
+
   it("quotes user turns and finished replies only, capped", () => {
     expect(quoteOf({ kind: "user", id: "u", text: "hi" })).toEqual({ id: "u", from: "user", text: "hi" });
     expect(quoteOf({ kind: "reply", id: "r", text: "yo", agent: "claude" })).toEqual({ id: "r", from: "claude", text: "yo" });
@@ -40,5 +46,35 @@ describe("quote replies", () => {
     const [reply, user, orphan] = restoreItems(JSON.parse(JSON.stringify(saved)));
     expect(user?.kind === "user" && user.quote?.id).toBe(reply!.id);
     expect(orphan?.kind === "user" && orphan.quote).toEqual({ id: "", from: "user", text: "old" });
+  });
+
+  it("quotes Home posts and pulled DM rows, never a DM status row (#1307)", () => {
+    expect(quoteOf({ kind: "post", id: "p", postId: "x", sprout: "digest", at: "2026-12-01T00:00:00Z", text: " news " }))
+      .toEqual({ id: "p", from: "bean", text: "news" });
+    const dm = { kind: "dm", id: "d", seq: 1, via: "discord" } as const;
+    expect(quoteOf({ ...dm, role: "user", text: "hi" })).toEqual({ id: "d", from: "user", text: "hi" });
+    expect(quoteOf({ ...dm, role: "bean", text: "yo" })).toEqual({ id: "d", from: "bean", text: "yo" });
+    expect(quoteOf({ ...dm, role: "agent", agent: "codex", text: "done" })).toEqual({ id: "d", from: "codex", text: "done" });
+    expect(quoteOf({ ...dm, role: "status", text: "Card: note — saved" })).toBeUndefined();
+  });
+
+  it("a pulled DM line keeps its platform quote through save and restore, never as model or memory text", () => {
+    const pulled = applyMainPull([], {
+      rows: [
+        { seq: 4, via: "teams", row: { role: "user", text: "sounds good" }, quote: { from: "bean", text: "the plan" } },
+        { seq: 5, via: "teams", row: { role: "bean", text: "great" }, quote: { from: "user", text: "not an owner line" } },
+      ],
+      trimmed: false,
+    });
+    expect(pulled.map((it) => it.kind === "dm" && it.quote)).toEqual([{ id: "", from: "bean", text: "the plan" }, undefined]);
+    const [line] = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([
+      ...pulled, { kind: "dm", id: "x", seq: 6, via: "discord", role: "user", text: "t", quote: { id: "p", from: "mallory", text: "t" } } as ChatItem,
+    ]))));
+    expect(line?.kind === "dm" && line.quote).toEqual({ id: "", from: "bean", text: "the plan" });
+    const restored = restoreItems(JSON.parse(JSON.stringify(normalizeForSave(pulled))));
+    expect(restored.at(-1)?.kind === "dm" && "quote" in restored.at(-1)!).toBe(false);
+    expect(chatTurns(restored)).toEqual([]);
+    expect(chatTurns(restored, { memory: true })).toEqual([]);
+    expect(keyedTurns(restored)).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { quoteBlock as platformQuoteBlock } from "@bean/core/quote-block";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import type { ChatItem, ChatQuote } from "../../shared/chat-types.js";
 
@@ -7,13 +8,17 @@ const CUT = "…";
 
 const capQuote = (text: string): string => (text.length > QUOTE_MAX ? `${text.slice(0, QUOTE_MAX - CUT.length)}${CUT}` : text);
 
-/** The quote a user/reply bubble offers, or undefined (other items, a reply still streaming, no text). */
+const quoted = (id: string, from: ChatQuote["from"], text: string): ChatQuote | undefined =>
+  (text.trim() ? { id, from, text: capQuote(text.trim()) } : undefined);
+
+/** The quote a user/reply bubble, a Home post or a pulled DM line (#1307) offers, or undefined (other
+ * items, a DM status row, a reply still streaming, no text). */
 export function quoteOf(it: ChatItem): ChatQuote | undefined {
+  if (it.kind === "post") return quoted(it.id, "bean", it.text);
+  if (it.kind === "dm") return it.role === "status" ? undefined : quoted(it.id, it.role === "user" ? "user" : it.role === "agent" ? it.agent ?? "bean" : "bean", it.text);
   if (it.kind !== "user" && it.kind !== "reply") return undefined;
   if (it.kind === "reply" && it.streaming) return undefined;
-  const text = (it.display ?? it.text).trim();
-  if (!text) return undefined;
-  return { id: it.id, from: it.kind === "user" ? "user" : it.agent ?? "bean", text: capQuote(text) };
+  return quoted(it.id, it.kind === "user" ? "user" : it.agent ?? "bean", it.display ?? it.text);
 }
 
 const FROMS = new Set<string>(["user", "bean", ...Object.keys(AGENT_NAMES)]);
@@ -37,4 +42,10 @@ export function quoteBlock(q: ChatQuote): string {
 export function agentQuoted(q: ChatQuote, text: string): string {
   const author = q.from === "user" ? "my earlier message" : q.from === "bean" ? "Bean" : AGENT_NAMES[q.from];
   return `Replying to ${author}:\n${q.text.split("\n").map((l) => `> ${l}`).join("\n")}\n\n${text}`;
+}
+
+/** The ↩️ block the owner's DMs show at the head of a quoted Home exchange (#1306): escaped, short. */
+export function mirrorQuote(q: ChatQuote): string {
+  const author = q.from === "user" ? "you" : q.from === "bean" ? "Bean" : AGENT_NAMES[q.from];
+  return platformQuoteBlock({ emoji: "↩️", label: `Replying to ${author}` }, q.text, 300);
 }

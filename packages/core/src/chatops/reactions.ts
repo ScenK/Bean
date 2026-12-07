@@ -116,6 +116,26 @@ const excerpt = (text: string, max: number): string => {
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
 };
 
+const FEEDBACK_EXCERPT_MAX = 120;
+type FeedbackGlyph = (typeof REACTION_EMOJI)["thumbs_up" | "heart" | "thumbs_down"];
+const FEEDBACK_GLYPHS: readonly FeedbackGlyph[] = [REACTION_EMOJI.thumbs_up, REACTION_EMOJI.heart, REACTION_EMOJI.thumbs_down];
+
+/** The framed history line a 👍❤️👎 writes (Option A). */
+const feedbackLine = (glyph: string, actorName: string, text: string): string =>
+  `[reaction: ${glyph} from ${speakerLabel(actorName)} on "${excerpt(text, FEEDBACK_EXCERPT_MAX)}"]`;
+
+// The whole line `feedbackLine` writes, nothing else: a speakerLabel name, an excerpt with no quote or line break.
+const FEEDBACK_LINE = new RegExp(
+  `^\\[reaction: (${FEEDBACK_GLYPHS.join("|")}) from [^[\\]\\r\\n:]{1,40} on "([^"\\r\\n\\t]{0,${FEEDBACK_EXCERPT_MAX}})"\\]$`, "u",
+);
+
+/** A stored 👍❤️👎 feedback line (#1310) → its glyph and excerpt; undefined for anything else. Typed
+ * text is never stored bare (always `[Name]: `-prefixed), so only `dispatchReaction` writes a match. */
+export function parseFeedbackLine(content: string): { glyph: FeedbackGlyph; excerpt: string } | undefined {
+  const m = FEEDBACK_LINE.exec(content);
+  return m ? { glyph: m[1] as FeedbackGlyph, excerpt: m[2] ?? "" } : undefined;
+}
+
 /** Handles one inbound reaction. Never rejects; a failed action is reported to `onError` and its
  * receipt claim given back. */
 export async function dispatchReaction(ev: ReactionEvent, deps: ReactionDeps): Promise<ReactionOutcome> {
@@ -135,8 +155,7 @@ export async function dispatchReaction(ev: ReactionEvent, deps: ReactionDeps): P
     try {
       const target = await ev.target();
       if (!target) return { verb, done: false };
-      const line = `[reaction: ${REACTION_EMOJI[emoji]} from ${speakerLabel(ev.actor.name)} on "${excerpt(target.text, 120)}"]`;
-      deps.appendTurn(ev.conversationId, { role: "user", content: line },
+      deps.appendTurn(ev.conversationId, { role: "user", content: feedbackLine(REACTION_EMOJI[emoji], ev.actor.name, target.text) },
         { surface: ev.surface, turnKey: `reaction:${ev.surface}:${ev.messageId}:${ev.actor.id}:${emoji}` });
       return { verb, done: true };
     } catch (err) {
