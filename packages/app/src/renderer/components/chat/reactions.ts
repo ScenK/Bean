@@ -23,13 +23,15 @@ export function validReactions(raw: unknown): ReactionName[] | undefined {
   return ok.length ? ok : undefined;
 }
 
-type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" }>;
+type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" } | { kind: "dm" }>;
 
 /** What a reaction on `it` reaches the core as: a Home post by its post key, Bean's reply by its
- * main-log turn key (`target`, set as the reply lands). Undefined = it takes no reactions (a live
+ * main-log turn key (`target`, set as the reply lands), Bean's DM reply by its log seq (#1309; the core
+ * re-reads its text). Undefined = it takes no reactions (a live
  * agent's turn, a reply still streaming, an older reply saved before #1287). */
 export function reactionRequest(it: ChatItem): { messageId: string; text: string } | undefined {
   if (it.kind === "post") return { messageId: `post:${it.postId}`, text: it.text.slice(0, TEXT_MAX) };
+  if (it.kind === "dm") return it.role === "bean" ? { messageId: `main:${it.seq}`, text: it.text.slice(0, TEXT_MAX) } : undefined;
   if (it.kind !== "reply" || !it.target || it.streaming || (it.agent && it.agent !== "bean")) return undefined;
   return { messageId: it.target, text: it.text.slice(0, TEXT_MAX) };
 }

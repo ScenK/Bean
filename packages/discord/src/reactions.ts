@@ -1,4 +1,4 @@
-import { bareEmoji, parseReactionEmoji, REACTION_EMOJI, recordBeanMessage, type BeanMessage, type ReactionEvent } from "@bean/core";
+import { bareEmoji, mirrorReplyText, parseReactionEmoji, REACTION_EMOJI, recordBeanMessage, type BeanMessage, type ReactionEvent } from "@bean/core";
 
 // Inbound reactions (#1284): a discord.js `messageReactionAdd` as core's ReactionEvent. The cheap drops
 // happen here, before any Discord API call: Bean's own receipts and other bots, custom emoji and
@@ -44,7 +44,8 @@ export function discordReaction(
         const m = message.partial ? await message.fetch() : message;
         if (!m.author) return undefined;
         return {
-          text: m.content ?? "", authorName: m.member?.displayName ?? m.author.displayName,
+          // A mirrored exchange (#1308) reacts on Bean's reply, not the generated header quote.
+          text: mirrorReplyText(m.content ?? ""), authorName: m.member?.displayName ?? m.author.displayName,
           ...(m.author.id === ctx.ownerId ? { authorIsOwner: true } : {}), ...(m.author.bot ? { authorIsBot: true } : {}),
         };
       } catch (err) {

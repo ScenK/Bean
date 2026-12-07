@@ -38,11 +38,13 @@ export function recordBeanMessage(file: string, surface: MessageSurface, message
 }
 
 /** What a delivered outbox post is, for `recordBeanMessage` (#1284): a fired reminder, a Pulse
- * check-in (with its one Seed when it showed exactly one), or a sprout digest; else untracked. */
+ * check-in (with its one Seed when it showed exactly one), a sprout digest, or a mirrored exchange
+ * (#1308: a reply — checked last so it never overrides the others); else untracked. */
 export function outboxBeanMessage(msg: OutboxMessage): BeanMessage | undefined {
   if (msg.reminderId) return { kind: "reminder", ref: msg.reminderId };
   if (msg.kind === "pulse") return { kind: "pulse", ...(msg.seed ? { ref: msg.seed.seedId, version: msg.seed.seedVersion } : {}) };
-  return msg.sprout ? { kind: "sprout" } : undefined;
+  if (msg.sprout) return { kind: "sprout" };
+  return msg.mirror ? { kind: "reply" } : undefined;
 }
 
 export function lookupBeanMessage(file: string, surface: MessageSurface, messageId: string): BeanMessage | undefined {

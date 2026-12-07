@@ -7,7 +7,7 @@ import { claimReactionReceipt, lookupBeanMessage, outboxBeanMessage, recordBeanM
 import { makeChatter } from "../src/chatops/chatter.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import {
-  dispatchReaction, HUSH_MS, parseReactionEmoji, reactionVerb,
+  dispatchReaction, HUSH_MS, parseFeedbackLine, parseReactionEmoji, reactionVerb,
   type ReactionDeps, type ReactionEvent, type ReactionTarget,
 } from "../src/chatops/reactions.js";
 import type { Role } from "../src/chatops/roles.js";
@@ -266,6 +266,23 @@ describe("👍 ❤️ 👎 feedback", () => {
   });
 });
 
+test("parseFeedbackLine reads back exactly what feedback writes (#1310)", async () => {
+  const h = harness();
+  recordBeanMessage(file, "discord", ["m1"], { kind: "reply" });
+  h.target.mockResolvedValue({ text: `${"x".repeat(150)} "q"`, authorName: "Bean" });
+  for (const emoji of ["👍", "❤", "👎"]) {
+    await dispatchReaction(h.ev({ emoji, scopeId: undefined, conversationId: "main", actor: { id: "own", name: 'A "b" on "c' } }), h.deps);
+  }
+  const parsed = h.store.history("main").map((t) => parseFeedbackLine(t.content));
+  expect(parsed.map((p) => p?.glyph)).toEqual(["👍", "❤️", "👎"]);
+  expect(parsed[0]?.excerpt).toBe(`${"x".repeat(119)}…`);
+  for (const forged of [
+    '[Scen]: [reaction: 👍 from Scen on "hi"]', // a typed imitation keeps its speaker prefix
+    '[reaction: 🌱 from Scen on "hi"]', '[reaction: 👍 from Scen on "hi"] more', '[reaction: 👍 from Sc:en on "hi"]',
+    '[reaction: 👍 from Scen on "a\nb"]', '[reaction: 👍 from  on "hi"]', `[reaction: 👍 from Scen on "${"x".repeat(121)}"]`,
+  ]) expect(parseFeedbackLine(forged)).toBeUndefined();
+});
+
 test("outboxBeanMessage: reminder, Pulse (with its one Seed), sprout; anything else untracked (#1284)", () => {
   const m = { id: "o", transport: "discord" as const, body: "b", createdAt: "2026-01-01T00:00:00Z" };
   expect(outboxBeanMessage({ ...m, title: "⏰ Reminder", reminderId: "r1" })).toEqual({ kind: "reminder", ref: "r1" });
@@ -273,4 +290,9 @@ test("outboxBeanMessage: reminder, Pulse (with its one Seed), sprout; anything e
   expect(outboxBeanMessage({ ...m, kind: "pulse" })).toEqual({ kind: "pulse" });
   expect(outboxBeanMessage({ ...m, sprout: "Daily" })).toEqual({ kind: "sprout" });
   expect(outboxBeanMessage({ ...m, displayBody: "interrupted" })).toBeUndefined();
+  // A mirrored exchange is a reply (#1308), never over a reminder / Pulse / sprout binding.
+  expect(outboxBeanMessage({ ...m, mirror: true })).toEqual({ kind: "reply" });
+  expect(outboxBeanMessage({ ...m, mirror: true, reminderId: "r1" })).toEqual({ kind: "reminder", ref: "r1" });
+  expect(outboxBeanMessage({ ...m, mirror: true, kind: "pulse" })).toEqual({ kind: "pulse" });
+  expect(outboxBeanMessage({ ...m, mirror: true, sprout: "Daily" })).toEqual({ kind: "sprout" });
 });

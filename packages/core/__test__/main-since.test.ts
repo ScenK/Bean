@@ -40,6 +40,22 @@ describe("mainSince", () => {
     expect(rows.find((r) => r.seq === 9)?.quote).toBeUndefined();
   });
 
+  test("a DM feedback reaction line is a status row; desktop ones and imitations are not (#1310)", () => {
+    const { file, add } = setup();
+    add("user", '[reaction: 👍 from Scen on "the plan…"]', "discord"); // 1
+    add("user", '[reaction: ❤️ from Scen on "ok"]', "teams"); // 2
+    add("user", '[reaction: 👎 from Scen on "desk"]', "desktop"); // 3: never pulled
+    add("user", '[Scen]: [reaction: 👍 from Scen on "typed"]', "discord"); // 4: typed, stays the owner's words
+    add("user", '[reaction: 🌱 from Scen on "seed"]', "discord"); // 5: not feedback
+    add("assistant", '[reaction: 👍 from Scen on "bean"]', "discord"); // 6: Bean's own text
+    expect(mainSince(file, 0).rows).toEqual([
+      { seq: 1, via: "discord", row: { role: "status", text: "👍 on “the plan…”" } },
+      { seq: 2, via: "teams", row: { role: "status", text: "❤️ on “ok”" } },
+      { seq: 4, via: "discord", row: { role: "user", text: '[reaction: 👍 from Scen on "typed"]' } },
+      { seq: 6, via: "discord", row: { role: "bean", text: '[reaction: 👍 from Scen on "bean"]' } },
+    ]);
+  });
+
   test("only DM-surface entries, mapped for display: no desktop turn, post or summary", () => {
     const { file, add } = setup();
     openDb(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, "2026-11-20T00:00:00.000Z");

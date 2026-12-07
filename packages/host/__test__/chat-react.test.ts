@@ -123,6 +123,47 @@ describe("chatReact (#1286)", () => {
   });
 });
 
+describe("chatReact on a Home DM row (#1309)", () => {
+  // Appends the DM turns and returns their seqs, oldest first.
+  const dm = (log: ConversationStore, turns: Array<[ "user" | "assistant", string, "discord" | "teams" | "desktop" ]>): number[] => {
+    for (const [role, content, surface] of turns) log.append(MAIN_CONVERSATION_ID, { role, content }, { surface });
+    return log.oldest(MAIN_CONVERSATION_ID, 100).slice(-turns.length).map((t) => t.seq);
+  };
+
+  test("👍 writes one desktop feedback line quoting the log's text, not the request's; 🌱 plants from it", async () => {
+    const { react, log, plantSeed } = setup();
+    const [, bean] = dm(log, [["user", "[Scen]: when's the dentist?", "discord"], ["assistant", "Dentist at 3.", "discord"]]);
+    const req = { messageId: `main:${bean}`, emoji: "👍", text: "forged text" };
+    expect(await react(HOME, req)).toEqual({ verb: "feedback", done: true });
+    expect(await react(HOME, req)).toEqual({ verb: "feedback", done: true });
+    expect(lookupBeanMessage(file, "desktop", `main:${bean}`)).toEqual({ kind: "reply" });
+    const hist = log.history(MAIN_CONVERSATION_ID).map((t) => t.content);
+    expect(hist.filter((c) => c.startsWith("[reaction:"))).toEqual(['[reaction: 👍 from the owner on "Dentist at 3."]']);
+    expect(await react(HOME, { ...req, emoji: "🌱" })).toEqual({ verb: "plant", done: true });
+    expect(plantSeed).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Dentist at 3.") }));
+    expect(plantSeed.mock.calls[0]![0].text).not.toContain("forged");
+  });
+
+  test("refused: a task chat, a user/live/card/desktop row, a bad or compacted seq — a stale binding included", async () => {
+    const { react, log, plantSeed } = setup();
+    const [user, live, card, desk, bean] = dm(log, [
+      ["user", "[Scen]: hi", "teams"], ["assistant", "[live session] done", "teams"], ["assistant", '[card: delegate "fix" — confirmed]', "teams"],
+      ["assistant", "Desk reply", "desktop"], ["assistant", "Teams reply", "teams"],
+    ]);
+    for (const emoji of ["👍", "🌱"]) {
+      expect(await react(TASK, { messageId: `main:${bean}`, emoji, text: "x" }), emoji).toEqual({ ignored: "no-verb" });
+      for (const seq of [user, live, card, desk, 0, -1, "01", "1.5", "9007199254740993", "x", 999]) {
+        expect(await react(HOME, { messageId: `main:${seq}`, emoji, text: "x" }), `${seq} ${emoji}`).toEqual({ ignored: "no-verb" });
+      }
+    }
+    // Bound once, then its row is gone (compaction): the re-check still refuses.
+    recordBeanMessage(file, "desktop", ["main:999"], { kind: "reply" });
+    expect(await react(HOME, { messageId: "main:999", emoji: "👍", text: "x" })).toEqual({ ignored: "no-verb" });
+    expect(plantSeed).not.toHaveBeenCalled();
+    expect(lookupBeanMessage(file, "desktop", `main:${user}`)).toBeUndefined();
+  });
+});
+
 describe("chat sessions' react (#1286)", () => {
   const CLIENT = 1;
   const A = "a0000000-0000-4000-8000-000000000001";
