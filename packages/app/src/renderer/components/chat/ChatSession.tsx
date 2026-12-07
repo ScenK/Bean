@@ -1232,7 +1232,7 @@ export function ChatSession({
       const rest = pdfPath ? `${pdfPath} ${slash.rest}` : slash.rest;
       switchMode(agent);
       // `/claude <ask>` with Bean image chips: stage them into labels instead of dropping them.
-      if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images); return; }
+      if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images, quote); return; }
       if (!rest) return;
       text = rest;
     }
@@ -1262,7 +1262,7 @@ export function ChatSession({
 
   // Bean's pending image chips, carried into an agent: each is staged and appended as a label. No
   // ask yet (a bare `/claude`) = the labels go back to the composer for one.
-  const sendWithImages = async (agent: LiveCli, rest: string, images: ImageAttachment[]): Promise<void> => {
+  const sendWithImages = async (agent: LiveCli, rest: string, images: ImageAttachment[], quote?: ChatQuote): Promise<void> => {
     let paths: string[];
     try {
       paths = await Promise.all(images.map(stageImage));
@@ -1277,7 +1277,8 @@ export function ChatSession({
       text = insertDroppedPath(text, labelImage(path, text, agent, `data:${img.mimeType};base64,${img.data}`), text.length, text.length).value;
     });
     if (!rest) { setRefill({ text }); return; }
-    sendToAgent(agent, text.trimEnd());
+    const typed = text.trimEnd();
+    sendToAgent(agent, typed, undefined, typed, quote);
   };
 
   // Start on Bean's hand-off offer: the same handoff as `/claude <ask>` (startSession), with the

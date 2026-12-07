@@ -21,3 +21,5 @@ only the typed text, and DM-native replies don't show as quotes on the desktop.
 - Live agents get plain Markdown (`agentQuoted`), no Bean framing.
 - **Restore remaps `quote.id`** with the item ids (`restoreItems`); a quote whose message is gone keeps
   its snapshot with `id: ""` (no jump) — a stale id could collide with a new `item-N`.
+- **Known gap (deferred per review policy):** a staged quote with an empty composer isn't counted by
+  `ChatSession.hasDraft()`, so evicting an idle chat drops it (one click to re-stage).
