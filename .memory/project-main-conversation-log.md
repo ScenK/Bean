@@ -112,5 +112,5 @@ Without it every path below is skipped and Home runs on renderer history (#975) 
   remote (re)attach — first re-opening Home (`chatThreadGet("home")`), since a restarted core lost the
   chat's thread pin and refuses the pull without it — since a ping acked just before a drop never replays.
 - **Renderer:** `dm` items (`applyMainPull`): pulled on show, focus, the ping and each Bean turn's end
-  (deferred while one runs). Inert, labelled "via Discord/Teams", never in `chatTurns`/`keyedTurns`
+  (deferred while one runs). Inert (Reply, and reactions on Bean's rows — #1309), labelled "via Discord/Teams", never in `chatTurns`/`keyedTurns`
   (so not in the delta or close-time memory), no unread mark.
