@@ -4,7 +4,7 @@ import type {
   SkillProposalCardInput, SkillResultCardInput, RoutineProposalCardInput, RoutineResultCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CliName,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, noContinueLine, todoCardLines, todoCardTitle } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, todoCardLines, todoCardTitle } from "@bean/core";
 
 // Raw Discord API component payloads (type 1 = action row, 2 = button, 3 = string select).
 // Plain JSON keeps the builders pure/testable and discord.js accepts them directly.
@@ -110,9 +110,9 @@ function runningCard(input: RunningCardInput): object {
   return {
     embeds: [{
       title: input.followUp
-        ? `↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
-        : input.continued ? `↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
-        : `Running in ${input.projectName}… (started by ${input.startedBy})`,
+        ? `⌛️ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
+        : input.continued ? `⌛️ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
+        : `⌛️ Running in ${input.projectName}… (started by ${input.startedBy})`,
       description: clampInstruction(input.instruction),
       ...(input.tail ? { fields: [{ name: "Progress", value: clampTail(input.tail) }] } : {}),
     }],
@@ -155,7 +155,7 @@ function finishedCard(input: FinishedCardInput): object {
   ];
   return {
     embeds: [{
-      title: `Run ${input.outcome} in ${input.projectName} (started by ${input.startedBy})`,
+      title: finishedCardTitle(input),
       description: clampInstruction(input.instruction),
       ...(fields.length ? { fields } : {}),
       ...(footer ? { footer } : {}),

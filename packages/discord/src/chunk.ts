@@ -67,9 +67,10 @@ export async function sendChunks<T extends { id: string }>(
   send: (chunk: string) => Promise<T>,
   groups: Pick<ChunkGroups, "record">,
   sprout?: string,
+  limit?: number,
 ): Promise<T[]> {
   const sent: T[] = [];
-  for (const chunk of chunkText(renderTables(text))) sent.push(await send(chunk));
+  for (const chunk of chunkText(renderTables(text), limit)) sent.push(await send(chunk));
   if (sent.length > 1 || (sprout && sent.length > 0)) {
     try {
       groups.record(sent.map((m) => m.id), sprout ? { sprout } : {});

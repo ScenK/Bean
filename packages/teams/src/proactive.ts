@@ -1,4 +1,4 @@
-import type { BotEffects, CardAction, ConversationPlace } from "@bean/core";
+import type { BotEffects, CardAction, ConversationPlace, NotifyOptions } from "@bean/core";
 import { MessageActivity } from "@microsoft/teams.api";
 import { teamsText } from "./teams-text.js";
 import { sendTo, updateIn, type ActivitiesFor, type OutboundActivity, type RefActivity, type TeamsConversationRef } from "./teams-transport.js";
@@ -113,6 +113,11 @@ export function cardActionOf(a: RefActivity, value: Record<string, string | unde
   };
 }
 
+/** The `<at>` tag for a requester @mention (#1296). The SDK's `addMention` doesn't escape the
+ * display name, and a name is user-controlled: `&`, `<`, `>` would otherwise inject markup. */
+export const mentionTag = (name: string): string =>
+  `<at>${name.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</at>`;
+
 /** Every effect posted on `ref`'s own service URL via `activitiesFor` — for a live turn, a desk turn,
  * and whatever streams in after the triggering turn ends. Never the SDK's `ctx.send`/`ctx.reply`:
  * those auto-target the reply when the inbound message was targeted (a `/` pick), and Bean's replies
@@ -130,15 +135,28 @@ export function proactiveEffects(
   });
   const text = (t: string): OutboundActivity => ({ type: "message", text: teamsText(t) });
   // teamsText first, so its newline doubling never touches the `<quoted .../>` placeholder.
-  const quoted = (t: string): OutboundActivity => {
-    const m = new MessageActivity(teamsText(t)).prependQuote(quoteId!);
+  const quoted = (t: string, quote: string | undefined): OutboundActivity => {
+    if (!quote) return text(t);
+    const m = new MessageActivity(teamsText(t)).prependQuote(quote);
     return { type: "message", text: m.text, entities: m.entities as OutboundActivity["entities"] };
   };
+  // A delegate notify (#1296): quote `quote`, then @mention the requester. Text messages only —
+  // never an Adaptive Card.
+  const notified = (t: string, notify: NotifyOptions, quote: string | undefined): OutboundActivity => {
+    const { mention } = notify;
+    if (!mention) return quoted(t, quote);
+    const at = mentionTag(mention.name);
+    const out = quoted(`${at} ${t}`, quote);
+    return { ...out, entities: [...(out.entities ?? []), { type: "mention", mentioned: { id: mention.id, name: mention.name, role: "user" }, text: at }] };
+  };
+  const sendText = async (t: string, activity: OutboundActivity): Promise<void> => { const id = await send(activity); onReply?.(id, t); };
   return {
     // Only the turn's own reply quotes its trigger (`quoteId`, see quoteMessageIdFor); core keeps the
     // plain text in history.
-    reply: async (t) => { const id = await send(quoteId ? quoted(t) : text(t)); onReply?.(id, t); },
-    post: async (t) => { const id = await send(text(t)); onReply?.(id, t); },
+    reply: (t, notify) => sendText(t, notify ? notified(t, notify, notify.replyToId ?? quoteId) : quoted(t, quoteId)),
+    // A run's result: quoted and @mentioned only under a notify (a shared chat's requester).
+    postResult: (t, notify) => sendText(t, notify ? notified(t, notify, notify.replyToId) : text(t)),
+    post: (t) => sendText(t, text(t)),
     postCard: (c) => send(card(c)),
     updateCard: (id, c) => update(id, card(c)),
     // Live-session streaming rides these (not postCard, which is adaptive-card-only on Teams):

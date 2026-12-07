@@ -227,3 +227,48 @@ test("onReply gets each reply's and post's activity id with the plain text; card
   await fx.post("echo");
   expect(seen).toEqual([["act-1", "**hi**"], ["act-4", "echo"]]);
 });
+
+describe("requester notify (#1296)", () => {
+  const GROUP: TeamsConversationRef = { serviceUrl: "https://smba", conversation: { id: "19:chat@thread.v2", conversationType: "groupChat" } };
+  const hostile = { id: "29:ann", name: `Ann <img src=x onerror=1> & "co"` };
+  const at = "<at>Ann &lt;img src=x onerror=1&gt; &amp; \"co\"</at>";
+
+  test("a pickup reply quotes the turn and @mentions the requester with an escaped name", async () => {
+    const { calls, cont } = recorder();
+    await proactiveEffects(GROUP, cont, "1700000000123").reply("on it", { mention: hostile });
+    expect(calls[0]?.activity).toMatchObject({
+      text: `<quoted messageId="1700000000123"/> ${at} on it`,
+      entities: [
+        { type: "quotedReply", quotedReply: { messageId: "1700000000123" } },
+        { type: "mention", mentioned: { id: "29:ann", name: hostile.name }, text: at },
+      ],
+    });
+    expect(String(calls[0]?.activity.text)).not.toContain("<img");
+  });
+
+  test("a run's result quotes the original request and @mentions the requester", async () => {
+    const { calls, cont } = recorder();
+    // A completion rides a fresh effects object: no turn quote of its own.
+    const fx = proactiveEffects(GROUP, cont);
+    await fx.postResult!("done", { mention: { id: "29:bo", name: "Bo" }, replyToId: "1700000000999" });
+    await fx.postResult!("plain");
+    expect(calls[0]?.activity).toMatchObject({
+      text: '<quoted messageId="1700000000999"/> <at>Bo</at> done',
+      entities: [
+        { type: "quotedReply", quotedReply: { messageId: "1700000000999" } },
+        { type: "mention", mentioned: { id: "29:bo", name: "Bo" }, text: "<at>Bo</at>" },
+      ],
+    });
+    expect(calls[1]?.activity).toMatchObject({ text: "plain" });
+    expect(calls[1]?.activity.entities).toBeUndefined();
+  });
+
+  test("a mention without a quote target is a plain @mention; cards never carry one", async () => {
+    const { calls, cont } = recorder();
+    const fx = proactiveEffects(refFor(refs, CHANNEL)!, cont);
+    await fx.postResult!("done", { mention: { id: "29:bo", name: "Bo" } });
+    await fx.postCard({ type: "AdaptiveCard" });
+    expect(calls[0]?.activity).toMatchObject({ text: "<at>Bo</at> done", entities: [{ type: "mention", text: "<at>Bo</at>" }] });
+    expect(calls[1]?.activity.entities).toBeUndefined();
+  });
+});

@@ -68,6 +68,10 @@ export interface FinishedCardInput {
  * surface can't carry the id (Discord's 100-char custom_id) or it isn't a live session id. */
 export type NoContinueReason = "disabled" | "cli-missing" | "surface";
 
+/** A finished run card's title (#1296): a status glyph leads, and `error` reads as "failed". */
+export const finishedCardTitle = (input: Pick<FinishedCardInput, "outcome" | "projectName" | "startedBy">): string =>
+  `${{ done: "✅", error: "❌", cancelled: "⏹" }[input.outcome]} Run ${input.outcome === "error" ? "failed" : input.outcome} in ${input.projectName} (started by ${input.startedBy})`;
+
 /** The Continue live button's one-line explanation, shown beside it. */
 export const continueLiveLine = (agent = "agent"): string =>
   `Continue live reopens this ${agent} session with everything it did so far. Messages here go to it until you end it.`;
