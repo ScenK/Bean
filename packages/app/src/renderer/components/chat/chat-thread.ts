@@ -1,6 +1,7 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
 import { newId, type ChatItem, type ReactionName } from "../../shared/chat-types.js";
+import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
 
 // A desktop chat thread's saved form — pure and node-free, so it tests without a DOM. Every save and
@@ -50,10 +51,11 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "working":
       return undefined;
     case "user": {
-      const { images, pdf, pending: _p, at, marker, ...rest } = it;
+      const { images, pdf, pending: _p, at, marker, quote, ...rest } = it;
       const text = withPlaceholder(it.text, !!images?.length);
+      const q = validQuote(quote);
       return {
-        ...rest, ...validAt(at), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
+        ...rest, ...validAt(at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
         ...(it.display !== undefined ? { display: cap(it.display) } : {}),
         ...(typeof marker === "string" && marker.length <= 100 ? { marker } : {}),
       };
@@ -200,10 +202,13 @@ export function restoreItems(saved: unknown): ChatItem[] {
     const o = it as { kind?: unknown; id?: unknown } | null;
     return typeof o === "object" && o !== null && KINDS.has(o.kind as string) && typeof o.id === "string";
   });
-  return normalizeForSave(wellFormed).map((it): ChatItem => {
-    if (it.kind !== "user") return { ...it, id: newId() };
+  const kept = normalizeForSave(wellFormed);
+  const ids = new Map(kept.map((it) => [it.id, newId()]));
+  return kept.map((it): ChatItem => {
+    if (it.kind !== "user") return { ...it, id: ids.get(it.id)! };
     const { source: _s, ...rest } = it;
-    return { ...rest, id: newId() };
+    // A quote follows its message's new id; one whose message is gone keeps only its snapshot.
+    return { ...rest, id: ids.get(it.id)!, ...(it.quote ? { quote: { ...it.quote, id: ids.get(it.quote.id) ?? "" } } : {}) };
   });
 }
 

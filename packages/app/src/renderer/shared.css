@@ -4115,23 +4115,96 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-routines-fix-btn { font-size: 12px; padding: 1px 0; }
 .bean-routines-listed { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .bean-routines-listed-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-/* Reactions (#1287): a bar of pills on a Bean reply or Home post's bottom edge. At rest only the picks
-   show; the rest are opacity 0 (never visibility/display — they stay in the tab order) until the bubble
-   is hovered or a pill is focused. */
-.bean-reactable { position: relative; margin-bottom: 12px; }
-.bean-reactions { position: absolute; left: 10px; bottom: -13px; display: flex; gap: 3px; white-space: nowrap; }
-.bean-reaction {
-  min-width: 26px; height: 22px; padding: 0 5px;
-  border: 1px solid var(--bean-control-border); border-radius: 11px;
-  background: var(--bean-surface); color: var(--bean-text);
-  font: inherit; font-size: 12px; line-height: 1; cursor: pointer;
+/* Reactions (#1287) and Reply, Teams-style: a hover card on the bubble's top-right corner (opacity
+   only at rest, never display/visibility — it stays in the tab order), and the kept picks as bordered
+   pills under the bubble. */
+.bean-reactable { position: relative; }
+/* A strip across the bubble's top (pointer-transparent) holding the card at its right end; `safe`
+   alignment starts a card wider than a short bubble at its left edge instead of off the pane. */
+.bean-reactions {
+  position: absolute; left: 8px; right: 8px; top: -24px; z-index: 1;
+  display: flex; justify-content: safe flex-end; pointer-events: none;
   opacity: 0; transition: opacity 0.12s ease;
 }
-.bean-reactable:hover .bean-reaction, .bean-reactions:focus-within .bean-reaction,
-.bean-reaction--on, .bean-reaction--failed { opacity: 1; }
+.bean-reactions-card {
+  flex: none; display: flex; align-items: center; padding: 2px; white-space: nowrap; pointer-events: auto;
+  background: var(--bean-surface); border: 1px solid color-mix(in oklch, var(--bean-control-border) 55%, transparent);
+  border-radius: 8px; box-shadow: 0 4px 14px -6px oklch(0.3 0.03 50 / 0.35);
+}
+.bean-reactable:hover .bean-reactions, .bean-reactions:focus-within { opacity: 1; }
+.bean-reaction {
+  min-width: 28px; height: 26px; padding: 0 5px;
+  border: 0; border-radius: 6px; background: none; color: var(--bean-text);
+  font: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+}
 .bean-reaction:hover:not(:disabled) { background: var(--bean-surface-2); }
-.bean-reaction:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 1px; }
-.bean-reaction--on { border-color: var(--bean-accent-text); }
-.bean-reaction--failed { border-color: var(--bean-error); }
+.bean-reaction:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: -2px; }
 .bean-reaction:disabled { cursor: default; }
-@media (prefers-reduced-motion: reduce) { .bean-reaction { transition: none; } }
+.bean-reactable:has(> .bean-reaction-picks) { margin-bottom: 30px; }
+.bean-reaction-picks { position: absolute; left: 0; top: calc(100% + 4px); display: flex; gap: 4px; white-space: nowrap; }
+.bean-reaction-pick {
+  min-width: 34px; height: 24px; padding: 0 8px;
+  border: 1px solid var(--bean-control-border); border-radius: 12px;
+  background: var(--bean-surface); color: var(--bean-text);
+  font: inherit; font-size: 13px; line-height: 1; cursor: pointer;
+}
+.bean-reaction-pick:hover:not(:disabled) { background: var(--bean-surface-2); }
+.bean-reaction-pick:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 1px; }
+.bean-reaction-pick--failed { border-color: var(--bean-error); }
+.bean-reaction-pick:disabled { cursor: default; }
+@media (prefers-reduced-motion: reduce) { .bean-reactions { transition: none; } }
+
+/* Quote replies — Reply lives in the action bar; the sent quote is a caption line above the bubble
+   (outside it, so nothing nests), and the composer strip a plain line above the input box. */
+.bean-reaction--reply { display: inline-grid; place-items: center; color: var(--bean-text-dim); }
+.bean-reaction--reply svg { width: 15px; height: 15px; }
+.bean-reaction--reply:hover { color: var(--bean-accent-text); }
+/* After the emoji, a divider (Teams' | before its quote action). */
+.bean-reaction + .bean-reaction--reply { position: relative; margin-left: 7px; overflow: visible; }
+.bean-reaction + .bean-reaction--reply::before {
+  content: ""; position: absolute; left: -4px; top: 5px; bottom: 5px; width: 1px; background: var(--bean-border);
+}
+
+.bean-quote-icon { flex: none; width: 12px; height: 12px; color: var(--bean-accent-text); }
+.bean-quote-from { flex: none; font-weight: 600; color: var(--bean-text); }
+.bean-quote-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--bean-text-dim); }
+.bean-quote, .bean-quote-draft-body {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  padding: 0; border: 0; background: none; font: inherit;
+  text-align: left; white-space: nowrap; cursor: pointer;
+}
+.bean-quote:disabled { cursor: default; }
+.bean-quote:focus-visible, .bean-quote-draft-body:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 2px; }
+.bean-bubble:has(> .bean-quote) { margin-top: 20px; }
+.bean-quote {
+  position: absolute; bottom: calc(100% + 3px); right: 4px;
+  width: max-content; max-width: min(440px, 70vw); font-size: 11.5px;
+}
+
+/* The composer strip: outside the input box, full width, one line. */
+.bean-quote-draft {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  margin-bottom: 6px; padding: 5px 6px 5px 4px; font-size: 12px;
+  border-bottom: 1px solid var(--bean-border);
+  animation: bean-quote-in 140ms ease-out;
+}
+.bean-quote-draft-body { flex: 1; }
+.bean-quote-draft-label { flex: none; color: var(--bean-text-dim); }
+.bean-quote-draft-close {
+  flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--bean-text-dim); font-size: 10px; cursor: pointer;
+}
+.bean-quote-draft-close:hover { background: var(--bean-surface-2); color: var(--bean-text); }
+.bean-quote-draft-close:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 1px; }
+@keyframes bean-quote-in { from { opacity: 0; transform: translateY(4px); } }
+
+/* The original, flashed when a quote is clicked. */
+.bean-quote-flash { animation: bean-quote-flash 1.5s ease-out; }
+@keyframes bean-quote-flash {
+  0%, 30% { box-shadow: 0 0 0 3px color-mix(in oklch, var(--bean-accent-text) 55%, transparent); }
+  100% { box-shadow: 0 0 0 3px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bean-quote-draft { animation: none; }
+  .bean-quote-flash { animation: none; outline: 2px solid var(--bean-accent-text); }
+}

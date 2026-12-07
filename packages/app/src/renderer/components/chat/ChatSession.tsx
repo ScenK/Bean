@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { agentQuoted, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -846,7 +847,7 @@ export function ChatSession({
 
   const sendMessage = async (
     text: string, display?: string, queueIfBusy = false, images?: ImageAttachment[], source: TurnSource = "typed",
-    settledTask?: string,
+    settledTask?: string, quote?: ChatQuote,
   ): Promise<void> => {
     const message = text.trim();
     if (!message || continuedTo(itemsRef.current)) return; // read-only: no turn, so no new cards
@@ -871,7 +872,7 @@ export function ChatSession({
     const at = new Date().toISOString();
     const gap = resumesAfterGap(itemsRef.current, at);
     setItems((prev) => [...prev, {
-      kind: "user", id: turnId, text: message, display, source, at,
+      kind: "user", id: turnId, text: message, display, source, at, ...(quote ? { quote } : {}),
       images: images?.map((i) => `data:${i.mimeType};base64,${i.data}`),
       ...(attaching ? { pdf: { name: doc.filename, size: doc.size } } : {}),
     }, { kind: "working", id: workingId, text: attaching ? `Reading ${doc.filename}…` : "Spinning up" }]);
@@ -882,8 +883,16 @@ export function ChatSession({
     // (mirrors chatops — see core's latestUserImages doc comment). The latest rolling summary
     // stands for everything before it; the core folds more in once past its budget (#975).
     // On the main log (#997) the host builds the history: this chat sends its unacked turns instead.
-    const delta = logRef.current ? pendingTurns() : undefined;
-    const { summary, turns: history, owners } = delta ? { summary: undefined, turns: [], owners: [] } : modelHistory(itemsRef.current);
+    // A quote rides as its own framed context turn right before this one (chatops' replied-to block),
+    // never inside `message`: the host reads that as the user's typed words. Once this turn is
+    // history, chatTurns folds the block into it.
+    const quoted: CloseTurn | undefined = quote ? { role: "user", content: quoteBlock(quote) } : undefined;
+    const pending = logRef.current ? pendingTurns() : undefined;
+    const delta = pending && quoted ? [...pending, { key: `${turnId}:quote`, role: "user" as const, content: quoted.content }] : pending;
+    const built = delta ? { summary: undefined, turns: [], owners: [] } : modelHistory(itemsRef.current);
+    const { summary, owners } = built;
+    const history = quoted && !delta ? [...built.turns, quoted] : built.turns;
+    if (quoted && !delta) owners.push(turnId);
     const replyId = newId();
 
     try {
@@ -1116,10 +1125,10 @@ export function ChatSession({
   // `persist` = the user chose this start (chip/slash), so its picks are remembered once it starts.
   // `typed` = the text is the user's own composer text; a hand-off offer's instruction is Bean's
   // wording, so its row is `skill` (never citable for memory).
-  const startSession = async (agent: LiveCli, text: string, display?: string, persist = false, typed = false): Promise<void> => {
+  const startSession = async (agent: LiveCli, text: string, display?: string, persist = false, typed = false, quote?: ChatQuote): Promise<void> => {
     const { model, effort } = resolveAgentSelection(runModels, agent, agentModelRef.current, agentEffortRef.current, picksRef.current[agent]?.efforts);
-    // The ask carries the image paths; the transcript and the run-log label stay label-only.
-    const ask = withImagePaths(text, imageLabelsRef.current);
+    // The ask carries the image paths (and a quote); the transcript and the run-log label stay label-only.
+    const ask = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
     const label = display ?? (ask !== text ? text.slice(0, LABEL_LIMIT) : undefined);
     const l: LiveState = {
       key: newId(), agent, projectPath: agentProjectRef.current,
@@ -1129,7 +1138,7 @@ export function ChatSession({
     setLive(l);
     const history = handoffItems(itemsRef.current);
     const userId = newId();
-    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), source: typed ? "live" : "skill", pending: l.key, at: new Date().toISOString() }]);
+    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, at: new Date().toISOString() }]);
     const res: LiveStartResult = await window.bean.liveStart(
       { agent, projectPath: l.projectPath, ask, history, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
       mountId,
@@ -1164,20 +1173,21 @@ export function ChatSession({
   // `typed` the command as typed, which a failed Continue live hands back). Only this path reaches
   // an agent — loopbacks, Bean-mode skill prompts and Save to notes call sendMessage directly, so
   // they always stay Bean turns.
-  const sendToAgent = (agent: LiveCli, text: string, display?: string, typed = text): void => {
+  const sendToAgent = (agent: LiveCli, text: string, display?: string, typed = text, quote?: ChatQuote): void => {
     const l = liveRef.current;
-    if (!l || l.agent !== agent) { void startSession(agent, text, display, true, true); return; }
+    if (!l || l.agent !== agent) { void startSession(agent, text, display, true, true, quote); return; }
     const rowId = newId();
-    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), source: "live", pending: l.key, at: new Date().toISOString() }]);
+    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: l.key, at: new Date().toISOString() }]);
     if (!l.receipt) l.unopened?.push(typed);
-    const toAgent = withImagePaths(text, imageLabelsRef.current);
+    const toAgent = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
     if (l.sessionId) void deliver(l.sessionId, agent, toAgent, rowId);
     else l.queued.push({ text: toAgent, rowId });
   };
 
   // Commands parse here only — replies, streamed agent text, loopbacks and skill prompts never
   // pass through this path.
-  const onComposerSend = (raw: string, images?: ImageAttachment[]): void => {
+  // `quote` rides with a plain send or a chat skill; commands that start no turn drop it.
+  const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): void => {
     if (continuedTo(itemsRef.current)) return; // read-only: it lives in Discord now
     typedSinceLoadRef.current = true;
     if (!threadRef.current && !unsavableRef.current) {
@@ -1200,7 +1210,7 @@ export function ChatSession({
         // Agent mode: any skill (chat or terminal target) runs in the live session — no card. Its
         // images are `[Image #N]` labels in the text (the composer stages them).
         if (skill.browser && live === "opencode") { addStatus(`"${skill.name}" needs the browser; opencode can't — switch to Claude Code or Codex.`, "error"); return; }
-        sendToAgent(live, composePrompt(skill, slash.rest), label, raw);
+        sendToAgent(live, composePrompt(skill, slash.rest), label, raw, quote);
         return;
       }
       if (skill.target !== "chat") {
@@ -1208,7 +1218,7 @@ export function ChatSession({
         runTerminalSkill(skill, slash.rest);
         return;
       }
-      void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill");
+      void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill", undefined, quote);
       return;
     }
     if (slash?.kind === "agent") {
@@ -1227,8 +1237,8 @@ export function ChatSession({
       text = rest;
     }
     const agent = modeRef.current;
-    if (isLiveAgent(agent)) sendToAgent(agent, text);
-    else void sendMessage(text, undefined, false, images);
+    if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
+    else void sendMessage(text, undefined, false, images, "typed", undefined, quote);
   };
 
   // A note body for an agent: up to MAX_IMAGES_PER_MESSAGE of its images fetched, staged and
