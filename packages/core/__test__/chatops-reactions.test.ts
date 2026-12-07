@@ -273,4 +273,9 @@ test("outboxBeanMessage: reminder, Pulse (with its one Seed), sprout; anything e
   expect(outboxBeanMessage({ ...m, kind: "pulse" })).toEqual({ kind: "pulse" });
   expect(outboxBeanMessage({ ...m, sprout: "Daily" })).toEqual({ kind: "sprout" });
   expect(outboxBeanMessage({ ...m, displayBody: "interrupted" })).toBeUndefined();
+  // A mirrored exchange is a reply (#1308), never over a reminder / Pulse / sprout binding.
+  expect(outboxBeanMessage({ ...m, mirror: true })).toEqual({ kind: "reply" });
+  expect(outboxBeanMessage({ ...m, mirror: true, reminderId: "r1" })).toEqual({ kind: "reminder", ref: "r1" });
+  expect(outboxBeanMessage({ ...m, mirror: true, kind: "pulse" })).toEqual({ kind: "pulse" });
+  expect(outboxBeanMessage({ ...m, mirror: true, sprout: "Daily" })).toEqual({ kind: "sprout" });
 });

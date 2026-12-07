@@ -1,4 +1,4 @@
-import { parseReactionEmoji, recordBeanMessage, type BeanMessage, type ChimeEmoji, type ReactionEmoji, type ReactionEvent } from "@bean/core";
+import { mirrorReplyText, parseReactionEmoji, recordBeanMessage, type BeanMessage, type ChimeEmoji, type ReactionEmoji, type ReactionEvent } from "@bean/core";
 import { refScope } from "./proactive.js";
 import { emojiReactor, type ReactionsFor, type RefActivity } from "./teams-transport.js";
 
@@ -84,7 +84,8 @@ export function teamsReactions(
     // Only Bean's own messages reach here, and only those it still remembers have text.
     target: async () => {
       const text = ctx.sentText(messageId);
-      return text === undefined ? undefined : { text, authorName: "Bean", authorIsBot: true };
+      // A mirrored exchange (#1308) reacts on Bean's reply, not the generated header quote.
+      return text === undefined ? undefined : { text: mirrorReplyText(text), authorName: "Bean", authorIsBot: true };
     },
     ...(react ? { react: (e: ReactionEmoji) => react(TEAMS_REACTION[e]) } : {}),
   }));

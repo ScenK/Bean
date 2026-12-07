@@ -50,6 +50,9 @@ test("a channel reaction becomes one event on the reacted message, with scope an
   expect(sentText).not.toHaveBeenCalled();
   expect(await ev!.target()).toEqual({ text: "we ship Friday", authorName: "Bean", authorIsBot: true });
   expect(await teamsReactions(reaction({ replyToId: "9" }), ctx({ sentText }))[0]!.target()).toBeUndefined();
+  // A mirror (#1308) reads as Bean's reply, not its generated header quote.
+  const mirror = teamsReactions(reaction(), ctx({ sentText: () => "> 📱 **You, on Discord**\n> hi\n\nHello back" }))[0]!;
+  expect((await mirror.target())?.text).toBe("Hello back");
 });
 
 test("a DM reaction has no scope; the owner's missing name falls back to ownerName", () => {
@@ -90,18 +93,20 @@ test("emojiReactor never throws: a 403 and a hang both warn and resolve", async 
 
 test("makeSentLog binds each kind in bean_messages and keeps a bounded text cache; failures only log", () => {
   const file = dbFile(mkdtempSync(join(tmpdir(), "bean-teams-react-")));
-  const log = makeSentLog(file, 2);
+  const log = makeSentLog(file, 3);
   const out = { id: "o", transport: "teams" as const, body: "b", createdAt: "2026-01-01T00:00:00Z" };
   log.record("a1", outboxBeanMessage({ ...out, reminderId: "r1" }), "stretch");
   log.record("p1", outboxBeanMessage({ ...out, kind: "pulse", seed: { seedId: "s1", seedVersion: 2 } }), "check-in");
   log.record("c1", { kind: "chime-in" }, "fyi");
   log.record("x1", outboxBeanMessage(out), "untracked");
+  log.record("m1", outboxBeanMessage({ ...out, mirror: true }), "mirrored");
   log.record(undefined, { kind: "reply" }, "no id");
   expect(lookupBeanMessage(file, "teams", "a1")).toEqual({ kind: "reminder", ref: "r1" });
   expect(lookupBeanMessage(file, "teams", "p1")).toEqual({ kind: "pulse", ref: "s1", version: 2 });
   expect(lookupBeanMessage(file, "teams", "c1")).toEqual({ kind: "chime-in" });
   expect(lookupBeanMessage(file, "teams", "x1")).toBeUndefined();
-  expect([log.text("a1"), log.text("p1"), log.text("c1"), log.text("x1")]).toEqual([undefined, "check-in", "fyi", undefined]);
+  expect(lookupBeanMessage(file, "teams", "m1")).toEqual({ kind: "reply" });
+  expect([log.text("a1"), log.text("p1"), log.text("c1"), log.text("x1"), log.text("m1")]).toEqual([undefined, "check-in", "fyi", undefined, "mirrored"]);
   const err = vi.spyOn(console, "error").mockImplementation(() => {});
   expect(() => makeSentLog(join(file, "no", "such", "dir.db")).record("z", { kind: "reply" }, "t")).not.toThrow();
   expect(err).toHaveBeenCalled();

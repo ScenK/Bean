@@ -20,6 +20,10 @@ in `core/src/chatops/reactions.ts`. Surfaces only normalize the platform event a
 - **Feedback is Option A** (owner decision 2026-12-06): one framed user-role history line
   `[reaction: 👍 from <name> on "<excerpt>"]`, deduped by `turn_key`; no score table, no receipt row,
   no reaction back. Removals are ignored in core (the desktop toggle is #1286's call).
+- **Mirrors (#1308)**: an outbox `mirror: true` send (Home ↔ owner-DM copies) binds as `reply`, checked after
+  reminder/Pulse/sprout so it never overrides them. Both surfaces' `target()` pass the text through core
+  `mirrorReplyText` (`quote-block.ts`): only the leading generated `> 🖥|📱|↩️ **…**` header blocks are stripped,
+  so 👍/🌱 act on Bean's reply (or, with no reply, the owner's unescaped words); other blockquotes stay.
 - Pulse posts carry `PulseResult.seed` only when the model names exactly one seed (`seedKey`) that is
   active after the commit **at a version the pass showed or wrote** (read and untouched, its own reword,
   or 1 if it planted it); an owner edit during the model call leaves the post untagged. Delivery records
