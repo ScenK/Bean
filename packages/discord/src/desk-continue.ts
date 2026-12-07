@@ -1,5 +1,5 @@
 import type { ChunkGroups } from "@bean/core";
-import { ChannelType, PermissionFlagsBits, ThreadAutoArchiveDuration, type MessageCreateOptions } from "discord.js";
+import { ChannelType, PermissionFlagsBits, ThreadAutoArchiveDuration, type MessageCreateOptions, type MessageMentionOptions } from "discord.js";
 import { sendChunks } from "./chunk.js";
 import { mirrorSend, type MirrorSend } from "./outbox-dm.js";
 
@@ -22,10 +22,16 @@ export async function openContinueThread<T>(
   return channel.threads.create({ name: title.slice(0, 100), autoArchiveDuration: ThreadAutoArchiveDuration.OneDay });
 }
 
+/** The Client-wide default for every send that sets no `allowedMentions` of its own (#1297): text
+ * Bean posts (model replies, delegate output, echoed user words) parses no `@everyone`, `@here`, role
+ * or user mention. A reply still pings the author it answers, as before — that target is chosen by
+ * code, not by the text. */
+export const DEFAULT_ALLOWED_MENTIONS: MessageMentionOptions = { parse: [], repliedUser: true };
+
 /** A post that can ping the owner and nobody else, whatever its text holds (`@everyone`, a role
  * or another user's mention). */
 export const ownerOnly = (ownerId: string, content: string): MessageCreateOptions =>
-  ({ content, allowedMentions: { users: [ownerId] } });
+  ({ content, allowedMentions: { parse: [], users: [ownerId] } });
 
 /** The continue excerpt's send (#1189): quoted words of the owner's and the agent's, so nothing in
  * it may ping — no mention parsed, no notification buzz. */

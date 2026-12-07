@@ -24,7 +24,7 @@ import { sendChunks } from "./chunk.js";
 import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
-import { openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
+import { DEFAULT_ALLOWED_MENTIONS, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
 import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js";
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
 import { discordConfigFile, loadDiscordConfig } from "./discord-config.js";
@@ -126,6 +126,7 @@ const client = new Client({
     GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.DirectMessageReactions,
   ],
   partials: [Partials.Channel, Partials.Message, Partials.Reaction, Partials.User],
+  allowedMentions: DEFAULT_ALLOWED_MENTIONS,
 });
 
 // Named-destination discovery (#685): postable guild channels, plus every conversation Bean is
