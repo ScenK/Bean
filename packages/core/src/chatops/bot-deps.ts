@@ -141,10 +141,14 @@ export function sharedBotDeps(opts: {
     mainLog: { surface: transport, cutover: () => mainCutover(db) },
     // Cross-DM mirror (#1188): the other bot's owner DM, when sinkRecipients can reach it. No
     // `channel` (that bot resolves its own owner), no `context` (the main log holds the turn already).
-    onOwnerExchange: (said, reply) => {
+    onOwnerExchange: (said, reply, repliedTo) => {
       const other = transport === "discord" ? "teams" : "discord";
       const header = { emoji: "📱", label: `You, on ${transport === "discord" ? "Discord" : "Teams"}` };
-      const body = reply ? quoteWithReply(header, said, reply) : quoteBlock(header, said);
+      const exchange = reply ? quoteWithReply(header, said, reply) : quoteBlock(header, said);
+      // The message the owner replied to (#1306), short, ahead of their words.
+      const body = repliedTo?.text.trim()
+        ? `${quoteBlock({ emoji: "↩️", label: `Replying to ${repliedTo.fromName || "a message"}` }, repliedTo.text, 300)}\n\n${exchange}`
+        : exchange;
       void sinkRecipients(dir)
         .then((reach) => (reach[other] ? enqueue({ transport: other, body, mirror: true }) : undefined))
         .catch((err: unknown) => console.error(`bean: cross-DM mirror to ${other} failed:`, outboxErrorLine(err)));

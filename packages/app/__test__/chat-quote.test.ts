@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { QUOTE_MAX, agentQuoted, quoteBlock, quoteOf, validQuote } from "../src/renderer/components/chat/quote.js";
+import { QUOTE_MAX, agentQuoted, mirrorQuote, quoteBlock, quoteOf, validQuote } from "../src/renderer/components/chat/quote.js";
 import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import { chatTurns, handoffItems, keyedTurns } from "../src/renderer/components/chat/agent-mode.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 describe("quote replies", () => {
+  it("mirrorQuote: the owner-DM ↩️ block names the author, escapes and caps at 300 (#1306)", () => {
+    expect(mirrorQuote({ id: "r", from: "bean", text: "a *b*\nc" })).toBe("> ↩️ **Replying to Bean**\n> a \\*b\\*\n> c");
+    expect(mirrorQuote({ id: "u", from: "user", text: "hi" })).toBe("> ↩️ **Replying to you**\n> hi");
+    expect(mirrorQuote({ id: "r", from: "claude", text: "y".repeat(400) })).toBe(`> ↩️ **Replying to Claude Code**\n> ${"y".repeat(300)}…(full text on your Mac)`);
+  });
+
   it("quotes user turns and finished replies only, capped", () => {
     expect(quoteOf({ kind: "user", id: "u", text: "hi" })).toEqual({ id: "u", from: "user", text: "hi" });
     expect(quoteOf({ kind: "reply", id: "r", text: "yo", agent: "claude" })).toEqual({ id: "r", from: "claude", text: "yo" });

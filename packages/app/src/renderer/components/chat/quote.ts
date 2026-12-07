@@ -1,3 +1,4 @@
+import { quoteBlock as platformQuoteBlock } from "@bean/core/quote-block";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import type { ChatItem, ChatQuote } from "../../shared/chat-types.js";
 
@@ -37,4 +38,10 @@ export function quoteBlock(q: ChatQuote): string {
 export function agentQuoted(q: ChatQuote, text: string): string {
   const author = q.from === "user" ? "my earlier message" : q.from === "bean" ? "Bean" : AGENT_NAMES[q.from];
   return `Replying to ${author}:\n${q.text.split("\n").map((l) => `> ${l}`).join("\n")}\n\n${text}`;
+}
+
+/** The ↩️ block the owner's DMs show at the head of a quoted Home exchange (#1306): escaped, short. */
+export function mirrorQuote(q: ChatQuote): string {
+  const author = q.from === "user" ? "you" : q.from === "bean" ? "Bean" : AGENT_NAMES[q.from];
+  return platformQuoteBlock({ emoji: "↩️", label: `Replying to ${author}` }, q.text, 300);
 }

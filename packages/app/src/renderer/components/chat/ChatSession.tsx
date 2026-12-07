@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
 import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
-import { agentQuoted, quoteBlock } from "./quote.js";
+import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -888,7 +888,10 @@ export function ChatSession({
     // history, chatTurns folds the block into it.
     const quoted: CloseTurn | undefined = quote ? { role: "user", content: quoteBlock(quote) } : undefined;
     const pending = logRef.current ? pendingTurns() : undefined;
-    const delta = pending && quoted ? [...pending, { key: `${turnId}:quote`, role: "user" as const, content: quoted.content }] : pending;
+    // Its `display` heads this exchange's owner-DM mirror; the host holds it until the reply (#1306).
+    const delta = pending && quote && quoted
+      ? [...pending, { key: `${turnId}:quote`, role: "user" as const, content: quoted.content, display: mirrorQuote(quote) }]
+      : pending;
     const built = delta ? { summary: undefined, turns: [], owners: [] } : modelHistory(itemsRef.current);
     const { summary, owners } = built;
     const history = quoted && !delta ? [...built.turns, quoted] : built.turns;

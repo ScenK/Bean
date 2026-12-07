@@ -10,8 +10,9 @@ bubble's top-right corner (opacity only at rest, still tabbable); kept picks are
 underline were both rejected). The sent quote is a one-line caption *above* the bubble, outside it —
 nothing nests inside the bubble. The composer strip sits outside the input box, full width, one line.
 
-**Home ↔ DMs:** the quote block lands in the main log (DM-side Bean reads it) but the DM mirror shows
-only the typed text, and DM-native replies don't show as quotes on the desktop.
+**Home ↔ DMs:** the quote block lands in the main log (DM-side Bean reads it); the owner-DM mirror heads
+the exchange with a ↩️ block (#1306, see convention-mirror-quote-block). DM-native replies don't show
+as quotes on the desktop yet.
 
 - **Context, never the typed text.** `message` stays the user's own words (the host's typed-intent
   checks read it). The current turn sends `quoteBlock()` as its own user-role turn right before it

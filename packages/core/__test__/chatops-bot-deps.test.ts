@@ -66,8 +66,16 @@ test("an owner-DM exchange is enqueued, silent, to the other bot's owner DM only
   expect(msg).not.toHaveProperty("channel");
   expect(msg).not.toHaveProperty("context");
 
+  // A reply-to-message (#1306): its ↩️ block, escaped and capped at 300, heads the same message.
+  discord.onOwnerExchange!("yes", "On it.", { fromName: "Bean", byBean: true, text: `*plan* ${"x".repeat(400)}`, at: 1 });
+  await vi.waitFor(() => expect(files()).toHaveLength(2));
+  const bodies = files().map((f) => JSON.parse(readFileSync(join(outboxDir(dir), f), "utf8")).body as string);
+  const quoted = bodies.find((b) => b.startsWith("> ↩️"))!;
+  expect(quoted).toMatch(/^> ↩️ \*\*Replying to Bean\*\*\n> \\\*plan\\\* x+…\(full text on your Mac\)\n\n> 📱 \*\*You, on Discord\*\*\n> yes\n\nOn it\.$/);
+  expect(/ (x+)…/.exec(quoted)?.[1]).toHaveLength(300 - "*plan* ".length);
+
   // The Teams bot targets Discord, which still has no owner: nothing more.
   teams.onOwnerExchange!("hi", "");
   await new Promise((r) => setTimeout(r, 50));
-  expect(files()).toHaveLength(1);
+  expect(files()).toHaveLength(2);
 });

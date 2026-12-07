@@ -61,6 +61,10 @@
       "types": "./dist/project-select.d.ts",
       "default": "./dist/project-select.js"
     },
+    "./quote-block": {
+      "types": "./dist/chatops/quote-block.d.ts",
+      "default": "./dist/chatops/quote-block.js"
+    },
     "./usage-sections": {
       "types": "./dist/usage-sections.d.ts",
       "default": "./dist/usage-sections.js"
