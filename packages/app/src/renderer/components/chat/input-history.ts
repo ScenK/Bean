@@ -25,8 +25,10 @@ export function pushInputHistory(text: string): void {
 export interface Recall { at: number; draft: string; shown: string }
 
 /** One ↑/↓ press: undefined when the key should just move the caret (not on the first/last line,
- * a selection, or nothing further to recall). Up lands the caret at the start so another ↑ keeps
- * going back through multi-line entries; down lands it at the end. */
+ * a selection, or nothing further to recall). A non-empty draft walks only the entries that start
+ * with it (zsh history-beginning-search / fish / IPython); no match leaves the box as it is. Up
+ * lands the caret at the start so another ↑ keeps going back through multi-line entries; down
+ * lands it at the end. */
 export function recallStep(
   el: { value: string; selectionStart: number; selectionEnd: number },
   up: boolean,
@@ -38,8 +40,10 @@ export function recallStep(
   if (!onEdge) return undefined;
   // Edited since the last recall (typing, a drop, a refill): that text is the new draft.
   const cur = state && state.shown === el.value ? state : { at: 0, draft: el.value };
-  const at = Math.max(0, Math.min(list.length, cur.at + (up ? 1 : -1)));
+  // An entry equal to the draft would look like ↑ did nothing, so it is skipped (as zsh does).
+  const hits = cur.draft ? list.filter((s) => s !== cur.draft && s.startsWith(cur.draft)) : list;
+  const at = Math.max(0, Math.min(hits.length, cur.at + (up ? 1 : -1)));
   if (at === cur.at) return undefined;
-  const value = at === 0 ? cur.draft : list[list.length - at] ?? "";
+  const value = at === 0 ? cur.draft : hits[hits.length - at] ?? "";
   return { state: { at, draft: cur.draft, shown: value }, value, caret: up ? 0 : value.length };
 }
