@@ -1,6 +1,6 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
-import { newId, type ChatItem, type ReactionName } from "../../shared/chat-types.js";
+import { newId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
 
@@ -44,6 +44,12 @@ const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => 
   const o = s as { seedId?: unknown; seedVersion?: unknown } | null | undefined;
   return typeof o === "object" && o !== null && typeof o.seedId === "string" && o.seedId.length > 0 && o.seedId.length <= 100
     && Number.isSafeInteger(o.seedVersion) && (o.seedVersion as number) > 0;
+};
+
+// A pulled DM line's quote (#1307): owner lines only, validated like a typed one, never a jump target.
+const dmQuote = (role: string, q: unknown): { quote?: ChatQuote } => {
+  const v = role === "user" ? validQuote(q) : undefined;
+  return v ? { quote: { ...v, id: "" } } : {};
 };
 
 function normalizeItem(it: ChatItem): ChatItem | undefined {
@@ -130,6 +136,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
         ? {
           kind: "dm", id: it.id, seq: it.seq, via: it.via, role: it.role, text: cap(it.text),
           ...(it.agent === "claude" || it.agent === "codex" || it.agent === "opencode" || it.agent === "agy" ? { agent: it.agent } : {}),
+          ...dmQuote(it.role, it.quote),
         }
         : undefined;
   }
@@ -359,7 +366,10 @@ export function newPostItems(items: readonly ChatItem[], posts: ReadonlyArray<Po
 
 /** A pull of the owner's DM exchanges (#1000), as the core hands it to Home (host `MainPull`). */
 export interface MainPullView {
-  rows: ReadonlyArray<{ seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli } }>;
+  rows: ReadonlyArray<{
+    seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli };
+    quote?: { from: "bean" | "user"; text: string };
+  }>;
   trimmed: boolean;
   cutover?: string;
 }
@@ -373,9 +383,9 @@ export function applyMainPull(items: ChatItem[], pull: MainPullView): ChatItem[]
   if (pull.cutover && !items.some((it) => it.kind === "status" && it.text === pull.cutover)) {
     add.push({ kind: "status", id: newId(), tone: "info", text: pull.cutover });
   }
-  for (const { seq, via, row } of pull.rows) {
+  for (const { seq, via, row, quote } of pull.rows) {
     if (held.has(seq)) continue;
-    add.push({ kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}) });
+    add.push({ kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}), ...dmQuote(row.role, quote) });
   }
   const notice = pull.trimmed && !items.some(isTrimNotice);
   if (add.length === 0 && !notice) return items;

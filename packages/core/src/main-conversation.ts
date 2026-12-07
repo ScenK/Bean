@@ -2,6 +2,7 @@ import { openDb } from "./db.js";
 import type { ChatTurn } from "./converse.js";
 import { mapSyncedTurn, type SyncedChatRow } from "./chatops/transcript.js";
 import { formatSummaryBlock } from "./chatops/compact.js";
+import { parseRepliedBlock } from "./chatops/ambient.js";
 
 // One conversation across the desktop and the owner's DMs (#995): its model history is one
 // chatops_turns log under a fixed id, shared by every surface. Dark until the cutover marker is
@@ -56,8 +57,15 @@ export const deliveryTurnKey = (deliveryId: string): string => `delivery:${deliv
 export const postTurnKey = (postId: string): string => `post:${postId}`;
 
 /** One owner-DM log entry as a desktop display row (#1000): `seq` is its log identity (the shell
- * dedupes by it), `via` the surface that wrote it. */
-export interface MainDmRow { seq: number; via: "discord" | "teams"; row: SyncedChatRow }
+ * dedupes by it), `via` the surface that wrote it. `quote` (#1307): the message an owner line replied
+ * to on its platform, read from the replied-to block saved just before it. */
+export interface MainDmRow { seq: number; via: "discord" | "teams"; row: SyncedChatRow; quote?: DmQuote }
+
+/** A DM-native reply's quoted message, as the desktop captions it. */
+export interface DmQuote { from: "bean" | "user"; text: string }
+
+// The renderer's QUOTE_MAX: the IPC carries no more than the caption ever keeps.
+const DM_QUOTE_MAX = 2000;
 
 /** What a shell pulls for the main conversation past its cursor. `cursor` = the log's newest seq
  * (store it, pass it back). `trimmed` = compaction took entries past the old cursor, or more than
@@ -91,8 +99,25 @@ export function mainSince(file: string, cursor: number): MainSince {
     const earlierDm = db.prepare(`SELECT 1 FROM chatops_turns WHERE conversation_id = ? AND seq <= ? AND ${DM} LIMIT 1`).get(MAIN_CONVERSATION_ID, from);
     const meta = db.prepare("SELECT value FROM memory_meta WHERE key = ?").get(MAIN_CUTOVER_KEY) as { value: string } | undefined;
     const newest = stats.newest ?? from;
+    // The bot saves a replied-to block right before the owner's line, on the same surface (#1307) —
+    // possibly in an earlier pull, so read it regardless of the cursor. Rows from the desktop or the
+    // other DM in between are skipped by the surface match. A deduped repeat block isn't re-saved, so
+    // a second reply to the same message has no caption (known gap).
+    const before = db.prepare(
+      "SELECT content FROM chatops_turns WHERE conversation_id = ? AND seq < ? AND surface = ? ORDER BY seq DESC LIMIT 1",
+    );
+    const quoteFor = (seq: number, surface: string): DmQuote | undefined => {
+      const prev = before.get(MAIN_CONVERSATION_ID, seq, surface) as { content: string } | undefined;
+      const block = prev && parseRepliedBlock(prev.content);
+      if (!block) return undefined;
+      const text = block.truncated ? `${block.text}…` : block.text;
+      return { from: block.byBean ? "bean" : "user", text: text.length > DM_QUOTE_MAX ? `${text.slice(0, DM_QUOTE_MAX - 1)}…` : text };
+    };
     const rows = recent.reverse().flatMap((r) => mapSyncedTurn({ role: r.role as ChatTurn["role"], content: r.content }, { kind: "dm" }, "")
-      .map((row): MainDmRow => ({ seq: r.seq, via: r.surface, row })));
+      .map((row): MainDmRow => {
+        const quote = row.role === "user" ? quoteFor(r.seq, r.surface) : undefined;
+        return { seq: r.seq, via: r.surface, row, ...(quote ? { quote } : {}) };
+      }));
     // The cutover line goes with the first pull that has something for it to be about — the first DM
     // after the merge, or the folded summary — whatever desktop turns moved the cursor first. A fresh
     // install with no history gets none until its first DM.

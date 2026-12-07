@@ -957,7 +957,7 @@ export function ChatPanel({
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
-                <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`}>
+                <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
                   <span class="bean-sr-only">{beanName}: </span>
                   <Markdown text={it.text} />
                   {showSeeds
@@ -975,7 +975,7 @@ export function ChatPanel({
             const one = (p: typeof it) => <Fragment key={p.id}>{p === batch[0] ? null : divider(p.id)}{(
               <div key={p.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
-                <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`}>
+                <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`} data-item-id={p.id}>
                   <div class="bean-post-head">🌱 {p.sprout} · {new Date(p.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
                   <Markdown text={p.text} />
                   {reactions(p)}
@@ -991,13 +991,18 @@ export function ChatPanel({
             );
           }
           if (it.kind === "dm") {
-            // The owner's DM exchange (#1000): inert, labelled with its surface.
+            // The owner's DM exchange (#1000), labelled with its surface: Reply only (#1307), and an owner
+            // line shows the quote it replied to on its platform.
             const via = `via ${it.via === "discord" ? "Discord" : "Teams"}`;
             if (it.role === "status") return <div key={it.id} class="bean-status bean-status--info">{it.text} · {via}</div>;
             if (it.role === "user") {
               return (
                 <div key={it.id} class="bean-dm">
-                  <div class="bean-bubble bean-bubble--user"><span class="bean-sr-only">You ({via}): </span>{it.text}</div>
+                  <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
+                    {it.quote ? quotedInBubble(it.quote) : null}
+                    <span class="bean-sr-only">You ({via}): </span>{it.text}
+                    {reactions(it)}
+                  </div>
                   <div class="bean-dm-via" aria-hidden="true">{via}</div>
                 </div>
               );
@@ -1006,10 +1011,11 @@ export function ChatPanel({
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent={agent} /></span>
-                <div class="bean-bubble bean-bubble--bean">
+                <div class={`bean-bubble bean-bubble--bean${reactable(it)}`} data-item-id={it.id}>
                   <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
                   <div class="bean-post-head">{via}</div>
                   <Markdown text={it.text} />
+                  {reactions(it)}
                 </div>
               </div>
             );

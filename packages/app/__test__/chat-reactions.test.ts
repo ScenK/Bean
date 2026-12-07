@@ -113,7 +113,7 @@ describe("Home reaction bar (#1287)", () => {
     const bubble = shownChat().querySelector(".bean-pulse")!;
     expect(bubble.classList.contains("bean-reactable")).toBe(true);
     const labels = [...bubble.querySelectorAll(".bean-reaction")].map((b) => b.getAttribute("aria-label"));
-    expect(labels).toEqual(["Thumbs up", "Love it", "Thumbs down", "Plant a Seed", "Mark the Seed done"]);
+    expect(labels).toEqual(["Thumbs up", "Love it", "Thumbs down", "Plant a Seed", "Mark the Seed done", "Reply to this message"]);
 
     const up = pill(bubble, "Thumbs up")!;
     expect(up.getAttribute("aria-pressed")).toBe("false");
