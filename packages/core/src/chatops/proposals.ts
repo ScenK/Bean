@@ -17,6 +17,10 @@ export interface PendingProposal {
   /** A fallback card for a `continue` that didn't match its grant (epic #1111): it launches a fresh
    * session, never the thread's earlier one. */
   fresh?: true;
+  /** Proposed in a 1:1 DM: its outcome never @mentions or quotes the requester (#1295). */
+  direct?: true;
+  /** The requesting message's surface id, quoted by the outcome in a shared chat (#1295). */
+  replyToId?: string;
   createdAt: number;
 }
 

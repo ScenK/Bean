@@ -4,7 +4,7 @@ import {
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
   parentDeskAck, parentSavedSink, parseDeskTurn, parseDeskResume, parseDeskContinue, type DeskAckResult,
-  type BotEffects, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
+  type BotEffects, type NotifyOptions, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
   LiveSessionRegistry, findDelegateRun, recordDelegateSession, availableModels, MAX_INSTRUCTION_CHARS,
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
   MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, type ImageAttachment, makeRoles, makeTurnCap, makeChunkGroups,
@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { basename } from "node:path";
 import { sendChunks } from "./chunk.js";
+import { NOTIFY_CHUNK_LIMIT, notifySend, sameChannelReplyTo } from "./notify.js";
 import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
@@ -228,15 +229,23 @@ const voiceCards = new Set<string>();
 // `voiceReply`: the user spoke this turn, so each reply also carries a spoken mp3 — text stays
 // for reading where audio can't be played.
 // `replyTo`: every message is a reply to that one (a sprout diagnosis under its notice, #1136).
-function effectsFor(channel: TextBasedChannel, triggeringMessageId?: string, voiceReply = false, replyTo?: string): BotEffects {
+// `turnQuote`: the turn's own message in this channel, quoted only by a notifying reply (#1296).
+function effectsFor(
+  channel: TextBasedChannel, triggeringMessageId?: string, voiceReply = false, replyTo?: string, turnQuote?: string,
+): BotEffects {
   const send = async (options: string | MessageCreateOptions): Promise<Message> => {
     if (!("send" in channel)) throw new Error("channel is not sendable");
     const o: MessageCreateOptions = typeof options === "string" ? { content: options } : options;
-    return channel.send(replyTo ? { ...o, reply: { messageReference: replyTo, failIfNotExists: false } } : o);
+    return channel.send(replyTo && !o.reply ? { ...o, reply: { messageReference: replyTo, failIfNotExists: false } } : o);
   };
+  // A delegate notify (#1296) @mentions its requester and quotes its request; plain otherwise.
+  const sendText = (text: string, notify: NotifyOptions | undefined, quoteId: string | undefined): Promise<Message[]> =>
+    notify
+      ? sendChunks(text, notifySend(send, notify, quoteId), chunkGroups, undefined, NOTIFY_CHUNK_LIMIT)
+      : sendChunks(text, send, chunkGroups);
   // Bean's answers are recorded so a reaction on one resolves (#1284): 👍❤️👎 feedback.
-  const reply = async (text: string): Promise<void> => {
-    recordSent(dbFile(dir), await sendChunks(text, send, chunkGroups), { kind: "reply" });
+  const speakAlong = async (text: string, notify: NotifyOptions | undefined, quoteId: string | undefined): Promise<void> => {
+    recordSent(dbFile(dir), await sendText(text, notify, quoteId), { kind: "reply" });
     if (!voiceReply || !text.trim()) return;
     // Audio is a bonus on top of the text already sent — a TTS failure must not fail the turn.
     try {
@@ -246,8 +255,8 @@ function effectsFor(channel: TextBasedChannel, triggeringMessageId?: string, voi
     }
   };
   return {
-    reply,
-    postResult: reply,
+    reply: (text, notify) => speakAlong(text, notify, notify ? notify.replyToId ?? turnQuote : undefined),
+    postResult: (text, notify) => speakAlong(text, notify, notify?.replyToId),
     // Live sessions re-ping this for a whole turn; fire-and-forget, so it must catch.
     sendTyping: () => { if ("sendTyping" in channel) channel.sendTyping().catch(() => {}); },
     post: async (text) => { recordSent(dbFile(dir), await sendChunks(text, send, chunkGroups), { kind: "reply" }); },
@@ -505,6 +514,8 @@ client.on("messageCreate", async (message) => {
         console.error("startThread failed, replying in channel:", err);
       }
     }
+    // Never the parent channel's message once startThread moved the turn into a new thread.
+    const replyToId = sameChannelReplyTo(channel.id, message);
     if ("sendTyping" in channel) await channel.sendTyping();
     // Discord's typing indicator lasts ~10s; refresh it while onMessage is still working.
     const typing = "sendTyping" in channel
@@ -514,6 +525,7 @@ client.on("messageCreate", async (message) => {
       await bot.onMessage(
         {
           conversationId: channel.id, text: turnText, typedText: heardAudio ? typed : undefined, repliedTo, liveRun,
+          ...(replyToId ? { replyToId } : {}),
           images: images.length > 0 ? images : undefined,
           fromId: message.author.id, fromName: message.author.displayName, scopeId, direct: isDm,
           // Everyone @mentioned except Bean — feeds `+driver`/`-driver` and `add-admin`/`remove-admin`.
@@ -523,7 +535,7 @@ client.on("messageCreate", async (message) => {
             .map((u) => ({ id: u.id, name: u.displayName })),
           channelName: isDm ? "DM" : "name" in message.channel && message.channel.name ? `#${message.channel.name}` : undefined,
         },
-        effectsFor(channel, message.id, heardAudio),
+        effectsFor(channel, message.id, heardAudio, undefined, replyToId),
       );
     } finally {
       clearInterval(typing);

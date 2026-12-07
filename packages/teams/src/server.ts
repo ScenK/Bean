@@ -292,6 +292,8 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
   // A blocked DM still reaches core (as "(image)") so its one refusal line is sent.
   if (!text && images.length === 0 && !dmBlocked) return;
   const mentions = mentionedUsers(a);
+  // What a delegate's outcome quotes (#1295/#1296): the same anchor this turn's reply quotes.
+  const quoteId = quoteMessageIdFor(a);
   fx.fetchRecent = async (sinceMs) => ambient.since(a.conversation.id, sinceMs);
   // Teams clears the typing indicator quickly; resend while onMessage is still working.
   // Fire-and-forget (caught): a failed ping must never fail or crash the turn.
@@ -302,6 +304,7 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
       {
         // A steer sends only what was typed: an image-only one is just its path lines.
         conversationId: a.conversation.id, text: text || (capturing && images.length > 0 ? "" : "(image)"), repliedTo,
+        ...(quoteId ? { replyToId: quoteId } : {}),
         images: images.length > 0 ? images : undefined, liveRun,
         fromId: a.from.id, fromAltId: a.from.aadObjectId, fromName: a.from.name ?? "someone",
         scopeId: scopeOf(a), direct,
