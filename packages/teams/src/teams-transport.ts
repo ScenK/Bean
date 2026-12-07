@@ -50,8 +50,11 @@ export function refOf(a: RefActivity): TeamsConversationRef {
 export interface OutboundActivity {
   type: "message" | "typing";
   text?: string;
-  /** A quote reply's entity (MessageActivity.prependQuote). */
-  entities?: { type: "quotedReply"; quotedReply: { messageId: string } }[];
+  /** A quote reply's entity (MessageActivity.prependQuote) and a requester @mention (#1296). */
+  entities?: (
+    | { type: "quotedReply"; quotedReply: { messageId: string } }
+    | { type: "mention"; mentioned: { id: string; name: string; role: "user" }; text: string }
+  )[];
   attachments?: { contentType: string; content: unknown }[];
 }
 

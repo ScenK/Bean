@@ -402,7 +402,18 @@ test("delegate proposal states its task grant; a continuation's compact card has
   expect(JSON.stringify(discordCards.proposalCard(proposalInput))).toContain(DELEGATE_GRANT_LINE);
   const base = { projectName: "bean", instruction: "and the tests too", startedBy: "scen", continued: true as const };
   const posted = discordCards.runningCard({ ...base, runId: "" }) as { embeds: { title: string }[]; components: unknown[] };
-  expect(posted.embeds[0]!.title).toBe("↻ Continuing in bean… (asked by scen)");
+  expect(posted.embeds[0]!.title).toBe("⌛️ ↻ Continuing in bean… (asked by scen)");
   expect(posted.components).toEqual([]);
   expect(JSON.stringify(discordCards.runningCard({ ...base, runId: "run-2" }))).toContain("bean:cancel-run:run-2");
+});
+
+test("delegate card titles lead with a status glyph; an error reads as failed (#1296)", () => {
+  const base = { projectName: "bean", instruction: "x", startedBy: "scen" };
+  const title = (card: object): string => (card as { embeds: { title: string }[] }).embeds[0]?.title ?? "";
+  expect(title(discordCards.runningCard({ ...base, tail: "", runId: "r" }))).toBe("⌛️ Running in bean… (started by scen)");
+  expect(title(discordCards.runningCard({ ...base, tail: "", continued: true }))).toMatch(/^⌛️ ↻ Continuing/);
+  expect(title(discordCards.runningCard({ ...base, tail: "", followUp: 1 }))).toMatch(/^⌛️ ↻ Following up/);
+  expect(title(discordCards.finishedCard({ ...base, outcome: "done" }))).toBe("✅ Run done in bean (started by scen)");
+  expect(title(discordCards.finishedCard({ ...base, outcome: "error" }))).toBe("❌ Run failed in bean (started by scen)");
+  expect(title(discordCards.finishedCard({ ...base, outcome: "cancelled" }))).toBe("⏹ Run cancelled in bean (started by scen)");
 });

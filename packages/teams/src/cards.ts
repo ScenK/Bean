@@ -6,7 +6,7 @@ import type {
   RoutineProposalCardInput, RoutineResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CardBuilders,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, noContinueLine, todoCardLines, todoCardTitle } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, todoCardLines, todoCardTitle } from "@bean/core";
 
 const SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json";
 
@@ -80,9 +80,9 @@ export function runningCard(input: RunningCardInput): object {
     body: [
       {
         type: "TextBlock", weight: "bolder", text: input.followUp
-          ? `↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
-          : input.continued ? `↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
-          : `Running in ${input.projectName}… (started by ${input.startedBy})`,
+          ? `⌛️ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
+          : input.continued ? `⌛️ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
+          : `⌛️ Running in ${input.projectName}… (started by ${input.startedBy})`,
       },
       { type: "TextBlock", text: input.instruction, wrap: true, isSubtle: true },
       ...(input.tail ? [{ type: "TextBlock", text: input.tail, wrap: true }] : []),
@@ -103,7 +103,7 @@ export function finishedCard(input: FinishedCardInput): object {
     type: "AdaptiveCard",
     version: "1.4",
     body: [
-      { type: "TextBlock", weight: "bolder", text: `Run ${input.outcome} in ${input.projectName} (started by ${input.startedBy})` },
+      { type: "TextBlock", weight: "bolder", text: finishedCardTitle(input) },
       { type: "TextBlock", text: clampReceipt(input.instruction), wrap: true, isSubtle: true },
       ...sessionBlocks(input),
       ...(input.resume

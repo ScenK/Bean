@@ -21,6 +21,9 @@ vi.mock("preact/hooks", () => ({
 }));
 
 import { DelegateCard } from "../src/renderer/components/chat/DelegateCard.js";
+import type { ChatItem } from "../src/renderer/shared/chat-types.js";
+
+type DelegateState = Extract<ChatItem, { kind: "delegate" }>["state"];
 
 interface TestVNode {
   type?: unknown;
@@ -164,4 +167,16 @@ test("the grant line shows only while the card's grant is live (#1113)", () => {
   expect(text(DelegateCard({ item, onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), granted: true }))).toContain(line);
   hookState.n = 0;
   expect(text(DelegateCard({ item, onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn() }))).not.toContain(line);
+});
+
+test("a delegate card's status leads with its glyph (#1296)", () => {
+  const labels: Array<[DelegateState, string]> = [["done", "✅ Finished"], ["failed", "❌ Failed"], ["cancelled", "⏹ Cancelled"], ["running", "⌛️ Working..."]];
+  for (const [state, label] of labels) {
+    hookState.n = 0;
+    const card = DelegateCard({
+      item: { kind: "delegate", id: "g", taskId: "t", state, tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } },
+      onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
+    });
+    expect(text(card)).toContain(label);
+  }
 });
