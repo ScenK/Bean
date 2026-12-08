@@ -13,7 +13,8 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // stdio. A chat message drives it: "drop" kills the tunnel mid-turn, "takeover" is another machine
 // attaching. Each spawn logs its argv. `<log>.core` (JSON, optional) is the core's update state (#838):
 // its version, the latest release, its busy list; mode "old" predates the update ops, "gone" never
-// comes back after an update; `attachDelay` (ms) holds the attach reply, so a window opens while connecting.
+// comes back after an update; `attachDelay` (ms) holds the attach reply, so a window opens while connecting;
+// `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331).
 const fakeSsh = (log: string): string => `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
@@ -77,8 +78,17 @@ process.stdin.on("data", (d) => {
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } } }
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? { name: "Pip", tags: ["Warm"] }
-      : ["listProjects", "availableClis", "availableModels", "detectedClis"].includes(m.op) ? [] : undefined;
+      // #1330: the core's bots and its known conversations; #1331: the thread a Continue opened.
+      : m.op === "chatopsStatus" ? { discord: { running: !!core().discord, enabled: !!core().discord }, teams: { running: false, enabled: false } }
+      : m.op === "destinationsList" && core().discord ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
+      : m.op === "deskContinue" ? { ok: true, threadId: "th-1" }
+      : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
+      : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
+      : m.op === "syncedChatSend" ? { ok: true }
+      : ["listProjects", "availableClis", "availableModels", "detectedClis", "destinationsList"].includes(m.op) ? [] : undefined;
     send({ type: "result", id: m.id, ok: true, value });
+    // The bot saved the desk turn: the core's synced-chat event, which re-reads the shown thread.
+    if (m.op === "syncedChatSend") setTimeout(() => send({ type: "event", kind: "synced", payload: { surface: "discord", conversationId: "th-1", saved: true } }), 100);
   }
 });
 process.stdin.on("end", () => process.exit(0));
@@ -91,6 +101,7 @@ const whenAttached = (avatar: Page): Promise<void> => expect.poll(() => avatar.e
 
 // #811: a shell attached to a remote core over ssh — host badge, a chat turn over the wire, the
 // reconnect bar with a read-only composer, and the takeover banner that waits for Take back.
+// #1331: then Continue in Discord switches into the core's synced thread view, which reads and sends.
 test("remote core: chat over ssh, reconnect bar, takeover banner", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "bean-e2e-home-"));
   const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
@@ -99,6 +110,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner", async () => {
   await writeFile(join(bin, "ssh"), fakeSsh(log));
   await chmod(join(bin, "ssh"), 0o755);
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
+  await writeFile(`${log}.core`, JSON.stringify({ discord: true }));
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
   const errors: string[] = [];
   const watch = (p: Page): void => { p.on("pageerror", (e) => errors.push(`${p.url()}: ${e.message}`)); };
@@ -142,6 +154,23 @@ test("remote core: chat over ssh, reconnect bar, takeover banner", async () => {
     expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(spawns.length);
     await bar.getByRole("button", { name: "Take back" }).click();
     await expect(bar).toBeHidden();
+
+    // #1331: Continue in Discord on the core's bot, then the thread's synced view — read, send, re-read.
+    await chat.locator(".bean-chat:not([hidden]) .bean-chat-continue").click();
+    const card = chat.locator(".bean-continue-card");
+    await expect(card.getByLabel("Channel")).toHaveValue("c1");
+    await card.getByRole("button", { name: "Continue in Discord" }).click();
+    const synced = chat.locator(".bean-chat--synced");
+    await expect(synced.locator(".bean-bubble--bean")).toContainText("Picked up from the desktop.");
+    await synced.locator(".bean-input--composer").fill("from the desk");
+    await synced.locator(".bean-send").click();
+    const ops = async (): Promise<Array<{ op: string; args: unknown[] }>> =>
+      (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
+    // The core's synced event re-reads the shown thread.
+    await expect.poll(async () => (await ops()).filter((c) => c.op === "syncedChatGet").length).toBeGreaterThan(1);
+    const send = (await ops()).find((c) => c.op === "syncedChatSend");
+    expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
+    expect((await ops()).find((c) => c.op === "deskContinue")?.args[0]).toMatchObject({ channelId: "c1" });
 
     // Fixed argv: key auth only, host keys checked, the host after `--`.
     const argv = JSON.parse(spawns[0]!) as string[];

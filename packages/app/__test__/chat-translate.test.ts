@@ -3,7 +3,7 @@ import { syncedRowKeys, translatableText, translateError, translationStore, type
 import { normalizeForSave } from "../src/renderer/components/chat/chat-thread.js";
 import { chatTurns } from "../src/renderer/components/chat/agent-mode.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
-import type { SyncedChatRow } from "../src/synced-chats.js";
+import type { SyncedChatRow } from "@bean/core";
 
 const deferred = () => {
   let resolve!: (v: string) => void;

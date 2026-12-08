@@ -15,8 +15,6 @@ import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
 import type { UpdateCheckOutcome } from "./updater.js";
-import type { buildSyncedChatHandlers } from "./synced-chats.js";
-import type { buildDeskContinueHandler } from "./desk-continue.js";
 import type { Push } from "./push.js";
 import { guardIpc, type IpcLike } from "./channel-contract.js";
 
@@ -321,9 +319,6 @@ export interface RegisterDeps extends ChatopsHandlerDeps {
   terminalTasks: Pick<TerminalTasks, "start" | "write" | "resize" | "ack" | "stop" | "stopMount" | "runningCommand">;
   /** Whether a client is the chat window. */
   isChatClient: (clientId: number) => boolean;
-  syncedChatHandlers: ReturnType<typeof buildSyncedChatHandlers>;
-  /** Continue in Discord; absent = not offered (refused). */
-  deskContinue?: ReturnType<typeof buildDeskContinueHandler>;
 }
 
 /** The Electron IPC adapter for a local core: every core and host-bound channel (channels.ts) to its host
@@ -461,27 +456,16 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     deps.isChatClient(e.sender.id) ? threads.group(ids, name) : notChat());
   ipcMain.handle(IPC.chatThreadGroupRename, (e, from: unknown, to: unknown) =>
     deps.isChatClient(e.sender.id) ? threads.groupRename(from, to) : notChat());
-  ipcMain.handle(IPC.syncedChatList, (e) => deps.isChatClient(e.sender.id) ? deps.syncedChatHandlers.list() : notChat());
-  ipcMain.handle(IPC.syncedChatGet, (e, surface: unknown, conversationId: unknown, mountId: unknown) => {
-    chats.key(e.sender.id, mountId);
-    return deps.syncedChatHandlers.get(surface, conversationId);
-  });
-  ipcMain.handle(IPC.syncedChatSend, (e, surface: unknown, conversationId: unknown, text: unknown, mountId: unknown) => {
-    chats.key(e.sender.id, mountId);
-    return deps.syncedChatHandlers.send(surface, conversationId, text);
-  });
-  ipcMain.handle(IPC.syncedChatResume, (e, surface: unknown, conversationId: unknown, mountId: unknown) => {
-    chats.key(e.sender.id, mountId);
-    return deps.syncedChatHandlers.resume(surface, conversationId);
-  });
-  // Continue in Discord: one chat (sender + attached mount), its incognito latch read here, not sent.
-  ipcMain.handle(IPC.deskContinue, (e, req: unknown, mountId: unknown) => {
-    const key = chats.key(e.sender.id, mountId);
-    if (!deps.deskContinue) return { failed: "Continue in Discord isn't available." };
-    // The main conversation already continues in the owner's DMs (#997); a channel is a new task.
-    if (chats.isMain(key)) return { failed: "This conversation already follows you to your DMs — start a task chat to continue in a channel." };
-    return deps.deskContinue({ clientId: e.sender.id, mountId: key }, chats.isIncognito(key), req);
-  });
+  // Synced chats: the host checks the chat window / mount and the owner's catalog (same as over SSH).
+  ipcMain.handle(IPC.syncedChatList, (e) => chats.syncedList(e.sender.id));
+  ipcMain.handle(IPC.syncedChatGet, (e, surface: unknown, conversationId: unknown, mountId: unknown) =>
+    chats.syncedGet(e.sender.id, mountId, surface, conversationId));
+  ipcMain.handle(IPC.syncedChatSend, (e, surface: unknown, conversationId: unknown, text: unknown, mountId: unknown) =>
+    chats.syncedSend(e.sender.id, mountId, surface, conversationId, text));
+  ipcMain.handle(IPC.syncedChatResume, (e, surface: unknown, conversationId: unknown, mountId: unknown) =>
+    chats.syncedResume(e.sender.id, mountId, surface, conversationId));
+  // Continue in Discord: the host checks the chat, Home and its incognito latch (same as over SSH).
+  ipcMain.handle(IPC.deskContinue, (e, req: unknown, mountId: unknown) => chats.deskContinue(e.sender.id, mountId, req));
   // Fire-and-forget: the chat window is already closing. A failure already raised its bubble
   // (onMemoryFailure); this only logs it.
   ipcMain.on(IPC.rememberOnClose, (e, transcript: unknown, opts: unknown) => chats.rememberOnClose(e.sender.id, transcript, opts));

@@ -130,6 +130,9 @@ export type ChatItem =
   // Continue in Discord (#697): this chat moved to a Discord thread. A chat holding one is read-only
   // and offers Open thread (the thread's synced view) instead of a composer.
   | { kind: "continued"; id: string; surface: "discord"; conversationId: string; title: string }
+  // Home's pointer to a task chat spun off it with Open as task (#1329), appended once that chat's first
+  // save landed. Inert: never model history, memory or the main log, and Home stays writable.
+  | { kind: "task-link"; id: string; threadId: string; title: string }
   // A sprout's Home post (#960), appended once per `postId` when Home is shown. Untrusted
   // sprout output: rendered as inert markdown, in history only as a fenced, non-typed user turn.
   // `batch` = drained together (2+ fold into one "While you were away · N" block); `at` = its ISO time.

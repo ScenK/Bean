@@ -40,6 +40,8 @@ export interface RemoteCoreDeps {
    * mismatch offers `<cli> bean-core update --yes`, About its rollback. */
   cli?: string;
   onPush: (mountId: string, kind: MountPushKind, payload: unknown) => void;
+  /** A core-wide event (#1330: a bot started/stopped) — not per chat, never replayed. */
+  onEvent?: (kind: string, payload: unknown) => void;
   onStatus: (status: CoreStatus) => void;
   /** Delegates or agent sessions this shell started are running on the core. */
   onWorking: (working: boolean) => void;
@@ -235,6 +237,9 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         }
         return;
       }
+      case "event":
+        if (typeof m.kind === "string") deps.onEvent?.(m.kind, m.payload);
+        return;
       case "revoked":
         return stopFor("revoked");
       case "error": {

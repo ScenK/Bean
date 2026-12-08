@@ -46,16 +46,19 @@ const memory = shape({
   sourceId: opt(str), sourceTitle: opt(str),
 });
 const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) }))),
+  history: opt(arr(handoffItem)),
 });
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const threadSave = shape({ id: str, title: str, items: list, noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
-const deskContinue = shape({ channelId: str, title: str, sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str) });
+const deskContinue = shape({
+  channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
+});
 const watch = either(
   shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(obj) }),
   shape({ kind: oneOf("command"), command: str, everyMinutes: opt(num), window: opt(obj) }),

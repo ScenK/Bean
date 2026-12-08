@@ -4,7 +4,8 @@ import type { DeskRefusal } from "@bean/core";
 import { Markdown } from "../../shared/Markdown.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import type { SyncedChatListing, SyncedChatRow } from "../../../synced-chats.js";
+import type { SyncedChatRow } from "@bean/core";
+import type { SyncedChatListing } from "@bean/host";
 import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
 import { syncedRowKeys, useTranslations } from "./translate.js";
 
