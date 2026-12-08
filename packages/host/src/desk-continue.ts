@@ -1,9 +1,9 @@
 import { MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, type DeskContinueBody, type DeskExcerpt, type DeskContinueResult, type Destination } from "@bean/core";
-import { buildCarryTail, type LiveHandover, type LiveOwner } from "@bean/host";
+import { buildCarryTail, type LiveHandover, type LiveOwner } from "./live-tasks.js";
 
 // Continue in Discord (#697): the desktop side of desk-continue (core chatops/desk.ts, bot side #695/#696).
 // The renderer names a channel, a title, and either its recent chat (plain) or its agent session;
-// main checks the channel is a known Discord channel, keeps a chat to one request at a time, and for
+// the host checks the channel is a known Discord channel, keeps a chat to one request at a time, and for
 // an agent session stops it and waits for its exit before the bot resumes it (one owner at a time).
 
 /** What the renderer sends. `sessionId` = Bean's own id of this chat's live session (agent mode). */

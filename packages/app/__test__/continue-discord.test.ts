@@ -75,6 +75,20 @@ describe("Continue in Discord", () => {
     expect(shownChat().querySelector("textarea.bean-input--composer")).toBeNull();
   });
 
+  it("an older remote core refusing chatopsStatus asks for a core update, not a bot start (#1330)", async () => {
+    const remote = { kind: "remote", host: "me@box", state: "attached" };
+    bean.coreStatus = vi.fn(async () => remote);
+    bean.chatopsStatus = vi.fn(async () => { throw new Error("Error invoking remote method 'chatopsStatus': Error: chatopsStatus is not allowed over a remote attach."); });
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    // The core-status hook is per window: an earlier test may already have subscribed it.
+    await act(async () => { listeners.onCoreStatus?.(remote); });
+    await flush();
+    const button = shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe("Update the core on me@box to continue in Discord.");
+    await act(async () => { listeners.onCoreStatus?.({ kind: "local" }); });
+  });
+
   it("expirePending leaves finished cards and receipts alone", () => {
     const items = [
       { kind: "todo", id: "a", todo: { routine: "r", text: "t" }, state: "pending" },

@@ -1,5 +1,5 @@
 import {
-  createGrant, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
+  createGrant, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
   matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
   type ChatRequest, type ChatTurn, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
@@ -10,6 +10,8 @@ import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThread
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
+import type { buildDeskContinueHandler, DeskContinueReply } from "./desk-continue.js";
+import type { buildSyncedChatHandlers } from "./synced-chats.js";
 import type { createLiveTasks, LiveOwner } from "./live-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -55,6 +57,10 @@ export interface ChatSessionsDeps {
   gatherContext?: (turns: readonly ChatTurn[], anchor: TaskAnchor) => Promise<TaskContext>;
   /** A reaction on a message in a chat (#1286, `buildChatReact`). Absent = refused. */
   react?: ReturnType<typeof buildChatReact>;
+  /** Continue in Discord (#697, `buildDeskContinueHandler`). Absent = refused. */
+  deskContinue?: ReturnType<typeof buildDeskContinueHandler>;
+  /** The owner's Discord/Teams chats in the sidebar (#1331, `buildSyncedChatHandlers`). Absent = refused. */
+  synced?: ReturnType<typeof buildSyncedChatHandlers>;
 }
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
@@ -64,6 +70,8 @@ export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next"
 export const SPROUT_UNRECORDED = "Started — see the Dashboard for how it went";
 
 const NOT_LIVE = "Agent sessions run from the chat window.";
+/** Home already continues in the owner's DMs (#997): a channel is for a task chat. */
+export const HOME_CONTINUE_REFUSED = "This conversation already follows you to your DMs — start a task chat to continue in a channel.";
 const DELEGATE_HOLDS = "A background run is still working in that session — wait for it to finish.";
 /** The desktop is its owner's machine: one actor confirms and continues every chat's tasks. */
 const DESKTOP_ACTOR = "owner";
@@ -219,6 +227,10 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   // temp dir (one per run) and the agent reads it by path. stageImages checks mime + size.
   let stageDir: Promise<string> | undefined;
 
+  const synced = (): NonNullable<ChatSessionsDeps["synced"]> => {
+    if (!deps.synced) throw new Error("Synced chats aren't available.");
+    return deps.synced;
+  };
   return {
     key,
     tryKey,
@@ -495,6 +507,32 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       // Never two writers on one session: a delegate (a continuation, even still starting) holds it.
       if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
       return o ? deps.liveTasks.resume(o, sessionId) : { error: NOT_LIVE };
+    },
+    /** Continue in Discord (#697, #1330): one chat (client + attached mount), never Home; the chat's
+     * incognito latch is read here, not sent — same guards for a local window and a remote shell. */
+    deskContinue: async (client: ClientId, mountId: unknown, req: unknown): Promise<DeskContinueReply> => {
+      const k = key(client, mountId);
+      if (!deps.deskContinue) return { failed: "Continue in Discord isn't available." };
+      if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
+      return deps.deskContinue({ clientId: client, mountId: k }, deps.memory.isIncognito(k), req);
+    },
+    /** Synced chats (#1331): the list is the chat window's (no mount); a transcript, a desk turn and
+     * Continue live are one attached chat's. The handlers scope every id to the current owner's catalog. */
+    syncedList: (client: ClientId) => {
+      if (!deps.isChatClient(client)) throw new Error("Chat history is for the chat window.");
+      return synced().list();
+    },
+    syncedGet: (client: ClientId, mountId: unknown, surface: unknown, conversationId: unknown) => {
+      key(client, mountId);
+      return synced().get(surface, conversationId);
+    },
+    syncedSend: (client: ClientId, mountId: unknown, surface: unknown, conversationId: unknown, text: unknown) => {
+      key(client, mountId);
+      return synced().send(surface, conversationId, text);
+    },
+    syncedResume: (client: ClientId, mountId: unknown, surface: unknown, conversationId: unknown) => {
+      key(client, mountId);
+      return synced().resume(surface, conversationId);
     },
     /** Read-only file preview for a clicked `file://` or path link in a chat mount. */
     previewFile: (client: ClientId, mountId: unknown, raw: unknown): Promise<ChatFilePreview> => {
