@@ -76,6 +76,15 @@ describe("service contract (#807)", () => {
     expect(local({ messageId: "p", emoji: "👍" }, "m1")).toBe(false);
   });
 
+  it("a bubble's translate (#1322) is core and reaches a remote shell with the same guard", () => {
+    const c = CHANNEL_CONTRACT.translate;
+    expect(c.owner).toBe("core");
+    const local = (...args: unknown[]): boolean => c.owner === "core" && c.args.every((g, i) => g(args[i]));
+    const remote = (...args: unknown[]): boolean => REMOTE_OPS.translate!.args.every((g, i) => g(args[i]));
+    for (const args of [["hi"], [42], [{ toString: 0 }], []]) expect(local(...args), JSON.stringify(args)).toBe(remote(...args));
+    expect(local("hi")).toBe(true);
+  });
+
   it("every channel main registers or the preload calls is in IPC (no string-literal side doors)", () => {
     const src = ["ipc.ts", "main.ts", "avatar-window.ts", "preload.ts"].map((f) => readFileSync(join(__dirname, "../src", f), "utf8")).join("\n");
     expect(src).not.toMatch(/ipc(Main|Renderer)\.(on|handle|send|invoke)\(\s*["'`]/);

@@ -96,6 +96,7 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.on(IPC.showChatMount, (_e, mountId: string) => cb(mountId)),
   openChatHome: (): void => ipcRenderer.send(IPC.openChatHome),
   homePending: (): Promise<number> => ipcRenderer.invoke(IPC.homePending),
+  translate: (text: string): Promise<string> => ipcRenderer.invoke(IPC.translate, text),
   onChatShowHome: (cb: () => void) => ipcRenderer.on(IPC.chatShowHome, () => cb()),
   getPendingChatHome: (): Promise<boolean> => ipcRenderer.invoke(IPC.getPendingChatHome),
   openChatSynced: (surface: string, conversationId: string): void => ipcRenderer.send(IPC.openChatSynced, surface, conversationId),

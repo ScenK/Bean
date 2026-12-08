@@ -343,6 +343,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.getModel, () => host.getModel());
   ipcMain.on(IPC.dismissTask, (_e, id: unknown) => { if (typeof id === "string") host.dismissTask(id); });
   ipcMain.handle(IPC.homePending, () => host.homePending());
+  ipcMain.handle(IPC.translate, (_e, text: string) => host.translate(text));
 
   ipcMain.handle(IPC.listSkills, () => host.listSkills());
   ipcMain.handle(IPC.listProjects, () => host.listProjects());

@@ -180,6 +180,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   getPersona: op((h) => h.persona.get()),
   // A count only (#961): the remote shell's Home bubble and dot.
   homePending: op((h) => h.homePending()),
+  // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
+  translate: op((h, _c, text) => h.translate(text), str),
   // Never the key itself: `apiKeySet` says whether one is saved.
   getConfig: op((h) => ({ ...h.getConfig(), openaiApiKey: "" })),
   saveConfig: op((h, _c, patch) => h.applyConfig(patch), configPatch),

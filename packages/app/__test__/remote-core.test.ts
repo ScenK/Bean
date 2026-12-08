@@ -70,6 +70,7 @@ describe("remote core over the attach bridge (#811)", () => {
         },
       },
       getModel: () => "gpt-test",
+      translate: async (text: string) => `译: ${text}`,
     } as unknown as HostHandlers;
     const server = await listenRemote(dir, { handshake: buildHandshake("1.0.0", "linux", []), attachments, handlers });
     close = server.close;
@@ -107,6 +108,17 @@ describe("remote core over the attach bridge (#811)", () => {
     expect(a.pushes[0]).toMatchObject({ mountId: MOUNT, kind: "delegate", payload: { taskId: "t1", type: "started" } });
     expect(a.working).toEqual([true]);
     await expect(a.core.call("chatOpenPath", ["/etc/hosts", MOUNT])).rejects.toThrow(/not allowed/);
+    a.core.detach();
+  });
+
+  it("a bubble's translate (#1322) runs over the wire; a bad argument or no connection is refused", async () => {
+    const { path } = await serve();
+    const a = shell(path, SHELL_A);
+    await expect(a.core.call("translate", ["hi"])).rejects.toThrow("Not connected to me@box — reconnecting.");
+    a.core.connect();
+    await until(() => a.state() === "attached");
+    expect(await a.core.call("translate", ["hi"])).toBe("译: hi");
+    await expect(a.core.call("translate", [42])).rejects.toThrow(/Malformed arguments for translate/);
     a.core.detach();
   });
 
@@ -344,6 +356,8 @@ describe("registerRemoteIpc", () => {
     );
     const e = { sender: { id: 7 } };
     expect(await handles.get(IPC.getModel)!(e)).toBe("gpt");
+    await handles.get(IPC.translate)!(e, "hi");
+    expect(call).toHaveBeenCalledWith("translate", ["hi"]);
     // A Settings save is a patch over the wire; the windows refetch their CLI catalogs after it.
     await handles.get(IPC.saveConfig)!(e, { model: "m" });
     expect(call).toHaveBeenCalledWith("saveConfig", [{ model: "m" }]);
@@ -360,6 +374,25 @@ describe("registerRemoteIpc", () => {
     remote.releaseClient(7);
     expect(call).toHaveBeenCalledWith("chatRelease", [MOUNT]);
     expect(mounts.size).toBe(0);
+  });
+});
+
+describe("translate against an older core (#1322)", () => {
+  it("surfaces the core's unknown-op refusal", async () => {
+    const { kids, spawn, attached } = scripted();
+    const core = createRemoteCore({
+      label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1],
+    });
+    core.connect();
+    kids[0]!.send(attached);
+    await tick();
+    const res = core.call("translate", ["hi"]);
+    await tick();
+    const frame = kids[0]!.frames.find((f) => f.op === "translate");
+    expect(frame).toMatchObject({ args: ["hi"] });
+    kids[0]!.send({ type: "result", id: frame!.id, ok: false, error: "translate is not allowed over a remote attach." });
+    await expect(res).rejects.toThrow("translate is not allowed over a remote attach.");
+    core.detach();
   });
 });
 
