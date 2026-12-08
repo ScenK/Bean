@@ -22,5 +22,8 @@ as quotes on the desktop yet.
 - Live agents get plain Markdown (`agentQuoted`), no Bean framing.
 - **Restore remaps `quote.id`** with the item ids (`restoreItems`); a quote whose message is gone keeps
   its snapshot with `id: ""` (no jump) — a stale id could collide with a new `item-N`.
-- **Known gap (deferred per review policy):** a staged quote with an empty composer isn't counted by
-  `ChatSession.hasDraft()`, so evicting an idle chat drops it (one click to re-stage).
+- **Seeds quote too (#1327):** clicking a Seed in Home stages `from: "seed"` (`seedQuote`: `id: ""`,
+  text + evidence `excerpt` together ≤ `QUOTE_MAX`) — never text prefilled into the composer. Shown as
+  `🌱 About a seed`, no jump; DM mirror `↩️ About a seed`.
+- A staged quote counts as a draft (`ChatPanel` writes `quoteRef` each render → `hasDraft()`/`draftPreview()`),
+  so switching away keeps the chat mounted instead of evicting it.

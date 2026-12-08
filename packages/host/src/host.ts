@@ -15,7 +15,7 @@ import {
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
-  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
+  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
@@ -35,8 +35,11 @@ import {
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers,
 } from "./handlers.js";
 import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
+import { buildDeskContinueHandler } from "./desk-continue.js";
+import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { buildTranslate } from "./translate.js";
+import { buildGatherContext } from "./task-context.js";
 import { startMemoryDigest } from "./memory-digest.js";
 import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
@@ -596,6 +599,23 @@ export async function createHost(deps: HostDeps) {
   });
   const sessions = createChatSessions({
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react,
+    gatherContext: buildGatherContext(runtime),
+    // `bots` starts last (below); a Continue only runs once the host is up.
+    deskContinue: buildDeskContinueHandler({
+      listDestinations: () => listDestinations(db),
+      deskContinue: (body) => bots.deskContinue("discord", body),
+      handover: (owner, sessionId) => liveTasks.handover(owner, sessionId),
+    }),
+    // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
+    synced: buildSyncedChatHandlers({
+      dbFile: db,
+      owners: () => loadChatopsOwners(dir),
+      listConversations: listChatopsConversations,
+      conversationTurns: chatopsConversationTurns,
+      liveIds: (surface) => bots.liveIds(surface),
+      deskTurn: (surface, id, text) => bots.deskTurn(surface, id, text),
+      deskResume: (surface, id) => bots.deskResume(surface, id),
+    }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,
     refuseStart,
@@ -765,6 +785,8 @@ export async function createHost(deps: HostDeps) {
     translate: buildTranslate(runtime),
     /** A chat's live-session project (mount key) — what a relative Cmd+click path resolves against. */
     liveProjectOf: liveTasks.projectOf,
+    /** Whether each bot runs (#1330: a remote shell's Continue in Discord asks this). */
+    chatopsStatus: () => bots.status(),
   };
 
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.
@@ -772,8 +794,17 @@ export async function createHost(deps: HostDeps) {
     ...deps.bots,
     // A bot wrote the main log (#998): a text-free ping to the chat holding Home on it, which pulls
     // the owner's DM rows (#1000) — over SSH too. Not a sidebar row, so never a synced-chat event.
+    // Every bot state change also reaches an attached remote shell (#1330), not just the local one.
+    onEvent: (e) => {
+      deps.bots.onEvent(e);
+      attachments.event("chatops", e);
+    },
     onSynced: (e) => {
-      if (e.conversationId !== MAIN_CONVERSATION_ID) { deps.bots.onSynced(e); return; }
+      if (e.conversationId !== MAIN_CONVERSATION_ID) {
+        deps.bots.onSynced(e);
+        attachments.event("synced", e); // a remote shell's sidebar too (#1331)
+        return;
+      }
       const home = threads.holderOf(HOME_THREAD_ID);
       if (home !== undefined && threads.isMain(home)) push(home, "main", home);
     },

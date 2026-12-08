@@ -52,8 +52,9 @@ export type AgentId = "bean" | CliName;
 export type ReactionName = Exclude<ReactionEmoji, "alarm" | "shush">;
 
 /** The earlier message a user turn replies to: a snapshot (author + capped text), so it still reads
- * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't). */
-export interface ChatQuote { id: string; from: AgentId | "user"; text: string }
+ * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't).
+ * `from: "seed"` (#1327) = a Home Seed the user picked: `id` is always "", `excerpt` its evidence. */
+export interface ChatQuote { id: string; from: AgentId | "user" | "seed"; text: string; excerpt?: string }
 
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
@@ -129,6 +130,9 @@ export type ChatItem =
   // Continue in Discord (#697): this chat moved to a Discord thread. A chat holding one is read-only
   // and offers Open thread (the thread's synced view) instead of a composer.
   | { kind: "continued"; id: string; surface: "discord"; conversationId: string; title: string }
+  // Home's pointer to a task chat spun off it with Open as task (#1329), appended once that chat's first
+  // save landed. Inert: never model history, memory or the main log, and Home stays writable.
+  | { kind: "task-link"; id: string; threadId: string; title: string }
   // A sprout's Home post (#960), appended once per `postId` when Home is shown. Untrusted
   // sprout output: rendered as inert markdown, in history only as a fenced, non-typed user turn.
   // `batch` = drained together (2+ fold into one "While you were away · N" block); `at` = its ISO time.

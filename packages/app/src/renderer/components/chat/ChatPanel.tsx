@@ -15,7 +15,7 @@ import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.j
 import { AgentPill } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
-import { quoteOf } from "./quote.js";
+import { quoteOf, seedQuote } from "./quote.js";
 import {
   HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, type ImageLabels,
 } from "./agent-mode.js";
@@ -28,7 +28,7 @@ import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./i
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
-import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
+import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
@@ -36,7 +36,7 @@ import { ReactionBar } from "./ReactionBar.js";
 import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
 import { translatableText, useTranslations } from "./translate.js";
 import { offeredReactions } from "./reactions.js";
-import { activeSeeds, discussText, refreshSeeds, useSeeds } from "./seeds.js";
+import { activeSeeds, refreshSeeds, useSeeds } from "./seeds.js";
 
 /** Esc Esc: the window for the second press. */
 const ESC_STOP_MS = 800;
@@ -103,6 +103,7 @@ export function ChatPanel({
   mountId,
   inputRef,
   stagedRef,
+  quoteRef,
   terminalOpen,
   onToggleTerminal,
   onTerminalOpen,
@@ -164,6 +165,9 @@ export function ChatPanel({
   continueButton,
   continued,
   onOpenContinued,
+  onOpenAsTask,
+  initialQuote,
+  onOpenTask,
   onMemoryUndo,
   onForgetUndo,
   mode,
@@ -193,6 +197,8 @@ export function ChatPanel({
   inputRef: RefObject<HTMLTextAreaElement | null>;
   /** Written each render: images staged or still reading, which an unsent draft includes (#1197). */
   stagedRef?: { current: number };
+  /** Written each render: the staged quote, which an unsent draft includes (#1327). */
+  quoteRef?: { current: ChatQuote | undefined };
   terminalOpen: boolean;
   onToggleTerminal: () => void;
   onTerminalOpen: (open: boolean) => void;
@@ -278,6 +284,12 @@ export function ChatPanel({
   /** The thread this chat moved to: read-only, Open thread instead of a composer. */
   continued?: { title: string };
   onOpenContinued?: () => void;
+  /** Home's Open as task (#1329): the staged quote spins off into a new task chat; false = refused (kept here). */
+  onOpenAsTask?: (quote: ChatQuote) => boolean;
+  /** A spun-off task chat starts with the quote staged (not sent). */
+  initialQuote?: ChatQuote;
+  /** A Home `task-link` row's Open: show that task chat. */
+  onOpenTask?: (threadId: string) => void;
   onMemoryUndo: (id: string) => void;
   onForgetUndo: (id: string) => void;
   // Agent mode: who answers typed text, the project an agent would start in ("" = scratch), and
@@ -326,7 +338,9 @@ export function ChatPanel({
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   // The message the next send replies to (the strip above the composer); cleared by a send or ✕.
-  const [quote, setQuote] = useState<ChatQuote | undefined>(undefined);
+  const [quote, setQuote] = useState<ChatQuote | undefined>(initialQuote);
+  useEffect(() => { if (initialQuote) inputRef.current?.focus(); }, []);
+  if (quoteRef) quoteRef.current = quote;
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
   const [imageReadsInFlight, setImageReadsInFlight] = useState(0);
@@ -600,16 +614,13 @@ export function ChatPanel({
     resizeInput();
   }, [prefillUrl]);
 
-  // Discuss a seed: an editable reference prepended to the composer, focused — never sent, and never a
-  // task chat (a pushed prompt would open one from Home).
-  const discuss = (text: string): void => {
+  // Discuss a seed (#1327): staged as the composer's quote, like a Reply — the typed text stays the
+  // user's own, nothing is sent, and it stays in Home (a pushed prompt would open a task chat).
+  const discuss = (seed: MindItem): void => {
     setSeedsOpen(false);
-    const el = inputRef.current;
-    if (!el) return;
-    el.value = el.value ? `${text}${el.value}` : text;
-    el.focus();
-    el.setSelectionRange(text.length, text.length);
-    resizeInput();
+    const q = seedQuote(seed);
+    if (q) setQuote(q);
+    inputRef.current?.focus();
   };
 
   useEffect(() => {
@@ -772,7 +783,7 @@ export function ChatPanel({
     return <TranslationBubble t={t} beanName={beanName} user={user} follow={() => atBottomRef.current} onRetry={() => translations.retry(it.id, source)} />;
   };
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
-  const quoteFrom = (q: ChatQuote): string => (q.from === "user" ? "You" : agentLabel(q.from, beanName));
+  const quoteFrom = (q: ChatQuote): string => (q.from === "seed" ? "🌱 About a seed" : q.from === "user" ? "You" : agentLabel(q.from, beanName));
   // Scrolls the quoted message into view and flashes it; nothing when it has left the chat.
   const jumpTo = (id: string): void => {
     const el = id ? scrollRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`) : null;
@@ -784,11 +795,14 @@ export function ChatPanel({
     el.classList.add("bean-quote-flash");
     setTimeout(() => el.classList.remove("bean-quote-flash"), 1600);
   };
-  // The quoted message atop a sent bubble: click jumps back to it.
+  const replyIcon = <svg class="bean-quote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>;
+  // The quoted message atop a sent bubble: click jumps back to it (a Seed's has nowhere to jump).
   const quotedInBubble = (q: ChatQuote) => (
     <button type="button" class="bean-quote" disabled={!q.id} title={q.id ? "Show the original message" : undefined} onClick={() => jumpTo(q.id)}>
-      <svg class="bean-quote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-      <span class="bean-quote-from"><span class="bean-sr-only">Replying to </span>{quoteFrom(q)}</span>
+      {q.from === "seed" ? null : replyIcon}
+      {q.from === "seed"
+        ? <span class="bean-quote-from"><span class="bean-sr-only">About seed: </span><span aria-hidden="true">{quoteFrom(q)}</span></span>
+        : <span class="bean-quote-from"><span class="bean-sr-only">Replying to </span>{quoteFrom(q)}</span>}
       <span class="bean-quote-text">{q.text}</span>
     </button>
   );
@@ -814,7 +828,7 @@ export function ChatPanel({
             >
               {activeSeeds(seeds.items).length > 0 ? `Seeds · ${activeSeeds(seeds.items).length}` : "Seeds"}
             </button>
-            {seedsOpen ? <SeedsPopover view={seeds} onDiscuss={(s) => discuss(discussText(s))} onClose={() => setSeedsOpen(false)} /> : null}
+            {seedsOpen ? <SeedsPopover view={seeds} onDiscuss={discuss} onClose={() => setSeedsOpen(false)} /> : null}
           </span>
         ) : null}
         <span class="bean-chat-meta-spacer" />
@@ -1049,6 +1063,14 @@ export function ChatPanel({
                   </div>
                   {translation(it)}
                 </div>
+              </div>
+            );
+          }
+          if (it.kind === "task-link") {
+            return (
+              <div key={it.id} class="bean-status bean-status--done bean-chat-continued">
+                Moved to a task chat · {it.title}{" "}
+                <button type="button" class="bean-status-action" aria-label={`Open task chat ${it.title}`} onClick={() => onOpenTask?.(it.threadId)}>Open</button>
               </div>
             );
           }
@@ -1304,12 +1326,17 @@ export function ChatPanel({
         ) : null}
         {quote ? (
           <div class="bean-quote-draft">
-            <svg class="bean-quote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-            <button type="button" class="bean-quote-draft-body" title="Show the original message" onClick={() => jumpTo(quote.id)}>
-              <span class="bean-quote-draft-label">Replying to</span>{" "}
+            {quote.from === "seed" ? null : replyIcon}
+            <button type="button" class="bean-quote-draft-body" disabled={!quote.id} title={quote.id ? "Show the original message" : undefined} onClick={() => jumpTo(quote.id)}>
+              {quote.from === "seed" ? null : <><span class="bean-quote-draft-label">Replying to</span>{" "}</>}
               <span class="bean-quote-from">{quoteFrom(quote)}</span>
               <span class="bean-quote-text">{quote.text}</span>
             </button>
+            {home && onOpenAsTask ? (
+              <button type="button" class="bean-status-action bean-quote-draft-task" disabled={offline}
+                title="Open a task chat about this, with what it needs from here"
+                onClick={() => { if (onOpenAsTask(quote)) setQuote(undefined); }}>↗ Open as task</button>
+            ) : null}
             <button type="button" class="bean-quote-draft-close" aria-label="Cancel reply" title="Cancel reply (Esc)"
               onClick={() => { setQuote(undefined); inputRef.current?.focus(); }}>✕</button>
           </div>

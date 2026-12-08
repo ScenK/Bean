@@ -1,10 +1,9 @@
 import { mapSyncedTranscript, MAX_DESK_TEXT, type ChatTurn, type ChatopsConversation, type ChatopsSurface, type ConversationKind, type DeskAckResult, type LiveCli, type SyncedChatRow } from "@bean/core";
 
-export { mapSyncedTranscript, type SyncedChatRow } from "@bean/core";
-
 // Synced chats: the owner's Discord/Teams conversations (core chatops/catalog.ts) shown in the
 // desktop chat sidebar — a read view over `chatops_turns`, plus desk turns sent through the bot
 // (see .memory/project-desktop-chat-history.md → "Synced chats"). Never written to desktop_chats.
+// Host-side since #1331, so a remote shell reaches the same owner-scoped view over REMOTE_OPS.
 
 /** A sidebar row. `live` = a bot reported a live session running there right now. */
 export interface SyncedChatListing {
@@ -26,10 +25,6 @@ export interface SyncedChatListing {
 
 /** What a desk turn came back with: the bot's ack, or why it never got one. */
 export type SyncedSendResult = DeskAckResult | { failed: string };
-
-/** Push to the chat window: re-read this conversation (or, without an id, the whole surface).
- * `saved` = its history changed (an unread dot when it isn't shown). Ids only, never text. */
-export type { SyncedChatEvent } from "@bean/host";
 
 export interface SyncedChatHandlerDeps {
   dbFile: string;

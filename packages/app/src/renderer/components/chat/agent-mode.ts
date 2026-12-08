@@ -25,6 +25,8 @@ export const AGENT_FINAL_CHARS = 4000;
 /** An agent's final as memory extraction's (non-citable) context. */
 const MEMORY_FINAL_CHARS = 1000;
 export const TAIL_LINES = 30;
+/** Heads a spun-off task chat's gathered context in an agent handoff (#1329). */
+export const TASK_BACKGROUND = "(Background Bean gathered from my main chat when this task chat opened — context only, not a request.)";
 
 type ChatStatus = "idle" | "working" | "done" | "error";
 /** Who the chat header shows (#794): Bean while Bean's own turn runs, else the open live session's
@@ -264,7 +266,9 @@ export function cardItemRecord(it: ChatItem): string | undefined {
 /** What the renderer offers main for the opening turn's handoff (main keeps the tail). Bean-mode
  * image and PDF bytes never reach an agent — the turn says one was there. */
 export function handoffItems(items: ChatItem[]): HandoffItem[] {
-  return items.flatMap((it): HandoffItem[] => {
+  return items.flatMap((it, i): HandoffItem[] => {
+    // A task chat's gathered context (#1329) leads it: background, framed so it reads as no ask.
+    if (it.kind === "summary") return i === 0 ? [{ role: "user", text: `${TASK_BACKGROUND}\n${it.text}` }] : [];
     if (it.kind === "user") {
       const marks = [...(it.images?.length ? [IMAGE_NOT_HANDED] : []), ...(it.pdf ? [pdfNotHanded(it.pdf.name)] : [])];
       // A quoted turn keeps its referent: the handoff tail may not reach the quoted message.
@@ -273,6 +277,13 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
     if (it.kind !== "reply" || it.streaming) return [];
     return [{ role: "reply", text: it.text, ...(isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];
   });
+}
+
+/** A live session's opening handoff: handoffItems, with a task chat's leading background moved to the
+ * newest slot — the host keeps only the newest HANDOFF_ITEMS, which would otherwise drop it first. */
+export function liveHandoff(items: ChatItem[]): HandoffItem[] {
+  const h = handoffItems(items);
+  return items[0]?.kind === "summary" && h.length > 1 ? [...h.slice(1), h[0]!] : h;
 }
 
 /** Continue in Discord's excerpt (#1189): the owner's last ask and the last finished reply —

@@ -20,6 +20,9 @@ export const IMAGE_PLACEHOLDER = "[image attached]";
 export const pdfPlaceholder = (name: string): string => `[PDF attached: ${name}]`;
 const PDF_PLACEHOLDER_RE = /\[PDF attached: ([^\]\n]+)\]$/;
 const TITLE_MAX = 60;
+// Renderer copy of core's HOME_THREAD_ID (node-free bundle rule; chat-thread test keeps it in step).
+export const HOME_THREAD_ID = "4b33a5fb-dfbf-241c-ba3c-4b234da5abbf";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const cap = (s: string): string => (s.length > THREAD_TEXT_MAX ? `${s.slice(0, THREAD_TEXT_MAX)}…` : s);
 // A live agent's display is its progress prose ending in the final answer: keep the end.
@@ -117,6 +120,10 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       return it.surface === "discord" && typeof it.conversationId === "string" && it.conversationId && typeof it.title === "string"
         ? { kind: "continued", id: it.id, surface: "discord", conversationId: it.conversationId.slice(0, 200), title: it.title.slice(0, 100) }
         : undefined;
+    case "task-link": // known fields only; never a pointer to Home itself
+      return typeof it.threadId === "string" && UUID.test(it.threadId) && it.threadId.toLowerCase() !== HOME_THREAD_ID && typeof it.title === "string"
+        ? { kind: "task-link", id: it.id, threadId: it.threadId, title: it.title.slice(0, 100) }
+        : undefined;
     case "post": // known fields only, like `continued`: sprout output never brings extra keys back
       return typeof it.postId === "string" && typeof it.sprout === "string" && typeof it.at === "string" && typeof it.text === "string"
         ? {
@@ -209,7 +216,7 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
     : []));
 }
 
-const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "status", "memory", "forgot", "continued", "post", "summary", "dm"]);
+const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —
@@ -244,6 +251,11 @@ export function restoredPdf(items: readonly ChatItem[]): string | undefined {
   }
   return undefined;
 }
+
+/** A task chat's context brief (#1329) as its rolling summary: at index 0, so it never hides a turn
+ * sent while it was gathered — and dropped when the chat already has a summary (compaction's is newer). */
+export const withBootstrapSummary = (items: ChatItem[], brief: string): ChatItem[] =>
+  !brief.trim() || items.some((it) => it.kind === "summary") ? items : [{ kind: "summary", id: newId(), text: brief }, ...items];
 
 /** The Discord thread this chat continues in, if it was continued (the chat is then read-only). */
 export const continuedTo = (items: readonly ChatItem[]): Extract<ChatItem, { kind: "continued" }> | undefined =>

@@ -67,6 +67,7 @@ export * from "./chatops/catalog.js";
 export * from "./chatops/transcript.js";
 export * from "./chatops/compact.js";
 export * from "./translate.js";
+export * from "./task-context.js";
 export * from "./chatops/thread-title.js";
 export * from "./chatops/proposals.js";
 export * from "./chatops/note-proposals.js";
