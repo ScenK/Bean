@@ -13,7 +13,7 @@ import {
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle } from "./chat-thread.js";
+import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { withSaveAck } from "./ChatSidebar.js";
@@ -24,7 +24,7 @@ import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/c
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TurnSource,
+  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, SproutEvent, SproutPush } from "@bean/host";
@@ -221,6 +221,13 @@ export function leaveTitle(t: ChatTasks): string | undefined {
 /** A prompt pushed from outside the chat window: Notes' Continue in chat, a Dashboard ask, a Plan run. */
 export interface ChatPrompt { prompt: string; label: string; noteSlug?: string; here?: boolean }
 
+/** Home's Open as task (#1329): the quote the new task chat stages, the persona name its status row
+ * says, and the context gather Home started (on Home's mount). */
+export interface SpinOff { quote: ChatQuote; name: string; gather: Promise<TaskContext> }
+/** A gather that hasn't answered by then is given up on: the quote goes along without it. */
+export const GATHER_TIMEOUT_MS = 60_000;
+const TASK_TITLE_MAX = 80; // core DESKTOP_CHAT_TITLE_MAX
+
 /** What the window shell (ChatWindow) routes to a mounted chat: the preload's `on*` bridges can't
  * unsubscribe, so the shell registers them once and calls the chat an event is tagged with (or the
  * shown one). */
@@ -267,6 +274,10 @@ export interface ChatSessionApi {
   toggleTerminal: () => void;
   /** A terminal tab shortcut while this chat is shown. */
   terminalShortcut: (s: TabShortcut) => void;
+  /** Home (#1329): a task chat it spun off saved for the first time — its pointer row goes in. */
+  taskLinked: (threadId: string, title: string) => void;
+  /** Home: a task chat it spun off was discarded unsent — no pointer. */
+  taskDropped: () => void;
 }
 
 export interface ChatSessionProps {
@@ -315,12 +326,21 @@ export interface ChatSessionProps {
   discordBot: boolean;
   /** Show a Discord thread's synced view (after Continue in Discord, or Open thread). */
   onOpenSynced: (conversationId: string) => void;
+  /** This new task chat was spun off Home (#1329). */
+  spinOff?: SpinOff;
+  /** Home's Open as task: the shell opens the task chat and calls `start` (the gather); false = refused. */
+  onSpinOff?: (s: { quote: ChatQuote; name: string; start: () => Promise<TaskContext> }) => boolean;
+  /** A spun-off chat's first landed save: its thread id and stored title. */
+  onFirstSave?: (threadId: string, title: string) => void;
+  /** Show a desktop thread, as a sidebar pick would (Home's task-link rows). */
+  onOpenThread?: (threadId: string) => void;
 }
 
 /** One chat inside the chat window. A switch evicts it — final save, close-time memory, release —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
 export function ChatSession({
   mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, onOpenSynced,
+  spinOff, onSpinOff, onFirstSave, onOpenThread,
 }: ChatSessionProps) {
   const [items, setItems] = useState<ChatItem[]>([]);
   // A rolling summary (#975) is model history only: the panel (and so Find and its rows) never sees it.
@@ -385,6 +405,12 @@ export function ChatSession({
   const savedRef = useRef<string | undefined>(undefined);
   // The conversation the last landed save held (conversationKeys): a save adding to it touches the thread.
   const savedKeysRef = useRef(new Set<string>());
+  // A spun-off task chat (#1329): its first landed save links it from Home; the gathered title, if
+  // it arrived before the first send, names the thread.
+  const firstSavedRef = useRef(false);
+  const spinTitleRef = useRef<string | undefined>(undefined);
+  // Home: task chats spun off it that haven't saved or been discarded yet — Home stays mounted for them.
+  const spinsRef = useRef(0);
   // Home (#960): its posts arrive with the restore and are appended only while this chat is
   // shown; `undrained` = appended post ids not yet confirmed drained by a landed save.
   const homeRef = useRef(false);
@@ -600,6 +626,7 @@ export function ChatSession({
         for (const id of drained) undrainedRef.current.delete(id);
         if (ack && turns) ackKeys(turns.map((x) => x.key));
         if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
+        if (ack && spinOff && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(ack.id, ack.title); }
         return true;
       }, (err: unknown) => {
         if (savedRef.current === snap) savedRef.current = undefined;
@@ -851,6 +878,43 @@ export function ChatSession({
   };
   useEffect(() => { if (prompt) runPrompt(prompt); }, []);
   useEffect(() => { if (startIncognito) toggleIncognito(); }, []);
+
+  // A task chat spun off Home (#1329): the gather runs on Home's mount while this chat is already usable.
+  // Its brief becomes this chat's opening summary (index 0, never hiding a turn sent meanwhile); a
+  // failure or timeout leaves the quote to carry the topic alone.
+  useEffect(() => {
+    if (!spinOff) return;
+    const row = newId();
+    addStatus(`Gathering context from your chat with ${spinOff.name}…`, "info", undefined, row);
+    const settle = (patch: { text: string; tone: "info" | "done"; details?: string[] }, brief?: string): void => setItems((prev) => {
+      const next = prev.map((it) => (it.id === row && it.kind === "status" ? { ...it, ...patch } : it));
+      return brief ? withBootstrapSummary(next, brief) : next;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), GATHER_TIMEOUT_MS); });
+    Promise.race([spinOff.gather, timeout]).then((ctx) => {
+      if (goneRef.current) return;
+      const brief = typeof ctx?.brief === "string" ? ctx.brief.trim() : "";
+      if (!brief) throw new Error("no brief");
+      const title = typeof ctx.title === "string" ? ctx.title.replace(/\s+/g, " ").trim().slice(0, TASK_TITLE_MAX) : "";
+      if (title) spinTitleRef.current = title;
+      settle({ text: `Brought context from your chat with ${spinOff.name}`, tone: "done", details: [brief] }, brief);
+    }).catch(() => {
+      if (!goneRef.current) settle({ text: "Couldn't gather context — your quote goes along.", tone: "info" });
+    }).finally(() => clearTimeout(timer));
+  }, []);
+
+  // Home's Open as task (#1329): counted before the shell switches, so this Home stays mounted until
+  // the task chat links back or is discarded. The anchor is the quote as Home staged it.
+  const openAsTask = (q: ChatQuote): boolean => {
+    if (!onSpinOff || !homeRef.current) return false;
+    const from = q.from === "seed" ? "a Seed Bean is keeping an eye on" : q.from === "user" ? "the user" : agentLabel(q.from, beanNameRef.current);
+    const anchor = { from, text: q.text, ...(q.excerpt ? { excerpt: q.excerpt } : {}) };
+    spinsRef.current += 1;
+    const ok = onSpinOff({ quote: { ...q, id: "" }, name: beanNameRef.current, start: () => window.bean.chatGatherContext(anchor, mountId) });
+    if (!ok) spinsRef.current -= 1;
+    return ok;
+  };
 
   const sendMessage = async (
     text: string, display?: string, queueIfBusy = false, images?: ImageAttachment[], source: TurnSource = "typed",
@@ -1201,7 +1265,7 @@ export function ChatSession({
     if (continuedTo(itemsRef.current)) return; // read-only: it lives in Discord now
     typedSinceLoadRef.current = true;
     if (!threadRef.current && !unsavableRef.current) {
-      threadRef.current = { id: crypto.randomUUID(), title: threadTitle(raw) };
+      threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
       onActive(threadRef.current.id);
     }
     let text = raw;
@@ -1834,7 +1898,7 @@ export function ChatSession({
   const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || busyRef.current || queuedSendsRef.current.length > 0 || liveRef.current !== undefined
     || continuingRef.current !== undefined
-    || shellRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
+    || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
     || hasRunningSprouts(itemsRef.current);
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
@@ -2025,6 +2089,12 @@ export function ChatSession({
     sweep,
     toggleTerminal,
     terminalShortcut: (sc) => terminalShortcutRef.current?.(sc),
+    taskLinked: (threadId, title) => {
+      spinsRef.current = Math.max(0, spinsRef.current - 1);
+      flushRef.current = true;
+      setItems((prev) => [...prev, { kind: "task-link", id: newId(), threadId, title }]);
+    },
+    taskDropped: () => { spinsRef.current = Math.max(0, spinsRef.current - 1); },
   });
   useLayoutEffect(() => () => { goneRef.current = true; sessions.delete(mountId); }, []);
 
@@ -2190,6 +2260,9 @@ export function ChatSession({
         )}
         continued={continued ? { title: continued.title } : undefined}
         onOpenContinued={continued ? () => onOpenSynced(continued.conversationId) : undefined}
+        onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
+        initialQuote={spinOff?.quote}
+        onOpenTask={onOpenThread}
         onMemoryUndo={(id) => void undoMemory(id)}
         onForgetUndo={(id) => void undoForget(id)}
       />

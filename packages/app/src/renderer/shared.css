@@ -4211,6 +4211,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 }
 .bean-quote-draft-body { flex: 1; }
 .bean-quote-draft-label { flex: none; color: var(--bean-text-dim); }
+.bean-quote-draft-task { flex: none; white-space: nowrap; font-size: 12px; }
+.bean-quote-draft-task:disabled { opacity: 0.5; cursor: default; }
 .bean-quote-draft-close {
   flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
   background: none; color: var(--bean-text-dim); font-size: 10px; cursor: pointer;

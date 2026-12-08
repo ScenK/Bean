@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { ChatSession, commandList, type ChatPrompt, type ChatSessionApi, type ChatTasks } from "./ChatSession.js";
+import { ChatSession, commandList, type ChatPrompt, type ChatSessionApi, type ChatTasks, type SpinOff } from "./ChatSession.js";
+import type { ChatQuote } from "../../shared/chat-types.js";
+import type { TaskContext } from "@bean/core";
 import { ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY } from "./ChatSidebar.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
@@ -61,7 +63,7 @@ export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
  * event's mount id (or to the shown chat), along with the one-time pulled data. */
 export function ChatWindow() {
   const sessions = useRef(new Map<string, ChatSessionApi>()).current;
-  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true }>>(() => [{ mountId: crypto.randomUUID() }]);
+  const [mounts, setMounts] = useState<Array<{ mountId: string; restoreId?: string; prompt?: ChatPrompt; incognito?: true; spinOff?: SpinOff }>>(() => [{ mountId: crypto.randomUUID() }]);
   const [shown, setShownState] = useState(() => mounts[0]!.mountId);
   const shownRef = useRef(shown);
   const setShown = (id: string): void => { shownRef.current = id; setShownState(id); };
@@ -189,6 +191,26 @@ export function ChatWindow() {
     pendingDropRef.current = u;
     api.open("task");
   };
+  // Home's Open as task (#1329): a fresh task chat with the quote staged, its context gathered from
+  // Home's mount meanwhile. `spinsRef` = task chat mount → the Home mount it links back to, until its
+  // first save lands (the pointer row) or it's dropped unsent (none). Home stays mounted until then.
+  const pendingSpinRef = useRef<{ quote: ChatQuote; name: string; start: () => Promise<TaskContext>; home: string } | undefined>(undefined);
+  const spinsRef = useRef(new Map<string, string>());
+  const spinOff = (from: string, s: { quote: ChatQuote; name: string; start: () => Promise<TaskContext> }): boolean => {
+    const api = sessions.get(from);
+    if (!api || from !== shownRef.current) return false;
+    if (api.switching()) { api.error("Bean is still switching chats — try again in a moment."); return false; }
+    pendingPromptRef.current = undefined;
+    pendingDropRef.current = undefined;
+    pendingSpinRef.current = { ...s, home: from };
+    setSyncedShown(undefined);
+    api.open("task");
+    // Home always keeps itself mounted for a spin (its pending link is work), so the switch ran now;
+    // one that didn't leaves nothing behind for a later task chat to pick up.
+    const taken = pendingSpinRef.current === undefined;
+    pendingSpinRef.current = undefined;
+    return taken;
+  };
   const runPushedPrompt = (pushed: ChatPrompt): void => {
     // A Discord/Teams chat on screen can't take it: the desktop chat under it isn't "current", so
     // Add to current chat falls back to Continue in chat's rule.
@@ -315,6 +337,8 @@ export function ChatWindow() {
     const thread = sessions.get(mountId)?.threadId();
     if (thread !== undefined) evictedRef.current.set(mountId, thread);
     if (draftSlotRef.current?.mountId === mountId) setDraftSlot(undefined);
+    const home = spinsRef.current.get(mountId);
+    if (home !== undefined) { spinsRef.current.delete(mountId); sessions.get(home)?.taskDropped(); } // left unsent
     setMounts((prev) => prev.filter((m) => m.mountId !== mountId));
     setWorking(({ [mountId]: _, ...rest }) => rest);
     setLive(({ [mountId]: _, ...rest }) => rest);
@@ -341,12 +365,17 @@ export function ChatWindow() {
     const restore = overlay || held || ["new", "task", "incognito", "draft"].includes(target) ? undefined : target;
     const prompt = target === "task" ? pendingPromptRef.current : undefined;
     pendingPromptRef.current = undefined;
+    const spin = target === "task" ? pendingSpinRef.current : undefined;
+    pendingSpinRef.current = undefined;
     if (target === "task" && pendingDropRef.current !== undefined) setDroppedUrl(pendingDropRef.current);
     pendingDropRef.current = undefined;
     const next = held?.mountId ?? crypto.randomUUID();
+    const spun: SpinOff | undefined = spin && { quote: spin.quote, name: spin.name, gather: spin.start() };
+    if (spin) spinsRef.current.set(next, spin.home);
     if (!held) {
       setMounts((prev) => [...prev, {
         mountId: next, ...(restore !== undefined ? { restoreId: restore } : target === "incognito" ? { incognito: true as const } : { prompt }),
+        ...(spun ? { spinOff: spun } : {}),
       }]);
     }
     setShown(next);
@@ -508,13 +537,22 @@ export function ChatWindow() {
           onRenameGroup={renameGroup}
         />
       ) : null}
-      {mounts.map(({ mountId, restoreId, prompt, incognito }) => (
+      {mounts.map(({ mountId, restoreId, prompt, incognito, spinOff: spun }) => (
         <ChatSession
           key={mountId}
           mountId={mountId}
           restoreId={restoreId}
           prompt={prompt}
           startIncognito={incognito === true}
+          spinOff={spun}
+          onSpinOff={(s) => spinOff(mountId, s)}
+          onFirstSave={(threadId, title) => {
+            const home = spinsRef.current.get(mountId);
+            if (home === undefined) return;
+            spinsRef.current.delete(mountId);
+            sessions.get(home)?.taskLinked(threadId, title);
+          }}
+          onOpenThread={(id) => openThreadRef.current(id)}
           sessions={sessions}
           hidden={mountId !== shown || syncedListing !== undefined}
           homePending={homePending}
