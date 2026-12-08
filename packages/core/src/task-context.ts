@@ -70,7 +70,13 @@ export async function gatherTaskContext(a: {
 
 /** The model's `{ brief, title? }`, capped; a reply that isn't that JSON is taken as the brief. */
 export function parseTaskContext(raw: string): TaskContext {
-  const body = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
+  const trimmed = raw.trim();
+  let body = trimmed;
+  // Linear unwrap of a ```/```json fence (a regex here backtracked quadratically on an unclosed fence).
+  if (trimmed.length >= 6 && trimmed.startsWith("```") && trimmed.endsWith("```")) {
+    const inner = trimmed.slice(3, -3);
+    body = (inner.startsWith("json") ? inner.slice(4) : inner).trim();
+  }
   let brief = body;
   let title: unknown;
   try {
