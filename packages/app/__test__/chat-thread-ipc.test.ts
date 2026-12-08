@@ -35,6 +35,15 @@ describe("buildChatThreadHandlers", () => {
     expect(JSON.parse(row()!.itemsJson)).toHaveLength(1);
   });
 
+  it("a save with touch false stores the items but keeps updatedAt; absent touch moves it", async () => {
+    const { handlers, row } = setup();
+    const first = handlers.save("a", save())!.updatedAt;
+    await new Promise((r) => setTimeout(r, 5));
+    expect(handlers.save("a", { ...save([{ kind: "status", id: "item-2", text: "ended", tone: "info" }]), touch: false })!.updatedAt).toBe(first);
+    expect(JSON.parse(row()!.itemsJson)[0]).toMatchObject({ text: "ended" });
+    expect(handlers.save("a", save([{ kind: "user", id: "item-3", text: "hey" }]))!.updatedAt).not.toBe(first);
+  });
+
   it("a rename sticks: a later save carrying the old title stores and acks the renamed one", () => {
     const { handlers, row } = setup();
     handlers.save("a", save());

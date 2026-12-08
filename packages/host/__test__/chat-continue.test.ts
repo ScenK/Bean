@@ -29,7 +29,7 @@ function setup() {
     busy: (id: string) => busy.has(id),
   };
   const threads = buildChatThreadHandlers({
-    dbFile: "x", saveDesktopChat: () => "t", getDesktopChat: () => undefined, deleteDesktopChat: () => {},
+    dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
     renameDesktopChatGroup: () => [], listDesktopChats: () => [],
   });

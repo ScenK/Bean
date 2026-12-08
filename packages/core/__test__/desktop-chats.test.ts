@@ -28,14 +28,14 @@ const day = (d: number): Date => new Date(Date.UTC(2026, 9, d));
 
 test("the first save stores the trimmed, capped title and returns it", () => {
   const file = tmpDb();
-  expect(saveDesktopChat(file, { id: A, title: `  ${"x".repeat(100)}  `, itemsJson: "[]" }, day(1))).toBe("x".repeat(80));
+  expect(saveDesktopChat(file, { id: A, title: `  ${"x".repeat(100)}  `, itemsJson: "[]" }, day(1)).title).toBe("x".repeat(80));
   expect(getDesktopChat(file, A)?.title).toBe("x".repeat(80));
 });
 
 test("upsert keeps created_at and title, updates the rest, and returns the stored title", () => {
   const file = tmpDb();
   saveDesktopChat(file, { id: A, title: "first", itemsJson: "[1]" }, day(1));
-  expect(saveDesktopChat(file, { id: A, title: "second", itemsJson: "[1,2]", noteSlug: "n1" }, day(2))).toBe("first");
+  expect(saveDesktopChat(file, { id: A, title: "second", itemsJson: "[1,2]", noteSlug: "n1" }, day(2)).title).toBe("first");
   expect(getDesktopChat(file, A)).toEqual({
     id: A,
     title: "first",
@@ -44,6 +44,14 @@ test("upsert keeps created_at and title, updates the rest, and returns the store
     itemsJson: "[1,2]",
     noteSlug: "n1",
   });
+});
+
+test("a save without touch keeps updated_at (the sidebar spot); the first save always sets it", () => {
+  const file = tmpDb();
+  expect(saveDesktopChat(file, { id: A, title: "t", itemsJson: "[]" }, day(1), false).updatedAt).toBe(day(1).toISOString());
+  expect(saveDesktopChat(file, { id: A, title: "t", itemsJson: "[1]" }, day(2), false).updatedAt).toBe(day(1).toISOString());
+  expect(getDesktopChat(file, A)?.itemsJson).toBe("[1]");
+  expect(saveDesktopChat(file, { id: A, title: "t", itemsJson: "[1,2]" }, day(3)).updatedAt).toBe(day(3).toISOString());
 });
 
 test("lists newest first without the transcript", () => {
@@ -164,7 +172,7 @@ test("a rename sticks through later saves and leaves updated_at and starred alon
   starDesktopChat(file, A, true, day(2));
   expect(renameDesktopChat(file, A, `  New\n\t ${"y".repeat(100)}  `)).toBe(`New ${"y".repeat(76)}`);
   expect(listDesktopChats(file, day(3))).toEqual([{ id: A, title: `New ${"y".repeat(76)}`, updatedAt: day(1).toISOString(), agents: [], starred: true, groupName: null }]);
-  expect(saveDesktopChat(file, { id: A, title: "old", itemsJson: "[1]" }, day(4))).toBe(`New ${"y".repeat(76)}`);
+  expect(saveDesktopChat(file, { id: A, title: "old", itemsJson: "[1]" }, day(4)).title).toBe(`New ${"y".repeat(76)}`);
   expect(getDesktopChat(file, A)?.title).toBe(`New ${"y".repeat(76)}`);
 });
 

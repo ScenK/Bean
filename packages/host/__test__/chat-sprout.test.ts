@@ -14,7 +14,7 @@ function setup() {
   const saved = new Map<string, string>();
   const threads = buildChatThreadHandlers({
     dbFile: "x",
-    saveDesktopChat: (_f, c) => { saved.set(c.id, c.itemsJson); return c.title; },
+    saveDesktopChat: (_f, c) => { saved.set(c.id, c.itemsJson); return { title: c.title, updatedAt: "" }; },
     getDesktopChat: (_f, id) => (saved.has(id) ? { id, title: "t", itemsJson: saved.get(id)!, noteSlug: null } as never : undefined),
     deleteDesktopChat: (_f, id) => { saved.delete(id); },
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],

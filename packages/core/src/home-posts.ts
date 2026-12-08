@@ -129,15 +129,15 @@ export function markHomePostsDrained(file: string, ids: readonly string[], now: 
 
 /** Saves a Home transcript and marks the posts it now holds drained, in one transaction: a failed
  * save leaves them pending, and a crash can't drain a post the transcript doesn't hold. Returns the
- * stored title. `mainLog` (after the cutover, #997): each drained post is also appended to the main
+ * stored title and `updated_at`. `mainLog` (after the cutover, #997): each drained post is also appended to the main
  * conversation's log, keyed by its id — a re-run drain appends it once. */
 export function saveDesktopChatDraining(
   file: string, chat: DesktopChatInput, drained: readonly string[], now: Date = new Date(), opts: { mainLog?: boolean } = {},
-): string {
+): { title: string; updatedAt: string } {
   const db = openDb(file);
   db.exec("BEGIN IMMEDIATE");
   try {
-    const title = saveDesktopChat(file, chat, now);
+    const saved = saveDesktopChat(file, chat, now);
     // Only posts this save drains: a replayed drain must not re-add one compaction already folded away.
     const get = db.prepare("SELECT sprout, body, kind FROM home_posts WHERE id = ? AND drained_at IS NULL");
     const fresh = opts.mainLog ? drained.flatMap((id) => {
@@ -149,7 +149,7 @@ export function saveDesktopChatDraining(
       insertTurn(db, MAIN_CONVERSATION_ID, homePostTurn(p.kind === "pulse" ? "pulse" : "sprout", p.sprout, p.body), { surface: "desktop", turnKey: postTurnKey(p.id) });
     }
     db.exec("COMMIT");
-    return title;
+    return saved;
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;

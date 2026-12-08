@@ -44,21 +44,24 @@ export const HOME_THREAD_ID = ((h) => `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.sl
   createHash("sha256").update("bean:home").digest("hex"));
 
 /** Upserts a thread: `created_at` and `title` are kept from the first save (a rename is the only
- * later writer of `title`), `updated_at` is `now`. Returns the stored title. Throws on a non-UUID id
- * or a transcript over DESKTOP_CHAT_MAX_BYTES. */
-export function saveDesktopChat(file: string, chat: DesktopChatInput, now: Date = new Date()): string {
+ * later writer of `title`). `updated_at` (the sidebar order) moves to `now` only with `touch` — the
+ * shell passes false when nothing conversational changed (an End or Stop row, a card settling).
+ * Returns the stored title and `updated_at`. Throws on a non-UUID id or a transcript over
+ * DESKTOP_CHAT_MAX_BYTES. */
+export function saveDesktopChat(file: string, chat: DesktopChatInput, now: Date = new Date(), touch = true): { title: string; updatedAt: string } {
   if (!UUID.test(chat.id)) throw new Error("desktop chat id must be a UUID");
   if (Buffer.byteLength(chat.itemsJson, "utf8") > DESKTOP_CHAT_MAX_BYTES) throw new Error("desktop chat is too large to save");
   const at = now.toISOString();
   const row = openDb(file)
     .prepare(
       `INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json, note_slug) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at,
+       ON CONFLICT(id) DO UPDATE SET
+         updated_at = CASE WHEN ? THEN excluded.updated_at ELSE desktop_chats.updated_at END,
          items_json = excluded.items_json, note_slug = excluded.note_slug
-       RETURNING title`,
+       RETURNING title, updated_at`,
     )
-    .get(chat.id, chat.title.trim().slice(0, DESKTOP_CHAT_TITLE_MAX), at, at, chat.itemsJson, chat.noteSlug ?? null);
-  return row!.title as string;
+    .get(chat.id, chat.title.trim().slice(0, DESKTOP_CHAT_TITLE_MAX), at, at, chat.itemsJson, chat.noteSlug ?? null, touch ? 1 : 0);
+  return { title: row!.title as string, updatedAt: row!.updated_at as string };
 }
 
 /** The one name rule for thread titles and group names: collapsed to one line, trimmed, capped at

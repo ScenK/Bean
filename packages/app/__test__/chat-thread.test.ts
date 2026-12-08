@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { IMAGE_PLACEHOLDER, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
+import { IMAGE_PLACEHOLDER, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
 import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
 import { canContinueLive, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import { newId, type ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -457,5 +457,23 @@ describe("time dividers (#977)", () => {
     const items: ChatItem[] = [{ kind: "user", id: "u", text: "back", source: "typed", marker: "[— m —]", at: iso(0) }];
     expect(chatTurns(items)[0]!.content).toBe("[— m —]\nback");
     expect(chatTurns(items, { memory: true })[0]!.content).toBe("back");
+  });
+});
+
+describe("conversationKeys", () => {
+  it("counts sent messages and finished replies, not loopbacks, interrupted or streaming replies, End rows or cards", () => {
+    const items: ChatItem[] = [
+      { kind: "user", id: "u1", text: "hi", source: "typed" },
+      { kind: "user", id: "u2", text: "agent ask", source: "live" },
+      { kind: "user", id: "u3", text: "restored" },
+      { kind: "user", id: "l1", text: "delegate done", source: "loopback" },
+      { kind: "reply", id: "r1", text: "hello" },
+      { kind: "reply", id: "r2", text: "", display: "agent said", agent: "claude", footer: "— turn done (1.0s)" },
+      { kind: "reply", id: "r3", text: "partial", agent: "claude", footer: "— turn interrupted" },
+      { kind: "reply", id: "r4", text: "", display: "streaming", agent: "claude", streaming: true },
+      { kind: "status", id: "s1", text: "Claude Code ended (1 turn)", tone: "info" },
+      { kind: "proposal", id: "p1", run, state: "pending" },
+    ];
+    expect([...conversationKeys(normalizeForSave(items))].sort()).toEqual(["r:r1", "r:r2", "u:u1", "u:u2", "u:u3"]);
   });
 });

@@ -97,7 +97,7 @@ describe("Home thread (#960, #976)", () => {
     expect(() => saveDesktopChatDraining(file, { id: home, title: "Home", itemsJson: "x".repeat(DESKTOP_CHAT_MAX_BYTES + 1) }, ["p0"], at(2)()))
       .toThrow(/too large/);
     expect(listPendingHomePosts(file, at(2)).map((p) => p.id)).toEqual(["p0", "p1"]);
-    expect(saveDesktopChatDraining(file, { id: home, title: "Home", itemsJson: "[]" }, ["p0"], at(3)())).toBe("Home");
+    expect(saveDesktopChatDraining(file, { id: home, title: "Home", itemsJson: "[]" }, ["p0"], at(3)()).title).toBe("Home");
     expect(getDesktopChat(file, home)).toBeDefined();
     expect(listPendingHomePosts(file, at(3)).map((p) => p.id)).toEqual(["p1"]);
   });
