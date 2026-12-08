@@ -36,6 +36,7 @@ import {
 } from "./handlers.js";
 import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
 import { buildMemoryHandlers } from "./memory.js";
+import { buildTranslate } from "./translate.js";
 import { startMemoryDigest } from "./memory-digest.js";
 import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
@@ -760,6 +761,8 @@ export async function createHost(deps: HostDeps) {
     dismissTask: taskStatus.dismiss,
     /** Today's pending Home posts (#961): a remote shell's bubble and dot poll this. */
     homePending: (): number => countPendingHomePosts(db),
+    /** A chat bubble's in-place Translate (#1322): stateless text in, text out. */
+    translate: buildTranslate(runtime),
     /** A chat's live-session project (mount key) — what a relative Cmd+click path resolves against. */
     liveProjectOf: liveTasks.projectOf,
   };

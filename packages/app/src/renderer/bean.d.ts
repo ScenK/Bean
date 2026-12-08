@@ -102,6 +102,8 @@ declare global {
       openChatHome(): void;
       /** How many Home posts are pending (the job feed keeps it current after this first read). */
       homePending(): Promise<number>;
+      /** A message translated Chinese ↔ English on Bean's model (#1321); rejects over 20,000 chars. */
+      translate(text: string): Promise<string>;
       onChatShowHome(cb: () => void): void;
       /** Whether this (just opened) chat window should start on Home; consumed by the call. */
       getPendingChatHome(): Promise<boolean>;

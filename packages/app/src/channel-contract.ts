@@ -149,6 +149,7 @@ export const CHANNEL_CONTRACT = {
   openChatMount: shell,
   showChatMount: shell,
   homePending: core(),
+  translate: core(str),
   openChatHome: shell,
   chatShowHome: shell,
   getPendingChatHome: shell,

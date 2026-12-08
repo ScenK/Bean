@@ -132,6 +132,8 @@ export const IPC = {
   // Home (#961): the pending count (a remote shell polls it), and "open the chat window on Home"
   // (bubble, avatar, notification) — pushed to an open window, pulled by one still mounting.
   homePending: "bean:home-pending",
+  // A chat bubble's in-place Translate (#1321): stateless, so remote shells reach it too.
+  translate: "bean:translate",
   openChatHome: "bean:open-chat-home",
   chatShowHome: "bean:chat-show-home",
   getPendingChatHome: "bean:get-pending-chat-home",
