@@ -56,9 +56,6 @@ export const homeSubLabel = (v: SeedsView): string => {
   return n > 0 ? `Watching ${n} seed${n === 1 ? "" : "s"}` : "Superagent";
 };
 
-/** Discuss: the editable reference the Home composer is prefilled with. */
-export const discussText = (seed: MindItem): string => `About "${seed.text}": `;
-
 /** Seeds the pulse crossed off from the owner's reply (done, and its last write was the pulse's) that
  * the popover hasn't shown yet — each is shown struck through once, with Undo. */
 export const replyCrossed = (items: readonly MindItem[], seen: ReadonlySet<string>): MindItem[] =>

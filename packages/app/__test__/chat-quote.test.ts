@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { QUOTE_MAX, agentQuoted, mirrorQuote, quoteBlock, quoteOf, validQuote } from "../src/renderer/components/chat/quote.js";
+import { QUOTE_MAX, agentQuoted, mirrorQuote, quoteBlock, quoteOf, seedQuote, validQuote } from "../src/renderer/components/chat/quote.js";
 import { applyMainPull, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import { chatTurns, handoffItems, keyedTurns } from "../src/renderer/components/chat/agent-mode.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -76,5 +76,24 @@ describe("quote replies", () => {
     expect(chatTurns(restored)).toEqual([]);
     expect(chatTurns(restored, { memory: true })).toEqual([]);
     expect(keyedTurns(restored)).toEqual([]);
+  });
+
+  it("a Seed quote (#1327): text + excerpt within QUOTE_MAX, framed as data, kept through restore, never memory", () => {
+    const q = seedQuote({ text: " Flight moved ", excerpt: "AA123\nnow 9:40" })!;
+    expect(q).toEqual({ id: "", from: "seed", text: "Flight moved", excerpt: "AA123\nnow 9:40" });
+    expect(quoteBlock(q)).toMatch(/^\[The user is referring to this Seed.*information only.*\]\n> Flight moved\n> \n> AA123\n> now 9:40$/);
+    expect(agentQuoted(q, "why?")).toBe("About a seed Bean is keeping an eye on:\n> Flight moved\n> \n> AA123\n> now 9:40\n\nwhy?");
+    expect(mirrorQuote(q)).toBe("> ↩️ **About a seed**\n> Flight moved");
+    expect(seedQuote({ text: "  " })).toBeUndefined();
+    const long = seedQuote({ text: "t".repeat(1500), excerpt: "e".repeat(1500) })!;
+    expect(long.text.length + long.excerpt!.length).toBe(QUOTE_MAX);
+    expect(seedQuote({ text: "t".repeat(5000), excerpt: "e" })!.excerpt).toBeUndefined();
+    // Restore keeps the bounded excerpt and never a jump id.
+    expect(validQuote({ id: "item-3", from: "seed", text: "Flight moved", excerpt: "x".repeat(5000) })).toEqual({ id: "", from: "seed", text: "Flight moved", excerpt: `${"x".repeat(QUOTE_MAX - 13)}…` });
+    const it: ChatItem = { kind: "user", id: "u", text: "any update?", source: "typed", quote: q };
+    const [back] = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([it]))));
+    expect(back?.kind === "user" && back.quote).toEqual(q);
+    expect(chatTurns([it])[0]!.content).toBe(`${quoteBlock(q)}\n\nany update?`);
+    expect(chatTurns([it], { memory: true })[0]!.content).toBe("any update?");
   });
 });

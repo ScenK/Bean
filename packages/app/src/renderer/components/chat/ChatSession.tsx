@@ -1897,13 +1897,16 @@ export function ChatSession({
     onSwitch(target, false);
   };
 
-  // Unsent: composer text, images staged or still reading, a PDF staged but not sent yet (#1197).
+  // Unsent: composer text, images staged or still reading, a PDF staged but not sent yet (#1197), a
+  // staged Reply/Seed quote (#1327).
   const stagedRef = useRef(0);
+  const quoteRef = useRef<ChatQuote | undefined>(undefined);
   const hasDraft = (): boolean => (composerRef.current?.value.trim() ?? "") !== "" || stagedRef.current > 0
-    || (pdfRef.current !== undefined && !pdfRef.current.sent);
+    || (pdfRef.current !== undefined && !pdfRef.current.sent) || quoteRef.current !== undefined;
   // + New task chat's one-line preview of a parked draft.
   const draftPreview = (): string => (composerRef.current?.value.trim().split("\n")[0] ?? "").slice(0, 80)
-    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? "📄 PDF" : "");
+    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? "📄 PDF" : "")
+    || (quoteRef.current ? `${quoteRef.current.from === "seed" ? "🌱" : "↩"} ${quoteRef.current.text.split("\n")[0]}`.slice(0, 80) : "");
   const holdsSlot = (): boolean => draftSlot() === mountId && !unsavableRef.current;
 
   // No thread, no transcript, no draft, no restore in flight: a pushed prompt or a drop can start here.
@@ -2099,6 +2102,7 @@ export function ChatSession({
         mountId={mountId}
         inputRef={composerRef}
         stagedRef={stagedRef}
+        quoteRef={quoteRef}
         terminalOpen={terminalOpen}
         onToggleTerminal={toggleTerminal}
         onTerminalOpen={setTerminalOpen}

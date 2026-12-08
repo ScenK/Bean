@@ -4193,7 +4193,7 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   padding: 0; border: 0; background: none; font: inherit;
   text-align: left; white-space: nowrap; cursor: pointer;
 }
-.bean-quote:disabled { cursor: default; }
+.bean-quote:disabled, .bean-quote-draft-body:disabled { cursor: default; }
 .bean-quote:focus-visible, .bean-quote-draft-body:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 2px; }
 /* Its own positioning box: a bubble without an action bar (a chat continued in Discord) has no other. */
 .bean-bubble:has(> .bean-quote) { position: relative; margin-top: 20px; }

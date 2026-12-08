@@ -132,15 +132,42 @@ describe("Home Seeds (#1159)", () => {
     }
   });
 
-  it("Discuss prefills the composer and sends nothing; a changed seed shows the host's message", async () => {
+  it("Discuss stages a Seed quote (#1327), never the typed text; Esc clears it; a changed seed shows the host's message", async () => {
+    list[0] = { ...list[0]!, excerpt: "AA123 now 9:40" };
     await openHome();
     await click(chip());
     await click(shownChat().querySelector(".bean-seed-body"));
     const ta = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
-    expect(ta.value).toBe('About "seed a": ');
+    expect(ta.value).toBe("");
     expect(document.activeElement).toBe(ta);
     expect(shownChat().querySelector(".bean-seeds-pop")).toBeNull();
     expect(bean.chat).not.toHaveBeenCalled();
+    const strip = shownChat().querySelector(".bean-quote-draft")!;
+    expect(strip.textContent).toContain("🌱 About a seed");
+    expect(strip.textContent).toContain("seed a");
+    const body = strip.querySelector<HTMLButtonElement>(".bean-quote-draft-body")!;
+    expect(body.disabled).toBe(true);
+    expect(body.hasAttribute("title")).toBe(false);
+
+    // Esc clears it, focus stays in the composer.
+    await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(shownChat().querySelector(".bean-quote-draft")).toBeNull();
+    expect(document.activeElement).toBe(ta);
+
+    // Sent: `message` is only the typed words; the seed and its evidence ride as the framed quote turn.
+    await click(chip());
+    await click(shownChat().querySelector(".bean-seed-body"));
+    ta.value = "any update?";
+    await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await flush();
+    const req = bean.chat!.mock.calls[0]![0] as { message: string; history: Array<{ content: string }>; delta?: Array<{ content: string; display?: string }> };
+    expect(req.message).toBe("any update?");
+    const framed = [...(req.delta ?? []), ...req.history].find((t) => t.content.includes("Seed"))!;
+    expect(framed.content.split("\n").slice(1)).toEqual(["> seed a", "> ", "> AA123 now 9:40"]);
+    if (req.delta) expect(req.delta.at(-1)!.display).toBe("> ↩️ **About a seed**\n> seed a");
+    const sent = shownChat().querySelector(".bean-quote")!;
+    expect(sent.textContent).toBe("About seed: 🌱 About a seedseed a");
+    expect((sent as HTMLButtonElement).disabled).toBe(true);
 
     bean.resolveSeed!.mockRejectedValueOnce(new Error("Error invoking remote method 'bean:resolve-seed': Error: That seed just changed — have another look."));
     await click(chip());

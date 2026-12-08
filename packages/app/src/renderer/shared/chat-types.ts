@@ -52,8 +52,9 @@ export type AgentId = "bean" | CliName;
 export type ReactionName = Exclude<ReactionEmoji, "alarm" | "shush">;
 
 /** The earlier message a user turn replies to: a snapshot (author + capped text), so it still reads
- * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't). */
-export interface ChatQuote { id: string; from: AgentId | "user"; text: string }
+ * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't).
+ * `from: "seed"` (#1327) = a Home Seed the user picked: `id` is always "", `excerpt` its evidence. */
+export interface ChatQuote { id: string; from: AgentId | "user" | "seed"; text: string; excerpt?: string }
 
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;

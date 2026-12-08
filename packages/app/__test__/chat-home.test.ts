@@ -103,6 +103,19 @@ describe("ChatWindow Home", () => {
     expect(composer().value).toBe("");
   });
 
+  // #1327: a staged quote with an empty composer is a draft — leaving keeps Home mounted, so it survives.
+  it("a staged quote alone keeps Home's draft across a switch", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await click(homeRow());
+    await click(shownChat().querySelector('.bean-post [aria-label="Reply to this message"]'));
+    expect(shownChat().querySelector(".bean-quote-draft")).not.toBeNull();
+    await click(root.querySelector(".bean-chat-sidebar-new"));
+    expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
+    await click(homeRow());
+    expect(shownChat().querySelector(".bean-quote-draft")?.textContent).toContain("PRs merged");
+  });
+
   it("opens Home from the pinned row: posts appear once as one block, drain with the save, and start no turn", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
