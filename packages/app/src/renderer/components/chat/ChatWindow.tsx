@@ -10,7 +10,7 @@ import { isSyncedKey, SyncedChat, syncedKey } from "./SyncedChat.js";
 import { isTerminalToggle, tabShortcut } from "./TerminalPane.js";
 import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
-import type { SyncedChatListing } from "../../../synced-chats.js";
+import type { SyncedChatListing } from "@bean/host";
 import type { CoreStatus } from "../../../channels.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { modKey } from "../../shared/mod-key.js";

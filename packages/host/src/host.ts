@@ -15,7 +15,7 @@ import {
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
-  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
+  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
@@ -36,6 +36,7 @@ import {
 } from "./handlers.js";
 import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
 import { buildDeskContinueHandler } from "./desk-continue.js";
+import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { buildTranslate } from "./translate.js";
 import { buildGatherContext } from "./task-context.js";
@@ -605,6 +606,16 @@ export async function createHost(deps: HostDeps) {
       deskContinue: (body) => bots.deskContinue("discord", body),
       handover: (owner, sessionId) => liveTasks.handover(owner, sessionId),
     }),
+    // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
+    synced: buildSyncedChatHandlers({
+      dbFile: db,
+      owners: () => loadChatopsOwners(dir),
+      listConversations: listChatopsConversations,
+      conversationTurns: chatopsConversationTurns,
+      liveIds: (surface) => bots.liveIds(surface),
+      deskTurn: (surface, id, text) => bots.deskTurn(surface, id, text),
+      deskResume: (surface, id) => bots.deskResume(surface, id),
+    }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,
     refuseStart,
@@ -789,7 +800,11 @@ export async function createHost(deps: HostDeps) {
       attachments.event("chatops", e);
     },
     onSynced: (e) => {
-      if (e.conversationId !== MAIN_CONVERSATION_ID) { deps.bots.onSynced(e); return; }
+      if (e.conversationId !== MAIN_CONVERSATION_ID) {
+        deps.bots.onSynced(e);
+        attachments.event("synced", e); // a remote shell's sidebar too (#1331)
+        return;
+      }
       const home = threads.holderOf(HOME_THREAD_ID);
       if (home !== undefined && threads.isMain(home)) push(home, "main", home);
     },
