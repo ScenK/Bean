@@ -21,6 +21,9 @@ export const REPLAY_LIMIT = 256;
 /** A host → shell message on the attachment. `seq` counts per chat (mount) from 1. */
 export type AttachmentMessage =
   | { type: "push"; mountId: string; seq: number; kind: MountPushKind; payload: unknown }
+  // A core-wide state change (#1330: a bot started/stopped): not per chat, so no seq or replay — the
+  // shell re-reads the state on every attach.
+  | { type: "event"; kind: "chatops"; payload: unknown }
   // Another attach took this core over; the shell shows "Take back" and doesn't reconnect on its own.
   | { type: "revoked" };
 
@@ -153,6 +156,8 @@ export function createAttachments(deps: AttachmentsDeps) {
     },
     /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
+    /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */
+    event: (kind: "chatops", payload: unknown): void => { current?.conn?.send({ type: "event", kind, payload }); },
     /** Wraps the host's push: a remote shell's chats get numbered, buffered events; everything else
      * goes to `local` unchanged. */
     push: (local: HostPush): HostPush => (mountId, kind, payload) => {

@@ -13,6 +13,7 @@ export * from "./config.js";
 export * from "./contract.js";
 export type { CoreUpdateStatus } from "./core-update.js";
 export * from "./delegate-tasks.js";
+export * from "./desk-continue.js";
 export * from "./destinations.js";
 export * from "./handlers.js";
 export * from "./host.js";

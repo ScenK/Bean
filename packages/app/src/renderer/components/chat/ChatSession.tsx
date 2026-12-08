@@ -324,6 +324,8 @@ export interface ChatSessionProps {
   takeLateReceipts: (threadId: string) => Array<Array<{ id: string; text: string; category?: string }>>;
   /** The app-spawned Discord bot is running (Continue in Discord needs it). */
   discordBot: boolean;
+  /** The remote core's host when it's too old to say whether its bots run (#1330). */
+  outdatedCore?: string;
   /** Show a Discord thread's synced view (after Continue in Discord, or Open thread). */
   onOpenSynced: (conversationId: string) => void;
   /** This new task chat was spun off Home (#1329). */
@@ -339,7 +341,7 @@ export interface ChatSessionProps {
 /** One chat inside the chat window. A switch evicts it — final save, close-time memory, release —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
 export function ChatSession({
-  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, onOpenSynced,
+  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
   spinOff, onSpinOff, onFirstSave, onOpenThread,
 }: ChatSessionProps) {
   const [items, setItems] = useState<ChatItem[]>([]);
@@ -2105,7 +2107,8 @@ export function ChatSession({
   // resumes it; a plain chat carries its recent messages. On ok or partial the pointer is saved at
   // once and the window switches to the thread's synced view.
   const continued = continuedTo(items);
-  const continueDisabled = !discordBot ? "Start the Discord bot in Settings first."
+  const continueDisabled = outdatedCore !== undefined ? `Update the core on ${outdatedCore} to continue in Discord.`
+    : !discordBot ? "Start the Discord bot in Settings first."
     : busy || evicting || live?.busy ? "Wait for the current turn to finish."
     : incognito ? "Off-the-record chats stay on this Mac."
     : continued ? "Already continued in Discord."

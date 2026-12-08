@@ -134,6 +134,8 @@ export function ChatWindow() {
   const [syncedVersion, setSyncedVersion] = useState(0);
   const [syncedWorking, setSyncedWorking] = useState<string | undefined>(undefined);
   const [bots, setBots] = useState<Record<string, boolean>>({});
+  // A remote core too old to answer chatopsStatus (#1330): Continue in Discord asks for a core update.
+  const [botsRefused, setBotsRefused] = useState(false);
   const syncedListing = synced.find((c) => syncedKey(c) === syncedShown);
   const [narrow, setNarrow] = useState(() => window.innerWidth < SIDEBAR_INLINE_MIN);
   const [inlineOpen, setInlineOpen] = useState(() => localStorage.getItem(SIDEBAR_OPEN_KEY) !== "0");
@@ -239,8 +241,12 @@ export function ChatWindow() {
     window.bean.chatThreadList().then((t) => setThreads(t ?? []), () => {});
     refreshSynced();
     window.bean.chatopsStatus().then((st) => {
+      setBotsRefused(false);
       if (st) setBots({ discord: st.discord.running, teams: st.teams.running });
-    }, () => {});
+    }, (err: unknown) => {
+      // An older core refusing it: its REMOTE_OPS refusal text (host remote.ts).
+      if (err instanceof Error && /not allowed over a remote attach/.test(err.message)) setBotsRefused(true);
+    });
     window.bean.homePending().then((n) => setHomePending(n > 0), () => {});
   };
 
@@ -580,6 +586,7 @@ export function ChatWindow() {
           }}
           takeLateReceipts={takeLateReceipts}
           discordBot={bots.discord === true}
+          outdatedCore={botsRefused && coreStatus.kind === "remote" ? coreStatus.host : undefined}
           onOpenSynced={openSynced}
           onSwitch={(target, keep) => switchTo(mountId, target, keep)}
           onEvicted={() => dropMount(mountId)}

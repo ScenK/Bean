@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildHandshake, createHost, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
-import { buildDeskContinueHandler } from "./desk-continue.js";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -16,7 +15,7 @@ import type { MenuItemConstructorOptions } from "electron";
 import {
   beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, listSkillProposals,
   scratchDir, outboxDir, claimOutbox, ackOutbox, loadPersonaNameSync, personaFile,
-  listChatopsConversations, chatopsConversationTurns, loadChatopsOwners, listDestinations,
+  listChatopsConversations, chatopsConversationTurns, loadChatopsOwners,
 } from "@bean/core";
 import type { Transport } from "@bean/core";
 import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./windows.js";
@@ -735,11 +734,6 @@ app.whenReady().then(async () => {
           deskTurn: h.bots.deskTurn,
           deskResume: h.bots.deskResume,
         }),
-        deskContinue: buildDeskContinueHandler({
-          listDestinations: () => listDestinations(dbFile(dir)),
-          deskContinue: (body) => h.bots.deskContinue("discord", body),
-          handover: (owner, sessionId) => h.liveTasks.handover(owner, sessionId),
-        }),
       });
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
@@ -753,6 +747,8 @@ app.whenReady().then(async () => {
         onPush: (mountId, kind, payload) => {
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
+        // The core's bots started/stopped (#1330); the push's contract check drops a malformed one.
+        onEvent: (kind, payload) => { if (kind === "chatops") push.broadcast(IPC.chatopsEvent, payload); },
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
           if (status.kind === "remote" && status.state === "attached") homePoll.attached();

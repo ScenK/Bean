@@ -12,7 +12,7 @@ import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
 import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatEvent, SyncedChatListing, SyncedChatRow, SyncedSendResult } from "./synced-chats.js";
-import type { DeskContinueReply, DeskContinueRequest } from "./desk-continue.js";
+import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
 

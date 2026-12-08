@@ -16,6 +16,8 @@
   if one is saved) and `saveConfig` is a patch, so the key is write-only; `saveProjects` checks a new
   typed path is an absolute directory on the core. A new remote op = one entry + its guards (same order
   as the IPC channel).
+- **Core-wide state** (not per chat — #1330: a bot started/stopped) goes out as `{type:"event", kind}`
+  to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace
   ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - A live socket isn't replaced (a second core on the same dir runs without one); a stale one is.

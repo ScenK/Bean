@@ -101,9 +101,13 @@ const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) }))),
+  history: opt(arr(handoffItem)),
+});
+const deskContinue = shape({
+  channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
 });
 
 const configPatch = shape({
@@ -178,6 +182,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId) => h.chat.liveResume(c, mountId, sessionId), str, str),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
+  // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
+  deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
+  // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
+  chatopsStatus: op((h) => h.chatopsStatus()),
+  destinationsList: op((h) => h.destinations.list()),
   getModel: op((h) => h.getModel()),
   // Read-only (#1001): the main conversation and the Home bubble are named after the persona.
   getPersona: op((h) => h.persona.get()),
