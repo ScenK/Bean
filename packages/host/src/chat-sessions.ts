@@ -1,7 +1,7 @@
 import {
   createGrant, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
   matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
-  type ChatRequest, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TriggerResult,
+  type ChatRequest, type ChatTurn, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { mkdtemp } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -51,6 +51,8 @@ export interface ChatSessionsDeps {
   sproutOutcomes?: (thread: string) => SproutOutcome[];
   /** Epoch ms, for the task grants' idle clock (tests). */
   now?: () => number;
+  /** Gathers Home context for a task chat spun off it (#1328, `buildGatherContext`). Absent = refused. */
+  gatherContext?: (turns: readonly ChatTurn[], anchor: TaskAnchor) => Promise<TaskContext>;
   /** A reaction on a message in a chat (#1286, `buildChatReact`). Absent = refused. */
   react?: ReturnType<typeof buildChatReact>;
 }
@@ -353,6 +355,17 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = key(client, mountId);
       if (!deps.react) throw new Error("Reactions aren't available here.");
       return deps.react({ main: deps.threads.isMain(k), offRecord: () => mounts.holder(k) === undefined || deps.memory.isIncognito(k) }, req);
+    },
+    /** The Home context for a task chat spun off `anchor` (#1328): refused for any chat but Home. Its
+     * recent turns are snapshotted before the model call, so a turn landing meanwhile can't join it. */
+    gatherContext: async (client: ClientId, mountId: unknown, anchor: unknown): Promise<TaskContext> => {
+      const k = key(client, mountId);
+      if (!deps.gatherContext) throw new Error("Starting a task from Home isn't available here.");
+      const a = anchor as Partial<TaskAnchor> | null;
+      if (!a || typeof a !== "object" || typeof a.from !== "string" || typeof a.text !== "string"
+        || (a.excerpt !== undefined && typeof a.excerpt !== "string")) throw new Error("malformed task anchor");
+      const turns = deps.threads.homeTurns(k);
+      return await deps.gatherContext(turns, { from: a.from, text: a.text, ...(a.excerpt !== undefined ? { excerpt: a.excerpt } : {}) });
     },
     /** Home's owner-DM rows past its cursor (#1000); refused for any chat but Home on the main log. */
     mainSince: (client: ClientId, mountId: unknown, cursor: unknown) => deps.threads.mainSince(key(client, mountId), cursor),

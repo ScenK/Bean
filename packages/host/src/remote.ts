@@ -99,6 +99,7 @@ const chatRequest = shape({
 const threadSave = shape({ id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
+const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
@@ -162,6 +163,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
   // A reaction on a chat's message (#1286): mount-checked; the owner is the only desktop actor.
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
+  // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
+  chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
   rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
   chatSproutRun: op((h, c, name, thread, mountId) => h.chat.sproutRun(c, mountId, name, thread), str, str, str),

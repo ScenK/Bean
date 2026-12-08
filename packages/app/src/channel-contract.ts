@@ -54,6 +54,7 @@ const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt
 const threadSave = shape({ id: str, title: str, items: list, noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
+const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const deskContinue = shape({ channelId: str, title: str, sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str) });
 const watch = either(
   shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(obj) }),
@@ -189,6 +190,7 @@ export const CHANNEL_CONTRACT = {
   chatThreadSave: core(threadSave, str),
   chatThreadGet: core(str, str),
   chatMainSince: core(num, str),
+  chatGatherContext: core(taskAnchor, str),
   chatReact: core(reaction, str),
   chatMainChanged: core(str),
   chatThreadList: core(),

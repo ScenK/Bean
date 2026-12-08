@@ -37,6 +37,7 @@ import {
 import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { buildTranslate } from "./translate.js";
+import { buildGatherContext } from "./task-context.js";
 import { startMemoryDigest } from "./memory-digest.js";
 import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
@@ -596,6 +597,7 @@ export async function createHost(deps: HostDeps) {
   });
   const sessions = createChatSessions({
     isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react,
+    gatherContext: buildGatherContext(runtime),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,
     refuseStart,
