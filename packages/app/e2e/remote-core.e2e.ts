@@ -77,7 +77,9 @@ process.stdin.on("data", (d) => {
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } } }
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? { name: "Pip", tags: ["Warm"] }
-      : ["listProjects", "availableClis", "availableModels", "detectedClis"].includes(m.op) ? [] : undefined;
+      // #1330: the core's bots (both stopped) and its known conversations.
+      : m.op === "chatopsStatus" ? { discord: { running: false, enabled: false }, teams: { running: false, enabled: false } }
+      : ["listProjects", "availableClis", "availableModels", "detectedClis", "destinationsList"].includes(m.op) ? [] : undefined;
     send({ type: "result", id: m.id, ok: true, value });
   }
 });
