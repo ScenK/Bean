@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
-  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, makeAmbientCapture, type AmbientCapture, type Proactivity,
+  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport,
 } from "@bean/core";
@@ -587,23 +587,8 @@ export async function createHost(deps: HostDeps) {
   });
   homeBubble.refresh(); // boot: posts left pending bring the bubble back
   deps.onQuit(() => homeBubble?.stop());
-  // 🧠 on a desktop message (#1286): the owner's private save under the reaction caps. Rebuilt when the
-  // model changes; a desktop save never names a channel, so the capture's channel switch stays off.
-  let reactCapture: { model: string; capture: AmbientCapture } | undefined;
-  const desktopRemember: AmbientCapture["remember"] = (m) => {
-    const model = runtime.getModel();
-    if (reactCapture?.model !== model) {
-      reactCapture = { model, capture: makeAmbientCapture({
-        chatter: { surface: "desktop", memoryOn: () => false, claimMemoryNotice: () => false },
-        chat: runtime.converse, model, roleOf: () => "owner",
-        loadMemories: (subject, scope) => loadMemories(db, subject, scope),
-        appendMemories: (adds) => appendMemories(db, adds),
-      }) };
-    }
-    return reactCapture.capture.remember(m);
-  };
   const react = buildChatReact({
-    dbFile: db, mainLog, remember: desktopRemember,
+    dbFile: db, mainLog,
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     plantSeed: async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)),
     onError: (err) => console.error(`[reactions] desktop reaction failed: ${err instanceof Error ? err.message : String(err)}`),

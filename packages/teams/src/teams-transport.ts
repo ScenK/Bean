@@ -92,11 +92,10 @@ export type ReactionsFor = (serviceUrl: string) => {
   add(conversationId: string, activityId: string, reactionType: string): Promise<unknown>;
 };
 
-export const BRAIN_REACTION = "1f9e0_brain";
 const REACTION_TIMEOUT_MS = 5000;
 
-/** Bean's own reaction of `reactionType` on one activity (the 1 → 2 receipts, emoji-only chime-ins,
- * the 🧠 capture receipt). The ids are captured now — callers fire it long after the turn. None
+/** Bean's own reaction of `reactionType` on one activity (the 1 → 2 receipts and emoji-only
+ * chime-ins). The ids are captured now — callers fire it long after the turn. None
  * without an activity id or service URL. Cosmetic: one bounded try, no retry, and every failure
  * (403/404/timeout — bot reactions are preview) is logged, never thrown. */
 export function emojiReactor(
@@ -117,12 +116,4 @@ export function emojiReactor(
       clearTimeout(timer);
     }
   };
-}
-
-/** The 🧠 receipt core's ambient capture fires after it saves a household memory from this
- * message (`AmbientLine.react`). None on a targeted message (or see emojiReactor). */
-export function brainReactor(a: RefActivity, reactionsFor: ReactionsFor, timeoutMs = REACTION_TIMEOUT_MS): (() => Promise<void>) | undefined {
-  if (a.recipient.isTargeted === true) return undefined;
-  const react = emojiReactor({ serviceUrl: a.serviceUrl, conversationId: a.conversation.id, activityId: a.id }, reactionsFor, timeoutMs);
-  return react && (() => react(BRAIN_REACTION));
 }

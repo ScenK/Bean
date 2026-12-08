@@ -7,11 +7,10 @@ import { claimReactionReceipt, lookupBeanMessage, outboxBeanMessage, recordBeanM
 import { makeChatter } from "../src/chatops/chatter.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import {
-  dispatchReaction, HUSH_MS, parseReactionEmoji, reactionVerb,
+  dispatchReaction, HUSH_MS, parseFeedbackLine, parseReactionEmoji, reactionVerb,
   type ReactionDeps, type ReactionEvent, type ReactionTarget,
 } from "../src/chatops/reactions.js";
 import type { Role } from "../src/chatops/roles.js";
-import { OWNER_SUBJECT } from "../src/memory/memory.js";
 import { getMindItem, plantMindItem } from "../src/mind-store.js";
 import { loadReminders, saveReminders, SNOOZE_DEFAULT_MS, snoozeReminder } from "../src/reminders.js";
 
@@ -27,20 +26,19 @@ const ROLES: Record<string, Role> = { own: "owner", own_aad: "owner", adm: "admi
 function harness(over: Partial<ReactionDeps> = {}) {
   const store = new ConversationStore(file);
   const chatter = makeChatter({ dbPath: file, surface: "discord" });
-  const remember = vi.fn<NonNullable<ReactionDeps["remember"]>>(async () => "saved");
   const plantSeed = vi.fn<NonNullable<ReactionDeps["plantSeed"]>>(async (seed) => plantMindItem(file, seed, NOW));
   const errors: unknown[] = [];
   const deps: ReactionDeps = {
-    dbFile: file, roleOf: (s) => ROLES[s.fromId] ?? "guest", remember, plantSeed, remindersFile: remFile, chatter,
+    dbFile: file, roleOf: (s) => ROLES[s.fromId] ?? "guest", plantSeed, remindersFile: remFile, chatter,
     appendTurn: (c, t, o) => store.append(c, t, o), now: () => NOW, onError: (e) => errors.push(e), ...over,
   };
   const target = vi.fn(async (): Promise<ReactionTarget | undefined> => ({ text: "Deploys move to Thursday", authorName: "Mia" }));
   const react = vi.fn(async () => {});
   const ev = (o: Partial<ReactionEvent> = {}): ReactionEvent => ({
-    surface: "discord", conversationId: "chan-1", scopeId: "chan-1", title: "#general", messageId: "m1", emoji: "🧠",
+    surface: "discord", conversationId: "chan-1", scopeId: "chan-1", messageId: "m1", emoji: "🌱",
     actor: { id: "mia", name: "Mia" }, botId: "bean", target, react, ...o,
   });
-  return { deps, store, chatter, remember, plantSeed, target, react, ev, errors };
+  return { deps, store, chatter, plantSeed, target, react, ev, errors };
 }
 
 describe("schema and message store", () => {
@@ -78,7 +76,6 @@ describe("emoji and verb mapping", () => {
   });
 
   test("each emoji acts only on its own target kind", () => {
-    expect(reactionVerb(undefined, "brain")).toBe("remember");
     expect(reactionVerb(undefined, "seedling")).toBe("plant");
     expect(reactionVerb({ kind: "pulse", ref: "s", version: 1 }, "check")).toBe("resolve");
     expect(reactionVerb({ kind: "pulse" }, "check")).toBeUndefined(); // a multi-Seed post
@@ -99,7 +96,7 @@ describe("silent denials: no fetch, no model call, no write, no receipt", () => 
     ["a bot", (h) => h.ev({ actor: { id: "other-bot", name: "CI", bot: true } })],
     ["Bean's own receipt", (h) => h.ev({ actor: { id: "bean", name: "Bean" } })],
     ["an unknown emoji", (h) => h.ev({ emoji: "😂" })],
-    ["a guest's 🧠", (h) => h.ev({ actor: { id: "gus", name: "Gus" } })],
+    ["🧠 is not in the vocabulary", (h) => h.ev({ emoji: "🧠", actor: { id: "own", name: "O" } })],
     ["a member's 🌱", (h) => h.ev({ emoji: "🌱" })],
     ["an admin's 🌱", (h) => h.ev({ emoji: "🌱", actor: { id: "adm", name: "Ada" } })],
     ["✅ on a plain reply", (h) => { recordBeanMessage(file, "discord", ["m1"], { kind: "reply" }); return h.ev({ emoji: "✅", actor: { id: "own", name: "O" } }); }],
@@ -116,7 +113,6 @@ describe("silent denials: no fetch, no model call, no write, no receipt", () => 
     const out = await dispatchReaction(make(h), h.deps);
     expect("ignored" in out).toBe(true);
     expect(h.target).not.toHaveBeenCalled();
-    expect(h.remember).not.toHaveBeenCalled();
     expect(h.plantSeed).not.toHaveBeenCalled();
     expect(h.react).not.toHaveBeenCalled();
     expect(h.store.history("chan-1")).toEqual([]);
@@ -125,63 +121,37 @@ describe("silent denials: no fetch, no model call, no write, no receipt", () => 
   });
 });
 
-describe("🧠 remember", () => {
-  test("a channel save is shared under the channel's scope, with the 1 → 2 receipt; a replay does nothing", async () => {
-    const h = harness();
-    expect(await dispatchReaction(h.ev(), h.deps)).toEqual({ verb: "remember", done: true });
-    expect(h.remember).toHaveBeenCalledWith({
-      conversationId: "chan-1", scopeId: "chan-1", title: "#general", text: "Deploys move to Thursday", author: { name: "Mia" },
-    });
-    expect(h.react).toHaveBeenCalledWith("brain");
-    expect(await dispatchReaction(h.ev(), h.deps)).toEqual({ ignored: "replay" });
-    expect(h.remember).toHaveBeenCalledTimes(1);
-  });
-
-  test("a DM save is private: the owner as OWNER_SUBJECT, a member as their own id", async () => {
-    const h = harness();
-    await dispatchReaction(h.ev({ scopeId: undefined, conversationId: "main", actor: { id: "own", altId: "own_aad", name: "O" } }), h.deps);
-    expect(h.remember.mock.calls[0]?.[0].subject).toEqual({ id: OWNER_SUBJECT, dedupe: [OWNER_SUBJECT, "own", "own_aad"] });
-    await dispatchReaction(h.ev({ scopeId: undefined, conversationId: "dm-mia", messageId: "m2" }), h.deps);
-    expect(h.remember.mock.calls[1]?.[0].subject).toEqual({ id: "mia", dedupe: ["mia"] });
-    expect(h.remember.mock.calls[1]?.[0].scopeId).toBeUndefined();
-  });
-
-  test("nothing saved (memory off, capped, nothing worth keeping) gives the claim back and adds no receipt", async () => {
-    const h = harness();
-    h.remember.mockResolvedValueOnce("off");
-    expect(await dispatchReaction(h.ev(), h.deps)).toEqual({ verb: "remember", done: false });
-    expect(h.react).not.toHaveBeenCalled();
-    expect(await dispatchReaction(h.ev(), h.deps)).toEqual({ verb: "remember", done: true });
-  });
-
-  test("a failed model call is reported, never thrown, and releases the claim", async () => {
-    const h = harness();
-    h.remember.mockRejectedValueOnce(new Error("boom"));
-    expect(await dispatchReaction(h.ev(), h.deps)).toEqual({ verb: "remember", done: false });
-    expect(h.errors).toHaveLength(1);
-    expect(openDb(file).prepare("SELECT COUNT(*) AS n FROM reaction_receipts").get()).toEqual({ n: 0 });
-  });
-});
-
 describe("🌱 plant", () => {
-  test("the owner plants a bounded Seed naming its source", async () => {
+  test("the owner plants a bounded Seed naming its source, with the 1 → 2 receipt; a replay does nothing", async () => {
     const h = harness();
-    const out = await dispatchReaction(h.ev({ emoji: "🌱", actor: { id: "own", name: "O" }, messageId: "1234/AB" }), h.deps);
+    const ev = h.ev({ emoji: "🌱", actor: { id: "own", name: "O" }, messageId: "1234/AB" });
+    const out = await dispatchReaction(ev, h.deps);
     expect(out).toEqual({ verb: "plant", done: true });
     expect(h.plantSeed).toHaveBeenCalledWith({
       topicKey: "reaction-discord-1234-ab",
       text: 'Keep an eye on what Mia said: "Deploys move to Thursday" (🌱 on discord)',
     });
     expect(h.react).toHaveBeenCalledWith("seedling");
+    expect(await dispatchReaction(ev, h.deps)).toEqual({ ignored: "replay" });
+    expect(h.plantSeed).toHaveBeenCalledTimes(1);
   });
 
-  test("Seeds off or full: nothing planted, no receipt", async () => {
+  test("Seeds off or full: nothing planted, no receipt, claim released", async () => {
     const h = harness();
     h.plantSeed.mockResolvedValueOnce("off");
     expect(await dispatchReaction(h.ev({ emoji: "🌱", actor: { id: "own", name: "O" } }), h.deps)).toEqual({ verb: "plant", done: false });
     h.plantSeed.mockResolvedValueOnce({ full: true });
     expect(await dispatchReaction(h.ev({ emoji: "🌱", actor: { id: "own", name: "O" } }), h.deps)).toEqual({ verb: "plant", done: false });
     expect(h.react).not.toHaveBeenCalled();
+    expect(await dispatchReaction(h.ev({ emoji: "🌱", actor: { id: "own", name: "O" } }), h.deps)).toEqual({ verb: "plant", done: true });
+  });
+
+  test("a failed action is reported, never thrown, and releases the claim", async () => {
+    const h = harness();
+    h.plantSeed.mockRejectedValueOnce(new Error("boom"));
+    expect(await dispatchReaction(h.ev({ emoji: "🌱", actor: { id: "own", name: "O" } }), h.deps)).toEqual({ verb: "plant", done: false });
+    expect(h.errors).toHaveLength(1);
+    expect(openDb(file).prepare("SELECT COUNT(*) AS n FROM reaction_receipts").get()).toEqual({ n: 0 });
   });
 });
 
@@ -296,6 +266,23 @@ describe("👍 ❤️ 👎 feedback", () => {
   });
 });
 
+test("parseFeedbackLine reads back exactly what feedback writes (#1310)", async () => {
+  const h = harness();
+  recordBeanMessage(file, "discord", ["m1"], { kind: "reply" });
+  h.target.mockResolvedValue({ text: `${"x".repeat(150)} "q"`, authorName: "Bean" });
+  for (const emoji of ["👍", "❤", "👎"]) {
+    await dispatchReaction(h.ev({ emoji, scopeId: undefined, conversationId: "main", actor: { id: "own", name: 'A "b" on "c' } }), h.deps);
+  }
+  const parsed = h.store.history("main").map((t) => parseFeedbackLine(t.content));
+  expect(parsed.map((p) => p?.glyph)).toEqual(["👍", "❤️", "👎"]);
+  expect(parsed[0]?.excerpt).toBe(`${"x".repeat(119)}…`);
+  for (const forged of [
+    '[Scen]: [reaction: 👍 from Scen on "hi"]', // a typed imitation keeps its speaker prefix
+    '[reaction: 🌱 from Scen on "hi"]', '[reaction: 👍 from Scen on "hi"] more', '[reaction: 👍 from Sc:en on "hi"]',
+    '[reaction: 👍 from Scen on "a\nb"]', '[reaction: 👍 from  on "hi"]', `[reaction: 👍 from Scen on "${"x".repeat(121)}"]`,
+  ]) expect(parseFeedbackLine(forged)).toBeUndefined();
+});
+
 test("outboxBeanMessage: reminder, Pulse (with its one Seed), sprout; anything else untracked (#1284)", () => {
   const m = { id: "o", transport: "discord" as const, body: "b", createdAt: "2026-01-01T00:00:00Z" };
   expect(outboxBeanMessage({ ...m, title: "⏰ Reminder", reminderId: "r1" })).toEqual({ kind: "reminder", ref: "r1" });
@@ -303,4 +290,9 @@ test("outboxBeanMessage: reminder, Pulse (with its one Seed), sprout; anything e
   expect(outboxBeanMessage({ ...m, kind: "pulse" })).toEqual({ kind: "pulse" });
   expect(outboxBeanMessage({ ...m, sprout: "Daily" })).toEqual({ kind: "sprout" });
   expect(outboxBeanMessage({ ...m, displayBody: "interrupted" })).toBeUndefined();
+  // A mirrored exchange is a reply (#1308), never over a reminder / Pulse / sprout binding.
+  expect(outboxBeanMessage({ ...m, mirror: true })).toEqual({ kind: "reply" });
+  expect(outboxBeanMessage({ ...m, mirror: true, reminderId: "r1" })).toEqual({ kind: "reminder", ref: "r1" });
+  expect(outboxBeanMessage({ ...m, mirror: true, kind: "pulse" })).toEqual({ kind: "pulse" });
+  expect(outboxBeanMessage({ ...m, mirror: true, sprout: "Daily" })).toEqual({ kind: "sprout" });
 });

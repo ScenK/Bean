@@ -51,6 +51,10 @@ export type AgentId = "bean" | CliName;
 /** The emoji the desktop's reaction bar offers (#1287) — core's names, minus ⏰/🤫 (no desktop target). */
 export type ReactionName = Exclude<ReactionEmoji, "alarm" | "shush">;
 
+/** The earlier message a user turn replies to: a snapshot (author + capped text), so it still reads
+ * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't). */
+export interface ChatQuote { id: string; from: AgentId | "user"; text: string }
+
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
   // `text` (what the model gets) still drives the history.
@@ -62,8 +66,8 @@ export type ChatItem =
   // ("Not read yet", #746). Transient: never saved.
   // `at` (ISO, user and reply items, #977) = when it was made — drives the chat's time dividers; older
   // items have none. `marker` = the core's gap line this turn went to Bean under, kept so its history
-  // turn reads the same once it is history.
-  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string }
+  // turn reads the same once it is history. `quote` = the earlier message this turn replies to.
+  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote }
   // Same `display`/`text` split as above, in the other direction: an interrupted-run notice
   // needs its full instruction in `text` so a later "retry" has context (it drives history the
   // same as any other reply), but shows a short `display` instead of dumping that wall of text.
@@ -71,7 +75,7 @@ export type ChatItem =
   // `stepCount` = total tool steps seen in this bubble, `streaming` until the turn's result lands
   // in `text`, then `footer` ("— turn done (12.3s, $0.04)").
   // `target` (#1287) = Bean's reply's main-log turn key (`desktop:<turn id>:reply`), what a reaction
-  // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🧠🌱✅ that took).
+  // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🌱✅ that took).
   | { kind: "reply"; id: string; text: string; display?: string; images?: Array<{ path: string; dataUrl: string }>; agent?: AgentId; at?: string;
       session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[] }
   | { kind: "working"; id: string; text: string; agent?: AgentId }
@@ -136,7 +140,10 @@ export type ChatItem =
   // One of the owner's DM exchanges in the main conversation (#1000), pulled from the core's log by
   // `seq` (its identity there — a re-pull dedupes by it). Display only: inert, never model history or
   // close-time memory (the log already holds it), labelled with the surface that wrote it.
-  | { kind: "dm"; id: string; seq: number; via: "discord" | "teams"; role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli }
+  // A `bean` row takes reactions (#1309) as `main:<seq>`; `reactions` as on a reply.
+  | { kind: "dm"; id: string; seq: number; via: "discord" | "teams"; role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli;
+      /** The message this owner line replied to on its platform (#1307); `id` is always "" (nothing to jump to). */
+      quote?: ChatQuote; reactions?: ReactionName[] }
   // A rolling summary (#975), never rendered: it stands for every item before it in Bean's model
   // history (the core made it, see core compactHistory). Only the latest one counts — history is it
   // plus the items after it, by position (ids are remapped on restore).

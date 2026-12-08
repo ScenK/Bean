@@ -1,10 +1,23 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 import { appendMemories, dbFile, loadMemories } from "@bean/core";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
+
+// A bare open mounts a blank chat, then switches to Home once main's pending-Home pull answers, so for a
+// moment the window holds two `.bean-chat` mounts (one hidden). Wait for Home before typing (#1043, #1317).
+async function openChat(app: ElectronApplication): Promise<Page> {
+  const [chat] = await Promise.all([
+    app.waitForEvent("window"),
+    (await app.firstWindow()).evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
+  ]) as [Page, unknown];
+  await chat.waitForLoadState("domcontentloaded");
+  await expect(chat.locator(".bean-chat-sidebar-home--active")).toBeVisible();
+  return chat;
+}
+const shownChat = (chat: Page) => chat.locator(".bean-chat:not([hidden])");
 
 // #177 + episode memory: once the chat goes quiet, what mattered in the exchange is saved in one
 // pass, silently (#1214: no chat row, no avatar bubble) — Persona's "Just remembered · Undo"
@@ -26,10 +39,10 @@ test("auto memory: a quiet chat is remembered silently with Persona's Undo, clos
       await win.waitForLoadState("domcontentloaded");
       return win;
     };
-    const chat = await open("chat");
-    await chat.locator(".bean-input--composer").fill("I prefer pnpm over npm");
-    await chat.locator(".bean-send").click();
-    await expect(chat.locator(".bean-bubble--bean")).toContainText("Noted!");
+    const chat = await openChat(app);
+    await shownChat(chat).locator(".bean-input--composer").fill("I prefer pnpm over npm");
+    await shownChat(chat).locator(".bean-send").click();
+    await expect(shownChat(chat).locator(".bean-bubble--bean")).toContainText("Noted!");
 
     const file = dbFile(join(home.homeDir, ".bean"));
     await expect.poll(async () => (await loadMemories(file)).map((m) => m.text)).toEqual(["Prefers pnpm over npm"]);
@@ -66,14 +79,10 @@ test("dream: a due close tidies memory in the background and Undo last dream res
   const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
   try {
     const avatar = await app.firstWindow();
-    const [chat] = await Promise.all([
-      app.waitForEvent("window"),
-      avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
-    ]);
-    await chat.waitForLoadState("domcontentloaded");
-    await chat.locator(".bean-input--composer").fill("I prefer pnpm over npm");
-    await chat.locator(".bean-send").click();
-    await expect(chat.locator(".bean-bubble--bean")).toContainText("Noted!");
+    const chat = await openChat(app);
+    await shownChat(chat).locator(".bean-input--composer").fill("I prefer pnpm over npm");
+    await shownChat(chat).locator(".bean-send").click();
+    await expect(shownChat(chat).locator(".bean-bubble--bean")).toContainText("Noted!");
     const closed = chat.waitForEvent("close");
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close();
@@ -118,12 +127,12 @@ test("forget: a Forgot receipt row whose Undo brings the memory back in Persona"
       await win.waitForLoadState("domcontentloaded");
       return win;
     };
-    const chat = await open("chat");
-    await chat.locator(".bean-input--composer").fill("forget where I live");
-    await chat.locator(".bean-send").click();
-    await expect(chat.locator(".bean-bubble--bean")).toContainText("Forgotten.");
+    const chat = await openChat(app);
+    await shownChat(chat).locator(".bean-input--composer").fill("forget where I live");
+    await shownChat(chat).locator(".bean-send").click();
+    await expect(shownChat(chat).locator(".bean-bubble--bean")).toContainText("Forgotten.");
 
-    const row = chat.locator(".bean-status--forgot");
+    const row = shownChat(chat).locator(".bean-status--forgot");
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("Forgot — Lives in Seattle");
     await row.getByRole("button", { name: "Undo" }).click();

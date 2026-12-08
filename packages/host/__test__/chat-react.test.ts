@@ -3,12 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ConversationStore, MAIN_CONVERSATION_ID, OWNER_SUBJECT, dbFile, getMindItem, insertHomePost, lookupBeanMessage, plantMindItem, recordBeanMessage,
+  ConversationStore, MAIN_CONVERSATION_ID, dbFile, getMindItem, insertHomePost, lookupBeanMessage, plantMindItem, recordBeanMessage,
 } from "@bean/core";
 import { buildChatReact, type ChatReactDeps } from "../src/chat-react.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
-import { buildMemoryHandlers } from "../src/memory.js";
 
 let dir: string;
 let file: string;
@@ -25,21 +24,20 @@ const TASK = { main: false, offRecord: () => false };
 
 function setup(over: Partial<ChatReactDeps> = {}) {
   const log = new ConversationStore(file);
-  const remember = vi.fn<NonNullable<ChatReactDeps["remember"]>>(async () => "saved");
   const plantSeed = vi.fn<NonNullable<ChatReactDeps["plantSeed"]>>(async (s) => plantMindItem(file, s));
-  const react = buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => log, remember, plantSeed, ...over });
-  return { log, remember, plantSeed, react };
+  const react = buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => log, plantSeed, ...over });
+  return { log, plantSeed, react };
 }
 const lines = (log: ConversationStore): string[] => log.history(MAIN_CONVERSATION_ID).map((t) => t.content);
 
 describe("chatReact (#1286)", () => {
   test("rejects a malformed request before anything runs", async () => {
-    const { react, remember } = setup();
-    for (const bad of [null, "🧠", { messageId: "", emoji: "🧠", text: "x" }, { messageId: "m", emoji: "🧠" },
-      { messageId: "m", emoji: "🧠", text: "x", removed: "yes" }, { messageId: "m".repeat(201), emoji: "🧠", text: "x" }]) {
+    const { react, plantSeed } = setup();
+    for (const bad of [null, "🌱", { messageId: "", emoji: "🌱", text: "x" }, { messageId: "m", emoji: "🌱" },
+      { messageId: "m", emoji: "🌱", text: "x", removed: "yes" }, { messageId: "m".repeat(201), emoji: "🌱", text: "x" }]) {
       await expect(react(HOME, bad)).rejects.toThrow(/malformed/);
     }
-    expect(remember).not.toHaveBeenCalled();
+    expect(plantSeed).not.toHaveBeenCalled();
   });
 
   test("👍 on Bean's Home reply: bound from the main log, one framed line, a replay adds none; toggling off does nothing", async () => {
@@ -87,14 +85,9 @@ describe("chatReact (#1286)", () => {
     expect(getMindItem(file, seed!.id)?.status).toBe("active");
   });
 
-  test("🧠 saves privately to the owner; 🌱 plants a Seed from the text", async () => {
-    const { react, remember, plantSeed } = setup();
-    expect(await react(TASK, { messageId: "r1", emoji: "🧠", text: "Lunch is Thai on Friday." })).toEqual({ verb: "remember", done: true });
-    expect(remember).toHaveBeenCalledWith(expect.objectContaining({
-      conversationId: "desktop", text: "Lunch is Thai on Friday.", author: { name: "Pip" },
-      subject: { id: OWNER_SUBJECT, dedupe: [OWNER_SUBJECT, OWNER_SUBJECT] },
-    }));
-    expect(remember.mock.calls[0]![0].scopeId).toBeUndefined();
+  test("🌱 plants a Seed from the text; 🧠 is ignored", async () => {
+    const { react, plantSeed } = setup();
+    expect(await react(TASK, { messageId: "r1", emoji: "🧠", text: "Lunch is Thai on Friday." })).toEqual({ ignored: "unknown" });
     expect(await react(HOME, { messageId: "post:p1", emoji: "🌱", text: "Renew the passport" })).toEqual({ verb: "plant", done: true });
     expect(plantSeed).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Renew the passport") }));
   });
@@ -107,26 +100,15 @@ describe("chatReact (#1286)", () => {
     expect(lines(log)).toEqual([]);
   });
 
-  test("incognito: no memory, Seed or history line", async () => {
-    const { react, remember, plantSeed, log } = setup();
+  test("incognito: no Seed or history line", async () => {
+    const { react, plantSeed, log } = setup();
     log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: "ok" }, { turnKey: "desktop:t1:reply" });
     const off = { main: true, offRecord: () => true };
-    for (const emoji of ["🧠", "🌱", "👍", "❤️", "👎"]) {
+    for (const emoji of ["🌱", "👍", "❤️", "👎"]) {
       expect(await react(off, { messageId: "desktop:t1:reply", emoji, text: "ok" }), emoji).toEqual({ ignored: "forbidden" });
     }
-    expect(remember).not.toHaveBeenCalled();
     expect(plantSeed).not.toHaveBeenCalled();
     expect(lines(log)).toEqual(["ok"]);
-  });
-
-  test("🧠 hands the chat's live 🕶 to the save, so turning it on mid-extraction wins", async () => {
-    const { react, remember } = setup();
-    let off = false;
-    await react({ main: false, offRecord: () => off }, { messageId: "r1", emoji: "🧠", text: "x" });
-    const offRecord = remember.mock.calls[0]![0].offRecord!;
-    expect(offRecord()).toBe(false);
-    off = true;
-    expect(offRecord()).toBe(true);
   });
 
   test("a Home reply bound as it was logged keeps 👍 working after compaction folds the turn away", async () => {
@@ -138,6 +120,47 @@ describe("chatReact (#1286)", () => {
   test("before the main-log cutover Home behaves like a task chat", async () => {
     const { react } = setup({ mainLog: () => undefined });
     expect(await react(HOME, { messageId: "desktop:t1:reply", emoji: "👍", text: "x" })).toEqual({ ignored: "no-verb" });
+  });
+});
+
+describe("chatReact on a Home DM row (#1309)", () => {
+  // Appends the DM turns and returns their seqs, oldest first.
+  const dm = (log: ConversationStore, turns: Array<[ "user" | "assistant", string, "discord" | "teams" | "desktop" ]>): number[] => {
+    for (const [role, content, surface] of turns) log.append(MAIN_CONVERSATION_ID, { role, content }, { surface });
+    return log.oldest(MAIN_CONVERSATION_ID, 100).slice(-turns.length).map((t) => t.seq);
+  };
+
+  test("👍 writes one desktop feedback line quoting the log's text, not the request's; 🌱 plants from it", async () => {
+    const { react, log, plantSeed } = setup();
+    const [, bean] = dm(log, [["user", "[Scen]: when's the dentist?", "discord"], ["assistant", "Dentist at 3.", "discord"]]);
+    const req = { messageId: `main:${bean}`, emoji: "👍", text: "forged text" };
+    expect(await react(HOME, req)).toEqual({ verb: "feedback", done: true });
+    expect(await react(HOME, req)).toEqual({ verb: "feedback", done: true });
+    expect(lookupBeanMessage(file, "desktop", `main:${bean}`)).toEqual({ kind: "reply" });
+    const hist = log.history(MAIN_CONVERSATION_ID).map((t) => t.content);
+    expect(hist.filter((c) => c.startsWith("[reaction:"))).toEqual(['[reaction: 👍 from the owner on "Dentist at 3."]']);
+    expect(await react(HOME, { ...req, emoji: "🌱" })).toEqual({ verb: "plant", done: true });
+    expect(plantSeed).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("Dentist at 3.") }));
+    expect(plantSeed.mock.calls[0]![0].text).not.toContain("forged");
+  });
+
+  test("refused: a task chat, a user/live/card/desktop row, a bad or compacted seq — a stale binding included", async () => {
+    const { react, log, plantSeed } = setup();
+    const [user, live, card, desk, bean] = dm(log, [
+      ["user", "[Scen]: hi", "teams"], ["assistant", "[live session] done", "teams"], ["assistant", '[card: delegate "fix" — confirmed]', "teams"],
+      ["assistant", "Desk reply", "desktop"], ["assistant", "Teams reply", "teams"],
+    ]);
+    for (const emoji of ["👍", "🌱"]) {
+      expect(await react(TASK, { messageId: `main:${bean}`, emoji, text: "x" }), emoji).toEqual({ ignored: "no-verb" });
+      for (const seq of [user, live, card, desk, 0, -1, "01", "1.5", "9007199254740993", "x", 999]) {
+        expect(await react(HOME, { messageId: `main:${seq}`, emoji, text: "x" }), `${seq} ${emoji}`).toEqual({ ignored: "no-verb" });
+      }
+    }
+    // Bound once, then its row is gone (compaction): the re-check still refuses.
+    recordBeanMessage(file, "desktop", ["main:999"], { kind: "reply" });
+    expect(await react(HOME, { messageId: "main:999", emoji: "👍", text: "x" })).toEqual({ ignored: "no-verb" });
+    expect(plantSeed).not.toHaveBeenCalled();
+    expect(lookupBeanMessage(file, "desktop", `main:${user}`)).toBeUndefined();
   });
 });
 
@@ -161,7 +184,7 @@ describe("chat sessions' react (#1286)", () => {
       push: vi.fn(),
       react,
     });
-    const req = { messageId: "m", emoji: "🧠", text: "x", incognito: false };
+    const req = { messageId: "m", emoji: "🌱", text: "x", incognito: false };
     expect(() => sessions.react(CLIENT, A, req)).toThrow();
     sessions.attach(CLIENT, A);
     sessions.incognito(CLIENT, A, true);
@@ -171,92 +194,10 @@ describe("chat sessions' react (#1286)", () => {
     expect(chat.offRecord()).toBe(true);
     sessions.incognito(CLIENT, A, false);
     expect(chat.offRecord()).toBe(false); // read live, not a snapshot
-    // 🕶 on, then the chat closes while 🧠 is still extracting: release drops the 🕶 state, the save stays off.
+    // Release drops the 🕶 state, offRecord stays true.
     sessions.incognito(CLIENT, A, true);
     sessions.release(CLIENT, A);
     incognito.clear();
     expect(chat.offRecord()).toBe(true);
-  });
-});
-
-describe("🧠 when the chat closes mid-extraction (#1286)", () => {
-  const CLIENT = 1;
-  const A = "a0000000-0000-4000-8000-000000000002";
-  test("🕶 on, then release while the save awaits the model: the insert-time check reads off the record", async () => {
-    const incognito = new Set<string>();
-    let finish!: () => void;
-    const extracted = new Promise<void>((r) => { finish = r; });
-    const saved: string[] = [];
-    // Stands in for AmbientCapture.remember: the model call, then the off-record re-check before the insert.
-    const remember: NonNullable<ChatReactDeps["remember"]> = async (m) => {
-      await extracted;
-      if (m.offRecord?.()) return "off";
-      saved.push(m.text);
-      return "saved";
-    };
-    const sessions = createChatSessions({
-      isChatClient: (c) => c === CLIENT,
-      chat: (async () => ({ reply: "ok" })) as never,
-      // Like the real memory handlers: release drops the chat's 🕶 state.
-      memory: { release: (k: string) => { incognito.delete(k); }, isIncognito: (k: string) => incognito.has(k),
-        setIncognito: (k: string, on: boolean) => { if (on) incognito.add(k); else incognito.delete(k); } } as never,
-      threads: buildChatThreadHandlers({
-        dbFile: file, saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
-        starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
-        renameDesktopChatGroup: () => [], listDesktopChats: () => [],
-      }),
-      delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
-      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
-      push: vi.fn(),
-      react: buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => undefined, remember }),
-    });
-    sessions.attach(CLIENT, A);
-    const pending = sessions.react(CLIENT, A, { messageId: "r1", emoji: "🧠", text: "secret" });
-    sessions.incognito(CLIENT, A, true);
-    sessions.release(CLIENT, A);
-    expect(incognito.size).toBe(0); // the 🕶 state is gone with the chat
-    finish();
-    expect(await pending).toEqual({ verb: "remember", done: false });
-    expect(saved).toEqual([]);
-  });
-});
-
-describe("🧠 across the close handoff (#1286)", () => {
-  const CLIENT = 1;
-  const A = "a0000000-0000-4000-8000-000000000003";
-  test("🕶 on, then the close catch-up (before chatRelease) while the save awaits the model: nothing saved", async () => {
-    let finish!: () => void;
-    const extracted = new Promise<void>((r) => { finish = r; });
-    const saved: string[] = [];
-    const remember: NonNullable<ChatReactDeps["remember"]> = async (m) => {
-      await extracted;
-      if (m.offRecord?.()) return "off";
-      saved.push(m.text);
-      return "saved";
-    };
-    // The real memory handlers: their close catch-up drops the chat's 🕶 state while its mount is still attached.
-    const memory = buildMemoryHandlers({ autoMemory: () => false, dbFile: file } as unknown as Parameters<typeof buildMemoryHandlers>[0]);
-    const sessions = createChatSessions({
-      isChatClient: (c) => c === CLIENT,
-      chat: (async () => ({ reply: "ok" })) as never,
-      memory,
-      threads: buildChatThreadHandlers({
-        dbFile: file, saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => undefined,
-        starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
-        renameDesktopChatGroup: () => [], listDesktopChats: () => [],
-      }),
-      delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
-      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
-      push: vi.fn(),
-      react: buildChatReact({ dbFile: file, personaName: () => "Pip", mainLog: () => undefined, remember }),
-    });
-    sessions.attach(CLIENT, A);
-    const pending = sessions.react(CLIENT, A, { messageId: "r1", emoji: "🧠", text: "secret" });
-    sessions.incognito(CLIENT, A, true);
-    sessions.rememberOnClose(CLIENT, [], { incognito: true, rejected: [], mountId: A });
-    expect(sessions.holder(A)).toBe(CLIENT); // not released yet
-    finish();
-    expect(await pending).toEqual({ verb: "remember", done: false });
-    expect(saved).toEqual([]);
   });
 });

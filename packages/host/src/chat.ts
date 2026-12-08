@@ -97,12 +97,14 @@ export interface HomeMirror {
 }
 
 /** How a Home exchange reads in an owner DM (#1186): the owner's typed words quoted (images as a
- * placeholder), then Bean's reply. Undefined = nothing new to show. */
-export function homeMirrorBody(said: string | undefined, reply: string | undefined): string | undefined {
+ * placeholder), then Bean's reply. `quote` (#1306), the ↩️ block of what the turn replies to, heads it
+ * — never alone. Undefined = nothing new to show. */
+export function homeMirrorBody(said: string | undefined, reply: string | undefined, quote?: string): string | undefined {
   const header = { emoji: "🖥", label: "You, at the desk" };
-  if (said !== undefined && reply) return quoteWithReply(header, said, reply);
-  if (said !== undefined) return quoteBlock(header, said);
-  return reply || undefined;
+  const body = said !== undefined && reply ? quoteWithReply(header, said, reply)
+    : said !== undefined ? quoteBlock(header, said)
+      : reply || undefined;
+  return body && quote ? `${quote}\n\n${body}` : body;
 }
 
 async function mirrorToDms(mirror: HomeMirror, body: string): Promise<void> {
@@ -121,11 +123,11 @@ async function mirrorToDms(mirror: HomeMirror, body: string): Promise<void> {
 }
 
 /** Appends a shell's keyed turns to the main log; a key already there appends nothing. Returns the
- * `display` of each newly stored turn (#1187), in order — what the owner's DMs mirror, exactly once. */
-function appendDelta(log: ConversationStore, turns: readonly KeyedTurn[]): string[] {
+ * key and `display` of each newly stored turn (#1187), in order — what the owner's DMs mirror, exactly once. */
+function appendDelta(log: ConversationStore, turns: readonly KeyedTurn[]): Array<{ key: string; display: string }> {
   return turns.flatMap((t) => {
     const fresh = log.append(MAIN_CONVERSATION_ID, { role: t.role, content: t.content }, { surface: "desktop", turnKey: desktopTurnKey(t.key) });
-    return fresh && t.display ? [t.display] : [];
+    return fresh && t.display ? [{ key: t.key, display: t.display }] : [];
   });
 }
 
@@ -231,14 +233,18 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     let history: ChatTurn[];
     let gapMarker: string | undefined;
     let newSummary: { text: string; covers: number } | undefined;
+    // This turn's quote display (#1306): held for the exchange's mirror, never sent before converse().
+    let quoteShown: string | undefined;
     if (log) {
       // The main conversation (#997): the history is the log — its summary and turns — never the
       // shell's items. The gap is judged from the log's own times, before this turn's delta lands.
       const delta = checkKeyedTurns(req.delta);
       const last = log.lastTurnAt(MAIN_CONVERSATION_ID);
       if (last !== undefined && arrived.getTime() - Date.parse(last) >= CHAT_GAP_MS) gapMarker = gapMarkerLine(arrived);
+      const quoteKey = req.turnId !== undefined ? `${req.turnId}:quote` : undefined;
       const shown = appendDelta(log, delta);
-      if (req.incognito !== true) await mirrorAll(deps.mirror, shown);
+      quoteShown = shown.find((s) => s.key === quoteKey)?.display;
+      if (req.incognito !== true) await mirrorAll(deps.mirror, shown.filter((s) => s.key !== quoteKey).map((s) => s.display));
       // The desktop budget (#975) on the log, before the model sees it (core boundMainLog).
       history = await boundMainLog(log, { chat: deps.converse, model: deps.getModel() }, signal);
     } else {
@@ -333,7 +339,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       const typed = userNew && req.source === "typed"
         ? [req.message, ...(req.images?.length ? ["🖼 image (on your Mac)"] : [])].filter((l) => l.trim()).join("\n")
         : undefined;
-      const body = deps.mirror && req.incognito !== true ? homeMirrorBody(typed, replyNew ? result.reply : undefined) : undefined;
+      // A failed or stopped turn's exchange goes without its quote (#1306).
+      const quote = result.error || result.stopped ? undefined : quoteShown;
+      const body = deps.mirror && req.incognito !== true ? homeMirrorBody(typed, replyNew ? result.reply : undefined, quote) : undefined;
       if (body) await mirrorToDms(deps.mirror!, body);
     }
     return result;
@@ -617,7 +625,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const noteSlug = opts.keepNote ? deps.getDesktopChat(deps.dbFile, o.id)?.noteSlug ?? null : o.noteSlug ?? null;
       const chat = { id: o.id, title: o.title, itemsJson, noteSlug };
       // The save stays synchronous; mirrorToDms logs its own failures, never throws.
-      if (log) void mirrorAll(deps.mirror, appendDelta(log, turns));
+      if (log) void mirrorAll(deps.mirror, appendDelta(log, turns).map((s) => s.display));
       // Home posts (#960) drain with the save that holds them: the `post` items in this transcript
       // whose ids were handed to this chat with this thread — never another chat's, never a guess.
       const mine = handed.get(key);

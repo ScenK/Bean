@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import type { ConverseResult } from "../src/index.js";
+import type { ConverseResult, RepliedMessage } from "../src/index.js";
 import { buildTeamsBot, parseResumeArg, type BotEffects, type TeamsBotDeps } from "../src/chatops/bot.js";
 import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
@@ -6028,14 +6028,14 @@ describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
     const file = dbFile(dir);
     if (opts.cutover !== false) openDb(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, "now");
     const make = (surface: "discord" | "teams", ownerId: string) => {
-      const mirrored: Array<[string, string]> = [];
+      const mirrored: Array<[string, string, RepliedMessage?]> = [];
       const { deps } = makeDeps({
         converseResult: opts.converseResult ?? { reply: "ok" },
         conversations: new ConversationStore(file),
         catalog: new ConversationCatalog(file, surface),
         roles: makeRoles({ dbPath: file, surface, ownerId, memberIds: opts.memberIds, ownerName: "Scen" }),
         mainLog: { surface, cutover: () => mainCutover(file) },
-        onOwnerExchange: (said, reply) => { mirrored.push([said, reply]); },
+        onOwnerExchange: (said, reply, repliedTo) => { mirrored.push(repliedTo ? [said, reply, repliedTo] : [said, reply]); },
       });
       return { file, mirrored, bot: buildTeamsBot(deps) };
     };
@@ -6050,6 +6050,14 @@ describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
     await m.teams.bot.onMessage(teamsOwnerDm, fx());
     expect(m.discord.mirrored).toEqual([["done with the dentist\n🖼 image (in Discord)", "ok"]]);
     expect(m.teams.mirrored).toEqual([["and the invoice?", "ok"]]);
+  });
+
+  test("the replied-to message rides along (#1306), unless the surface couldn't read it", async () => {
+    const m = mirrorBots();
+    const repliedTo = { fromName: "Bean", byBean: true, text: "the plan", at: 1 };
+    await m.discord.bot.onMessage({ ...ownerDm, repliedTo }, fx());
+    await m.discord.bot.onMessage({ ...ownerDm, repliedTo: { ...repliedTo, unavailable: true } }, fx());
+    expect(m.discord.mirrored).toEqual([["done with the dentist", "ok", repliedTo], ["done with the dentist", "ok"]]);
   });
 
   test("a card's lead-in isn't mirrored; the owner's words still are", async () => {

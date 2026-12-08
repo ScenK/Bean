@@ -28,3 +28,10 @@ log. `appendDelta` returns the displays of newly stored turns, so a re-sent key 
 
 Owner DM → the other owner DM (#1188): header "📱 You, on Discord|Teams", same `mirror: true`, no
 `context` / `channel` rule — details in [project-main-conversation-log](project-main-conversation-log.md).
+
+Quotes (#1306): a quoted Home turn's `<turnId>:quote` delta carries `display` = the renderer's
+`mirrorQuote` (`↩️ **Replying to <author>**`, platform `quoteBlock` from the node-free
+`@bean/core/quote-block`, capped at 300). The host holds that display out of the pre-`converse()`
+delta mirror and puts it at the head of the exchange message (`homeMirrorBody`'s `quote`) — never
+alone, never on an `error` / `stopped` result. A DM reply-to-message passes `msg.repliedTo` (not
+when `unavailable`) to `onOwnerExchange`, which heads the cross-DM mirror with the same block.

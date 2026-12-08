@@ -3,6 +3,7 @@ import { normalizeModelSelection, pickEffort } from "@bean/core/models";
 import type { HandoffItem, LiveEvent } from "@bean/host";
 import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
+import { agentQuoted, quoteBlock } from "./quote.js";
 import { newId, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { postTurn } from "@bean/core/prompt";
@@ -139,7 +140,8 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
       }
       // Image bytes ride only on the current turn; older turns keep a text placeholder.
       // The gap marker (#977) leads the turn as it did when sent (core converse's spokenText).
-      const said = it.marker ? `${it.marker}\n${it.text}` : it.text;
+      const typed = it.quote ? `${quoteBlock(it.quote)}\n\n${it.text}` : it.text;
+      const said = it.marker ? `${it.marker}\n${typed}` : typed;
       const text = it.images?.length ? `${said}\n[image attached]` : said;
       return [{ role: "user", content: it.pdf ? `${text}\n${pdfPlaceholder(it.pdf.name)}` : text, source: it.source }];
     }
@@ -265,7 +267,8 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
   return items.flatMap((it): HandoffItem[] => {
     if (it.kind === "user") {
       const marks = [...(it.images?.length ? [IMAGE_NOT_HANDED] : []), ...(it.pdf ? [pdfNotHanded(it.pdf.name)] : [])];
-      return [{ role: "user", text: [it.text, ...marks].join("\n") }];
+      // A quoted turn keeps its referent: the handoff tail may not reach the quoted message.
+      return [{ role: "user", text: [it.quote ? agentQuoted(it.quote, it.text) : it.text, ...marks].join("\n") }];
     }
     if (it.kind !== "reply" || it.streaming) return [];
     return [{ role: "reply", text: it.text, ...(isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];

@@ -25,7 +25,7 @@ import { parseQuote } from "./replied-to.js";
 import { deliveredAppend, loadTeamsConfig, teamsConfigFile } from "./teams-config.js";
 import { createTeamsApp } from "./teams-app.js";
 import { plainMentions, teamsText } from "./teams-text.js";
-import { brainReactor, emojiReactor, refOf, sendTo, type ActivitiesFor, type ReactionsFor, type TeamsConversationRef } from "./teams-transport.js";
+import { emojiReactor, refOf, sendTo, type ActivitiesFor, type ReactionsFor, type TeamsConversationRef } from "./teams-transport.js";
 import { makeSentLog, TEAMS_REACTION, teamsReactions } from "./reactions.js";
 
 const dir = beanDir();
@@ -244,7 +244,6 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
     const scopeId = scopeOf(a);
     if (scopeId) {
       const conv = a.conversation.id;
-      const react = brainReactor(a, reactionsFor);
       // An emoji-only chime-in (#1283) lands on this message: core fires the fx of the newest one,
       // and drops the reaction when anything newer arrived. Never on a bot's or a targeted message.
       const chimeReact = a.from.role === "bot" || a.recipient.isTargeted === true ? undefined
@@ -256,9 +255,8 @@ async function handleMessage(ctx: IActivityContext<IMessageActivity>, fx: BotEff
         ...(chimeReact ? { reactLatest: (e) => chimeReact(TEAMS_REACTION[e]) } : {}),
       }, {
         // Household memory capture (#463): the id gates (role), the name only labels a saved fact.
-        // `text` already has any quote-reply split out (parseQuote). Receipt: a 🧠 reaction.
+        // `text` already has any quote-reply split out (parseQuote).
         ...lineOf(a, text), place: capturePlace({ conversation: a.conversation, bot: a.recipient }),
-        ...(react ? { react } : {}),
       });
     }
     return;

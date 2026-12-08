@@ -4,11 +4,11 @@ import type { ChatItem, ReactionName } from "../../shared/chat-types.js";
 // and how the item keeps the owner's picks. Pure and node-free (tests without a DOM).
 
 export const REACTION_GLYPH: Record<ReactionName, string> = {
-  thumbs_up: "👍", heart: "❤️", thumbs_down: "👎", brain: "🧠", seedling: "🌱", check: "✅",
+  thumbs_up: "👍", heart: "❤️", thumbs_down: "👎", seedling: "🌱", check: "✅",
 };
 export const REACTION_LABEL: Record<ReactionName, string> = {
   thumbs_up: "Thumbs up", heart: "Love it", thumbs_down: "Thumbs down",
-  brain: "Remember this", seedling: "Plant a Seed", check: "Mark the Seed done",
+  seedling: "Plant a Seed", check: "Mark the Seed done",
 };
 /** 👍❤️👎: inert toggles, a second click takes the pick back. The rest are one-shot actions. */
 export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_down"];
@@ -23,24 +23,26 @@ export function validReactions(raw: unknown): ReactionName[] | undefined {
   return ok.length ? ok : undefined;
 }
 
-type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" }>;
+type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" } | { kind: "dm" }>;
 
 /** What a reaction on `it` reaches the core as: a Home post by its post key, Bean's reply by its
- * main-log turn key (`target`, set as the reply lands). Undefined = it takes no reactions (a live
+ * main-log turn key (`target`, set as the reply lands), Bean's DM reply by its log seq (#1309; the core
+ * re-reads its text). Undefined = it takes no reactions (a live
  * agent's turn, a reply still streaming, an older reply saved before #1287). */
 export function reactionRequest(it: ChatItem): { messageId: string; text: string } | undefined {
   if (it.kind === "post") return { messageId: `post:${it.postId}`, text: it.text.slice(0, TEXT_MAX) };
+  if (it.kind === "dm") return it.role === "bean" ? { messageId: `main:${it.seq}`, text: it.text.slice(0, TEXT_MAX) } : undefined;
   if (it.kind !== "reply" || !it.target || it.streaming || (it.agent && it.agent !== "bean")) return undefined;
   return { messageId: it.target, text: it.text.slice(0, TEXT_MAX) };
 }
 
-/** The bar's emoji for `it`, in order: 👍❤️👎 always, 🧠🌱 off the record never, ✅ only on a
+/** The bar's emoji for `it`, in order: 👍❤️👎 always, 🌱 off the record never, ✅ only on a
  * check-in that showed exactly one Seed. Empty = no bar. */
 export function offeredReactions(it: ChatItem, incognito: boolean): ReactionName[] {
   if (!reactionRequest(it)) return [];
   return [
     ...FEEDBACK,
-    ...(incognito ? [] : (["brain", "seedling"] as const)),
+    ...(incognito ? [] : (["seedling"] as const)),
     ...(it.kind === "post" && it.postKind === "pulse" && it.seed ? (["check"] as const) : []),
   ];
 }
