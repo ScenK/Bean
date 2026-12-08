@@ -60,6 +60,23 @@ describe("ChatWindow synced chats", () => {
   });
   afterEach(() => { render(null, root); document.body.innerHTML = ""; localStorage.clear(); });
 
+  it("Translate on a synced row shows its card under the bubble and a second click hides it (#1323)", async () => {
+    bean.translate = vi.fn(async () => "**你好** 回来");
+    await mount();
+    await openRow("DM");
+    const beanBubble = synced().querySelector(".bean-bubble--bean")!;
+    await act(async () => { (beanBubble.querySelector(".bean-reaction--translate") as HTMLElement).click(); });
+    await flush();
+    expect(bean.translate).toHaveBeenCalledWith("**hi** back");
+    const card = beanBubble.nextElementSibling!;
+    expect(card.classList.contains("bean-translation")).toBe(true);
+    expect(card.querySelector("strong")?.textContent).toBe("你好");
+    expect(card.textContent).toContain("✓ Translated by");
+    expect(synced().querySelectorAll(".bean-bubble--user .bean-reaction--translate")).toHaveLength(1);
+    await act(async () => { (beanBubble.querySelector(".bean-reaction--translate") as HTMLElement).click(); });
+    expect(synced().querySelector(".bean-translation")).toBeNull();
+  });
+
   it("lists synced rows with their badge, opens the transcript, and sends a desk turn", async () => {
     await mount();
     expect(root.querySelector(".bean-chat-sidebar")!.textContent).toContain("Discord");

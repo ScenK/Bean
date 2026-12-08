@@ -33,6 +33,8 @@ import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
 import { ReactionBar } from "./ReactionBar.js";
+import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
+import { translatableText, useTranslations } from "./translate.js";
 import { offeredReactions } from "./reactions.js";
 import { activeSeeds, discussText, refreshSeeds, useSeeds } from "./seeds.js";
 
@@ -526,6 +528,7 @@ export function ChatPanel({
   // button is state because it renders.
   const atBottomRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  const translations = useTranslations();
 
   const scrollToBottom = (): void => {
     const el = scrollRef.current;
@@ -732,7 +735,7 @@ export function ChatPanel({
         <span class="bean-chat-row-avatar">
           {startsAgentRun(items, i) ? <AgentAvatar agent={agent} bob={(busy || live?.busy === true) && i === lastRunStart} /> : null}
         </span>
-        {bubble}
+        <div class="bean-chat-stack">{bubble}{translation(it)}</div>
       </div>
     );
   };
@@ -740,20 +743,34 @@ export function ChatPanel({
   const canReact = (it: ChatItem): boolean => !!onReact && offeredReactions(it, incognito).length > 0;
   // Reply is offered only while there's a composer to reply from.
   const quotable = (it: ChatItem) => (continued ? undefined : quoteOf(it));
-  // One action bar on the bubble's top-right corner: the reactions, then Reply.
+  // One action bar on the bubble's top-right corner: the reactions, then Reply, then Translate.
   const reactions = (it: ChatItem) => {
     const q = quotable(it);
-    const reply = q ? (
-      <button type="button" class="bean-reaction bean-reaction--reply" aria-label="Reply to this message" title="Reply"
-        onClick={() => { setQuote(q); inputRef.current?.focus(); }}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-      </button>
-    ) : null;
-    if (canReact(it)) return <ReactionBar item={it} incognito={incognito} busy={reactBusy} failed={reactFailed} onReact={onReact!}>{reply}</ReactionBar>;
-    return reply ? <div class="bean-reactions"><div class="bean-reactions-card" role="group" aria-label="Message actions">{reply}</div></div> : null;
+    const source = translatableText(it);
+    if (!q && source === undefined && !canReact(it)) return null;
+    const actions = (
+      <>
+        {q ? (
+          <button type="button" class="bean-reaction bean-reaction--icon bean-reaction--reply" aria-label="Reply to this message" title="Reply"
+            onClick={() => { setQuote(q); inputRef.current?.focus(); }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+          </button>
+        ) : null}
+        {source !== undefined ? <TranslateButton on={translations.shown.has(it.id)} onClick={() => translations.toggle(it.id, source)} /> : null}
+      </>
+    );
+    if (canReact(it)) return <ReactionBar item={it} incognito={incognito} busy={reactBusy} failed={reactFailed} onReact={onReact!}>{actions}</ReactionBar>;
+    return <div class="bean-reactions"><div class="bean-reactions-card" role="group" aria-label="Message actions">{actions}</div></div>;
   };
   // A bubble with an action bar is its positioning box.
-  const reactable = (it: ChatItem): string => (canReact(it) || quotable(it) ? " bean-reactable" : "");
+  const reactable = (it: ChatItem): string => (canReact(it) || quotable(it) || translatableText(it) !== undefined ? " bean-reactable" : "");
+  // A shown translation, under its bubble (#1323) — renderer state only, never in the item.
+  const translation = (it: ChatItem, user = false) => {
+    const t = translations.shown.get(it.id);
+    const source = translatableText(it);
+    if (!t || source === undefined) return null;
+    return <TranslationBubble t={t} beanName={beanName} user={user} follow={() => atBottomRef.current} onRetry={() => translations.retry(it.id, source)} />;
+  };
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
   const quoteFrom = (q: ChatQuote): string => (q.from === "user" ? "You" : agentLabel(q.from, beanName));
   // Scrolls the quoted message into view and flashes it; nothing when it has left the chat.
@@ -851,7 +868,7 @@ export function ChatPanel({
         {withDividers(items.map((it, i) => {
           if (it.kind === "user") {
             const bubble = (
-              <div key={it.id} class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
+              <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                 {it.quote ? quotedInBubble(it.quote) : null}
                 <span class="bean-sr-only">You: </span>
                 {it.display ?? it.text}
@@ -872,12 +889,17 @@ export function ChatPanel({
             );
             // Sent to an agent that hasn't picked it up yet (#746): the outline and caption sit on the
             // page surface, outside the accent fill.
-            return it.pending ? (
-              <div key={it.id} class="bean-pending">
-                {bubble}
-                <div class="bean-pending-caption" aria-hidden="true">Not read yet</div>
-              </div>
-            ) : bubble;
+            return (
+              <Fragment key={it.id}>
+                {it.pending ? (
+                  <div class="bean-pending">
+                    {bubble}
+                    <div class="bean-pending-caption" aria-hidden="true">Not read yet</div>
+                  </div>
+                ) : bubble}
+                {translation(it, true)}
+              </Fragment>
+            );
           }
           if (it.kind === "reply") {
             return agentRow(it, i, (
@@ -957,13 +979,16 @@ export function ChatPanel({
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
-                <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
-                  <span class="bean-sr-only">{beanName}: </span>
-                  <Markdown text={it.text} />
-                  {showSeeds
-                    ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
-                    : <div class="bean-pulse-caption">{caption}</div>}
-                  {reactions(it)}
+                <div class="bean-chat-stack">
+                  <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
+                    <span class="bean-sr-only">{beanName}: </span>
+                    <Markdown text={it.text} />
+                    {showSeeds
+                      ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
+                      : <div class="bean-pulse-caption">{caption}</div>}
+                    {reactions(it)}
+                  </div>
+                  {translation(it)}
                 </div>
               </div>
             );
@@ -975,10 +1000,13 @@ export function ChatPanel({
             const one = (p: typeof it) => <Fragment key={p.id}>{p === batch[0] ? null : divider(p.id)}{(
               <div key={p.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
-                <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`} data-item-id={p.id}>
-                  <div class="bean-post-head">🌱 {p.sprout} · {new Date(p.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
-                  <Markdown text={p.text} />
-                  {reactions(p)}
+                <div class="bean-chat-stack">
+                  <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`} data-item-id={p.id}>
+                    <div class="bean-post-head">🌱 {p.sprout} · {new Date(p.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
+                    <Markdown text={p.text} />
+                    {reactions(p)}
+                  </div>
+                  {translation(p)}
                 </div>
               </div>
             )}</Fragment>;
@@ -1003,6 +1031,7 @@ export function ChatPanel({
                     <span class="bean-sr-only">You ({via}): </span>{it.text}
                     {reactions(it)}
                   </div>
+                  {translation(it)}
                   <div class="bean-dm-via" aria-hidden="true">{via}</div>
                 </div>
               );
@@ -1011,11 +1040,14 @@ export function ChatPanel({
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent={agent} /></span>
-                <div class={`bean-bubble bean-bubble--bean${reactable(it)}`} data-item-id={it.id}>
-                  <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
-                  <div class="bean-post-head">{via}</div>
-                  <Markdown text={it.text} />
-                  {reactions(it)}
+                <div class="bean-chat-stack">
+                  <div class={`bean-bubble bean-bubble--bean${reactable(it)}`} data-item-id={it.id}>
+                    <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
+                    <div class="bean-post-head">{via}</div>
+                    <Markdown text={it.text} />
+                    {reactions(it)}
+                  </div>
+                  {translation(it)}
                 </div>
               </div>
             );
