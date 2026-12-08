@@ -590,9 +590,10 @@ export function ChatSession({
     const drained = [...undrainedRef.current].filter((id) => items.some((it) => it.kind === "post" && it.postId === id));
     const turns = logRef.current ? pendingTurns() : undefined;
     const keys = conversationKeys(items);
-    const touch = [...keys].some((k) => !savedKeysRef.current.has(k));
     savingRef.current = savingRef.current
-      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}), touch }, mountId))
+      // Inside the chain: compared with what the save before this one landed, not a stale baseline.
+      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}),
+        touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
         if (ack) savedKeysRef.current = keys;
         for (const id of drained) undrainedRef.current.delete(id);
