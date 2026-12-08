@@ -169,12 +169,13 @@ in e2e). e2e: match the chat window by `endsWith("/chat.html")`, not `includes("
 path like `.worktrees/516-chat-…` matches every window. `BEAN_E2E_EXECUTABLE` runs the specs against a
 packaged `Bean.app` binary.
 
-**Synced chats (#530) — `app/src/synced-chats.ts`, `SyncedChat.tsx`.** The owner's Discord/Teams
+**Synced chats (#530) — `host/src/synced-chats.ts` (behind `host.chat.synced*` and the `syncedChat*`
+remote ops since #1331), `SyncedChat.tsx`.** The owner's Discord/Teams
 conversations (`chatops_conversations`, see `project-chatops-conversation-catalog.md`) merge into the
 same Today/Earlier list (`mergeRows`, keyed `<surface>:<conversationId>` so they never collide with a
 thread UUID) with a surface badge and kind chip, no ✕. A synced chat is a **view**, not a thread:
 it never writes `desktop_chats`, has no incognito, no memory extraction, and its own attached mount.
-Every list/get/send in main goes through the current owner's listing (`loadChatopsOwners` reads
+Every list/get/send in the host — a local window and a remote shell alike — goes through the current owner's listing (`loadChatopsOwners` reads
 `discord.json`/`teams.json` per call), so the renderer can only name a row the sidebar shows; get
 and send also need an attached mount. Transcript mapping happens in main: the owner's `[Name]:`
 prefix is dropped (a DM: always; elsewhere: the configured `ownerName`, which desk turns use —
@@ -186,7 +187,7 @@ unsaved draft asks; discarded, a fresh chat mounts underneath), and so does pick
 chat from it; an unsent reply is kept per synced key in window memory, pruned on a loaded listing; a dropped URL or
 Plan-popup prompt shows it again. Main tracks running live sessions from the bots' `live`
 activity (id = conversation id, cleared when a bot stops) and pushes `syncedChatEvent` (ids only)
-on that and on `saved`; the shell re-lists, re-reads the shown one, and dots the others. A desk
+on that and on `saved` (to a remote shell as an attachment `event` frame, kind `synced`); the shell re-lists, re-reads the shown one, and dots the others. A desk
 turn shows as a pending bubble until a matching owner line lands; a refusal or a missing ack is an
 error row (never resent). Composer: bot down → read-only, live → steer, after a session the
 "Session ended — Continue live, or message Bean" placeholder (the Continue live button: see

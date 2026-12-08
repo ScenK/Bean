@@ -1,6 +1,6 @@
 import { useMemo, useState } from "preact/hooks";
 import type { ChatItem } from "../../shared/chat-types.js";
-import type { SyncedChatRow } from "../../../synced-chats.js";
+import type { SyncedChatRow } from "@bean/core";
 
 /** A bubble's Translate (#1323): transient renderer state only. Translations live outside `ChatItem`,
  * so `normalizeForSave` never saves them and `chatTurns` never sends them to the model. */

@@ -4,7 +4,6 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildHandshake, createHost, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
@@ -15,7 +14,6 @@ import type { MenuItemConstructorOptions } from "electron";
 import {
   beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, listSkillProposals,
   scratchDir, outboxDir, claimOutbox, ackOutbox, loadPersonaNameSync, personaFile,
-  listChatopsConversations, chatopsConversationTurns, loadChatopsOwners,
 } from "@bean/core";
 import type { Transport } from "@bean/core";
 import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./windows.js";
@@ -677,7 +675,7 @@ app.whenReady().then(async () => {
             if (event.error) chatopsErrorSince[event.bot] = Date.now(); else delete chatopsErrorSince[event.bot];
             push.broadcast(IPC.chatopsEvent, event);
           },
-          // Synced chats (synced-chats.ts): re-read the sidebar.
+          // Synced chats (host synced-chats.ts): re-read the sidebar.
           onSynced: (e) => push.broadcast(IPC.syncedChatEvent, e),
         },
       });
@@ -725,15 +723,6 @@ app.whenReady().then(async () => {
         chatopsStatus: h.bots.status,
         chatopsStart: h.bots.start,
         chatopsStop: h.bots.stop,
-        syncedChatHandlers: buildSyncedChatHandlers({
-          dbFile: dbFile(dir),
-          owners: () => loadChatopsOwners(dir),
-          listConversations: listChatopsConversations,
-          conversationTurns: chatopsConversationTurns,
-          liveIds: h.bots.liveIds,
-          deskTurn: h.bots.deskTurn,
-          deskResume: h.bots.deskResume,
-        }),
       });
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
@@ -747,8 +736,12 @@ app.whenReady().then(async () => {
         onPush: (mountId, kind, payload) => {
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
-        // The core's bots started/stopped (#1330); the push's contract check drops a malformed one.
-        onEvent: (kind, payload) => { if (kind === "chatops") push.broadcast(IPC.chatopsEvent, payload); },
+        // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's
+        // contract check drops a malformed one.
+        onEvent: (kind, payload) => {
+          if (kind === "chatops") push.broadcast(IPC.chatopsEvent, payload);
+          else if (kind === "synced") push.broadcast(IPC.syncedChatEvent, payload);
+        },
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
           if (status.kind === "remote" && status.state === "attached") homePoll.attached();
