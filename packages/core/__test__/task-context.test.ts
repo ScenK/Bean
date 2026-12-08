@@ -80,4 +80,12 @@ describe("parseTaskContext", () => {
     expect(() => parseTaskContext("  ")).toThrow(/no context/);
     expect(() => parseTaskContext('{"brief":"  "}')).toThrow(/no context/);
   });
+
+  it("unwraps a bare fence, leaves an unclosed one as the brief, and stays linear on it", () => {
+    expect(parseTaskContext('```\n{"brief":"b"}\n```')).toEqual({ brief: "b" });
+    expect(parseTaskContext("```")).toEqual({ brief: "```" });
+    const t0 = Date.now();
+    expect(parseTaskContext("```" + " ".repeat(50_000) + "x").brief.startsWith("```")).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
 });
