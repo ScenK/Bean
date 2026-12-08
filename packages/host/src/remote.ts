@@ -99,10 +99,16 @@ const chatRequest = shape({
 const threadSave = shape({ id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
+const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
+const botSurface = oneOf("discord", "teams");
+const handoffItem =shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) }))),
+  history: opt(arr(handoffItem)),
+});
+const deskContinue = shape({
+  channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
 });
 
 const configPatch = shape({
@@ -162,6 +168,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
   // A reaction on a chat's message (#1286): mount-checked; the owner is the only desktop actor.
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
+  // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
+  chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
   rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
   chatSproutRun: op((h, c, name, thread, mountId) => h.chat.sproutRun(c, mountId, name, thread), str, str, str),
@@ -175,6 +183,17 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId) => h.chat.liveResume(c, mountId, sessionId), str, str),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
+  // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
+  deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
+  // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
+  chatopsStatus: op((h) => h.chatopsStatus()),
+  destinationsList: op((h) => h.destinations.list()),
+  // Synced chats (#1331): the owner's Discord/Teams sidebar rows — the list for the chat window, the
+  // rest mount-checked; the host scopes every id to the current owner's catalog, as for a local window.
+  syncedChatList: op((h, c) => h.chat.syncedList(c)),
+  syncedChatGet: op((h, c, surface, id, mountId) => h.chat.syncedGet(c, mountId, surface, id), botSurface, str, str),
+  syncedChatSend: op((h, c, surface, id, text, mountId) => h.chat.syncedSend(c, mountId, surface, id, text), botSurface, str, str, str),
+  syncedChatResume: op((h, c, surface, id, mountId) => h.chat.syncedResume(c, mountId, surface, id), botSurface, str, str),
   getModel: op((h) => h.getModel()),
   // Read-only (#1001): the main conversation and the Home bubble are named after the persona.
   getPersona: op((h) => h.persona.get()),

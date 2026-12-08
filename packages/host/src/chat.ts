@@ -6,7 +6,7 @@ import {
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
-  mainSince, homeMainCursor, setHomeMainCursor, type MainSince, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
+  mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -667,6 +667,21 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const { cutoverAt, ...pull } = mainSince(deps.dbFile, from);
       if (cutoverAt === undefined) return pull;
       return { ...pull, cutover: cutoverLine(mainTitle()) };
+    },
+    /** Home's recent turns, bounded (#1328) — read synchronously, for the chat holding Home only: the
+     * main log once the cutover holds, else the saved Home thread's user/Bean bubbles. */
+    homeTurns: (key: string): ChatTurn[] => {
+      if (threads.get(key) !== HOME_THREAD_ID) throw new Error("Only Home can start a task from its context.");
+      const log = deps.mainLog?.();
+      if (log) return taskContextTail(log.history(MAIN_CONVERSATION_ID));
+      const row = deps.getDesktopChat(deps.dbFile, HOME_THREAD_ID);
+      let items: unknown = [];
+      if (row) try { items = JSON.parse(row.itemsJson); } catch { items = []; }
+      return taskContextTail((Array.isArray(items) ? items : []).flatMap((it): ChatTurn[] => {
+        const o = it as { kind?: unknown; text?: unknown } | null;
+        if (!o || typeof o.text !== "string") return [];
+        return o.kind === "user" ? [{ role: "user", content: o.text }] : o.kind === "reply" ? [{ role: "assistant", content: o.text }] : [];
+      }));
     },
     exists: (id: string): boolean => deps.getDesktopChat(deps.dbFile, id) !== undefined,
     /** The chat mount is gone: its thread is free to delete or reopen. */

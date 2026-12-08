@@ -101,10 +101,13 @@ Bean has two chat adapters over one shared brain:
   After the header and before any session starts, `deskExcerpt` quotes them (ask ≤ 400, both ≤ 1,800
   chars, trimmed separately) through the surface's `quiet` send (`allowedMentions: { parse: [] }`).
   Display only — never a history turn or CLI input; a failed excerpt just logs.
-  **Desktop side** (#697, `app/src/desk-continue.ts`, IPC `deskContinue`): the chat header's Continue in
-  Discord (`ContinueDiscord.tsx`) picks a labelled Discord `channel` destination (last pick in
-  `localStorage`); main re-checks it against `listDestinations`, refuses off-the-record chats, and
-  serializes per mount. Agent mode goes through `liveTasks.handover`: refused while a turn runs, stops
+  **Desktop side** (#697, `host/src/desk-continue.ts` behind `host.chat.deskContinue` since #1330, IPC
+  and the `deskContinue` remote op): the chat header's Continue in Discord (`ContinueDiscord.tsx`) picks
+  a labelled Discord `channel` destination (last pick in `localStorage`); the host checks the mount,
+  refuses Home (pinned `HOME_THREAD_ID`) and off-the-record chats, re-checks the channel against
+  `listDestinations`, and serializes per mount — one path for a local window and a remote shell. A
+  remote shell gets `chatopsStatus`/`destinationsList` and the core's bot start/stop as an attachment
+  `event` frame; an older core refusing `chatopsStatus` shows "Update the core on <host>…". Agent mode goes through `liveTasks.handover`: refused while a turn runs, stops
   the session, waits for its `ended` (onExit), then holds the CLI id (resume refused) until the ack. On
   ok/partial the chat saves a `{ kind: "continued" }` pointer (kept by `chat-thread.ts`) and switches to
   the thread's synced view; a chat holding one is read-only (Open thread, no composer, no Continue live,

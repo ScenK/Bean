@@ -182,6 +182,7 @@ export const IPC = {
   // Home on the main log (#1000): the owner's DM rows past a cursor; main pushes `chatMainChanged`
   // (the mount id, never text) when a bot wrote the log.
   chatMainSince: "bean:chat-main-since",
+  chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
   chatMainChanged: "bean:chat-main-changed",
   // chat window's history sidebar → main: list/delete/star/rename/group saved threads.

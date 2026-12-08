@@ -74,13 +74,14 @@ describe("remote core over the attach bridge (#811)", () => {
     } as unknown as HostHandlers;
     const server = await listenRemote(dir, { handshake: buildHandshake("1.0.0", "linux", []), attachments, handlers });
     close = server.close;
-    return { path: server.path, push, released };
+    return { path: server.path, push, released, attachments };
   }
 
   function shell(path: string, shellId: string) {
     const statuses: CoreStatus[] = [];
     const pushes: Array<{ mountId: string; kind: string; payload: unknown }> = [];
     const working: boolean[] = [];
+    const events: Array<{ kind: string; payload: unknown }> = [];
     const children: Array<ReturnType<typeof bridge>> = [];
     const core = createRemoteCore({
       label: "me@box",
@@ -88,12 +89,13 @@ describe("remote core over the attach bridge (#811)", () => {
       shellId,
       setupCommand: "ssh-copy-id me@box",
       onPush: (mountId, kind, payload) => pushes.push({ mountId, kind, payload }),
+      onEvent: (kind, payload) => events.push({ kind, payload }),
       onStatus: (s) => statuses.push(s),
       onWorking: (w) => working.push(w),
       retryMs: [20],
     });
     const state = (): string | undefined => (core.status() as { state?: string }).state;
-    return { core, statuses, pushes, working, children, state };
+    return { core, statuses, pushes, working, events, children, state };
   }
 
   it("attaches, runs a chat turn, gets its events, and holds keep-awake while work runs", async () => {
@@ -108,6 +110,18 @@ describe("remote core over the attach bridge (#811)", () => {
     expect(a.pushes[0]).toMatchObject({ mountId: MOUNT, kind: "delegate", payload: { taskId: "t1", type: "started" } });
     expect(a.working).toEqual([true]);
     await expect(a.core.call("chatOpenPath", ["/etc/hosts", MOUNT])).rejects.toThrow(/not allowed/);
+    a.core.detach();
+  });
+
+  it("a bot's start/stop on the core reaches the attached shell (#1330), with no chat mounted", async () => {
+    const { path, attachments } = await serve();
+    attachments.event("chatops", { bot: "discord", running: true, enabled: true }); // nobody attached: dropped
+    const a = shell(path, SHELL_A);
+    a.core.connect();
+    await until(() => a.state() === "attached");
+    attachments.event("chatops", { bot: "discord", running: false, enabled: false });
+    await until(() => a.events.length === 1);
+    expect(a.events).toEqual([{ kind: "chatops", payload: { bot: "discord", running: false, enabled: false } }]);
     a.core.detach();
   });
 

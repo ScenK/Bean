@@ -165,6 +165,9 @@ export function ChatPanel({
   continueButton,
   continued,
   onOpenContinued,
+  onOpenAsTask,
+  initialQuote,
+  onOpenTask,
   onMemoryUndo,
   onForgetUndo,
   mode,
@@ -281,6 +284,12 @@ export function ChatPanel({
   /** The thread this chat moved to: read-only, Open thread instead of a composer. */
   continued?: { title: string };
   onOpenContinued?: () => void;
+  /** Home's Open as task (#1329): the staged quote spins off into a new task chat; false = refused (kept here). */
+  onOpenAsTask?: (quote: ChatQuote) => boolean;
+  /** A spun-off task chat starts with the quote staged (not sent). */
+  initialQuote?: ChatQuote;
+  /** A Home `task-link` row's Open: show that task chat. */
+  onOpenTask?: (threadId: string) => void;
   onMemoryUndo: (id: string) => void;
   onForgetUndo: (id: string) => void;
   // Agent mode: who answers typed text, the project an agent would start in ("" = scratch), and
@@ -329,7 +338,8 @@ export function ChatPanel({
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   // The message the next send replies to (the strip above the composer); cleared by a send or ✕.
-  const [quote, setQuote] = useState<ChatQuote | undefined>(undefined);
+  const [quote, setQuote] = useState<ChatQuote | undefined>(initialQuote);
+  useEffect(() => { if (initialQuote) inputRef.current?.focus(); }, []);
   if (quoteRef) quoteRef.current = quote;
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
@@ -1056,6 +1066,14 @@ export function ChatPanel({
               </div>
             );
           }
+          if (it.kind === "task-link") {
+            return (
+              <div key={it.id} class="bean-status bean-status--done bean-chat-continued">
+                Moved to a task chat · {it.title}{" "}
+                <button type="button" class="bean-status-action" aria-label={`Open task chat ${it.title}`} onClick={() => onOpenTask?.(it.threadId)}>Open</button>
+              </div>
+            );
+          }
           if (it.kind === "continued") {
             return (
               <div key={it.id} class="bean-status bean-status--done bean-chat-continued">
@@ -1314,6 +1332,11 @@ export function ChatPanel({
               <span class="bean-quote-from">{quoteFrom(quote)}</span>
               <span class="bean-quote-text">{quote.text}</span>
             </button>
+            {home && onOpenAsTask ? (
+              <button type="button" class="bean-status-action bean-quote-draft-task" disabled={offline}
+                title="Open a task chat about this, with what it needs from here"
+                onClick={() => { if (onOpenAsTask(quote)) setQuote(undefined); }}>↗ Open as task</button>
+            ) : null}
             <button type="button" class="bean-quote-draft-close" aria-label="Cancel reply" title="Cancel reply (Esc)"
               onClick={() => { setQuote(undefined); inputRef.current?.focus(); }}>✕</button>
           </div>

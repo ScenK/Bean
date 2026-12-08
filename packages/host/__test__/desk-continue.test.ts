@@ -1,7 +1,17 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_EXCERPT_FIELD, type DeskContinueBody, type DeskContinueResult, type Destination } from "@bean/core";
+import {
+  ConversationStore, deleteDesktopChat, getDesktopChat, groupDesktopChats, listDesktopChats, MAX_CONTINUE_TAIL, MAX_EXCERPT_FIELD,
+  renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, starDesktopChat,
+  type DeskContinueBody, type DeskContinueResult, type Destination,
+} from "@bean/core";
+import { buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
+import { createChatSessions, HOME_CONTINUE_REFUSED } from "../src/chat-sessions.js";
 import { buildDeskContinueHandler } from "../src/desk-continue.js";
-import { buildCarryTail, type LiveHandover } from "@bean/host";
+import { buildCarryTail, type LiveHandover } from "../src/live-tasks.js";
+import { REMOTE_OPS } from "../src/remote.js";
 
 const A = { clientId: 1, mountId: "m1" };
 const dest = (over: Partial<Destination>): Destination =>
@@ -101,5 +111,82 @@ describe("desk-continue handler", () => {
     // The fullest carry (every cap hit, a full-size summary) still fits the wire.
     const full = buildCarryTail(Array.from({ length: 80 }, () => ({ role: "user", text: "y".repeat(994) })), "s".repeat(9000));
     expect(full.tail.length).toBeLessThanOrEqual(MAX_CONTINUE_TAIL);
+  });
+});
+
+describe("chat.deskContinue (#1330): the host's guards, for a local window and a remote shell alike", () => {
+  const CLIENT = 1;
+  const HOME = "11111111-1111-4111-8111-111111111111";
+  const TASK = "22222222-2222-4222-8222-222222222222";
+  const req = { channelId: "c1", title: "t", history };
+
+  function setup(opts: { cutover?: boolean; withHandler?: boolean } = {}) {
+    const dbFile = join(mkdtempSync(join(tmpdir(), "bean-desk-")), "bean.db");
+    const store = new ConversationStore(dbFile);
+    const threads = buildChatThreadHandlers({
+      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      renameDesktopChatGroup, listDesktopChats, mainLog: () => (opts.cutover === false ? undefined : store),
+    });
+    const offRecord = new Set<string>();
+    const deskContinue = vi.fn(async () => ({ ok: true, threadId: "th-1" }) as const);
+    const sessions = createChatSessions({
+      isChatClient: (c) => c === CLIENT,
+      chat: (async () => ({ reply: "ok" })) as never,
+      memory: { release: vi.fn(), isIncognito: (k: string) => offRecord.has(k) } as never,
+      threads,
+      delegateTasks: { start: vi.fn(), cancelMount: vi.fn() } as never,
+      liveTasks: { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() } as never,
+      push: vi.fn(),
+      ...(opts.withHandler === false ? {} : { deskContinue }),
+    });
+    return { sessions, deskContinue, offRecord };
+  }
+
+  it("refuses another client and an unattached chat before the handler", async () => {
+    const { sessions, deskContinue } = setup();
+    await expect(sessions.deskContinue(2, TASK, req)).rejects.toThrow(/chat window/);
+    await expect(sessions.deskContinue(CLIENT, TASK, req)).rejects.toThrow(/unknown chat session/);
+    expect(deskContinue).not.toHaveBeenCalled();
+  });
+
+  it("refuses Home, on the main log or not", async () => {
+    for (const cutover of [true, false]) {
+      const { sessions, deskContinue } = setup({ cutover });
+      sessions.attach(CLIENT, HOME);
+      sessions.threadGet(CLIENT, HOME, HOME_TARGET);
+      expect(await sessions.deskContinue(CLIENT, HOME, req)).toEqual({ failed: HOME_CONTINUE_REFUSED });
+      expect(deskContinue).not.toHaveBeenCalled();
+    }
+  });
+
+  it("passes the chat's own incognito latch (never the request's) and its owner", async () => {
+    const { sessions, deskContinue, offRecord } = setup();
+    sessions.attach(CLIENT, TASK);
+    expect(await sessions.deskContinue(CLIENT, TASK, { ...req, incognito: false })).toEqual({ ok: true, threadId: "th-1" });
+    offRecord.add(TASK);
+    await sessions.deskContinue(CLIENT, TASK, req);
+    expect(deskContinue.mock.calls).toEqual([[{ clientId: CLIENT, mountId: TASK }, false, { ...req, incognito: false }], [{ clientId: CLIENT, mountId: TASK }, true, req]]);
+  });
+
+  it("no handler = refused, not thrown", async () => {
+    const { sessions } = setup({ withHandler: false });
+    sessions.attach(CLIENT, TASK);
+    expect(await sessions.deskContinue(CLIENT, TASK, req)).toEqual({ failed: "Continue in Discord isn't available." });
+  });
+
+  it("REMOTE_OPS: deskContinue's guard takes the carried history and summary; the two reads take nothing", () => {
+    const ok = (name: string, ...args: unknown[]): boolean => {
+      const op = REMOTE_OPS[name]!;
+      return op.args.length === args.length && op.args.every((g, i) => g(args[i]));
+    };
+    expect(ok("deskContinue", { ...req, summary: "s", lastAsk: "a", lastFinal: "f" }, TASK)).toBe(true);
+    expect(ok("deskContinue", { channelId: "c1", title: "t", sessionId: "s1" }, TASK)).toBe(true);
+    expect(ok("deskContinue", { ...req, summary: 5 }, TASK)).toBe(false);
+    expect(ok("deskContinue", { ...req, history: [{ role: "bogus", text: "x" }] }, TASK)).toBe(false);
+    expect(ok("deskContinue", { ...req, history: "x" }, TASK)).toBe(false);
+    expect(ok("deskContinue", { title: "t" }, TASK)).toBe(false);
+    expect(ok("deskContinue", req)).toBe(false);
+    expect(ok("chatopsStatus")).toBe(true);
+    expect(ok("destinationsList")).toBe(true);
   });
 });
