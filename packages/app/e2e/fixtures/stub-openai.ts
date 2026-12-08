@@ -6,6 +6,8 @@ export interface StubReply {
   toolCall?: { name: string; args: Record<string, unknown> };
   /** Never answer: the request is held until the client gives up (a Stop aborts it). */
   hang?: boolean;
+  /** Answer only after this many ms (a slow model, still answering after the client moved on). */
+  delayMs?: number;
 }
 
 export interface StubOpenAI {
@@ -57,8 +59,12 @@ export async function startStubOpenAI(): Promise<StubOpenAI> {
           arguments: JSON.stringify(reply.toolCall.args),
         });
       }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ output }));
+      const send = (): void => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ output }));
+      };
+      if (reply?.delayMs) setTimeout(send, reply.delayMs);
+      else send();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

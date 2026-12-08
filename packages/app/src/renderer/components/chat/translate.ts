@@ -1,0 +1,79 @@
+import { useMemo, useState } from "preact/hooks";
+import type { ChatItem } from "../../shared/chat-types.js";
+import type { SyncedChatRow } from "../../../synced-chats.js";
+
+/** A bubble's Translate (#1323): transient renderer state only. Translations live outside `ChatItem`,
+ * so `normalizeForSave` never saves them and `chatTurns` never sends them to the model. */
+
+/** The text a bubble's Translate sends, or undefined when it offers none. */
+export function translatableText(it: ChatItem): string | undefined {
+  let text: string | undefined;
+  if (it.kind === "user") text = it.display ?? it.text;
+  else if (it.kind === "reply") text = it.streaming ? undefined : it.display ?? it.text;
+  else if (it.kind === "post") text = it.text;
+  else if (it.kind === "dm") text = it.role === "status" ? undefined : it.text;
+  // A bare image/PDF send's stand-in text is nothing to translate.
+  if (!text?.trim() || text === "(image)" || text === "(PDF)") return undefined;
+  return text;
+}
+
+/** Stable per-row keys for a synced transcript: `/new` and compaction drop leading rows, so an index
+ * would hand one row's translation to another. Role + text + which repeat of that pair it is. */
+export function syncedRowKeys(rows: readonly SyncedChatRow[]): string[] {
+  const seen = new Map<string, number>();
+  return rows.map((r) => {
+    const base = `${r.role}\u0000${r.text}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return `${base}\u0000${n}`;
+  });
+}
+
+export type Translation =
+  | { status: "loading" }
+  | { status: "done"; text: string }
+  | { status: "error"; error: string; retry: boolean };
+
+/** User-facing copy for a failed translate — never the raw provider error. */
+export function translateError(err: unknown): { error: string; retry: boolean } {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes("not allowed over a remote attach")) return { error: "This core is too old to translate — update it.", retry: false };
+  if (msg.includes("20,000")) return { error: "Too long to translate (20,000 character limit).", retry: false };
+  if (msg.includes("Not connected to")) return { error: "Offline — reconnect to translate.", retry: true };
+  if (msg.includes("Too many translations")) return { error: "Too many translations running — try again in a moment.", retry: true };
+  return { error: "Couldn't translate.", retry: true };
+}
+
+/** The shown translations, keyed by bubble. Each start bumps its key's token, so a result from a call
+ * hidden (or retried) since is dropped. */
+export function translationStore(translate: (text: string) => Promise<string>, onChange: (shown: ReadonlyMap<string, Translation>) => void) {
+  const shown = new Map<string, Translation>();
+  const tokens = new Map<string, number>();
+  const set = (key: string, t: Translation | undefined): void => {
+    if (t) shown.set(key, t); else shown.delete(key);
+    onChange(new Map(shown));
+  };
+  const start = (key: string, text: string): void => {
+    const token = (tokens.get(key) ?? 0) + 1;
+    tokens.set(key, token);
+    set(key, { status: "loading" });
+    translate(text).then(
+      (out) => { if (tokens.get(key) === token) set(key, { status: "done", text: out }); },
+      (err: unknown) => { if (tokens.get(key) === token) set(key, { status: "error", ...translateError(err) }); },
+    );
+  };
+  return {
+    /** Show (start) or hide a bubble's translation. */
+    toggle(key: string, text: string): void {
+      if (shown.has(key)) { tokens.set(key, (tokens.get(key) ?? 0) + 1); set(key, undefined); }
+      else start(key, text);
+    },
+    retry: start,
+  };
+}
+
+export function useTranslations() {
+  const [shown, setShown] = useState<ReadonlyMap<string, Translation>>(new Map());
+  const store = useMemo(() => translationStore((text) => window.bean.translate(text), setShown), []);
+  return { shown, toggle: store.toggle, retry: store.retry };
+}

@@ -1,9 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Fragment } from "preact";
 import type { DeskRefusal } from "@bean/core";
 import { Markdown } from "../../shared/Markdown.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import type { SyncedChatListing, SyncedChatRow } from "../../../synced-chats.js";
+import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
+import { syncedRowKeys, useTranslations } from "./translate.js";
 
 /** Renderer copy of core's MAX_DESK_TEXT (desk.ts) — the renderer can't import core values. */
 export const MAX_DESK_TEXT = 4000;
@@ -140,6 +143,8 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
   // find match the user scrolled to; a message the user just sent always snaps down.
   const atBottomRef = useRef(true);
   const sentRef = useRef(0);
+  const translations = useTranslations();
+  const keys = useMemo(() => syncedRowKeys(rows), [rows]);
   useEffect(() => {
     const el = scrollRef.current;
     if (el && (atBottomRef.current || pending.length > sentRef.current)) el.scrollTop = el.scrollHeight;
@@ -212,24 +217,43 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
       >
         {rows.length === 0 && pending.length === 0 ? <div class="bean-panel-empty">{hasArchive ? "Fresh start — the earlier conversation is in the archived entry." : "Nothing here yet."}</div> : null}
         {rows.map((r, i) => {
+          const key = keys[i]!;
+          if (r.role === "status") return <div key={key} class="bean-status bean-status--info">{r.text}</div>;
+          // Translate only (#1323), in an archived or bot-stopped chat too: the hover bar and the card under the bubble.
+          const t = translations.shown.get(key);
+          const actions = r.text.trim() ? (
+            <div class="bean-reactions">
+              <div class="bean-reactions-card" role="group" aria-label="Message actions">
+                <TranslateButton on={!!t} onClick={() => translations.toggle(key, r.text)} />
+              </div>
+            </div>
+          ) : null;
+          const translation = t ? <TranslationBubble t={t} beanName={beanName} user={r.role === "user"} follow={() => atBottomRef.current} onRetry={() => translations.retry(key, r.text)} /> : null;
           if (r.role === "user") {
             return (
-              <div key={i} class="bean-bubble bean-bubble--user">
-                {r.name ? <strong>{r.name}: </strong> : <span class="bean-sr-only">You: </span>}
-                {r.text}
-              </div>
+              <Fragment key={key}>
+                <div class={`bean-bubble bean-bubble--user${actions ? " bean-reactable" : ""}`}>
+                  {r.name ? <strong>{r.name}: </strong> : <span class="bean-sr-only">You: </span>}
+                  {r.text}
+                  {actions}
+                </div>
+                {translation}
+              </Fragment>
             );
           }
-          if (r.role === "status") return <div key={i} class="bean-status bean-status--info">{r.text}</div>;
           const agent = r.role === "agent" ? r.agent ?? "bean" : "bean";
           return (
-            <div key={i} class="bean-chat-row">
+            <div key={key} class="bean-chat-row">
               <span class="bean-chat-row-avatar">
                 {rows[i - 1]?.role !== r.role ? <AgentAvatar agent={agent} /> : null}
               </span>
-              <div class="bean-bubble bean-bubble--bean">
-                <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
-                <Markdown text={r.text} />
+              <div class="bean-chat-stack">
+                <div class={`bean-bubble bean-bubble--bean${actions ? " bean-reactable" : ""}`}>
+                  <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
+                  <Markdown text={r.text} />
+                  {actions}
+                </div>
+                {translation}
               </div>
             </div>
           );

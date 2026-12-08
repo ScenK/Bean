@@ -4156,14 +4156,34 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 
 /* Quote replies — Reply lives in the action bar; the sent quote is a caption line above the bubble
    (outside it, so nothing nests), and the composer strip a plain line above the input box. */
-.bean-reaction--reply { display: inline-grid; place-items: center; color: var(--bean-text-dim); }
-.bean-reaction--reply svg { width: 15px; height: 15px; }
-.bean-reaction--reply:hover { color: var(--bean-accent-text); }
-/* After the emoji, a divider (Teams' | before its quote action). */
-.bean-reaction + .bean-reaction--reply { position: relative; margin-left: 7px; overflow: visible; }
-.bean-reaction + .bean-reaction--reply::before {
+.bean-reaction--icon { display: inline-grid; place-items: center; color: var(--bean-text-dim); }
+.bean-reaction--icon svg { width: 15px; height: 15px; }
+.bean-reaction--icon:hover { color: var(--bean-accent-text); }
+.bean-reaction--icon[aria-pressed="true"] { color: var(--bean-accent-text); background: var(--bean-surface-2); }
+/* After the emoji, a divider (Teams' | before its quote action) ahead of the first icon action. */
+.bean-reaction:not(.bean-reaction--icon) + .bean-reaction--icon { position: relative; margin-left: 7px; overflow: visible; }
+.bean-reaction:not(.bean-reaction--icon) + .bean-reaction--icon::before {
   content: ""; position: absolute; left: -4px; top: 5px; bottom: 5px; width: 1px; background: var(--bean-border);
 }
+/* A short right-aligned bubble's card grows inward, toward the transcript, never off the pane's edge. */
+.bean-bubble--user .bean-reactions { justify-content: flex-end; }
+
+/* Translate (#1323): a Bean-side bubble and its translation stack in the row's bubble column — the
+   bubble's cap adds the 32px avatar slot back, so its width is what it was in the row. A user bubble's
+   card is its next sibling in the transcript, pulled up from the 14px gap (no wrapper: e2e selectors
+   like `.bean-chat-divider + .bean-bubble--user` hold). The card is never a `bean-bubble`. */
+.bean-chat-stack { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.bean-chat-stack > .bean-bubble, .bean-chat-stack > .bean-translation { max-width: calc(80% + 25.6px); }
+.bean-translation--user { align-self: flex-end; max-width: 80%; margin-top: -8px; }
+/* The full gap clears a pending bubble's absolute "Not read yet" caption. */
+.bean-pending + .bean-translation--user { margin-top: 0; }
+.bean-dm > .bean-translation { max-width: 100%; margin: 4px 0 2px; }
+.bean-translation {
+  padding: 8px 12px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word;
+  background: var(--bean-surface); border: 1px solid var(--bean-border); border-radius: 12px; color: var(--bean-text);
+}
+.bean-translation-status { font-size: 11.5px; color: var(--bean-text-dim); white-space: normal; }
+.bean-translation--done .bean-translation-status { margin-top: 6px; }
 
 .bean-quote-icon { flex: none; width: 12px; height: 12px; color: var(--bean-accent-text); }
 .bean-quote-from { flex: none; font-weight: 600; color: var(--bean-text); }
