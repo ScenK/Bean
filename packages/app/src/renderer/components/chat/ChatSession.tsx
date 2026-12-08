@@ -13,7 +13,7 @@ import {
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applyMainPull, applySproutEnd, boundLive, continuedTo, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle } from "./chat-thread.js";
+import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { withSaveAck } from "./ChatSidebar.js";
@@ -383,6 +383,8 @@ export function ChatSession({
   // An off-the-record chat has no thread: its sprout runs name this one, known only to main's memory.
   const offRecordThreadRef = useRef(crypto.randomUUID());
   const savedRef = useRef<string | undefined>(undefined);
+  // The conversation the last landed save held (conversationKeys): a save adding to it touches the thread.
+  const savedKeysRef = useRef(new Set<string>());
   // Home (#960): its posts arrive with the restore and are appended only while this chat is
   // shown; `undrained` = appended post ids not yet confirmed drained by a landed save.
   const homeRef = useRef(false);
@@ -588,9 +590,13 @@ export function ChatSession({
     // a failed save leaves them pending.
     const drained = [...undrainedRef.current].filter((id) => items.some((it) => it.kind === "post" && it.postId === id));
     const turns = logRef.current ? pendingTurns() : undefined;
+    const keys = conversationKeys(items);
     savingRef.current = savingRef.current
-      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}) }, mountId))
+      // Inside the chain: compared with what the save before this one landed, not a stale baseline.
+      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}),
+        touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
+        if (ack) savedKeysRef.current = keys;
         for (const id of drained) undrainedRef.current.delete(id);
         if (ack && turns) ackKeys(turns.map((x) => x.key));
         if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
@@ -756,6 +762,7 @@ export function ChatSession({
       const pdfName = restoredPdf(restored);
       itemsRef.current = [...restored, ...(pdfName ? [{ kind: "status", id: newId(), tone: "info", text: pdfAskAgain(pdfName) } satisfies ChatItem] : []), ...itemsRef.current];
       savedRef.current = snapshot();
+      savedKeysRef.current = conversationKeys(normalizeForSave(itemsRef.current));
       // A receipt that missed this chat (it was switched away mid-capture) comes back live, Undo
       // included — and is then saved like any new row.
       const late = takeLateReceipts(t.id).map((saved): ChatItem => ({ kind: "memory", id: newId(), saved, state: "saved" }));

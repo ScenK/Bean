@@ -121,7 +121,10 @@ thread that's gone (deleted/pruned) restores as `{ missing: true }` → empty ch
 most 1 s after a change (`THREAD_SAVE_MS`, max-wait, not reset), immediately on a Bean reply, a live
 `turn`/`ended`, and a delegate's terminal event; writes are serialized and skipped when the normalized
 snapshot is unchanged. **The restored snapshot is the baseline** — viewing a chat never writes, so it
-never bumps `updated_at` or resets its prune clock. `closeNow` awaits a final save before
+never bumps `updated_at` or resets its prune clock. A save sends `touch` only when it adds conversation
+(`conversationKeys`: a sent message or a finished, non-interrupted reply) over the last *landed* save —
+computed inside the serialized chain; End/Stop rows and card states save with `touch: false` and keep
+the row's sidebar spot (and prune clock). Absent `touch` = bump, for older shells. `closeNow` awaits a final save before
 `allowChatClose`, and sends `rememberOnClose` only when something was typed since load. `saveThread`
 resolves to whether the snapshot landed (never rejects) — the switch-away save needs the answer. The linked-note
 chip returns only if the slug still exists; a restored chat opens in Bean mode.

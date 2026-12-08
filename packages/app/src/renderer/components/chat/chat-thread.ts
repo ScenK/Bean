@@ -199,6 +199,16 @@ export function boundLive(items: ChatItem[], pending: ReadonlySet<string>): Chat
     : trimOldest(items, THREAD_ITEMS_MAX, (it) => unsettled(it) || (it.kind === "post" && pending.has(it.postId)));
 }
 
+/** The conversation in a saved transcript: messages the owner sent and finished replies (Bean's or an
+ * agent's; an interrupted one is a Stop, not a reply). A save that adds one moves the thread up the
+ * sidebar; End/Stop rows, cards and status lines don't. */
+export function conversationKeys(items: readonly ChatItem[]): Set<string> {
+  return new Set(items.flatMap((it) =>
+    it.kind === "user" && !["loopback", "ambient", "summary"].includes(it.source ?? "") ? [`u:${it.id}`]
+    : it.kind === "reply" && (it.text || it.display) && it.footer !== "— turn interrupted" ? [`r:${it.id}`]
+    : []));
+}
+
 const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "status", "memory", "forgot", "continued", "post", "summary", "dm"]);
 
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a

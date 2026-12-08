@@ -414,6 +414,9 @@ export interface ChatThreadSaveRequest {
   turns?: KeyedTurn[];
   /** Home on the main log (#1000): the pull cursor of the owner-DM rows this save holds. */
   mainCursor?: number;
+  /** False: nothing conversational changed (an End/Stop row, a card settling) — the thread keeps its
+   * sidebar spot. Absent = true. */
+  touch?: boolean;
 }
 export interface ChatThreadAck { id: string; title: string; updatedAt: string; home?: true }
 /** What a chat restores: a saved thread, or `missing` when the picked one is gone (deleted or
@@ -438,7 +441,7 @@ export interface SproutStarted { mountId: string; jobId: string; name: string }
 export type SproutPush = SproutEvent | SproutStarted;
 
 export interface ChatThreadHandlerDeps {
-  saveDesktopChat: (file: string, chat: DesktopChatInput, now?: Date) => string;
+  saveDesktopChat: (file: string, chat: DesktopChatInput, now?: Date, touch?: boolean) => { title: string; updatedAt: string };
   getDesktopChat: (file: string, id: string) => DesktopChat | undefined;
   deleteDesktopChat: (file: string, id: string) => void;
   starDesktopChat: (file: string, id: string, starred: boolean) => string | undefined;
@@ -448,7 +451,7 @@ export interface ChatThreadHandlerDeps {
   listDesktopChats: (file: string) => DesktopChatListing[];
   /** Home posts (#960); absent = Home opens with no posts and a save drains nothing. */
   listPendingHomePosts?: (file: string) => HomePost[];
-  saveDesktopChatDraining?: (file: string, chat: DesktopChatInput, drained: readonly string[], now?: Date, opts?: { mainLog?: boolean }) => string;
+  saveDesktopChatDraining?: (file: string, chat: DesktopChatInput, drained: readonly string[], now?: Date, opts?: { mainLog?: boolean }) => { title: string; updatedAt: string };
   /** The main conversation's log once the cutover is done (#997); undefined before it. */
   mainLog?: () => ConversationStore | undefined;
   /** A save drained Home posts (#961): the host recounts its bubble. */
@@ -631,15 +634,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
         return p && mine.ids.has(p.postId) ? [p.postId] : [];
       }))];
       // The stored title, not the renderer's: a rename since the first save wins over the open chat's copy.
-      const title = drained.length > 0 && deps.saveDesktopChatDraining
+      const { title, updatedAt } = drained.length > 0 && deps.saveDesktopChatDraining
         ? deps.saveDesktopChatDraining(deps.dbFile, chat, drained, at, { mainLog: log !== undefined })
-        : deps.saveDesktopChat(deps.dbFile, chat, at);
+        : deps.saveDesktopChat(deps.dbFile, chat, at, o.touch !== false);
       for (const x of drained) mine?.ids.delete(x);
       // After the save that holds the pulled rows: a cursor lost here only re-pulls (deduped by seq).
       if (log && typeof o.mainCursor === "number") setHomeMainCursor(deps.dbFile, o.mainCursor);
       threads.set(key, o.id);
       if (drained.length > 0) deps.onDrained?.();
-      return { id: o.id, title, updatedAt: at.toISOString(), ...(isHome(o.id) ? { home: true as const } : {}) };
+      return { id: o.id, title, updatedAt, ...(isHome(o.id) ? { home: true as const } : {}) };
     },
     /** 🕶 on: latch first, then delete the chat's saved row. Off: nothing — the latch is sticky. */
     setIncognito: (key: string, on: boolean): void => {
