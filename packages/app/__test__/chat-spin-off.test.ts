@@ -5,7 +5,7 @@ import { act } from "preact/test-utils";
 import { HOME_THREAD_ID as CORE_HOME_THREAD_ID } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { HOME_THREAD_ID, continuedTo, conversationKeys, normalizeForSave, restoreItems, withBootstrapSummary } from "../src/renderer/components/chat/chat-thread.js";
-import { TASK_BACKGROUND, chatTurns, handoffItems, keyedTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
+import { TASK_BACKGROUND, chatTurns, handoffItems, keyedTurns, liveHandoff, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 // #1329: Home's Open as task — the gathered brief as a task chat's opening summary, and Home's
@@ -39,6 +39,14 @@ describe("agent handoff", () => {
   it("carries a leading summary as framed background, never a later one", () => {
     const items: ChatItem[] = [{ kind: "summary", id: "s", text: "the move is in May" }, { kind: "user", id: "u", text: "book it" }, { kind: "summary", id: "s2", text: "rolled" }];
     expect(handoffItems(items)).toEqual([{ role: "user", text: `${TASK_BACKGROUND}\nthe move is in May` }, { role: "user", text: "book it" }]);
+  });
+
+  it("a live start hands the background over in the newest slot, so the host's tail never drops it", () => {
+    const turns: ChatItem[] = Array.from({ length: 30 }, (_, i): ChatItem => ({ kind: "user", id: `u${i}`, text: `ask ${i}` }));
+    const handed = liveHandoff([{ kind: "summary", id: "s", text: "the move is in May" }, ...turns]);
+    expect(handed).toHaveLength(31);
+    expect(handed.at(-1)).toEqual({ role: "user", text: `${TASK_BACKGROUND}\nthe move is in May` });
+    expect(liveHandoff(turns)).toEqual(handoffItems(turns));
   });
 });
 
@@ -188,6 +196,31 @@ describe("ChatWindow Open as task", () => {
     await click(pointer);
     expect(root.querySelector(".bean-chat-sidebar-home--active")).toBeNull();
     expect(shownChat().textContent).toContain("find movers for the 30th");
+  });
+
+  it("a window close during the task chat's first save still saves Home with its pointer", async () => {
+    await openHome();
+    await stageReply();
+    await click(openAsTask());
+    await flush();
+    // The task chat's first save hangs until the close is under way.
+    let ack!: () => void;
+    const plain = bean.chatThreadSave!.getMockImplementation()!;
+    bean.chatThreadSave!.mockImplementation((req: { id: string; title: string }) => (req.id === HOME ? plain(req)
+      : new Promise((res) => { ack = () => res({ id: req.id, title: req.title, updatedAt: new Date().toISOString() }); })));
+    await send("find movers");
+    await vi.waitFor(() => expect(ack).toBeDefined());
+    // What Home had saved when the window was let go — a save after that never happens for real.
+    let closed = false;
+    let linkedAtClose = false;
+    bean.allowChatClose = vi.fn(() => { closed = true; linkedAtClose = homeSaves().some((r) => r.items.some((it) => it.kind === "task-link")); });
+    await act(async () => { listeners.onReviewBeforeClose!(true); });
+    await flush();
+    expect(closed).toBe(false);
+    ack();
+    await flush();
+    await vi.waitFor(() => expect(closed).toBe(true));
+    expect(linkedAtClose).toBe(true);
   });
 
   it("a brief that lands after the first send still leads the history, and a failed gather says so", async () => {

@@ -7,7 +7,7 @@ import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactio
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import {
-  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
+  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
@@ -1210,7 +1210,7 @@ export function ChatSession({
       turns: 0, busy: true, queued: [],
     };
     setLive(l);
-    const history = handoffItems(itemsRef.current);
+    const history = liveHandoff(itemsRef.current);
     const userId = newId();
     setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, at: new Date().toISOString() }]);
     const res: LiveStartResult = await window.bean.liveStart(
@@ -2091,8 +2091,11 @@ export function ChatSession({
     terminalShortcut: (sc) => terminalShortcutRef.current?.(sc),
     taskLinked: (threadId, title) => {
       spinsRef.current = Math.max(0, spinsRef.current - 1);
+      // The ref too: a window close saves Home right after this, before any re-render (closeAll).
+      const row: ChatItem = { kind: "task-link", id: newId(), threadId, title };
+      itemsRef.current = [...itemsRef.current, row];
       flushRef.current = true;
-      setItems((prev) => [...prev, { kind: "task-link", id: newId(), threadId, title }]);
+      setItems((prev) => (prev.some((it) => it.id === row.id) ? prev : [...prev, row]));
     },
     taskDropped: () => { spinsRef.current = Math.max(0, spinsRef.current - 1); },
   });

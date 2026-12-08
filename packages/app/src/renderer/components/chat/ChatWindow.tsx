@@ -319,7 +319,12 @@ export function ChatWindow() {
   // Window close: one card for every chat's running tasks; closing writes and remembers each chat.
   const closeAll = async (): Promise<void> => {
     setClosing(null);
-    await Promise.all([...sessions.values()].map((s) => s.closeOut()));
+    // Spun-off task chats first (#1329): a first save landing now gives Home its pointer row, which
+    // Home's own final save must then carry.
+    const all = [...sessions.values()];
+    const spun = all.filter((s) => spinsRef.current.has(s.mountId));
+    await Promise.all(spun.map((s) => s.closeOut()));
+    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut()));
     window.bean.allowChatClose();
   };
   const reviewBeforeClose = async (): Promise<void> => {

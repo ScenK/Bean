@@ -279,6 +279,13 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
   });
 }
 
+/** A live session's opening handoff: handoffItems, with a task chat's leading background moved to the
+ * newest slot — the host keeps only the newest HANDOFF_ITEMS, which would otherwise drop it first. */
+export function liveHandoff(items: ChatItem[]): HandoffItem[] {
+  const h = handoffItems(items);
+  return items[0]?.kind === "summary" && h.length > 1 ? [...h.slice(1), h[0]!] : h;
+}
+
 /** Continue in Discord's excerpt (#1189): the owner's last ask and the last finished reply —
  * `agent`'s in agent mode, Bean's otherwise. */
 export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
