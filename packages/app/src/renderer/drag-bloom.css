@@ -133,4 +133,8 @@
 .bean-tiles-above .bean-tile-stack { margin-top: auto; }
 .bean-tile-stack .bean-petal { max-width: calc(100% - 12px); }
 .bean-menu--open .bean-tile-scroll,
-.bean-drag-bloom--open .bean-tile-scroll { pointer-events: auto; }
+.bean-drag-bloom--open .bean-tile-scroll { pointer-events: auto; overflow-y: auto; }
+/* Closed, the list stays in the DOM, squeezed into the idle window (a few px tall, 360px of tiles):
+   scrollable, Windows drew its scrollbar under the bean. macOS hides idle scrollbars. */
+.bean-menu:not(.bean-menu--open) .bean-tile-scroll,
+.bean-drag-bloom:not(.bean-drag-bloom--open) .bean-tile-scroll { overflow-y: hidden; }

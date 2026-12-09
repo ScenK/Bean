@@ -22,9 +22,6 @@
   margin-bottom: -10px;
 }
 .bean-bubbles--below .bean-bubble-stack { padding: 10px 0 0; margin: -10px 0 0; }
-/* No jobs: no box at all. An empty 10px scroll box still drew a stray scrollbar near the bean on Windows
-   (display scaling rounds its padding past its height). */
-.bean-bubble-stack:empty { display: none; }
 
 .bean-bubble {
   -webkit-app-region: no-drag; /* on the clickable box itself — see safety-window-behavior */
