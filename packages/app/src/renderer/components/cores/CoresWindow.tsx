@@ -12,6 +12,7 @@ export function CoresWindow() {
   const [host, setHost] = useState("");
   const [container, setContainer] = useState("");
   const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false);
   const [switching, setSwitching] = useState<string | undefined>(undefined);
   const status = useCoreStatus();
 
@@ -32,7 +33,8 @@ export function CoresWindow() {
   const add = async (e: Event): Promise<void> => {
     e.preventDefault();
     setError("");
-    const r = await window.bean.coreAdd(host, container || undefined);
+    setChecking(true);
+    const r = await window.bean.coreAdd(host, container || undefined).finally(() => setChecking(false));
     if ("error" in r) { setError(r.error); return; }
     setHost("");
     setContainer("");
@@ -53,6 +55,12 @@ export function CoresWindow() {
             ? "Bean isn't attached to a core. The core is the part that chats, remembers, and runs your sprouts."
             : "The core is the part that chats, remembers, and runs your sprouts. Switching restarts Bean."}
         </p>
+        {listing && !listing.canUseLocal && listing.cores.length === 0 ? (
+          <p class="bean-about-desc">
+            On this computer Bean is only the shell: it needs a core (<code>bean-core</code>) running on a Mac or
+            Linux machine you can reach over SSH. Set that up first, then add it below.
+          </p>
+        ) : null}
         {status.kind === "remote" && status.state !== "attached" ? (
           <div class="bean-cores-status" role="status">
             {status.state === "revoked" ? "Attached from another machine." : status.state === "mismatch" ? status.message
@@ -90,7 +98,7 @@ export function CoresWindow() {
             onInput={(e) => setHost((e.target as HTMLInputElement).value)} />
           <input class="bean-input" aria-label="Docker container (optional)" placeholder="container (optional)" value={container}
             onInput={(e) => setContainer((e.target as HTMLInputElement).value)} />
-          <button class="bean-btn" type="submit" disabled={!host.trim()}>Add core</button>
+          <button class="bean-btn" type="submit" disabled={!host.trim() || checking}>{checking ? "Checking…" : "Add core"}</button>
         </form>
         {error ? <div class="bean-about-update-error">{error}</div> : null}
         <div class="bean-about-update-msg">Bean reaches it with <code>ssh &lt;host&gt; bean-core attach</code> — SSH keys only.</div>

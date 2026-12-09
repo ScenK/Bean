@@ -7,6 +7,9 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   `ServerAliveInterval`, `--` before the host. The remote command is joined by the remote shell, so host
   and container must stay regex-checked (no spaces, `;`, `$`, leading `-`). Never-attached failures show
   ssh's last stderr line + `ssh-copy-id <host>` (the one-time setup).
+- **Add core probes first** (`probeCore`): `bean-core --version` over the same argv (never `attach` — that
+  would take over another shell). Only a core that answers is saved; the refusal carries ssh's last line,
+  plus the one-time setup on exit 255. The no-core e2e adds `me@box.invalid` and expects the refusal.
 - **Adapter** (`registerRemoteIpc`): `REMOTE_OPS` channels go over the wire (both `handle` and `on` are
   registered — the preload decides which fires); other core channels reject (host-bound controls are hidden by `useCapabilities`, #812);
   `handshake` answers from the attach reply. Mounts → window ids are tracked here for push routing; every

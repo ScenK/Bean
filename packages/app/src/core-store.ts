@@ -70,9 +70,10 @@ export function addCore(choice: CoreChoice, core: Omit<RemoteCore, "id">): { cho
   return { choice: { ...choice, cores: [...choice.cores, added] }, core: added };
 }
 
-/** The ssh argv for a core: fixed (no shell on this side), key auth only, host keys checked. */
-export function sshArgs(core: Pick<RemoteCore, "host" | "container">): string[] {
-  const remote = core.container ? ["docker", "exec", "-i", core.container, "bean-core", "attach"] : ["bean-core", "attach"];
+/** The ssh argv for a core: fixed (no shell on this side), key auth only, host keys checked. `sub` is the
+ * `bean-core` subcommand (fixed strings only — the remote shell joins it). */
+export function sshArgs(core: Pick<RemoteCore, "host" | "container">, sub = "attach"): string[] {
+  const remote = core.container ? ["docker", "exec", "-i", core.container, "bean-core", sub] : ["bean-core", sub];
   return [
     "-T",
     "-o", "BatchMode=yes",
@@ -96,3 +97,20 @@ export const oneTimeCommand = (core: Pick<RemoteCore, "host">, platform: NodeJS.
   platform === "win32"
     ? `type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh ${core.host} "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"`
     : `ssh-copy-id ${core.host}`;
+
+/** What one `ssh` run reported: its exit code (null = killed/timed out, or ssh never started) and output. */
+export interface SshRun { code: number | null; stdout: string; stderr: string; error?: string }
+
+/** Checks a core answers before it's added: `bean-core --version` over the same ssh argv. Unlike `attach`
+ * it touches nothing on the box and takes no other shell's place. Undefined = reachable; else why not. */
+export async function probeCore(
+  core: Pick<RemoteCore, "host" | "container">, run: (args: string[]) => Promise<SshRun>, platform: NodeJS.Platform = process.platform,
+): Promise<string | undefined> {
+  const r = await run(sshArgs(core, "--version"));
+  if (r.code === 0 && /^bean-core \S+ contract /.test(r.stdout.trim())) return undefined;
+  const why = r.stderr.trim().split("\n").filter(Boolean).pop()?.slice(0, 300) ?? r.error
+    ?? (r.code === 0 ? "it answered, but not as bean-core" : "ssh couldn't connect");
+  // 255 is ssh's own failure (host, keys, host key); anything else ran on the box (e.g. no bean-core there).
+  const hint = r.code === 255 ? ` If this is the first time, run once in a terminal: ${oneTimeCommand(core, platform)}` : "";
+  return `Couldn't reach a core at ${coreLabel(core)}: ${why}.${hint}`;
+}

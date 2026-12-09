@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, saveCoreChoice, sshArgs } from "../src/core-store.js";
+import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs } from "../src/core-store.js";
 
 describe("core choice (#810, #811)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "bean-core-store-"));
@@ -76,5 +76,35 @@ describe("oneTimeCommand (#813)", () => {
     expect(oneTimeCommand({ host: "me@box" }, "darwin")).toBe("ssh-copy-id me@box");
     expect(oneTimeCommand({ host: "me@box" }, "win32"))
       .toBe('type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh me@box "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"');
+  });
+});
+
+describe("probeCore", () => {
+  const run = (r: { code: number | null; stdout?: string; stderr?: string; error?: string }) =>
+    async () => ({ stdout: "", stderr: "", ...r });
+
+  it("asks bean-core --version over the same ssh argv and accepts its answer", async () => {
+    let seen: string[] = [];
+    const ok = await probeCore({ host: "me@box", container: "bean" }, async (args) => {
+      seen = args;
+      return { code: 0, stdout: "bean-core 3.1.0 contract 7\n", stderr: "" };
+    });
+    expect(ok).toBeUndefined();
+    expect(seen.slice(seen.indexOf("--"))).toEqual(["--", "me@box", "docker", "exec", "-i", "bean", "bean-core", "--version"]);
+    expect(seen).toContain("BatchMode=yes");
+  });
+
+  it("an ssh failure (255) shows ssh's last line and the one-time setup", async () => {
+    const err = await probeCore({ host: "me@box" }, run({ code: 255, stderr: "warn\nme@box: Permission denied (publickey).\n" }), "win32");
+    expect(err).toContain("Permission denied (publickey)");
+    expect(err).toContain("authorized_keys");
+  });
+
+  it("a box without bean-core, a non-bean answer, or ssh missing is refused without the key hint", async () => {
+    const missing = await probeCore({ host: "me@box" }, run({ code: 127, stderr: "bash: bean-core: command not found" }), "darwin");
+    expect(missing).toContain("command not found");
+    expect(missing).not.toContain("ssh-copy-id");
+    expect(await probeCore({ host: "me@box" }, run({ code: 0, stdout: "hello" }))).toContain("not as bean-core");
+    expect(await probeCore({ host: "me@box" }, run({ code: null, error: "spawn ssh ENOENT" }))).toContain("ENOENT");
   });
 });
