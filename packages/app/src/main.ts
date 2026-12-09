@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { release } from "node:os";
@@ -20,7 +20,7 @@ import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./w
 import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload } from "./ipc.js";
 import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { registerNoCore } from "./channel-contract.js";
-import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, saveCoreChoice, sshArgs, type CoreChoice } from "./core-store.js";
+import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
 import { saveTheme, themeFile } from "./theme-store.js";
 import {
@@ -844,6 +844,15 @@ app.whenReady().then(async () => {
         add: async (hostName, container) => {
           const parsed = parseRemoteCore(hostName, container);
           if ("error" in parsed) return parsed;
+          // Only a core that answers is added: a bad host or missing keys would otherwise boot Bean into
+          // an endless "Connecting…" once picked.
+          const unreachable = await probeCore(parsed, (args) => new Promise<SshRun>((resolve) => {
+            execFile("ssh", args, { timeout: 30_000 }, (err, stdout, stderr) => resolve({
+              code: err ? (typeof err.code === "number" ? err.code : null) : 0, stdout, stderr,
+              ...(err && typeof err.code !== "number" ? { error: err.killed ? "timed out" : err.message } : {}),
+            }));
+          }));
+          if (unreachable) return { error: unreachable };
           const { choice, core } = addCore(coreChoice, parsed);
           coreChoice = choice;
           await saveCores();

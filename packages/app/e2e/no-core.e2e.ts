@@ -34,15 +34,19 @@ test("no core attached: boots without a data directory and shows Add a core", as
     await expect(cores.locator(".bean-cores")).toContainText("Add a core");
     // Local core is macOS-only (#813): no "This Mac" row elsewhere.
     await expect(cores.getByRole("button", { name: "Use this Mac" })).toHaveCount(process.platform === "darwin" ? 1 : 0);
+    // ...and there the panel says the core has to live on a Mac or Linux box.
+    await expect(cores.getByText("Bean is only the shell")).toHaveCount(process.platform === "darwin" ? 0 : 1);
 
-    // Add a remote core (#811): a malformed host is refused; a good one is listed, not yet in use.
+    // Add a remote core (#811): a malformed host is refused; so is a well-formed one ssh can't reach
+    // (`.invalid` never resolves), and it isn't listed.
     await cores.getByLabel("Host").fill("-oProxyCommand=x");
     await cores.getByRole("button", { name: "Add core" }).click();
     await expect(cores.locator(".bean-about-update-error")).toContainText("user@host");
-    await cores.getByLabel("Host").fill("me@box");
+    await cores.getByLabel("Host").fill("me@box.invalid");
     await cores.getByLabel("Docker container (optional)").fill("bean");
     await cores.getByRole("button", { name: "Add core" }).click();
-    await expect(cores.locator(".bean-cores-row", { hasText: "me@box · bean" }).getByRole("button", { name: "Use" })).toBeVisible();
+    await expect(cores.locator(".bean-about-update-error")).toContainText("Couldn't reach a core at me@box.invalid", { timeout: 40_000 });
+    await expect(cores.locator(".bean-cores-row", { hasText: "me@box.invalid" })).toHaveCount(0);
 
     // Every core window lands on that same panel; only About opens on its own.
     for (const kind of ["chat", "skills", "persona", "projects", "notes", "settings", "routines", "dashboard"]) {
