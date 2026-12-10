@@ -587,7 +587,15 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
                     aria-pressed={t.starred}
                     aria-label={`${t.starred ? "Unstar" : "Star"} "${title}"`}
                     title={t.starred ? "Unstar chat (starred chats can't be deleted)" : "Star chat"}
-                    onClick={() => { void onStar(t.id, !t.starred).then(() => setRefocus({ id: t.id, control: "star" })); }}
+                    onClick={() => {
+                      // Unstarred into a folded Earlier: unfold it, or the row sits alone under ▸ Earlier and reads as outside it.
+                      const unfold = t.starred && sidebarGroups(rows.map((r) => (r.key === t.id && !r.synced ? { ...r, thread: { ...r.thread, starred: false } } : r)), now)
+                        .some((s) => s.kind === "earlier" && s.threads.some((r) => r.key === t.id));
+                      void onStar(t.id, !t.starred).then(() => {
+                        if (unfold) setEarlierOpen(true);
+                        setRefocus({ id: t.id, control: "star" });
+                      });
+                    }}
                   >
                     {"\u2605"}
                   </button>

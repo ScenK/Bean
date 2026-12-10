@@ -23,6 +23,30 @@ test("Earlier starts folded (the open chat still shows) and its header unfolds i
   expect(titles()).toEqual(["jan-9", "jan-8", "jan-7", "jan-6"]);
 });
 
+test("unstarring an old chat unfolds Earlier, where it lands; one landing in a dated section leaves Earlier folded", async () => {
+  const old = (id: string, d: number, starred = false) => ({ id, title: id, updatedAt: new Date(2020, 0, d).toISOString(), agents: [] as string[], starred });
+  let threads = [old("jan-9", 9), old("jan-8", 8), old("jan-7", 7), old("jan-1", 1, true), old("jan-10", 10, true)];
+  const none = new Set<string>();
+  const noop = () => {};
+  const draw = (): void => {
+    render(h(ChatSidebar, { threads, synced: [], activeId: "jan-1", busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: noop, onOpen: noop, onDelete: noop, onStar, onRename: async () => {} }), root);
+  };
+  const onStar = vi.fn(async (id: string, starred: boolean) => {
+    threads = threads.map((t) => (t.id === id ? { ...t, starred } : t));
+    draw();
+  });
+  await act(async () => { draw(); });
+  const star = (id: string) => root.querySelector<HTMLButtonElement>(`[data-row="${id}"] .bean-chat-sidebar-row-star`)!;
+  const fold = () => root.querySelector<HTMLButtonElement>(".bean-chat-sidebar-group--fold")!;
+  // jan-10 becomes the newest dated day: Earlier (jan-8, jan-7) stays folded.
+  await act(async () => { star("jan-10").click(); });
+  expect(fold().getAttribute("aria-expanded")).toBe("false");
+  // jan-1 (the open chat) drops into Earlier: it unfolds, so the row shows in its place.
+  await act(async () => { star("jan-1").click(); });
+  expect(fold().getAttribute("aria-expanded")).toBe("true");
+  expect([...root.querySelectorAll(".bean-chat-sidebar-title")].map((e) => e.textContent)).toEqual(["jan-10", "jan-9", "jan-8", "jan-7", "jan-1"]);
+});
+
 test("★ stars a desktop row without opening it; a starred row sits in Starred with no ✕, and focus returns to its ★", async () => {
   const row = (id: string, starred: boolean) => ({ id, title: id, updatedAt: new Date().toISOString(), agents: [] as string[], starred });
   let threads = [row("a", false), row("b", false), row("act", false)];
