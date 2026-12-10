@@ -137,9 +137,9 @@ export type ChatItem =
   // sprout output: rendered as inert markdown, in history only as a fenced, non-typed user turn.
   // `batch` = drained together (2+ fold into one "While you were away · N" block); `at` = its ISO time.
   // `postKind: "pulse"` (#1159) = Bean's own check-in: a plain Bean bubble, an assistant turn in history,
-  // never batched. Absent = a sprout's post.
+  // never batched. `"reminder"` (#1344) = a fired owner reminder, the same. Absent = a sprout's post.
   // `seed` (#1287) = a check-in's one Seed, at the version it showed: it offers ✅. `reactions` as on a reply.
-  | { kind: "post"; id: string; postId: string; sprout: string; at: string; text: string; batch?: string; postKind?: "sprout" | "pulse";
+  | { kind: "post"; id: string; postId: string; sprout: string; at: string; text: string; batch?: string; postKind?: "sprout" | "pulse" | "reminder";
       seed?: { seedId: string; seedVersion: number }; reactions?: ReactionName[] }
   // One of the owner's DM exchanges in the main conversation (#1000), pulled from the core's log by
   // `seq` (its identity there — a re-pull dedupes by it). Display only: inert, never model history or

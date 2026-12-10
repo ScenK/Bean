@@ -2,8 +2,9 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { deliverUntargeted, dueReminders, loadReminders, saveReminders, type Reminder } from "../src/reminders.js";
-import type { Transport } from "../src/deliver.js";
+import { deliverUntargeted, dueReminders, loadReminders, reminderPostBody, saveReminders, type Reminder } from "../src/reminders.js";
+import type { DeliverMessage, Transport } from "../src/deliver.js";
+import { listPendingHomePosts } from "../src/home-posts.js";
 
 const r = (over: Partial<Reminder> = {}): Reminder => ({
   id: "1", text: "stretch", at: "2026-07-03T10:00:00.000Z", ...over,
@@ -101,20 +102,37 @@ test("fireDueReminders: targeted → outbox (DM or channel), untargeted → desk
   expect((await loadReminders(file)).every((x) => x.firedAt)).toBe(true);
 });
 
-test("deliverUntargeted: desktop notification plus every reachable owner DM; headless DMs once", async () => {
-  const run = async (reach: { discord?: number; teams?: number } | Error, notificationIsDm: boolean) => {
-    const notified: string[] = [];
+test("deliverUntargeted: a Home post, desktop notification plus every reachable owner DM; headless DMs once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "bean-rem-"));
+  const run = async (reach: { discord?: number; teams?: number } | Error, notificationIsDm: boolean, dbFile = join(dir, `${Math.random()}.db`)) => {
+    const notified: DeliverMessage[] = [];
     const queued: object[] = [];
-    const notification: Transport = { name: "notification", available: () => true, send: (m) => { notified.push(m.body); } };
+    let recounts = 0;
+    const notification: Transport = { name: "notification", available: () => true, send: (m) => { notified.push(m); } };
     const outcomes = await deliverUntargeted(r(), {
       reach: async () => { if (reach instanceof Error) throw reach; return reach; },
       enqueue: async (m) => { queued.push(m); }, notification, notificationIsDm,
+      home: { dbFile, name: () => "Bean", onHomePost: () => { recounts++; } },
     });
-    return { notified, queued, ok: outcomes.every((o) => o.ok) };
+    const posts = dbFile.endsWith(".db") ? listPendingHomePosts(dbFile) : [];
+    return { notified: notified.map((m) => m.body), meta: notified[0]?.meta, queued, ok: outcomes.every((o) => o.ok), posts, recounts };
   };
-  expect(await run({ discord: 1, teams: 0 }, false)).toEqual({
-    notified: ["stretch"], queued: [{ transport: "discord", title: "⏰ Reminder", body: "stretch", reminderId: "1" }], ok: true,
+  const body = reminderPostBody(r());
+  const both = await run({ discord: 1, teams: 1 }, false);
+  expect(both.posts).toEqual([expect.objectContaining({ sprout: "Bean", body, kind: "reminder" })]);
+  expect(both.posts[0]!.expiresAt).toBeUndefined();
+  const key = `post:${both.posts[0]!.id}`;
+  expect(both).toMatchObject({
+    notified: ["stretch"], meta: { open: "home" }, ok: true, recounts: 1,
+    queued: (["discord", "teams"] as const).map((transport) => ({ transport, body, context: true, mainTurnKey: key, kind: "reminder", reminderId: "1" })),
   });
+  // A failed Home insert costs neither the notification nor a DM (unkeyed, as before); it's reported.
+  const noHome = await run({ discord: 1 }, false, dir); // a directory: the insert throws
+  expect(noHome).toMatchObject({
+    notified: ["stretch"], ok: false, recounts: 0,
+    queued: [{ transport: "discord", title: "⏰ Reminder", body: "stretch", reminderId: "1" }],
+  });
+  expect(noHome.queued[0]).not.toHaveProperty("mainTurnKey");
   // Headless: `notification` is itself an owner DM — not a second copy.
   expect(await run({ discord: 1 }, true)).toMatchObject({ notified: [], queued: [{ transport: "discord" }] });
   expect(await run({}, true)).toMatchObject({ notified: ["stretch"], queued: [] });

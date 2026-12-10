@@ -3,6 +3,8 @@ import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/prom
 import { dirname } from "node:path";
 import { deliver, type DeliverOutcome, type Transport } from "./deliver.js";
 import type { OutboxMessage } from "./outbox.js";
+import { homePostBody, insertHomePost } from "./home-posts.js";
+import { postTurnKey } from "./main-conversation.js";
 
 /** Where a chatops reminder goes: Discord — the setter's DM (`userId`) or the channel it was
  * set in; Teams — always the conversation it was set in (1:1, group chat or channel thread),
@@ -181,8 +183,19 @@ export async function fireDueReminders(file: string, now: Date, d: ReminderDeliv
   }
 }
 
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+/** A fired owner reminder's Home post / DM copy text: `⏰ <text> · due <HH:MM host-local>`. */
+export const reminderPostBody = (r: Reminder): string => {
+  const at = new Date(r.at);
+  return `⏰ ${r.text} · due ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+};
+
 /** An untargeted reminder: the owner's main channel — desktop Home and every chatops DM are one
- * channel, so it fires as the desktop `notification` plus a DM on each reachable owner DM.
+ * channel, so it fires as a lasting Home post (`kind: "reminder"`, #1344), the desktop
+ * `notification` (a click opens Home) plus a DM on each reachable owner DM. The DM copies share the
+ * post's `post:<id>` main-log key, so the main history holds one Bean turn for it. A failed Home
+ * insert still sends the notification and DMs (unkeyed, as before), reported as a `home` outcome.
  * `notificationIsDm` (headless: `notification` is itself an owner DM) = only the fallback when no
  * DM copy goes out. An unreadable reach is no DMs, never a lost notification. */
 export async function deliverUntargeted(r: Reminder, d: {
@@ -190,15 +203,30 @@ export async function deliverUntargeted(r: Reminder, d: {
   enqueue: ReminderDelivery["enqueue"];
   notification: Transport;
   notificationIsDm: boolean;
+  /** The Home post: `dbFile` is `bean.db`, `name` the persona (the post's author label), `onHomePost` the bubble recount. */
+  home: { dbFile: string; name: () => string; onHomePost: () => void };
 }): Promise<DeliverOutcome[]> {
+  const body = homePostBody(reminderPostBody(r));
+  const failed: DeliverOutcome[] = [];
+  let mainTurnKey: string | undefined;
+  try {
+    mainTurnKey = postTurnKey(insertHomePost(d.home.dbFile, { sprout: d.home.name(), body, kind: "reminder", reminderId: r.id }));
+    d.home.onHomePost();
+  } catch (err) {
+    failed.push({ name: "home", ok: false, error: err });
+  }
   const reach = await d.reach().catch(() => ({} as { discord?: number; teams?: number }));
   const dms = (["discord", "teams"] as const).filter((t) => reach[t]);
   const transports: Transport[] = [
     ...dms.map((transport): Transport => ({
       name: transport, available: () => true,
-      send: async (m) => { await d.enqueue({ transport, title: "⏰ Reminder", body: m.body, reminderId: r.id }); },
+      send: async () => {
+        await d.enqueue(mainTurnKey
+          ? { transport, body, context: true, mainTurnKey, kind: "reminder", reminderId: r.id }
+          : { transport, title: "⏰ Reminder", body: r.text, reminderId: r.id });
+      },
     })),
     ...(d.notificationIsDm && dms.length > 0 ? [] : [d.notification]),
   ];
-  return deliver({ title: "⏰ Reminder", body: r.text }, transports);
+  return [...failed, ...await deliver({ title: "⏰ Reminder", body: r.text, meta: { open: "home" } }, transports)];
 }

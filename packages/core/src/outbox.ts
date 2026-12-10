@@ -49,7 +49,8 @@ export interface OutboxMessage {
   mainTurnKey?: string;
   // With `mainTurnKey`: who wrote the post (#1157). "pulse" = Bean's own check-in — `body` is its
   // words, posted as is (no title) and logged as Bean's (assistant) turn, as the Home drain logs it.
-  kind?: "pulse";
+  // "reminder" = a fired owner reminder's copy (#1344): the same, Bean's turn.
+  kind?: "pulse" | "reminder";
   // The sprout that produced this post (#1134): set by every sprout enqueue (chat sinks, Home phone
   // copies, dispatch notices), absent for everything else. Discord records it per delivered chunk.
   sprout?: string;

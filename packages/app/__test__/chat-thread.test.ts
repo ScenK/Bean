@@ -398,6 +398,17 @@ describe("Home posts (#960)", () => {
     expect(restoreItems([{ kind: "post", id: "x", postId: "c", sprout: "Bean", at: "t", text: "hi", postKind: "shout" }])[0]).not.toHaveProperty("postKind");
     expect(chatTurns([restored[2]!])).toEqual([{ role: "assistant", content: "Your flight moved to 9:40." }]);
   });
+
+  it("#1344: a reminder post is a Bean bubble like a check-in: never batched, kept across save/restore, Bean's own turn", () => {
+    const reminder = { ...post("r1", "⏰ stretch · due 10:00"), kind: "reminder" as const };
+    const items = newPostItems([], [post("p1", "one"), reminder, post("p2", "two"), post("p3", "three")]);
+    expect(items).toMatchObject([{ postId: "p1" }, { postId: "r1", postKind: "reminder" }, { postId: "p2", batch: "batch-p2" }, { postId: "p3", batch: "batch-p2" }]);
+    expect(items[0]).not.toHaveProperty("batch");
+    expect(items[1]).not.toHaveProperty("batch");
+    const restored = restoreItems(JSON.parse(JSON.stringify(normalizeForSave(items))));
+    expect(restored[1]).toMatchObject({ kind: "post", postId: "r1", postKind: "reminder" });
+    expect(chatTurns([restored[1]!])).toEqual([{ role: "assistant", content: "⏰ stretch · due 10:00" }]);
+  });
 });
 
 describe("time dividers (#977)", () => {

@@ -6121,13 +6121,13 @@ describe("appendDelivery (#998)", () => {
     }
   });
 
-  test("Bean's check-in (#1157): the phone copy and the drain leave one assistant row, either order", () => {
-    for (const phoneFirst of [true, false]) {
+  test("Bean's check-in (#1157) / fired reminder (#1344): the phone copy and the drain leave one assistant row, either order", () => {
+    for (const kind of ["pulse", "reminder"] as const) for (const phoneFirst of [true, false]) {
       const { conversations, mainLog, deps, file } = setup(true);
-      const post = insertHomePost(file, { sprout: "Bean", body: "How did the dentist go?", kind: "pulse" });
-      expect(listPendingHomePosts(file)).toEqual([expect.objectContaining({ id: post, kind: "pulse" })]);
+      const post = insertHomePost(file, { sprout: "Bean", body: "How did the dentist go?", kind });
+      expect(listPendingHomePosts(file)).toEqual([expect.objectContaining({ id: post, kind })]);
       const phone = (): void =>
-        appendDelivery(conversations, "a:dm1", "How did the dentist go?", deps, { mainLog, deliveryId: `o-${phoneFirst}` }, `post:${post}`, "pulse");
+        appendDelivery(conversations, "a:dm1", "How did the dentist go?", deps, { mainLog, deliveryId: `o-${phoneFirst}` }, `post:${post}`, kind);
       if (phoneFirst) phone();
       saveDesktopChatDraining(file, { id: HOME_THREAD_ID, title: "Home", itemsJson: "[]" }, [post], new Date(), { mainLog: true });
       if (!phoneFirst) phone();

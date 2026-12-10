@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { loadPulseState, updatePulseState } from "@bean/core";
+import { listPendingHomePosts, loadPulseState, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, startDreamChecks } from "../src/host.js";
 
@@ -36,6 +36,33 @@ test("createHost boots on an empty data dir and its quit hooks tear it down", as
   }
   expect(quit.length).toBeGreaterThanOrEqual(5); // lease, registries, builder, scheduler, bots
   expect(host.schedulerLease.held()).toBe(false);
+});
+
+// #1344: the reminder loop's untargeted delivery posts in Home (recounting the bubble) and its
+// notification opens Home.
+test("a fired owner reminder lands in Home and its notification opens Home", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  writeFileSync(join(dir, "reminders.json"), JSON.stringify([{ id: "r1", text: "stretch", at: "2020-01-01T00:00:00.000Z" }]));
+  const quit: (() => void)[] = [];
+  const send = vi.fn();
+  const onJobs = vi.fn();
+  try {
+    const host = await createHost({
+      dir, builtinDir: dir, push: vi.fn(), onJobs,
+      notification: { name: "notification", available: () => true, send },
+      isChatClient: () => false, onQuit: (fn) => quit.push(fn),
+      bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+    });
+    expect(host.schedulerLease.held()).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ title: "⏰ Reminder", body: "stretch", meta: { open: "home" } }));
+    expect(listPendingHomePosts(join(dir, "bean.db"))).toEqual([expect.objectContaining({ kind: "reminder", body: expect.stringMatching(/^⏰ stretch · due \d\d:\d\d$/) })]);
+    expect(onJobs).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: "home:posts", count: 1 })]));
+  } finally {
+    for (const fn of quit) fn();
+    vi.useRealTimers();
+  }
 });
 
 // bean-core (#806): no shell, so a sprout missed while it was down is announced and rebased to its

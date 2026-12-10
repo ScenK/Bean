@@ -7,6 +7,10 @@
 > carrying them passes the guards and is ignored). Legacy `sinks.home` and bare owner-DM chat sinks no longer fold (#1221): they load as written,
 > show under Needs fixing and are skipped at delivery ([safety-sprout-sinks-never-dm-owner](safety-sprout-sinks-never-dm-owner.md)). The Home
 > thread drain, bubble, unread dot, and jump-down pill below stay unchanged.
+> Fired **owner** (untargeted) reminders also post (#1344): `deliverUntargeted` inserts a `kind: "reminder"`
+> post (no TTL, bound `{ kind: "reminder", ref: <reminder id> }`, body `⏰ <text> · due HH:MM`), recounts the
+> bubble, and enqueues each owner-DM copy under its `post:<id>` key — Bean's (assistant) turn, like `pulse`,
+> never batched, not in Pulse's daily count. A failed insert still sends the notification + unkeyed DMs.
 
 Epic #958 (Home chat). Story #959 is the core half; #960 the Home thread and its drain; #961 the
 unread dot, the avatar bubble and the jump-down pill; #962 the sprout-editor controls (now `feedBrain` only).
