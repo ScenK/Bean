@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ConversationStore, MAIN_CONVERSATION_ID, dbFile, getMindItem, insertHomePost, lookupBeanMessage, plantMindItem, recordBeanMessage,
+  ConversationStore, MAIN_CONVERSATION_ID, dbFile, getMindItem, insertHomePost, loadReminders, lookupBeanMessage, plantMindItem,
+  recordBeanMessage, remindersFile, saveReminders, snoozeReminder,
 } from "@bean/core";
 import { buildChatReact, type ChatReactDeps } from "../src/chat-react.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
@@ -83,6 +84,41 @@ describe("chatReact (#1286)", () => {
     expect(await react(HOME, { messageId: `post:${none}`, emoji: "✅", text: "b" })).toEqual({ ignored: "no-verb" });
     expect(await react(HOME, { messageId: `post:${sprout}`, emoji: "✅", text: "c" })).toEqual({ ignored: "no-verb" });
     expect(getMindItem(file, seed!.id)?.status).toBe("active");
+  });
+
+  test("⏰ on a Home reminder post snoozes that reminder 1 h, once; off the record too; elsewhere nothing", async () => {
+    const rf = remindersFile(dir);
+    const firedAt = "2026-12-10T15:00:00.000Z";
+    await saveReminders(rf, [{ id: "r1", text: "Call mum", at: firedAt, firedAt }]);
+    const { react } = setup({ remindersFile: rf });
+    const id = insertHomePost(file, { sprout: "Pip", body: "⏰ Call mum", kind: "reminder", reminderId: "r1" });
+    const req = { messageId: `post:${id}`, emoji: "⏰", text: "⏰ Call mum" };
+    const before = Date.now();
+    expect(await react({ main: true, offRecord: () => true }, req)).toEqual({ verb: "snooze", done: true });
+    const [r] = await loadReminders(rf);
+    expect(r).toMatchObject({ text: "Call mum" });
+    expect(r!.id).not.toBe("r1");
+    expect(r!.firedAt).toBeUndefined();
+    expect(Date.parse(r!.at) - before).toBeGreaterThanOrEqual(60 * 60_000 - 1000);
+    expect(await react(HOME, req)).toEqual({ ignored: "replay" });
+    // ⏰ on a non-reminder post, or with no reminders file wired, does nothing.
+    const pulse = insertHomePost(file, { sprout: "Pip", body: "Hi", kind: "pulse" });
+    expect(await react(HOME, { messageId: `post:${pulse}`, emoji: "⏰", text: "Hi" })).toEqual({ ignored: "no-verb" });
+    const other = insertHomePost(file, { sprout: "Pip", body: "⏰ x", kind: "reminder", reminderId: r!.id });
+    expect(await setup().react(HOME, { messageId: `post:${other}`, emoji: "⏰", text: "⏰ x" })).toEqual({ verb: "snooze", done: false });
+    expect((await loadReminders(rf))[0]!.id).toBe(r!.id);
+  });
+
+  test("⏰ on a reminder a DM copy already snoozed is missing: nothing changes", async () => {
+    const rf = remindersFile(dir);
+    const firedAt = "2026-12-10T15:00:00.000Z";
+    await saveReminders(rf, [{ id: "r1", text: "Call mum", at: firedAt, firedAt }]);
+    const { react } = setup({ remindersFile: rf });
+    const id = insertHomePost(file, { sprout: "Pip", body: "⏰ Call mum", kind: "reminder", reminderId: "r1" });
+    expect((await snoozeReminder(rf, "r1", undefined, { ids: [], owner: true })).outcome).toBe("snoozed");
+    const after = await loadReminders(rf);
+    expect(await react(HOME, { messageId: `post:${id}`, emoji: "⏰", text: "⏰ Call mum" })).toEqual({ verb: "snooze", done: false });
+    expect(await loadReminders(rf)).toEqual(after);
   });
 
   test("🌱 plants a Seed from the text; 🧠 is ignored", async () => {
