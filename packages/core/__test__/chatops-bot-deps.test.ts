@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { sharedBotDeps } from "../src/chatops/bot-deps.js";
+import { mirrorReplyText } from "../src/chatops/quote-block.js";
 import { BEAN_GIT_IDENTITY } from "../src/agent-rules.js";
 import { configFile, loadConfig, outboxDir } from "../src/config.js";
 
@@ -74,8 +75,15 @@ test("an owner-DM exchange is enqueued, silent, to the other bot's owner DM only
   expect(quoted).toMatch(/^> ↩️ \*\*Replying to Bean\*\*\n> \\\*plan\\\* x+…\(full text on your Mac\)\n\n> 📱 \*\*You, on Discord\*\*\n> yes\n\nOn it\.$/);
   expect(/ (x+)…/.exec(quoted)?.[1]).toHaveLength(300 - "*plan* ".length);
 
+  // A delegate's settled message (#1188): no words of the owner's, a header over Bean's own text.
+  discord.onOwnerExchange!("", "Partly checked.");
+  await vi.waitFor(() => expect(files()).toHaveLength(3));
+  const all = files().map((f) => JSON.parse(readFileSync(join(outboxDir(dir), f), "utf8")).body as string);
+  expect(all).toContain("> 📱 **Task result, on Discord**\n\nPartly checked.");
+  expect(mirrorReplyText("> 📱 **Task result, on Discord**\n\nPartly checked.")).toBe("Partly checked.");
+
   // The Teams bot targets Discord, which still has no owner: nothing more.
   teams.onOwnerExchange!("hi", "");
   await new Promise((r) => setTimeout(r, 50));
-  expect(files()).toHaveLength(2);
+  expect(files()).toHaveLength(3);
 });

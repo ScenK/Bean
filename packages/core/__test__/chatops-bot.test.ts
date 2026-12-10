@@ -6029,7 +6029,7 @@ describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
     if (opts.cutover !== false) openDb(file).prepare("INSERT INTO memory_meta (key, value) VALUES (?, ?)").run(MAIN_CUTOVER_KEY, "now");
     const make = (surface: "discord" | "teams", ownerId: string) => {
       const mirrored: Array<[string, string, RepliedMessage?]> = [];
-      const { deps } = makeDeps({
+      const { deps, delegateCalls } = makeDeps({
         converseResult: opts.converseResult ?? { reply: "ok" },
         conversations: new ConversationStore(file),
         catalog: new ConversationCatalog(file, surface),
@@ -6037,7 +6037,7 @@ describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
         mainLog: { surface, cutover: () => mainCutover(file) },
         onOwnerExchange: (said, reply, repliedTo) => { mirrored.push(repliedTo ? [said, reply, repliedTo] : [said, reply]); },
       });
-      return { file, mirrored, bot: buildTeamsBot(deps) };
+      return { file, mirrored, delegateCalls, bot: buildTeamsBot(deps) };
     };
     return { discord: make("discord", opts.ownerId ?? "u1"), teams: make("teams", opts.teamsOwnerId ?? "aad-1") };
   }
@@ -6064,6 +6064,19 @@ describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
     const m = mirrorBots({ converseResult: { ...delegateResult, reply: CARD_LEAD } });
     await m.discord.bot.onMessage(ownerDm, fx());
     expect(m.discord.mirrored).toEqual([["done with the dentist", ""]]);
+  });
+
+  test("a delegate's settled message on its end follows, with no words of the owner's; its card doesn't", async () => {
+    const m = mirrorBots({ converseResult: delegateResult });
+    const { bot, delegateCalls } = m.teams;
+    const effects = fx();
+    await bot.onMessage(teamsOwnerDm, effects);
+    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    await bot.onCardAction({ conversationId: "a:dm", fromId: "29:abc", fromAltId: "aad-1", fromName: "Scen", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
+    delegateCalls[0]!.cb.onError(new Error("no access"), "partly checked");
+    await vi.waitFor(() => expect(m.teams.mirrored).toHaveLength(2));
+    expect(m.teams.mirrored).toEqual([["and the invoice?", "delegating"], ["", "partly checked"]]);
+    expect(effects.posted.at(-1)).toBe("partly checked");
   });
 
   test("never for a member's DM, a channel, before the cutover, a changed owner or a Teams alias that isn't the owner", async () => {

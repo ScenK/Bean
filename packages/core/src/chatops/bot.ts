@@ -279,7 +279,8 @@ export interface TeamsBotDeps {
    * never (every DM keeps its own history). */
   mainLog?: { surface: ChatopsSurface; cutover: () => boolean };
   /** Cross-DM mirror (#1188): an owner `direct` turn on the main log and Bean's reply to it (`""` =
-   * no reply to show), paired in the invocation that answered it — never re-read from history. The
+   * no reply to show), paired in the invocation that answered it — never re-read from history.
+   * `said` `""` = Bean's settled message on a delegate's end, with no new words of the owner's. The
    * dep copies it into the other surface's owner DM and owns its errors (fire and forget).
    * `repliedTo` (#1306): the message the owner replied to, when the surface could read it. */
   onOwnerExchange?: (said: string, reply: string, repliedTo?: RepliedMessage) => void;
@@ -1043,13 +1044,18 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     if (answeredRuns.has(o.endKey)) return;
     if (answeredRuns.size >= 1000) answeredRuns.clear();
     answeredRuns.add(o.endKey);
-    const post = (text: string): Promise<void> => postResultTo(fx, text, o.notify);
+    const hid = historyId(conv);
     const role = deps.roles.roleOf({ fromId: actor.id, fromAltId: actor.altId, scopeId: actor.scopeId });
+    // The settled message also shows in the other owner DM (#1188); its card stays here.
+    const mirror = hid === MAIN_CONVERSATION_ID && deps.mainLog && role === "owner";
+    const post = async (text: string): Promise<void> => {
+      await postResultTo(fx, text, o.notify);
+      if (mirror) deps.onOwnerExchange?.("", text);
+    };
     // Stable per completion, so a redelivery is never counted twice (the cap admits a known id again).
     if (role !== "owner" && deps.turnCap && !deps.turnCap.admit({ turnId: `delegate-outcome:${o.endKey}`, userId: actor.id, userName: actor.name })) {
       return post(`${o.raw}\n\n${FOLLOW_UP_CAPPED}`);
     }
-    const hid = historyId(conv);
     const held = grants.get(conv);
     const m = o.generation !== undefined && can(role, "delegate")
       ? matchFollowUp(held?.grant, { surface: grantSurface, scopeKey: conv, actorId: actor.id, generation: o.generation }, o.failure, Date.now())

@@ -143,8 +143,11 @@ export function sharedBotDeps(opts: {
     // `channel` (that bot resolves its own owner), no `context` (the main log holds the turn already).
     onOwnerExchange: (said, reply, repliedTo) => {
       const other = transport === "discord" ? "teams" : "discord";
-      const header = { emoji: "📱", label: `You, on ${transport === "discord" ? "Discord" : "Teams"}` };
-      const exchange = reply ? quoteWithReply(header, said, reply) : quoteBlock(header, said);
+      const where = transport === "discord" ? "Discord" : "Teams";
+      const header = { emoji: "📱", label: `You, on ${where}` };
+      // No words of the owner's: Bean's message on a delegate's end, under a header only.
+      const exchange = !said ? `> 📱 **Task result, on ${where}**\n\n${reply}`
+        : reply ? quoteWithReply(header, said, reply) : quoteBlock(header, said);
       // The message the owner replied to (#1306), short, ahead of their words.
       const body = repliedTo?.text.trim()
         ? `${quoteBlock({ emoji: "↩️", label: `Replying to ${repliedTo.fromName || "a message"}` }, repliedTo.text, 300)}\n\n${exchange}`
