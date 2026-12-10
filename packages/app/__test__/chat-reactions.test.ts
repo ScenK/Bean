@@ -21,6 +21,14 @@ describe("reaction helpers (#1287)", () => {
     const sprout = postItem({ id: "p2", sprout: "digest", body: "3 PRs", createdAt: "2026-12-06T10:00:00.000Z", seed });
     expect(sprout.seed).toBeUndefined();
     expect(offeredReactions(sprout, false)).not.toContain("check");
+    for (const it of [reply(), pulse, sprout]) expect(offeredReactions(it, false)).not.toContain("alarm");
+  });
+
+  it("a fired reminder's Home post (#1345) offers ⏰ (and 🌱 on the record), no 👍❤️👎", () => {
+    const reminder = postItem({ id: "p3", sprout: "Bean", body: "⏰ Call mum · due 15:00", createdAt: "2026-12-06T10:00:00.000Z", kind: "reminder" });
+    expect(offeredReactions(reminder, false)).toEqual(["seedling", "alarm"]);
+    expect(offeredReactions(reminder, true)).toEqual(["alarm"]);
+    expect(validReactions(["alarm"])).toEqual(["alarm"]);
   });
 
   it("takes no reactions on a live agent's turn, a streaming reply, a pre-#1287 reply, or another kind", () => {
@@ -36,7 +44,7 @@ describe("reaction helpers (#1287)", () => {
     expect(reactionRequest(row("bean"))).toEqual({ messageId: "main:7", text: "Dentist at 3." });
     expect(offeredReactions(row("bean"), false)).toEqual(["thumbs_up", "heart", "thumbs_down", "seedling"]);
     for (const role of ["user", "agent", "status"] as const) expect(offeredReactions(row(role), false), role).toEqual([]);
-    const saved = normalizeForSave([{ ...row("bean"), reactions: ["heart", "alarm"] } as unknown as ChatItem, { ...row("user"), reactions: ["heart"] }]);
+    const saved = normalizeForSave([{ ...row("bean"), reactions: ["heart", "shush"] } as unknown as ChatItem, { ...row("user"), reactions: ["heart"] }]);
     const back = restoreItems(JSON.parse(JSON.stringify(saved)));
     expect(back[0]).toMatchObject({ kind: "dm", seq: 7, reactions: ["heart"] });
     expect(back[1]).not.toHaveProperty("reactions");
@@ -46,7 +54,7 @@ describe("reaction helpers (#1287)", () => {
     const on = withReaction(withReaction(reply(), "heart", true), "heart", true);
     expect(on.reactions).toEqual(["heart"]);
     expect(withReaction(on, "heart", false)).not.toHaveProperty("reactions");
-    expect(validReactions(["seedling", "seedling", "brain", "alarm", 3, "nope"])).toEqual(["seedling"]);
+    expect(validReactions(["seedling", "seedling", "brain", "shush", 3, "nope"])).toEqual(["seedling"]);
     expect(validReactions([])).toBeUndefined();
     expect(actionTook({ verb: "plant", done: true })).toBe(true);
     expect(actionTook({ ignored: "replay" })).toBe(true);
@@ -59,7 +67,7 @@ describe("reaction helpers (#1287)", () => {
     const saved = normalizeForSave([
       reply({ reactions: ["thumbs_up", "seedling"] }),
       { ...postItem({ id: "p1", sprout: "Bean", body: "Dentist?", createdAt: "2026-12-06T10:00:00.000Z", kind: "pulse", seed }), reactions: ["check"] },
-      { ...reply({ id: "r2" }), target: "x".repeat(201), reactions: ["alarm"] } as unknown as ChatItem,
+      { ...reply({ id: "r2" }), target: "x".repeat(201), reactions: ["shush"] } as unknown as ChatItem,
       { ...postItem({ id: "p2", sprout: "Bean", body: "Hi", createdAt: "2026-12-06T10:00:00.000Z", kind: "pulse" }), seed: { seedId: "s", seedVersion: "2" } } as unknown as ChatItem,
     ]);
     const back = restoreItems(JSON.parse(JSON.stringify(saved)));

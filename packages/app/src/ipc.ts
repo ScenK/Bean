@@ -73,7 +73,7 @@ export function openComponentPayload(kind: ComponentKind, payload: unknown): Cha
 
 /** Where a desktop notification's click lands, from its `meta`: a routine digest opens its run in
  * the Dashboard (or Home, when it also posted there — #961), a watch alarm the Routines panel,
- * anything else (reminders) Chat. */
+ * a reminder (#1344) Home too, anything else Chat. */
 export function notificationOpens(meta: Record<string, unknown> | undefined): { kind: ComponentKind; target?: DashboardTarget; home?: true } {
   if (meta?.open === "routines") return { kind: "routines" };
   if (meta?.open === "home") return { kind: "chat", home: true };

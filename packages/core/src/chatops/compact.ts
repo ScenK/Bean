@@ -1,4 +1,5 @@
 import type { ChatTurn, ConverseDeps } from "../converse.js";
+import type { OutboxMessage } from "../outbox.js";
 import type { ConversationStore, TurnSurface } from "./conversation.js";
 import { MAIN_CONVERSATION_ID, deliveryTurnKey } from "../main-conversation.js";
 import { CARRIED_LEAD } from "./ambient.js";
@@ -173,12 +174,12 @@ export function appendDelivery(
   conversations: ConversationStore, conversationId: string, body: string, deps: ConverseDeps,
   ownerDm?: { mainLog: { surface: TurnSurface; cutover: () => boolean }; deliveryId: string },
   mainTurnKey?: string,
-  postKind?: "pulse",
+  postKind?: OutboxMessage["kind"],
 ): void {
   // A Home post's copy (OutboxMessage.mainTurnKey, #1067) is the post's own turn, written as the
   // Home drain writes it (surface desktop, its `post:` key; user role — Bean's own check-in, #1157,
-  // assistant — home-posts.ts homePostTurn).
-  const turn: ChatTurn = { role: mainTurnKey && postKind !== "pulse" ? "user" : "assistant", content: body };
+  // or reminder, #1344, assistant — home-posts.ts homePostTurn).
+  const turn: ChatTurn = { role: mainTurnKey && postKind === undefined ? "user" : "assistant", content: body };
   if (ownerDm?.mainLog.cutover()) {
     conversations.append(MAIN_CONVERSATION_ID, turn, mainTurnKey
       ? { surface: "desktop", turnKey: mainTurnKey }

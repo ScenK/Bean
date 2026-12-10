@@ -130,7 +130,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
           kind: "post", id: it.id, postId: it.postId.slice(0, 100), sprout: it.sprout.slice(0, 100), at: it.at.slice(0, 40), text: cap(it.text),
           ...(typeof it.batch === "string" ? { batch: it.batch.slice(0, 100) } : {}),
           // Kept in step with host chat.ts postShape: an unknown postKind is dropped, never half-kept.
-          ...(it.postKind === "sprout" || it.postKind === "pulse" ? { postKind: it.postKind } : {}),
+          ...(it.postKind === "sprout" || it.postKind === "pulse" || it.postKind === "reminder" ? { postKind: it.postKind } : {}),
           ...(it.postKind === "pulse" && validSeed(it.seed) ? { seed: { seedId: it.seed.seedId, seedVersion: it.seed.seedVersion } } : {}),
           ...validReactionFields(undefined, it.reactions),
         }
@@ -359,28 +359,28 @@ export const dividerLabel = (at: string): string => {
   return `${d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 };
 
-type PostIn = { id: string; sprout: string; body: string; createdAt: string; kind?: "pulse"; seed?: { seedId: string; seedVersion: number } };
+type PostIn = { id: string; sprout: string; body: string; createdAt: string; kind?: "pulse" | "reminder"; seed?: { seedId: string; seedVersion: number } };
 
 /** A Home post as a chat item. Posts drained together share `batch`. */
 export function postItem(p: PostIn, batch?: string): Extract<ChatItem, { kind: "post" }> {
   return {
     kind: "post", id: newId(), postId: p.id, sprout: p.sprout, at: p.createdAt, text: cap(p.body),
-    ...(batch ? { batch } : {}), ...(p.kind === "pulse" ? { postKind: "pulse" as const } : {}),
+    ...(batch ? { batch } : {}), ...(p.kind === "pulse" || p.kind === "reminder" ? { postKind: p.kind } : {}),
     ...(p.kind === "pulse" && validSeed(p.seed) ? { seed: { seedId: p.seed.seedId, seedVersion: p.seed.seedVersion } } : {}),
   };
 }
 
 /** Posts not already in the transcript (by post id), as items — each run of 2+ consecutive sprout
- * posts is one batch. Bean's own check-ins (`pulse`) are never batched and split a run, so the fold
- * never reorders the transcript around one. */
+ * posts is one batch. Bean's own check-ins (`pulse`) and reminders are never batched and split a
+ * run, so the fold never reorders the transcript around one. */
 export function newPostItems(items: readonly ChatItem[], posts: ReadonlyArray<PostIn>): ChatItem[] {
   const held = new Set(items.flatMap((it) => (it.kind === "post" ? [it.postId] : [])));
   const fresh = posts.filter((p) => !held.has(p.id));
   const out: ChatItem[] = [];
   for (let i = 0; i < fresh.length;) {
-    if (fresh[i]!.kind === "pulse") { out.push(postItem(fresh[i]!)); i++; continue; }
+    if (fresh[i]!.kind !== undefined) { out.push(postItem(fresh[i]!)); i++; continue; }
     let j = i;
-    while (j < fresh.length && fresh[j]!.kind !== "pulse") j++;
+    while (j < fresh.length && fresh[j]!.kind === undefined) j++;
     const batch = j - i > 1 ? `batch-${fresh[i]!.id}` : undefined;
     for (; i < j; i++) out.push(postItem(fresh[i]!, batch));
   }

@@ -4,11 +4,11 @@ import type { ChatItem, ReactionName } from "../../shared/chat-types.js";
 // and how the item keeps the owner's picks. Pure and node-free (tests without a DOM).
 
 export const REACTION_GLYPH: Record<ReactionName, string> = {
-  thumbs_up: "👍", heart: "❤️", thumbs_down: "👎", seedling: "🌱", check: "✅",
+  thumbs_up: "👍", heart: "❤️", thumbs_down: "👎", seedling: "🌱", check: "✅", alarm: "⏰",
 };
 export const REACTION_LABEL: Record<ReactionName, string> = {
   thumbs_up: "Thumbs up", heart: "Love it", thumbs_down: "Thumbs down",
-  seedling: "Plant a Seed", check: "Mark the Seed done",
+  seedling: "Plant a Seed", check: "Mark the Seed done", alarm: "Snooze 1 h",
 };
 /** 👍❤️👎: inert toggles, a second click takes the pick back. The rest are one-shot actions. */
 export const FEEDBACK: readonly ReactionName[] = ["thumbs_up", "heart", "thumbs_down"];
@@ -36,14 +36,17 @@ export function reactionRequest(it: ChatItem): { messageId: string; text: string
   return { messageId: it.target, text: it.text.slice(0, TEXT_MAX) };
 }
 
-/** The bar's emoji for `it`, in order: 👍❤️👎 always, 🌱 off the record never, ✅ only on a
- * check-in that showed exactly one Seed. Empty = no bar. */
+/** The bar's emoji for `it`, in order: 👍❤️👎 except on a reminder post (the core takes no feedback
+ * there), 🌱 off the record never, ✅ only on a check-in that showed exactly one Seed, ⏰ only on a
+ * fired reminder's Home post (#1345). Empty = no bar. */
 export function offeredReactions(it: ChatItem, incognito: boolean): ReactionName[] {
   if (!reactionRequest(it)) return [];
+  const reminder = it.kind === "post" && it.postKind === "reminder";
   return [
-    ...FEEDBACK,
+    ...(reminder ? [] : FEEDBACK),
     ...(incognito ? [] : (["seedling"] as const)),
     ...(it.kind === "post" && it.postKind === "pulse" && it.seed ? (["check"] as const) : []),
+    ...(reminder ? (["alarm"] as const) : []),
   ];
 }
 

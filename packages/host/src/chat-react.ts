@@ -20,6 +20,8 @@ export interface ChatReactDeps {
   /** The main conversation's log, undefined before the cutover. */
   mainLog: () => ConversationStore | undefined;
   plantSeed?: ReactionDeps["plantSeed"];
+  /** `reminders.json`: ⏰ on a Home reminder post snoozes it 1 h (#1345). Absent = no ⏰. */
+  remindersFile?: string;
   onError?: (err: unknown) => void;
 }
 
@@ -42,8 +44,8 @@ export function buildChatReact(deps: ChatReactDeps) {
     if (req.removed) return { ignored: "removed" };
     const emoji = parseReactionEmoji(req.emoji);
     if (!emoji) return { ignored: "unknown" };
-    // Off the record: no Seed or history line from this chat. ✅ only closes a Seed.
-    if (chat.offRecord() && emoji !== "check") return { ignored: "forbidden" };
+    // Off the record: no Seed or history line from this chat. ✅ only closes a Seed, ⏰ only snoozes.
+    if (chat.offRecord() && emoji !== "check" && emoji !== "alarm") return { ignored: "forbidden" };
     const log = chat.main ? deps.mainLog() : undefined;
     let text = req.text;
     if (req.messageId.startsWith("main:")) {
@@ -71,6 +73,7 @@ export function buildChatReact(deps: ChatReactDeps) {
       dbFile: deps.dbFile,
       roleOf: () => "owner",
       ...(deps.plantSeed ? { plantSeed: deps.plantSeed } : {}),
+      ...(deps.remindersFile ? { remindersFile: deps.remindersFile } : {}),
       appendTurn: (id, turn, opts) => {
         if (!log || id !== MAIN_CONVERSATION_ID) throw new Error("no history for this chat");
         return log.append(id, turn, { ...opts, surface: "desktop" });

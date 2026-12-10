@@ -985,9 +985,9 @@ export function ChatPanel({
               </details>
             );
           }
-          if (it.kind === "post" && it.postKind === "pulse") {
-            // Bean's own check-in (#1159): a plain Bean bubble — no sprout head, no cards — whose caption
-            // opens Seeds.
+          if (it.kind === "post" && (it.postKind === "pulse" || it.postKind === "reminder")) {
+            // Bean's own check-in (#1159) or fired reminder (#1344): a plain Bean bubble — no sprout head,
+            // no cards. A check-in's caption opens Seeds; a reminder's body already says when it was due.
             const time = new Date(it.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
             const caption = `${beanName} noticed · ${time}`;
             return (
@@ -997,7 +997,7 @@ export function ChatPanel({
                   <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
                     <span class="bean-sr-only">{beanName}: </span>
                     <Markdown text={it.text} />
-                    {showSeeds
+                    {it.postKind === "reminder" ? null : showSeeds
                       ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
                       : <div class="bean-pulse-caption">{caption}</div>}
                     {reactions(it)}

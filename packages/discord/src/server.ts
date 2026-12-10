@@ -861,8 +861,9 @@ client.once("clientReady", async () => {
 // `ownerDm` = the delivery's id when it provably went to the owner's own 1:1 DM: once the cutover is
 // done it joins the main conversation instead (#998), so a member's digest never does.
 // `mainTurnKey` = a Home post's copy (#1067): its main-log row is the post's own (`post:<id>`).
-// `postKind` "pulse" = Bean's own check-in (#1157): logged as Bean's turn, as the Home drain logs it.
-const appendDelivered = (conversationId: string, body: string, ownerDm?: string, mainTurnKey?: string, postKind?: "pulse"): void =>
+// `postKind` "pulse" / "reminder" = Bean's own check-in (#1157) / fired reminder (#1344): logged as
+// Bean's turn, as the Home drain logs it.
+const appendDelivered = (conversationId: string, body: string, ownerDm?: string, mainTurnKey?: string, postKind?: OutboxMessage["kind"]): void =>
   appendDelivery(conversations, conversationId, body, { chat: converseChat, model: beanConfig.model },
     ownerDm !== undefined && shared.mainLog ? { mainLog: shared.mainLog, deliveryId: ownerDm } : undefined, mainTurnKey, postKind);
 

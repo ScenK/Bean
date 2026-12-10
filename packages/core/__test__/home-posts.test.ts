@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   countPendingHomePosts, HOME_PENDING_CAP, HOME_POST_MAX_CHARS, insertHomePost, listPendingHomePosts, markHomePostsDrained,
-  nextHomePostExpiry, saveDesktopChatDraining,
+  nextHomePostExpiry, saveDesktopChatDraining, homePostTurn,
 } from "../src/home-posts.js";
+import { lookupBeanMessage } from "../src/chatops/bean-messages.js";
+import { countPulsePostsToday } from "../src/mind-store.js";
 import { DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, getDesktopChat, listDesktopChats, saveDesktopChat } from "../src/desktop-chats.js";
 
 let dir: string;
@@ -50,6 +52,15 @@ describe("home posts", () => {
     insertHomePost(file, { sprout: "Bean", body: "Hi", kind: "pulse" }, id, at(1));
     insertHomePost(file, { sprout: "a", body: "digest", seed: { seedId: "s2", seedVersion: 1 } }, id, at(2));
     expect(listPendingHomePosts(file, at(3)).map((p) => p.seed)).toEqual([{ seedId: "s1", seedVersion: 3 }, undefined, undefined]);
+  });
+
+  it("binds a reminder post (#1344) as { kind: reminder, ref } with no expiry, outside Pulse's daily count", () => {
+    n = 0;
+    insertHomePost(file, { sprout: "Bean", body: "⏰ stretch · due 10:00", kind: "reminder", reminderId: "r1" }, id, at(0));
+    expect(listPendingHomePosts(file, at(1))).toEqual([{ id: "p0", sprout: "Bean", body: "⏰ stretch · due 10:00", createdAt: at(0)().toISOString(), kind: "reminder" }]);
+    expect(lookupBeanMessage(file, "desktop", "post:p0")).toEqual({ kind: "reminder", ref: "r1" });
+    expect(countPulsePostsToday(file, at(1)())).toBe(0);
+    expect(homePostTurn("reminder", "Bean", "⏰ stretch")).toEqual({ role: "assistant", content: "⏰ stretch" });
   });
 
   it("marking drained is idempotent and ignores unknown ids", () => {

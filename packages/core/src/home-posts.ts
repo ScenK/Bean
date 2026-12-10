@@ -17,8 +17,8 @@ export interface HomePost {
   createdAt: string;
   /** Absent = never expires. */
   expiresAt?: string;
-  /** Set only for Bean's own check-in (#1157); absent = a sprout's post. */
-  kind?: "pulse";
+  /** Bean's own check-in (#1157) or a fired owner reminder (#1344); absent = a sprout's post. */
+  kind?: "pulse" | "reminder";
   /** A check-in's one Seed (#1287, from its `bean_messages` binding): the desktop offers ✅ on it. */
   seed?: { seedId: string; seedVersion: number };
 }
@@ -37,7 +37,7 @@ interface HomePostRow { id: string; sprout: string; body: string; created_at: st
 const toPost = (r: HomePostRow): HomePost => ({
   id: r.id, sprout: r.sprout, body: r.body, createdAt: r.created_at,
   ...(r.expires_at !== null ? { expiresAt: r.expires_at } : {}),
-  ...(r.kind === "pulse" ? { kind: "pulse" as const } : {}),
+  ...(r.kind === "pulse" || r.kind === "reminder" ? { kind: r.kind } : {}),
   ...(r.kind === "pulse" && typeof r.ref === "string" && typeof r.version === "number" ? { seed: { seedId: r.ref, seedVersion: r.version } } : {}),
 });
 
@@ -48,21 +48,25 @@ const PENDING = "drained_at IS NULL AND (expires_at IS NULL OR expires_at > ?)";
 export const homePostBody = (body: string): string =>
   body.length > HOME_POST_MAX_CHARS ? body.slice(0, HOME_POST_MAX_CHARS - CUT_TAIL.length) + CUT_TAIL : body;
 
-/** Who wrote a Home post: a sprout's `sinks.home` digest, or Bean's own proactive check-in. */
-export type HomePostKind = "sprout" | "pulse";
+/** Who wrote a Home post: a sprout's `sinks.home` digest, Bean's own proactive check-in, or a fired
+ * owner reminder (#1344). */
+export type HomePostKind = "sprout" | "pulse" | "reminder";
+
+/** A stored `home_posts.kind` as a HomePostKind (unknown = a sprout's). */
+const postKind = (k: string): HomePostKind => (k === "pulse" || k === "reminder" ? k : "sprout");
 
 /** A Home post's main-log turn, the same from the drain and the owner-DM copy (appendDelivery), so
- * arrival order never flips it: a sprout's post is quoted data (user role); Bean's own check-in is
- * its own words (assistant role, the body as is). */
+ * arrival order never flips it: a sprout's post is quoted data (user role); Bean's own check-in or
+ * reminder is its own words (assistant role, the body as is). */
 export const homePostTurn = (kind: HomePostKind, sprout: string, body: string): { role: "user" | "assistant"; content: string } =>
-  kind === "pulse" ? { role: "assistant", content: body } : { role: "user", content: postTurn({ sprout, text: body }) };
+  kind === "sprout" ? { role: "user", content: postTurn({ sprout, text: body }) } : { role: "assistant", content: body };
 
 /** Adds one pending post (`ttlMinutes` = expires that long after now) and drops the oldest
  * undrained rows past HOME_PENDING_CAP. Returns the post id. The post is bound in `bean_messages`
  * as desktop `post:<id>` (#1286) — the same key as its main-log turn and its DM copies — with a
- * Pulse post's one Seed (`seed`), so a desktop reaction knows what it is. */
+ * Pulse post's one Seed (`seed`) or a reminder post's `reminderId`, so a desktop reaction knows what it is. */
 export function insertHomePost(
-  file: string, p: { sprout: string; body: string; ttlMinutes?: number; kind?: HomePostKind; seed?: { seedId: string; seedVersion: number } },
+  file: string, p: { sprout: string; body: string; ttlMinutes?: number; kind?: HomePostKind; seed?: { seedId: string; seedVersion: number }; reminderId?: string },
   newId: () => string = randomUUID, now: () => Date = () => new Date(),
 ): string {
   const id = newId();
@@ -87,6 +91,7 @@ export function insertHomePost(
   try {
     recordBeanMessage(file, "desktop", [postTurnKey(id)], p.kind === "pulse"
       ? { kind: "pulse", ...(p.seed ? { ref: p.seed.seedId, version: p.seed.seedVersion } : {}) }
+      : p.kind === "reminder" ? { kind: "reminder", ...(p.reminderId ? { ref: p.reminderId } : {}) }
       : { kind: "sprout" }, at);
   } catch (err) {
     // The post is in; without its binding a reaction on it is just ignored.
@@ -146,7 +151,7 @@ export function saveDesktopChatDraining(
     }) : [];
     markHomePostsDrained(file, drained, () => now);
     for (const p of fresh) {
-      insertTurn(db, MAIN_CONVERSATION_ID, homePostTurn(p.kind === "pulse" ? "pulse" : "sprout", p.sprout, p.body), { surface: "desktop", turnKey: postTurnKey(p.id) });
+      insertTurn(db, MAIN_CONVERSATION_ID, homePostTurn(postKind(p.kind), p.sprout, p.body), { surface: "desktop", turnKey: postTurnKey(p.id) });
     }
     db.exec("COMMIT");
     return saved;

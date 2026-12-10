@@ -475,11 +475,11 @@ export const cutoverLine = (name: string): string =>
  * such an item may drain its post, so a drained post always comes back with the transcript. */
 function postShape(it: unknown): { postId: string } | undefined {
   const p = it as { kind?: unknown; id?: unknown; postId?: unknown; sprout?: unknown; at?: unknown; text?: unknown; postKind?: unknown } | null;
-  // `postKind` (#1157): optional; "pulse" = Bean's own check-in. The drain's main-log role comes from
+  // `postKind` (#1157): optional; "pulse" = Bean's own check-in, "reminder" = a fired reminder (#1344). The drain's main-log role comes from
   // the stored row, never from this item.
   return typeof p === "object" && p !== null && p.kind === "post" && typeof p.id === "string" && typeof p.postId === "string"
     && typeof p.sprout === "string" && typeof p.at === "string" && typeof p.text === "string"
-    && (p.postKind === undefined || p.postKind === "sprout" || p.postKind === "pulse") ? { postId: p.postId } : undefined;
+    && (p.postKind === undefined || p.postKind === "sprout" || p.postKind === "pulse" || p.postKind === "reminder") ? { postId: p.postId } : undefined;
 }
 
 /** `chatThreadGet`'s name for today's Home thread (#960) — the shell can't know the core-local date. */

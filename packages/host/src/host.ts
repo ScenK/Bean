@@ -175,6 +175,9 @@ export async function createHost(deps: HostDeps) {
     },
   });
   deps.onQuit(() => schedulerLease.stop());
+  // The avatar's Home bubble (#961); set once the chat threads exist. Declared before the reminder
+  // loop, whose Home posts (#1344) recount it; one landing earlier is counted by the bubble's boot refresh.
+  let homeBubble: ReturnType<typeof createHomeBubble> | undefined;
   startReminderLoop({
     dir, canRun: schedulerLease.held,
     untargeted: (r) => {
@@ -182,6 +185,8 @@ export async function createHost(deps: HostDeps) {
         reach: () => sinkRecipients(dir),
         enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
         notification: deps.notification, notificationIsDm: deps.headless !== undefined,
+        // Lease holder only (the loop's canRun), like Pulse's posts.
+        home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), onHomePost: () => homeBubble?.refresh() },
       }).then((outcomes) => {
         for (const o of outcomes) if (!o.ok) reminderFailed(r, `${o.name}: ${o.error instanceof Error ? o.error.message : String(o.error)}`);
       });
@@ -300,8 +305,6 @@ export async function createHost(deps: HostDeps) {
     await saveRoutine(routinesPath, r, models);
   };
   const routineBubbles = createRoutineBubbles(taskStatus);
-  // The avatar's Home bubble (#961); set once the chat threads exist (a post can't land before).
-  let homeBubble: ReturnType<typeof createHomeBubble> | undefined;
   // Routine host + scheduler (core routine-wiring.ts), on the same resolved login-shell PATH
   // spawn as delegate-tasks (safety-packaged-app-path-detection).
   let pulseHandle: PulseHandle | undefined;
@@ -592,7 +595,7 @@ export async function createHost(deps: HostDeps) {
   homeBubble.refresh(); // boot: posts left pending bring the bubble back
   deps.onQuit(() => homeBubble?.stop());
   const react = buildChatReact({
-    dbFile: db, mainLog,
+    dbFile: db, mainLog, remindersFile: remindersFile(dir),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     plantSeed: async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)),
     onError: (err) => console.error(`[reactions] desktop reaction failed: ${err instanceof Error ? err.message : String(err)}`),
