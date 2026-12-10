@@ -48,8 +48,8 @@ export function readImageFile(file: File): Promise<{ attachment: ImageAttachment
 /** Who wrote a reply/working bubble. Items without `agent` are Bean's. */
 export type AgentId = "bean" | CliName;
 
-/** The emoji the desktop's reaction bar offers (#1287) — core's names, minus ⏰/🤫 (no desktop target). */
-export type ReactionName = Exclude<ReactionEmoji, "alarm" | "shush">;
+/** The emoji the desktop's reaction bar offers (#1287) — core's names, minus 🤫 (no desktop target). */
+export type ReactionName = Exclude<ReactionEmoji, "shush">;
 
 /** The earlier message a user turn replies to: a snapshot (author + capped text), so it still reads
  * after that message is trimmed; `id` points at it while it's still in the chat ("" once it isn't).

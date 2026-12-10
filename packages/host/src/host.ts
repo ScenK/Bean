@@ -595,7 +595,7 @@ export async function createHost(deps: HostDeps) {
   homeBubble.refresh(); // boot: posts left pending bring the bubble back
   deps.onQuit(() => homeBubble?.stop());
   const react = buildChatReact({
-    dbFile: db, mainLog,
+    dbFile: db, mainLog, remindersFile: remindersFile(dir),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
     plantSeed: async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)),
     onError: (err) => console.error(`[reactions] desktop reaction failed: ${err instanceof Error ? err.message : String(err)}`),
