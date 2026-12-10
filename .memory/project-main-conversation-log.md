@@ -66,9 +66,11 @@ Without it every path below is skipped and Home runs on renderer history (#975) 
   `mirror: true`, no `channel` (that bot resolves its own owner) and no `context` (the log already
   holds the turn). The receiving bot never takes a turn on it: Discord ignores its own messages, a
   Teams proactive send has no inbound activity. Not mirrored: ambient / replied-to blocks, the away
-  reminder, live-session output, the `/new` line; images → "🖼 image (in Discord|Teams)". **Known v1
-  misses:** a proposal's lead-in (and its card) — only the owner's words go over — and a chat-target
-  run's follow-up reply. A failed enqueue is logged, never retried (no spool, like the Home mirror).
+  reminder, live-session output, the `/new` line; images → "🖼 image (in Discord|Teams)". A delegate's
+  settled message on its end (`outcomeTurn`'s final post, done or failed) goes over too, as
+  `onOwnerExchange("", text)` → `> 📱 **Task result, on …**` + the text. **Known v1 misses:** cards
+  themselves (a bare `CARD_LEAD` lead-in sends only the owner's words; the model's own lead-in goes
+  over as the reply) and a chat-target run's follow-up reply. A failed enqueue is logged, never retried (no spool, like the Home mirror).
 
 ## Cutover (#999)
 
