@@ -23,28 +23,31 @@ test("Earlier starts folded (the open chat still shows) and its header unfolds i
   expect(titles()).toEqual(["jan-9", "jan-8", "jan-7", "jan-6"]);
 });
 
-test("unstarring an old chat unfolds Earlier, where it lands; one landing in a dated section leaves Earlier folded", async () => {
-  const old = (id: string, d: number, starred = false) => ({ id, title: id, updatedAt: new Date(2020, 0, d).toISOString(), agents: [] as string[], starred });
-  let threads = [old("jan-9", 9), old("jan-8", 8), old("jan-7", 7), old("jan-1", 1, true), old("jan-10", 10, true)];
+test("an unstar landing in folded Earlier unfolds it; one moved to Today (past retention) leaves it folded", async () => {
+  const ago = (id: string, days: number, starred = false) => ({ id, title: id, updatedAt: new Date(Date.now() - days * 86_400_000).toISOString(), agents: [] as string[], starred });
+  let threads = [ago("d1", 1), ago("d2", 2), ago("d3", 3), ago("d30", 30, true), ago("d200", 200, true)];
   const none = new Set<string>();
   const noop = () => {};
   const draw = (): void => {
-    render(h(ChatSidebar, { threads, synced: [], activeId: "jan-1", busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: noop, onOpen: noop, onDelete: noop, onStar, onRename: async () => {} }), root);
+    render(h(ChatSidebar, { threads, synced: [], activeId: "d30", busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: noop, onOpen: noop, onDelete: noop, onStar, onRename: async () => {} }), root);
   };
+  // Like core's starDesktopChat: an unstar past the 90-day retention resets the timestamp to now.
   const onStar = vi.fn(async (id: string, starred: boolean) => {
-    threads = threads.map((t) => (t.id === id ? { ...t, starred } : t));
+    threads = threads.map((t) => (t.id !== id ? t : { ...t, starred, updatedAt: !starred && Date.now() - Date.parse(t.updatedAt) > 90 * 86_400_000 ? new Date().toISOString() : t.updatedAt }));
     draw();
   });
+  document.body.appendChild(root);
   await act(async () => { draw(); });
   const star = (id: string) => root.querySelector<HTMLButtonElement>(`[data-row="${id}"] .bean-chat-sidebar-row-star`)!;
   const fold = () => root.querySelector<HTMLButtonElement>(".bean-chat-sidebar-group--fold")!;
-  // jan-10 becomes the newest dated day: Earlier (jan-8, jan-7) stays folded.
-  await act(async () => { star("jan-10").click(); });
+  await act(async () => { star("d200").click(); });
   expect(fold().getAttribute("aria-expanded")).toBe("false");
-  // jan-1 (the open chat) drops into Earlier: it unfolds, so the row shows in its place.
-  await act(async () => { star("jan-1").click(); });
+  expect(document.activeElement).toBe(star("d200"));
+  // The open chat drops into Earlier: it unfolds, the row shows in its place, focus back on its ★.
+  await act(async () => { star("d30").click(); });
   expect(fold().getAttribute("aria-expanded")).toBe("true");
-  expect([...root.querySelectorAll(".bean-chat-sidebar-title")].map((e) => e.textContent)).toEqual(["jan-10", "jan-9", "jan-8", "jan-7", "jan-1"]);
+  expect([...root.querySelectorAll(".bean-chat-sidebar-title")].map((e) => e.textContent)).toEqual(["d200", "d1", "d2", "d3", "d30"]);
+  expect(document.activeElement).toBe(star("d30"));
 });
 
 test("★ stars a desktop row without opening it; a starred row sits in Starred with no ✕, and focus returns to its ★", async () => {
