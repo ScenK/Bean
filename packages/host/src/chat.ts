@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { ClientId } from "./shell-ops.js";
-import { cancelReminderTool } from "./action-tools.js";
+import { cancelReminderTool, setReminderTool } from "./action-tools.js";
 
 export interface ChatHandlerDeps {
   loadSkills: (projectDir: string, userDir: string) => Promise<Skill[]>;
@@ -207,6 +207,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
+    // A repeating reminder (#1357) only on a typed turn: the shared set_reminder refuses `repeat`.
+    const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
     const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
@@ -215,6 +217,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         const out = await t.run(args, ctx);
         const { text, at } = (args ?? {}) as { text?: unknown; at?: unknown };
         if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
+        const series = /^repeating reminder saved: (.*), next /s.exec(out)?.[1];
+        if (t.spec.name === "set_reminder" && series) tracked?.push(`[repeating reminder set, ${series}: ${String(text)}]`);
         const seed = /^(?:seed planted|existing seed reworded): (.*)$/s.exec(out)?.[1];
         if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
         const resolved = /^seed (done|dismissed): \[(.*?)\] /.exec(out);
@@ -228,7 +232,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         return out;
       },
     });
-    const actions = [...(deps.actions ?? []).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : [])];
+    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : [])];
     const log = deps.mainLog?.(mountId);
     let history: ChatTurn[];
     let gapMarker: string | undefined;

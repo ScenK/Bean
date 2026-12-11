@@ -12,3 +12,6 @@ Cancel. After sleep there's one catch-up ping (latest missed occurrence), never 
 - `claimDueReminders` also prunes every fired entry older than 7 days (snooze clears `firedAt`).
 - Wording: `describeRepeat`; `clock` / `weekdaysLabel` are shared with `describeSchedule` in
   `schedule-words.ts`.
+- Desktop (#1357): `set_reminder` with `repeat` only on typed turns — the shared `buildActionTools`
+  copy refuses it (routine chat steps share that list), chat.ts swaps in `setReminderTool(file, true)`.
+  Unsupported shapes (unknown keys too) are refused with the supported list, never saved as "close".
