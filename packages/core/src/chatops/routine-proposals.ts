@@ -4,6 +4,7 @@ import type { ProposedRoutine } from "../converse.js";
 import { parseCron } from "../cron.js";
 import { DEFAULT_PERSONA } from "../persona.js";
 import { isArchived, memberTodoEligible, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
+import { clock, weekdaysLabel } from "../schedule-words.js";
 import { homeDestination } from "../sprout-trigger.js";
 import type { Project } from "../types.js";
 import { isFolderProblem, sproutProblems, sproutProjects, type SproutProblem } from "../usage-sections.js";
@@ -81,11 +82,6 @@ export class RoutineProposalStore {
   }
 }
 
-const DAY_NAMES = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
-
-const clock = (hour: number, minute: number): string =>
-  `${hour % 12 === 0 ? 12 : hour % 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
-
 /** "Weekdays at 7:00 AM (America/Toronto)"; anything richer than one daily time shows the raw cron. */
 export function describeSchedule(r: Routine, tz: string = localTimeZone()): string {
   if (r.watch) {
@@ -98,12 +94,7 @@ export function describeSchedule(r: Routine, tz: string = localTimeZone()): stri
     const hour = spec.hours.size === 1 ? [...spec.hours][0] : undefined;
     const minute = spec.minutes.size === 1 ? [...spec.minutes][0] : undefined;
     if (hour !== undefined && minute !== undefined && !spec.dayRestricted && spec.months.size === 12) {
-      const wd = [...spec.weekdays].sort((a, b) => a - b);
-      const key = wd.join(",");
-      const days = !spec.weekdayRestricted || key === "0,1,2,3,4,5,6" ? "Every day"
-        : key === "1,2,3,4,5" ? "Weekdays"
-          : key === "0,6" ? "Weekends"
-            : wd.map((d) => DAY_NAMES[d]).join(", ");
+      const days = spec.weekdayRestricted ? weekdaysLabel([...spec.weekdays]) : "Every day";
       return `${days} at ${clock(hour, minute)} (${tz})`;
     }
   } catch {

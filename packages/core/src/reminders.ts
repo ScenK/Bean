@@ -5,6 +5,8 @@ import { deliver, type DeliverOutcome, type Transport } from "./deliver.js";
 import type { OutboxMessage } from "./outbox.js";
 import { homePostBody, insertHomePost } from "./home-posts.js";
 import { postTurnKey } from "./main-conversation.js";
+import { localTimeZone } from "./chatops/turn-cap.js";
+import { clock, weekdaysLabel } from "./schedule-words.js";
 
 /** Where a chatops reminder goes: Discord — the setter's DM (`userId`) or the channel it was
  * set in; Teams — always the conversation it was set in (1:1, group chat or channel thread),
@@ -25,6 +27,62 @@ export interface Reminder {
   target?: ReminderTarget;
   /** Platform id of whoever set it (chatops only) — members list and cancel only their own. */
   setBy?: string;
+  /** Present = a series: `at` is its next due time, and each firing is a separate fired ping entry. */
+  repeat?: ReminderRepeat;
+}
+
+/** A reminder series' schedule, in the host's local time (like cron and `reminderPostBody`). */
+export interface ReminderRepeat {
+  time: string; // "HH:MM"
+  /** Weekdays are 0–6, Sunday first. `monthDay` 29–31 falls back to the month's last day. */
+  days: "daily" | number[] | { monthDay: number };
+  until?: string; // "YYYY-MM-DD", inclusive
+}
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+const isDate = (s: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
+const isInt = (n: unknown, lo: number, hi: number): boolean => Number.isInteger(n) && (n as number) >= lo && (n as number) <= hi;
+
+export function isValidRepeat(value: unknown): value is ReminderRepeat {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  const d = r.days;
+  return typeof r.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time) &&
+    (d === "daily" ||
+      (Array.isArray(d) && d.length > 0 && d.every((x) => isInt(x, 0, 6))) ||
+      (typeof d === "object" && d !== null && !Array.isArray(d) && isInt((d as Record<string, unknown>).monthDay, 1, 31))) &&
+    (r.until === undefined || (typeof r.until === "string" && isDate(r.until)));
+}
+
+const localDate = (t: Date): string => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+
+/** The first occurrence of `repeat` strictly after `after` (host-local), or `undefined` past `until`. */
+export function nextOccurrence(repeat: ReminderRepeat, after: Date): Date | undefined {
+  const [hh = 0, mm = 0] = repeat.time.split(":").map(Number);
+  const { days } = repeat;
+  // 62 days covers the longest gap: a monthly series' next month.
+  for (let i = 0; i <= 62; i++) {
+    const t = new Date(after.getFullYear(), after.getMonth(), after.getDate() + i, hh, mm);
+    if (t <= after) continue;
+    const match = days === "daily" ? true
+      : Array.isArray(days) ? days.includes(t.getDay())
+        : t.getDate() === Math.min(days.monthDay, new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate());
+    if (!match) continue;
+    return repeat.until !== undefined && localDate(t) > repeat.until ? undefined : t;
+  }
+  return undefined;
+}
+
+/** "Weekdays at 8:30 AM (America/Toronto) until Dec 20". */
+export function describeRepeat(repeat: ReminderRepeat, tz: string = localTimeZone()): string {
+  const [hh = 0, mm = 0] = repeat.time.split(":").map(Number);
+  const { days } = repeat;
+  const when = days === "daily" ? "Every day"
+    : Array.isArray(days) ? weekdaysLabel(days, true)
+      : `Day ${days.monthDay} of each month${days.monthDay >= 29 ? " (last day in shorter months)" : ""}`;
+  const until = repeat.until === undefined ? ""
+    : ` until ${new Date(`${repeat.until}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}`;
+  return `${when} at ${clock(hh, mm)} (${tz})${until}`;
 }
 
 // `target` isn't checked here at all: a malformed one (even null or a string) must survive
@@ -101,14 +159,56 @@ export function updateReminders<T>(file: string, fn: (reminders: Reminder[]) => 
   return run;
 }
 
+const PRUNE_FIRED_MS = 7 * 24 * 60 * 60_000;
+
 /** Marks every due reminder fired and returns them, in one update: the mark is saved before
- * anything is delivered, so a crash mid-delivery skips a reminder rather than firing it twice. */
-export function claimDueReminders(file: string, now: Date): Promise<Reminder[]> {
-  return updateReminders(file, (reminders) => {
-    const due = dueReminders(reminders, now);
-    for (const r of due) r.firedAt = now.toISOString();
-    return due;
+ * anything is delivered, so a crash mid-delivery skips a reminder rather than firing it twice.
+ * A due series adds one fired ping (fresh id, `at` = its latest missed occurrence) and moves on
+ * to its next occurrence, or goes past `until`; the ping is what's returned. A malformed `repeat`
+ * is marked fired (never retried) and goes to `failed`. Fired entries older than 7 days go. */
+export async function claimDueReminders(
+  file: string, now: Date,
+  failed: ReminderDelivery["failed"] = (r, err) => console.error(`bean: reminder ${r.id} failed`, err),
+): Promise<Reminder[]> {
+  const bad: Reminder[] = [];
+  const fired = await updateReminders(file, (reminders) => {
+    const firedAt = now.toISOString();
+    const out: Reminder[] = [];
+    const pings: Reminder[] = [];
+    for (const r of reminders) {
+      if (r.firedAt) {
+        if (!(now.getTime() - Date.parse(r.firedAt) > PRUNE_FIRED_MS)) out.push(r);
+        continue;
+      }
+      if (r.repeat !== undefined && !isValidRepeat(r.repeat)) {
+        r.firedAt = firedAt;
+        bad.push(r);
+      } else if (Date.parse(r.at) <= now.getTime()) {
+        if (r.repeat === undefined) {
+          r.firedAt = firedAt;
+          pings.push(r);
+        } else {
+          // One catch-up ping for the latest missed occurrence, never one per missed one.
+          let at = new Date(r.at);
+          for (let n = nextOccurrence(r.repeat, at); n && n <= now; n = nextOccurrence(r.repeat, n)) at = n;
+          const { repeat: _series, ...base } = r;
+          if (r.repeat.until === undefined || localDate(at) <= r.repeat.until) {
+            const ping = { ...base, id: randomUUID(), at: at.toISOString(), firedAt };
+            out.push(ping);
+            pings.push(ping);
+          }
+          const next = nextOccurrence(r.repeat, now);
+          if (!next) continue; // past `until`: the series ends
+          r.at = next.toISOString();
+        }
+      }
+      out.push(r);
+    }
+    reminders.splice(0, reminders.length, ...out);
+    return pings;
   });
+  for (const r of bad) failed(r, new Error(`reminder ${r.id}: malformed repeat`));
+  return fired;
 }
 
 /** Removes a pending reminder. `setBy` set = only that person's reminder may go (non-owners);
@@ -173,7 +273,7 @@ export interface ReminderDelivery {
 
 /** One delivery-loop tick, shared by the desktop app and the headless Discord host. */
 export async function fireDueReminders(file: string, now: Date, d: ReminderDelivery): Promise<void> {
-  for (const r of await claimDueReminders(file, now)) {
+  for (const r of await claimDueReminders(file, now, d.failed)) {
     try {
       if (r.target === undefined) await d.untargeted(r);
       else await d.enqueue(reminderOutbox(r));
@@ -182,8 +282,6 @@ export async function fireDueReminders(file: string, now: Date, d: ReminderDeliv
     }
   }
 }
-
-const pad = (n: number): string => String(n).padStart(2, "0");
 
 /** A fired owner reminder's Home post / DM copy text: `⏰ <text> · due <HH:MM host-local>`. */
 export const reminderPostBody = (r: Reminder): string => {

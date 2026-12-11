@@ -1,0 +1,14 @@
+# Reminder series (#1356)
+
+A `Reminder` with `repeat` is a **series**: its `at` is the next due time, and it never gets
+`firedAt`. Each firing adds a **separate fired ping** entry (fresh id, original due time) and that
+ping — not the series — is what delivery, the Home post and the ⏰ binding see. Don't fire the
+series itself: `snoozeReminder` re-ids what it touches, so ⏰ would shift the schedule and break
+Cancel. After sleep there's one catch-up ping (latest missed occurrence), never a burst.
+
+- Schedule is its own small type (`nextOccurrence`), not cron: monthly day 29–31 falls back to the
+  month's last day, which cron can't express.
+- A malformed `repeat` survives load, is marked fired and reported once via `failed`.
+- `claimDueReminders` also prunes every fired entry older than 7 days (snooze clears `firedAt`).
+- Wording: `describeRepeat`; `clock` / `weekdaysLabel` are shared with `describeSchedule` in
+  `schedule-words.ts`.
