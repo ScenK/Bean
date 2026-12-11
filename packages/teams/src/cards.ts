@@ -423,12 +423,13 @@ export function reminderCard(input: ReminderCardInput): object {
     type: "AdaptiveCard",
     version: "1.4",
     body: [
-      { type: "TextBlock", weight: "bolder", text: "⏰ Reminder set" },
+      { type: "TextBlock", weight: "bolder", text: input.schedule ? "⏰ Repeating reminder set" : "⏰ Reminder set" },
       { type: "TextBlock", text: input.text, wrap: true },
+      ...(input.schedule ? [{ type: "TextBlock", text: `Repeats: ${input.schedule}`, isSubtle: true, wrap: true }] : []),
       // TextBlock, not FactSet: DATE()/TIME() are documented for TextBlock text.
-      { type: "TextBlock", text: `When: {{DATE(${at}, SHORT)}} {{TIME(${at})}}`, isSubtle: true, wrap: true },
+      { type: "TextBlock", text: `${input.schedule ? "Next" : "When"}: {{DATE(${at}, SHORT)}} {{TIME(${at})}}`, isSubtle: true, wrap: true },
     ],
-    actions: [{ type: "Action.Submit", title: "Cancel", data: { beanAction: "cancel-reminder", proposalId: input.reminderId } }],
+    actions: [{ type: "Action.Submit", title: input.schedule ? "Stop repeating" : "Cancel", data: { beanAction: "cancel-reminder", proposalId: input.reminderId } }],
   };
 }
 

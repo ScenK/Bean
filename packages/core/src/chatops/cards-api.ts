@@ -194,7 +194,9 @@ export interface TodoResultCardInput {
 export interface ReminderCardInput {
   reminderId: string;
   text: string;
-  at: string; // ISO 8601
+  at: string; // ISO 8601; a series' next time
+  /** A series (#1358): its `describeRepeat` text. The button reads Stop repeating, same action and id. */
+  schedule?: string;
 }
 
 export interface SkillProposalCardInput {
