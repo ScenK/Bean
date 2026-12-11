@@ -4,7 +4,7 @@ import {
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
-  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DispatchStatus,
+  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
 } from "@bean/core";
@@ -449,6 +449,8 @@ export interface ChatThreadHandlerDeps {
   groupDesktopChats: (file: string, ids: string[], name: string | null) => string[];
   renameDesktopChatGroup: (file: string, from: string, to: string) => string[];
   listDesktopChats: (file: string) => DesktopChatListing[];
+  /** Sidebar message search (#1352); absent = no message hits (title search only). */
+  searchDesktopChats?: (file: string, query: string) => DesktopChatHit[];
   /** Home posts (#960); absent = Home opens with no posts and a save drains nothing. */
   listPendingHomePosts?: (file: string) => HomePost[];
   saveDesktopChatDraining?: (file: string, chat: DesktopChatInput, drained: readonly string[], now?: Date, opts?: { mainLog?: boolean }) => { title: string; updatedAt: string };
@@ -566,6 +568,11 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   };
   return {
     list: (): DesktopChatListing[] => deps.listDesktopChats(deps.dbFile).map((t) => (isHome(t.id) ? { ...t, title: mainTitle(), home: true } : t)),
+    /** Sidebar message search (#1352): threads whose shown text contains the query, Home included. */
+    search: (query: unknown): DesktopChatHit[] => {
+      if (typeof query !== "string") throw new Error("search query must be a string");
+      return deps.searchDesktopChats?.(deps.dbFile, query) ?? [];
+    },
     /** Sidebar delete: never a thread an open chat holds. */
     delete: (id: unknown): void => {
       if (typeof id !== "string" || !THREAD_ID.test(id)) throw new Error("chat thread id must be a UUID");

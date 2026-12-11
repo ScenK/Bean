@@ -2,7 +2,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { ChatSidebar } from "../src/renderer/components/chat/ChatSidebar.js";
+import { ChatSidebar, SEARCH_DEBOUNCE_MS } from "../src/renderer/components/chat/ChatSidebar.js";
 
 const root = document.createElement("div");
 afterEach(() => { render(null, root); });
@@ -469,4 +469,50 @@ test("search filters every listed chat (title, starred group, synced chip), open
   expect(titles()).toEqual(["#deploys", "Recipes"]);
   expect(JSON.parse(localStorage.getItem("bean.chat.foldedGroups")!)).toEqual(["Work"]);
   localStorage.removeItem("bean.chat.foldedGroups");
+});
+
+test("message hits join title matches after a pause with an excerpt (Home too); a hit opens with find, a stale reply is dropped (#1352)", async () => {
+  const day = new Date().toISOString();
+  const threads = [
+    { id: "home", title: "Bean", updatedAt: day, agents: [] as string[], starred: false, groupName: null, home: true as const },
+    { id: "a", title: "Water filters", updatedAt: day, agents: [] as string[], starred: false, groupName: null },
+    { id: "b", title: "Kitchen help", updatedAt: day, agents: [] as string[], starred: false, groupName: null },
+  ];
+  const none = new Set<string>();
+  const noop = () => {};
+  const onOpen = vi.fn();
+  const replies: Record<string, Array<{ id: string; excerpt: string }>> = {
+    filter: [{ id: "b", excerpt: "…the AquaPure filter" }, { id: "home", excerpt: "Filter stock is low" }],
+    zzz: [{ id: "b", excerpt: "late zzz" }],
+  };
+  let releaseStale: () => void = noop;
+  const onSearch = vi.fn((q: string) => (q === "zzz" ? new Promise<Array<{ id: string; excerpt: string }>>((r) => { releaseStale = () => r(replies.zzz!); }) : Promise.resolve(replies[q] ?? [])));
+  await act(async () => {
+    render(h(ChatSidebar, { threads, synced: [], activeId: "a", busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, homeActive: false, onNew: noop, onOpen, onSearch, onDelete: noop, onStar: async () => {}, onRename: async () => {}, onGroup: async () => undefined, onRenameGroup: async () => {} }), root);
+  });
+  const titles = () => [...root.querySelectorAll(".bean-chat-sidebar-list .bean-chat-sidebar-title")].map((e) => e.textContent);
+  const excerpts = () => [...root.querySelectorAll(".bean-chat-sidebar-excerpt")].map((e) => e.textContent);
+  const input = root.querySelector<HTMLInputElement>('input[aria-label="Search chats"]')!;
+  const type = async (v: string) => { await act(async () => { input.value = v; input.dispatchEvent(new Event("input", { bubbles: true })); }); };
+  const pause = async () => { await act(async () => { await new Promise((r) => setTimeout(r, SEARCH_DEBOUNCE_MS + 20)); }); };
+  await type("filter");
+  expect(titles()).toEqual(["Water filters"]); // the title match is instant
+  expect(onSearch).not.toHaveBeenCalled();
+  await pause();
+  expect(onSearch).toHaveBeenCalledWith("filter");
+  expect(titles()).toEqual(["Water filters", "Kitchen help"]);
+  expect(excerpts()).toEqual(["Filter stock is low", "…the AquaPure filter"]);
+  // A hit opens with the query for the find bar — the shown chat too; a title-only match doesn't.
+  await act(async () => { root.querySelector<HTMLButtonElement>('[data-row="b"] .bean-chat-sidebar-open')!.click(); });
+  await act(async () => { root.querySelector<HTMLButtonElement>(".bean-chat-sidebar-home .bean-chat-sidebar-open")!.click(); });
+  await act(async () => { root.querySelector<HTMLButtonElement>('[data-row="a"] .bean-chat-sidebar-open')!.click(); });
+  expect(onOpen.mock.calls).toEqual([["b", "filter"], ["home", "filter"]]);
+  // A reply for an older query never lands on a newer one.
+  await type("zzz");
+  await pause();
+  await type("nothing");
+  await act(async () => { releaseStale(); });
+  expect(excerpts()).toEqual([]);
+  await pause();
+  expect(titles()).toEqual([]);
 });

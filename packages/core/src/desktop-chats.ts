@@ -103,6 +103,51 @@ export function listDesktopChats(file: string, now: Date = new Date()): DesktopC
       groupName: typeof r.groupName === "string" ? r.groupName : null }) as DesktopChatListing);
 }
 
+/** A thread whose shown messages contain a search query (#1352). */
+export interface DesktopChatHit {
+  id: string;
+  /** One line around the newest matching message's match. */
+  excerpt: string;
+}
+
+const SEARCH_QUERY_MAX = 200;
+const EXCERPT_MAX = 80;
+const EXCERPT_LEAD = 30;
+
+/** One line of `text` around the first match of `q` (case-insensitive), `…` where it's cut. */
+export function searchExcerpt(text: string, q: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const at = Math.max(0, flat.toLowerCase().indexOf(q.replace(/\s+/g, " ").toLowerCase()));
+  const start = at > EXCERPT_LEAD ? at - EXCERPT_LEAD : 0;
+  const end = Math.min(flat.length, start + EXCERPT_MAX);
+  return `${start > 0 ? "…" : ""}${flat.slice(start, end).trim()}${end < flat.length ? "…" : ""}`;
+}
+
+/** Saved threads (Home included) whose shown text contains `query` as a literal, case-insensitive
+ * substring, newest thread first, each with an excerpt of its newest matching message. A scan, no
+ * index: only what the chat renders as message text is searched — a user turn's or reply's
+ * `display ?? text`, a Home post, a DM line — never cards, task results or a skill run's prompt.
+ * A non-JSON row matches nothing. Case folding is SQLite's `lower()` (ASCII only). */
+export function searchDesktopChats(file: string, query: string): DesktopChatHit[] {
+  const q = query.trim().slice(0, SEARCH_QUERY_MAX);
+  if (!q) return [];
+  // instr, not LIKE: `%` and `_` in a query stay literal.
+  const rows = openDb(file)
+    .prepare(
+      `SELECT id, hit FROM (SELECT id, updated_at,
+         (SELECT s FROM (SELECT j.key AS k, CASE WHEN json_extract(j.value, '$.kind') IN ('user', 'reply')
+              THEN coalesce(json_extract(j.value, '$.display'), json_extract(j.value, '$.text'))
+              ELSE json_extract(j.value, '$.text') END AS s
+            FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
+            WHERE json_extract(j.value, '$.kind') IN ('user', 'reply', 'post', 'dm'))
+          WHERE typeof(s) = 'text' AND instr(lower(s), lower(?)) > 0 ORDER BY k DESC LIMIT 1) AS hit
+       FROM desktop_chats)
+       WHERE hit IS NOT NULL ORDER BY updated_at DESC, id`,
+    )
+    .all(q);
+  return rows.map((r) => ({ id: r.id as string, excerpt: searchExcerpt(r.hit as string, q) }));
+}
+
 /** Sets a thread's star; returns its `updated_at`, or undefined for a missing or non-UUID id (never
  * inserts). Unstarring also clears its group (re-starring doesn't restore it). Unstarring a starred
  * thread already past the prune cutoff resets `updated_at` to `now`, so it isn't deleted on the next

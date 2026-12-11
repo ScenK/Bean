@@ -8,15 +8,17 @@ const ROOT = ".bean-chat:not([hidden]) .bean-chat-scroll";
 
 /** Cmd/Ctrl+F's find bar (#901) over the shown chat's messages. `seq` changes on every press, which
  * refocuses and selects the query. Highlights use the CSS Custom Highlight API under their own names
- * (chat-links.ts owns `bean-link`). */
-export function FindBar({ seq, onClose }: { seq: number; onClose: () => void }) {
-  const [query, setQuery] = useState("");
+ * (chat-links.ts owns `bean-link`). `initial`: a sidebar message hit's query (#1352) — the chat may still be
+ * loading, so live updates search until the first match, which is revealed like a typed query's. */
+export function FindBar({ seq, initial, onClose }: { seq: number; initial?: string; onClose: () => void }) {
+  const [query, setQuery] = useState(initial ?? "");
   const [count, setCount] = useState(0);
   const [current, setCurrent] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const rangesRef = useRef<Range[]>([]);
   const currentRef = useRef(0);
-  const queryRef = useRef("");
+  const queryRef = useRef(initial ?? "");
+  const seekRef = useRef(!!initial);
   const backTo = useRef(document.activeElement).current; // focus to restore on close
 
   const root = (): Element | null => document.querySelector(ROOT);
@@ -66,6 +68,7 @@ export function FindBar({ seq, onClose }: { seq: number; onClose: () => void }) 
     const ranges = el ? findRanges(el, queryRef.current) : [];
     rangesRef.current = ranges;
     setCount(ranges.length);
+    if (seekRef.current && ranges.length > 0) { seekRef.current = false; fresh = true; }
     if (!fresh) { select(Math.min(currentRef.current, Math.max(0, ranges.length - 1)), false); return; }
     const bottom = el?.getBoundingClientRect().bottom ?? 0;
     let i = 0;
@@ -90,6 +93,7 @@ export function FindBar({ seq, onClose }: { seq: number; onClose: () => void }) 
       frame = requestAnimationFrame(() => { frame = 0; search(false); });
     });
     if (el) obs.observe(el, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    if (queryRef.current) search(false); // a prefilled query over a chat already on screen
     return () => {
       obs.disconnect();
       cancelAnimationFrame(frame);
@@ -127,6 +131,7 @@ export function FindBar({ seq, onClose }: { seq: number; onClose: () => void }) 
           const v = (e.target as HTMLInputElement).value;
           setQuery(v);
           queryRef.current = v;
+          seekRef.current = false;
           search(true);
         }}
       />
