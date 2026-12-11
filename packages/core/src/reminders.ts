@@ -40,7 +40,11 @@ export interface ReminderRepeat {
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");
-const isDate = (s: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
+// Round-trip rejects 2026-02-30; the NaN check first, since toISOString throws on an invalid date (2026-13-01).
+const isDate = (s: string): boolean => {
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(t) && new Date(t).toISOString().startsWith(s);
+};
 const isInt = (n: unknown, lo: number, hi: number): boolean => Number.isInteger(n) && (n as number) >= lo && (n as number) <= hi;
 
 export function isValidRepeat(value: unknown): value is ReminderRepeat {

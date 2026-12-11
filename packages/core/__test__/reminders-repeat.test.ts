@@ -100,13 +100,14 @@ test("snoozing a ping leaves the series' next time alone; cancelling the series 
 test("a malformed series is reported once and doesn't stop the other due reminders", async () => {
   const bad = { ...series({ time: "25:00", days: "daily" }, iso(2026, 7, 3, 8, 0)), id: "bad" };
   const notDue = { ...series({ time: "08:00", days: [] }, iso(2026, 7, 9, 8, 0)), id: "bad2" };
-  const file = await fileWith([bad, { id: "one", text: "tea", at: iso(2026, 7, 3, 8, 0) }, notDue]);
+  const badUntil = { ...series({ time: "08:00", days: "daily", until: "2026-13-01" }, iso(2026, 7, 9, 8, 0)), id: "bad3" };
+  const file = await fileWith([bad, { id: "one", text: "tea", at: iso(2026, 7, 3, 8, 0) }, notDue, badUntil]);
   const failed: string[] = [];
   const onFail = (r: Reminder): void => { failed.push(r.id); };
   expect((await claimDueReminders(file, local(2026, 7, 3, 9, 0), onFail)).map((p) => p.id)).toEqual(["one"]);
-  expect(failed).toEqual(["bad", "bad2"]);
+  expect(failed).toEqual(["bad", "bad2", "bad3"]);
   expect(await claimDueReminders(file, local(2026, 7, 4, 9, 0), onFail)).toEqual([]);
-  expect(failed).toEqual(["bad", "bad2"]);
+  expect(failed).toEqual(["bad", "bad2", "bad3"]);
 });
 
 test("fired entries older than 7 days are pruned; newer fired, pending and snoozed ones stay", async () => {
@@ -130,7 +131,8 @@ test("isValidRepeat checks the shape", () => {
     null, "daily", { time: "8:30", days: "daily" }, { time: "*:30", days: "daily" }, { time: "24:00", days: "daily" },
     { time: "08:30", days: [] }, { time: "08:30", days: [7] }, { time: "08:30", days: [1.5] }, { time: "08:30", days: "weekly" },
     { time: "08:30", days: { monthDay: 0 } }, { time: "08:30", days: { monthDay: 32 } },
-    { time: "08:30", days: "daily", until: "2026-02-30" }, { time: "08:30", days: "daily", until: "soon" },
+    { time: "08:30", days: "daily", until: "2026-02-30" }, { time: "08:30", days: "daily", until: "2026-13-01" },
+    { time: "08:30", days: "daily", until: "soon" },
   ]) expect(isValidRepeat(bad)).toBe(false);
 });
 
