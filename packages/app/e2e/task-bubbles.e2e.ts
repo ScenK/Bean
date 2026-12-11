@@ -274,6 +274,44 @@ test("top-right persistent bubble keeps the bean still on hover/menu and never f
     await expect.poll(avatarWin).toEqual(beforeHover);
     expect(await page.evaluate(() => (window as unknown as { __bubbleFlips: string[] }).__bubbleFlips)).toEqual([]);
 
+    // Regression: closed menu tiles stay in the DOM at z-index:10 for their slide-out transition;
+    // clicking a below-bean sprout bubble's text line or progress bar (overlapped by the closed
+    // Chat tile) must expand/collapse its steps instead of opening the Chat window.
+    await page.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!
+        .webContents.send("bean:task-status", [{
+          id: "routine:daily-idea", kind: "routine", routine: "Bean Daily Idea", name: "Bean Daily Idea",
+          line: "Drafting ideas…", detail: "", steps: ["Gather", "Drafting ideas…", "Publish"],
+          step: 1, startedAt: Date.now() - 10_000, state: "running",
+        }]);
+    });
+    const sprout = page.locator('.bean-bubble[data-id="routine:daily-idea"]');
+    await expect(sprout).toBeVisible();
+    await expect(page.locator("#bean-bubbles")).toHaveClass(/bean-bubbles--below/);
+    for (const sel of [".bean-bubble-line", ".bean-bubble-bar"]) {
+      const hit = await page.locator(sel).evaluate((node) => {
+        const r = node.getBoundingClientRect();
+        // Probe the right half where the closed Chat tile sits (+52px translated).
+        const target = document.elementFromPoint(r.left + r.width * 0.75, r.top + r.height / 2);
+        return { inBubble: Boolean(target?.closest(".bean-bubble")), inMenu: Boolean(target?.closest("#bean-menu")) };
+      });
+      expect(hit).toEqual({ inBubble: true, inMenu: false });
+    }
+    const clickRightHalf = async (sel: string): Promise<void> => {
+      const box = (await page.locator(sel).boundingBox())!;
+      await page.mouse.click(box.x + box.width * 0.75, box.y + box.height / 2);
+    };
+    await clickRightHalf(".bean-bubble-line");
+    await expect(page.locator(".bean-bubble-step")).toHaveCount(3);
+    expect(app.windows()).toHaveLength(1);
+    await clickRightHalf(".bean-bubble-bar");
+    await expect(page.locator(".bean-bubble-step")).toHaveCount(0);
+    expect(app.windows()).toHaveLength(1);
+    await clickRightHalf(".bean-bubble-bar");
+    await expect(page.locator(".bean-bubble-step")).toHaveCount(3);
+    expect(app.windows()).toHaveLength(1);
+
     // Mid-screen with bubbles stacked above the bean: opening petals re-pins the fading stack
     // above the bean instead of leaving it over the petals while it fades out.
     await app.evaluate(({ BrowserWindow, ipcMain }) => {

@@ -112,3 +112,11 @@ tile column is right-aligned to the capsule via `--bean-box-right` (`drag-bloom.
 Tiles opened above the bean hug its end of the list (`.bean-tiles-above .bean-tile-stack { margin-top: auto }`),
 so drop hit-testing measures from the stack's own rect, not the scroll list's. The capsule text is
 `flex: 1` so a hint swap ("drop to chat") never shifts its left edge.
+
+**Closed quick-action menu tiles stay in the DOM at `z-index: 10` (`opacity: 0`) for their slide-out
+transition.** Never put bare `pointer-events: auto` on `button.bean-petal--menu`: a child's
+`pointer-events: auto` overrides `.bean-menu`'s `pointer-events: none`, letting invisible closed
+tiles (starting with Chat) sit directly over a below-bean status bubble's text/progress bar and
+steal its clicks. Keep `pointer-events: auto` scoped to `.bean-menu--open button.bean-petal--menu`,
+keep `menu.inert = true` whenever closed, and guard the menu click handler and open-class `rAF`s on
+`mode === "menu"`.

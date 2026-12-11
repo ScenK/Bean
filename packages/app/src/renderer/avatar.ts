@@ -68,6 +68,7 @@ const bubbles = document.getElementById("bean-bubbles");
 
 if (el && orbSlot && hint && bloom && bubbles) {
   (el.style as unknown as { webkitAppRegion: string }).webkitAppRegion = "no-drag";
+  if (menu) menu.inert = true;
 
   const orb = createOrb(orbSlot, { size: 48 });
   orb.setState("listening");
@@ -259,6 +260,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
   const collapse = (): void => {
     cancelCollapse();
     dragWatchdog.disarm();
+    if (menu) menu.inert = true;
     menu?.classList.remove("bean-menu--open");
     bloom.classList.remove("bean-drag-bloom--open");
     setHover(undefined);
@@ -349,6 +351,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
   };
 
   menu?.addEventListener("click", (e) => {
+    if (mode !== "menu" || !menu.classList.contains("bean-menu--open")) return;
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".bean-petal--menu");
     if (!btn) return;
     void window.bean.openComponent(btn.dataset.kind as ComponentKind);
@@ -498,14 +501,21 @@ if (el && orbSlot && hint && bloom && bubbles) {
       positionBox(p.x, p.y, p.tilesAbove);
       expandBox("quick actions");
       renderMenu();
-      requestAnimationFrame(() => menu?.classList.add("bean-menu--open"));
+      requestAnimationFrame(() => {
+        if (mode !== "menu" || collapseTimer !== undefined) return;
+        if (menu) menu.inert = false;
+        menu?.classList.add("bean-menu--open");
+      });
       return;
     }
     if (mode !== "drag") return;
     positionBox(p.x, p.y, p.tilesAbove);
     expandBox("drop anything...");
     renderPetals();
-    requestAnimationFrame(() => bloom.classList.add("bean-drag-bloom--open"));
+    requestAnimationFrame(() => {
+      if (mode !== "drag" || collapseTimer !== undefined) return;
+      bloom.classList.add("bean-drag-bloom--open");
+    });
   });
   // Take the idle strip now, so the first hover doesn't resize the window either.
   setMode("normal");
@@ -690,6 +700,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
     dragging = false;
     moved = false;
     document.documentElement.classList.remove("bean-moving");
+    if (menu) menu.inert = true;
     menu?.classList.remove("bean-menu--open");
     bloom.classList.remove("bean-drag-bloom--open");
     setHover(undefined);

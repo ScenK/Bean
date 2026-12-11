@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, test, vi } from "vitest";
 import { HOLD_MS, createTaskBubbles, liveBadgeAgent } from "../src/renderer/task-bubbles.js";
 import { HOME_JOB_ID, homeJob, type TaskJob } from "@bean/host";
@@ -277,4 +279,26 @@ describe("Home bubble (#961)", () => {
     const both = setup([failed, home(1), job("a", {}), job("b", {}), job("c", {}), job("d", {})]);
     expect(both.box.querySelector(".bean-bubble-more")!.textContent).toBe("+2 more · 1 failed · 1 post");
   });
+});
+
+test("closed menu tiles stay pointer-events:none so they cannot steal clicks over status bubbles", () => {
+  // Load in avatar.html's exact link order: bubble-menu.css before drag-bloom.css.
+  const style = document.createElement("style");
+  style.textContent = [
+    readFileSync(join(import.meta.dirname, "../src/renderer/bubble-menu.css"), "utf8"),
+    readFileSync(join(import.meta.dirname, "../src/renderer/drag-bloom.css"), "utf8"),
+  ].join("\n");
+  document.head.append(style);
+  try {
+    const menu = document.createElement("div");
+    menu.className = "bean-menu";
+    menu.innerHTML = '<div class="bean-tile-scroll"><div class="bean-tile-stack"><button type="button" class="bean-petal bean-petal--menu" data-kind="chat">Chat</button></div></div>';
+    document.body.append(menu);
+    const tile = menu.querySelector<HTMLButtonElement>(".bean-petal--menu")!;
+    expect(getComputedStyle(tile).pointerEvents).toBe("none");
+    menu.classList.add("bean-menu--open");
+    expect(getComputedStyle(tile).pointerEvents).toBe("auto");
+    menu.classList.remove("bean-menu--open");
+    expect(getComputedStyle(tile).pointerEvents).toBe("none");
+  } finally { style.remove(); }
 });

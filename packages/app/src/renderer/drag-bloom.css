@@ -49,8 +49,8 @@
   transform: translate(-50%, -50%) scale(1.03);
 }
 .bean-petal--active,
-.bean-petal--menu:hover,
-.bean-petal--menu:focus-visible {
+.bean-menu--open .bean-petal--menu:hover,
+.bean-menu--open .bean-petal--menu:focus-visible {
   z-index: 2;
   background: color-mix(in oklab, var(--bean-accent) 18%, var(--bean-surface));
   border-color: var(--bean-accent);
