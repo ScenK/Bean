@@ -126,6 +126,15 @@ test("reminder card shows the text, a Z-normalised DATE/TIME, and a Cancel carry
   expect(s).toContain('"proposalId":"r-1"');
 });
 
+test("a repeating reminder card (#1358) shows the schedule and next time, and Stop repeating carries the series id", () => {
+  const s = flatten(reminderCard({ reminderId: "s-1", text: "water the seedlings", at: "2026-12-14T13:30:00.000Z", schedule: "Weekdays at 8:30 AM (America/Toronto) until Dec 20" }));
+  expect(s).toContain("⏰ Repeating reminder set");
+  expect(s).toContain("Repeats: Weekdays at 8:30 AM (America/Toronto) until Dec 20");
+  expect(s).toContain("Next: {{DATE(2026-12-14T13:30:00Z, SHORT)}} {{TIME(2026-12-14T13:30:00Z)}}");
+  expect(s).toContain('"title":"Stop repeating","data":{"beanAction":"cancel-reminder","proposalId":"s-1"}');
+  expect(flatten(reminderCard({ reminderId: "r-1", text: "x", at: "2026-07-03T10:00:00Z" }))).toContain('"title":"Cancel"');
+});
+
 test("skill proposal card shows name and body and wires save/cancel data", () => {
   const card = skillProposalCard({ proposalId: "skill-1", name: "changelog", body: "# Changelog\n\nDo it.", updating: false });
   const s = flatten(card);

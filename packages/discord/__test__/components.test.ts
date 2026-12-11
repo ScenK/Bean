@@ -417,3 +417,19 @@ test("delegate card titles lead with a status glyph; an error reads as failed (#
   expect(title(discordCards.finishedCard({ ...base, outcome: "error" }))).toBe("❌ Run failed in bean (started by scen)");
   expect(title(discordCards.finishedCard({ ...base, outcome: "cancelled" }))).toBe("⏹ Run cancelled in bean (started by scen)");
 });
+
+test("reminder receipt (#1358): a series shows Repeats + Next and a Stop repeating button; a one-off keeps When + Cancel", () => {
+  type Card = { embeds: { title: string; fields: { name: string; value: string }[] }[]; components: { components: { label: string; custom_id: string }[] }[] };
+  const at = "2026-12-14T13:30:00.000Z";
+  const series = discordCards.reminderCard!({ reminderId: "s-1", text: "water", at, schedule: "Weekdays at 8:30 AM (America/Toronto) until Dec 20" }) as Card;
+  expect(series.embeds[0]!.title).toBe("⏰ Repeating reminder set");
+  expect(series.embeds[0]!.fields).toEqual([
+    { name: "Repeats", value: "Weekdays at 8:30 AM (America/Toronto) until Dec 20" },
+    { name: "Next", value: `<t:${Date.parse(at) / 1000}:F>` },
+  ]);
+  expect(series.components[0]!.components[0]).toMatchObject({ label: "Stop repeating", custom_id: "bean:cancel-reminder:s-1" });
+  const once = discordCards.reminderCard!({ reminderId: "r-1", text: "bins", at }) as Card;
+  expect(once.embeds[0]!.title).toBe("⏰ Reminder set");
+  expect(once.embeds[0]!.fields.map((f) => f.name)).toEqual(["When"]);
+  expect(once.components[0]!.components[0]).toMatchObject({ label: "Cancel", custom_id: "bean:cancel-reminder:r-1" });
+});
