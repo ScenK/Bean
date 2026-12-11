@@ -31,3 +31,7 @@ provider's list against future defaults. Dropping a model fails any sprout step 
 code (argv shape in launcher/delegate + parser) **and** a `KNOWN_PROVIDERS` entry in
 `cli-models.ts`. Old model-memory entries with pre-migration canonical ids (`gpt-5-5`)
 simply fail `pickModel`'s support check and fall back — harmless, self-healing on next pick.
+Codex only offers (and `~/.codex/models_cache.json` only lists) models the server serves to the
+installed client version — a new GPT tier is invisible and rejected ("not supported … ChatGPT
+account") until the codex CLI is upgraded (`brew upgrade --cask codex`). Check that first when a
+model "doesn't exist".
