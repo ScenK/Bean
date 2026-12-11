@@ -15,3 +15,9 @@ Cancel. After sleep there's one catch-up ping (latest missed occurrence), never 
 - Desktop (#1357): `set_reminder` with `repeat` only on typed turns — the shared `buildActionTools`
   copy refuses it (routine chat steps share that list), chat.ts swaps in `setReminderTool(file, true)`.
   Unsupported shapes (unknown keys too) are refused with the supported list, never saved as "close".
+- Validation, refusal and confirmation wording are core's `readRepeat` / `repeatSavedLine` /
+  `REPEAT_PARAMETER` / `REPEAT_HINT`, shared by Home and chatops — don't fork the wording per surface.
+- Chatops (#1358): `repeat` only in the owner's own DM (`target` unset + owner + direct) — that DM
+  is the owner's main channel, so the series fires untargeted (Home + owner DMs). Channels, group
+  chats, Teams threads and members' DMs refuse it. The receipt gets `schedule`, and its button
+  reads **Stop repeating** (same `cancel-reminder` action, series id).

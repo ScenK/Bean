@@ -364,17 +364,20 @@ function noteArchiveResultCard(input: NoteArchiveResultCardInput): object {
   };
 }
 
-// Discord renders <t:unix:F> in each viewer's own timezone.
+// Discord renders <t:unix:F> in each viewer's own timezone. A series shows its schedule and next time.
 function reminderCard(input: ReminderCardInput): object {
+  const when = `<t:${Math.floor(Date.parse(input.at) / 1000)}:F>`;
   return {
     embeds: [{
-      title: "⏰ Reminder set",
+      title: input.schedule ? "⏰ Repeating reminder set" : "⏰ Reminder set",
       description: input.text.slice(0, 4096),
-      fields: [{ name: "When", value: `<t:${Math.floor(Date.parse(input.at) / 1000)}:F>` }],
+      fields: input.schedule
+        ? [{ name: "Repeats", value: input.schedule.slice(0, 1024) }, { name: "Next", value: when }]
+        : [{ name: "When", value: when }],
       footer: { text: "React ⏰ on the reminder when it fires to snooze it 1h" },
     }],
     components: [row([
-      { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-reminder:${input.reminderId}` },
+      { type: BUTTON, style: 2, label: input.schedule ? "Stop repeating" : "Cancel", custom_id: `bean:cancel-reminder:${input.reminderId}` },
     ])],
   };
 }

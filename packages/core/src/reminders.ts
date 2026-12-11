@@ -89,6 +89,52 @@ export function describeRepeat(repeat: ReminderRepeat, tz: string = localTimeZon
   return `${when} at ${clock(hh, mm)} (${tz})${until}`;
 }
 
+const REPEAT_SUPPORTED = "supported: one fixed time a day (`time` \"HH:MM\"); `days` = \"daily\", a list of weekdays " +
+  "(0–6, Sunday = 0) or { \"monthDay\": 1–31 }; optional `until` \"YYYY-MM-DD\" (inclusive, not before the first time). " +
+  "Several times a day or every N hours/days/weeks are not supported — tell the user that instead of saving something close";
+const REPEAT_KEYS = new Set(["time", "days", "until"]);
+
+/** set_reminder's `repeat` parameter schema, shared by the desktop and chatops tools. */
+export const REPEAT_PARAMETER = {
+  type: "object",
+  description: "repeating reminder, in the user's local time",
+  properties: {
+    time: { type: "string", description: "\"HH:MM\", 24-hour" },
+    days: {
+      description: "\"daily\"; or weekdays as numbers 0–6 (Sunday = 0), e.g. [1,2,3,4,5] for weekdays; or { \"monthDay\": N } for day N of each month (29–31 fall back to the month's last day)",
+      anyOf: [
+        { type: "string", enum: ["daily"] },
+        { type: "array", items: { type: "integer" } },
+        { type: "object", properties: { monthDay: { type: "integer" } }, required: ["monthDay"] },
+      ],
+    },
+    until: { type: "string", description: "optional last date, \"YYYY-MM-DD\", inclusive" },
+  },
+  required: ["time", "days"],
+};
+
+/** When the model should use `repeat` — appended to each surface's set_reminder description. */
+export const REPEAT_HINT = "For a one-off, give `at`. For a repeating request (\"every day\", \"each weekday\", \"every Monday\", " +
+  "\"on the 1st of each month\", \"every day for 10 days\" → `until` = the 10th day), give `repeat` instead of `at`; " +
+  "the first time is the next matching one. If the schedule doesn't fit `repeat`, tell the user what is supported.";
+
+/** set_reminder's `repeat` arg → the series' schedule and first time, or the tool's refusal (nothing to save). */
+export function readRepeat(value: unknown, now: Date): { repeat: ReminderRepeat; next: Date } | { error: string } {
+  if (!isValidRepeat(value) || !Object.keys(value).every((k) => REPEAT_KEYS.has(k))) {
+    return { error: `error: unsupported repeat, nothing was saved — ${REPEAT_SUPPORTED}` };
+  }
+  const repeat: ReminderRepeat = { time: value.time, days: value.days, ...(value.until === undefined ? {} : { until: value.until }) };
+  const next = nextOccurrence(repeat, now);
+  if (!next) return { error: `error: the end date is before the first time, nothing was saved — ${REPEAT_SUPPORTED}` };
+  return { repeat, next };
+}
+
+/** The tool result for a saved series: `repeating reminder saved: <describeRepeat>, next Mon, Dec 14 (id …)`. */
+export function repeatSavedLine(repeat: ReminderRepeat, next: Date, id: string): string {
+  const day = next.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  return `repeating reminder saved: ${describeRepeat(repeat)}, next ${day} (id ${id})`;
+}
+
 // `target` isn't checked here at all: a malformed one (even null or a string) must survive
 // load/save and fail loudly at delivery (reminderOutbox), not vanish silently on the next write.
 export function isValidReminder(value: unknown): value is Reminder {

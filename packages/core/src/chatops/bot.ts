@@ -9,7 +9,7 @@ import { stageImages } from "../stage-images.js";
 import { pickerSkills } from "../usage-sections.js";
 import { makeMemoryTools, saveScope } from "../memory/tools.js";
 import { extractMemories, memoryCategories } from "../memory/extract.js";
-import { makeReminderTools, reminderInConversation } from "./reminder-tools.js";
+import { makeReminderTools, reminderInConversation, reminderSetLine } from "./reminder-tools.js";
 import { makeTodoTools } from "./todo-tools.js";
 import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
@@ -28,7 +28,7 @@ import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type Spr
 import { CARD_LEAD, cardRecord, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
 import type { SendProposalStore } from "./send-proposals.js";
-import { cancelReminder } from "../reminders.js";
+import { cancelReminder, describeRepeat } from "../reminders.js";
 import { availableModels } from "../models.js";
 import type { Skill, Project, Proactivity } from "../types.js";
 import type { Persona } from "../persona.js";
@@ -3114,13 +3114,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
                 ? { role: "user", content: `${EXPLICIT_CONTEXT} ${typed}` }
                 : { role: "user", content: typed, source: "typed" },
               ...(reply ? [{ role: "assistant" as const, content: reply }] : []),
-              ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: `[reminder set for ${r.at}: ${r.text}]` })),
+              ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: reminderSetLine(r) })),
               ...seedLines.map((content): ChatTurn => ({ role: "assistant", content })),
             ],
           });
         }
         for (const r of reminderTools?.set ?? []) {
-          if (deps.cards.reminderCard) await fx.postCard(deps.cards.reminderCard({ reminderId: r.id, text: r.text, at: r.at }));
+          if (deps.cards.reminderCard) {
+            await fx.postCard(deps.cards.reminderCard({ reminderId: r.id, text: r.text, at: r.at, ...(r.repeat ? { schedule: describeRepeat(r.repeat) } : {}) }));
+          }
         }
         // The main log is bounded before each turn instead (boundMainLog), on every surface.
         if (hid !== MAIN_CONVERSATION_ID) void maybeCompact(hid, deps.conversations, { chat: deps.chat, model: deps.model });
