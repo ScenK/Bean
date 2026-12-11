@@ -3311,7 +3311,11 @@ async function reminderHousehold(transport: "discord" | "teams" = "discord", for
         pending = false;
         if (/remind me/.test(latest) && names.has("set_reminder")) {
           const forged = forge ? { target: { transport: "discord", userId: "u1" }, setBy: "u1" } : {};
-          return { content: "", toolCalls: [{ name: "set_reminder", args: { text: "take out the bins", at: "2026-07-03T10:00:00.000Z", ...forged } }] };
+          // "every day" → a series; "hourly" → an unsupported shape (an unknown key).
+          const when = /every day/.test(latest) ? { repeat: { time: "09:00", days: "daily" } }
+            : /hourly/.test(latest) ? { repeat: { time: "09:00", days: "daily", every: "1h" } }
+              : { at: "2026-07-03T10:00:00.000Z" };
+          return { content: "", toolCalls: [{ name: "set_reminder", args: { text: "take out the bins", ...when, ...forged } }] };
         }
         if (/\blist$/.test(latest) && names.has("list_reminders")) return { content: "", toolCalls: [{ name: "list_reminders", args: {} }] };
         const cancel = /\bcancel (\S+)/.exec(latest);
@@ -3364,6 +3368,59 @@ test("reminders: cancelling an owner-DM reminder echoes its text only in the own
   const inDm = fx();
   await bot.onCardAction({ conversationId: "dm-u1", fromId: "u1", fromName: "u1", direct: true, value: { beanAction: "cancel-reminder", proposalId: b!.id } }, inDm);
   expect(inDm.posted).toEqual(["Reminder cancelled (by u1): take out the bins"]);
+});
+
+test("reminders (#1358): the owner's own DM saves a series with a Stop-repeating receipt and a schedule history line", async () => {
+  const { describeRepeat } = await import("../src/reminders.js");
+  const { reminderSetLine } = await import("../src/chatops/reminder-tools.js");
+  for (const transport of ["discord", "teams"] as const) {
+    const h = await reminderHousehold(transport);
+    const bot = buildTeamsBot(h.deps);
+    const dm = fx();
+    await bot.onMessage(h.say("u1", true, "remind me every day to take out the bins"), dm);
+    const [series] = await h.load();
+    const schedule = describeRepeat({ time: "09:00", days: "daily" });
+    expect(series).toMatchObject({ setBy: "u1", repeat: { time: "09:00", days: "daily" } });
+    expect(series!.target).toBeUndefined();
+    expect(h.toolResults.at(-1)).toBe(`repeating reminder saved: ${schedule}, next ${new Date(series!.at).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })} (id ${series!.id})`);
+    expect(dm.cards[0]).toEqual({ kind: "reminder", reminderId: series!.id, text: "take out the bins", at: series!.at, schedule });
+    // The DM episode's Bean line (bot.ts) records the schedule, like Home's tracked line.
+    expect(reminderSetLine(series!)).toBe(`[repeating reminder set, ${schedule}: take out the bins]`);
+    // list shows the schedule; Stop repeating (the same cancel action) ends the series.
+    await bot.onMessage(h.say("u1", true, "list"), fx());
+    expect(JSON.parse(h.toolResults.at(-1)!)).toEqual([{ id: series!.id, text: "take out the bins", at: series!.at, schedule }]);
+    const stop = fx();
+    await bot.onCardAction({ conversationId: "dm-u1", fromId: "u1", fromName: "u1", direct: true, value: { beanAction: "cancel-reminder", proposalId: series!.id } }, stop);
+    expect(stop.posted).toEqual(["Reminder cancelled (by u1): take out the bins"]);
+    expect(await h.load()).toEqual([]);
+  }
+});
+
+test("reminders (#1358): a repeat outside the owner's DM, or an unsupported shape, is refused and saves nothing", async () => {
+  const h = await reminderHousehold();
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("u1", false, "remind me every day to take out the bins"), fx()); // owner in a channel
+  expect(h.toolResults.at(-1)).toMatch(/^error: a repeating reminder can only be set by the owner in their own DM/);
+  await bot.onMessage(h.say("mia", true, "remind me every day to take out the bins"), fx()); // a member's DM
+  expect(h.toolResults.at(-1)).toMatch(/^error: a repeating reminder can only be set by the owner in their own DM/);
+  await bot.onMessage(h.say("u1", true, "remind me hourly to take out the bins"), fx()); // unknown key
+  expect(h.toolResults.at(-1)).toMatch(/^error: unsupported repeat, nothing was saved — supported: /);
+  const t = await reminderHousehold("teams");
+  await buildTeamsBot(t.deps).onMessage(t.say("u1", false, "remind me every day to take out the bins", "19:ch@thread.tacv2;messageid=42"), fx());
+  expect(t.toolResults.at(-1)).toMatch(/^error: a repeating reminder can only be set/);
+  expect([...await h.load(), ...await t.load()]).toEqual([]);
+});
+
+test("reminders (#1358): a member cancels a series id only if it's theirs — the owner's series is untouchable", async () => {
+  const h = await reminderHousehold();
+  const bot = buildTeamsBot(h.deps);
+  await bot.onMessage(h.say("u1", true, "remind me every day to take out the bins"), fx());
+  const id = (await h.load())[0]!.id;
+  await bot.onMessage(h.say("mia", true, `cancel ${id}`), fx());
+  expect(h.toolResults.at(-1)).toBe("error: that reminder was set by someone else");
+  await bot.onMessage(h.say("u1", true, `cancel ${id}`), fx());
+  expect(h.toolResults.at(-1)).toBe("cancelled: take out the bins");
+  expect(await h.load()).toEqual([]);
 });
 
 test("reminders: guests get no reminder tools", async () => {

@@ -1,8 +1,49 @@
 import { randomUUID } from "node:crypto";
 import {
-  cancelReminder, extractPageText, loadReminders, retrieveNoteTool, safeFetch, searchNotes, systemControlTool, updateReminders,
+  cancelReminder, describeRepeat, extractPageText, isValidRepeat, loadReminders, readRepeat, repeatSavedLine, REPEAT_HINT, REPEAT_PARAMETER,
+  retrieveNoteTool, safeFetch, searchNotes, systemControlTool, updateReminders,
   type ActionTool,
 } from "@bean/core";
+
+/** `set_reminder`. `allowRepeat` is true only on the owner's typed desktop turns (#1357): the shared
+ * list in {@link buildActionTools} refuses `repeat`, and chat.ts swaps this one in for typed turns. */
+export function setReminderTool(remindersFile: string, allowRepeat: boolean): ActionTool {
+  return {
+    spec: {
+      name: "set_reminder",
+      description:
+        "Set a reminder for the user. It reaches them as a desktop notification and in their Discord/Teams DM with you. " +
+        REPEAT_HINT,
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "what to remind the user about" },
+          at: { type: "string", description: "one-off: when to fire, as an ISO 8601 timestamp with timezone offset" },
+          repeat: REPEAT_PARAMETER,
+        },
+        required: ["text"],
+      },
+    },
+    run: async (args, ctx) => {
+      const { text, at, repeat } = (args ?? {}) as { text?: unknown; at?: unknown; repeat?: unknown };
+      if (repeat !== undefined && repeat !== null) {
+        if (!allowRepeat) return "error: a repeating reminder can only be set when the user asks for it in their own message; nothing was saved";
+        if (typeof text !== "string" || !text) return "error: set_reminder needs `text`";
+        const read = readRepeat(repeat, new Date());
+        if ("error" in read) return read.error;
+        if (ctx?.signal?.aborted) return "error: turn stopped";
+        const id = randomUUID();
+        await updateReminders(remindersFile, (all) => { all.push({ id, text, at: read.next.toISOString(), repeat: read.repeat }); });
+        return repeatSavedLine(read.repeat, read.next, id);
+      }
+      if (typeof text !== "string" || typeof at !== "string" || Number.isNaN(Date.parse(at))) {
+        return "error: set_reminder needs { text, at } with `at` a valid ISO 8601 timestamp, or { text, repeat }";
+      }
+      await updateReminders(remindersFile, (all) => { all.push({ id: randomUUID(), text, at }); });
+      return `reminder saved for ${at}`;
+    },
+  };
+}
 
 /** The action tools converse()'s tool loop runs for the desktop chat: reminders (fired by the
  * scheduler's reminder loop), note retrieval, `fetch_url`, and system control (gated per call on
@@ -10,36 +51,16 @@ import {
  * {@link routineTools}. */
 export function buildActionTools(deps: { remindersFile: string; dbFile: string; systemControls: () => boolean }): ActionTool[] {
   return [
-    {
-      spec: {
-        name: "set_reminder",
-        description: "Set a reminder for the user at a specific time. It reaches them as a desktop notification and in their Discord/Teams DM with you.",
-        parameters: {
-          type: "object",
-          properties: {
-            text: { type: "string", description: "what to remind the user about" },
-            at: { type: "string", description: "when to fire, as an ISO 8601 timestamp with timezone offset" },
-          },
-          required: ["text", "at"],
-        },
-      },
-      run: async (args) => {
-        const { text, at } = (args ?? {}) as { text?: unknown; at?: unknown };
-        if (typeof text !== "string" || typeof at !== "string" || Number.isNaN(Date.parse(at))) {
-          return "error: set_reminder needs { text, at } with `at` a valid ISO 8601 timestamp";
-        }
-        await updateReminders(deps.remindersFile, (all) => { all.push({ id: randomUUID(), text, at }); });
-        return `reminder saved for ${at}`;
-      },
-    },
+    setReminderTool(deps.remindersFile, false),
     {
       spec: {
         name: "list_reminders",
-        description: "List the user's pending (not yet fired) reminders.",
+        description: "List the user's pending (not yet fired) reminders. A repeating one shows its `schedule`; its `at` is the next time.",
         parameters: { type: "object", properties: {} },
       },
       run: async () => {
-        const pending = (await loadReminders(deps.remindersFile)).filter((r) => !r.firedAt);
+        const pending = (await loadReminders(deps.remindersFile)).filter((r) => !r.firedAt)
+          .map((r) => (r.repeat !== undefined && isValidRepeat(r.repeat) ? { ...r, schedule: describeRepeat(r.repeat) } : r));
         return pending.length === 0 ? "no pending reminders" : JSON.stringify(pending);
       },
     },
@@ -95,7 +116,7 @@ export function cancelReminderTool(remindersFile: string): ActionTool {
   return {
     spec: {
       name: "cancel_reminder",
-      description: "Cancel one of the user's pending reminders by id (from list_reminders).",
+      description: "Cancel one of the user's pending reminders by id (from list_reminders). On a repeating reminder's id it stops the whole series.",
       parameters: {
         type: "object",
         properties: { id: { type: "string", description: "the reminder id" } },
