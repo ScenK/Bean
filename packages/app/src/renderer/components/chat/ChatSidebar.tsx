@@ -238,6 +238,13 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
     const list = listRef.current;
     const header = (key: string | undefined) => [...(list?.querySelectorAll<HTMLElement>("[data-section]") ?? [])].find((el) => el.dataset.section === key);
     if ("section" in refocus) { header(refocus.section)?.focus(); return; }
+    // Unstarred into a folded Earlier (judged on the acked row: an old chat's unstar may move it to
+    // Today): unfold it, or the row sits alone under ▸ Earlier and reads as outside it. Re-run to focus.
+    if (refocus.control === "star" && !q && !earlierOpen && all.some((s) => s.kind === "earlier" && s.threads.some((r) => r.key === refocus.id))) {
+      setEarlierOpen(true);
+      setRefocus({ ...refocus });
+      return;
+    }
     (list?.querySelector<HTMLElement>(`[data-row="${refocus.id}"] .bean-chat-sidebar-row-${refocus.control}`)
       ?? header(sections.find((s) => s.threads.some((r) => r.key === refocus.id))?.key)
       ?? list?.querySelector<HTMLElement>(".bean-chat-sidebar-group--fold"))?.focus();
