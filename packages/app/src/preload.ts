@@ -15,7 +15,7 @@ import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
 
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
@@ -207,6 +207,7 @@ contextBridge.exposeInMainWorld("bean", {
   chatReact: (req: ChatReactRequest, mountId: string): Promise<ReactionOutcome> => ipcRenderer.invoke(IPC.chatReact, req, mountId),
   onChatMainChanged: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatMainChanged, (_e, mountId: string) => cb(mountId)),
   chatThreadList: (): Promise<DesktopChatListing[]> => ipcRenderer.invoke(IPC.chatThreadList),
+  chatThreadSearch: (query: string): Promise<DesktopChatHit[]> => ipcRenderer.invoke(IPC.chatThreadSearch, query),
   chatThreadDelete: (id: string): Promise<void> => ipcRenderer.invoke(IPC.chatThreadDelete, id),
   chatThreadStar: (id: string, starred: boolean): Promise<string | undefined> => ipcRenderer.invoke(IPC.chatThreadStar, id, starred),
   chatThreadRename: (id: string, title: string): Promise<string | undefined> => ipcRenderer.invoke(IPC.chatThreadRename, id, title),

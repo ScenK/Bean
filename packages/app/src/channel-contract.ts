@@ -197,6 +197,8 @@ export const CHANNEL_CONTRACT = {
   chatReact: core(reaction, str),
   chatMainChanged: core(str),
   chatThreadList: core(),
+  // Local core only (#1352): not in REMOTE_OPS, so a remote shell keeps title search.
+  chatThreadSearch: core(str),
   chatThreadDelete: core(str),
   chatThreadStar: core(str, bool),
   chatThreadRename: core(str, str),

@@ -11,7 +11,10 @@ import {
   listDesktopChats,
   renameDesktopChat,
   renameDesktopChatGroup,
+  HOME_THREAD_ID,
   saveDesktopChat,
+  searchDesktopChats,
+  searchExcerpt,
   starDesktopChat,
 } from "../src/desktop-chats.js";
 
@@ -251,4 +254,45 @@ test("invalid group names are refused and change nothing", () => {
   // Over-long names are capped like titles.
   groupDesktopChats(file, [A], "g".repeat(100));
   expect(listDesktopChats(file, day(2))[0]!.groupName).toBe("g".repeat(80));
+});
+
+test("message search matches shown text only — user, reply, Home posts and DM lines, newest thread first (#1352)", () => {
+  const file = tmpDb();
+  const C = "33333333-3333-4333-8333-333333333333";
+  const save = (id: string, items: unknown[], d: number): unknown =>
+    saveDesktopChat(file, { id, title: "kitchen help", itemsJson: JSON.stringify(items) }, day(d));
+  save(A, [
+    { kind: "user", id: "1", text: "can you help me with something for the kitchen" },
+    { kind: "reply", id: "2", text: "Get the AquaPure water filter." },
+    { kind: "user", id: "3", text: "Run the long hidden prompt about zebras", display: "Summarize" },
+    { kind: "delegate", id: "4", state: "done", result: "the secret giraffe" },
+    { kind: "note", id: "5", note: { title: "giraffe", body: "giraffe" }, state: "saved" },
+  ], 1);
+  save(HOME_THREAD_ID, [
+    { kind: "post", id: "p", postId: "x", sprout: "s", at: "2026-10-02T00:00:00Z", text: "Filter stock is low" },
+    { kind: "dm", id: "d", seq: 1, via: "discord", role: "user", text: "棱镜过滤器 100%_done" },
+  ], 2);
+  saveDesktopChat(file, { id: B, title: "broken", itemsJson: "{not json" }, day(3));
+  save(C, [{ kind: "reply", id: "r", text: "raw", display: "Agent says FILTERED output" }], 4);
+
+  expect(searchDesktopChats(file, "filter").map((h) => h.id)).toEqual([C, HOME_THREAD_ID, A]);
+  expect(searchDesktopChats(file, "  AQUAPURE ")).toEqual([{ id: A, excerpt: "Get the AquaPure water filter." }]);
+  expect(searchDesktopChats(file, "summarize").map((h) => h.id)).toEqual([A]); // display, not the prompt
+  expect(searchDesktopChats(file, "zebras")).toEqual([]);
+  expect(searchDesktopChats(file, "giraffe")).toEqual([]); // cards and task results aren't searched
+  expect(searchDesktopChats(file, "raw")).toEqual([]); // a reply's display wins over its text
+  expect(searchDesktopChats(file, "过滤").map((h) => h.id)).toEqual([HOME_THREAD_ID]);
+  expect(searchDesktopChats(file, "100%_").map((h) => h.id)).toEqual([HOME_THREAD_ID]);
+  expect(searchDesktopChats(file, "%")).toHaveLength(1); // literal, not a LIKE wildcard
+  expect(searchDesktopChats(file, "not json")).toEqual([]);
+  expect(searchDesktopChats(file, "   ")).toEqual([]);
+});
+
+test("the excerpt is one line around the match, cut with ellipses", () => {
+  expect(searchExcerpt("short\nline", "line")).toBe("short line");
+  const long = `${"a".repeat(100)} needle ${"b".repeat(100)}`;
+  const ex = searchExcerpt(long, "NEEDLE");
+  expect(ex.startsWith("…")).toBe(true);
+  expect(ex.endsWith("…")).toBe(true);
+  expect(ex).toContain("needle");
 });

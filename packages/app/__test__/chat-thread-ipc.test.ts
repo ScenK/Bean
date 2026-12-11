@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getDesktopChat, saveDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, DESKTOP_CHAT_MAX_BYTES } from "@bean/core";
+import { getDesktopChat, saveDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, DESKTOP_CHAT_MAX_BYTES } from "@bean/core";
 import {
   buildChatHandler, buildChatThreadHandlers, buildHandshake, buildMemoryHandlers, CAPABILITIES, createChatSessions,
   type ChatHandlerDeps, type HostHandlers, type MemoryHandlerDeps,
@@ -20,7 +20,7 @@ const OTHER = "9f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b";
 
 function setup() {
   const dbFile = join(mkdtempSync(join(tmpdir(), "bean-thread-")), "bean.db");
-  const handlers = buildChatThreadHandlers({ dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats });
+  const handlers = buildChatThreadHandlers({ dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats });
   return { dbFile, handlers, row: (id = ID) => getDesktopChat(dbFile, id) };
 }
 const save = (items: unknown[] = [{ kind: "status", id: "item-1", text: "hi", tone: "info" }], id = ID) => ({ id, title: "hi there", items });
@@ -117,6 +117,13 @@ describe("buildChatThreadHandlers", () => {
     handlers.release("a"); // the chat is gone: its thread is free to delete
     handlers.delete(ID);
     expect(row()).toBeUndefined();
+  });
+
+  it("searches saved threads' shown text; rejects a non-string query (#1352)", () => {
+    const { dbFile, handlers } = setup();
+    saveDesktopChat(dbFile, { id: OTHER, title: "other", itemsJson: JSON.stringify([{ kind: "reply", id: "r", text: "the AquaPure filter" }]) });
+    expect(handlers.search("aquapure")).toEqual([{ id: OTHER, excerpt: "the AquaPure filter" }]);
+    expect(() => handlers.search(1)).toThrow(/string/);
   });
 
   it("stars any thread, open or not; rejects a non-UUID id and a non-boolean flag", () => {
@@ -469,6 +476,8 @@ describe("chat thread IPC", () => {
     expect(() => invoke(IPC.chatThreadGroupRename, other, "G", "H")).toThrow(/chat window/);
     expect(invoke(IPC.chatThreadGroupRename, chat, "G", "H")).toEqual([]);
     expect(invoke(IPC.chatThreadList, chat)).toEqual([]);
+    expect(() => invoke(IPC.chatThreadSearch, other, "q")).toThrow(/chat window/);
+    expect(invoke(IPC.chatThreadSearch, chat, "q")).toEqual([]);
   });
   it("chatStageImage stages to a private file and rejects a bad mime, an oversize payload and an unattached mount", async () => {
     const { chat, other, invoke, emit } = ipcHarness();

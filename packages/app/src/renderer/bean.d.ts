@@ -14,7 +14,7 @@ import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
 
 declare global {
   interface Window {
@@ -228,6 +228,7 @@ declare global {
       onChatMainChanged(cb: (mountId: string) => void): void;
       /** Saved threads, newest first (main prunes past 90 days on each list). */
       chatThreadList(): Promise<DesktopChatListing[]>;
+      chatThreadSearch(query: string): Promise<DesktopChatHit[]>;
       /** Refused for a thread any open chat holds. */
       chatThreadDelete(id: string): Promise<void>;
       /** Sets a thread's star: its resulting `updatedAt`, or undefined when the thread is gone. */

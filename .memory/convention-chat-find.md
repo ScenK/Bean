@@ -15,3 +15,13 @@ must follow only when near the bottom (ChatPanel, SyncedChat) or it drags the vi
 Reveal a match by scrolling each scroll box from the match up to and including the list (wide
 table, Steps pane, list), never `scrollIntoView` — it also scrolls `overflow: hidden` ancestors
 above the list, so centering a match near the end shoved the window up (blank below).
+
+**Sidebar message search (#1352)** feeds it: `searchDesktopChats` (core) is a `json_each` scan of
+`desktop_chats.items_json` — no index, literal `instr(lower(…))` (ASCII-only folding), only text the
+chat renders as a message (`user`/`reply` `display ?? text`, `post`, `dm`), never cards or task
+results, Home included. Its `chatThreadSearch` channel is local-core only (not in `REMOTE_OPS`); a
+remote shell's rejected call is swallowed and the sidebar keeps title search. A hit opens via
+`ChatWindow`'s `pendingFindRef` → the `[shown, syncedShown]` effect opens `FindBar` with `initial`
+(keyed per hit) instead of closing it; `FindBar` keeps searching on mutations until the first match
+(the transcript restores async), then reveals it like a typed query. The two can disagree where saved
+Markdown differs from rendered text (a phrase across a link or bold).

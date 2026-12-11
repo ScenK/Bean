@@ -446,6 +446,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.chatGatherContext, (e, anchor: unknown, mountId: unknown) => chats.gatherContext(e.sender.id, mountId, anchor));
   ipcMain.handle(IPC.chatReact, (e, req: unknown, mountId: unknown) => chats.react(e.sender.id, mountId, req));
   ipcMain.handle(IPC.chatThreadList, (e) => deps.isChatClient(e.sender.id) ? threads.list() : notChat());
+  ipcMain.handle(IPC.chatThreadSearch, (e, query: unknown) => deps.isChatClient(e.sender.id) ? threads.search(query) : notChat());
   ipcMain.handle(IPC.chatThreadDelete, (e, id: unknown) =>
     deps.isChatClient(e.sender.id) ? threads.delete(id) : notChat());
   ipcMain.handle(IPC.chatThreadStar, (e, id: unknown, starred: unknown) =>

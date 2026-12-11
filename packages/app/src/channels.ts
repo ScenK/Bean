@@ -187,6 +187,7 @@ export const IPC = {
   chatMainChanged: "bean:chat-main-changed",
   // chat window's history sidebar → main: list/delete/star/rename/group saved threads.
   chatThreadList: "bean:chat-thread-list",
+  chatThreadSearch: "bean:chat-thread-search",
   chatThreadDelete: "bean:chat-thread-delete",
   chatThreadStar: "bean:chat-thread-star",
   chatThreadRename: "bean:chat-thread-rename",

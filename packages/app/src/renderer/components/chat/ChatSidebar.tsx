@@ -1,4 +1,4 @@
-import type { DesktopChatListing } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing } from "@bean/core";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
@@ -76,7 +76,10 @@ interface Props {
    * shell is still alive. */
   parked?: { preview: string; terminal: boolean };
   onNew: () => void;
-  onOpen: (id: string) => void;
+  /** `find`: open with the find bar filled with it (a message search hit, #1352) — also on the shown chat. */
+  onOpen: (id: string, find?: string) => void;
+  /** Message search over saved chats (#1352); rejects on a remote core, which keeps title search. */
+  onSearch?: (query: string) => Promise<DesktopChatHit[]>;
   onDelete: (id: string) => void;
   /** Settles (never rejects) once the list reflects the result; focus then returns to the row's ★. */
   onStar: (id: string, starred: boolean) => Promise<void>;
@@ -123,6 +126,10 @@ export function rowMatches(r: SidebarRow, q: string): boolean {
   const text = r.synced ? `${SURFACE_NAMES[r.chat.surface]} ${kindChip(r.chat)}` : `${r.thread.title || "Untitled chat"}\n${r.thread.groupName ?? ""}`;
   return text.toLowerCase().includes(q);
 }
+
+/** Typing pause before the message search runs (title matches are instant). */
+export const SEARCH_DEBOUNCE_MS = 250;
+const NO_HITS: ReadonlyMap<string, string> = new Map();
 
 /** Palette size: theme.css defines `--bean-group-1…N` in each theme. */
 export const GROUP_COLORS = 6;
@@ -181,7 +188,7 @@ export function rowTime(iso: string, now: Date): string {
   return agoText(iso, now).replace("just now", "now").replace(" ago", "");
 }
 
-export function ChatSidebar({ threads, synced, activeId, busy, working, unread, live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
+export function ChatSidebar({ threads, synced, activeId, busy, working, unread, live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
   const now = new Date();
   const beanName = usePersonaName(); // the main conversation's name (#1001)
   const seeds = useSeeds(); // the Home row's "Watching N seeds" (#1159)
@@ -194,7 +201,25 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
   // keyed on the full list, so a query never prunes a fold or recolours a group.
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const sections = q ? sidebarGroups(rows.filter((r) => rowMatches(r, q)), now) : all;
+  // Message hits (thread id → excerpt) join after a typing pause; a reply to an older query is dropped.
+  const [found, setFound] = useState<{ query: string; hits: ReadonlyMap<string, string> }>({ query: "", hits: NO_HITS });
+  useEffect(() => {
+    const asked = query.trim();
+    if (!asked || !onSearch) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      onSearch(asked).then((hits) => { if (current) setFound({ query: asked, hits: new Map(hits.map((h) => [h.id, h.excerpt])) }); }, () => {});
+    }, SEARCH_DEBOUNCE_MS);
+    return () => { current = false; clearTimeout(timer); };
+  }, [query.trim()]);
+  const hits = q && found.query === query.trim() ? found.hits : NO_HITS;
+  // A hit opens with the query for the find bar; anything else opens as before.
+  const open = (target: string, id: string | undefined): void => {
+    if (id !== undefined && hits.has(id)) onOpen(target, query.trim());
+    else onOpen(target);
+  };
+  const homeHit = homeId === undefined ? undefined : hits.get(homeId);
+  const sections = q ? sidebarGroups(rows.filter((r) => rowMatches(r, q) || (!r.synced && hits.has(r.key))), now) : all;
   const groupNames = all.flatMap((s) => (s.kind === "group" ? [s.label] : []));
   const colors = groupColors(groupNames);
   // Earlier starts folded each time the sidebar mounts; the open chat stays visible inside it.
@@ -394,13 +419,14 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
           disabled={busy}
           aria-current={homeActive ? "true" : undefined}
           title={`Your chat with ${beanName} — sprouts set to post to it land here`}
-          onClick={() => { if (!homeActive) onOpen("home"); }}
+          onClick={() => { if (!homeActive || homeHit !== undefined) open("home", homeId); }}
         >
           <span class="bean-chat-sidebar-line">
             <span class="bean-dash-orb bean-chat-sidebar-home-orb" aria-hidden="true" />
             <span class="bean-chat-sidebar-home-text">
               <span class="bean-chat-sidebar-home-title">{beanName}</span>
               <span class="bean-chat-sidebar-home-sub">{homeSubLabel(seeds)}</span>
+              {homeHit !== undefined ? <span class="bean-chat-sidebar-excerpt">{homeHit}</span> : null}
             </span>
             {homeId !== undefined && working.has(homeId) ? marker(homeId) : null}
             {/* Pending posts show even beside a running Home turn's spinner (#961). */}
@@ -427,7 +453,7 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
       </div>
       <div class="bean-chat-sidebar-list" ref={listRef}>
         {rows.length === 0 ? <div class="bean-chat-sidebar-empty">No saved chats yet.</div>
-          : sections.length === 0 ? <div class="bean-chat-sidebar-empty">No chats match "{query.trim()}".</div> : null}
+          : sections.length === 0 && homeHit === undefined ? <div class="bean-chat-sidebar-empty">No chats match "{query.trim()}".</div> : null}
         {sections.map((g) => {
           const header = drafts[`header:${g.label}`];
           const named = g.kind === "group" ? " bean-chat-sidebar-group--named" : "";
@@ -537,7 +563,7 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
                     onClick={(e) => {
                       if (modKey(e)) { toggleSelected(t.id); return; }
                       if (selecting) endSelect();
-                      if (!active) onOpen(t.id);
+                      if (!active || hits.has(t.id)) open(t.id, t.id);
                     }}
                   >
                     <span class="bean-chat-sidebar-line">
@@ -548,6 +574,7 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
                       {marker(t.id)}
                       <span class="bean-chat-sidebar-time">{rowTime(t.updatedAt, now)}</span>
                     </span>
+                    {hits.has(t.id) ? <span class="bean-chat-sidebar-excerpt">{hits.get(t.id)}</span> : null}
                     {active ? (
                       <span class="bean-chat-sidebar-meta">
                         <AgentAvatar agent="bean" size={12} />

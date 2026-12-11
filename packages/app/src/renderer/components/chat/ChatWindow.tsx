@@ -76,6 +76,9 @@ export function ChatWindow() {
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
   const [closing, setClosing] = useState<{ title: string; stop: string } | null>(null);
   const [find, setFind] = useState(0); // Cmd/Ctrl+F presses while the find bar is open; 0 = closed
+  // A sidebar message hit's query for the find bar (#1352); `n` remounts the bar for each hit opened.
+  const [findInit, setFindInit] = useState<{ query: string; n: number } | undefined>(undefined);
+  const pendingFindRef = useRef<{ target: string; query: string } | undefined>(undefined);
   const coreStatus = useCoreStatus();
   // A remote core (re)attached (#1000): a restarted core lost Home's pin and a `main` ping acked before
   // the drop may never replay, so Home re-opens on the core and pulls. A window opened while connecting
@@ -472,8 +475,26 @@ export function ChatWindow() {
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   }, []);
-  // Switching chats closes find.
-  useEffect(() => setFind(0), [shown, syncedShown]);
+  const openFind = (query: string): void => {
+    setFindInit((f) => ({ query, n: (f?.n ?? 0) + 1 }));
+    setFind((n) => n + 1);
+  };
+  // A sidebar pick; `find` (a message hit) opens the find bar on it once it's shown — at once if it is.
+  const openFromSidebar = (target: string, find?: string): void => {
+    pendingFindRef.current = undefined;
+    const here = syncedRef.current === undefined && (target === "home" ? homeActive : target === activeId);
+    if (find !== undefined && here) { openFind(find); return; }
+    if (find !== undefined) pendingFindRef.current = { target, query: find };
+    openThread(target);
+  };
+  // Switching chats closes find — unless the switch is a message hit's, which opens it pre-filled.
+  useEffect(() => {
+    const want = pendingFindRef.current;
+    pendingFindRef.current = undefined;
+    if (want && syncedShown === undefined && (want.target === "home" ? homeActive : want.target === activeId)) { openFind(want.query); return; }
+    setFind(0);
+    setFindInit(undefined);
+  }, [shown, syncedShown]);
   const deleteThread = (id: string): void => {
     window.bean.chatThreadDelete(id).then(
       () => setThreads((prev) => prev.filter((t) => t.id !== id)),
@@ -540,7 +561,8 @@ export function ChatWindow() {
           terminal={new Set([...shells].map((m) => sessions.get(m)?.threadId()).filter((t): t is string => t !== undefined))}
           overlay={narrow}
           onNew={() => openThread("new")}
-          onOpen={openThread}
+          onOpen={openFromSidebar}
+          onSearch={(q) => window.bean.chatThreadSearch(q)}
           onDelete={deleteThread}
           onStar={starThread}
           onRename={renameThread}
@@ -627,7 +649,7 @@ export function ChatWindow() {
           </div>
         </div>
       ) : null}
-      {find ? <FindBar seq={find} onClose={() => setFind(0)} /> : null}
+      {find ? <FindBar key={findInit?.n ?? 0} seq={find} initial={findInit?.query} onClose={() => { setFind(0); setFindInit(undefined); }} /> : null}
       <CoreBar status={coreStatus} />
       {coreStatus.kind === "remote" && coreStatus.state === "mismatch" ? (
         <div class="bean-memory-review" role="alertdialog">
