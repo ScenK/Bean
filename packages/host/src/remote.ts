@@ -223,12 +223,13 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   channelProjectsList: op((h) => h.channelProjects.list()),
   channelProjectsSet: op((h, _c, surface, scopeId, paths) => h.channelProjects.set(surface, scopeId, paths),
     oneOf("discord", "teams"), str, arr(str)),
-  // Seeds in Home (#1235): the list, Done / Let it go and Undo — the handlers check every argument
+  // Seeds in Home (#1235): the list, Done / Let it go, Undo and Edit (#1372) — the handlers check every argument
   // and the version the owner saw, same as the local IPC.
   listSeeds: op((h) => h.seeds.list()),
   resolveSeed: op((h, _c, id, status, version, reason) => h.seeds.resolve(id, status, version, reason),
     str, oneOf("done", "dismissed"), num, opt(oneOf("not-interested", "wrong"))),
   undoSeed: op((h, _c, id, version) => h.seeds.undo(id, version), str, num),
+  editSeed: op((h, _c, id, text, version) => h.seeds.edit(id, text, version), str, str, num),
   // Home's Reminders chip (#1364): only the owner's untargeted reminders, same as the local IPC.
   listReminders: op((h) => h.reminders.list()),
   cancelReminder: op((h, _c, id) => h.reminders.cancel(id), str),

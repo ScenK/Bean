@@ -1,5 +1,5 @@
 import {
-  getMindItem, listMindItems, resolveMindItem, undoMindItem, type DismissReason, type MindItem,
+  getMindItem, listMindItems, resolveMindItem, rewordMindItem, undoMindItem, type DismissReason, type MindItem,
   listOwnerReminders, cancelOwnerReminder, type ReminderView,
   foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, withSkillUsage,
   type SkillProposal, type ProposalOutcome, type Project, type LegacyProject, type Skill, type Persona, type Routine, type TodoItem,
@@ -162,7 +162,7 @@ export function buildTodoHandlers(deps: TodoHandlerDeps) {
   };
 }
 
-/** Seeds (#1157): the owner's list, Done / Let it go, and Undo. The renderer is untrusted, so every
+/** Seeds (#1157): the owner's list, Done / Let it go, Undo, and Edit (#1372). The renderer is untrusted, so every
  * argument is checked. A write carries the version the owner saw: a seed that changed since (the
  * pulse reworded or closed it) throws, so the owner never acts on text they didn't read. */
 export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
@@ -182,6 +182,12 @@ export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
       if (reason !== undefined && (status !== "dismissed" || (reason !== "not-interested" && reason !== "wrong"))) throw new Error("malformed seed request");
       if (seen(id, version)?.status !== "active") return undefined;
       return resolveMindItem(deps.dbFile, id as string, status, reason as DismissReason | undefined, now());
+    },
+    /** The owner's new wording (#1372), silent — no history line. Undefined = it wasn't active. */
+    edit: (id: unknown, text: unknown, version: unknown): MindItem | undefined => {
+      if (typeof text !== "string" || !text.trim()) throw new Error("malformed seed request");
+      if (seen(id, version)?.status !== "active") return undefined;
+      return rewordMindItem(deps.dbFile, id as string, text, version as number, now());
     },
     /** Back to active; undefined = it wasn't closed. */
     undo: (id: unknown, version: unknown): MindItem | undefined => {

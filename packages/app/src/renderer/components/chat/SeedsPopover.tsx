@@ -16,8 +16,8 @@ const REASONS: { value: DismissReason | undefined; label: string }[] = [
   { value: undefined, label: "Just let it go" },
 ];
 
-/** Home's Seeds popover (#1159): Bean's working list with Done / Let it go / Discuss, under the header
- * chip. Closes on Esc, an outside click, or Discuss (which prefills the composer — never sends). */
+/** Home's Seeds popover (#1159): Bean's working list with Done / Let it go / Discuss / Edit, under the
+ * header chip. Closes on Esc, an outside click, or Discuss (which prefills the composer — never sends). */
 export function SeedsPopover({ view, onDiscuss, onClose }: {
   view: SeedsView;
   onDiscuss: (seed: MindItem) => void;
@@ -34,10 +34,20 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
   const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
   // Crossed off or let go here: off the active list at once, before the re-read lands.
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  // Inline edit (#1372): `version` is the one the owner saw; `failed` = a save was refused, so the row
+  // shows the newer wording and the next save is on purpose (at the current version).
+  const [editing, setEditing] = useState<{ id: string; draft: string; version: number; failed?: boolean; saving?: boolean } | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
 
   useEffect(() => {
     markSeen(crossed.map((s) => `${s.id}:${s.version}`));
-    const key = (e: KeyboardEvent): void => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    const key = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (editingRef.current) setEditing(null); // Esc cancels the edit first, then closes
+      else onClose();
+    };
     const down = (e: MouseEvent): void => {
       const t = e.target as Element | null;
       if (ref.current && t && !ref.current.contains(t) && !t.closest?.("[data-seeds-toggle]")) onClose();
@@ -80,7 +90,31 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
     setToast((t) => (t?.item.id === s.id ? null : t));
   });
 
+  const saveEdit = async (s: MindItem): Promise<void> => {
+    const ed = editingRef.current;
+    const text = ed?.draft.trim();
+    if (!ed || !text || ed.saving) return;
+    const version = ed.failed ? s.version : ed.version;
+    if (text === s.text && version === s.version) { setEditing(null); return; }
+    setError("");
+    setEditing((cur) => (cur?.id === s.id ? { ...cur, saving: true } : cur)); // read-only until it lands
+    let fail = "";
+    try {
+      if (!(await window.bean.editSeed(s.id, text, version))) fail = "That seed was already closed.";
+    } catch (e) {
+      fail = hostMessage(e) ?? "Couldn't update that seed.";
+    }
+    // Refused: keep the owner's draft open; the re-read shows what it says now.
+    setEditing((cur) => (cur?.id !== s.id ? cur : fail ? { ...cur, failed: true, saving: false } : null));
+    setError(fail);
+    refreshSeeds();
+  };
+
   const active = activeSeeds(view.items).filter((s) => !gone.has(s.id)).slice(0, SEEDS_SHOWN);
+  // The seed being edited left the list (closed meanwhile): its draft stays put, not lost.
+  const orphan = editing && !active.some((s) => s.id === editing.id) ? editing : null;
+  // Closed meanwhile: its wording now, and an explicit Undo — then Enter saves the draft over it.
+  const closed = orphan ? view.items.find((s) => s.id === orphan.id && s.status !== "active") : undefined;
   const crossedShown = crossed.filter((s) => !undone.has(s.id) && !active.some((a) => a.id === s.id));
   const source = (s: MindItem) => (s.sourceSprout ? (
     <button
@@ -111,7 +145,19 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
           <button type="button" class="bean-seed-link" onClick={() => void window.bean.openComponent("routines")}>{view.planting.length > 0 ? "Sprouts…" : "Choose sprouts…"}</button>
         </div>
       ) : null}
-      {active.map((s) => (
+      {active.map((s) => editing?.id === s.id ? (
+        <div key={s.id} class="bean-seed">
+          <input
+            class="bean-seed-text bean-seed-input" type="text" maxLength={300} aria-label="Edit seed" value={editing.draft}
+            ref={(el) => el?.focus()} readOnly={editing.saving === true}
+            onInput={(e) => { const draft = e.currentTarget.value; setEditing((cur) => (cur ? { ...cur, draft } : cur)); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void saveEdit(s); } }}
+          />
+          {editing.failed && s.version !== editing.version ? (
+            <span class="bean-seed-note">Now reads: “{s.text}” · Enter saves yours over it</span>
+          ) : <span class="bean-seed-note">Enter saves · Esc cancels</span>}
+        </div>
+      ) : (
         <div key={s.id} class="bean-seed">
           <button type="button" class="bean-seed-text bean-seed-body" title="Discuss" onClick={() => onDiscuss(s)}>{s.text}</button>
           {source(s)}
@@ -123,12 +169,23 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
             </span>
           ) : (
             <span class="bean-seed-actions">
+              <button type="button" class="bean-seed-act" aria-label={`Edit: ${s.text}`} title="Edit" onClick={() => { setError(""); setEditing({ id: s.id, draft: s.text, version: s.version }); }}>✎</button>
               <button type="button" class="bean-seed-act" aria-label={`Done: ${s.text}`} title="Done" onClick={() => done(s)}>✓</button>
               <button type="button" class="bean-seed-act" aria-label={`Let it go: ${s.text}`} title="Let it go" onClick={() => setLetting(s.id)}>✕</button>
             </span>
           )}
         </div>
       ))}
+      {orphan ? (
+        <div class="bean-seed">
+          <span class="bean-seed-text">{orphan.draft}</span>
+          <span class="bean-seed-note">
+            {closed ? <>Closed meanwhile — it read “{closed.text}”. Your wording is kept here · <button type="button" class="bean-seed-link" onClick={() => undo(closed)}>Undo</button> · </>
+              : "That seed isn't on the list anymore — your wording is kept here · "}
+            <button type="button" class="bean-seed-link" onClick={() => setEditing(null)}>Dismiss</button>
+          </span>
+        </div>
+      ) : null}
       {fading.map((s) => (
         <div key={`f-${s.id}`} class="bean-seed bean-seed--crossed bean-seed--fading">
           <span class="bean-seed-text">{s.text}</span>

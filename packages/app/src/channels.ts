@@ -257,6 +257,7 @@ export const IPC = {
   listSeeds: "bean:list-seeds",
   resolveSeed: "bean:resolve-seed",
   undoSeed: "bean:undo-seed",
+  editSeed: "bean:edit-seed",
   // Home's Reminders chip (#1364): the owner's pending reminders and one-click cancel.
   listReminders: "bean:list-reminders",
   cancelReminder: "bean:cancel-reminder",

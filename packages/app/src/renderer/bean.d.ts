@@ -201,6 +201,8 @@ declare global {
       /** Throws when the seed changed since `version`; undefined = it wasn't active. */
       resolveSeed(id: string, status: "done" | "dismissed", version: number, reason?: DismissReason): Promise<MindItem | undefined>;
       undoSeed(id: string, version: number): Promise<MindItem | undefined>;
+      /** New wording (#1372); throws when the seed changed since `version`; undefined = it wasn't active. */
+      editSeed(id: string, text: string, version: number): Promise<MindItem | undefined>;
       /** Home's Reminders chip (#1364): the owner's pending untargeted reminders, soonest first. */
       listReminders(): Promise<ReminderView[]>;
       /** One click, no confirm; a series stops as a whole. False = it was no longer pending (or not the owner's). */

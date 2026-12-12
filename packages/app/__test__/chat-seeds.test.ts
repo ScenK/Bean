@@ -78,6 +78,7 @@ describe("Home Seeds (#1159)", () => {
       routinesList: vi.fn(async () => []),
       resolveSeed: vi.fn(async (id: string, status: string, version: number) => ({ ...list.find((s) => s.id === id)!, status, version: version + 1 })),
       undoSeed: vi.fn(async (id: string, version: number) => ({ ...list.find((s) => s.id === id)!, status: "active", version: version + 1 })),
+      editSeed: vi.fn(async (id: string, text: string, version: number) => ({ ...list.find((s) => s.id === id)!, text, version: version + 1 })),
       openComponent: vi.fn(async () => {}),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
@@ -173,6 +174,81 @@ describe("Home Seeds (#1159)", () => {
     await click(chip());
     await click(shownChat().querySelector('[aria-label="Done: seed a"]'));
     expect(shownChat().querySelector(".bean-seeds-error")?.textContent).toBe("That seed just changed — have another look.");
+  });
+
+  it("✎ edits a seed inline (#1372): Enter saves with no model turn, Esc cancels, a refused save keeps the draft", async () => {
+    await openHome();
+    await click(chip());
+    const input = (): HTMLInputElement | null => shownChat().querySelector<HTMLInputElement>('input[aria-label="Edit seed"]');
+    const type = async (v: string): Promise<void> => {
+      await act(async () => { input()!.value = v; input()!.dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    const key = async (k: string): Promise<void> => {
+      await act(async () => { input()!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+      await flush();
+    };
+
+    // Esc cancels the edit, not the popover.
+    await click(shownChat().querySelector('[aria-label="Edit: seed a"]'));
+    expect(input()?.value).toBe("seed a");
+    expect(input()?.maxLength).toBe(300);
+    await type("nope");
+    await key("Escape");
+    expect(input()).toBeNull();
+    expect(shownChat().querySelector(".bean-seeds-pop")).toBeTruthy();
+    expect(bean.editSeed).not.toHaveBeenCalled();
+
+    // Enter saves in place; while it's pending the input is read-only and a second Enter sends nothing.
+    await click(shownChat().querySelector('[aria-label="Edit: seed a"]'));
+    await type("AA123 moved to 9:40");
+    list[0] = { ...list[0]!, text: "AA123 moved to 9:40", version: 2 };
+    let land!: () => void;
+    bean.editSeed!.mockImplementationOnce(async () => { await new Promise<void>((r) => { land = r; }); return list[0]; });
+    await act(async () => { input()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(input()?.readOnly).toBe(true);
+    await key("Enter");
+    expect(bean.editSeed).toHaveBeenCalledTimes(1);
+    await act(async () => { land(); });
+    await flush();
+    expect(bean.editSeed).toHaveBeenCalledWith("a", "AA123 moved to 9:40", 1);
+    expect(input()).toBeNull();
+    expect(shownChat().querySelector(".bean-seed-body")?.textContent).toBe("AA123 moved to 9:40");
+    expect(bean.chat).not.toHaveBeenCalled();
+
+    // The pulse reworded it meanwhile: refused, the draft stays, the newer wording shows; Enter again saves on purpose.
+    await click(shownChat().querySelector('[aria-label="Edit: seed b"]'));
+    await type("mine");
+    bean.editSeed!.mockRejectedValueOnce(new Error("Error invoking remote method 'bean:edit-seed': Error: That seed just changed — have another look."));
+    list[1] = { ...list[1]!, text: "pulse words", version: 2 };
+    await key("Enter");
+    expect(shownChat().querySelector(".bean-seeds-error")?.textContent).toBe("That seed just changed — have another look.");
+    expect(input()?.value).toBe("mine");
+    expect(shownChat().textContent).toContain("Now reads: “pulse words”");
+    list[1] = { ...list[1]!, text: "mine", version: 3 };
+    await key("Enter");
+    expect(bean.editSeed).toHaveBeenLastCalledWith("b", "mine", 2);
+    expect(input()).toBeNull();
+
+    // Closed meanwhile: the row leaves the list but the draft is kept.
+    expect(shownChat().textContent).toContain("mine");
+    await click(shownChat().querySelector('[aria-label="Edit: mine"]'));
+    await type("too late");
+    bean.editSeed!.mockResolvedValueOnce(undefined);
+    list = [list[0]!, { ...list[1]!, status: "done", version: 9 }];
+    await key("Enter");
+    expect(shownChat().querySelector(".bean-seeds-error")?.textContent).toBe("That seed was already closed.");
+    expect(shownChat().textContent).toContain("too late");
+    expect(shownChat().textContent).toContain("Your wording is kept here");
+    expect(shownChat().textContent).toContain("Closed meanwhile — it read “mine”");
+
+    // Undo is explicit; the restored seed reopens the editor with the draft, and Enter saves at its new version.
+    list = [list[0]!, { ...list[1]!, status: "active", version: 10 }];
+    await click([...shownChat().querySelectorAll(".bean-seed-link")].find((b) => b.textContent === "Undo"));
+    expect(bean.undoSeed).toHaveBeenCalledWith("b", 9);
+    expect(input()?.value).toBe("too late");
+    await key("Enter");
+    expect(bean.editSeed).toHaveBeenLastCalledWith("b", "too late", 10);
+    expect(input()).toBeNull();
   });
 
   it("empty: the invitation and Choose sprouts…; a reply-crossed seed shows once with Undo", async () => {

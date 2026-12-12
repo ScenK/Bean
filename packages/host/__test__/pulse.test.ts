@@ -283,6 +283,20 @@ describe("seed handlers (#1157)", () => {
     expect(h.list().map((s) => s.id)).toEqual([id]);
   });
 
+  test("edit (#1372) rewords at the seen version; a changed or closed seed is refused; malformed throws", () => {
+    const h = buildSeedHandlers({ dbFile: file, now: () => NOON });
+    const id = seed();
+    expect(() => h.edit(id, "Dentist on Tue", 99)).toThrow("changed");
+    for (const bad of [[id, "", 1], [id, "  ", 1], [id, 5, 1], [id, "x", "1"], ["", "x", 1], [7, "x", 1]] as const) {
+      expect(() => h.edit(bad[0], bad[1], bad[2])).toThrow("malformed");
+    }
+    expect(h.edit(id, "Dentist on Tue", 1)).toMatchObject({ text: "Dentist on Tue", topicKey: "dentist", version: 2 });
+    expect(h.edit("nope", "x", 1)).toBeUndefined();
+    h.resolve(id, "done", 2);
+    expect(h.edit(id, "again", 3)).toBeUndefined();
+    expect(getMindItem(file, id)).toMatchObject({ status: "done", text: "Dentist on Tue" });
+  });
+
   test("a dismiss keeps its reason; malformed requests throw", () => {
     const h = buildSeedHandlers({ dbFile: file, now: () => NOON });
     const id = seed();
