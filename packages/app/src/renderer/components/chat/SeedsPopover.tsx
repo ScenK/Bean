@@ -36,7 +36,7 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   // Inline edit (#1372): `version` is the one the owner saw; `failed` = a save was refused, so the row
   // shows the newer wording and the next save is on purpose (at the current version).
-  const [editing, setEditing] = useState<{ id: string; draft: string; version: number; failed?: boolean } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; draft: string; version: number; failed?: boolean; saving?: boolean } | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
 
@@ -93,10 +93,11 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
   const saveEdit = async (s: MindItem): Promise<void> => {
     const ed = editingRef.current;
     const text = ed?.draft.trim();
-    if (!ed || !text) return;
+    if (!ed || !text || ed.saving) return;
     const version = ed.failed ? s.version : ed.version;
     if (text === s.text && version === s.version) { setEditing(null); return; }
     setError("");
+    setEditing((cur) => (cur?.id === s.id ? { ...cur, saving: true } : cur)); // read-only until it lands
     let fail = "";
     try {
       if (!(await window.bean.editSeed(s.id, text, version))) fail = "That seed was already closed.";
@@ -104,7 +105,7 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
       fail = hostMessage(e) ?? "Couldn't update that seed.";
     }
     // Refused: keep the owner's draft open; the re-read shows what it says now.
-    setEditing((cur) => (cur?.id !== s.id ? cur : fail ? { ...cur, failed: true } : null));
+    setEditing((cur) => (cur?.id !== s.id ? cur : fail ? { ...cur, failed: true, saving: false } : null));
     setError(fail);
     refreshSeeds();
   };
@@ -112,6 +113,8 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
   const active = activeSeeds(view.items).filter((s) => !gone.has(s.id)).slice(0, SEEDS_SHOWN);
   // The seed being edited left the list (closed meanwhile): its draft stays put, not lost.
   const orphan = editing && !active.some((s) => s.id === editing.id) ? editing : null;
+  // Closed meanwhile: its wording now, and an explicit Undo — then Enter saves the draft over it.
+  const closed = orphan ? view.items.find((s) => s.id === orphan.id && s.status !== "active") : undefined;
   const crossedShown = crossed.filter((s) => !undone.has(s.id) && !active.some((a) => a.id === s.id));
   const source = (s: MindItem) => (s.sourceSprout ? (
     <button
@@ -146,7 +149,7 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
         <div key={s.id} class="bean-seed">
           <input
             class="bean-seed-text bean-seed-input" type="text" maxLength={300} aria-label="Edit seed" value={editing.draft}
-            ref={(el) => el?.focus()}
+            ref={(el) => el?.focus()} readOnly={editing.saving === true}
             onInput={(e) => { const draft = e.currentTarget.value; setEditing((cur) => (cur ? { ...cur, draft } : cur)); }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void saveEdit(s); } }}
           />
@@ -177,7 +180,9 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
         <div class="bean-seed">
           <span class="bean-seed-text">{orphan.draft}</span>
           <span class="bean-seed-note">
-            That seed isn't on the list anymore — your wording is kept here · <button type="button" class="bean-seed-link" onClick={() => setEditing(null)}>Dismiss</button>
+            {closed ? <>Closed meanwhile — it read “{closed.text}”. Your wording is kept here · <button type="button" class="bean-seed-link" onClick={() => undo(closed)}>Undo</button> · </>
+              : "That seed isn't on the list anymore — your wording is kept here · "}
+            <button type="button" class="bean-seed-link" onClick={() => setEditing(null)}>Dismiss</button>
           </span>
         </div>
       ) : null}

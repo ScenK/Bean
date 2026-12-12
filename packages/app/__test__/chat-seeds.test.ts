@@ -198,11 +198,18 @@ describe("Home Seeds (#1159)", () => {
     expect(shownChat().querySelector(".bean-seeds-pop")).toBeTruthy();
     expect(bean.editSeed).not.toHaveBeenCalled();
 
-    // Enter saves in place.
+    // Enter saves in place; while it's pending the input is read-only and a second Enter sends nothing.
     await click(shownChat().querySelector('[aria-label="Edit: seed a"]'));
     await type("AA123 moved to 9:40");
     list[0] = { ...list[0]!, text: "AA123 moved to 9:40", version: 2 };
+    let land!: () => void;
+    bean.editSeed!.mockImplementationOnce(async () => { await new Promise<void>((r) => { land = r; }); return list[0]; });
+    await act(async () => { input()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(input()?.readOnly).toBe(true);
     await key("Enter");
+    expect(bean.editSeed).toHaveBeenCalledTimes(1);
+    await act(async () => { land(); });
+    await flush();
     expect(bean.editSeed).toHaveBeenCalledWith("a", "AA123 moved to 9:40", 1);
     expect(input()).toBeNull();
     expect(shownChat().querySelector(".bean-seed-body")?.textContent).toBe("AA123 moved to 9:40");
@@ -231,7 +238,17 @@ describe("Home Seeds (#1159)", () => {
     await key("Enter");
     expect(shownChat().querySelector(".bean-seeds-error")?.textContent).toBe("That seed was already closed.");
     expect(shownChat().textContent).toContain("too late");
-    expect(shownChat().textContent).toContain("your wording is kept here");
+    expect(shownChat().textContent).toContain("Your wording is kept here");
+    expect(shownChat().textContent).toContain("Closed meanwhile — it read “mine”");
+
+    // Undo is explicit; the restored seed reopens the editor with the draft, and Enter saves at its new version.
+    list = [list[0]!, { ...list[1]!, status: "active", version: 10 }];
+    await click([...shownChat().querySelectorAll(".bean-seed-link")].find((b) => b.textContent === "Undo"));
+    expect(bean.undoSeed).toHaveBeenCalledWith("b", 9);
+    expect(input()?.value).toBe("too late");
+    await key("Enter");
+    expect(bean.editSeed).toHaveBeenLastCalledWith("b", "too late", 10);
+    expect(input()).toBeNull();
   });
 
   it("empty: the invitation and Choose sprouts…; a reply-crossed seed shows once with Undo", async () => {
