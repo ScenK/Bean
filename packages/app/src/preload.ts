@@ -3,7 +3,7 @@ import { IPC, type Theme, type ComponentKind, type DashboardTarget, type ChatDro
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
-  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason,
+  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
 import type { Handshake, DelegateEvent, DelegateStartRequest, LiveEvent, LiveResumeResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
@@ -189,6 +189,8 @@ contextBridge.exposeInMainWorld("bean", {
   resolveSeed: (id: string, status: "done" | "dismissed", version: number, reason?: DismissReason): Promise<MindItem | undefined> =>
     ipcRenderer.invoke(IPC.resolveSeed, id, status, version, reason),
   undoSeed: (id: string, version: number): Promise<MindItem | undefined> => ipcRenderer.invoke(IPC.undoSeed, id, version),
+  listReminders: (): Promise<ReminderView[]> => ipcRenderer.invoke(IPC.listReminders),
+  cancelReminder: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.cancelReminder, id),
   listMemories: (): Promise<Memory[]> => ipcRenderer.invoke(IPC.listMemories),
   appendMemories: (additions: Memory[]): Promise<void> => ipcRenderer.invoke(IPC.appendMemories, additions),
   updateMemory: (id: string, text: string): Promise<void> => ipcRenderer.invoke(IPC.updateMemory, id, text),

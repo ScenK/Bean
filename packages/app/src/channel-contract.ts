@@ -261,6 +261,8 @@ export const CHANNEL_CONTRACT = {
   listSeeds: core(),
   resolveSeed: core(str, oneOf("done", "dismissed"), num, opt(oneOf("not-interested", "wrong"))),
   undoSeed: core(str, num),
+  listReminders: core(),
+  cancelReminder: core(str),
   checkForUpdate: shell,
   installUpdate: shell,
   openUpdateReleasePage: shell,

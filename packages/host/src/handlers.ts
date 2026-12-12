@@ -1,5 +1,6 @@
 import {
   getMindItem, listMindItems, resolveMindItem, undoMindItem, type DismissReason, type MindItem,
+  listOwnerReminders, cancelOwnerReminder, type ReminderView,
   foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, withSkillUsage,
   type SkillProposal, type ProposalOutcome, type Project, type LegacyProject, type Skill, type Persona, type Routine, type TodoItem,
 } from "@bean/core";
@@ -186,6 +187,19 @@ export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
     undo: (id: unknown, version: unknown): MindItem | undefined => {
       const cur = seen(id, version);
       return cur && cur.status !== "active" ? undoMindItem(deps.dbFile, cur.id, now()) : undefined;
+    },
+  };
+}
+
+/** Home's Reminders chip (#1364): the owner's pending untargeted reminders and one-click cancel —
+ * no Brain, no model round-trip. The renderer is untrusted, so the id is checked. */
+export function buildReminderHandlers(deps: { remindersFile: string }) {
+  return {
+    list: (): Promise<ReminderView[]> => listOwnerReminders(deps.remindersFile),
+    /** False = it wasn't a pending owner reminder (already fired, cancelled, or a member's). */
+    cancel: (id: unknown): Promise<boolean> => {
+      if (typeof id !== "string" || id === "") throw new Error("malformed reminder request");
+      return cancelOwnerReminder(deps.remindersFile, id);
     },
   };
 }

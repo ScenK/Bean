@@ -49,6 +49,18 @@ describe("service contract (#807)", () => {
     expect(ok("undoSeed", "s1", "3")).toBe(false);
   });
 
+  it("Home's Reminders (#1364) are core and reach a remote shell with the same arity", () => {
+    for (const k of ["listReminders", "cancelReminder"] as const) {
+      expect(CHANNEL_CONTRACT[k].owner, k).toBe("core");
+      expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
+    }
+    const c = CHANNEL_CONTRACT.cancelReminder;
+    expect(c.owner === "core" && c.args.length).toBe(1);
+    expect(REMOTE_OPS.cancelReminder!.args).toHaveLength(1);
+    expect(REMOTE_OPS.cancelReminder!.args[0]!("r1")).toBe(true);
+    expect(REMOTE_OPS.cancelReminder!.args[0]!(1)).toBe(false);
+  });
+
   it("channel project grants (#1255) are core and reach a remote shell with the same guards", () => {
     for (const k of ["channelProjectsList", "channelProjectsSet"] as const) {
       expect(CHANNEL_CONTRACT[k].owner, k).toBe("core");

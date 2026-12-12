@@ -32,7 +32,7 @@ import { buildChannelProjectHandlers } from "./channel-projects.js";
 import { buildDestinationHandlers, buildSendHandlers } from "./destinations.js";
 import {
   buildDeleteSkillHandler, buildListProjectsHandler, buildListSkillsHandler, buildSaveProjectsHandler, buildSaveSkillHandler,
-  buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers,
+  buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
 import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
 import { buildDeskContinueHandler } from "./desk-continue.js";
@@ -760,6 +760,7 @@ export async function createHost(deps: HostDeps) {
       },
     }),
     seeds: buildSeedHandlers({ dbFile: db }),
+    reminders: buildReminderHandlers({ remindersFile: remindersFile(dir) }),
     todos: buildTodoHandlers({
       dbFile: db,
       loadRoutines: () => loadRoutines(routinesPath),

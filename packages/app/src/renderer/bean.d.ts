@@ -1,7 +1,7 @@
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
-  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason,
+  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult } from "../channels.js";
@@ -201,6 +201,10 @@ declare global {
       /** Throws when the seed changed since `version`; undefined = it wasn't active. */
       resolveSeed(id: string, status: "done" | "dismissed", version: number, reason?: DismissReason): Promise<MindItem | undefined>;
       undoSeed(id: string, version: number): Promise<MindItem | undefined>;
+      /** Home's Reminders chip (#1364): the owner's pending untargeted reminders, soonest first. */
+      listReminders(): Promise<ReminderView[]>;
+      /** One click, no confirm; a series stops as a whole. False = it was no longer pending (or not the owner's). */
+      cancelReminder(id: string): Promise<boolean>;
       listMemories(): Promise<Memory[]>;
       appendMemories(additions: Memory[]): Promise<void>;
       updateMemory(id: string, text: string): Promise<void>;

@@ -229,6 +229,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   resolveSeed: op((h, _c, id, status, version, reason) => h.seeds.resolve(id, status, version, reason),
     str, oneOf("done", "dismissed"), num, opt(oneOf("not-interested", "wrong"))),
   undoSeed: op((h, _c, id, version) => h.seeds.undo(id, version), str, num),
+  // Home's Reminders chip (#1364): only the owner's untargeted reminders, same as the local IPC.
+  listReminders: op((h) => h.reminders.list()),
+  cancelReminder: op((h, _c, id) => h.reminders.cancel(id), str),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, CONTRACT_VERSION)) },
