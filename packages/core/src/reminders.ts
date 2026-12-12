@@ -274,6 +274,33 @@ export function cancelReminder(file: string, id: string, setBy?: string): Promis
   });
 }
 
+/** A pending reminder as Home's Reminders popover shows it (#1364); `schedule` only on a valid series. */
+export interface ReminderView { id: string; text: string; at: string; schedule?: string }
+
+/** The owner's pending reminders — untargeted ones, set in Home or an owner DM — soonest first.
+ * Members' channel/DM reminders (a `target`) never show up here. */
+export async function listOwnerReminders(file: string): Promise<ReminderView[]> {
+  return (await loadReminders(file))
+    .filter((r) => !r.firedAt && r.target === undefined)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .map((r) => ({
+      id: r.id, text: r.text, at: r.at,
+      ...(r.repeat !== undefined && isValidRepeat(r.repeat) ? { schedule: describeRepeat(r.repeat) } : {}),
+    }));
+}
+
+/** Cancels one of {@link listOwnerReminders}' entries (a series stops as a whole). False = no such
+ * pending untargeted reminder: a member's (targeted) id reads the same as a missing one. The check
+ * and the removal share one lock. */
+export function cancelOwnerReminder(file: string, id: string): Promise<boolean> {
+  return updateReminders(file, (reminders) => {
+    const i = reminders.findIndex((r) => r.id === id && !r.firedAt && r.target === undefined);
+    if (i < 0) return false;
+    reminders.splice(i, 1);
+    return true;
+  });
+}
+
 export const SNOOZE_DEFAULT_MS = 60 * 60_000;
 
 /** Snoozes a fired reminder (#1282, the ⏰ reaction): it goes back to pending at `now + delayMs` —

@@ -32,6 +32,8 @@ import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, Min
 import type { ChatDrop, DroppedImage } from "../../../channels.js";
 import { MOD_LABEL } from "../../shared/mod-key.js";
 import { SeedsPopover } from "./SeedsPopover.js";
+import { RemindersPopover } from "./RemindersPopover.js";
+import { refreshReminders, useReminders } from "./reminders.js";
 import { ReactionBar } from "./ReactionBar.js";
 import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
 import { translatableText, useTranslations } from "./translate.js";
@@ -364,6 +366,12 @@ export function ChatPanel({
   const [seedsOpen, setSeedsOpen] = useState(false);
   useEffect(() => { if (home && !hidden) refreshSeeds(); }, [home, hidden]);
   useEffect(() => { if (!showSeeds || hidden) setSeedsOpen(false); }, [showSeeds, hidden]);
+  // Reminders (#1364): Home only, shown only while something is pending — dial and Brain don't matter.
+  const reminders = useReminders();
+  const showReminders = !!home && reminders.length > 0;
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  useEffect(() => { if (home && !hidden) refreshReminders(); }, [home, hidden]);
+  useEffect(() => { if (!showReminders || hidden) setRemindersOpen(false); }, [showReminders, hidden]);
 
   const beanName = usePersonaName();
   const agentMode = mode !== "bean";
@@ -824,11 +832,22 @@ export function ChatPanel({
           <span class="bean-seeds-anchor">
             <button
               type="button" class={`bean-seeds-chip${activeSeeds(seeds.items).length > 0 ? " bean-seeds-chip--live" : ""}`} data-seeds-toggle aria-expanded={seedsOpen} aria-haspopup="dialog"
-              title={`What ${beanName} is keeping an eye on`} onClick={() => setSeedsOpen((o) => !o)}
+              title={`What ${beanName} is keeping an eye on`} onClick={() => { setRemindersOpen(false); setSeedsOpen((o) => !o); }}
             >
               {activeSeeds(seeds.items).length > 0 ? `Seeds · ${activeSeeds(seeds.items).length}` : "Seeds"}
             </button>
             {seedsOpen ? <SeedsPopover view={seeds} onDiscuss={discuss} onClose={() => setSeedsOpen(false)} /> : null}
+          </span>
+        ) : null}
+        {showReminders ? (
+          <span class="bean-seeds-anchor">
+            <button
+              type="button" class="bean-reminders-chip" data-reminders-toggle aria-expanded={remindersOpen} aria-haspopup="dialog"
+              title="Pending reminders" onClick={() => { setSeedsOpen(false); setRemindersOpen((o) => !o); }}
+            >
+              {`Reminders · ${reminders.length}`}
+            </button>
+            {remindersOpen ? <RemindersPopover items={reminders} onClose={() => setRemindersOpen(false)} /> : null}
           </span>
         ) : null}
         <span class="bean-chat-meta-spacer" />

@@ -961,7 +961,7 @@ button.bean-pulse-caption { cursor: pointer; }
 button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color: var(--bean-text); text-decoration: underline; }
 /* Seeds (#1159): Home's header chip and its popover. */
 .bean-seeds-anchor { display: inline-flex; }
-.bean-seeds-chip {
+.bean-seeds-chip, .bean-reminders-chip {
   /* Gray while idle; green (the orb's "done" ink, AA in both themes) once seeds are active. */
   --seed-c: var(--bean-text-dim); --seed-ink: var(--bean-text);
   display: inline-flex; align-items: center; gap: 6px;
@@ -972,19 +972,20 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   transition: background 120ms, border-color 120ms, color 120ms;
 }
 /* The dot: hollow while there's nothing to watch, filled once seeds are active. */
-.bean-seeds-chip::before {
+.bean-seeds-chip::before, .bean-reminders-chip::before {
   content: ""; width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box;
   border: 1.5px solid var(--seed-c);
 }
 .bean-seeds-chip--live { --seed-c: var(--bean-orb-check-ink); --seed-ink: var(--bean-orb-check-ink); color: var(--seed-ink); }
 .bean-seeds-chip--live::before { background: var(--seed-c); }
-.bean-seeds-chip:hover, .bean-seeds-chip[aria-expanded="true"] {
+.bean-seeds-chip:hover, .bean-seeds-chip[aria-expanded="true"],
+.bean-reminders-chip:hover, .bean-reminders-chip[aria-expanded="true"] {
   color: var(--seed-ink);
   border-color: color-mix(in oklab, var(--seed-c) 45%, var(--bean-border));
   background: color-mix(in oklab, var(--seed-c) 14%, var(--bean-surface));
 }
-.bean-seeds-chip:focus-visible { outline: 2px solid var(--seed-c); outline-offset: 2px; }
-.bean-seeds-pop {
+.bean-seeds-chip:focus-visible, .bean-reminders-chip:focus-visible { outline: 2px solid var(--seed-c); outline-offset: 2px; }
+.bean-seeds-pop, .bean-reminders-pop {
   /* Fixed under the header (32px drag band + 40px meta), right-aligned: never past the window edge. */
   position: fixed; top: 76px; right: 12px; z-index: 20; width: min(320px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto;
   display: flex; flex-direction: column; gap: 2px; padding: 10px;
@@ -4233,3 +4234,6 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   .bean-quote-draft { animation: none; }
   .bean-quote-flash { animation: none; outline: 2px solid var(--bean-accent-text); }
 }
+/* Reminders (#1364): styled as the Seeds chip and popover, with a filled dot — the chip only shows while something is pending. */
+.bean-reminders-chip::before { background: var(--seed-c); }
+.bean-reminder-cancel { white-space: nowrap; }

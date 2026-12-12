@@ -15,6 +15,7 @@ import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
+import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
 import { withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
@@ -676,7 +677,7 @@ export function ChatSession({
         for (const p of t.home.posts) undrainedRef.current.add(p.id);
         waitingPostsRef.current = t.home.posts;
         // A drained post (a check-in above all) may come with new Seeds (#1159).
-        if (t.home.posts.length > 0) refreshSeeds();
+        if (t.home.posts.length > 0) { refreshSeeds(); refreshReminders(); }
         if (appendPosts()) setItems(itemsRef.current);
         else void saveThread();
       }
@@ -978,7 +979,7 @@ export function ChatSession({
       if (delta) ackKeys([...delta.map((x) => x.key), turnId, replyId]);
       if (res.model) setModel(res.model);
       // A Home turn may have planted a seed (#1172): the chip reads it now, not on next focus.
-      if (homeRef.current && !res.error) refreshSeeds();
+      if (homeRef.current && !res.error) { refreshSeeds(); refreshReminders(); }
       // Stopped while attaching: the file may be what hung, so it's unpinned like a failure. A PDF an
       // earlier turn already read stays pinned.
       if (res.stopped && attaching) unpinFailed();

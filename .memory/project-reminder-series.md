@@ -21,3 +21,7 @@ Cancel. After sleep there's one catch-up ping (latest missed occurrence), never 
   is the owner's main channel, so the series fires untargeted (Home + owner DMs). Channels, group
   chats, Teams threads and members' DMs refuse it. The receipt gets `schedule`, and its button
   reads **Stop repeating** (same `cancel-reminder` action, series id).
+- Home's Reminders chip (#1364): `listOwnerReminders` / `cancelOwnerReminder` (core), via host
+  `reminders` handlers, the `listReminders` / `cancelReminder` channels and `REMOTE_OPS`. Owner's
+  untargeted reminders only — the check sits inside the `updateReminders` lock, and a member's id
+  reads as missing. Independent of the proactivity dial and the Brain; chip hidden at 0, no push.
