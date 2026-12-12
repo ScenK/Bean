@@ -189,6 +189,7 @@ contextBridge.exposeInMainWorld("bean", {
   resolveSeed: (id: string, status: "done" | "dismissed", version: number, reason?: DismissReason): Promise<MindItem | undefined> =>
     ipcRenderer.invoke(IPC.resolveSeed, id, status, version, reason),
   undoSeed: (id: string, version: number): Promise<MindItem | undefined> => ipcRenderer.invoke(IPC.undoSeed, id, version),
+  editSeed: (id: string, text: string, version: number): Promise<MindItem | undefined> => ipcRenderer.invoke(IPC.editSeed, id, text, version),
   listReminders: (): Promise<ReminderView[]> => ipcRenderer.invoke(IPC.listReminders),
   cancelReminder: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.cancelReminder, id),
   listMemories: (): Promise<Memory[]> => ipcRenderer.invoke(IPC.listMemories),

@@ -7,7 +7,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import {
   MIND_ACTIVE_CAP, applyPulsePlan, countPulsePostsToday, getMindItem, listMindItems, ownerTouchedSeedSince,
-  plantMindItem, plantSeedTool, resolveMindItem, resolveMindItemByTopic, resolveSeedTool, seedsData, undoMindItem,
+  plantMindItem, plantSeedTool, resolveMindItem, resolveMindItemByTopic, resolveSeedTool, rewordMindItem, seedsData, undoMindItem,
 } from "../src/mind-store.js";
 import type { Routine } from "../src/routine-store.js";
 
@@ -85,6 +85,22 @@ describe("mind store", () => {
     expect(ownerTouchedSeedSince(file, day(27, 8).toISOString())).toBe(false);
     expect(undoMindItem(file, a.id, day(27, 12))).toMatchObject({ status: "active", version: 4 });
     expect(ownerTouchedSeedSince(file, day(27, 8).toISOString())).toBe(true);
+  });
+
+  it("rewordMindItem (#1372): the owner's wording at the seen version only — never re-plants, keeps provenance", () => {
+    applyPulsePlan(file, { upserts: [seed("a", { sourceSprout: "Flights" })], resolve: [] }, day(27, 9), newId);
+    const a = listMindItems(file)[0]!;
+    expect(a.reconciledAt).toBeDefined();
+    expect(rewordMindItem(file, a.id, "  owner   words ", 2, day(27, 10))).toBeUndefined(); // stale version
+    const b = rewordMindItem(file, a.id, "owner   words", 1, day(27, 10))!;
+    expect(b).toMatchObject({ id: a.id, topicKey: "a", text: "owner words", sourceSprout: "Flights", status: "active", version: 2, reconciledAt: a.reconciledAt, updatedAt: day(27, 10).toISOString() });
+    expect(ownerTouchedSeedSince(file, day(27, 9).toISOString())).toBe(true);
+    expect(rewordMindItem(file, a.id, "x".repeat(400), 2)!.text).toHaveLength(300);
+    expect(() => rewordMindItem(file, a.id, "   ", 3)).toThrow();
+    resolveMindItem(file, a.id, "done", undefined, day(27, 11));
+    expect(rewordMindItem(file, a.id, "after close", 4)).toBeUndefined(); // closed: no re-plant
+    expect(listMindItems(file, { recentDays: 7, now: day(27, 12) })).toHaveLength(1);
+    expect(getMindItem(file, a.id)).toMatchObject({ status: "done", version: 4 });
   });
 
   it("prunes terminal rows 90 days after their last update; lists recent ones on request", () => {

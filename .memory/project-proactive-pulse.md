@@ -43,9 +43,11 @@
   `title`/`displayBody` (no `Sprout:` prefix); Teams replies to it resolve to no post (fine).
 - Seeds ride Home turns (host, the mount pinned to Home) and the owner's own 1:1 DM (bot `deps.seeds`)
   as one fenced user-role message after the recall (`seedsData`); none when the dial is off.
-- Host `handlers.seeds` (`list`/`resolve`/`undo`) carry the version the owner saw and throw on a
-  mismatch. IPC `listSeeds`/`resolveSeed`/`undoSeed` (#1158) are also `REMOTE_OPS` (#1235, tested),
-  so a remote shell's Home gets the chip, popover, Done / Let it go and Undo.
+- Host `handlers.seeds` (`list`/`resolve`/`undo`/`edit`) carry the version the owner saw and throw on a
+  mismatch. IPC `listSeeds`/`resolveSeed`/`undoSeed`/`editSeed` (#1158, #1372) are also `REMOTE_OPS`
+  (#1235, tested), so a remote shell's Home gets the chip, popover, Done / Let it go, Undo and ✎ Edit.
+  Edit (#1372) is core `rewordMindItem`: one `UPDATE … AND status='active' AND version=?`, silent (no
+  history line) — never `plantMindItem`'s reword-by-topic, which would re-plant a seed closed meanwhile.
 - The renderer keeps `postKind: "pulse"` on a Home `post` item (chat-thread `normalizeItem`, in step
   with host `postShape`): a plain Bean bubble captioned `{name} noticed · <time>`, never batched, an
   assistant turn in shell history (#1159).

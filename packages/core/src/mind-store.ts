@@ -209,6 +209,20 @@ export function resolveMindItem(
   return changed > 0 ? getMindItem(file, id) : undefined;
 }
 
+/** The owner's inline edit in Home's Seeds popover (#1372): new wording for an active seed, only at
+ * the version they saw — one statement, so a seed closed or reworded meanwhile is never re-planted.
+ * Keeps id, topic, source and `reconciled_at` (an owner write). Undefined = nothing changed. */
+export function rewordMindItem(
+  file: string, id: string, text: string, version: number, now: Date = new Date(),
+): MindItem | undefined {
+  const t = clip(text, TEXT_MAX);
+  if (!t) throw new Error("rewordMindItem: text is required");
+  const changed = Number(openDb(file).prepare(
+    "UPDATE mind_items SET text = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = 'active' AND version = ?",
+  ).run(t, now.toISOString(), id, version).changes);
+  return changed > 0 ? getMindItem(file, id) : undefined;
+}
+
 /** The owner's "got it / cross it off" in conversation (#1235): the active seed with that topic,
  * owner-wins like Done / Let it go. Undefined = no active seed has the key (idempotent). */
 export function resolveMindItemByTopic(

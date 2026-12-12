@@ -1000,6 +1000,10 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-seed-text { flex: 1 1 100%; min-width: 0; line-height: 1.35; }
 .bean-seed-body { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .bean-seed-body:hover, .bean-seed-body:focus-visible { text-decoration: underline; }
+.bean-seed-input {
+  padding: 3px 6px; border: 1px solid var(--bean-control-border); border-radius: 6px;
+  background: var(--bean-surface); color: inherit; font: inherit;
+}
 .bean-seed-source {
   max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 1px 7px; border: 1px solid var(--bean-border); border-radius: 999px;
