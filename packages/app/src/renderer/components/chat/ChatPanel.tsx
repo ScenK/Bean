@@ -158,6 +158,8 @@ export function ChatPanel({
   onDelegateDismiss,
   onDelegateCancelTask,
   grantCardId,
+  runAgainCardId,
+  onDelegateRunAgain,
   onContinueLive,
   onSaveToNotes,
   onUnlink,
@@ -273,6 +275,9 @@ export function ChatPanel({
   onDelegateCancelTask: (id: string) => void;
   /** The delegate card whose task grant is live: it says follow-ups continue its session. */
   grantCardId?: string;
+  /** The settled delegate card offering Run again / Start again (#1376). */
+  runAgainCardId?: string;
+  onDelegateRunAgain: (id: string) => void;
   onContinueLive: (id: string) => void;
   onSaveToNotes: () => void;
   onUnlink: () => void;
@@ -1235,6 +1240,7 @@ export function ChatPanel({
                 onDismiss={() => onDelegateDismiss(it.id)}
                 onCancelTask={() => onDelegateCancelTask(it.id)}
                 granted={it.id === grantCardId}
+                onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, !!live) ? () => onContinueLive(it.id) : undefined}
               />
             );

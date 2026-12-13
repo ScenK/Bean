@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, continuedDelegateItems, grantCardAfter, hasActiveDelegates,
-  markDelegateStarting, placeContinued,
+  addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates,
+  markDelegateStarting, placeContinued, runAgainCardId, runAgainItems,
 } from "../src/renderer/components/chat/ChatSession.js";
 import { delegateOutcomeTurn } from "@bean/core/prompt";
 import { insertDroppedPath, type ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -180,5 +180,47 @@ describe("chat composer drops", () => {
       value: "read /tmp/folder file",
       cursor: 17,
     });
+  });
+});
+
+describe("Run again (#1376)", () => {
+  const card = (id: string, state: Extract<ChatItem, { kind: "delegate" }>["state"], extra: Partial<Extract<ChatItem, { kind: "delegate" }>> = {}): ChatItem =>
+    ({ kind: "delegate", id, state, tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" }, ...extra });
+  const reply: ChatItem = { kind: "reply", id: "r", text: "ok" };
+
+  it("offers the latest card-started delegate that failed, stopped, was interrupted or expired", () => {
+    for (const state of ["failed", "cancelled", "interrupted", "expired"] as const) expect(runAgainCardId([card("a", state), reply], false)).toBe("a");
+    for (const state of ["done", "dismissed", "pending", "starting", "running"] as const) expect(runAgainCardId([card("a", state)], false)).toBeUndefined();
+    expect(runAgainCardId([card("a", "failed"), card("b", "done")], false)).toBeUndefined(); // only the latest card
+    expect(runAgainCardId([card("a", "failed"), card("b", "cancelled")], false)).toBe("b");
+  });
+
+  it("hides while a later follow-up is underway or a Bean turn (the outcome turn) is in flight or queued", () => {
+    expect(runAgainCardId([card("a", "failed")], true)).toBeUndefined();
+    expect(runAgainCardId([card("a", "failed"), card("f", "running", { continued: true })], false)).toBeUndefined();
+    expect(runAgainCardId([card("a", "failed"), card("f", "pending")], false)).toBeUndefined();
+    // Bean's follow-up settled too: the original task can be run again from its own card.
+    expect(runAgainCardId([card("a", "failed"), card("f", "failed", { continued: true })], false)).toBe("a");
+    expect(runAgainCardId([card("f", "failed", { continued: true })], false)).toBeUndefined();
+  });
+
+  it("Start saves what ran; Run again adds a fresh pending card with it after a lead, leaving the old card as it was", () => {
+    const pending = card("a", "pending", { proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "draft", model: "old" } });
+    const started = commitDelegateStart([pending], "a", "edited", { projectPath: "/q", cli: "codex", model: "gpt", effort: "high" });
+    expect(started[0]).toEqual({ ...pending, effort: "high", proposal: { projectPath: "/q", instruction: "fix", composedPrompt: "edited", cli: "codex", model: "gpt" } });
+    // A CLI with no listed models runs its default: no stale model is kept.
+    expect(commitDelegateStart([pending], "a", "x", { projectPath: "" })[0]).toMatchObject({ proposal: { projectPath: "", composedPrompt: "x" } });
+    expect((commitDelegateStart([pending], "a", "x", { projectPath: "" })[0] as { proposal: object }).proposal).not.toHaveProperty("model");
+
+    const failed: ChatItem = { ...(started[0] as Extract<ChatItem, { kind: "delegate" }>), state: "failed", taskId: "t1", error: "boom",
+      proposal: { ...(started[0] as Extract<ChatItem, { kind: "delegate" }>).proposal, followUp: 1, continue: true } };
+    const lead: ChatItem = { kind: "reply", id: "lead", text: "Here." };
+    const next = runAgainItems([failed, reply], "a", "b", lead);
+    expect(next.slice(0, 3)).toEqual([failed, reply, lead]);
+    expect(next[3]).toEqual({
+      kind: "delegate", id: "b", state: "pending", tail: [], effort: "high",
+      proposal: { projectPath: "/q", instruction: "fix", composedPrompt: "edited", cli: "codex", model: "gpt" },
+    });
+    expect(runAgainCardId(next, false)).toBeUndefined();
   });
 });

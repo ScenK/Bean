@@ -86,11 +86,14 @@ export type ChatItem =
       taskId?: string; tail: string[]; result?: string; error?: string;
       // Started with no card: a follow-up the host resumed on the chat's task grant (epic #1111).
       continued?: true;
+      // The effort the run started with (Start saves it; Run again prefills it) — renderer-only.
+      effort?: string;
       // The started CLI session's Copy chip (terminal states only) — never chat/loopback text.
       // sessionId + agent: set when the card may offer Continue live (DelegateReceipt).
       receipt?: { label: string; command: string; sessionId?: string; agent?: LiveCli } }
   // Card states `expired` (and a delegate's `interrupted`) only come from a restored thread
-  // (chat-thread.ts): read-only, never actionable again.
+  // (chat-thread.ts): read-only, never actionable again. A delegate's Run again / Start again (#1376)
+  // leaves the settled card as it is and adds a new pending card.
   // A propose_note draft awaiting confirmation — notes are never saved silently.
   // `images` = the latest chat turn's attached images (data URLs), offered for the saved note.
   | { kind: "note"; id: string; note: ProposedNote; state: "pending" | "saved" | "dismissed" | "expired"; images?: string[] }

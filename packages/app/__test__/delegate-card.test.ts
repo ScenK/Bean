@@ -44,16 +44,21 @@ const MODELS: Array<{ id: string; label: string; availableOn: CliName[]; efforts
   { id: "shared", label: "shared", availableOn: ["claude" as const, "opencode" as const] },
 ];
 
-function confirmed(opts: { lastUsedModel?: string; lastUsedEffort?: string; delegateCli?: string; clis?: CliName[]; models?: typeof MODELS } = {}): Choice | undefined {
+function confirmed(opts: {
+  lastUsedModel?: string; lastUsedEffort?: string; delegateCli?: string; clis?: CliName[]; models?: typeof MODELS;
+  saved?: { cli?: CliName; model?: string; effort?: string };
+} = {}): Choice | undefined {
   hookState.n = 0;
   const onConfirm = vi.fn();
+  const { cli, model, effort } = opts.saved ?? {};
   const card = DelegateCard({
     item: {
       kind: "delegate",
       id: "delegate-1",
-      proposal: { projectPath: "/p", instruction: "do it", composedPrompt: "prompt" },
+      proposal: { projectPath: "/p", instruction: "do it", composedPrompt: "prompt", ...(cli ? { cli } : {}), ...(model ? { model } : {}) },
       state: "pending",
       tail: [],
+      ...(effort ? { effort } : {}),
     },
     onConfirm,
     lastUsedModel: opts.lastUsedModel,
@@ -179,4 +184,32 @@ test("a delegate card's status leads with its glyph (#1296)", () => {
     });
     expect(text(card)).toContain(label);
   }
+});
+
+test("the pickers start from the card's saved CLI, model and effort, falling back when no longer offered (#1376)", () => {
+  expect(confirmed({ saved: { cli: "codex", model: "gpt-5.6-sol" } })).toEqual({ projectPath: "/p", cli: "codex", model: "gpt-5.6-sol" });
+  expect(confirmed({ saved: { cli: "opencode", model: "shared" }, lastUsedModel: "sonnet" })).toEqual({ projectPath: "/p", cli: "opencode", model: "shared" });
+  // A CLI that's been disabled since, or a model it no longer lists: the usual defaults.
+  expect(confirmed({ saved: { cli: "codex", model: "gpt-5.6-sol" }, clis: ["claude"] })).toEqual({ projectPath: "/p", cli: "claude", model: "sonnet" });
+  expect(confirmed({ saved: { cli: "claude", model: "retired" } })).toEqual({ projectPath: "/p", cli: "claude", model: "sonnet" });
+  const models = [
+    { id: "opus", label: "opus", availableOn: ["claude" as const], effortsByCli: { claude: { efforts: ["low", "high"], defaultEffort: "high" } } },
+  ];
+  expect(confirmed({ models, clis: ["claude"], saved: { effort: "low" } })).toEqual({ projectPath: "/p", cli: "claude", model: "opus", effort: "low" });
+  expect(confirmed({ models, clis: ["claude"], saved: { effort: "max" } })).toEqual({ projectPath: "/p", cli: "claude", model: "opus", effort: "high" });
+});
+
+test("Run again shows only when offered: Start again on an expired card, never on an active one (#1376)", () => {
+  const ghost = (state: DelegateState, offered: boolean): { label?: unknown; click?: () => void } => {
+    hookState.n = 0;
+    const card = DelegateCard({
+      item: { kind: "delegate", id: "r", state, tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } },
+      onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), ...(offered ? { onRunAgain: vi.fn() } : {}),
+    });
+    const btn = nodes(card).find((n) => n.type === "button" && (n.props?.children === "Run again" || n.props?.children === "Start again"));
+    return { label: btn?.props?.children, click: btn?.props?.onClick };
+  };
+  for (const state of ["failed", "cancelled", "interrupted"] as const) expect(ghost(state, true).label).toBe("Run again");
+  expect(ghost("expired", true).label).toBe("Start again");
+  for (const state of ["failed", "expired"] as const) expect(ghost(state, false).label).toBeUndefined();
 });
