@@ -388,10 +388,10 @@ describe("remote attach over the unix socket", () => {
     b.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION + 1 });
     expect(await b.next((m) => m.type === "error")).toMatchObject({ handshake: { contract: CONTRACT_VERSION } });
     await b.closed;
-    // A v5 shell (pre-#1113: it would leave a cardless continuation invisible) is refused too.
-    expect(CONTRACT_VERSION).toBe(6);
+    // A v6 shell (pre-#1388: a v6 core would drop a read-only step's `mode: "plan"`) is refused too.
+    expect(CONTRACT_VERSION).toBe(7);
     const c = shellOverBridge(path);
-    c.send({ type: "attach", shellId: SHELL, contract: 5 });
+    c.send({ type: "attach", shellId: SHELL, contract: 6 });
     expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/mismatch/) });
     await c.closed;
   });

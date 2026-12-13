@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RoutineStep } from "@bean/core";
 import { stepEdgeProblems } from "@bean/core/routine-graph";
-import { duplicateStep, moveStep, remapStepMissing, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, stepProblemsText, switchStepKind, withStepIds } from "../src/renderer/components/routines/step-ids.js";
+import { duplicateStep, moveStep, readOnlyCli, remapStepMissing, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, stepProblemsText, switchStepKind, withStepIds } from "../src/renderer/components/routines/step-ids.js";
 
 describe("withStepIds", () => {
   it("assigns <skill>-<n>/<kind>-<n> to id-less steps and keeps existing ids through reorder/delete", () => {
@@ -221,5 +221,25 @@ describe("continues", () => {
   it("switching a skill-less step to delegate leaves the skill out, not empty", () => {
     expect("skill" in switchStepKind({ kind: "chat", id: "a", instruction: "x" }, "delegate")).toBe(false);
     expect(switchStepKind({ kind: "chat", id: "a", skill: "s", instruction: "x" }, "delegate")).toMatchObject({ kind: "delegate", skill: "s" });
+  });
+});
+
+describe("read-only and fresh-context steps (#1388)", () => {
+  const step: RoutineStep = { kind: "delegate", id: "v", cli: "claude", instruction: "verify", mode: "plan", freshContext: true };
+
+  it("readOnlyCli keeps claude/codex and pins claude (if enabled) else codex for anything else", () => {
+    expect(readOnlyCli("codex", ["claude"])).toBe("codex");
+    expect(readOnlyCli("claude", [])).toBe("claude");
+    expect(readOnlyCli(undefined, ["codex", "claude"])).toBe("claude");
+    expect(readOnlyCli("opencode", ["codex", "opencode"])).toBe("codex");
+    expect(readOnlyCli("agy", [])).toBe("codex");
+  });
+
+  it("switchStepKind drops mode and freshContext away from delegate; duplicateStep keeps them", () => {
+    for (const kind of ["chat", "command"] as const) {
+      const out = switchStepKind(step, kind);
+      expect("mode" in out || "freshContext" in out).toBe(false);
+    }
+    expect(duplicateStep([step], 0)[1]).toMatchObject({ mode: "plan", freshContext: true });
   });
 });

@@ -100,8 +100,14 @@ export function setStepContinues(steps: RoutineStep[], i: number, target: number
   });
 }
 
+/** The harness a read-only (`mode: "plan"`) step runs on: its own when that's claude or codex,
+ * else claude if enabled, else codex — opencode and agy are refused (safety-plan-delegate-read-only). */
+export function readOnlyCli(cli: CliName | undefined, clis: readonly CliName[]): CliName {
+  return cli === "claude" || cli === "codex" ? cli : clis.includes("claude") ? "claude" : "codex";
+}
+
 /** Step `step` as a `kind` step. `id` and the gate/next/route/alongside edges ride along so a kind
- * change never re-keys or re-wires it; `cli` and `continues` are delegate-only; the text carries
+ * change never re-keys or re-wires it; `cli`, `continues`, `mode` and `freshContext` are delegate-only; the text carries
  * over as instruction ⇄ command. Picking the kind it already is changes nothing. */
 export function switchStepKind(step: RoutineStep, kind: RoutineStep["kind"]): RoutineStep {
   if (kind === step.kind) return step;

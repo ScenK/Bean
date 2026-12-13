@@ -31,3 +31,6 @@ pinned to claude/codex, `continues` can't cross the read-only boundary or resume
 step, and `routine-brief.ts`'s `cleanStep` must keep `mode` (dropping it silently unlocks the
 step). Its sibling `freshContext: true` is prompt/session isolation only (no prior outputs,
 memories, Seeds, gate feedback, answers or lane resume) — not a filesystem sandbox.
+The Sprouts editor's read-only toggle pins "auto"/opencode/agy to claude (if enabled) else codex and
+locks those rows; fresh context clears `continues`. Both fields are why the contract is v7 (#1388): a
+v6 core drops them on save.
