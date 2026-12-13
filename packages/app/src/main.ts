@@ -733,6 +733,8 @@ app.whenReady().then(async () => {
         shellId: shellClientId(join(userData, "shell-id")),
         setupCommand: oneTimeCommand(remoteTarget),
         cli: coreCli(remoteTarget),
+        // The core's safe attach asks how long this machine's user has been away.
+        idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
         onPush: (mountId, kind, payload) => {
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
@@ -866,6 +868,7 @@ app.whenReady().then(async () => {
         switchTo: switchCore,
         status: coreStatus,
         takeBack: () => remote?.takeBack(),
+        takeOver: () => remote?.takeOver(),
         closeKept: () => {
           const kept = afterChatClose?.kept;
           afterChatClose = undefined;

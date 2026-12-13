@@ -108,11 +108,13 @@ if (el && orbSlot && hint && bloom && bubbles) {
   let personaSeq = 0;
   let coreHost: string | undefined;
   let coreTitle = "Bean";
+  /** Why a remote core isn't usable because of another machine (#1379) — passive: tooltip only. */
+  let coreNote = "";
   let awayTitle = "";
   const setTitle = (): void => { el.title = coreTitle + awayTitle; };
   const renderIdentity = (): void => {
     if (title) title.textContent = coreHost ? `${personaName} · ${coreHost}` : personaName;
-    coreTitle = coreHost ? `${personaName} on ${coreHost}` : personaName;
+    coreTitle = (coreHost ? `${personaName} on ${coreHost}` : personaName) + coreNote;
     setTitle();
   };
   const applyPersonaName = (raw: unknown): void => {
@@ -138,6 +140,8 @@ if (el && orbSlot && hint && bloom && bubbles) {
   });
   const showCore = (s: CoreStatus): void => {
     coreHost = s.kind === "remote" ? s.host : undefined;
+    coreNote = s.kind !== "remote" ? "" : s.state === "busy" ? " — another machine is using this core"
+      : s.state === "revoked" ? " — taken over by another machine" : "";
     renderIdentity();
     hostDot.hidden = !coreHost;
     hostDot.classList.toggle("bean-orb-host--off", s.kind === "remote" && s.state !== "attached");

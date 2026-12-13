@@ -4,6 +4,7 @@ import type { DeskRefusal } from "@bean/core";
 import { Markdown } from "../../shared/Markdown.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
+import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatListing } from "@bean/host";
 import { TranslateButton, TranslationBubble } from "./TranslationBubble.js";
@@ -152,7 +153,13 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
     sentRef.current = pending.length;
   }, [rows, pending, errors]);
 
-  const { readOnly, placeholder } = composerState(listing, botRunning, rows, beanName);
+  // A remote core this shell can't reach (reconnecting, busy, taken over): read-only like ChatPanel's
+  // composer, so a Send can't clear a draft the core will refuse.
+  const core = useCoreStatus();
+  const offline = coreOffline(core);
+  const state = composerState(listing, botRunning, rows, beanName);
+  const readOnly = state.readOnly || offline;
+  const placeholder = offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : state.placeholder;
   const sendable = (value: string): boolean => !readOnly && value.trim().length > 0 && value.length <= MAX_DESK_TEXT;
   const over = text.length > MAX_DESK_TEXT;
 

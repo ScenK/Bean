@@ -9,8 +9,11 @@ import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js"
 // calls and the core's pushes as length-prefixed JSON frames (@bean/host remote.ts). The core is the
 // gate (default-deny REMOTE_OPS, generation checks); this side only keeps the connection: attach →
 // resume past its acks → heartbeat every 10 s. A lost connection retries with backoff (the core keeps
-// the chats' work for its 30-minute grace and replays what was missed); a takeover or a contract
-// version mismatch stops for good until the user acts.
+// the chats' work for its 30-minute grace and replays what was missed); a takeover, a `busy` core
+// (another machine is using it) or a contract version mismatch stops for good until the user acts.
+// Every attach is a safe one (`ifFree: true`: the core refuses if the other machine is in use) except
+// the one right after Take over, which names the `busy` generation the user saw — once, so a retry
+// after a drop is safe again.
 
 /** Same beat the core's watchdog expects (HEARTBEAT_TIMEOUT_MS is 30 s). */
 export const HEARTBEAT_MS = 10_000;
@@ -45,6 +48,8 @@ export interface RemoteCoreDeps {
   onStatus: (status: CoreStatus) => void;
   /** Delegates or agent sessions this shell started are running on the core. */
   onWorking: (working: boolean) => void;
+  /** This machine's OS idle time (s), sent with each heartbeat for the core's safe attach. */
+  idleSeconds?: () => number | undefined;
   /** Reconnect backoff (tests shorten it). */
   retryMs?: readonly number[];
 }
@@ -65,6 +70,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   let beat: ReturnType<typeof setInterval> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let nextId = 1;
+  // A `busy` core: the generation a Take over must name (main-only), what the renderer shows.
+  let busyGeneration: number | undefined;
+  let busyInfo: { working: boolean; activeAt?: number; staleTakeover?: boolean } | undefined;
+  /** Take over's one-shot: the next attach names this generation. */
+  let takeover: number | undefined;
+  /** The current connection was a Take over (its `busy` = the other machine changed meanwhile). */
+  let tookOver = false;
   // A delegate or chat sprout start, as its `started` push will name it.
   type Start = { kind: "delegate"; mountId: string; projectPath: string; instruction: string }
     | { kind: "sprout"; mountId: string; name: string };
@@ -91,10 +103,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery.
     ...(state === "mismatch" && deps.cli ? { command: `${deps.cli} bean-core update --yes` } : {}),
     ...(deps.cli ? { cli: deps.cli } : {}),
+    ...(state === "busy" ? busyInfo : {}),
   });
   const setState = (next: State, msg?: string): void => {
     state = next;
     message = msg;
+    if (next !== "busy") { busyGeneration = undefined; busyInfo = undefined; }
     deps.onStatus(status());
   };
   const setWorking = (key: string, on: boolean): void => {
@@ -170,15 +184,18 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     failOrphans(`Lost the connection to ${deps.label} before the core confirmed the start.`);
     setState(next, msg);
   };
-  const lost = (c: SshChild, stderr: string): void => {
-    if (child !== c) return;
-    drop();
+  const retryLater = (why: string | undefined): void => {
     if (stopped) return;
     const steps = deps.retryMs ?? RETRY_MS;
     const delay = steps[Math.min(failures, steps.length - 1)]!;
     failures++;
-    setState("reconnecting", lastLine(stderr) ?? message);
+    setState("reconnecting", why ?? message);
     retry = setTimeout(connect, delay);
+  };
+  const lost = (c: SshChild, stderr: string): void => {
+    if (child !== c) return;
+    drop();
+    retryLater(lastLine(stderr));
   };
 
   const onFrame = (c: SshChild, m: unknown): void => {
@@ -197,7 +214,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         if (orphans.length > 0) {
           orphanTimer = setTimeout(() => failOrphans(`${deps.label} never confirmed that start — it didn't run.`), ORPHAN_START_MS);
         }
-        beat = setInterval(() => { if (child === c) write(c, { type: "heartbeat", acks }); }, HEARTBEAT_MS);
+        beat = setInterval(() => {
+          if (child !== c) return;
+          let idleS: number | undefined;
+          try { idleS = deps.idleSeconds?.(); } catch { idleS = undefined; }
+          const known = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0;
+          write(c, { type: "heartbeat", acks, ...(known ? { idleS } : {}) });
+        }, HEARTBEAT_MS);
         return setState("attached");
       }
       case "result": {
@@ -242,6 +265,18 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         return;
       case "revoked":
         return stopFor("revoked");
+      case "busy": {
+        // Malformed = a bad frame (retried with a safe attach), never a generation to take over with.
+        if (!(Number.isSafeInteger(m.generation) && (m.generation as number) > 0 && typeof m.working === "boolean")) {
+          message = "The core sent a malformed busy reply.";
+          return lost(c, "");
+        }
+        const idleS = m.idleS;
+        const activeAt = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0 ? Date.now() - idleS * 1000 : undefined;
+        busyGeneration = m.generation as number;
+        busyInfo = { working: m.working, ...(activeAt !== undefined ? { activeAt } : {}), ...(tookOver ? { staleTakeover: true } : {}) };
+        return stopFor("busy");
+      }
       case "error": {
         const why = typeof m.message === "string" ? m.message.slice(0, 300) : "The core closed the connection.";
         // A refused contract version comes with the core's handshake: blocking, no retry.
@@ -259,11 +294,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     clearTimeout(retry);
     if (stopped || child) return;
     if (state !== "connecting") setState(everAttached ? "reconnecting" : state, message);
+    // Consumed before the spawn: a failed one retries safely, like a drop.
+    tookOver = takeover !== undefined;
+    const how = tookOver ? { ifFree: false, takeoverGeneration: takeover } : { ifFree: true };
+    takeover = undefined; // one shot: a retry after a drop attaches safely again
     let c: SshChild;
     try { c = deps.spawn(); } catch (err) {
-      const fake = {} as SshChild;
-      child = fake;
-      return lost(fake, err instanceof Error ? err.message : "Couldn't start ssh.");
+      return retryLater(lastLine(err instanceof Error ? err.message : "") ?? "Couldn't start ssh.");
     }
     child = c;
     let stderr = "";
@@ -272,7 +309,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", () => lost(c, stderr));
-    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_VERSION });
+    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_VERSION, ...how });
   }
 
   return {
@@ -282,7 +319,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     /** One remote-safe operation; rejects at once while not attached (the composer is read-only then). */
     call: (op: string, args: unknown[]): Promise<unknown> => {
       const c = child;
-      if (!c || generation === undefined) return Promise.reject(new Error(`Not connected to ${deps.label} — reconnecting.`));
+      if (!c || generation === undefined) {
+        const why = state === "busy" ? `Another machine is using ${deps.label}.`
+          : state === "revoked" ? `${deps.label} was taken over by another machine.`
+          : state === "mismatch" ? message ?? `${deps.label} runs a different contract version.`
+          : `Not connected to ${deps.label} — reconnecting.`;
+        return Promise.reject(new Error(why));
+      }
       const id = nextId++;
       const start = startOf(op, args);
       return new Promise((resolve, reject) => {
@@ -293,15 +336,26 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         }
       });
     },
-    /** "Take back" after a takeover: attach again (which displaces the other machine). */
+    /** "Take back" after a takeover, "Check again" while busy: a safe attach — the core gives it the
+     * core only if the other machine is free, else answers `busy`. */
     takeBack: (): void => {
-      if (state !== "revoked") return;
+      if (state !== "revoked" && state !== "busy") return;
       stopped = false;
       failures = 0;
       setState("connecting");
       connect();
     },
-    /** Quit or switch: a deliberate detach — the core releases this shell's chats now. */
+    /** "Take over" while busy: one attach naming the generation the user saw. */
+    takeOver: (): void => {
+      if (state !== "busy" || busyGeneration === undefined) return;
+      takeover = busyGeneration;
+      stopped = false;
+      failures = 0;
+      setState("connecting");
+      connect();
+    },
+    /** Quit or switch: a deliberate detach — the core releases this shell's chats now. Busy or revoked
+     * there's no connection, so nothing is sent (the other machine's chats aren't this shell's). */
     detach: (): void => {
       if (child && generation !== undefined) write(child, { type: "detach" });
       stopped = true;

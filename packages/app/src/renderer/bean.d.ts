@@ -151,8 +151,10 @@ declare global {
       onCoreStatus(cb: (s: CoreStatus) => void): void;
       /** The surfaces with the owner's away mode on (local core only) — the avatar's away pills. */
       onAwayChanged(cb: (bots: ChatopsBot[]) => void): void;
-      /** After another machine took the core over: attach again. */
+      /** Revoked or busy: attach again, only if the other machine is free (Take back / Check again). */
       coreTakeBack(): void;
+      /** Busy: take the core from the other machine anyway, once (Take over). */
+      coreTakeOver(): void;
       /** A remote core (#838): its version, a newer release if any, and what an update would stop. */
       coreUpdateStatus(): Promise<CoreUpdateStatus>;
       /** Update the remote core; `force` stops its busy work. "updated" = it's restarting. */

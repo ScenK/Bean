@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachStdio, buildHandshake, createAttachments, encodeFrame, frameReader, listenRemote, type HostHandlers } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { IPC } from "../src/channels.js";
-import { createRemoteCore, createRemoteHomePoll, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, type SshChild } from "../src/remote-core.js";
+import { createRemoteCore, createRemoteHomePoll, HEARTBEAT_MS, HOME_POLL_MS, ORPHAN_START_MS, registerRemoteIpc, type SshChild } from "../src/remote-core.js";
 
 const SHELL_A = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const SHELL_B = "4a2d3c5b-6e7f-4a81-9bac-1d2e3f4a5b6c";
@@ -172,21 +172,26 @@ describe("remote core over the attach bridge (#811)", () => {
     a.core.detach();
   });
 
-  it("a second shell displaces the first, which waits for Take back", async () => {
+  it("a second shell finds the first busy, takes over on request, and a safe Take back finds it busy (#1379)", async () => {
     const { path } = await serve();
     const a = shell(path, SHELL_A);
     const b = shell(path, SHELL_B);
     a.core.connect();
     await until(() => a.state() === "attached");
-    b.core.connect();
+    b.core.connect(); // a safe attach: A's idle time is unknown, so it keeps the core
+    await until(() => b.state() === "busy");
+    expect(b.core.status()).toMatchObject({ state: "busy", working: false });
+    expect(b.core.status()).not.toHaveProperty("activeAt");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(a.state()).toBe("attached");
+    expect(b.children).toHaveLength(1); // no retry of its own
+    b.core.takeOver();
     await until(() => a.state() === "revoked");
     await until(() => b.state() === "attached");
-    await new Promise((r) => setTimeout(r, 100));
-    expect(a.state()).toBe("revoked"); // no reconnect of its own
-    expect(a.children).toHaveLength(1);
+    expect(a.children).toHaveLength(1); // no reconnect of its own
     a.core.takeBack();
-    await until(() => a.state() === "attached");
-    await until(() => b.state() === "revoked");
+    await until(() => a.state() === "busy");
+    expect(b.state()).toBe("attached");
     a.core.detach();
     b.core.detach();
   });
@@ -501,5 +506,163 @@ describe("remote Home count (#961)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("safe attach: busy, Check again, Take over (#1379)", () => {
+  const make = (spawn: () => SshChild, extra: { idleSeconds?: () => number | undefined; onStatus?: (s: CoreStatus) => void } = {}) => createRemoteCore({
+    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1], ...extra,
+  });
+  const attachOf = (k: { frames: Record<string, unknown>[] }) => k.frames.find((f) => f.type === "attach");
+
+  it("every automatic attach is safe; heartbeats carry idleS, omitted when it can't be read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      const { kids, spawn, attached } = scripted();
+      let idle: () => number | undefined = () => 42;
+      const core = make(spawn, { idleSeconds: () => idle() });
+      core.connect();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attachOf(kids[0]!)).toMatchObject({ ifFree: true });
+      expect(attachOf(kids[0]!)).not.toHaveProperty("takeoverGeneration");
+      kids[0]!.send(attached);
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      idle = () => { throw new Error("no power monitor"); };
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      idle = () => Number.NaN;
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      const beats = kids[0]!.frames.filter((f) => f.type === "heartbeat");
+      expect(beats[0]).toMatchObject({ idleS: 42 });
+      expect(beats[1]).not.toHaveProperty("idleS");
+      expect(beats[2]).not.toHaveProperty("idleS");
+      kids[0]!.exit(); // the reconnect is safe too
+      await vi.advanceTimersByTimeAsync(5);
+      expect(attachOf(kids[1]!)).toMatchObject({ ifFree: true });
+      core.detach();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("busy stops retrying, says who has the core, and a quit sends no detach", async () => {
+    const { kids, spawn, attached } = scripted();
+    const working: boolean[] = [];
+    const core = createRemoteCore({
+      label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {},
+      onWorking: (w) => working.push(w), retryMs: [1],
+    });
+    core.connect();
+    kids[0]!.send(attached);
+    kids[0]!.send(started(1, "t1"));
+    await tick();
+    expect(working).toEqual([true]);
+    kids[0]!.exit(); // dropped: the reconnect finds another machine on the core
+    await tick();
+    const before = Date.now();
+    kids[1]!.send({ type: "busy", generation: 7, working: true, idleS: 120 });
+    await tick();
+    kids[1]!.exit();
+    await new Promise((r) => setTimeout(r, 20));
+    const s = core.status() as Extract<CoreStatus, { kind: "remote" }>;
+    expect(s).toMatchObject({ state: "busy", working: true });
+    expect(s.activeAt).toBeGreaterThanOrEqual(before - 120_000 - 50);
+    expect(s.activeAt).toBeLessThanOrEqual(Date.now() - 120_000);
+    expect(s).not.toHaveProperty("staleTakeover");
+    expect(s).not.toHaveProperty("generation");
+    expect(working).toEqual([true, false]);
+    expect(kids).toHaveLength(2);
+    await expect(core.call("getModel", [])).rejects.toThrow("Another machine is using me@box.");
+    core.detach();
+    expect(kids[1]!.frames.some((f) => f.type === "detach")).toBe(false);
+  });
+
+  it("a malformed busy is a bad frame: retried safely, never a takeover", async () => {
+    const { kids, spawn } = scripted();
+    const core = make(spawn);
+    core.connect();
+    kids[0]!.send({ type: "busy", generation: 0, working: true });
+    await tick();
+    expect(core.status()).toMatchObject({ state: "reconnecting", message: "The core sent a malformed busy reply." });
+    core.takeOver(); // nothing to take over
+    await new Promise((r) => setTimeout(r, 20));
+    expect(kids.length).toBeGreaterThan(1);
+    for (const k of kids) expect(attachOf(k)).toMatchObject({ ifFree: true });
+    core.detach();
+  });
+
+  it("Check again is safe; Take over names the generation once and a stale one says so", async () => {
+    const { kids, spawn, attached } = scripted();
+    const core = make(spawn);
+    core.connect();
+    kids[0]!.send({ type: "busy", generation: 7, working: false });
+    await tick();
+    core.takeBack(); // Check again
+    await tick();
+    expect(core.status()).toMatchObject({ state: "connecting" });
+    expect(core.status()).not.toHaveProperty("working");
+    expect(attachOf(kids[1]!)).toMatchObject({ ifFree: true });
+    kids[1]!.send({ type: "busy", generation: 7, working: false });
+    await tick();
+    core.takeOver();
+    await tick();
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7 });
+    kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
+    await tick();
+    expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });
+    core.takeOver();
+    await tick();
+    expect(attachOf(kids[3]!)).toMatchObject({ ifFree: false, takeoverGeneration: 8 });
+    kids[3]!.exit(); // ssh dropped before the reply: the retry is safe again
+    await new Promise((r) => setTimeout(r, 20));
+    expect(attachOf(kids[4]!)).toMatchObject({ ifFree: true });
+    expect(attachOf(kids[4]!)).not.toHaveProperty("takeoverGeneration");
+    kids[4]!.send(attached);
+    await tick();
+    expect(core.status()).toEqual({ kind: "remote", host: "me@box", state: "attached" });
+    core.takeOver(); // only while busy
+    core.takeBack(); // only while revoked or busy
+    await tick();
+    expect(kids).toHaveLength(5);
+    core.detach();
+  });
+
+  it("a Take over whose ssh can't even start retries safely", async () => {
+    const { kids, spawn } = scripted();
+    let fail = false;
+    const core = make(() => { if (fail) { fail = false; throw new Error("spawn ssh ENOENT"); } return spawn(); });
+    core.connect();
+    kids[0]!.send({ type: "busy", generation: 7, working: false });
+    await tick();
+    fail = true;
+    core.takeOver();
+    expect(core.status()).toMatchObject({ state: "reconnecting", message: "spawn ssh ENOENT" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(attachOf(kids[1]!)).toMatchObject({ ifFree: true });
+    expect(attachOf(kids[1]!)).not.toHaveProperty("takeoverGeneration");
+    core.detach();
+  });
+
+  it("offline calls say why: revoked, mismatch, reconnecting", async () => {
+    const { kids, spawn, attached } = scripted();
+    const core = make(spawn);
+    core.connect();
+    kids[0]!.send(attached);
+    await tick();
+    kids[0]!.send({ type: "revoked" });
+    await tick();
+    await expect(core.call("getModel", [])).rejects.toThrow("me@box was taken over by another machine.");
+    core.detach();
+    const m = scripted();
+    const mm = make(m.spawn);
+    mm.connect();
+    m.kids[0]!.send({ type: "error", handshake: { contract: 999, core: "9", platform: "linux", capabilities: [] }, message: "mismatch" });
+    await tick();
+    await expect(mm.call("getModel", [])).rejects.toThrow(/v999/);
+    const r = scripted();
+    const rr = createRemoteCore({ label: "me@box", spawn: r.spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [60_000] });
+    rr.connect();
+    r.kids[0]!.exit();
+    await expect(rr.call("getModel", [])).rejects.toThrow("Not connected to me@box — reconnecting.");
+    rr.detach();
   });
 });
