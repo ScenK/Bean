@@ -173,16 +173,23 @@ const chains = new Map<string, Promise<unknown>>();
 const LOCK_STALE_MS = 10_000;
 
 // Cross-process: the desktop app's delivery loop and the Discord bot it spawns both write this
-// file. O_EXCL lock file; one left by a crashed process is broken after LOCK_STALE_MS.
-export async function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+// file. O_EXCL lock file; one left by a crashed process is broken after LOCK_STALE_MS. With
+// `failAfterMs` a held lock is never broken: the caller gives up with an error after that long.
+export async function withFileLock<T>(file: string, fn: () => Promise<T>, opts: { failAfterMs?: number } = {}): Promise<T> {
   const lock = `${file}.lock`;
   await mkdir(dirname(file), { recursive: true });
+  const started = Date.now();
   for (;;) {
     try {
       await (await open(lock, "wx")).close();
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (opts.failAfterMs !== undefined) {
+        if (Date.now() - started >= opts.failAfterMs) throw new Error(`lock ${lock} is still held — if nothing else is using it, delete it`);
+        await new Promise((r) => setTimeout(r, 20));
+        continue;
+      }
       const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
       if (age > LOCK_STALE_MS) await rm(lock, { force: true });
       else await new Promise((r) => setTimeout(r, 20));

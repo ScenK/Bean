@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { withFileLock } from "./reminders.js";
 
 const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -32,7 +32,7 @@ export function evidenceRoot(beanDirPath: string): string { return join(beanDirP
  * in its place is refused so the store can't be redirected elsewhere. */
 async function ensurePrivateDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  if ((await lstat(dir)).isSymbolicLink()) throw new Error(`evidence: ${basename(dir)} is a symlink`);
+  if ((await lstat(resolve(dir))).isSymbolicLink()) throw new Error(`evidence: ${basename(dir)} is a symlink`);
   await chmod(dir, 0o700);
 }
 
@@ -90,22 +90,32 @@ export async function inspectMedia(file: string): Promise<{ sha256: string; sign
   }
 }
 
-/** The store itself must be a real directory: a symlinked root would point resolves and cleanup elsewhere. */
-async function checkRoot(root: string): Promise<boolean> {
-  try {
-    if ((await lstat(root)).isSymbolicLink()) throw new Error("evidence: the evidence store is a symlink");
-    return true;
-  } catch (err) {
-    if (isMissing(err)) return false;
-    throw err;
+/** The store (and its `.epics/`) must be real directories: a symlink would point resolves, ledgers
+ * and cleanup elsewhere. `resolve()` first — `lstat("/link/")` follows the link. Returns the
+ * normalized root and whether it exists yet. Every store entry point goes through this. */
+async function checkStore(rawRoot: string): Promise<{ root: string; exists: boolean }> {
+  const root = resolve(rawRoot);
+  let exists = true;
+  for (const dir of [root, join(root, ".epics")]) {
+    try {
+      if ((await lstat(dir)).isSymbolicLink()) throw new Error(`evidence: ${basename(dir)} in the evidence store is a symlink`);
+    } catch (err) {
+      if (!isMissing(err)) throw err;
+      if (dir === root) { exists = false; break; }
+    }
   }
+  return { root, exists };
 }
+
+// Never break a held store lock (a slow prune must not lose its critical section); fail visibly instead.
+const STORE_LOCK_WAIT_MS = 30_000;
 
 // ── Evidence-ID store ──────────────────────────────────────────────────────────────────────────
 
 /** Allocates a fresh `~/.bean/evidence/<id>/` (0700). The id is opaque: a timestamp plus random
  * hex, never derived from ticket text. */
-export async function allocateEvidence(root: string, now: Date = new Date()): Promise<{ id: string; dir: string }> {
+export async function allocateEvidence(rawRoot: string, now: Date = new Date()): Promise<{ id: string; dir: string }> {
+  const { root } = await checkStore(rawRoot);
   await ensurePrivateDir(root);
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
   const id = `ev-${stamp}-${randomBytes(4).toString("hex")}`;
@@ -118,9 +128,9 @@ export async function allocateEvidence(root: string, now: Date = new Date()): Pr
 /** The directory for an Evidence-ID, or a thrown error: the id must match the strict charset and
  * name a real (non-symlink) directory directly inside `root`. Use this for every id that came from
  * a ticket, a todo, or a model. */
-export async function resolveEvidence(root: string, id: unknown): Promise<string> {
+export async function resolveEvidence(rawRoot: string, id: unknown): Promise<string> {
   if (!isEvidenceId(id)) throw new Error("evidence: invalid Evidence-ID");
-  await checkRoot(root);
+  const { root } = await checkStore(rawRoot);
   const dir = join(root, id);
   const st = await lstat(dir).catch((err: unknown) => {
     if (isMissing(err)) throw new Error(`evidence: no evidence for ${id}`);
@@ -346,7 +356,8 @@ ${gallery}
 `;
 }
 
-export async function writeEvidenceReport(dir: string): Promise<string> {
+// Private to finalizeVerdict: `verdict.media` is only trustworthy right after validation.
+async function writeEvidenceReport(dir: string): Promise<string> {
   const acs = parseAcs(await readJson(join(dir, "acs.json")));
   const verdict = await readJson(join(dir, "verdict.json")) as Verdict;
   const file = join(dir, "report.html");
@@ -396,7 +407,8 @@ function parseLedger(raw: unknown, key: EpicKey): EpicLedger {
   return raw as unknown as EpicLedger;
 }
 
-export async function loadEpicLedger(root: string, key: EpicKey): Promise<EpicLedger> {
+export async function loadEpicLedger(rawRoot: string, key: EpicKey): Promise<EpicLedger> {
+  const { root } = await checkStore(rawRoot);
   try {
     return parseLedger(await readJson(epicLedgerFile(root, key)), key);
   } catch (err) {
@@ -410,7 +422,8 @@ const storeLock = (root: string): string => join(epicsDir(root), "store");
 
 /** Load → mutate → save under the store's cross-process lock, so parallel sprout workers can't both
  * take the last round under the cap or drop each other's defect records. */
-async function updateEpicLedger<T>(root: string, key: EpicKey, fn: (ledger: EpicLedger) => T | Promise<T>): Promise<T> {
+async function updateEpicLedger<T>(rawRoot: string, key: EpicKey, fn: (ledger: EpicLedger) => T | Promise<T>): Promise<T> {
+  const { root } = await checkStore(rawRoot);
   const file = epicLedgerFile(root, key);
   await ensurePrivateDir(root);
   await ensurePrivateDir(epicsDir(root));
@@ -419,7 +432,7 @@ async function updateEpicLedger<T>(root: string, key: EpicKey, fn: (ledger: Epic
     const out = await fn(ledger);
     await writePrivate(file, JSON.stringify(ledger, null, 2) + "\n");
     return out;
-  });
+  }, { failAfterMs: STORE_LOCK_WAIT_MS });
 }
 
 export type RoundStart =
@@ -492,7 +505,8 @@ export function recordVerified(root: string, key: EpicKey, fingerprint: string):
 
 /** Evidence-IDs pinned by an open defect in any epic ledger. An unreadable ledger throws — better
  * no cleanup than deleting evidence an open defect points at. */
-export async function pinnedEvidenceIds(root: string): Promise<Set<string>> {
+export async function pinnedEvidenceIds(rawRoot: string): Promise<Set<string>> {
+  const { root } = await checkStore(rawRoot);
   const pinned = new Set<string>();
   let files: string[];
   try {
@@ -511,11 +525,12 @@ export async function pinnedEvidenceIds(root: string): Promise<Set<string>> {
 
 /** Deletes evidence dirs last modified more than `maxAgeMs` ago, skipping open-defect pins,
  * symlinks and anything that isn't an Evidence-ID dir. Pins are read and doomed dirs moved aside
- * (a fast rename to `.trash-<id>`) under the ledger lock; the slow delete happens after it, and
- * also sweeps trash a crashed prune left. Returns the removed ids. */
-export async function pruneEvidence(root: string, maxAgeMs: number, now: Date = new Date()): Promise<string[]> {
+ * (a fast rename to `.trash-<id>`) under the ledger lock; the slow delete of exactly those happens
+ * after it. Returns the removed ids. */
+export async function pruneEvidence(rawRoot: string, maxAgeMs: number, now: Date = new Date()): Promise<string[]> {
   if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) throw new Error("evidence: maxAgeMs must be a non-negative number");
-  if (!(await checkRoot(root))) return [];
+  const { root, exists } = await checkStore(rawRoot);
+  if (!exists) return [];
   await ensurePrivateDir(epicsDir(root));
   const removed = await withFileLock(storeLock(root), async () => {
     const pinned = await pinnedEvidenceIds(root);
@@ -528,9 +543,7 @@ export async function pruneEvidence(root: string, maxAgeMs: number, now: Date = 
       doomed.push(id);
     }
     return doomed;
-  });
-  for (const name of await readdir(root)) {
-    if (name.startsWith(".trash-")) await rm(join(root, name), { recursive: true, force: true });
-  }
+  }, { failAfterMs: STORE_LOCK_WAIT_MS });
+  for (const id of removed) await rm(join(root, `.trash-${id}`), { recursive: true, force: true });
   return removed;
 }

@@ -9,6 +9,7 @@ import {
   recordDefect, recordEvidenceFile, recordVerified, renderEvidenceReport, resolveEvidence, validateVerdict, writeAcs,
   writeEvidenceRef, REPORT_CSP,
 } from "../src/evidence.js";
+import { withFileLock } from "../src/reminders.js";
 
 const PNG = (tag: string): Buffer => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
 const MP4 = (tag: string): Buffer => Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.from(tag)]);
@@ -58,9 +59,22 @@ describe("Evidence-ID store", () => {
     await utimes(join(real, "victim"), new Date(0), new Date(0));
     const linkedRoot = join(await mkdtemp(join(tmpdir(), "bean-ev-")), "evidence");
     await symlink(real, linkedRoot);
-    await expect(resolveEvidence(linkedRoot, "victim")).rejects.toThrow(/symlink/);
-    await expect(pruneEvidence(linkedRoot, 0)).rejects.toThrow(/symlink/);
+    for (const r of [linkedRoot, `${linkedRoot}/`, `${linkedRoot}/.`]) { // a trailing slash makes lstat follow the link
+      await expect(resolveEvidence(r, "victim")).rejects.toThrow(/symlink/);
+      await expect(pruneEvidence(r, 0)).rejects.toThrow(/symlink/);
+      await expect(loadEpicLedger(r, EPIC)).rejects.toThrow(/symlink/);
+      await expect(allocateEvidence(r)).rejects.toThrow(/symlink/);
+    }
     expect((await stat(join(real, "victim"))).isDirectory()).toBe(true);
+  });
+
+  it("refuses a symlinked .epics dir for ledgers and prune", async () => {
+    await allocateEvidence(root);
+    const elsewhere = await mkdtemp(join(tmpdir(), "bean-ev-out-"));
+    await symlink(elsewhere, join(root, ".epics"));
+    await expect(loadEpicLedger(root, EPIC)).rejects.toThrow(/symlink/);
+    await expect(beginLoopbackRound(root, EPIC, "f1")).rejects.toThrow(/symlink/);
+    await expect(pruneEvidence(root, 0)).rejects.toThrow(/symlink/);
   });
 
   it("writes and reads evidence-ref.json (0600), null when absent, throws on a bad id", async () => {
@@ -317,12 +331,14 @@ describe("pruneEvidence", () => {
     await beginLoopbackRound(root, EPIC, "f1");
     const { key } = await recordDefect(root, EPIC, { ac: "AC-1", fingerprint: "f1", evidenceId: pinned.id });
     await mkdir(join(root, "not an id"));
+    await writeFile(join(root, ".trash-personal.txt"), "keep me");
     const day = 24 * 60 * 60_000;
     expect(await pruneEvidence(root, 30 * day)).toEqual([stale.id]);
     await closeDefect(root, EPIC, key);
     expect(await pruneEvidence(root, 30 * day)).toEqual([pinned.id]);
     expect(await resolveEvidence(root, fresh.id)).toBe(fresh.dir);
     expect((await loadEpicLedger(root, EPIC)).rounds).toHaveLength(1);
+    expect(await readFile(join(root, ".trash-personal.txt"), "utf8")).toBe("keep me");
   });
 
   it("refuses to prune when a ledger is unreadable", async () => {
@@ -332,5 +348,18 @@ describe("pruneEvidence", () => {
     await writeFile(join(root, ".epics", "x-y.json"), "{oops");
     await expect(pruneEvidence(root, 0)).rejects.toThrow();
     expect(await resolveEvidence(root, ev.id)).toBe(ev.dir);
+  });
+});
+
+describe("withFileLock failAfterMs", () => {
+  it("never breaks a held lock, however old: it fails visibly and leaves the lock in place", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bean-ev-lock-"));
+    const file = join(dir, "store");
+    await writeFile(`${file}.lock`, "");
+    await utimes(`${file}.lock`, new Date(0), new Date(0));
+    let ran = false;
+    await expect(withFileLock(file, async () => { ran = true; }, { failAfterMs: 50 })).rejects.toThrow(/still held/);
+    expect(ran).toBe(false);
+    expect((await stat(`${file}.lock`)).isFile()).toBe(true);
   });
 });
