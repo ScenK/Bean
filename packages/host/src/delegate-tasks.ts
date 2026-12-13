@@ -127,6 +127,8 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   const tasks = new Map<string, Task>();
   // Sessions a continuation is resuming while its start is still in its async checks (before `tasks`).
   const reserved = new Set<string>();
+  // Starts per chat (mount) still in their async checks (before `tasks`): already work for that chat.
+  const starting = new Map<string, number>();
 
   // Release only once the delegate's own close event has actually fired (done/failed/cancelled
   // all only reach here after that — see delegate.ts's settle()/onCancelled wiring) — i.e. once
@@ -245,10 +247,21 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   return {
     async start(asked: DelegateStartRequest, opts: DelegateStartOpts = {}): Promise<string> {
       const { resume } = opts;
-      if (resume === undefined) return launch(asked, opts);
-      reserved.add(resume);
-      try { return await launch(asked, opts); } finally { reserved.delete(resume); }
+      const m = asked.mountId;
+      if (m !== undefined) starting.set(m, (starting.get(m) ?? 0) + 1);
+      if (resume !== undefined) reserved.add(resume);
+      try { return await launch(asked, opts); } finally {
+        if (resume !== undefined) reserved.delete(resume);
+        if (m !== undefined) {
+          const n = (starting.get(m) ?? 1) - 1;
+          if (n > 0) starting.set(m, n);
+          else starting.delete(m);
+        }
+      }
     },
+
+    /** This chat has a delegate running, stopping, or still starting. */
+    hasMount: (mountId: string): boolean => starting.has(mountId) || [...tasks.values()].some((t) => t.mountId === mountId),
 
     cancel(taskId: string): void {
       const t = tasks.get(taskId);

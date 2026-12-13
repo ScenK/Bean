@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import type { CoreListing, Theme } from "../../../channels.js";
-import { useCoreStatus } from "../../shared/core-status.js";
+import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 
 /** The Cores panel (#810, #811): what the avatar opens while no core is attached, and the tray's
  * Add Core…. Shell-only — it never calls a core channel. Picking a core restarts Bean on it (after the
@@ -63,9 +63,19 @@ export function CoresWindow() {
         ) : null}
         {status.kind === "remote" && status.state !== "attached" ? (
           <div class="bean-cores-status" role="status">
-            {status.state === "revoked" ? "Attached from another machine." : status.state === "mismatch" ? status.message
-              : `Connecting to ${status.host}…${status.message ? ` ${status.message}` : ""}`}
+            {otherMachineText(status) ?? (status.state === "mismatch" ? status.message
+              : `Connecting to ${status.host}…${status.message ? ` ${status.message}` : ""}`)}
             {status.command ? <>{" "}Run once in Terminal: <code class="bean-cores-command">{status.command}</code></> : null}
+            {status.state === "busy" ? (
+              <div class="bean-cores-recover">
+                <button class="bean-btn" onClick={() => window.bean.coreTakeBack()}>Check again</button>
+                <button class="bean-btn" onClick={() => window.bean.coreTakeOver()}>Take over</button>
+              </div>
+            ) : status.state === "revoked" ? (
+              <div class="bean-cores-recover">
+                <button class="bean-btn" onClick={() => window.bean.coreTakeBack()}>Take back</button>
+              </div>
+            ) : null}
           </div>
         ) : null}
         <ul class="bean-cores-list">

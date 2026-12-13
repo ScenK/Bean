@@ -14,10 +14,16 @@ import type { ClientId } from "./shell-ops.js";
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
-//   shell → core: {type:"attach", shellId, contract} first, then {type:"call", id, op, args},
-//                 {type:"heartbeat", acks?}, {type:"resume", acks}, {type:"detach"}
+//   shell → core: {type:"attach", shellId, contract, ifFree?, takeoverGeneration?} first, then
+//                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
+//
+// Safe attach (#1378, still contract 6 — both fields optional): `ifFree: true` takes the core only from
+// a shell with no running work that reported `idleS` ≥ IDLE_TAKEOVER_S; otherwise the core answers
+// {type:"busy", generation, working, idleS?} and closes. `takeoverGeneration` (`ifFree: false`) = the
+// user confirmed taking over that generation; a stale one gets a fresh `busy`. A legacy attach (neither)
+// takes over as before. The same install reattaching replaces its old socket without `revoked`.
 //
 // `bean-core update` (#837) sends {type:"update", force} as its first frame instead — no attachment,
 // so it never displaces a shell — and gets one {type:"update", result} back before the close. An
@@ -291,12 +297,26 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
       send({ type: "error", handshake: deps.handshake, message: `Contract version mismatch: the core speaks v${CONTRACT_VERSION}.` });
       return close();
     }
+    const { ifFree, takeoverGeneration } = msg;
+    if (ifFree !== undefined && typeof ifFree !== "boolean") return fail("malformed ifFree");
+    if (takeoverGeneration !== undefined && !(Number.isSafeInteger(takeoverGeneration) && (takeoverGeneration as number) > 0)) {
+      return fail("malformed takeoverGeneration");
+    }
+    if ((ifFree === true && takeoverGeneration !== undefined) || (ifFree === false && takeoverGeneration === undefined)) {
+      return fail("ifFree and takeoverGeneration don't go together that way");
+    }
+    let result;
     try {
-      attached = deps.attachments.attach(msg.shellId, (m) => {
+      result = deps.attachments.attach(msg.shellId, (m) => {
         send(m);
         if (m.type === "revoked") close(); // displaced: its later requests would be stale anyway
-      });
+      }, { ...(ifFree !== undefined ? { ifFree } : {}), ...(takeoverGeneration !== undefined ? { takeoverGeneration: takeoverGeneration as number } : {}), close });
     } catch (err) { return fail(message(err)); }
+    if (!result.ok) {
+      send({ type: "busy", ...result.busy });
+      return close();
+    }
+    attached = { generation: result.generation, clientId: result.clientId };
     send({ type: "attached", handshake: deps.handshake, ...attached });
   };
   const call = (msg: Record<string, unknown>, a: NonNullable<typeof attached>): void => {
@@ -332,7 +352,7 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     if (!isObj(msg)) return fail("malformed frame");
     switch (msg.type) {
       case "call": return call(msg, a);
-      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks));
+      case "heartbeat": return lifecycle(() => deps.attachments.heartbeat(a.generation, msg.acks, msg.idleS));
       case "resume": return lifecycle(() => deps.attachments.resume(a.generation, msg.acks));
       case "detach":
         lifecycle(() => deps.attachments.detach(a.generation));

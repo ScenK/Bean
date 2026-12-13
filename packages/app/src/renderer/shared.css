@@ -2241,6 +2241,7 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 /* Cores panel (#811). */
 .bean-cores { justify-content: flex-start; }
 .bean-cores-status { max-width: 360px; font-size: 12px; color: var(--bean-text-dim); overflow-wrap: anywhere; }
+.bean-cores-recover { display: flex; gap: 8px; justify-content: center; margin-top: 8px; }
 .bean-cores-command { user-select: all; color: var(--bean-text); }
 .bean-cores-list { list-style: none; margin: 8px 0 0; padding: 0; width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 6px; }
 .bean-cores-row { display: flex; align-items: center; gap: 8px; text-align: left; }

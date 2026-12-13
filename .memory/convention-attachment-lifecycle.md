@@ -3,10 +3,20 @@
 `@bean/host`'s `attachments.ts` (#808) is how a **remote** shell holds chats; the in-process Electron
 shell never attaches, so local behavior (window close releases at once) is unchanged.
 
-- **One shell per core.** `attach(shellId, send)` sends `revoked` to whoever is attached *before*
-  returning the new generation. The displaced shell's chats are not adopted — they get their own grace.
+- **One shell per core.** A legacy `attach(shellId, send)` sends `revoked` to whoever is attached
+  *before* returning the new generation. The displaced shell's chats are not adopted — they get their own grace.
   `shellId` is the persistent per-install UUID (`shellClientId(file)`); a reconnect from the same
   install keeps its (negative) client id and its chats.
+- **Safe attach (#1378).** `attach(…, { ifFree })` displaces another shell only if `working(clientId)`
+  is false *and* its last heartbeat reported `idleS ≥ IDLE_TAKEOVER_S` (900); otherwise it returns
+  `busy {generation, working, idleS?}` and touches nothing (no client allocated). `{ takeoverGeneration }`
+  = the user confirmed; it displaces only if that is still the current generation. `working` is per
+  client (Bean turn, delegate running *or still in its async start* — `delegateTasks.hasMount`, a live
+  session starting/busy/queued) — not `coreUpdate.busy()`, which counts sprouts and bots. `idleS` is
+  stored as reported, cleared by a heartbeat without it, never extrapolated; unknown = active.
+  Generations start at a random value so a restarted core can't match a stale confirmation.
+- **Same install reattaching** (its old socket lingered) is never `busy`: the old connection's `close`
+  hook runs, its Bean turns abort, and there is no `revoked` and no grace.
 - **Generations.** Every remote request goes through `run(gen, fn)` — checked before *and after* its
   async work; a stale generation throws `StaleAttachmentError`.
 - **Disconnect ≠ release.** No `heartbeat` for `HEARTBEAT_TIMEOUT_MS` = disconnected: Bean's in-flight

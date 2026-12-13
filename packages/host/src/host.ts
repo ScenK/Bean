@@ -122,6 +122,8 @@ export async function createHost(deps: HostDeps) {
   const attachments = createAttachments({
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
+    // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
+    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id)),
   });
   const push = attachments.push(deps.push);
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);

@@ -20,7 +20,14 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   it never ran → reject (the card shows failed). Every other in-flight call fails at once on a drop.
 - On attach main broadcasts `cliAvailabilityChanged`, so a window that fetched the catalog too early refetches.
 - **States** (`CoreStatus`, pushed on `coreStatusChanged`): reconnecting retries with backoff and leaves the
-  composer read-only; `revoked` (takeover) and `mismatch` never retry on their own — Take back / switch.
+  composer read-only; `revoked` (takeover), `busy` and `mismatch` never retry on their own — Take back / switch.
+- **Safe attach (#1379):** every attach the shell makes on its own (boot, relaunch, retries) and Take back /
+  Check again send `ifFree: true`; heartbeats carry `idleS` (`powerMonitor.getSystemIdleTime()`, omitted if
+  it throws). A `busy` reply → state `busy` (`working`, `activeAt` = now − idleS, `staleTakeover`); its
+  `generation` stays in main. Take over is the only `ifFree: false` + `takeoverGeneration`, one-shot — a retry
+  after an ssh drop is safe again. A malformed `busy` is a bad frame (retried safely), never a takeover. The
+  busy/revoked copy is `otherMachineText` (CoreBar + Cores panel share it); the avatar only dims its host
+  dot and adds a tooltip note — no popup.
 - **Switch and quit go through the chat's Keep/Stop card** (`closeChatThen`; "Keep working" sends
   `chatCloseKept` to call it off; `coreSwitch` resolves `kept` so the Cores panel re-enables), then
   relaunch / detach. A remote quit is a deliberate `detach`.

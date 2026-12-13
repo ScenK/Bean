@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { listPendingHomePosts, loadPulseState, updatePulseState } from "@bean/core";
-import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS } from "../src/attachments.js";
+import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, startDreamChecks } from "../src/host.js";
 
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
@@ -152,7 +152,9 @@ test("a remote shell's grace expiry leaves the scheduler and local chats alone",
     const L = "a0000000-0000-4000-8000-000000000001";
     const R = "a0000000-0000-4000-8000-000000000002";
     chats.attach(1, L);
-    const { generation, clientId } = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
+    const attached = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
+    if (!attached.ok) throw new Error("busy");
+    const { generation, clientId } = attached;
     host.attachments.resume(generation, {});
     chats.attach(clientId, R); // an attached shell may hold chats
     expect(chats.key(clientId, R)).toBe(R);
@@ -162,6 +164,32 @@ test("a remote shell's grace expiry leaves the scheduler and local chats alone",
     expect(host.schedulerLease.held()).toBe(true);
   } finally {
     vi.useRealTimers();
+    for (const fn of quit) fn();
+  }
+});
+
+// #1378: a remote shell's starting delegate is its own work — an ifFree contender waits it out.
+test("an ifFree attach is busy while the attached shell's delegate is still starting", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: (id) => id === 1, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const R = "a0000000-0000-4000-8000-000000000002";
+    const a = host.attachments.attach("5a000000-0000-4000-8000-00000000000a", vi.fn());
+    if (!a.ok) throw new Error("busy");
+    host.handlers.chat.attach(a.clientId, R);
+    host.attachments.heartbeat(a.generation, {}, IDLE_TAKEOVER_S);
+    const B = "5b000000-0000-4000-8000-00000000000b";
+    const delegate = host.handlers.chat.delegateStart(a.clientId, R, { projectPath: "/not/configured", prompt: "p", instruction: "i" });
+    expect(host.attachments.attach(B, vi.fn(), { ifFree: true })).toMatchObject({ ok: false, busy: { working: true } });
+    await delegate; // refused: nothing runs now
+    expect(host.attachments.attach(B, vi.fn(), { ifFree: true })).toMatchObject({ ok: true });
+  } finally {
     for (const fn of quit) fn();
   }
 });

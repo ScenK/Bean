@@ -487,6 +487,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       for (const s of sessions.values()) if (s.mountId === mountId) stopSession(s);
     },
 
+    /** One of this client's sessions is working: a turn running or queued, or the CLI still starting.
+     * An idle open session isn't work. */
+    hasWorkingClient: (clientId: ClientId): boolean =>
+      [...sessions.values()].some((s) => s.clientId === clientId && !s.stopping && (s.busy === true || s.queued || !s.handle)),
+
     /** The chat window closed: no agent runs on without its chat. */
     stopClient(clientId: ClientId): void {
       for (const s of sessions.values()) if (s.clientId === clientId) stopSession(s);

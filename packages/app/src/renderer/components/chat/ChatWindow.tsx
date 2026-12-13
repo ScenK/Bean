@@ -12,21 +12,27 @@ import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { SyncedChatListing } from "@bean/host";
 import type { CoreStatus } from "../../../channels.js";
-import { useCoreStatus } from "../../shared/core-status.js";
+import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { FindBar } from "./FindBar.js";
 
-/** A remote core's bar over the chat (#811): reconnecting (the composer is read-only meanwhile) or taken
- * over by another machine. Nothing for a local core or an attached remote one; a version mismatch is
- * the blocking card instead. */
+/** A remote core's bar over the chat (#811): reconnecting (the composer is read-only meanwhile), taken
+ * over by another machine, or another machine is using it (#1379). Nothing for a local core or an
+ * attached remote one; a version mismatch is the blocking card instead. */
 export function CoreBar({ status }: { status: CoreStatus }) {
   if (status.kind !== "remote" || status.state === "attached" || status.state === "mismatch") return null;
-  if (status.state === "revoked") {
+  const other = otherMachineText(status);
+  if (other) {
     return (
       <div class="bean-core-bar" role="status">
-        <span class="bean-core-bar-text">Attached from another machine</span>
-        <button type="button" class="bean-btn bean-core-bar-btn" onClick={() => window.bean.coreTakeBack()}>Take back</button>
+        <span class="bean-core-bar-text">{other}</span>
+        {status.state === "busy" ? (
+          <>
+            <button type="button" class="bean-btn bean-core-bar-btn" onClick={() => window.bean.coreTakeBack()}>Check again</button>
+            <button type="button" class="bean-btn bean-core-bar-btn" onClick={() => window.bean.coreTakeOver()}>Take over</button>
+          </>
+        ) : <button type="button" class="bean-btn bean-core-bar-btn" onClick={() => window.bean.coreTakeBack()}>Take back</button>}
       </div>
     );
   }
