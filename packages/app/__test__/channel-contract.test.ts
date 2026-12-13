@@ -25,6 +25,13 @@ describe("service contract (#807)", () => {
     expect(Object.hasOwn(REMOTE_OPS, "savePersona")).toBe(false);
   });
 
+  it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
+    for (const k of ["coreTakeBack", "coreTakeOver"] as const) {
+      expect(CHANNEL_CONTRACT[k].owner, k).toBe("shell");
+      expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
+    }
+  });
+
   it("a remote shell reaches the chat's sprout dispatch (#922) and only the Sprouts list's reads (#983)", () => {
     expect(Object.hasOwn(REMOTE_OPS, "chatSproutRun")).toBe(true);
     const reads = ["routinesList", "routinesState", "routinesBuilds"];

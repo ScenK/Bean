@@ -14,7 +14,9 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // attaching. Each spawn logs its argv. `<log>.core` (JSON, optional) is the core's update state (#838):
 // its version, the latest release, its busy list; mode "old" predates the update ops, "gone" never
 // comes back after an update; `attachDelay` (ms) holds the attach reply, so a window opens while connecting;
-// `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331).
+// `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331);
+// `other` ({generation, working, idleS}) is another machine on the core (#1379): an attach that doesn't name
+// its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
 const fakeSsh = (log: string): string => `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
@@ -32,6 +34,12 @@ process.stdin.on("data", (d) => {
     const n = buf.readUInt32BE(0);
     const m = JSON.parse(buf.subarray(4, 4 + n).toString());
     buf = buf.subarray(4 + n);
+    if (m.type === "attach") {
+      appendFileSync(${JSON.stringify(log)} + ".attach", JSON.stringify(m) + "\\n");
+      const other = core().other;
+      if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => process.exit(0)); continue; }
+      if (other) { const c = core(); delete c.other; writeFileSync(coreFile, JSON.stringify(c)); }
+    }
     if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [] }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
     if (m.type === "detach") process.exit(0);
     if (m.type !== "call") continue;
@@ -102,7 +110,7 @@ const whenAttached = (avatar: Page): Promise<void> => expect.poll(() => avatar.e
 // #811: a shell attached to a remote core over ssh — host badge, a chat turn over the wire, the
 // reconnect bar with a read-only composer, and the takeover banner that waits for Take back.
 // #1331: then Continue in Discord switches into the core's synced thread view, which reads and sends.
-test("remote core: chat over ssh, reconnect bar, takeover banner", async () => {
+test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "bean-e2e-home-"));
   const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
@@ -147,13 +155,53 @@ test("remote core: chat over ssh, reconnect bar, takeover banner", async () => {
     await composer.fill("takeover");
     await chat.locator(".bean-send").click();
     const bar = chat.locator(".bean-core-bar");
-    await expect(bar).toContainText("Attached from another machine");
+    await expect(bar).toContainText("Another machine took over this core.");
     await expect(composer).toHaveAttribute("readonly", "");
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — taken over by another machine");
     const spawns = (await readFile(log, "utf8")).trim().split("\n");
     await chat.waitForTimeout(2_500); // past the first reconnect backoff
     expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(spawns.length);
+
+    // #1379: Take back is a safe attach — the other machine has work running, so the core stays with it.
+    const attaches = async (): Promise<Array<Record<string, unknown>>> =>
+      (await readFile(`${log}.attach`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect((await attaches()).every((a) => a.ifFree === true)).toBe(true); // boot and reconnects too
+    await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 5, working: true, idleS: 60 } }));
     await bar.getByRole("button", { name: "Take back" }).click();
+    await expect(bar).toContainText("Another machine has work running on this core (last active at ");
+    await expect(bar).toContainText("taking over interrupts any chat reply now and stops agent tasks after 30 min.");
+    await expect(composer).toHaveAttribute("readonly", "");
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box — another machine is using this core");
+    expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
+
+    // The Cores panel says the same and offers the same; its Check again is safe too.
+    const [cores] = await Promise.all([
+      app.waitForEvent("window"),
+      avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("cores")),
+    ]);
+    await cores.waitForLoadState("domcontentloaded");
+    const coresStatus = cores.locator(".bean-cores-status");
+    await expect(coresStatus).toContainText("Another machine has work running on this core (last active at ");
+    await expect(coresStatus.getByRole("button", { name: "Take over" })).toBeVisible();
+    const n = (await attaches()).length;
+    await coresStatus.getByRole("button", { name: "Check again" }).click();
+    await expect.poll(async () => (await attaches()).length).toBe(n + 1);
+    expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
+    await expect(coresStatus).toContainText("Another machine has work running on this core");
+    await cores.close();
+
+    // Take over names the generation it saw; the other machine changed meanwhile, so the core says busy again.
+    await writeFile(`${log}.core`, JSON.stringify({ discord: true, other: { generation: 6, working: false } }));
+    await bar.getByRole("button", { name: "Take over" }).click();
+    await expect(bar).toContainText("Another machine is using this core. The other machine changed — check its status and try again.");
+    expect((await attaches()).at(-1)).toMatchObject({ ifFree: false, takeoverGeneration: 5 });
+
+    // The other machine left: Check again attaches.
+    await writeFile(`${log}.core`, JSON.stringify({ discord: true }));
+    await bar.getByRole("button", { name: "Check again" }).click();
     await expect(bar).toBeHidden();
+    expect((await attaches()).at(-1)).toMatchObject({ ifFree: true });
+    await expect(composer).not.toHaveAttribute("readonly");
 
     // #1331: Continue in Discord on the core's bot, then the thread's synced view — read, send, re-read.
     await chat.locator(".bean-chat:not([hidden]) .bean-chat-continue").click();
