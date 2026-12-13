@@ -9,7 +9,11 @@
 - **Wire:** 4-byte big-endian length + UTF-8 JSON. The cap (`MAX_FRAME_BYTES`) is checked on the header
   before the body is buffered; queued output over `MAX_OUTBOX_BYTES` drops the connection (the
   attachment replay catches up); `MAX_IN_FLIGHT` calls per connection. The first frame must be
-  `{type:"attach", shellId, contract}` — nothing runs before it.
+  `{type:"attach", shellId, contract, ifFree?, takeoverGeneration?}` — nothing runs before it. The
+  two options are optional (still contract 6) and validated in `remote.ts` before `attach()`
+  (`ifFree: true` + a generation, or `ifFree: false` without one, fail); a `busy` answer is sent as
+  `{type:"busy", generation, working, idleS?}` and the socket closed. Heartbeats carry `idleS?`
+  ([convention-attachment-lifecycle](convention-attachment-lifecycle.md)).
 - **Default deny:** only `REMOTE_OPS` run. Each must be a `core` channel in `CHANNEL_CONTRACT` with the
   same arity (`channel-contract.test.ts` checks). Never add raw config/API-key reads, path opens, pty or
   `launch`. Settings (#812) is the one config path: `getConfig` blanks `openaiApiKey` (`apiKeySet` says

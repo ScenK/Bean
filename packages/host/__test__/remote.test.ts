@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAttachments } from "../src/attachments.js";
+import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { buildHandshake, CONTRACT_VERSION } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
 import { attachStdio, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, requestUpdate, type RemoteDeps } from "../src/remote.js";
@@ -12,6 +12,7 @@ import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildListSkillsHandler } from "../src/handlers.js";
 
 const SHELL = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+const OTHER = "4e2d3c5b-6e7f-4a81-9b0c-1d2e3f4a5b6c";
 
 describe("frames", () => {
   it("splits a stream into frames across any chunking", () => {
@@ -92,6 +93,7 @@ describe("remote attach over the unix socket", () => {
     chmodSync(dir, 0o700);
     // A stand-in host: one chat per client, a turn that pushes an event before it answers.
     const mounts = new Map<string, number>();
+    const working = new Set<number>(); // clients with running work
     const getConfig = vi.fn(() => ({ openaiApiKey: "sk-secret", model: "m", apiKeySet: true }));
     const applyConfig = vi.fn(async () => {});
     const projectDir = mkdtempSync(join(tmpdir(), "bean-remote-proj-"));
@@ -102,6 +104,7 @@ describe("remote attach over the unix socket", () => {
       holder: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
       abortTurn: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      working: (c) => working.has(c),
     });
     const send = attachments.push(() => {});
     push = send;
@@ -140,8 +143,81 @@ describe("remote attach over the unix socket", () => {
     } as unknown as HostHandlers;
     const server = await listenRemote(dir, { handshake: buildHandshake("1.0.0", "linux", []), attachments, handlers, ...extra });
     close = server.close;
-    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, saved };
+    return { path: server.path, getConfig, applyConfig, saveProjects, projectDir, getModel, attachments, saved, working };
   }
+
+  // #1378: safe attach — ask before taking over a core another machine holds.
+  it("an ifFree contender gets busy and is closed while A is active; A's idle heartbeat lets it take over", async () => {
+    const { path, working } = await serve();
+    const a = shellOverBridge(path);
+    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    const hello = await a.next((m) => m.type === "attached");
+    const b = shellOverBridge(path);
+    b.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true });
+    expect(await b.next((m) => m.type === "busy")).toEqual({ type: "busy", generation: hello.generation, working: false });
+    await b.closed;
+    expect(await a.call("getModel")).toMatchObject({ ok: true }); // undisturbed
+
+    working.add(hello.clientId as number);
+    a.send({ type: "heartbeat", acks: {}, idleS: IDLE_TAKEOVER_S });
+    expect(await a.call("getModel")).toMatchObject({ ok: true }); // the heartbeat landed
+    const c = shellOverBridge(path);
+    c.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true });
+    expect(await c.next((m) => m.type === "busy")).toEqual({ type: "busy", generation: hello.generation, working: true, idleS: IDLE_TAKEOVER_S });
+    await c.closed;
+
+    working.clear();
+    const d = shellOverBridge(path);
+    d.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true });
+    await d.next((m) => m.type === "attached");
+    await a.next((m) => m.type === "revoked");
+    await a.closed;
+    d.end();
+    await d.closed;
+  });
+
+  it("a confirmed takeover names the busy generation; malformed attach options fail without touching A", async () => {
+    const { path } = await serve();
+    const a = shellOverBridge(path);
+    a.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    const hello = await a.next((m) => m.type === "attached");
+    for (const bad of [
+      { ifFree: true, takeoverGeneration: hello.generation }, { ifFree: false }, { ifFree: "yes" },
+      { takeoverGeneration: 0 }, { takeoverGeneration: 1.5 }, { takeoverGeneration: "1" }, { ifFree: false, takeoverGeneration: -3 },
+    ]) {
+      const x = shellOverBridge(path);
+      x.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ...bad });
+      expect(await x.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/ifFree|takeoverGeneration/) });
+      await x.closed;
+    }
+    const stale = shellOverBridge(path);
+    stale.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: false, takeoverGeneration: (hello.generation as number) + 1 });
+    expect(await stale.next((m) => m.type === "busy")).toMatchObject({ generation: hello.generation });
+    await stale.closed;
+    expect(await a.call("getModel")).toMatchObject({ ok: true });
+    const b = shellOverBridge(path);
+    b.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: false, takeoverGeneration: hello.generation });
+    await b.next((m) => m.type === "attached");
+    await a.next((m) => m.type === "revoked");
+    await a.closed;
+    b.end();
+    await b.closed;
+  });
+
+  it("the same install reattaching closes its old socket without revoked, even with ifFree", async () => {
+    const { path } = await serve();
+    const a1 = shellOverBridge(path);
+    a1.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION });
+    const first = await a1.next((m) => m.type === "attached");
+    const a2 = shellOverBridge(path);
+    a2.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, ifFree: true });
+    const second = await a2.next((m) => m.type === "attached");
+    expect(second.clientId).toBe(first.clientId);
+    await a1.closed;
+    expect(await a2.call("getModel")).toMatchObject({ ok: true });
+    a2.end();
+    await a2.closed;
+  });
 
   // #837: `bean-core update` asks the running core, which answers before it exits.
   it("answers one update request without attaching, and exits only after an \"updated\" answer is out", async () => {

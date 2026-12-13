@@ -642,3 +642,25 @@ describe("handover (Continue in Discord)", () => {
     expect(h.stops()).toBe(0);
   });
 });
+
+describe("createLiveTasks — hasWorkingClient (#1378)", () => {
+  it("starting, a running turn or a queued send is work; an idle open or a stopping session isn't", async () => {
+    let allow!: (ok: boolean) => void;
+    const h = harness({ allowed: () => new Promise((r) => { allow = r; }), clis: ["codex"] });
+    expect(h.live.hasWorkingClient(1)).toBe(false);
+    const started = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "fix it" });
+    expect(h.live.hasWorkingClient(1)).toBe(true); // no handle yet
+    expect(h.live.hasWorkingClient(2)).toBe(false);
+    allow(true);
+    await started;
+    expect(h.live.hasWorkingClient(1)).toBe(true); // the opening turn runs
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    expect(h.live.hasWorkingClient(1)).toBe(false); // idle open session
+    h.live.send(A, "s1", "next");
+    h.live.send(A, "s1", "and this"); // queued behind the running turn
+    h.cbs[0]!.onTurnComplete({ result: "one" });
+    expect(h.live.hasWorkingClient(1)).toBe(true); // the queued turn is next
+    h.live.stop(A, "s1");
+    expect(h.live.hasWorkingClient(1)).toBe(false);
+  });
+});

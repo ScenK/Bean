@@ -259,6 +259,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     ofClient: mounts.ofClient,
     /** The shell holding this chat dropped: abort Bean's turn in flight (its reply has nowhere to go). */
     abortTurn: (mountId: string): void => beanTurns.get(mountId)?.ctl.abort(),
+    /** Bean's own turn is running in this chat. */
+    hasBeanTurn: (mountId: string): boolean => beanTurns.has(mountId),
     /** A lost shell's grace ran out: each chat gets the close catch-up it would have sent, then is
      * released (delegates cancelled, live session stopped). */
     expireClient: (client: ClientId): void => {

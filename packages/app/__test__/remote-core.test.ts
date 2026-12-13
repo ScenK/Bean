@@ -51,6 +51,7 @@ describe("remote core over the attach bridge (#811)", () => {
       holder: (id) => mounts.get(id),
       ofClient: (c) => [...mounts].filter(([, v]) => v === c).map(([k]) => k),
       abortTurn: () => {}, expire: () => {}, release: (c) => { for (const [k, v] of mounts) if (v === c) mounts.delete(k); },
+      working: () => false,
     });
     const push = attachments.push(() => {});
     const released: string[] = [];

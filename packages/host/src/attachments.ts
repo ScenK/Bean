@@ -1,9 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
-// revokes the first before it is acknowledged. A shell that stops heartbeating is disconnected (not
+// revokes the first before it is acknowledged — unless it asked only if the core is free (#1378): then
+// a shell with running work, or not idle for IDLE_TAKEOVER_S, keeps the core and the contender gets
+// `busy` (with the generation a confirmed takeover must name). A reconnect from the same install
+// replaces its old connection quietly. A shell that stops heartbeating is disconnected (not
 // released): its chats keep their delegates and live sessions for DISCONNECT_GRACE_MS, their pushes
 // are numbered and buffered, and a reconnect from the same install replays what it missed. Explicit
 // detach releases at once, like a closed local chat window. The in-process Electron shell never
@@ -17,6 +20,9 @@ export const HEARTBEAT_TIMEOUT_MS = 30_000;
 /** Events kept per chat for a replay. Only output lines count against it and are evicted; every
  * other event (results, turns, prose, receipts, ends) is kept until acknowledged. */
 export const REPLAY_LIMIT = 256;
+/** An `ifFree` attach takes over a shell with no running work whose last heartbeat reported the
+ * machine idle (OS input) at least this long. */
+export const IDLE_TAKEOVER_S = 15 * 60;
 
 /** A core-wide event's kind: `chatops` = a bot's state, `synced` = a synced chat's sidebar row. */
 export type AttachmentEventKind = "chatops" | "synced";
@@ -37,6 +43,20 @@ export class StaleAttachmentError extends Error {
   constructor() { super("This shell is no longer attached to the core."); }
 }
 
+/** How a shell attaches: legacy (both omitted) takes over; `ifFree` only when the attached shell may
+ * be displaced; `takeoverGeneration` = the user confirmed taking over that `busy` generation. */
+export interface AttachOptions {
+  ifFree?: boolean;
+  takeoverGeneration?: number;
+  /** Closes this connection's socket when the same install replaces it (no `revoked`). */
+  close?: () => void;
+}
+
+/** The core is held by another shell: who, and why it wasn't taken over. */
+export interface AttachBusy { generation: number; working: boolean; idleS?: number }
+
+export type AttachResult = { ok: true; generation: number; clientId: ClientId } | { ok: false; busy: AttachBusy };
+
 export interface AttachmentsDeps {
   /** The client a chat is attached to now (never a released chat). */
   holder: (mountId: string) => ClientId | undefined;
@@ -47,12 +67,18 @@ export interface AttachmentsDeps {
   expire: (clientId: ClientId) => void;
   /** Explicit detach: release every chat of the client now. */
   release: (clientId: ClientId) => void;
+  /** The client has work running: a Bean turn, a delegate (or one starting), a busy live session. */
+  working: (clientId: ClientId) => boolean;
 }
 
 interface Shell {
   clientId: ClientId;
   /** The attached connection; undefined while disconnected (in grace) or revoked. */
-  conn?: { generation: number; send: (m: AttachmentMessage) => void; resumed: boolean; beat: ReturnType<typeof setTimeout> };
+  conn?: {
+    generation: number; send: (m: AttachmentMessage) => void; close?: () => void; resumed: boolean; beat: ReturnType<typeof setTimeout>;
+    /** OS idle seconds from the last heartbeat; undefined = unknown (active). Never extrapolated. */
+    idleS?: number;
+  };
   grace?: ReturnType<typeof setTimeout>;
 }
 
@@ -68,7 +94,8 @@ export function createAttachments(deps: AttachmentsDeps) {
   const shells = new Map<string, Shell>(); // per-install shell id → its client
   const buffers = new Map<string, Buffer>(); // per chat (mount id)
   let current: Shell | undefined;
-  let generation = 0;
+  // Random start: a restarted core can't match a stale takeover confirmation by reusing generation 1.
+  let generation = randomInt(1, 1_000_000_000);
   // Negative: never a webContents id, so an attached shell can't collide with a local window.
   let nextClientId = -1;
 
@@ -104,13 +131,27 @@ export function createAttachments(deps: AttachmentsDeps) {
   };
 
   return {
-    /** Attach a shell (its persistent per-install id): whoever is attached is revoked first. A
-     * reconnect from the same install keeps its client and chats; the shell then calls `resume`. */
-    attach: (shellId: unknown, send: (m: AttachmentMessage) => void): { generation: number; clientId: ClientId } => {
+    /** Attach a shell (its persistent per-install id). Another attached shell is revoked first — for
+     * an `ifFree` attach only when it has no running work and reported IDLE_TAKEOVER_S idle, for a
+     * `takeoverGeneration` only when that is still its generation; otherwise `busy`, nothing touched.
+     * A reconnect from the same install keeps its client and chats; the shell then calls `resume`. */
+    attach: (shellId: unknown, send: (m: AttachmentMessage) => void, opts: AttachOptions = {}): AttachResult => {
       if (typeof shellId !== "string" || !SHELL_ID.test(shellId)) throw new Error("malformed shell id");
-      if (current?.conn) {
-        const prev = current;
-        prev.conn?.send({ type: "revoked" });
+      const prev = current?.conn ? current : undefined;
+      if (prev && prev === shells.get(shellId)) {
+        // The same install again (its old socket lingered): close it quietly — no revoked, no grace.
+        const old = prev.conn!;
+        clearTimeout(old.beat);
+        prev.conn = undefined;
+        old.close?.();
+        for (const id of deps.ofClient(prev.clientId)) deps.abortTurn(id); // their replies had nowhere to go
+      } else if (prev) {
+        const conn = prev.conn!;
+        const working = deps.working(prev.clientId);
+        const free = opts.takeoverGeneration !== undefined ? opts.takeoverGeneration === conn.generation
+          : opts.ifFree !== true || (!working && conn.idleS !== undefined && conn.idleS >= IDLE_TAKEOVER_S);
+        if (!free) return { ok: false, busy: { generation: conn.generation, working, ...(conn.idleS !== undefined ? { idleS: conn.idleS } : {}) } };
+        conn.send({ type: "revoked" });
         disconnect(prev); // not adopted: its chats keep their own grace
       }
       let shell = shells.get(shellId);
@@ -118,9 +159,9 @@ export function createAttachments(deps: AttachmentsDeps) {
       clearTimeout(shell.grace);
       shell.grace = undefined;
       generation += 1;
-      shell.conn = { generation, send, resumed: false, beat: watchdog(shell) };
+      shell.conn = { generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell) };
       current = shell;
-      return { generation, clientId: shell.clientId };
+      return { ok: true, generation, clientId: shell.clientId };
     },
     /** Throws unless `gen` is the attached generation — before a request, and again after its async work. */
     check: (gen: unknown): void => { live(gen); },
@@ -131,11 +172,13 @@ export function createAttachments(deps: AttachmentsDeps) {
       live(gen);
       return result;
     },
-    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers. */
-    heartbeat: (gen: unknown, acks?: unknown): void => {
+    /** The shell's heartbeat; `acks` (last applied seq per chat) trims the replay buffers; `idleS` =
+     * the machine's OS idle seconds (missing or invalid = unknown, i.e. active). */
+    heartbeat: (gen: unknown, acks?: unknown, idleS?: unknown): void => {
       const shell = live(gen);
       clearTimeout(shell.conn!.beat);
       shell.conn!.beat = watchdog(shell);
+      shell.conn!.idleS = typeof idleS === "number" && Number.isFinite(idleS) && idleS >= 0 ? idleS : undefined;
       trim(shell, acks);
       sweep();
     },

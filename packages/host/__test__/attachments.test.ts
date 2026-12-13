@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRequest, ConverseResult } from "@bean/core";
 import {
-  createAttachments, shellClientId, DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, REPLAY_LIMIT, StaleAttachmentError,
-  type AttachmentMessage,
+  createAttachments, shellClientId, DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S, REPLAY_LIMIT, StaleAttachmentError,
+  type AttachmentMessage, type AttachResult,
 } from "../src/attachments.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 
@@ -23,12 +23,17 @@ function setup() {
     release: vi.fn(), noteTurn: vi.fn(() => false), isIncognito: vi.fn(() => false), setIncognito: vi.fn(),
     rememberOnClose: vi.fn(async () => []),
   };
-  const delegateTasks = { start: vi.fn(async () => "t"), cancelMount: vi.fn() };
-  const liveTasks = { start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn() };
+  const delegateTasks = { start: vi.fn(async () => "t"), cancelMount: vi.fn(), hasMount: vi.fn((_id: string) => false) };
+  const liveTasks = {
+    start: vi.fn(), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(), stopMount: vi.fn(),
+    hasWorkingClient: vi.fn((_c: number) => false),
+  };
   const local = vi.fn();
   const attachments = createAttachments({
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
+    // As createHost wires it.
+    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id)),
   });
   const push = attachments.push(local);
   const sessions = createChatSessions({
@@ -44,6 +49,12 @@ function setup() {
   };
   return { sessions, attachments, push, local, memory, delegateTasks, liveTasks, inbox, setChat: (fn: typeof chatImpl) => { chatImpl = fn; } };
 }
+
+// An attach that must succeed.
+const ok = (r: AttachResult): { generation: number; clientId: number } => {
+  if (!r.ok) throw new Error(`busy: ${JSON.stringify(r.busy)}`);
+  return r;
+};
 
 const seqs = (msgs: AttachmentMessage[]): number[] => msgs.flatMap((m) => (m.type === "push" ? [m.seq] : []));
 
@@ -182,6 +193,111 @@ describe("attachments", () => {
     expect(t.local).toHaveBeenCalledWith(L, "memory", { saved: [] });
     t.sessions.releaseClient(LOCAL); // window close still releases at once
     expect(t.delegateTasks.cancelMount).toHaveBeenCalledWith(L);
+  });
+
+  describe("safe attach (#1378)", () => {
+    // A attached with chat R, its last heartbeat reporting `idleS`.
+    const withA = (idleS?: unknown) => {
+      const t = setup();
+      const log: string[] = [];
+      const a = ok(t.attachments.attach(SHELL_A, (m) => log.push(`A:${m.type}`)));
+      t.attachments.resume(a.generation, {});
+      t.sessions.attach(a.clientId, R);
+      t.attachments.heartbeat(a.generation, {}, idleS);
+      return { t, log, a };
+    };
+
+    it("an ifFree attach is busy while A's idle time is unknown or under the threshold, and takes over at it", () => {
+      for (const idleS of [undefined, -1, Number.NaN, "900", IDLE_TAKEOVER_S - 1]) {
+        const { t, log, a } = withA(idleS);
+        const r = t.attachments.attach(SHELL_B, vi.fn(), { ifFree: true });
+        expect(r).toEqual({ ok: false, busy: { generation: a.generation, working: false, ...(idleS === IDLE_TAKEOVER_S - 1 ? { idleS } : {}) } });
+        expect(log).toEqual([]); // A undisturbed
+        t.attachments.check(a.generation);
+        expect(t.attachments.isClient(-2)).toBe(false); // no client allocated for B
+      }
+      const { t, log, a } = withA(IDLE_TAKEOVER_S);
+      const b = ok(t.attachments.attach(SHELL_B, vi.fn(), { ifFree: true }));
+      expect(log).toEqual(["A:revoked"]);
+      expect(b.clientId).not.toBe(a.clientId);
+      expect(() => t.attachments.check(a.generation)).toThrow(StaleAttachmentError);
+    });
+
+    it("A's running work keeps it from an ifFree takeover however idle the machine is", async () => {
+      const { t, log, a } = withA(IDLE_TAKEOVER_S * 4);
+      const busyFor = (): AttachResult => t.attachments.attach(SHELL_B, vi.fn(), { ifFree: true });
+      t.delegateTasks.hasMount.mockImplementation((id) => id === R);
+      expect(busyFor()).toMatchObject({ ok: false, busy: { working: true, idleS: IDLE_TAKEOVER_S * 4 } });
+      t.delegateTasks.hasMount.mockReturnValue(false);
+      t.liveTasks.hasWorkingClient.mockImplementation((c) => c === a.clientId);
+      expect(busyFor()).toMatchObject({ ok: false, busy: { working: true } });
+      t.liveTasks.hasWorkingClient.mockReturnValue(false);
+      let finish = (): void => {};
+      t.setChat(() => new Promise((resolve) => { finish = () => resolve({ reply: "done" }); }));
+      const turn = t.sessions.chat(a.clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+      expect(busyFor()).toMatchObject({ ok: false, busy: { working: true } });
+      finish();
+      await turn;
+      expect(log).toEqual([]);
+      expect(busyFor()).toMatchObject({ ok: true });
+      expect(log).toEqual(["A:revoked"]);
+    });
+
+    it("a heartbeat without idleS resets it to unknown; a legacy attach still takes over", () => {
+      const { t, log, a } = withA(IDLE_TAKEOVER_S);
+      t.attachments.heartbeat(a.generation, {});
+      vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS - 1); // never extrapolated from the last report
+      expect(t.attachments.attach(SHELL_B, vi.fn(), { ifFree: true })).toMatchObject({ ok: false, busy: { working: false } });
+      t.delegateTasks.hasMount.mockReturnValue(true); // even with work running
+      ok(t.attachments.attach(SHELL_B, vi.fn()));
+      expect(log).toEqual(["A:revoked"]);
+    });
+
+    it("a confirmed takeover displaces A only while its generation is current", () => {
+      const { t, log, a } = withA();
+      t.delegateTasks.hasMount.mockReturnValue(true);
+      expect(t.attachments.attach(SHELL_B, vi.fn(), { ifFree: false, takeoverGeneration: a.generation + 1 }))
+        .toEqual({ ok: false, busy: { generation: a.generation, working: true } });
+      expect(log).toEqual([]);
+      ok(t.attachments.attach(SHELL_B, vi.fn(), { ifFree: false, takeoverGeneration: a.generation }));
+      expect(log).toEqual(["A:revoked"]);
+      // The incumbent already left: a stale confirmation attaches.
+      const t2 = withA();
+      vi.advanceTimersByTime(HEARTBEAT_TIMEOUT_MS);
+      ok(t2.t.attachments.attach(SHELL_B, vi.fn(), { ifFree: false, takeoverGeneration: 1 }));
+      expect(t2.log).toEqual([]);
+    });
+
+    it("the same install reattaching closes its old socket quietly: never busy, no revoked, no grace, stranded turn aborted", async () => {
+      const log: string[] = [];
+      const closeOld = vi.fn();
+      const t2 = setup();
+      const first = ok(t2.attachments.attach(SHELL_A, (m) => log.push(`A:${m.type}`), { close: closeOld }));
+      t2.sessions.attach(first.clientId, R);
+      let aborted = false;
+      t2.setChat((_r, _c, _k, signal) => new Promise((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve({ reply: "", stopped: true }); })));
+      const turn = t2.sessions.chat(first.clientId, R, { history: [], message: "hi", source: "typed", turnId: "x" });
+      const again = ok(t2.attachments.attach(SHELL_A, vi.fn(), { ifFree: true }));
+      await turn;
+      expect(aborted).toBe(true);
+      expect(closeOld).toHaveBeenCalledTimes(1);
+      expect(log).toEqual([]);
+      expect(again.clientId).toBe(first.clientId);
+      expect(again.generation).toBe(first.generation + 1);
+      expect(() => t2.attachments.check(first.generation)).toThrow(StaleAttachmentError);
+      for (let i = 0; i < DISCONNECT_GRACE_MS / 10_000 + 1; i++) {
+        vi.advanceTimersByTime(10_000);
+        t2.attachments.heartbeat(again.generation);
+      }
+      expect(t2.delegateTasks.cancelMount).not.toHaveBeenCalled(); // no grace was armed
+      expect(t2.sessions.key(first.clientId, R)).toBe(R);
+    });
+
+    it("starts each core at a random generation", () => {
+      const gens = Array.from({ length: 5 }, () => ok(setup().attachments.attach(SHELL_A, vi.fn())).generation);
+      for (const g of gens) expect(Number.isSafeInteger(g) && g >= 1).toBe(true);
+      expect(new Set(gens).size).toBeGreaterThan(1);
+    });
   });
 
   it("refuses a malformed shell id", () => {

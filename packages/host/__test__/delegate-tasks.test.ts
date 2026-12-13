@@ -515,3 +515,27 @@ describe("createDelegateTasks — cardless continuations (#1113)", () => {
     expect(reqs.map((r) => r.browser)).toEqual([undefined, true]);
   });
 });
+
+describe("createDelegateTasks — hasMount (#1378)", () => {
+  it("counts a chat's delegate from the call on — through its async checks — until it settles", async () => {
+    const allows: ((ok: boolean) => void)[] = [];
+    const captured: DelegateCallbacks[] = [];
+    const tasks = createDelegateTasks({
+      projectAllowed: () => new Promise<boolean>((r) => { allows.push(r); }), resolveCli: () => ({ cli: "claude" }),
+      send: () => {}, newId: () => `t${allows.length}`, dir: tmp(),
+      run: (_req, cbs) => { captured.push(cbs); return { cancel: () => {} } satisfies DelegateHandle; },
+    });
+    const first = tasks.start({ projectPath: "/p", prompt: "go", instruction: "go", mountId: "a" });
+    const second = tasks.start({ projectPath: "/p", prompt: "go", instruction: "go", mountId: "a" });
+    expect(tasks.hasMount("a")).toBe(true); // both still awaiting projectAllowed
+    expect(tasks.hasMount("b")).toBe(false);
+    allows[0]!(false); // a refused start…
+    await first;
+    expect(tasks.hasMount("a")).toBe(true); // …leaves the overlapping one counted
+    allows[1]!(true);
+    await second;
+    expect(tasks.hasMount("a")).toBe(true); // running
+    captured[0]!.onDone("ok");
+    expect(tasks.hasMount("a")).toBe(false);
+  });
+});
