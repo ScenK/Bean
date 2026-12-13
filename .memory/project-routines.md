@@ -205,6 +205,10 @@ the output text; ungated non-zero = failed step, gated = FAIL routed by the gate
 tail (capped 16k) as feedback; timeout = hard step error. Todo runs get `BEAN_TODO_ID`/`BEAN_TODO_TEXT`
 env. No run reservation (a check reads the tree). Not creatable from chatops — same trust as a
 watch command.
+After the pass's first step (#1387) a command also gets `BEAN_PRIOR_OUTPUT_FILE`: a 0600 temp file
+holding the previous committed step's raw output (a command's without `(exit N)`), not cut to the 4k
+chaining cap — how a `mode: "plan"` delegate (it can't write files) hands a verdict to a publisher.
+Unlinked in `finally` on every exit path; a parallel group's members all get the pre-group step's.
 
 **Authoring + inspecting flows (#260).** The step editor writes gates/next without JSON: a gate
 chip (Keep going / Stop / Go to → step N, + a max-rounds chip only for a backward target), an

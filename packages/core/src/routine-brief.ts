@@ -24,6 +24,9 @@ export interface RoutineBrief {
   sinks: RoutineSinks;
   /** Feed Bean's proactive brain (Seeds & check-ins on Home) — the personal "tell me" destination. */
   feedBrain?: boolean;
+  /** `Routine.finalStepDigest`, kept when the brief being refined carries it (the draft prompt never
+   * asks for it); dropping it would let a rewrite LLM-summarize a pipeline's exact deliverable. */
+  finalStepDigest?: true;
   /** Fields the sentence didn't pin down, each with a plain question for the user. */
   missing: { field: string; question: string }[];
   builder?: { cli?: CliName; model?: string };
@@ -243,6 +246,7 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
     steps: notifyOnly ? [] : steps,
     sinks,
     ...(b.feedBrain === true ? { feedBrain: true } : {}),
+    ...(b.finalStepDigest === true ? { finalStepDigest: true as const } : {}),
     missing,
   };
 }
@@ -262,6 +266,7 @@ export function briefToRoutine(brief: RoutineBrief, watch?: RoutineWatch, steps?
     steps: finalSteps,
     sinks: brief.sinks,
     ...(brief.feedBrain ? { feedBrain: true } : {}),
+    ...(brief.finalStepDigest ? { finalStepDigest: true as const } : {}),
   };
 }
 

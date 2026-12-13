@@ -61,6 +61,10 @@ export interface CommandStepRequest {
   timeoutMinutes?: number;
   env: Record<string, string>;
   todoId?: string;
+  /** The raw output of the step committed just before this one in the pass (todo), uncapped by
+   * PRIOR_OUTPUT_CAP; absent on the pass's first step. The adapter hands it over as a 0600 file
+   * named by `BEAN_PRIOR_OUTPUT_FILE` (a `mode: "plan"` delegate can't write one itself). */
+  priorOutput?: string;
   /** The run's Stop: the adapter kills the process group and rejects. */
   signal?: AbortSignal;
 }
@@ -446,6 +450,7 @@ async function runSteps(
   const lanes = stepLanes(steps);
   const sessions = new Map<number, { cli: CliName; sessionId: string }>();
   let feedback = "";
+  let lastRaw: string | undefined; // the last committed step's raw output (`said`)
   let lastFail: string | undefined; // set while the pass's last gate decision is FAIL
   let allOk = true;
   let executed = 0;
@@ -461,6 +466,7 @@ async function runSteps(
    * so a group's members all start, in order, before any of them finishes. */
   const run = async (index: number, round: number, prior: string, fb: string): Promise<Ran> => {
     const step = steps[index]!;
+    const priorOutput = lastRaw; // read before any await: a group's members all get the pre-group value
     // freshContext: only its own instruction, the queued task and the engine contracts reach it.
     const fresh = step.kind === "delegate" && step.freshContext === true;
     if (fresh) { prior = ""; fb = ""; }
@@ -495,6 +501,7 @@ async function runSteps(
           ...(effective.timeoutMinutes ? { timeoutMinutes: effective.timeoutMinutes } : {}),
           env: todo ? { BEAN_TODO_ID: todo.id, BEAN_TODO_TEXT: todo.text } : {},
           ...(todo?.scratch ? { todoId: todo.id } : {}),
+          ...(priorOutput !== undefined ? { priorOutput } : {}),
           ...(deps.signal ? { signal: deps.signal } : {}),
         });
         exitCode = res.exitCode;
@@ -607,6 +614,7 @@ async function runSteps(
   const commit = (r: Ran): void => {
     if (r.session) sessions.set(lanes[r.index]!, r.session);
     results.push(r.result);
+    lastRaw = r.said;
     latest.delete(r.index);
     latest.set(r.index, r.result);
     deps.recordAttempt?.(r.attempt);
@@ -878,11 +886,13 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   // bolts on "Overall status / Step 1 / FAILED steps" scaffolding the step's own format forbids.
   // The `[todo: ...] ` label is scaffolding for the digest prompt's grouping, not for the reader.
   // A drain's quiet todos are left out: each suppresses only its own output.
+  // `finalStepDigest` (opt-in): the final step already formats the deliverable — no rewrite at all.
   const only = delivered.length === 1 ? delivered[0] : undefined;
   const label = only?.todo !== undefined ? `[todo: ${only.todo}] ` : "";
-  const body = unfence(only?.ok
+  const final = routine.finalStepDigest === true && delivered.length > 0 ? finalStepOutput(routine, delivered) : "";
+  const body = unfence(final || (only?.ok
     ? (label && only.output.startsWith(label) ? only.output.slice(label.length) : only.output)
-    : await composeDigest(routine, delivered, deps, timeoutMs));
+    : await composeDigest(routine, delivered, deps, timeoutMs)));
   // Done: the delivery ends with the recommended next step (re-appended to a chat brief via `footer`).
   const footer = done ? `\n\n${DONE_FOOTER}` : "";
   const digest = (attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n${body}` : body) + footer;
@@ -901,4 +911,31 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     record, digest, results: delivered, ...(covered.length ? { todoIds: covered } : {}),
     ...(done ? { footer, ending: "done" as const } : {}),
   };
+}
+
+/** One step's report without Bean's own scaffolding (todo label, `VERDICT:` lines, a trailing
+ * `ROUTE:` line, a command's exit line, an outer fence). */
+export const cleanStep = (r: StepResult): string => {
+  const label = r.todo !== undefined ? `[todo: ${r.todo}] ` : "";
+  let out = label && r.output.startsWith(label) ? r.output.slice(label.length) : r.output;
+  out = out.split("\n").filter((l) => !l.trim().startsWith("VERDICT:")).join("\n");
+  if (r.kind === "command") out = out.replace(/\n?\(exit 0\)$/, ""); // commandOutput's own suffix
+  return unfence(dropRouteLine(out.trim()).trim()).trim();
+};
+
+/** The cleaned report of the step each todo's pipeline ended on (every member, when that was a
+ * parallel group): what chat gets when the brief is skipped, and whose links the brief always carries. */
+export function finalStepOutput(routine: Routine, results: StepResult[]): string {
+  const groups = stepGroups(routine.steps);
+  const byTodo = new Map<string, StepResult[]>();
+  for (const r of results) byTodo.set(r.todo ?? "", [...(byTodo.get(r.todo ?? "") ?? []), r]);
+  const final = (rs: StepResult[]): string => {
+    const last = rs.at(-1)!;
+    const g = groups.find((x) => last.index >= x.first && last.index <= x.last);
+    const latest = new Map<number, StepResult>(); // a later round overwrites its earlier attempts
+    for (const r of rs) if (g ? r.index >= g.first && r.index <= g.last : r === last) latest.set(r.index, r);
+    return [...latest.values()].sort((x, y) => x.index - y.index).map(cleanStep).filter(Boolean).join("\n\n");
+  };
+  const parts = [...byTodo].map(([todo, rs]) => ({ todo, text: final(rs) })).filter((p) => p.text);
+  return parts.map((p) => (byTodo.size > 1 ? `## Task: ${p.todo}\n\n${p.text}` : p.text)).join("\n\n");
 }

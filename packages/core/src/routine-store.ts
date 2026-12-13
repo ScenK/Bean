@@ -113,6 +113,10 @@ export interface Routine {
    * included), whatever its sinks. Absent = false. Only the owner sets it — chat drafts outside the
    * owner's 1:1 and the routine builder never carry it. */
   feedBrain?: boolean;
+  /** Opt-in: the run's digest is the final step's cleaned output (`finalStepOutput`), never a
+   * `composeDigest` rewrite — for pipelines whose last step formats the deliverable. With
+   * `sinks.chatopsVerbatim` no model call touches it. No panel toggle; set it in the JSON. */
+  finalStepDigest?: true;
   /** Set on a chatops draft saved by a non-owner (#1254): no admin may turn it on until the owner
    * has — enabling it or saving it as the owner clears it (`ownerApproved`). Absent = false. */
   needsOwnerApproval?: boolean;
@@ -347,6 +351,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (r.todoDriven !== undefined && typeof r.todoDriven !== "boolean") return "todoDriven must be true or false";
   if (r.webSearch !== undefined && typeof r.webSearch !== "boolean") return "webSearch must be true or false";
   if (r.feedBrain !== undefined && typeof r.feedBrain !== "boolean") return "feedBrain must be true or false";
+  if (r.finalStepDigest !== undefined && r.finalStepDigest !== true) return "finalStepDigest must be true when set";
   if (r.needsOwnerApproval !== undefined && typeof r.needsOwnerApproval !== "boolean") return "needsOwnerApproval must be true or false";
   if (r.projects !== undefined && (!Array.isArray(r.projects) || r.projects.some((p) => !str(p) || !p))) {
     return "projects must be a list of folder paths";
