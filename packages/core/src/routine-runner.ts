@@ -133,6 +133,8 @@ export interface StepResult {
   chose?: string;
   /** The todo's text on a todo run — `output` then starts with the `[todo: <todo>] ` label. */
   todo?: string;
+  /** That todo's id: two todos may share text. */
+  todoId?: string;
 }
 /** `stopped`: the user stopped it mid-run — status failed, a fixed digest, and no sink gets it.
  * `footer`: code-owned text already appended to `digest` (the retro proposal line), so a chat
@@ -584,7 +586,7 @@ async function runSteps(
       result: {
         index, kind: step.kind, ok, output: labelPrefix + shown,
         ...(step.id ? { stepId: step.id } : {}), ...(cli ? { cli } : {}), ...(verdict ? { verdict } : {}),
-        ...(graph ? { round } : {}), ...(chose ? { chose } : {}), ...(todo ? { todo: todo.text } : {}),
+        ...(graph ? { round } : {}), ...(chose ? { chose } : {}), ...(todo ? { todo: todo.text, todoId: todo.id } : {}),
       },
       attempt: {
         runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok, output, startedAt,
@@ -603,7 +605,7 @@ async function runSteps(
     const at = now().toISOString();
     return {
       index, round, ok: false, output, said: output,
-      result: { index, kind: step.kind, ok: false, output: labelPrefix + output, ...(step.id ? { stepId: step.id } : {}), round, ...(todo ? { todo: todo.text } : {}) },
+      result: { index, kind: step.kind, ok: false, output: labelPrefix + output, ...(step.id ? { stepId: step.id } : {}), round, ...(todo ? { todo: todo.text, todoId: todo.id } : {}) },
       attempt: {
         runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok: false, output, startedAt: at, finishedAt: at,
         ...(todo ? { todoId: todo.id } : {}), ...(step.id ? { stepId: step.id } : {}),
@@ -752,7 +754,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     // or command step since a member queued this. Their todo text must never reach one.
     if (item.createdBy && !memberTodoEligible(routine)) {
       const why = `refused: this sprout ${MEMBER_TODO_REFUSAL}`;
-      results.push({ index: 0, kind: routine.steps[0]?.kind ?? "chat", ok: false, output: labelPrefix + why, todo: item.text });
+      results.push({ index: 0, kind: routine.steps[0]?.kind ?? "chat", ok: false, output: labelPrefix + why, todo: item.text, todoId: item.id });
       await setStatus(item.id, "failed", why);
       worst("failed");
       return;
@@ -889,10 +891,11 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   // `finalStepDigest` (opt-in): the final step already formats the deliverable — no rewrite at all.
   const only = delivered.length === 1 ? delivered[0] : undefined;
   const label = only?.todo !== undefined ? `[todo: ${only.todo}] ` : "";
-  const final = routine.finalStepDigest === true && delivered.length > 0 ? finalStepOutput(routine, delivered) : "";
-  const body = unfence(final || (only?.ok
-    ? (label && only.output.startsWith(label) ? only.output.slice(label.length) : only.output)
-    : await composeDigest(routine, delivered, deps, timeoutMs)));
+  // Already cleaned (one outer fence off), so no second unfence; empty stays empty — never a model fallback.
+  const body = routine.finalStepDigest === true && delivered.length > 0 ? finalStepOutput(routine, delivered)
+    : unfence(only?.ok
+      ? (label && only.output.startsWith(label) ? only.output.slice(label.length) : only.output)
+      : await composeDigest(routine, delivered, deps, timeoutMs));
   // Done: the delivery ends with the recommended next step (re-appended to a chat brief via `footer`).
   const footer = done ? `\n\n${DONE_FOOTER}` : "";
   const digest = (attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n${body}` : body) + footer;
@@ -927,8 +930,11 @@ export const cleanStep = (r: StepResult): string => {
  * parallel group): what chat gets when the brief is skipped, and whose links the brief always carries. */
 export function finalStepOutput(routine: Routine, results: StepResult[]): string {
   const groups = stepGroups(routine.steps);
-  const byTodo = new Map<string, StepResult[]>();
-  for (const r of results) byTodo.set(r.todo ?? "", [...(byTodo.get(r.todo ?? "") ?? []), r]);
+  const byTodo = new Map<string, StepResult[]>(); // keyed by todo id: two todos may share text
+  for (const r of results) {
+    const key = r.todoId ?? r.todo ?? "";
+    byTodo.set(key, [...(byTodo.get(key) ?? []), r]);
+  }
   const final = (rs: StepResult[]): string => {
     const last = rs.at(-1)!;
     const g = groups.find((x) => last.index >= x.first && last.index <= x.last);
@@ -936,6 +942,6 @@ export function finalStepOutput(routine: Routine, results: StepResult[]): string
     for (const r of rs) if (g ? r.index >= g.first && r.index <= g.last : r === last) latest.set(r.index, r);
     return [...latest.values()].sort((x, y) => x.index - y.index).map(cleanStep).filter(Boolean).join("\n\n");
   };
-  const parts = [...byTodo].map(([todo, rs]) => ({ todo, text: final(rs) })).filter((p) => p.text);
+  const parts = [...byTodo.values()].map((rs) => ({ todo: rs[0]!.todo ?? "", text: final(rs) })).filter((p) => p.text);
   return parts.map((p) => (byTodo.size > 1 ? `## Task: ${p.todo}\n\n${p.text}` : p.text)).join("\n\n");
 }

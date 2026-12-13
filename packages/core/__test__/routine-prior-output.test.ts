@@ -1,7 +1,7 @@
 // packages/core/__test__/routine-prior-output.test.ts
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { briefToRoutine, parseBrief, type BriefContext } from "../src/routine-brief.js";
 import { runRoutine, type CommandStepRequest, type RoutineRunnerDeps } from "../src/routine-runner.js";
@@ -92,6 +92,18 @@ describe("commandStep adapter → BEAN_PRIOR_OUTPUT_FILE", () => {
     expect(existsSync(stopped)).toBe(false);
   });
 
+  it("is an absolute path under a relative TMPDIR", async () => {
+    const { commandStep } = steps();
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = relative(process.cwd(), tmp("bean-prior-rel-"));
+    try {
+      const res = await commandStep({ command: 'echo "$BEAN_PRIOR_OUTPUT_FILE"', env: {}, priorOutput: "x" });
+      expect(res.output.trim()).toMatch(/^\/.*bean-prior-[0-9a-f-]+$/);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+    }
+  });
+
   it("keeps command-step's 16k producer cap but skips the 4k chaining cap", async () => {
     const { commandStep } = steps();
     const r = await runRoutine(routine([
@@ -136,6 +148,24 @@ describe("Routine.finalStepDigest", () => {
       todos: { claim: async () => q.shift(), setStatus: async () => {} },
     }));
     expect(r.digest).toBe("## Task: a\n\nreport a\n\n## Task: b\n\nreport b");
+  });
+
+  it("an empty final output stays empty, and an inner fence survives (no model, no second unfence)", async () => {
+    const empty = await runRoutine(routine([{ kind: "delegate", instruction: "evidence" }, { kind: "command", command: "publish" }], { finalStepDigest: true }),
+      deps({ command: cmd({}) }));
+    expect(empty.digest).toBe("");
+    const fenced = await runRoutine(routine([{ kind: "delegate", instruction: "go" }, { kind: "command", command: "publish" }], { finalStepDigest: true }),
+      deps({ command: cmd({ publish: { exitCode: 0, output: "```markdown\n```json\n{\"ac\":1}\n```\n```" } }) }));
+    expect(fenced.digest).toBe("```json\n{\"ac\":1}\n```");
+  });
+
+  it("two todos with the same text each keep their report", async () => {
+    const q: TodoItem[] = ["a", "b"].map((id, i) => ({ id, routine: "r", text: "same", status: "running", createdAt: "", order: i }));
+    const r = await runRoutine(routine([{ kind: "delegate", instruction: "go" }, { kind: "command", command: "report" }], { todoDriven: true, finalStepDigest: true }), deps({
+      command: async (req) => ({ exitCode: 0, output: `report ${req.env.BEAN_TODO_ID}` }),
+      todos: { claim: async () => q.shift(), setStatus: async () => {} },
+    }));
+    expect(r.digest).toBe("## Task: same\n\nreport a\n\n## Task: same\n\nreport b");
   });
 
   it("absent: multi-step runs still compose the digest", async () => {

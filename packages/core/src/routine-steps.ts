@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { dbFile, scratchDir } from "./config.js";
 import { runDelegate, type DelegateSpawnFn } from "./delegate.js";
 import { isValidSessionId, recordDelegateSession } from "./delegate-runs.js";
@@ -113,7 +113,8 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
     const cwd = req.projectPath ?? perTodo ?? scratchDir(dir);
     if (!req.projectPath) mkdirSync(cwd, { recursive: true });
     if (perTodo) hold?.scratch.add(perTodo);
-    const priorFile = req.priorOutput !== undefined ? join(tmpdir(), `bean-prior-${randomUUID()}`) : undefined;
+    // Absolute even under a relative TMPDIR: the command runs in another cwd.
+    const priorFile = req.priorOutput !== undefined ? resolve(tmpdir(), `bean-prior-${randomUUID()}`) : undefined;
     try {
       if (priorFile) writeFileSync(priorFile, req.priorOutput!, { mode: 0o600, flag: "wx" });
       return await runShellCommand(req.command, {
