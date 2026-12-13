@@ -14,6 +14,7 @@ const AC_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 const MEDIA_FILE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.(png|mp4)$/i;
 const FINGERPRINT = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/; // no ':' — it delimits dedupe keys
 const SHA256 = /^[0-9a-f]{64}$/;
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const REASON_MAX = 500;
 export const DEFAULT_LOOPBACK_CAP = 3;
 export const EVIDENCE_REF_FILE = "evidence-ref.json";
@@ -64,15 +65,39 @@ async function readJson(file: string): Promise<unknown> {
 
 const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === "ENOENT";
 
-/** SHA-256 of a regular, non-symlink file, streamed (recordings can be large). */
-export async function sha256File(file: string): Promise<string> {
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** The file's bytes really are a PNG (8-byte signature) or an MP4 (`ftyp` box at offset 4) —
+ * an empty or renamed file never counts as a capture. */
+const hasMediaSignature = (file: string, head: Buffer): boolean => /\.png$/i.test(file)
+  ? head.subarray(0, 8).equals(PNG_MAGIC)
+  : head.length >= 12 && head.toString("latin1", 4, 8) === "ftyp";
+
+/** SHA-256 of a regular, non-symlink media file (streamed — recordings can be large) and whether
+ * its bytes carry the PNG/MP4 signature its name claims. */
+export async function inspectMedia(file: string): Promise<{ sha256: string; signatureOk: boolean }> {
   const handle = await openRegular(file);
   try {
     const hash = createHash("sha256");
-    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
-    return hash.digest("hex");
+    let head = Buffer.alloc(0);
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      const buf = chunk as Buffer;
+      if (head.length < 12) head = Buffer.concat([head, buf.subarray(0, 12 - head.length)]);
+      hash.update(buf);
+    }
+    return { sha256: hash.digest("hex"), signatureOk: hasMediaSignature(file, head) };
   } finally {
     await handle.close();
+  }
+}
+
+/** The store itself must be a real directory: a symlinked root would point resolves and cleanup elsewhere. */
+async function checkRoot(root: string): Promise<boolean> {
+  try {
+    if ((await lstat(root)).isSymbolicLink()) throw new Error("evidence: the evidence store is a symlink");
+    return true;
+  } catch (err) {
+    if (isMissing(err)) return false;
+    throw err;
   }
 }
 
@@ -95,6 +120,7 @@ export async function allocateEvidence(root: string, now: Date = new Date()): Pr
  * a ticket, a todo, or a model. */
 export async function resolveEvidence(root: string, id: unknown): Promise<string> {
   if (!isEvidenceId(id)) throw new Error("evidence: invalid Evidence-ID");
+  await checkRoot(root);
   const dir = join(root, id);
   const st = await lstat(dir).catch((err: unknown) => {
     if (isMissing(err)) throw new Error(`evidence: no evidence for ${id}`);
@@ -155,7 +181,7 @@ export function parseManifest(raw: unknown): EvidenceManifest {
   const files = raw.files.map((f) => {
     const ok = isObject(f) && hasOnlyKeys(f, ["file", "sha256", "acs", "capturedAt"]) && isMediaFile(f.file)
       && typeof f.sha256 === "string" && SHA256.test(f.sha256) && Array.isArray(f.acs) && f.acs.every(isAcId)
-      && typeof f.capturedAt === "string" && !Number.isNaN(Date.parse(f.capturedAt));
+      && typeof f.capturedAt === "string" && ISO_UTC.test(f.capturedAt) && !Number.isNaN(Date.parse(f.capturedAt));
     if (!ok) throw new Error("evidence: manifest entry must be exactly { file (png/mp4), sha256, acs, capturedAt }");
     const entry = f as unknown as ManifestFile;
     if (seen.has(entry.file)) throw new Error(`evidence: ${entry.file} listed twice in manifest.json`);
@@ -184,7 +210,8 @@ export async function recordEvidenceFile(dir: string, file: string, acs: string[
   if (!isMediaFile(file)) throw new Error("evidence: evidence files must be .png or .mp4 with a plain name");
   if (!acs.every(isAcId)) throw new Error("evidence: invalid AC id");
   const path = join(dir, file);
-  const sha256 = await sha256File(path);
+  const { sha256, signatureOk } = await inspectMedia(path);
+  if (!signatureOk) throw new Error(`evidence: ${file} is not a valid ${file.slice(-3).toUpperCase()}`);
   await chmod(path, 0o600);
   const manifest = await readManifest(dir);
   const entry: ManifestFile = { file, sha256, acs: [...acs], capturedAt: now.toISOString() };
@@ -198,22 +225,38 @@ export async function recordEvidenceFile(dir: string, file: string, acs: string[
 export type AcStatus = "pass" | "fail" | "inconclusive";
 export type VerificationOutcome = "verified" | "defect" | "inconclusive";
 export interface AcVerdict { ac: string; status: AcStatus; file?: string; reason: string }
-export interface Verdict { evidenceId: string; outcome: VerificationOutcome; results: AcVerdict[]; validatedAt: string }
+/** `media` = the manifest files that validated (regular, hash-matching, real PNG/MP4) — the only ones the report shows. */
+export interface Verdict { evidenceId: string; outcome: VerificationOutcome; results: AcVerdict[]; media: string[]; validatedAt: string }
 
 // Untrusted verifier text: no control characters, one line, capped.
 const cleanReason = (s: string): string => s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, REASON_MAX);
 const cell = (s: string): string => s.trim().replace(/^`(.*)`$/, "$1").trim();
 
-/** Validates raw verifier output — one `AC-id | PASS|FAIL|INCONCLUSIVE | evidence-file | reason`
- * line per AC (markdown table pipes and backticks tolerated; other lines ignored) — against
- * acs.json and manifest.json in `dir`. Every AC needs exactly one well-formed line, and a PASS or
- * FAIL must cite a manifest-listed file for that AC that is still a regular, non-symlink file with
- * the recorded hash; anything else is downgraded to `inconclusive`. Outcome: any valid FAIL →
- * `defect`, else any inconclusive → `inconclusive`, else `verified`. */
+/** Validates raw verifier output — exactly one `AC-id | PASS|FAIL|INCONCLUSIVE | evidence-file | reason`
+ * line per AC, all four fields filled (`-` as the file of an INCONCLUSIVE; markdown table pipes and
+ * backticks tolerated; other lines ignored) — against acs.json and manifest.json in `dir`. A PASS or
+ * FAIL must cite a manifest-listed file captured for that AC that is still a regular, non-symlink
+ * PNG/MP4 with the recorded hash; anything else is downgraded to `inconclusive`. Outcome: any
+ * inconclusive AC → `inconclusive` (incomplete output never triggers an automatic repair), else any
+ * FAIL → `defect`, else `verified`. An invalid manifest makes every PASS/FAIL inconclusive. */
 export async function validateVerdict(dir: string, raw: string, now: Date = new Date()): Promise<Verdict> {
   const acs = parseAcs(await readJson(join(dir, "acs.json")));
-  const manifest = await readManifest(dir);
-  if (manifest.evidenceId !== basename(dir)) throw new Error("evidence: manifest.json belongs to another Evidence-ID");
+  const evidenceId = basename(dir);
+  let files: ManifestFile[] = [];
+  let manifestProblem = "";
+  try {
+    const manifest = await readManifest(dir);
+    if (manifest.evidenceId !== evidenceId) throw new Error("evidence: manifest.json belongs to another Evidence-ID");
+    files = manifest.files;
+  } catch (err) {
+    manifestProblem = `manifest.json is invalid (${(err as Error).message.replace(/^evidence: /, "")})`;
+  }
+  const valid = new Map<string, ManifestFile>();
+  for (const f of files) {
+    const seen = await inspectMedia(join(dir, f.file)).catch(() => null);
+    if (seen?.signatureOk && seen.sha256 === f.sha256) valid.set(f.file, f);
+  }
+  const listed = new Set(files.map((f) => f.file));
   const known = new Set(acs.map((a) => a.id));
   const lines = new Map<string, string[][]>();
   for (const line of raw.split(/\r?\n/)) {
@@ -221,7 +264,6 @@ export async function validateVerdict(dir: string, raw: string, now: Date = new 
     const ac = cells[0] ?? "";
     if (known.has(ac)) lines.set(ac, [...(lines.get(ac) ?? []), cells]);
   }
-  const byFile = new Map(manifest.files.map((f) => [f.file, f]));
   const results: AcVerdict[] = [];
   for (const { id } of acs) {
     const found = lines.get(id) ?? [];
@@ -229,20 +271,20 @@ export async function validateVerdict(dir: string, raw: string, now: Date = new 
     const cells = found[0];
     if (!cells) { results.push(inconclusive("no verdict line")); continue; }
     if (found.length > 1) { results.push(inconclusive("duplicate verdict lines")); continue; }
-    const [, status = "", file = "", ...rest] = cells;
-    const reason = cleanReason(rest.join(" | "));
-    if (cells.length < 4 || !["PASS", "FAIL", "INCONCLUSIVE"].includes(status)) { results.push(inconclusive("malformed verdict line")); continue; }
-    if (status === "INCONCLUSIVE") { results.push(inconclusive(reason || "verifier was inconclusive", isMediaFile(file) ? file : undefined)); continue; }
-    const entry = byFile.get(file);
-    if (!isMediaFile(file) || !entry) { results.push(inconclusive(`${status} cites no manifest-listed evidence`)); continue; }
+    const [, status = "", file = "", rawReason = ""] = cells;
+    const reason = cleanReason(rawReason);
+    if (cells.length !== 4 || !file || !reason || !["PASS", "FAIL", "INCONCLUSIVE"].includes(status)) { results.push(inconclusive("malformed verdict line")); continue; }
+    if (status === "INCONCLUSIVE") { results.push(inconclusive(reason, valid.has(file) ? file : undefined)); continue; }
+    if (manifestProblem) { results.push(inconclusive(manifestProblem)); continue; }
+    if (!listed.has(file)) { results.push(inconclusive(`${status} cites no manifest-listed evidence`)); continue; }
+    const entry = valid.get(file);
+    if (!entry) { results.push(inconclusive(`${status} cites evidence that is missing, not a real PNG/MP4 file, or changed`)); continue; }
     if (!entry.acs.includes(id)) { results.push(inconclusive(`${status} cites evidence not captured for ${id}`, file)); continue; }
-    const hash = await sha256File(join(dir, file)).catch(() => null);
-    if (hash !== entry.sha256) { results.push(inconclusive(`${status} cites evidence that is missing, not a regular file, or changed`, file)); continue; }
     results.push({ ac: id, status: status === "PASS" ? "pass" : "fail", file, reason });
   }
-  const outcome: VerificationOutcome = results.some((r) => r.status === "fail") ? "defect"
-    : results.some((r) => r.status === "inconclusive") ? "inconclusive" : "verified";
-  return { evidenceId: manifest.evidenceId, outcome, results, validatedAt: now.toISOString() };
+  const outcome: VerificationOutcome = results.some((r) => r.status === "inconclusive") ? "inconclusive"
+    : results.some((r) => r.status === "fail") ? "defect" : "verified";
+  return { evidenceId, outcome, results, media: [...valid.keys()], validatedAt: now.toISOString() };
 }
 
 /** Validates the verifier output, then writes verdict.json and report.html into `dir`. */
@@ -261,17 +303,18 @@ export const escapeHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => HT
 export const REPORT_CSP = "default-src 'none'; img-src 'self' file:; media-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 
 /** A self-contained static page: every value escaped, no scripts or remote resources, media only
- * via relative `./` links to manifest-listed PNG/MP4 names. */
+ * via relative `./` links to the files the validator accepted (`verdict.media`). */
 export function renderEvidenceReport(acs: AcceptanceCriterion[], manifest: EvidenceManifest, verdict: Verdict): string {
+  const allowed = new Set(verdict.media.filter(isMediaFile));
   const href = (file: string): string => `./${encodeURIComponent(file)}`;
-  const media = (file: string): string => !isMediaFile(file) ? ""
+  const media = (file: string): string => !allowed.has(file) ? ""
     : /\.mp4$/i.test(file) ? `<video controls preload="metadata" src="${escapeHtml(href(file))}"></video>`
     : `<a href="${escapeHtml(href(file))}"><img src="${escapeHtml(href(file))}" alt="${escapeHtml(file)}"></a>`;
   const textOf = new Map(acs.map((a) => [a.id, a.text]));
   const rows = verdict.results.map((r) => `<tr class="${escapeHtml(r.status)}"><td>${escapeHtml(r.ac)}</td><td>${escapeHtml(textOf.get(r.ac) ?? "")}</td>`
     + `<td>${escapeHtml(r.status.toUpperCase())}</td><td>${escapeHtml(r.reason)}</td>`
-    + `<td>${r.file && isMediaFile(r.file) ? `<a href="${escapeHtml(href(r.file))}">${escapeHtml(r.file)}</a>` : ""}</td></tr>`).join("\n");
-  const gallery = manifest.files.filter((f) => isMediaFile(f.file)).map((f) => `<figure>${media(f.file)}<figcaption>${escapeHtml(f.file)} · ${escapeHtml(f.acs.join(", "))}`
+    + `<td>${r.file && allowed.has(r.file) ? `<a href="${escapeHtml(href(r.file))}">${escapeHtml(r.file)}</a>` : ""}</td></tr>`).join("\n");
+  const gallery = manifest.files.filter((f) => allowed.has(f.file)).map((f) => `<figure>${media(f.file)}<figcaption>${escapeHtml(f.file)} · ${escapeHtml(f.acs.join(", "))}`
     + ` · ${escapeHtml(f.capturedAt)} · sha256 ${escapeHtml(f.sha256.slice(0, 12))}</figcaption></figure>`).join("\n");
   return `<!doctype html>
 <html lang="en">
@@ -307,7 +350,8 @@ export async function writeEvidenceReport(dir: string): Promise<string> {
   const acs = parseAcs(await readJson(join(dir, "acs.json")));
   const verdict = await readJson(join(dir, "verdict.json")) as Verdict;
   const file = join(dir, "report.html");
-  await writePrivate(file, renderEvidenceReport(acs, await readManifest(dir), verdict));
+  const manifest = await readManifest(dir).catch((): EvidenceManifest => ({ evidenceId: basename(dir), files: [] }));
+  await writePrivate(file, renderEvidenceReport(acs, manifest, verdict));
   return file;
 }
 
@@ -361,33 +405,38 @@ export async function loadEpicLedger(root: string, key: EpicKey): Promise<EpicLe
   }
 }
 
-/** Load → mutate → save under a cross-process lock, so parallel sprout workers can't both take
- * the last round under the cap or drop each other's defect records. */
-async function updateEpicLedger<T>(root: string, key: EpicKey, fn: (ledger: EpicLedger) => T): Promise<T> {
+// One lock for every ledger and for pruning: a defect can't be pinned between prune's pin snapshot and its delete.
+const storeLock = (root: string): string => join(epicsDir(root), "store");
+
+/** Load → mutate → save under the store's cross-process lock, so parallel sprout workers can't both
+ * take the last round under the cap or drop each other's defect records. */
+async function updateEpicLedger<T>(root: string, key: EpicKey, fn: (ledger: EpicLedger) => T | Promise<T>): Promise<T> {
   const file = epicLedgerFile(root, key);
   await ensurePrivateDir(root);
   await ensurePrivateDir(epicsDir(root));
-  return withFileLock(file, async () => {
+  return withFileLock(storeLock(root), async () => {
     const ledger = await loadEpicLedger(root, key);
-    const out = fn(ledger);
+    const out = await fn(ledger);
     await writePrivate(file, JSON.stringify(ledger, null, 2) + "\n");
     return out;
   });
 }
 
 export type RoundStart =
-  | { status: "started" | "resumed"; round: number; cap: number }
+  | { status: "started" | "resumed" | "completed"; round: number; cap: number }
   | { status: "capped"; rounds: number; cap: number };
 
-/** Claims the automatic repair round for `fingerprint`. A retry of the same fingerprint resumes its
- * round (counted once); a new fingerprint takes a new round only while fewer than `cap` rounds were
- * used — rounds are never reset by new SHAs. */
-export function beginLoopbackRound(root: string, key: EpicKey, fingerprint: string, opts: { cap?: number; now?: Date } = {}): Promise<RoundStart> {
+/** Claims the automatic repair round for `fingerprint`. A retry of an unfinished round resumes it
+ * (counted once); a completed round is terminal (`completed` — nothing more to file); a new
+ * fingerprint takes a new round only while fewer than `cap` rounds were used — rounds are never
+ * reset by new SHAs. */
+export async function beginLoopbackRound(root: string, key: EpicKey, fingerprint: string, opts: { cap?: number; now?: Date } = {}): Promise<RoundStart> {
   checkFingerprint(fingerprint);
   const cap = opts.cap ?? DEFAULT_LOOPBACK_CAP;
+  if (!Number.isInteger(cap) || cap < 0) throw new Error("evidence: cap must be a non-negative integer");
   return updateEpicLedger(root, key, (ledger): RoundStart => {
     const existing = ledger.rounds.find((r) => r.fingerprint === fingerprint);
-    if (existing) return { status: "resumed", round: existing.round, cap };
+    if (existing) return { status: existing.completedAt ? "completed" : "resumed", round: existing.round, cap };
     if (ledger.rounds.length >= cap) return { status: "capped", rounds: ledger.rounds.length, cap };
     const round = ledger.rounds.length + 1;
     ledger.rounds.push({ round, fingerprint, startedAt: (opts.now ?? new Date()).toISOString() });
@@ -403,12 +452,13 @@ export function completeLoopbackRound(root: string, key: EpicKey, fingerprint: s
   });
 }
 
-/** Records a filed (or found-on-retry) defect under its round and pins its Evidence-ID against
- * cleanup. Idempotent: a known key keeps its record (a later `ref` fills a missing one). */
+/** Records a filed (or found-on-retry) defect under its unfinished round and pins its Evidence-ID
+ * against cleanup (the evidence must still exist). Idempotent: a known key keeps its record (a later
+ * `ref` fills a missing one). */
 export function recordDefect(root: string, key: EpicKey, d: { ac: string; fingerprint: string; evidenceId: string; ref?: string }): Promise<{ key: string; created: boolean }> {
   const dk = dedupeKey(key, d.ac, d.fingerprint);
   if (!isEvidenceId(d.evidenceId)) throw new Error("evidence: invalid Evidence-ID");
-  return updateEpicLedger(root, key, (ledger) => {
+  return updateEpicLedger(root, key, async (ledger) => {
     const known = ledger.defects[dk];
     if (known) {
       if (d.ref && !known.ref) known.ref = d.ref;
@@ -416,6 +466,8 @@ export function recordDefect(root: string, key: EpicKey, d: { ac: string; finger
     }
     const round = ledger.rounds.find((r) => r.fingerprint === d.fingerprint);
     if (!round) throw new Error(`evidence: begin a loopback round for ${d.fingerprint} before recording defects`);
+    if (round.completedAt) throw new Error(`evidence: loopback round ${round.round} is already completed`);
+    await resolveEvidence(root, d.evidenceId);
     ledger.defects[dk] = { ac: d.ac, fingerprint: d.fingerprint, evidenceId: d.evidenceId, round: round.round, state: "open", ...(d.ref ? { ref: d.ref } : {}) };
     return { key: dk, created: true };
   });
@@ -458,23 +510,27 @@ export async function pinnedEvidenceIds(root: string): Promise<Set<string>> {
 }
 
 /** Deletes evidence dirs last modified more than `maxAgeMs` ago, skipping open-defect pins,
- * symlinks and anything that isn't an Evidence-ID dir. Returns the removed ids. */
+ * symlinks and anything that isn't an Evidence-ID dir. Pins are read and doomed dirs moved aside
+ * (a fast rename to `.trash-<id>`) under the ledger lock; the slow delete happens after it, and
+ * also sweeps trash a crashed prune left. Returns the removed ids. */
 export async function pruneEvidence(root: string, maxAgeMs: number, now: Date = new Date()): Promise<string[]> {
-  const pinned = await pinnedEvidenceIds(root);
-  let entries: string[];
-  try {
-    entries = await readdir(root);
-  } catch (err) {
-    if (isMissing(err)) return [];
-    throw err;
-  }
-  const removed: string[] = [];
-  for (const id of entries) {
-    if (!isEvidenceId(id) || pinned.has(id)) continue;
-    const st = await lstat(join(root, id));
-    if (st.isSymbolicLink() || !st.isDirectory() || now.getTime() - st.mtimeMs <= maxAgeMs) continue;
-    await rm(join(root, id), { recursive: true, force: true });
-    removed.push(id);
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) throw new Error("evidence: maxAgeMs must be a non-negative number");
+  if (!(await checkRoot(root))) return [];
+  await ensurePrivateDir(epicsDir(root));
+  const removed = await withFileLock(storeLock(root), async () => {
+    const pinned = await pinnedEvidenceIds(root);
+    const doomed: string[] = [];
+    for (const id of await readdir(root)) {
+      if (!isEvidenceId(id) || pinned.has(id)) continue;
+      const st = await lstat(join(root, id));
+      if (st.isSymbolicLink() || !st.isDirectory() || now.getTime() - st.mtimeMs <= maxAgeMs) continue;
+      await rename(join(root, id), join(root, `.trash-${id}`));
+      doomed.push(id);
+    }
+    return doomed;
+  });
+  for (const name of await readdir(root)) {
+    if (name.startsWith(".trash-")) await rm(join(root, name), { recursive: true, force: true });
   }
   return removed;
 }

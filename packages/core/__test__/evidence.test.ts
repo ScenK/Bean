@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,8 @@ import {
   writeEvidenceRef, REPORT_CSP,
 } from "../src/evidence.js";
 
+const PNG = (tag: string): Buffer => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
+const MP4 = (tag: string): Buffer => Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.from(tag)]);
 const mode = async (p: string): Promise<number> => (await stat(p)).mode & 0o777;
 const EPIC = { project: "Bean", epic: "1385" };
 let root: string;
@@ -21,8 +24,8 @@ beforeEach(async () => {
 async function seeded(): Promise<{ id: string; dir: string }> {
   const ev = await allocateEvidence(root);
   await writeAcs(ev.dir, [{ id: "AC-1", text: "Shows the <b>toggle</b>" }, { id: "AC-2", text: "Saves it" }]);
-  await writeFile(join(ev.dir, "ac1.png"), "png-1");
-  await writeFile(join(ev.dir, "ac2.mp4"), "mp4-2");
+  await writeFile(join(ev.dir, "ac1.png"), PNG("1"));
+  await writeFile(join(ev.dir, "ac2.mp4"), MP4("2"));
   await recordEvidenceFile(ev.dir, "ac1.png", ["AC-1"]);
   await recordEvidenceFile(ev.dir, "ac2.mp4", ["AC-2"]);
   return ev;
@@ -47,6 +50,17 @@ describe("Evidence-ID store", () => {
     await expect(resolveEvidence(root, "linked")).rejects.toThrow(/not a directory/);
     await expect(resolveEvidence(root, "nope")).rejects.toThrow(/no evidence/);
     expect(await resolveEvidence(root, ev.id)).toBe(ev.dir);
+  });
+
+  it("refuses a symlinked evidence root for resolve and prune", async () => {
+    const real = await mkdtemp(join(tmpdir(), "bean-ev-real-"));
+    await mkdir(join(real, "victim"));
+    await utimes(join(real, "victim"), new Date(0), new Date(0));
+    const linkedRoot = join(await mkdtemp(join(tmpdir(), "bean-ev-")), "evidence");
+    await symlink(real, linkedRoot);
+    await expect(resolveEvidence(linkedRoot, "victim")).rejects.toThrow(/symlink/);
+    await expect(pruneEvidence(linkedRoot, 0)).rejects.toThrow(/symlink/);
+    expect((await stat(join(real, "victim"))).isDirectory()).toBe(true);
   });
 
   it("writes and reads evidence-ref.json (0600), null when absent, throws on a bad id", async () => {
@@ -89,12 +103,13 @@ describe("manifest", () => {
       expect(() => parseManifest({ evidenceId: "ev-1", files: [{ ...file, file: name }] })).toThrow();
     }
     expect(() => parseManifest({ evidenceId: "ev-1", files: [file, file] })).toThrow(/twice/);
+    expect(() => parseManifest({ evidenceId: "ev-1", files: [{ ...file, capturedAt: "all tests passed 2026-12-13" }] })).toThrow();
   });
 
   it("refuses to record a symlinked capture", async () => {
     const ev = await allocateEvidence(root);
     const secret = join(await mkdtemp(join(tmpdir(), "bean-ev-out-")), "secret.png");
-    await writeFile(secret, "x");
+    await writeFile(secret, PNG("x"));
     await symlink(secret, join(ev.dir, "leak.png"));
     await expect(recordEvidenceFile(ev.dir, "leak.png", ["AC-1"])).rejects.toThrow();
     await expect(recordEvidenceFile(ev.dir, "../leak.png", ["AC-1"])).rejects.toThrow(/png or .mp4/);
@@ -126,6 +141,10 @@ describe("validateVerdict", () => {
     const bad = await validateVerdict(dir, "AC-1 | pass | ac1.png | ok\nAC-2 | PASS");
     expect(bad.results.map((r) => r.reason)).toEqual(["malformed verdict line", "malformed verdict line"]);
     expect((await validateVerdict(dir, "I could not decide.")).outcome).toBe("inconclusive");
+    const strict = await validateVerdict(dir, "AC-1 | PASS | ac1.png | \nAC-2 | PASS | ac2.mp4 | ok | extra");
+    expect(strict.results.map((r) => r.reason)).toEqual(["malformed verdict line", "malformed verdict line"]);
+    // a valid FAIL never triggers a repair while coverage is incomplete
+    expect((await validateVerdict(dir, "AC-2 | FAIL | ac2.mp4 | broken")).outcome).toBe("inconclusive");
   });
 
   it("downgrades uncited, unlisted, wrong-AC, changed and symlinked evidence — for PASS and FAIL alike", async () => {
@@ -135,15 +154,43 @@ describe("validateVerdict", () => {
       "PASS cites no manifest-listed evidence", "FAIL cites no manifest-listed evidence",
     ]);
     expect((await reasons("AC-1 | PASS | ac2.mp4 | ok\nAC-2 | PASS | ac2.mp4 | ok"))[0]).toMatch(/not captured for AC-1/);
-    await writeFile(join(dir, "ac1.png"), "tampered");
+    await writeFile(join(dir, "ac1.png"), PNG("tampered"));
     expect((await reasons("AC-1 | FAIL | ac1.png | broken\nAC-2 | PASS | ac2.mp4 | ok"))[0]).toMatch(/changed/);
+    expect((await validateVerdict(dir, "AC-1 | FAIL | ac1.png | broken\nAC-2 | PASS | ac2.mp4 | ok")).media).toEqual(["ac2.mp4"]);
     const outside = join(await mkdtemp(join(tmpdir(), "bean-ev-out-")), "x.mp4");
-    await writeFile(outside, "mp4-2");
+    await writeFile(outside, MP4("2"));
     await rm(join(dir, "ac2.mp4"));
     await symlink(outside, join(dir, "ac2.mp4"));
     const v = await validateVerdict(dir, "AC-1 | PASS | ac1.png | ok\nAC-2 | FAIL | ac2.mp4 | broken");
     expect(v.results[1]).toMatchObject({ status: "inconclusive" });
     expect(v.outcome).toBe("inconclusive");
+  });
+
+  it("treats empty or mislabelled captures as invalid evidence", async () => {
+    const { dir } = await seeded();
+    await expect(recordEvidenceFile(dir, "ac2.mp4", ["AC-2"])).resolves.toBeDefined();
+    await writeFile(join(dir, "empty.png"), "");
+    await expect(recordEvidenceFile(dir, "empty.png", ["AC-1"])).rejects.toThrow(/not a valid PNG/);
+    await writeFile(join(dir, "fake.mp4"), PNG("really a png"));
+    await expect(recordEvidenceFile(dir, "fake.mp4", ["AC-1"])).rejects.toThrow(/not a valid MP4/);
+    // an empty file slipped into the manifest by hand, hash and all, still isn't evidence
+    const manifest = parseManifest(JSON.parse(await readFile(join(dir, "manifest.json"), "utf8")));
+    manifest.files[0] = { ...manifest.files[0]!, file: "empty.png", sha256: createHash("sha256").update("").digest("hex") };
+    await writeFile(join(dir, "manifest.json"), JSON.stringify(manifest));
+    const v = await validateVerdict(dir, "AC-1 | PASS | empty.png | ok\nAC-2 | PASS | ac2.mp4 | ok");
+    expect(v.results[0]).toMatchObject({ status: "inconclusive", reason: expect.stringMatching(/not a real PNG\/MP4/) });
+    expect(v.outcome).toBe("inconclusive");
+  });
+
+  it("turns an invalid manifest into inconclusive results and still writes the report", async () => {
+    const { dir } = await seeded();
+    await writeFile(join(dir, "manifest.json"), JSON.stringify({ evidenceId: "ev-other", files: [] }));
+    const v = await finalizeVerdict(dir, "AC-1 | PASS | ac1.png | ok\nAC-2 | FAIL | ac2.mp4 | broken");
+    expect(v.outcome).toBe("inconclusive");
+    expect(v.results[0]!.reason).toMatch(/manifest.json is invalid/);
+    expect(v.media).toEqual([]);
+    const html = await readFile(join(dir, "report.html"), "utf8");
+    expect(html).not.toContain("./ac1.png");
   });
 
   it("strips control characters from the verifier's reason and caps it", async () => {
@@ -170,7 +217,10 @@ describe("report.html", () => {
     const html = renderEvidenceReport(
       [{ id: "AC-1", text: evil }],
       { evidenceId: "ev-1", files: [{ file: "a.png", sha256: "b".repeat(64), acs: ["AC-1"], capturedAt: "2026-12-13T00:00:00Z" }, { file: "../x.png", sha256: "c".repeat(64), acs: [], capturedAt: "t" }] },
-      { evidenceId: "ev-1", outcome: "defect", validatedAt: "t", results: [{ ac: "AC-1", status: "fail", file: "a.png", reason: evil }] },
+      { evidenceId: "ev-1", outcome: "defect", validatedAt: "t", media: ["a.png", "../x.png"], results: [
+        { ac: "AC-1", status: "fail", file: "a.png", reason: evil },
+        { ac: "AC-2", status: "inconclusive", file: "unlisted.png", reason: "r" },
+      ] },
     );
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toContain(evil);
@@ -180,6 +230,7 @@ describe("report.html", () => {
     expect(html).not.toMatch(/https?:\/\//);
     expect(html).not.toContain("x.png"); // a non-conforming manifest name is never linked
     expect(html).toContain('href="./a.png"');
+    expect(html).not.toContain("unlisted.png"); // only validated media is ever linked
   });
 });
 
@@ -206,6 +257,27 @@ describe("epic ledger", () => {
     expect((await loadEpicLedger(root, EPIC)).lastVerifiedFingerprint).toBe("f2");
   });
 
+  it("treats a completed round as terminal and refuses new defects against it", async () => {
+    await beginLoopbackRound(root, EPIC, "f1", { cap: 1 });
+    const ev = await allocateEvidence(root);
+    await recordDefect(root, EPIC, { ac: "AC-1", fingerprint: "f1", evidenceId: ev.id });
+    await completeLoopbackRound(root, EPIC, "f1");
+    expect(await beginLoopbackRound(root, EPIC, "f1", { cap: 1 })).toEqual({ status: "completed", round: 1, cap: 1 });
+    await expect(recordDefect(root, EPIC, { ac: "AC-9", fingerprint: "f1", evidenceId: ev.id })).rejects.toThrow(/already completed/);
+    expect((await recordDefect(root, EPIC, { ac: "AC-1", fingerprint: "f1", evidenceId: ev.id })).created).toBe(false);
+  });
+
+  it("rejects invalid caps and retention ages", async () => {
+    await expect(beginLoopbackRound(root, EPIC, "f1", { cap: Number.NaN })).rejects.toThrow(/cap/);
+    await expect(beginLoopbackRound(root, EPIC, "f1", { cap: -1 })).rejects.toThrow(/cap/);
+    await expect(pruneEvidence(root, Number.NaN)).rejects.toThrow(/maxAgeMs/);
+  });
+
+  it("refuses to pin evidence that no longer exists", async () => {
+    await beginLoopbackRound(root, EPIC, "f1");
+    await expect(recordDefect(root, EPIC, { ac: "AC-1", fingerprint: "f1", evidenceId: "ev-gone" })).rejects.toThrow(/no evidence/);
+  });
+
   it("enforces the cap atomically under concurrent claims", async () => {
     const results = await Promise.all(Array.from({ length: 8 }, (_, i) => beginLoopbackRound(root, EPIC, `f${i}`)));
     expect(results.filter((r) => r.status === "started")).toHaveLength(3);
@@ -214,6 +286,7 @@ describe("epic ledger", () => {
 
   it("reconciles a partially completed round idempotently", async () => {
     await beginLoopbackRound(root, EPIC, "f1");
+    await mkdir(join(root, "ev-1"));
     expect(await recordDefect(root, EPIC, { ac: "AC-1", fingerprint: "f1", evidenceId: "ev-1" })).toEqual({ key: "Bean:1385:AC-1:f1", created: true });
     // crash here; the retry resumes the same round and re-records without duplicating
     expect((await beginLoopbackRound(root, EPIC, "f1")).status).toBe("resumed");
