@@ -272,7 +272,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       gapMarker,
       latestUserImages: req.images,
       documents,
-      skills: enabled,
+      // A skill turn IS the run: offering propose_run again makes the model re-propose it forever.
+      skills: req.source === "skill" ? enabled.filter((s) => s.target !== "chat") : enabled,
       projects,
       persona,
       memories,

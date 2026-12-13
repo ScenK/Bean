@@ -93,6 +93,9 @@ test("propose_run offers only chat-target skills, for every client (#1177)", asy
   skills = [{ name: "summarize", description: "s", body: "BODY", target: "chat" }];
   await handler({ history: [], message: "summarize it" }, 7, "m1");
   expect(toolNames).toContain("propose_run");
+  // A confirmed skill run's own turn never re-offers it, or the model loops on cards.
+  await handler({ history: [], message: "BODY", source: "skill" }, 7, "m1");
+  expect(toolNames).not.toContain("propose_run");
 });
 
 test("chat handler rejects bad images in main before converse runs (#733)", async () => {
