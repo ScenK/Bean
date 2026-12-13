@@ -134,6 +134,41 @@ export function applyDelegateEventToItems(
 /** A continuation's card again, after its resume was refused: same instruction, a fresh session. */
 const retryProposal = ({ continue: _c, followUp: _f, ...p }: ProposedDelegate): ProposedDelegate => p;
 
+/** The card that offers Run again / Start again (#1376), if any: the chat's latest delegate card —
+ * card-started or a follow-up resumed on its grant — when it ended without success, and no Bean turn
+ * is in flight or queued (`busy` covers that run's outcome turn), so a retry can't race a follow-up. */
+export function runAgainCardId(items: readonly ChatItem[], busy: boolean): string | undefined {
+  if (busy) return undefined;
+  const card = items.findLast((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate");
+  return card && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
+}
+
+/** Run again: a new pending card after the settled one, prefilled with what it last ran (Start saved
+ * the prompt, project, CLI and model on its proposal, effort on the item; a follow-up's card has its
+ * own instruction and prompt) — always a fresh session. The old card is untouched. */
+export function runAgainItems(items: ChatItem[], id: string, newCardId: string, lead: ChatItem): ChatItem[] {
+  const old = items.find((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id);
+  if (!old) return items;
+  const next = addDelegateProposal([...items, lead], retryProposal(old.proposal), newCardId);
+  return old.effort ? next.map((it) => (it.id === newCardId ? { ...it, effort: old.effort } : it)) : next;
+}
+
+/** Start commits what the run used onto its card, so the card, a restore and Run again all show it. */
+export function commitDelegateStart(
+  items: ChatItem[], id: string, prompt: string, choice: { projectPath: string; model?: string; effort?: string; cli?: CliName },
+): ChatItem[] {
+  const { projectPath, model, effort, cli } = choice;
+  return items.map((it) => {
+    if (it.kind !== "delegate" || it.id !== id) return it;
+    const { model: _m, cli: _c, ...proposal } = it.proposal;
+    const { effort: _e, ...rest } = it;
+    return {
+      ...rest, ...(effort ? { effort } : {}),
+      proposal: { ...proposal, projectPath, composedPrompt: prompt, ...(cli ? { cli } : {}), ...(model ? { model } : {}) },
+    };
+  });
+}
+
 /** A settled run's outcome turn, so Bean judges how the task stands from the agent's own report before
  * it continues it — done, failed or cancelled (#1113, #1131). Undefined for any other event. */
 function delegateLoopback(instruction: string, e: DelegateEvent): QueuedSend | undefined {
@@ -1527,13 +1562,22 @@ export function ChatSession({
       void window.bean.setModelMemory(`effort:${skillName}`, effort);
       setLastUsedEfforts((prev) => ({ ...prev, [skillName]: effort }));
     }
-    // The card shows (and a restore keeps) the project the run committed to. itemsRef too: the
+    // The card shows (and a restore keeps) what the run committed to. itemsRef too: the
     // start's task-id attach reads it after its await, possibly before the next render.
-    const commit = (items: ChatItem[]): ChatItem[] =>
-      items.map((it) => (it.kind === "delegate" && it.id === id ? { ...it, proposal: { ...it.proposal, projectPath } } : it));
+    const commit = (items: ChatItem[]): ChatItem[] => commitDelegateStart(items, id, editedPrompt, choice);
     itemsRef.current = commit(itemsRef.current);
     setItems(commit);
     return startDelegate(id, projectPath, editedPrompt, item.proposal.instruction, model, skillName, cli, effort);
+  };
+
+  const runDelegateAgain = (id: string): void => {
+    if (continuedTo(itemsRef.current) || runAgainCardId(itemsRef.current, busyRef.current) !== id) return;
+    const newCardId = newId();
+    // No converse() turn here, so the card gets the neutral lead-in a bare proposal gets (#978).
+    const lead: ChatItem = { kind: "reply", id: newId(), text: CARD_LEAD, at: new Date().toISOString() };
+    itemsRef.current = runAgainItems(itemsRef.current, id, newCardId, lead);
+    setItems(itemsRef.current);
+    setAutoFocusDelegateId(newCardId);
   };
 
   // `/` terminal skill: adds a pending delegate card at the destination its menu caption named; the
@@ -2249,6 +2293,8 @@ export function ChatSession({
         onDelegateDismiss={dismissDelegate}
         onDelegateCancelTask={cancelDelegateTask}
         grantCardId={grant?.card}
+        runAgainCardId={continuedTo(items) ? undefined : runAgainCardId(items, busy)}
+        onDelegateRunAgain={runDelegateAgain}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
         onUnlink={() => setLinkedNote(undefined)}

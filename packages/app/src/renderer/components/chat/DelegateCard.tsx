@@ -48,6 +48,7 @@ export function DelegateCard({
   browser,
   granted,
   onContinueLive,
+  onRunAgain,
   lastUsedModel,
   lastUsedEffort,
   autoFocus,
@@ -73,6 +74,8 @@ export function DelegateCard({
   granted?: boolean;
   /** Set only when Continue live is offered (eligible receipt, CLI enabled, no live session). */
   onContinueLive?: () => void;
+  /** Set only on the card offering Run again (Start again when it never ran) — ChatSession's runAgainCardId. */
+  onRunAgain?: () => void;
   /** The skill's remembered model — a default only, so a late read never overwrites a pick. */
   lastUsedModel?: string;
   /** The skill's remembered effort — a default only, so a late read never overwrites a pick. */
@@ -86,9 +89,11 @@ export function DelegateCard({
   const [showDetail, setShowDetail] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const pending = item.state === "pending";
-  const [modelChoice, setModelChoice] = useState<string | undefined>(undefined);
-  const [effortChoice, setEffortChoice] = useState<string | undefined>(undefined);
-  const [cliChoice, setCliChoice] = useState<CliName | undefined>(undefined);
+  // Seeded from what the card saved (Bean's ask, or a Run again's last run); the resolvers below drop
+  // a saved choice the enabled CLIs/models no longer offer, as they do for a remembered one.
+  const [modelChoice, setModelChoice] = useState<string | undefined>(item.proposal.model);
+  const [effortChoice, setEffortChoice] = useState<string | undefined>(item.effort);
+  const [cliChoice, setCliChoice] = useState<CliName | undefined>(item.proposal.cli);
   const [projectPath, setProjectPath] = useState(item.proposal.projectPath);
   const startRef = useRef<HTMLButtonElement>(null);
   const models = modelOptions ?? [];
@@ -97,8 +102,8 @@ export function DelegateCard({
   // picks from Settings + the remembered model; then a model that CLI offers (pickModel keeps the
   // pick/remembered model only while the CLI offers it). Sent as-is, so the chip never lies.
   const preferred = clis.includes(delegateCli as CliName) ? delegateCli as CliName : clis[0];
-  const cli = cliChoice ?? resolveCliModelSelection(models, clis, {
-    ...(preferred ? { cli: preferred } : {}), ...(lastUsedModel ? { lastUsed: lastUsedModel } : {}),
+  const cli = (cliChoice && clis.includes(cliChoice) ? cliChoice : undefined) ?? resolveCliModelSelection(models, clis, {
+    ...(preferred ? { cli: preferred } : {}), ...(modelChoice ?? lastUsedModel ? { lastUsed: modelChoice ?? lastUsedModel } : {}),
   })?.cli;
   const cliModels = cli ? models.filter((m) => m.availableOn.includes(cli)) : [];
   const pickedModel = cli ? pickModel(models, cli, modelChoice, lastUsedModel) : undefined;
@@ -138,6 +143,12 @@ export function DelegateCard({
     </>
   ) : null;
 
+  const runAgain = onRunAgain ? (
+    <button type="button" class="bean-btn bean-btn--ghost" onClick={onRunAgain}>
+      {item.state === "expired" ? "Start again" : "Run again"}
+    </button>
+  ) : null;
+
   // A follow-up resumed with no card (the user's, or Bean's own): what it was asked, how long, Stop — nothing to confirm.
   if (item.continued) {
     return (
@@ -157,6 +168,7 @@ export function DelegateCard({
             {running || starting ? `${STATE_LABEL[item.state]} ${mmss}` : STATE_LABEL[item.state]}
           </button>
           {running ? <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancelTask}>Stop</button> : null}
+          {runAgain}
         </div>
       </div>
     );
@@ -279,6 +291,7 @@ export function DelegateCard({
         </button>
         {pending ? <button type="button" class="bean-btn bean-btn--ghost" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button> : null}
         {running ? <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancelTask}>Cancel</button> : null}
+        {runAgain}
         {onContinueLive && item.receipt?.agent ? (
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onContinueLive}>
             <AgentAvatar agent={item.receipt.agent} size={16} /> Continue live

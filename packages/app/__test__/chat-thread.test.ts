@@ -38,6 +38,15 @@ describe("normalizeForSave", () => {
     expect(normalizeForSave([{ kind: "user", id: "u", text: "hi", source: "live", pending: "k" }])).toEqual([{ kind: "user", id: "u", text: "hi", source: "live" }]);
   });
 
+  it("a started card's saved prompt, CLI, model and effort survive the restore, for Run again (#1376)", () => {
+    const ran = { projectPath: "/p", instruction: "check it", composedPrompt: "edited", cli: "codex" as const, model: "gpt" };
+    const [back] = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([
+      { kind: "delegate", id: "d", proposal: ran, state: "running", taskId: "t", tail: [], effort: "high" },
+    ]))));
+    const { id: _id, ...rest } = back as Extract<ChatItem, { kind: "delegate" }>;
+    expect(rest).toEqual({ kind: "delegate", proposal: ran, state: "interrupted", tail: [], effort: "high" });
+  });
+
   it("restores every actionable kind inert", () => {
     expect(saved.some((it) => it.kind === "working")).toBe(false);
     for (const id of ["old-5", "old-6", "old-9", "old-10", "old-11", "old-12"]) expect((find(id) as { state: string }).state).toBe("expired");
