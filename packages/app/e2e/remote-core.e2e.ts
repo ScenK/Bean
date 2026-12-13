@@ -54,6 +54,7 @@ process.stdin.on("data", (d) => {
       send({ type: "result", id: m.id, ok: true, value: { status: "updated", from: c.version, version: c.latest, stopped: busy } }, () => process.exit(0));
       continue;
     }
+    if (m.op === "syncedChatSend" && m.args[2] === "drop") process.exit(1);
     if (m.op === "chat") {
       const text = m.args[0].message;
       if (text === "drop") process.exit(1);
@@ -219,6 +220,13 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     const send = (await ops()).find((c) => c.op === "syncedChatSend");
     expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
     expect((await ops()).find((c) => c.op === "deskContinue")?.args[0]).toMatchObject({ channelId: "c1" });
+    // The core drops: the synced composer is read-only until it's back (#1379), like the chat's.
+    const syncedComposer = synced.locator(".bean-input--composer");
+    await syncedComposer.fill("drop");
+    await synced.locator(".bean-send").click();
+    await expect(syncedComposer).toBeDisabled();
+    await expect(syncedComposer).toHaveAttribute("placeholder", "Waiting for me@box…");
+    await expect(syncedComposer).toBeEnabled({ timeout: 10_000 });
 
     // Fixed argv: key auth only, host keys checked, the host after `--`.
     const argv = JSON.parse(spawns[0]!) as string[];

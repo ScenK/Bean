@@ -184,15 +184,18 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     failOrphans(`Lost the connection to ${deps.label} before the core confirmed the start.`);
     setState(next, msg);
   };
-  const lost = (c: SshChild, stderr: string): void => {
-    if (child !== c) return;
-    drop();
+  const retryLater = (why: string | undefined): void => {
     if (stopped) return;
     const steps = deps.retryMs ?? RETRY_MS;
     const delay = steps[Math.min(failures, steps.length - 1)]!;
     failures++;
-    setState("reconnecting", lastLine(stderr) ?? message);
+    setState("reconnecting", why ?? message);
     retry = setTimeout(connect, delay);
+  };
+  const lost = (c: SshChild, stderr: string): void => {
+    if (child !== c) return;
+    drop();
+    retryLater(lastLine(stderr));
   };
 
   const onFrame = (c: SshChild, m: unknown): void => {
@@ -291,11 +294,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     clearTimeout(retry);
     if (stopped || child) return;
     if (state !== "connecting") setState(everAttached ? "reconnecting" : state, message);
+    // Consumed before the spawn: a failed one retries safely, like a drop.
+    tookOver = takeover !== undefined;
+    const how = tookOver ? { ifFree: false, takeoverGeneration: takeover } : { ifFree: true };
+    takeover = undefined; // one shot: a retry after a drop attaches safely again
     let c: SshChild;
     try { c = deps.spawn(); } catch (err) {
-      const fake = {} as SshChild;
-      child = fake;
-      return lost(fake, err instanceof Error ? err.message : "Couldn't start ssh.");
+      return retryLater(lastLine(err instanceof Error ? err.message : "") ?? "Couldn't start ssh.");
     }
     child = c;
     let stderr = "";
@@ -304,9 +309,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", () => lost(c, stderr));
-    tookOver = takeover !== undefined;
-    const how = tookOver ? { ifFree: false, takeoverGeneration: takeover } : { ifFree: true };
-    takeover = undefined; // one shot: a retry after a drop attaches safely again
     write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_VERSION, ...how });
   }
 

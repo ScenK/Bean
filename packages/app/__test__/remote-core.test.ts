@@ -626,6 +626,22 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     core.detach();
   });
 
+  it("a Take over whose ssh can't even start retries safely", async () => {
+    const { kids, spawn } = scripted();
+    let fail = false;
+    const core = make(() => { if (fail) { fail = false; throw new Error("spawn ssh ENOENT"); } return spawn(); });
+    core.connect();
+    kids[0]!.send({ type: "busy", generation: 7, working: false });
+    await tick();
+    fail = true;
+    core.takeOver();
+    expect(core.status()).toMatchObject({ state: "reconnecting", message: "spawn ssh ENOENT" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(attachOf(kids[1]!)).toMatchObject({ ifFree: true });
+    expect(attachOf(kids[1]!)).not.toHaveProperty("takeoverGeneration");
+    core.detach();
+  });
+
   it("offline calls say why: revoked, mismatch, reconnecting", async () => {
     const { kids, spawn, attached } = scripted();
     const core = make(spawn);
