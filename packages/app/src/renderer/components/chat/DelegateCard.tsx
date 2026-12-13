@@ -103,7 +103,7 @@ export function DelegateCard({
   // pick/remembered model only while the CLI offers it). Sent as-is, so the chip never lies.
   const preferred = clis.includes(delegateCli as CliName) ? delegateCli as CliName : clis[0];
   const cli = (cliChoice && clis.includes(cliChoice) ? cliChoice : undefined) ?? resolveCliModelSelection(models, clis, {
-    ...(preferred ? { cli: preferred } : {}), ...(lastUsedModel ? { lastUsed: lastUsedModel } : {}),
+    ...(preferred ? { cli: preferred } : {}), ...(modelChoice ?? lastUsedModel ? { lastUsed: modelChoice ?? lastUsedModel } : {}),
   })?.cli;
   const cliModels = cli ? models.filter((m) => m.availableOn.includes(cli)) : [];
   const pickedModel = cli ? pickModel(models, cli, modelChoice, lastUsedModel) : undefined;
@@ -143,6 +143,12 @@ export function DelegateCard({
     </>
   ) : null;
 
+  const runAgain = onRunAgain ? (
+    <button type="button" class="bean-btn bean-btn--ghost" onClick={onRunAgain}>
+      {item.state === "expired" ? "Start again" : "Run again"}
+    </button>
+  ) : null;
+
   // A follow-up resumed with no card (the user's, or Bean's own): what it was asked, how long, Stop — nothing to confirm.
   if (item.continued) {
     return (
@@ -162,6 +168,7 @@ export function DelegateCard({
             {running || starting ? `${STATE_LABEL[item.state]} ${mmss}` : STATE_LABEL[item.state]}
           </button>
           {running ? <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancelTask}>Stop</button> : null}
+          {runAgain}
         </div>
       </div>
     );
@@ -284,11 +291,7 @@ export function DelegateCard({
         </button>
         {pending ? <button type="button" class="bean-btn bean-btn--ghost" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button> : null}
         {running ? <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancelTask}>Cancel</button> : null}
-        {onRunAgain ? (
-          <button type="button" class="bean-btn bean-btn--ghost" onClick={onRunAgain}>
-            {item.state === "expired" ? "Start again" : "Run again"}
-          </button>
-        ) : null}
+        {runAgain}
         {onContinueLive && item.receipt?.agent ? (
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onContinueLive}>
             <AgentAvatar agent={item.receipt.agent} size={16} /> Continue live

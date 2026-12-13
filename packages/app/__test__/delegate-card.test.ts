@@ -192,6 +192,8 @@ test("the pickers start from the card's saved CLI, model and effort, falling bac
   // A CLI that's been disabled since, or a model it no longer lists: the usual defaults.
   expect(confirmed({ saved: { cli: "codex", model: "gpt-5.6-sol" }, clis: ["claude"] })).toEqual({ projectPath: "/p", cli: "claude", model: "sonnet" });
   expect(confirmed({ saved: { cli: "claude", model: "retired" } })).toEqual({ projectPath: "/p", cli: "claude", model: "sonnet" });
+  // A saved model with no saved CLI picks the CLI that offers it, like a remembered one.
+  expect(confirmed({ saved: { model: "gpt-5.6-sol" } })).toEqual({ projectPath: "/p", cli: "codex", model: "gpt-5.6-sol" });
   const models = [
     { id: "opus", label: "opus", availableOn: ["claude" as const], effortsByCli: { claude: { efforts: ["low", "high"], defaultEffort: "high" } } },
   ];
@@ -212,4 +214,18 @@ test("Run again shows only when offered: Start again on an expired card, never o
   for (const state of ["failed", "cancelled", "interrupted"] as const) expect(ghost(state, true).label).toBe("Run again");
   expect(ghost("expired", true).label).toBe("Start again");
   for (const state of ["failed", "expired"] as const) expect(ghost(state, false).label).toBeUndefined();
+});
+
+test("a follow-up's compact card offers Run again too when it's the one offered (#1376)", () => {
+  hookState.n = 0;
+  const onRunAgain = vi.fn();
+  const card = DelegateCard({
+    item: {
+      kind: "delegate", id: "f", continued: true, state: "failed", tail: [], error: "boom",
+      proposal: { projectPath: "/p", instruction: "finish it", composedPrompt: "finish it", cli: "claude", followUp: 1 },
+    },
+    onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), onRunAgain,
+  });
+  nodes(card).find((n) => n.type === "button" && n.props?.children === "Run again")?.props?.onClick?.();
+  expect(onRunAgain).toHaveBeenCalledOnce();
 });

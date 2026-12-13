@@ -199,9 +199,9 @@ describe("Run again (#1376)", () => {
     expect(runAgainCardId([card("a", "failed")], true)).toBeUndefined();
     expect(runAgainCardId([card("a", "failed"), card("f", "running", { continued: true })], false)).toBeUndefined();
     expect(runAgainCardId([card("a", "failed"), card("f", "pending")], false)).toBeUndefined();
-    // Bean's follow-up settled too: the original task can be run again from its own card.
-    expect(runAgainCardId([card("a", "failed"), card("f", "failed", { continued: true })], false)).toBe("a");
-    expect(runAgainCardId([card("f", "failed", { continued: true })], false)).toBeUndefined();
+    // The follow-up is the task's latest run: it is the one offered — never the older card, even once it finished.
+    expect(runAgainCardId([card("a", "failed"), card("f", "failed", { continued: true })], false)).toBe("f");
+    expect(runAgainCardId([card("a", "failed"), card("f", "done", { continued: true })], false)).toBeUndefined();
   });
 
   it("Start saves what ran; Run again adds a fresh pending card with it after a lead, leaving the old card as it was", () => {

@@ -134,21 +134,18 @@ export function applyDelegateEventToItems(
 /** A continuation's card again, after its resume was refused: same instruction, a fresh session. */
 const retryProposal = ({ continue: _c, followUp: _f, ...p }: ProposedDelegate): ProposedDelegate => p;
 
-/** The card that offers Run again / Start again (#1376), if any: the chat's latest card-started
- * delegate, settled without success, with no later follow-up still underway and no Bean turn in
- * flight or queued (`busy` — it covers that run's outcome turn), so a retry can't race a follow-up. */
+/** The card that offers Run again / Start again (#1376), if any: the chat's latest delegate card —
+ * card-started or a follow-up resumed on its grant — when it ended without success, and no Bean turn
+ * is in flight or queued (`busy` covers that run's outcome turn), so a retry can't race a follow-up. */
 export function runAgainCardId(items: readonly ChatItem[], busy: boolean): string | undefined {
   if (busy) return undefined;
-  const delegates = items.filter((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate");
-  const i = delegates.findLastIndex((d) => !d.continued);
-  const card = delegates[i];
-  if (!card || !["failed", "cancelled", "interrupted", "expired"].includes(card.state)) return undefined;
-  const later = delegates.slice(i + 1);
-  return later.some((d) => d.state === "pending" || d.state === "starting" || d.state === "running") ? undefined : card.id;
+  const card = items.findLast((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate");
+  return card && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
 }
 
 /** Run again: a new pending card after the settled one, prefilled with what it last ran (Start saved
- * the prompt, project, CLI and model on its proposal, effort on the item). The old card is untouched. */
+ * the prompt, project, CLI and model on its proposal, effort on the item; a follow-up's card has its
+ * own instruction and prompt) — always a fresh session. The old card is untouched. */
 export function runAgainItems(items: ChatItem[], id: string, newCardId: string, lead: ChatItem): ChatItem[] {
   const old = items.find((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate" && it.id === id);
   if (!old) return items;
