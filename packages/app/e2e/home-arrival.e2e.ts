@@ -119,6 +119,10 @@ test("main conversation: named after the persona, the avatar's default; a drop o
     await dblclick();
     await expect(main).toHaveClass(/bean-chat-sidebar-home--active/);
     await expect(chat.locator(".bean-chat-sidebar-new .bean-chat-sidebar-new-preview")).toHaveText(/https:\/\/example\.com\/a/);
+    // The Draft row sits under the label, not squeezed beside it (which wrapped the label to 3 lines).
+    const [btn, row] = await Promise.all([chat.locator(".bean-chat-sidebar-new").boundingBox(), chat.locator(".bean-chat-sidebar-new-draft").boundingBox()]);
+    expect(row!.x - btn!.x).toBeLessThan(20);
+    expect(row!.y + row!.height).toBeLessThanOrEqual(btn!.y + btn!.height);
     await chat.locator(".bean-chat-sidebar-new").click();
     await expect(main).not.toHaveClass(/bean-chat-sidebar-home--active/);
     await expect(shown.locator(".bean-input--composer")).toHaveValue(/https:\/\/example\.com\/a/);
