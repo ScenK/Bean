@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { withFileLock } from "./reminders.js";
 
 const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -94,6 +94,8 @@ export async function inspectMedia(file: string): Promise<{ sha256: string; sign
  * and cleanup elsewhere. `resolve()` first — `lstat("/link/")` follows the link. Returns the
  * normalized root and whether it exists yet. Every store entry point goes through this. */
 async function checkStore(rawRoot: string): Promise<{ root: string; exists: boolean }> {
+  // Absolute only: resolve("") or a relative root would silently become the cwd, and prune deletes there.
+  if (typeof rawRoot !== "string" || !isAbsolute(rawRoot)) throw new Error("evidence: the evidence store root must be an absolute path");
   const root = resolve(rawRoot);
   let exists = true;
   for (const dir of [root, join(root, ".epics")]) {

@@ -6,7 +6,7 @@
   Trackers, chat digests and defect bodies carry only `Evidence-ID: <id>` — never a path or media.
 - Every id from a ticket, todo or model goes through `resolveEvidence` (charset
   `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`, no `..`, real non-symlink dir inside the store). Every store entry point runs
-  `checkStore` first: `resolve()` the root (a trailing `/` makes `lstat` follow a link), then refuse a
+  `checkStore` first: require an absolute root (`resolve("")` is the cwd), `resolve()` it (a trailing `/` makes `lstat` follow a link), then refuse a
   symlinked root or `.epics/`. Reads use `O_NOFOLLOW` + regular-file checks; don't add a `readFile` that
   follows symlinks.
 - `manifest.json` is factual only (`file`, `sha256`, `acs`, strict ISO-UTC `capturedAt` — unknown

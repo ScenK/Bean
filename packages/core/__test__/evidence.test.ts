@@ -68,6 +68,16 @@ describe("Evidence-ID store", () => {
     expect((await stat(join(real, "victim"))).isDirectory()).toBe(true);
   });
 
+  it("refuses an empty or relative store root — it would resolve to the cwd", async () => {
+    for (const r of ["", "  ", ".", "evidence", "./evidence"]) {
+      await expect(pruneEvidence(r, 0)).rejects.toThrow(/absolute path/);
+      await expect(resolveEvidence(r, "packages")).rejects.toThrow(/absolute path/);
+      await expect(loadEpicLedger(r, EPIC)).rejects.toThrow(/absolute path/);
+      await expect(allocateEvidence(r)).rejects.toThrow(/absolute path/);
+      await expect(beginLoopbackRound(r, EPIC, "f1")).rejects.toThrow(/absolute path/);
+    }
+  });
+
   it("refuses a symlinked .epics dir for ledgers and prune", async () => {
     await allocateEvidence(root);
     const elsewhere = await mkdtemp(join(tmpdir(), "bean-ev-out-"));
