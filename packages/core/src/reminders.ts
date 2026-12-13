@@ -174,7 +174,7 @@ const LOCK_STALE_MS = 10_000;
 
 // Cross-process: the desktop app's delivery loop and the Discord bot it spawns both write this
 // file. O_EXCL lock file; one left by a crashed process is broken after LOCK_STALE_MS.
-async function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
+export async function withFileLock<T>(file: string, fn: () => Promise<T>): Promise<T> {
   const lock = `${file}.lock`;
   await mkdir(dirname(file), { recursive: true });
   for (;;) {
