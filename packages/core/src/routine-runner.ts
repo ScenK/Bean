@@ -25,6 +25,8 @@ export interface DelegateStepRequest {
   instruction: string;
   /** The step's pinned harness — the adapter must refuse (not fall back) when it can't run. */
   cli?: CliName;
+  /** Read-only run (`RoutineStep.mode`), passed to runDelegate as-is. */
+  mode?: "plan";
   model?: string;
   effort?: string;
   /** The step's own timeout override; undefined = the impl's default. */
@@ -459,6 +461,9 @@ async function runSteps(
    * so a group's members all start, in order, before any of them finishes. */
   const run = async (index: number, round: number, prior: string, fb: string): Promise<Ran> => {
     const step = steps[index]!;
+    // freshContext: only its own instruction, the queued task and the engine contracts reach it.
+    const fresh = step.kind === "delegate" && step.freshContext === true;
+    if (fresh) { prior = ""; fb = ""; }
     // A command step takes no prompt: the todo reaches it as env vars, gate feedback is dropped.
     const labels = step.route?.paths.map((p) => p.when) ?? [];
     if (answers && answers.at === undefined && isAnswerStep(step)) answers.at = index;
@@ -468,7 +473,7 @@ async function runSteps(
         (step.gate ? VERDICT_CONTRACT : "") +
         (step.route ? routeContract(labels) : ""),
     } as RoutineStep;
-    const resume = sessions.get(lanes[index]!);
+    const resume = fresh ? undefined : sessions.get(lanes[index]!);
     deps.onStep?.({
       index, ...(step.id ? { id: step.id } : {}), ...(graph ? { round } : {}),
       ...(step.kind === "delegate" && step.cli ? { cli: step.cli } : {}),
@@ -505,7 +510,7 @@ async function runSteps(
         const retro = effective.kind === "chat" && effective.skill === RETRO_SKILL;
         if (retro && !deps.retro) throw new Error("retro steps can't run here");
         // A feedBrain sprout's steps also get the Seeds to check against — the same runtime-only block.
-        const memories = retro ? "" : [await stepMemories(deps, effective, skill), routine.feedBrain === true ? await stepSeeds(deps) : ""]
+        const memories = retro || fresh ? "" : [await stepMemories(deps, effective, skill), routine.feedBrain === true ? await stepSeeds(deps) : ""]
           .filter(Boolean).join("\n\n");
         if (effective.kind === "delegate") {
           const res = await deps.delegate({
@@ -513,6 +518,7 @@ async function runSteps(
             projectPath: effective.project,
             instruction: effective.instruction,
             ...(effective.cli ? { cli: effective.cli } : {}),
+            ...(effective.mode ? { mode: effective.mode } : {}),
             model: effective.model,
             ...(effective.effort ? { effort: effective.effort } : {}),
             ...(effective.timeoutMinutes ? { timeoutMinutes: effective.timeoutMinutes } : {}),
@@ -566,7 +572,8 @@ async function runSteps(
       : effective.kind === "chat" ? effective.model ?? deps.model : undefined);
     return {
       index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}),
-      ...(cli && ran.sessionId ? { session: { cli, sessionId: ran.sessionId } } : {}),
+      // A fresh step's session is never handed on (no later round or step resumes it).
+      ...(cli && ran.sessionId && !fresh ? { session: { cli, sessionId: ran.sessionId } } : {}),
       result: {
         index, kind: step.kind, ok, output: labelPrefix + shown,
         ...(step.id ? { stepId: step.id } : {}), ...(cli ? { cli } : {}), ...(verdict ? { verdict } : {}),

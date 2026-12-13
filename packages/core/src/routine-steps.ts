@@ -76,6 +76,7 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {}),
           ...(req.skill?.browser ? { browser: true } : {}),
+          ...(req.mode ? { mode: req.mode } : {}),
           // Only the same harness can resume; a rejected id starts fresh (runDelegate's notice).
           ...(req.resume?.cli === cli ? { resume: req.resume.sessionId } : {}),
         },

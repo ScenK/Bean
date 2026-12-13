@@ -25,3 +25,9 @@ Re-probe after a CLI upgrade before trusting it: ask the run to write a file, fe
 an MCP tool and write under `.git`; plant a project hook that touches a file (claude) and a saved
 allow rule for `curl` in a temp `CODEX_HOME` (codex); then check the filesystem and the init/tool events — not the
 model's report. Verified 2026-11 on claude 2.1.325 and codex-cli 0.169.0.
+
+Sprout delegate steps reach this via `RoutineStep.mode: "plan"` (#1386): the validator requires `cli`
+pinned to claude/codex, `continues` can't cross the read-only boundary or resume a codex plan
+step, and `routine-brief.ts`'s `cleanStep` must keep `mode` (dropping it silently unlocks the
+step). Its sibling `freshContext: true` is prompt/session isolation only (no prior outputs,
+memories, Seeds, gate feedback, answers or lane resume) — not a filesystem sandbox.
