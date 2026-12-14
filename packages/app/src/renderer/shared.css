@@ -448,6 +448,7 @@ button, input, textarea, select, a {
 .bean-chat-sidebar-home-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
 .bean-chat-sidebar-line .bean-agent-avatar { flex: none; }
 .bean-chat-sidebar-spinner,
+.bean-chat-sidebar-awaiting,
 .bean-chat-sidebar-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .bean-chat-sidebar-spinner {
   box-sizing: border-box;
@@ -456,6 +457,8 @@ button, input, textarea, select, a {
   animation: bean-spin 0.9s linear infinite;
 }
 .bean-chat-sidebar-dot { background: var(--bean-accent); }
+/* A card waiting on you (#1402): a hollow ring, so it never reads as the unread dot. */
+.bean-chat-sidebar-awaiting { box-sizing: border-box; border: 1.5px solid var(--bean-accent); }
 .bean-chat-sidebar-term { flex: none; font: 600 10px/1 ui-monospace, Menlo, monospace; color: var(--bean-text-dim); }
 .bean-chat-sidebar-time,
 .bean-chat-sidebar-meta {

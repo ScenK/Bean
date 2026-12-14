@@ -79,6 +79,7 @@ export function ChatWindow() {
   const [working, setWorking] = useState<Record<string, string>>({});
   const [unread, setUnread] = useState<Set<string>>(new Set());
   const [live, setLive] = useState<Record<string, string>>({}); // mount → thread with an open agent session
+  const [awaiting, setAwaiting] = useState<Record<string, string>>({}); // mount → thread whose latest card waits on you
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
   const [closing, setClosing] = useState<{ title: string; stop: string } | null>(null);
   const [find, setFind] = useState(0); // Cmd/Ctrl+F presses while the find bar is open; 0 = closed
@@ -362,6 +363,7 @@ export function ChatWindow() {
     setMounts((prev) => prev.filter((m) => m.mountId !== mountId));
     setWorking(({ [mountId]: _, ...rest }) => rest);
     setLive(({ [mountId]: _, ...rest }) => rest);
+    setAwaiting(({ [mountId]: _, ...rest }) => rest);
     setShells((prev) => { const s = new Set(prev); s.delete(mountId); return s; });
   };
   // The shown chat left for `target` (kept mounted, or evicted). A pick another mounted chat already
@@ -564,6 +566,7 @@ export function ChatWindow() {
           working={new Set([...Object.values(working), ...(syncedWorking ? [syncedWorking] : [])])}
           unread={unread}
           live={new Set(Object.values(live))}
+          awaiting={new Set(Object.values(awaiting))}
           terminal={new Set([...shells].map((m) => sessions.get(m)?.threadId()).filter((t): t is string => t !== undefined))}
           overlay={narrow}
           onNew={() => openThread("new")}
@@ -607,6 +610,7 @@ export function ChatWindow() {
           onBusy={(b) => { if (mountId === shownRef.current) setBusy(b); }}
           onWorking={(thread) => setWorking(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
           onLive={(thread) => setLive(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
+          onAwaiting={(thread) => setAwaiting(({ [mountId]: _, ...rest }) => (thread === undefined ? rest : { ...rest, [mountId]: thread }))}
           onTerminal={(alive) => setShells((prev) => { const s = new Set(prev); if (alive) s.add(mountId); else s.delete(mountId); return s; })}
           onUnread={() => {
             const thread = sessions.get(mountId)?.threadId();
