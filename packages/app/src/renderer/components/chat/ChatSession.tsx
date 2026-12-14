@@ -456,6 +456,8 @@ export function ChatSession({
   const savedRef = useRef<string | undefined>(undefined);
   // The conversation the last landed save held (conversationKeys): a save adding to it touches the thread.
   const savedKeysRef = useRef(new Set<string>());
+  // The thread has a sidebar row to come back through: restored, or a save of it landed (#1402).
+  const rowRef = useRef(false);
   // A spun-off task chat (#1329): its first landed save links it from Home; the gathered title, if
   // it arrived before the first send, names the thread.
   const firstSavedRef = useRef(false);
@@ -673,7 +675,7 @@ export function ChatSession({
       .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}),
         touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
-        if (ack) savedKeysRef.current = keys;
+        if (ack) { savedKeysRef.current = keys; rowRef.current = true; }
         for (const id of drained) undrainedRef.current.delete(id);
         if (ack && turns) ackKeys(turns.map((x) => x.key));
         if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
@@ -841,6 +843,7 @@ export function ChatSession({
       itemsRef.current = [...restored, ...(pdfName ? [{ kind: "status", id: newId(), tone: "info", text: pdfAskAgain(pdfName) } satisfies ChatItem] : []), ...itemsRef.current];
       savedRef.current = snapshot();
       savedKeysRef.current = conversationKeys(normalizeForSave(itemsRef.current));
+      rowRef.current = true;
       // A receipt that missed this chat (it was switched away mid-capture) comes back live, Undo
       // included — and is then saved like any new row.
       const late = takeLateReceipts(t.id).map((saved): ChatItem => ({ kind: "memory", id: newId(), saved, state: "saved" }));
@@ -1955,9 +1958,10 @@ export function ChatSession({
   // An unsent draft counts too (#1197): kept mounted, it comes back with its text, attachments and
   // agent pick — a saved thread's through its sidebar row, an unsaved chat's only while it holds the
   // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to. A card
-  // still waiting for your answer is held the same way (#1402): eviction would expire it.
-  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot())
-      && (hasDraft() || hasPendingCard(itemsRef.current)))
+  // still waiting for your answer is held too (#1402: eviction would expire it), but only once its
+  // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
+  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
+    || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
     || busyRef.current || queuedSendsRef.current.length > 0 || liveRef.current !== undefined
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)

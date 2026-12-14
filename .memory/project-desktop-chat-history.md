@@ -142,7 +142,8 @@ one threadless chat holding the window's **draft slot** (#1197): an unsaved new 
 leave, `+ New task chat` shows a `Draft` badge + preview and goes back to it (target `draft`), and the slot frees
 once its first save lands a sidebar row (or the mount goes). A second unsaved draft, or an off-the-record /
 unsavable chat's, gets the Keep working / Leave & discard card — never an error row; a latest card still
-`pending` is held under the same guard, #1402, and marks its sidebar row with the hollow "Awaiting your OK"
+`pending` is held only once its thread has a row (restored or a save landed; a failed first save keeps it
+shown), #1402, and marks its sidebar row with the hollow "Awaiting your OK"
 ring — eviction would expire it), so its
 loopback runs there at once; otherwise it **evicts** — final save (a failed save keeps it mounted with
 an error row), `rememberOnClose`, then the shell drops it and its unmount `chatRelease`s it (same IPC
