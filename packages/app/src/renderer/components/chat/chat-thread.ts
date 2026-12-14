@@ -3,7 +3,7 @@ import { sproutFailureAsk } from "@bean/core/prompt";
 import { newId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
-import { validAgentImages } from "./agent-images.js";
+import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-images.js";
 
 // A desktop chat thread's saved form — pure and node-free, so it tests without a DOM. Every save and
 // every restore passes through normalizeForSave: nothing transient (task ids, live session ids,
@@ -72,12 +72,14 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     }
     case "reply": {
       const { images, agentImages, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, ...rest } = it;
-      // An agent's images keep only their paths (shown as file links on restore); the reply text stays
-      // the agent's own, so caps, the model's history and handoffs never see them.
+      // An agent's images: their paths, plus their links appended after the caps (agent-images.ts). The
+      // suffix comes off first, so saving a restored reply again neither cuts nor doubles it.
+      const paths = validAgentImages(agentImages).agentImages;
+      const own = (s: string): string => withoutImageLinks(s, paths);
       return {
-        ...rest, ...validAt(at), ...validReactionFields(target, reactions), ...validAgentImages(agentImages),
-        text: cap(withPlaceholder(it.text, !!images?.length && !agentImages?.length)),
-        ...(it.display !== undefined ? { display: capEnd(it.display) } : {}),
+        ...rest, ...validAt(at), ...validReactionFields(target, reactions), ...(paths ? { agentImages: paths } : {}),
+        text: withImageLinks(cap(withPlaceholder(own(it.text), !!images?.length && !paths)), paths),
+        ...(it.display !== undefined ? { display: withImageLinks(capEnd(own(it.display)), paths) } : {}),
         ...(streaming ? { footer: "— turn interrupted" } : {}),
       };
     }
@@ -233,6 +235,12 @@ export function restoreItems(saved: unknown): ChatItem[] {
   const kept = normalizeForSave(wellFormed);
   const ids = new Map(kept.map((it) => [it.id, newId()]));
   return kept.map((it): ChatItem => {
+    // A reply's saved image links come back off: in memory its text is the agent's own (the model's
+    // history and handoffs read it), and the links render from `agentImages`.
+    if (it.kind === "reply" && it.agentImages) {
+      const { display } = it;
+      return { ...it, id: ids.get(it.id)!, text: withoutImageLinks(it.text, it.agentImages), ...(display !== undefined ? { display: withoutImageLinks(display, it.agentImages) } : {}) };
+    }
     if (it.kind !== "user") return { ...it, id: ids.get(it.id)! };
     const { source: _s, ...rest } = it;
     // A quote follows its message's new id; one whose message is gone keeps only its snapshot.

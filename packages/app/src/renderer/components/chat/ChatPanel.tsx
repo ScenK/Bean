@@ -342,7 +342,7 @@ export function ChatPanel({
   const localPaths = caps.has("pathOpen");
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
-  // Thumbnails Chromium couldn't decode (a corrupt agent image): shown as their file link instead.
+  // Agent thumbnails Chromium couldn't decode (`<reply id>\n<path>`): shown as their file link instead.
   const [brokenThumbs, setBrokenThumbs] = useState<ReadonlySet<string>>(() => new Set());
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
@@ -959,19 +959,21 @@ export function ChatPanel({
                   );
                 })() : null}
                 {it.footer ? <div class="bean-agent-footer">{it.footer}</div> : null}
-                {it.images?.filter((img) => !brokenThumbs.has(img.dataUrl)).map((img) => (
+                {it.images?.filter((img) => !brokenThumbs.has(`${it.id}\n${img.path}`)).map((img) => (
                   <button
                     type="button"
                     class="bean-chat-thumb"
                     title="Preview"
                     onClick={() => setPreview({ dataUrl: img.dataUrl, path: img.path })}
                   >
-                    <img src={img.dataUrl} alt="generated image" onError={() => setBrokenThumbs((b) => new Set(b).add(img.dataUrl))} />
+                    {/* Only an agent image has a link to fall back to; Bean's own keeps its button. */}
+                    <img src={img.dataUrl} alt="generated image"
+                      onError={it.agentImages?.includes(img.path) ? () => setBrokenThumbs((b) => new Set(b).add(`${it.id}\n${img.path}`)) : undefined} />
                   </button>
                 ))}
                 {(() => {
                   // An agent image not shown — failed, missing, too large, undecodable or a restored chat — stays a clickable file link.
-                  const unloaded = it.agentImages?.filter((p) => !it.images?.some((img) => img.path === p && !brokenThumbs.has(img.dataUrl)));
+                  const unloaded = it.agentImages?.filter((p) => !it.images?.some((img) => img.path === p && !brokenThumbs.has(`${it.id}\n${p}`)));
                   return unloaded?.length ? <div class="bean-agent-image-links"><Markdown text={imageFileLinks(unloaded)} /></div> : null;
                 })()}
                 {reactions(it)}

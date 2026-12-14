@@ -1,6 +1,7 @@
 // Images an agent CLI generated (codex/agy, #1405): the core sends absolute paths only; the renderer
-// loads each through chatPreviewFile (local or remote core). Saved history keeps the paths as their
-// own field (never data URLs, never spliced into the reply text) and shows them as file links.
+// loads each through chatPreviewFile (local or remote core). Saved history keeps the paths twice:
+// `agentImages` (what this shell reads back) and link lines appended to the saved text/display (what
+// an older shell and thread search see). Never data URLs. In memory the text is the agent's own.
 
 export interface LoadedImage { path: string; dataUrl: string }
 
@@ -22,6 +23,21 @@ export function validAgentImages(v: unknown): { agentImages?: string[] } {
   if (!Array.isArray(v)) return {};
   const paths = v.filter((p): p is string => typeof p === "string" && p.startsWith("/") && p.length <= 4096 && !/\p{Cc}/u.test(p)).slice(0, 4);
   return paths.length ? { agentImages: paths } : {};
+}
+
+const linkSuffix = (text: string, paths: readonly string[]): string => `${text ? "\n\n" : ""}${imageFileLinks(paths)}`;
+
+/** A reply's text as saved: `paths`' link lines appended (after the caps, so they're never cut). */
+export const withImageLinks = (text: string, paths: readonly string[] | undefined): string =>
+  paths?.length ? text + linkSuffix(text, paths) : text;
+
+/** withImageLinks undone: removes exactly the suffix those `paths` produce, nothing else — so an
+ * agent's own links stay, and a restored reply's text is the agent's own again. */
+export function withoutImageLinks(text: string, paths: readonly string[] | undefined): string {
+  if (!paths?.length) return text;
+  const links = imageFileLinks(paths);
+  if (text === links) return "";
+  return text.endsWith(`\n\n${links}`) ? text.slice(0, -(links.length + 2)) : text;
 }
 
 /** Loads `paths` one at a time through chatPreviewFile; `onImage` gets each that came back as an

@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveEvent } from "@bean/host";
-import { imageFileLinks, imageFileUrl, loadAgentImages, validAgentImages } from "../src/renderer/components/chat/agent-images.js";
+import { imageFileLinks, imageFileUrl, loadAgentImages, validAgentImages, withImageLinks, withoutImageLinks } from "../src/renderer/components/chat/agent-images.js";
 import { applyLiveEvent, chatTurns, handoffItems } from "../src/renderer/components/chat/agent-mode.js";
 import { IMAGE_PLACEHOLDER, THREAD_TEXT_MAX, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -37,34 +37,44 @@ describe("live turn with images", () => {
     expect(applyLiveEvent([streaming], turn(), () => "x")[0]).not.toHaveProperty("agentImages");
   });
 
-  it("saves only the paths (never data URLs), before or after the thumbnails load, stably", () => {
+  it("saves the paths and their links (never data URLs), before or after the thumbnails load, stably", () => {
     const [landed] = applyLiveEvent([streaming], turn([ODD, PLAIN]), () => "x");
     const loaded = { ...landed!, images: [{ path: PLAIN, dataUrl: DATA }] } as ChatItem;
+    const links = imageFileLinks([ODD, PLAIN]);
     for (const item of [landed!, loaded]) {
       const saved = normalizeForSave([item]);
       const json = JSON.stringify(saved);
       expect(json).not.toContain("data:");
       expect(json).not.toContain(IMAGE_PLACEHOLDER);
-      expect(saved[0]).toMatchObject({ text: "Here you go.", display: "Drawing…\n\nHere you go.", agentImages: [ODD, PLAIN] });
+      // an older shell (no agentImages) and thread search see the links in the text itself
+      expect(saved[0]).toMatchObject({ text: `Here you go.\n\n${links}`, display: `Drawing…\n\nHere you go.\n\n${links}`, agentImages: [ODD, PLAIN] });
       expect(saved[0]).not.toHaveProperty("images");
-      // restore → save again changes nothing
+      // in memory the text is the agent's own again; saving it again gives the same thread
       const back = restoreItems(JSON.parse(json));
-      expect(normalizeForSave(back)).toEqual(back);
-      expect({ ...back[0], id: "" }).toEqual({ ...saved[0], id: "" });
+      expect(back[0]).toMatchObject({ text: "Here you go.", display: "Drawing…\n\nHere you go.", agentImages: [ODD, PLAIN] });
+      expect(normalizeForSave(back).map((it) => ({ ...it, id: "" }))).toEqual(saved.map((it) => ({ ...it, id: "" })));
       // the model and the next agent never see the paths
       expect(chatTurns(back)).toEqual([{ role: "assistant", content: "[Codex] Here you go." }]);
       expect(JSON.stringify(handoffItems(back))).not.toContain("generated_images");
     }
   });
 
-  it("keeps every path through repeated save/restore at the text limit", () => {
+  it("keeps every link through repeated save/restore at the text limit", () => {
     const long = "x".repeat(THREAD_TEXT_MAX - 10);
     const reply: ChatItem = { kind: "reply", id: "r", text: long, display: `progress\n\n${long}`, agent: "codex", agentImages: [ODD] };
-    const first = normalizeForSave([reply]);
-    let items = first;
-    for (let i = 0; i < 3; i++) items = restoreItems(JSON.parse(JSON.stringify(items)));
-    expect(items[0]).toMatchObject({ text: long, agentImages: [ODD] });
-    expect({ ...items[0], id: "" }).toEqual({ ...first[0], id: "" });
+    const first = normalizeForSave([reply]).map((it) => ({ ...it, id: "" }));
+    expect(first[0]).toMatchObject({ text: `${long}\n\n${imageFileLinks([ODD])}` });
+    let items: ChatItem[] = first;
+    for (let i = 0; i < 3; i++) items = normalizeForSave(restoreItems(JSON.parse(JSON.stringify(items)))).map((it) => ({ ...it, id: "" }));
+    expect(items).toEqual(first);
+  });
+
+  it("removes only the exact suffix its own paths produced", () => {
+    const own = "See [mine](file:///tmp/mine.png)";
+    expect(withoutImageLinks(withImageLinks(own, [PLAIN]), [PLAIN])).toBe(own);
+    expect(withoutImageLinks(withImageLinks("", [PLAIN]), [PLAIN])).toBe("");
+    expect(withoutImageLinks(own, ["/tmp/mine.png"])).toBe(own); // no "\n\n" before it: the agent's, not ours
+    expect(withoutImageLinks(withImageLinks(own, [PLAIN]), [ODD])).toBe(withImageLinks(own, [PLAIN]));
   });
 
   it("keeps Bean's own image placeholder", () => {

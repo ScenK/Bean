@@ -71,8 +71,10 @@
   (`TurnSummary.images` → the `turn` push's `images`); the reply stores them as `agentImages` at once
   and `loadAgentImages` (`chat/agent-images.ts`) fills `images` one at a time via `chatPreviewFile`
   (works over remote attach). A path with no decoded thumbnail shows as a `[name](file:///…)` link,
-  rendered outside the reply's Markdown. Save keeps `agentImages` (paths, `validAgentImages` on
-  restore) and drops `images` — no data URLs, no `[image attached]`. Don't splice the links into
-  `text`/`display`: restore re-caps them (links cut at the limit) and every model-facing reader
-  (`chatTurns`, `handoffItems`, `keyedTurns`) would need to strip them. Paths are percent-encoded per
-  segment (`imageFileUrl`) — a raw `#` would be cut as a fragment.
+  rendered outside the reply's Markdown. Saved threads keep the paths twice: `agentImages` and the
+  link lines appended to `text`/`display` after the caps (older shells and thread search read those).
+  `normalizeItem` takes the exact suffix off before capping and `restoreItems` leaves it off, so in
+  memory the text is the agent's own — `chatTurns`/`handoffItems`/`keyedTurns` never see the paths.
+  Strip by the exact suffix the paths produce (`withoutImageLinks`), never a regex: it ate agents' own
+  links. No data URLs, no `[image attached]` for them. Paths are percent-encoded per segment
+  (`imageFileUrl`) — a raw `#` would be cut as a fragment.
