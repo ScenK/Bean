@@ -3,10 +3,11 @@
 // same conversation. Same permissions bypass and stream parsing as agy delegate runs. See
 // .memory/safety-agy-delegate.md and .memory/project-live-sessions.md.
 
-import { AGY_SIGNED_OUT, agyError, agyPrintArgs, agyResult, agyStream } from "./delegate.js";
+import { AGY_SIGNED_OUT, agyError, agyPrintArgs, agyResponse, agyResult, agyStream } from "./delegate.js";
 import { isCodexSessionId } from "./delegate-runs.js";
 import { killTree } from "./kill-tree.js";
 import type { LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn } from "./live-session.js";
+import { agentImages } from "./agent-images.js";
 import { startTurnLiveSession, type TurnAdapter, type TurnEvent } from "./turn-live-session.js";
 
 export const AGY_CONVERSATION_MISMATCH = "Couldn't reopen that session — agy started a different one, which was stopped.";
@@ -22,7 +23,8 @@ function agyParser(): (event: unknown) => TurnEvent {
     if (e?.event === "init") return typeof e.conversation_id === "string" && e.conversation_id ? { sessionId: e.conversation_id } : {};
     if (e?.event === "result") {
       const failure = agyError(event);
-      return failure !== undefined ? { failure } : { result: agyResult(event), ...(e.result?.status === "SUCCESS" ? { completed: true } : {}) };
+      // result on a failure: the raw reply, only for image discovery (the failed summary blanks it).
+      return failure !== undefined ? { failure, result: agyResponse(event) } : { result: agyResult(event), ...(e.result?.status === "SUCCESS" ? { completed: true } : {}) };
     }
     return step(event);
   };
@@ -42,6 +44,7 @@ export const agyTurnAdapter: TurnAdapter = {
   // agy 1.5.14 reaps its tool groups on neither SIGINT nor SIGTERM (a `sleep` outlived both), so
   // soft-signal every group of the tree, like opencode; the conversation stays resumable.
   stop: (pid) => killTree(pid, "SIGTERM"),
+  images: (turn) => agentImages({ cli: "agy", ...turn }),
   endMessages: [AGY_SIGNED_OUT, AGY_CONVERSATION_MISMATCH],
 };
 

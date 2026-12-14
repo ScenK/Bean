@@ -6,6 +6,7 @@ import { codexExecArgs, codexResult, codexTailLine } from "./delegate.js";
 import { isCodexSessionId } from "./delegate-runs.js";
 import { signalGroups, treeGroups } from "./kill-tree.js";
 import type { LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn } from "./live-session.js";
+import { agentImages } from "./agent-images.js";
 import { startTurnLiveSession, type TurnAdapter, type TurnEvent } from "./turn-live-session.js";
 
 export const CODEX_SIGNED_OUT = "Codex is signed out on the host — someone needs to run `codex login` on that Mac.";
@@ -53,6 +54,7 @@ export const codexTurnAdapter: TurnAdapter = {
     signalGroups([pid], "SIGINT");
     return groups;
   },
+  images: (turn) => agentImages({ cli: "codex", ...turn }),
   endMessages: [CODEX_SIGNED_OUT, CODEX_THREAD_MISMATCH, CODEX_THREAD_BUSY],
 };
 

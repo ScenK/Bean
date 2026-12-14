@@ -51,6 +51,8 @@ export interface TurnAdapter {
   stop: (pid: number) => number[];
   /** End notices the registry shows as-is (not as "Live session died: …"). */
   endMessages: string[];
+  /** Images the agent generated this turn (agentImages); synchronous so no queued turn starts first. */
+  images?: (turn: { sessionId: string; reply: string; sinceMs: number }) => string[];
 }
 
 // stdin "ignore": opencode blocks forever on an open stdin pipe. `PWD`: opencode takes its working
@@ -119,6 +121,7 @@ export function startTurnLiveSession(
     const first = turns === 1;
     const prompt = first ? withCliRules(text, "live", { fileLinks: req.fileLinks }) : text;
     const startedAt = now();
+    const sinceMs = Date.now(); // wall clock, compared against file mtimes
     let sawSession = false;
     let mismatch = false;
     let completed = false;
@@ -219,6 +222,9 @@ export function startTurnLiveSession(
         result: "", durationMs,
         failed: failed ?? (code === 0 ? `${cli} exited without finishing the turn` : died),
       };
+      // From the raw reply, which the failed summary above blanks.
+      const images = !cut && sessionId ? adapter.images?.({ sessionId, reply: result, sinceMs }) ?? [] : [];
+      if (images.length > 0) summary.images = images;
       cbs.onTurnComplete(summary);
       // After the callback (its typing stop must precede the next turn's start); a send() from
       // inside it may already have started that turn, or a stop() ended the session.
