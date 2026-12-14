@@ -224,6 +224,19 @@ describe("createDelegateTasks", () => {
     ]);
   });
 
+  it("done and failed events carry the agent's image paths, and omit the field when there are none (#1408)", async () => {
+    const h = harness();
+    const a = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    h.cbs().onDone("drew it", "sess", ["/g/a.png"]);
+    expect(h.sent.at(-1)).toEqual({ taskId: a, type: "done", result: "drew it", images: ["/g/a.png"] });
+    const b = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    h.cbs().onError(new Error("exited"), "FAILED: half done", ["/g/b.png"]);
+    expect(h.sent.at(-1)).toMatchObject({ taskId: b, type: "failed", images: ["/g/b.png"] });
+    const c = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    h.cbs().onDone("no art", "sess", []);
+    expect(h.sent.at(-1)).not.toHaveProperty("images");
+  });
+
   it("failed and cancelled events carry the agent's final message, trimmed (#1131)", async () => {
     const h = harness();
     const a = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });

@@ -83,6 +83,20 @@ describe("live turn with images", () => {
   });
 });
 
+describe("delegate card with images (#1408)", () => {
+  it("saves the paths only — no data URLs — and restores them for the card's links", () => {
+    const card: ChatItem = {
+      kind: "delegate", id: "d", proposal: { projectPath: "/p", instruction: "draw", composedPrompt: "draw" }, state: "failed", tail: [],
+      error: "exited", agentImages: [ODD, PLAIN, "rel.png"], images: [{ path: PLAIN, dataUrl: DATA }],
+    };
+    const saved = normalizeForSave([card]);
+    expect(JSON.stringify(saved)).not.toContain("data:");
+    expect(saved[0]).toMatchObject({ agentImages: [ODD, PLAIN] });
+    expect(saved[0]).not.toHaveProperty("images");
+    expect(restoreItems(JSON.parse(JSON.stringify(saved)))[0]).toMatchObject({ kind: "delegate", state: "failed", agentImages: [ODD, PLAIN] });
+  });
+});
+
 describe("loadAgentImages", () => {
   afterEach(() => vi.unstubAllGlobals());
 

@@ -2112,6 +2112,41 @@ test("a rejected card edit neither crashes the bot nor blocks posting the run's 
   errSpy.mockRestore();
 });
 
+test("a done run's agent images post after its result as the saved path where the surface can't upload (#1409)", async () => {
+  const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+  const effects = fx();
+  const id = await proposeThenGetId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
+  delegateCalls[0]?.cb.onDone("the answer", undefined, ["/a.png"]);
+  const line = "(image saved to /a.png — this surface can't display it)";
+  await vi.waitFor(() => expect(effects.posted).toContain(line));
+  expect(effects.posted).toContain("the answer");
+  expect(effects.posted.indexOf("the answer")).toBeLessThan(effects.posted.indexOf(line));
+});
+
+test("a failed run's agent images upload after its result; a failed upload is logged and the rest still go (#1409)", async () => {
+  const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+  const uploads: { path: string; afterPosts: string[] }[] = [];
+  const base = fx();
+  const effects = {
+    ...base,
+    sendFile: async (path: string) => {
+      if (path === "/bad.png") throw new Error("413");
+      uploads.push({ path, afterPosts: [...base.posted] });
+    },
+  };
+  const id = await proposeThenGetId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
+  const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  delegateCalls[0]?.cb.onError(new Error("FAILED: half done"), "half done", ["/bad.png", "/a.png"]);
+  await vi.waitFor(() => expect(uploads.map((u) => u.path)).toEqual(["/a.png"]));
+  expect(uploads[0]?.afterPosts.some((t) => t.includes("half done"))).toBe(true);
+  expect(errSpy).toHaveBeenCalled();
+  errSpy.mockRestore();
+});
+
 // ── Continue live (#234) ────────────────────────────────────────────────────────────────────
 
 const CODEX_ID = "019a6b1e-7c3d-7f00-9a1b-2c3d4e5f6a7b";
@@ -6266,6 +6301,29 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
     expect(asked.posted[0]).toBe("Outcome 2: unstarred the email; the ledger is still open.");
     expect(asked.posted.some((p) => p.includes("Delegate run failed"))).toBe(false);
     expect(asked.updates.at(-1)?.card).toMatchObject({ kind: "finished", outcome: "done" });
+  });
+
+  test.each([
+    ["failed then done", "onError", "onDone"],
+    ["done then failed", "onDone", "onError"],
+  ] as const)("agent images wait for the follow-up and go out after the one settled message (%s, #1409)", async (_, first, second) => {
+    const seen: string[][] = [];
+    const { delegateCalls, asked } = await confirmed(outcomeChat(seen, (n) => n === 1));
+    const end = (i: number, how: "onDone" | "onError", images: string[]) => how === "onDone"
+      ? delegateCalls[i]!.cb.onDone("ok", "sess-1", images)
+      : delegateCalls[i]!.cb.onError(new Error("ledger read-only"), PARTIAL, images);
+    end(0, first, ["/one.png"]);
+    await vi.waitFor(() => expect(delegateCalls).toHaveLength(2));
+    await vi.waitFor(() => expect(asked.updates.at(-1)?.card).toMatchObject({ kind: "running", followUp: 1 }));
+    expect(asked.posted).toEqual([]); // no image ahead of the reply it belongs to
+    delegateCalls[1]!.cb.onSessionStart?.(2, "sess-1");
+    end(1, second, ["/two.png"]);
+    await vi.waitFor(() => expect(asked.posted).toHaveLength(3));
+    expect(asked.posted).toEqual([
+      "Outcome 2: unstarred the email; the ledger is still open.",
+      "(image saved to /one.png — this surface can't display it)",
+      "(image saved to /two.png — this surface can't display it)",
+    ]);
   });
 
   test("the budget holds at two: the third outcome turn gets no session and asks", async () => {

@@ -263,6 +263,19 @@ test("onActivity reports the run lifecycle under one id, named after the project
   expect(ev.onDone).toHaveBeenCalledWith("ok", undefined); // caller's events still fire
 });
 
+test("agent images pass through both settle wrappers (#1409)", async () => {
+  const { fn, calls } = fakeRun();
+  const reg = new RunRegistry(fn, { dir: tmp(), botKind: "discord", onActivity: () => {} });
+  const done = events();
+  await reg.start(req, done, meta);
+  calls[0]?.cb.onDone("ok", undefined, ["/a.png"]);
+  expect(done.onDone).toHaveBeenCalledWith("ok", undefined, ["/a.png"]);
+  const failed = events();
+  await reg.start(req, failed, meta);
+  calls[1]?.cb.onError(new Error("boom"), "half", ["/b.png"]);
+  expect(failed.onError).toHaveBeenCalledWith("boom", undefined, "half", ["/b.png"]);
+});
+
 test("onActivity reports a cancel as cancelled", async () => {
   const { fn } = fakeRun();
   const seen: { phase: string }[] = [];
