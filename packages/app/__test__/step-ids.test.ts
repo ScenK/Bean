@@ -215,6 +215,9 @@ describe("continues", () => {
     const step = d({ id: "b", continues: "a" });
     expect("continues" in switchStepKind(step, "chat")).toBe(false);
     expect("continues" in switchStepKind(step, "command")).toBe(false);
+    // A builder-flagged read-only / fresh ask on a command step moves into the delegate it becomes.
+    const flagged = { kind: "command", id: "c", command: "x", mode: "plan", freshContext: true } as unknown as RoutineStep;
+    expect(switchStepKind(flagged, "delegate")).toMatchObject({ kind: "delegate", mode: "plan", freshContext: true });
     expect(switchStepKind(step, "delegate")).toBe(step);
   });
 

@@ -165,7 +165,12 @@ export function StepsEditor(props: {
     const { effort: _old, ...rest } = step;
     setStep(i, { ...rest, cli, model: nextModel, ...(keepEffort ? { effort: keepEffort } : {}) });
   };
-  const switchKind = (i: number, step: RoutineStep, kind: RoutineStep["kind"]): void => setStep(i, switchStepKind(step, kind));
+  const switchKind = (i: number, step: RoutineStep, kind: RoutineStep["kind"]): void => {
+    const next = switchStepKind(step, kind);
+    // A carried read-only ask needs its harness pinned, like the toggle.
+    if (next.kind === "delegate" && next.mode === "plan") setCli(i, next, readOnlyCli(next.cli, clis));
+    else setStep(i, next);
+  };
   // Read-only needs a harness that can lock down: "auto"/opencode/agy is pinned to claude or codex.
   const setReadOnly = (i: number, step: RoutineStep & { kind: "delegate" }, on: boolean): void => {
     const { mode: _old, ...rest } = step;
@@ -363,7 +368,7 @@ export function StepsEditor(props: {
                       type="button"
                       class={`bean-chip-menu-trigger${readOnly ? "" : " bean-chip-menu-trigger--dashed"}`}
                       aria-pressed={readOnly}
-                      title="Read-only: the agent can read files and images — no shell, no writes, no browser. Runs on claude or codex."
+                      title="Read-only: limits what the chosen agent may do — it reads, but doesn't write, edit or browse; what else it may run depends on claude or codex. It isn't confined to the step's folder."
                       onClick={() => setReadOnly(i, step, !readOnly)}
                     >
                       <span class="bean-routines-chip-label">read-only</span>
@@ -372,7 +377,7 @@ export function StepsEditor(props: {
                       type="button"
                       class={`bean-chip-menu-trigger${fresh ? "" : " bean-chip-menu-trigger--dashed"}`}
                       aria-pressed={fresh}
-                      title="Fresh context: the step sees only its instruction and the queued task — not earlier steps, memories or sessions."
+                      title="Fresh context: the prompt carries only this step's instruction and the queued task — no earlier step output, memories or resumed session. It doesn't change what the agent may read or run."
                       onClick={() => setFresh(i, step, !fresh)}
                     >
                       <span class="bean-routines-chip-label">fresh context</span>
@@ -593,12 +598,28 @@ export function StepsEditor(props: {
                 >⠿</span>
               </div>
               {step.kind === "command" ? (
+                <>
                 <textarea
                   class="bean-routines-step-instruction"
                   placeholder="Shell command, e.g. pnpm test && pnpm typecheck"
                   value={step.command}
                   onInput={(e) => setStep(i, { ...step, command: (e.target as HTMLTextAreaElement).value })}
                 />
+                {/* Static help only — never live task data or file contents. */}
+                <details class="bean-routines-command-help">
+                  <summary>Inputs this command can read</summary>
+                  <dl>
+                    <dt><code>$BEAN_TODO_ID</code> · <code>$BEAN_TODO_TEXT</code></dt>
+                    <dd>The queued task&apos;s id and text — set only when the run works a queued task.</dd>
+                    <dt><code>$BEAN_PRIOR_OUTPUT_FILE</code></dt>
+                    <dd>
+                      The path of a file holding the previous step&apos;s result as plain text — set only when a step before this one
+                      returned one, and deleted when the command ends. It&apos;s only as complete as that step&apos;s output. Read it as
+                      data from the quoted path, e.g. <code>python3 publish.py &quot;$BEAN_PRIOR_OUTPUT_FILE&quot;</code> — never run or eval it.
+                    </dd>
+                  </dl>
+                </details>
+                </>
               ) : (
                 <textarea
                   class="bean-routines-step-instruction"
