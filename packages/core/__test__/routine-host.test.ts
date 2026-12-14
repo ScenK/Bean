@@ -372,6 +372,22 @@ describe("createRoutineHost", () => {
       expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => m.body)).toEqual(["Shipped: PR #7 is open.", "PR #7 is open"]);
     });
 
+    it("code appends every step's image paths to the chat copy, brief or skipped brief", async () => {
+      let reply = "Drew two pictures.";
+      let n = 0;
+      const h = host({ newId: () => `id-${n++}`, converse: async () => ({ content: reply, toolCalls: [] }) });
+      const r = routine([{ kind: "delegate", instruction: "a" }, { kind: "delegate", instruction: "b" }], { sinks: { chatops: [{ transport: "discord", channel: "d1" }] } });
+      const step = (index: number, output: string) => ({ index, kind: "delegate" as const, ok: true, output });
+      const res = { digest: "DIGEST", results: [step(0, "drew\n\n🖼 /tmp/a.png"), step(1, "drew more\n\n🖼 /tmp/b.png")], record: { status: "ok" } as never };
+      await h.deliverDigest(r, res);
+      reply = "I drew 99 pictures."; // guard miss: the final step's output goes instead
+      await h.deliverDigest(r, res);
+      expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => m.body)).toEqual([
+        "Drew two pictures.\n\n🖼 /tmp/a.png\n🖼 /tmp/b.png",
+        "drew more\n\n🖼 /tmp/b.png\n\n🖼 /tmp/a.png",
+      ]);
+    });
+
     it("an ok multi-step run is briefed from the step outputs, with one brief call", async () => {
       const { h, calls } = briefHost({}, `${BRIEF}\n\n${BRIEF}`);
       const r = routine([{ kind: "chat", instruction: "a" }, { kind: "chat", instruction: "b" }], { sinks });

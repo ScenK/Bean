@@ -25,7 +25,7 @@ import { todoDispatchOrigins } from "./dispatch-store.js";
 import type { RunOrigin } from "./routine-scheduler.js";
 import { namedStepId, stepGroups } from "./routine-graph.js";
 import {
-  hasSeedsSection, runRoutine,
+  hasSeedsSection, runRoutine, withImageLines,
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult, type RoutineRunnerDeps, type RoutineRunResult,
 } from "./routine-runner.js";
 
@@ -256,7 +256,8 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     const brief = await composeChatBrief({
       input: chatBriefInput(result.results), final, purpose: routine.description, persona, chat: deps.converse, model: deps.getBriefModel?.() || deps.getModel(),
     });
-    const body = brief ?? final;
+    // Code, not the model, carries every step's image paths onto the chat copy.
+    const body = withImageLines(brief ?? final, chatBriefInput(result.results));
     return body ? body + (result.footer ?? "") : result.digest;
   };
 

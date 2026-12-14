@@ -19,6 +19,12 @@ Rules now encoded in `routine-runner.ts`:
   touches the deliverable. It lives in `routine-runner.ts` (with `cleanStep`) so the runner doesn't
   import `routine-chat-brief.ts`, which imports the runner — keep that direction.
 
+- Agent-generated images (#1410): a delegate step's `images` ride apart from its output and become
+  `🖼 <path>` lines on the **reported** step output only, after the verdict/route were read (the
+  attempt, gate feedback and command chaining keep the raw output). `withImageLines` re-appends any
+  path a composed digest, a `finalStepDigest` body or a chat brief left out — code, not the model,
+  carries them. A failed delegate step rejects, so it reports no images.
+
 If you add a new digest path, don't reintroduce a summarizing pass over content a skill already
 formatted for the reader.
 

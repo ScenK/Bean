@@ -50,8 +50,21 @@ export interface DelegateStepRequest {
   signal?: AbortSignal;
 }
 
-/** What a delegate step ran on. A bare string (output only) is still accepted. */
-export interface DelegateStepResult { output: string; cli?: CliName; model?: string; sessionId?: string }
+/** What a delegate step ran on. A bare string (output only) is still accepted. `images`: paths of
+ * images the agent generated (codex/agy) — kept apart from `output`, so gates and routes never see them. */
+export interface DelegateStepResult { output: string; cli?: CliName; model?: string; sessionId?: string; images?: string[] }
+
+/** The reported line for one agent-generated image. */
+const IMAGE_LINE = "🖼 ";
+
+/** `text` plus every `🖼 <path>` line of `from` whose path `text` doesn't already mention — so a
+ * rewrite (a model digest or chat brief) or a final-step-only body can't drop an image path. */
+export function withImageLines(text: string, from: string): string {
+  const missing = [...new Set(from.split("\n").filter((l) => l.startsWith(IMAGE_LINE)))]
+    .filter((l) => !text.includes(l.slice(IMAGE_LINE.length)));
+  if (missing.length === 0) return text;
+  return text.trim() ? `${text.trimEnd()}\n\n${missing.join("\n")}` : missing.join("\n");
+}
 
 /** A command step to run. `env` carries BEAN_TODO_ID / BEAN_TODO_TEXT in todo-driven runs
  * (the adapter adds PATH); `todoId` has the same scratch-dir meaning as on a delegate step. */
@@ -574,8 +587,10 @@ async function runSteps(
       : step.gate ? (ok ? gateVerdict(output) : undefined) : parseVerdict(output);
     // The ROUTE line drives the walk, not the report: strip it for the digest/summary;
     // recordAttempt keeps the raw output.
-    const shown = !step.route || !ok ? output
+    const reported = !step.route || !ok ? output
       : exitCode !== undefined ? commandOutput(dropRouteLine(said), exitCode) : dropRouteLine(output);
+    // Image paths join only the report, after the verdict/route were read from the raw output.
+    const shown = ran.images?.length ? `${reported.trimEnd()}\n\n${ran.images.map((p) => IMAGE_LINE + p).join("\n")}` : reported;
     const cli = ran.cli ?? (effective.kind === "delegate" ? effective.cli : undefined);
     const model = ran.model ?? (effective.kind === "delegate" ? effective.model
       : effective.kind === "chat" ? effective.model ?? deps.model : undefined);
@@ -898,7 +913,9 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
       : await composeDigest(routine, delivered, deps, timeoutMs));
   // Done: the delivery ends with the recommended next step (re-appended to a chat brief via `footer`).
   const footer = done ? `\n\n${DONE_FOOTER}` : "";
-  const digest = (attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n${body}` : body) + footer;
+  // Any step's image paths, so a composed digest or a final-step-only body still lists them.
+  const withImages = withImageLines(body, delivered.map((r) => r.output).join("\n"));
+  const digest = (attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n${withImages}` : withImages) + footer;
   const record: RunRecord = {
     id,
     startedAt,
