@@ -133,6 +133,19 @@ describe("gated runs", () => {
     expect(res.record.status).toBe("ok");
   });
 
+  it("a gate that made images still passes on its VERDICT line; the paths join the report only", async () => {
+    const attempts: StepAttempt[] = [];
+    const delegate: RoutineRunnerDeps["delegate"] = async (req) =>
+      req.instruction.startsWith("[review]") ? { output: PASS, images: ["/tmp/a.png", "/tmp/b.png"] } : { output: "done" };
+    const res = await runRoutine(routine(loop()), deps(delegate, { recordAttempt: (a) => attempts.push(a) }));
+    expect(res.record.status).toBe("ok");
+    expect(res.record.steps.map((s) => s.id)).toEqual(["impl", "review", "pr"]);
+    expect(res.results[1]!.output).toBe(`${PASS}\n\n🖼 /tmp/a.png\n🖼 /tmp/b.png`);
+    expect(attempts[1]!.output).toBe(PASS);
+    // The composed digest (the fake chat answers "digest") still lists them, once each.
+    expect(res.digest).toBe("digest\n\n🖼 /tmp/a.png\n🖼 /tmp/b.png");
+  });
+
   it("backward loop: FAIL then PASS ends ok, resuming the target's own session with only the newest FAIL", async () => {
     const f = fakeDelegate({ review: ["first review\nVERDICT: FAIL", "second review\nVERDICT: FAIL", PASS] });
     const seen: StepInfo[] = [];
@@ -410,6 +423,32 @@ describe("routed runs", () => {
     ]), deps(f.delegate, { recordAttempt: (a) => attempts.push(a) }));
     expect(res.digest).toBe("All quiet today.");
     expect(attempts[0]!.output).toBe("All quiet today.\nROUTE: done");
+  });
+
+  it("a decider that made an image still routes; the report lists the path after the dropped ROUTE line", async () => {
+    const attempts: StepAttempt[] = [];
+    const delegate: RoutineRunnerDeps["delegate"] = async () => ({ output: "Drew it.\nROUTE: done", images: ["/tmp/c.png"] });
+    const res = await runRoutine(routine([
+      step("d", { route: { paths: [{ when: "done", goto: "end" }, { when: "more", goto: "x" }] } }), step("x"),
+    ]), deps(delegate, { recordAttempt: (a) => attempts.push(a) }));
+    expect(res.record.steps.map((s) => s.chose)).toEqual(["done"]);
+    expect(res.digest).toBe("Drew it.\n\n🖼 /tmp/c.png");
+    expect(attempts[0]!.output).toBe("Drew it.\nROUTE: done");
+  });
+
+  it("image lines: a fenced report still unfences; exact-line dedupe; a printed 🖼 line is never collected", async () => {
+    const fenced = await runRoutine(routine([step("d")]), deps(async () => ({ output: "```\nreport\n```", images: ["/tmp/d.png"] })));
+    expect(fenced.digest).toBe("report\n\n🖼 /tmp/d.png");
+    // The composed digest names a longer path: the real one is still appended.
+    const named = await runRoutine(routine([step("a"), step("b")]), deps(
+      async (req) => req.instruction.startsWith("[a]") ? { output: "drew", images: ["/tmp/d.png"] } : { output: "🖼 /tmp/x.png from a log" },
+      { chat: async () => ({ content: "see /tmp/d.png.bak", toolCalls: [] }) },
+    ));
+    expect(named.digest).toBe("see /tmp/d.png.bak\n\n🖼 /tmp/d.png");
+    const final = await runRoutine(routine([step("a"), step("b")], { finalStepDigest: true }), deps(
+      async (req) => ({ output: req.instruction.startsWith("[a]") ? "🖼 /tmp/printed.png" : "done" }),
+    ));
+    expect(final.digest).toBe("done");
   });
 
   describe('route to "quiet"', () => {

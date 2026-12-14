@@ -22,9 +22,11 @@ export type DelegateEvent = { mountId?: string } & (
   | { taskId: string; type: "output"; line: string }
   // `granted` = the chat's live task grant (chat-sessions) anchors this run's session: its card may
   // say follow-ups continue it. `resumeRefused` = a cardless continuation couldn't resume — nothing ran.
-  | { taskId: string; type: "done"; result: string; receipt?: DelegateReceipt; granted?: true }
+  // `images` = absolute paths of images the agent generated (codex/agy, #1408) — paths only; the
+  // renderer loads them through chatPreviewFile. An older shell ignores it.
+  | { taskId: string; type: "done"; result: string; receipt?: DelegateReceipt; granted?: true; images?: string[] }
   // `final` = the agent's final message (trimmed, capped), for the outcome turn to judge (#1131).
-  | { taskId: string; type: "failed"; message: string; final?: string; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true }
+  | { taskId: string; type: "failed"; message: string; final?: string; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; images?: string[] }
   | { taskId: string; type: "cancelled"; final?: string; receipt?: DelegateReceipt; granted?: true }
 );
 
@@ -199,11 +201,14 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       {
         onOutput: (line) => emit({ taskId, type: "output", line }),
         onText: (text) => { last = text; },
-        onDone: (result) => { settled = true; emit({ taskId, type: "done", result, ...receipt }); },
-        onError: (err, given) => {
+        onDone: (result, _sessionId, images) => { settled = true; emit({ taskId, type: "done", result, ...receipt, ...(images?.length ? { images } : {}) }); },
+        onError: (err, given, images) => {
           settled = true;
           const refused = opts.resume !== undefined && err.message === resumeRefusal(choice.cli);
-          emit({ taskId, type: "failed", message: err.message, ...final(given), ...receipt, ...(refused ? { resumeRefused: true as const } : {}) });
+          emit({
+            taskId, type: "failed", message: err.message, ...final(given), ...receipt, ...(refused ? { resumeRefused: true as const } : {}),
+            ...(images?.length ? { images } : {}),
+          });
         },
         onSessionStart: (_pid, sessionId) => {
           recordDelegateSession(dbFile(deps.dir), {

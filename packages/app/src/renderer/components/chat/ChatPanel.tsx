@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren, type RefObject } from "preact";
 import { ProposalCard } from "../../shared/ProposalCard.js";
 import { Markdown } from "../../shared/Markdown.js";
+import { ImageRow } from "./ImageRow.js";
 import { NoteCard } from "./NoteCard.js";
 import { SkillCard } from "./SkillCard.js";
 import { TodoCard } from "./TodoCard.js";
@@ -956,16 +957,7 @@ export function ChatPanel({
                   );
                 })() : null}
                 {it.footer ? <div class="bean-agent-footer">{it.footer}</div> : null}
-                {it.images?.map((img) => (
-                  <button
-                    type="button"
-                    class="bean-chat-thumb"
-                    title="Preview"
-                    onClick={() => setPreview({ dataUrl: img.dataUrl, path: img.path })}
-                  >
-                    <img src={img.dataUrl} alt="generated image" />
-                  </button>
-                ))}
+                <ImageRow images={it.images} agentImages={it.agentImages} onPreview={setPreview} />
                 {reactions(it)}
               </div>
             ));
@@ -1239,6 +1231,7 @@ export function ChatPanel({
                 onConfirm={(edited, choice) => onDelegateConfirm(it.id, edited, choice)}
                 onDismiss={() => onDelegateDismiss(it.id)}
                 onCancelTask={() => onDelegateCancelTask(it.id)}
+                onPreview={setPreview}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
                 onContinueLive={!continued && canContinueLive(it, clis, !!live) ? () => onContinueLive(it.id) : undefined}

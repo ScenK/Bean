@@ -27,7 +27,9 @@ export type LiveEvent = { sessionId: string; agent: LiveCli; mountId: string; se
   // The agent picked up `count` of the session's sent messages (the opening one included) — mid-turn
   // for claude, at the queued turn's spawn for per-turn CLIs (#746: "Not read yet" clears, the bubble splits).
   | { type: "consumed"; count: number }
-  | { type: "turn"; result: string; durationMs?: number; costUsd?: number; failed?: string; interrupted?: true }
+  // `images` = absolute paths of images the agent generated this turn (codex/agy) — paths only; the
+  // renderer loads them through chatPreviewFile. An older shell ignores it.
+  | { type: "turn"; result: string; durationMs?: number; costUsd?: number; failed?: string; interrupted?: true; images?: string[] }
   | { type: "session"; receipt: LiveReceipt }
   // stopped = End / window close; ended = idle timeout or a clean exit on its own; failed = crash.
   | { type: "ended"; reason: "stopped" | "ended" | "failed"; error?: string }
@@ -318,6 +320,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
               ...(t.costUsd !== undefined ? { costUsd: t.costUsd } : {}),
               ...(t.failed !== undefined ? { failed: t.failed } : {}),
               ...(t.interrupted ? { interrupted: true as const } : {}),
+              ...(t.images?.length ? { images: t.images } : {}),
             });
           },
           onSessionId: (id) => {

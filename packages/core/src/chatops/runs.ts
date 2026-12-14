@@ -15,12 +15,16 @@ export type RunDelegateFn = (req: DelegateRequest, callbacks: DelegateCallbacks)
  * run died before its session started) — the finished card's resume receipt. */
 export interface RunEvents {
   onTail: (line: string) => void;
-  onDone: (result: string, sessionId?: string) => void;
+  /** `images`: paths of images the agent generated (codex/agy), only when there are some. */
+  onDone: (result: string, sessionId?: string, images?: string[]) => void;
   /** `last`: the agent's final message (runDelegate's), else its latest output (prose when
-   * proseOnly), unthrottled — where it stopped. */
-  onError: (message: string, sessionId?: string, last?: string) => void;
+   * proseOnly), unthrottled — where it stopped. `images`: as onDone's. */
+  onError: (message: string, sessionId?: string, last?: string, images?: string[]) => void;
   onCancelled: (sessionId?: string, last?: string) => void;
 }
+
+// Images ride as a trailing argument only when there are some, so other runs' events are called as before.
+const extra = (images: string[] | undefined): [string[]] | [] => (images ? [images] : []);
 
 /** Who and what a run's `run_audit` row records beyond the request itself (run-audit.ts). */
 export type RunAuditMeta = Pick<AuditStart, "askedBy" | "confirmedBy" | "authorityId" | "channelName" | "skill" | "instructionProposed"> & {
@@ -144,8 +148,8 @@ export class RunRegistry {
     const events: RunEvents = act
       ? {
           onTail: callerEvents.onTail, // output stays in the channel; see activity.ts
-          onDone: (result, sessionId) => { act({ type: "run", phase: "done", id: runId, name }); callerEvents.onDone(result, sessionId); },
-          onError: (message, sessionId, last) => { act({ type: "run", phase: "failed", id: runId, name }); callerEvents.onError(message, sessionId, last); },
+          onDone: (result, sessionId, images) => { act({ type: "run", phase: "done", id: runId, name }); callerEvents.onDone(result, sessionId, ...extra(images)); },
+          onError: (message, sessionId, last, images) => { act({ type: "run", phase: "failed", id: runId, name }); callerEvents.onError(message, sessionId, last, ...extra(images)); },
           onCancelled: (sessionId, last) => { act({ type: "run", phase: "cancelled", id: runId, name }); callerEvents.onCancelled(sessionId, last); },
         }
       : callerEvents;
@@ -177,17 +181,17 @@ export class RunRegistry {
       onText: (text) => {
         if (!run.released && this.opts.proseOnly) latest = run.last = text;
       },
-      onDone: (result) => {
+      onDone: (result, _sessionId, images) => {
         if (run.released) return;
         free();
         recordAuditEnd(audit, runId, "done");
-        events.onDone(notice + result, run.sessionId);
+        events.onDone(notice + result, run.sessionId, ...extra(images));
       },
-      onError: (err, final) => {
+      onError: (err, final, images) => {
         if (run.released) return;
         free();
         recordAuditEnd(audit, runId, "failed");
-        events.onError(err.message, run.sessionId, final ?? run.last);
+        events.onError(err.message, run.sessionId, final ?? run.last, ...extra(images));
       },
       // A resumed run may re-spawn fresh if the CLI rejects the id; the first child is dead by
       // then, so a record on its pid would miss the live retry. Keep this (live) process's pid

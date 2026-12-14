@@ -45,6 +45,10 @@
       "types": "./dist/delegate-grant.d.ts",
       "default": "./dist/delegate-grant.js"
     },
+    "./agent-image-links": {
+      "types": "./dist/agent-image-links.d.ts",
+      "default": "./dist/agent-image-links.js"
+    },
     "./card-record": {
       "types": "./dist/card-record.d.ts",
       "default": "./dist/card-record.js"

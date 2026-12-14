@@ -416,7 +416,7 @@ export function applyLiveEvent(items: ChatItem[], e: LiveEvent, newId: () => str
     }));
   }
   if (e.type === "turn") {
-    const done = { text: e.result, footer: turnFooter(e), streaming: false };
+    const done = { text: e.result, footer: turnFooter(e), streaming: false, ...(e.images?.length ? { agentImages: e.images } : {}) };
     if (open < 0) return [...items, { kind: "reply", id: newId(), agent: e.agent, session: e.sessionId, tail: [], ...done, at: new Date().toISOString() }];
     // The final answer is usually the last streamed message already — don't show it twice.
     // agy's `result.response` joins every agent_response step with `\n` while `display` joined

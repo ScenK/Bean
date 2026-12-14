@@ -7,6 +7,8 @@ import type { AvailableModel, CliName, Project } from "@bean/core";
 import { effortLabel, normalizeModelSelection, pickEffort, pickModel, resolveCliModelSelection } from "@bean/core/models";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { FOLLOW_UP_MAX } from "@bean/core/delegate-grant";
+import { ImageRow } from "./ImageRow.js";
+import type { LoadedImage } from "./agent-images.js";
 
 type DelegateItem = Extract<ChatItem, { kind: "delegate" }>;
 
@@ -53,6 +55,7 @@ export function DelegateCard({
   lastUsedEffort,
   autoFocus,
   onReturnFocus,
+  onPreview,
 }: {
   item: DelegateItem;
   /** projectPath "" = scratch workspace (main maps it). `cli` is the CLI the card shows; main runs
@@ -84,6 +87,8 @@ export function DelegateCard({
   autoFocus?: boolean;
   /** Start, Dismiss and Esc hand focus back to the composer. */
   onReturnFocus?: () => void;
+  /** Opens an agent image thumbnail in the chat's preview. */
+  onPreview?: (img: LoadedImage) => void;
 }) {
   const [prompt, setPrompt] = useState(item.proposal.composedPrompt);
   const [showDetail, setShowDetail] = useState(false);
@@ -143,6 +148,11 @@ export function DelegateCard({
     </>
   ) : null;
 
+  // Images the agent generated (#1408): under the status, without opening the result.
+  const images = item.agentImages?.length
+    ? <ImageRow images={item.images} agentImages={item.agentImages} onPreview={(img) => onPreview?.(img)} />
+    : null;
+
   const runAgain = onRunAgain ? (
     <button type="button" class="bean-btn bean-btn--ghost" onClick={onRunAgain}>
       {item.state === "expired" ? "Start again" : "Run again"}
@@ -162,6 +172,7 @@ export function DelegateCard({
         <div class="bean-offer-ask">{item.proposal.instruction}</div>
         {output}
         {item.state === "failed" && item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
+        {images}
         {item.receipt ? <ResumeReceipt receipt={item.receipt} /> : null}
         <div class="bean-card-actions">
           <button type="button" class="bean-btn" disabled>
@@ -273,6 +284,7 @@ export function DelegateCard({
       ) : null}
       {output}
       {item.state === "failed" && item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
+      {images}
       {item.receipt ? <ResumeReceipt receipt={item.receipt} /> : null}
       {granted ? <div class="bean-offer-ask">Follow-ups of this task continue this session automatically while this chat is open.</div> : null}
       <div class="bean-card-actions">

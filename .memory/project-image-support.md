@@ -67,3 +67,28 @@
   agent (`takePendingPdf`) leaves Bean: `/claude <ask>` prefixes its path, a mode switch refills the
   composer with it. A *sent* pin stays for Bean; the handoff marks the turn
   `[PDF attached: name — not handed over]`.
+- **Agent-generated images (#1405 epic, desktop live sessions #1407).** The core sends paths only
+  (`TurnSummary.images` → the `turn` push's `images`); the reply stores them as `agentImages` at once
+  and `loadAgentImages` (`chat/agent-images.ts`) fills `images` one at a time via `chatPreviewFile`
+  (works over remote attach). A path with no decoded thumbnail shows as a `[name](file:///…)` link,
+  rendered outside the reply's Markdown. Saved threads keep the paths twice: `agentImages` and the
+  link lines appended to `text`/`display` after the caps (older shells and thread search read those).
+  The helpers live node-free in `@bean/core/agent-image-links`. Only readers of the *serialized*
+  thread strip, and exactly one suffix the paths produce (`withoutImageLinks`/`savedReplyText`, never
+  a regex — it ate agents' own links): `restoreItems` (before normalizing, and again after, so in
+  memory the text is the agent's own for `chatTurns`/`handoffItems`/`keyedTurns`), host
+  `chat.homeTurns` and core `main-cutover` (both read saved Home JSON before the main-log cutover). A
+  new reader of saved desktop reply text that feeds a model must call `savedReplyText` too. No data URLs, no `[image attached]` for them. Paths are percent-encoded per segment
+  (`imageFileUrl`) — a raw `#` would be cut as a fragment.
+  Delegate cards (#1408): `done`/`failed` `DelegateEvent`s carry `images` (paths); the card item stores
+  `agentImages` and loads through the same loader (skipped for a replayed `done` of a settled card);
+  `ImageRow` (thumbnails + link fallback) is shared by replies and cards. A saved card keeps only
+  `agentImages` (`images` dropped) — no links appended to its `result`, nothing model-facing reads them.
+  Chatops (#1409): one `deliverImage()` (chatops `live-sessions.ts`) for Bean's own and agent images —
+  `sendFile` (Discord) else the `(image saved to <path> …)` line (Teams). Live turns: `summary.images`
+  hang on that turn's seal (`turnImages`, rebased with the seals) and go out in `flushSession` right
+  after its sealed text, taken out of state first so a failed upload (logged) is never retried. Runs:
+  `RunEvents.onDone`/`onError` carry `images` (trailing arg only when present); they ride into
+  `outcomeTurn` and go out after its one final post (`postResultThenImages`). An automatic follow-up
+  posts nothing, so the images carry into it (`continued.images`) and leave with the chain's settled
+  message (or after "Run cancelled.").
