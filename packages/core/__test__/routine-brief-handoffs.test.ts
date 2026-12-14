@@ -132,24 +132,28 @@ describe("draft → refine → saved definition", () => {
   it("command watch: a build that drops a selected restriction gets it back", () => {
     const brief = watch(parseBrief(reply({ steps: [
       { kind: "delegate", id: "review", mode: "plan", freshContext: true, instruction: "Review" },
-      { kind: "delegate", freshContext: true, instruction: "Summarise" },
+      { kind: "delegate", id: "sum", freshContext: true, instruction: "Summarise" },
     ] }), ctx()).steps);
     const r = parseBuildResult(build([
       { kind: "delegate", id: "review", cli: "opencode", model: "o-1", instruction: "Review the PR" },
-      { kind: "delegate", instruction: "Summarise the review" },
+      { kind: "delegate", id: "sum", instruction: "Summarise the review" },
     ]), brief).routine!;
     expect(r.steps).toEqual([
       { kind: "delegate", id: "review", cli: "claude", instruction: "Review the PR", mode: "plan", freshContext: true },
-      { kind: "delegate", instruction: "Summarise the review", freshContext: true },
+      { kind: "delegate", id: "sum", instruction: "Summarise the review", freshContext: true },
     ]);
     expect(r.finalStepDigest).toBe(true);
   });
 
   it("command watch: a restriction the build can't place fails visibly instead of saving", () => {
-    const brief = watch([{ kind: "delegate", mode: "plan", cli: "claude", instruction: "Review" }]);
-    expect(() => parseBuildResult(build([{ kind: "chat", instruction: "a" }, { kind: "delegate", instruction: "b" }]), brief))
-      .toThrow(/dropped step 1's read-only setting/);
-    expect(() => parseBuildResult(build([{ kind: "chat", instruction: "Review" }]), brief)).toThrow(/dropped step 1/);
+    const brief = watch([{ kind: "delegate", id: "impl", instruction: "Fix" }, { kind: "delegate", id: "review", mode: "plan", cli: "claude", instruction: "Review" }]);
+    const lost = /dropped or duplicated step 2's read-only setting — build it again/;
+    // id gone (reordered: a position guess would restrict the fixer and free the reviewer), duplicated, or turned into chat
+    expect(() => parseBuildResult(build([{ kind: "delegate", instruction: "Review" }, { kind: "delegate", instruction: "Fix" }]), brief)).toThrow(lost);
+    expect(() => parseBuildResult(build([{ kind: "delegate", id: "review", instruction: "a" }, { kind: "delegate", id: "review", instruction: "b" }]), brief)).toThrow(lost);
+    expect(() => parseBuildResult(build([{ kind: "delegate", id: "impl", instruction: "Fix" }, { kind: "chat", id: "review", instruction: "Review" }]), brief)).toThrow(lost);
+    // A restricted brief step without an id can't be matched at all.
+    expect(() => parseBuildResult(build([{ kind: "delegate", instruction: "Review" }]), watch([{ kind: "delegate", mode: "plan", cli: "claude", instruction: "Review" }]))).toThrow(/step 1's read-only/);
     // An ordinary brief keeps the agent's steps untouched.
     const plain = parseBuildResult(build([{ kind: "delegate", cli: "opencode", instruction: "x" }]), watch([{ kind: "delegate", instruction: "x" }]));
     expect(plain.routine!.steps).toEqual([{ kind: "delegate", cli: "opencode", instruction: "x" }]);
@@ -173,6 +177,8 @@ describe("draft → refine → saved definition", () => {
     expect(() => parseBrief(reply({ steps: [{ kind: "delegate", id: "check", instruction: "Review" }, { kind: "command", command: "p" }] }), ctx(), first)).toThrow(drop);
     expect(() => parseBrief(reply({ steps: [{ kind: "command", command: "p" }, { kind: "delegate", instruction: "Review" }] }), ctx(), first)).toThrow(drop);
     expect(() => parseBrief(reply({ steps: [{ kind: "command", command: "p" }] }), ctx(), first)).toThrow(drop);
+    // a duplicated id is ambiguous, not resolved by keeping the first copy
+    expect(() => parseBrief(reply({ steps: [{ kind: "delegate", id: "review", instruction: "a" }, { kind: "delegate", id: "review", instruction: "b" }] }), ctx(), first)).toThrow(drop);
     // A conflicting command step from an earlier draft keeps asking through a refine too.
     const conflict = parseBrief(reply({ steps: [{ kind: "command", id: "c", command: "x", mode: "plan" }] }), ctx());
     expect(() => parseBrief(reply({ steps: [] }), ctx(), conflict)).toThrow(/drop step 1's read-only/);

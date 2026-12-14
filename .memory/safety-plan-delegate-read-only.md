@@ -37,8 +37,9 @@ v6 core drops them on save.
 The describe-it Builder (#1396) drafts both: `cleanStep` re-pins a plan step off claude/codex like the
 toggle (neither enabled = no pin + a `steps.<n>.cli` question, so the save refuses it). `carryLocks`
 re-applies `mode`/`freshContext` a refine reply (`parseBrief(…, previous)`) or the build agent dropped,
-or throws — never a silent loss or a move: refine matches **by id only** (a guessed position could
-restrict the wrong step), the build by id else position; turning one off is the editor's toggle.
+or throws — never a silent loss or a move: both match **only by an id exactly one step carries** (a
+guessed position or a duplicated id could restrict the wrong step and free the right one; the Builder
+gives every brief step an id); turning one off is the editor's toggle.
 A command/chat step carrying one keeps it (a `steps.<n>.kind` question, refused at save and at build;
 switching it to a delegate in the editor carries it over). `finalStepDigest` carries through a refine;
 `chatopsVerbatim` only when the reply omits the key on unchanged destinations.

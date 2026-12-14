@@ -209,16 +209,18 @@ export function parseBrief(raw: string, ctx: BriefContext, previous?: RoutineBri
     })
     : [];
   const seenIds = new Set<string>();
-  const steps = (Array.isArray(b.steps) ? b.steps.map((s) => cleanStep(s, ctx)).filter((s): s is RoutineStep => s !== undefined) : [])
+  const drafted = Array.isArray(b.steps) ? b.steps.map((s) => cleanStep(s, ctx)).filter((s): s is RoutineStep => s !== undefined) : [];
+  // Refining: the model may drop a restriction the user chose — code keeps it (turning one off is the
+  // editor's toggle). Before the duplicate-id strip (a repeated id is ambiguous, so it fails) and the
+  // edge checks (a carried freshContext drops a `continues`).
+  if (Array.isArray(previous?.steps)) carryLocks(previous.steps, drafted, { strict: false, clis: ctx.clis });
+  const steps = drafted
     .map((s) => {
       if (!s.id) return s;
       if (!seenIds.has(s.id)) { seenIds.add(s.id); return s; }
       const { id: _dup, ...rest } = s; // a repeated id would fail validation — the editor re-assigns one
       return rest as RoutineStep;
     });
-  // Refining: the model may drop a restriction the user chose — code keeps it (turning one off is the
-  // editor's toggle). Before the edge checks, so a carried freshContext drops a `continues`.
-  if (Array.isArray(previous?.steps)) carryLocks(previous.steps, steps, { strict: false, clis: ctx.clis });
   // A bad edge (missing target, backward next, rounds on a branch, a malformed route) or a
   // rejected `continues` is dropped,
   // never the step — each edge on its own, so a bad `next` can't take a valid stop gate with it,
@@ -327,24 +329,23 @@ function lastJsonFence(raw: string): Record<string, unknown> | undefined {
 }
 
 /** Re-applies `from`'s read-only / fresh-context choices to the same step in `to`, in place, or
- * throws — a restriction is never silently lost or moved. `strict` (the build agent's redraft): by
- * id, else by position when the count is unchanged and that step has no id; a read-only step keeps
- * the brief's pinned agent; a brief still holding a command/chat step with a restriction fails.
- * Otherwise (a refine): by id only — a guessed position could restrict the wrong step and free the
- * right one — and only an unsupported agent is re-pinned. A command/chat match keeps the flags, so
+ * throws — a restriction is never silently lost or moved. Matched only by an id exactly one step
+ * in `to` carries (a guessed position, or a duplicated id, could restrict the wrong step and free
+ * the right one). `strict` (the build agent's redraft): a read-only step keeps the brief's pinned
+ * agent, and a brief still holding a command/chat step with a restriction fails. Otherwise (a
+ * refine) only an unsupported agent is re-pinned. A command/chat match keeps the flags, so
  * parseBrief keeps asking and the save keeps refusing. */
 function carryLocks(from: RoutineStep[], to: RoutineStep[], opts: { strict: boolean; clis?: CliName[] }): void {
-  const count = to.length;
   from.forEach((b, i) => {
     const want = b as { mode?: unknown; freshContext?: unknown; cli?: CliName; model?: string };
     if (want.mode !== "plan" && want.freshContext !== true) return;
     const what = [want.mode === "plan" ? "read-only" : "", want.freshContext === true ? "fresh-context" : ""].filter(Boolean).join(" and ");
     if (opts.strict && b.kind !== "delegate") throw new Error(`step ${i + 1} is a ${b.kind} step, which can't be ${what} — fix it in the brief first`);
-    const byId = b.id ? to.findIndex((a) => a?.id === b.id) : -1;
-    const j = byId >= 0 || !opts.strict ? byId : count === from.length && !to[i]?.id ? i : -1;
+    const hits = b.id ? to.flatMap((a, k) => (a?.id === b.id ? [k] : [])) : [];
+    const j = hits.length === 1 ? hits[0]! : -1;
     const a = to[j];
     if (!a || (opts.strict && a.kind !== "delegate")) {
-      throw new Error(opts.strict ? `the build agent dropped step ${i + 1}'s ${what} setting — build it again`
+      throw new Error(opts.strict ? `the build agent dropped or duplicated step ${i + 1}'s ${what} setting — build it again`
         : `that change would drop step ${i + 1}'s ${what} setting — turn it off on that step first, or rephrase`);
     }
     const lock = { ...(want.mode === "plan" ? { mode: "plan" as const } : {}), ...(want.freshContext === true ? { freshContext: true as const } : {}) };
