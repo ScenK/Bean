@@ -154,4 +154,51 @@ describe("draft → refine → saved definition", () => {
     const plain = parseBuildResult(build([{ kind: "delegate", cli: "opencode", instruction: "x" }]), watch([{ kind: "delegate", instruction: "x" }]));
     expect(plain.routine!.steps).toEqual([{ kind: "delegate", cli: "opencode", instruction: "x" }]);
   });
+
+  it("schedule: a refine reply that drops the restrictions gets them back", () => {
+    const first = draft();
+    const rename = parseBrief(reply({ name: "renamed", steps: [{ kind: "delegate", id: "review", instruction: "Review" }, { kind: "command", command: 'publish "$BEAN_PRIOR_OUTPUT_FILE"' }] }), ctx(), first);
+    const saved = briefToRoutine(rename);
+    expect(saved).toMatchObject({ name: "renamed", finalStepDigest: true, steps: [{ id: "review", cli: "claude", mode: "plan", freshContext: true }, { kind: "command" }] });
+    expect(describeRoutineError(saved)).toBeNull();
+    // Matched by position when the ids are gone too; a removed step stays removed.
+    const noIds = parseBrief(reply({ steps: [{ kind: "delegate", cli: "opencode", continues: "x", instruction: "Review" }, { kind: "command", command: "publish" }] }), ctx(), first);
+    expect(noIds.steps[0]).toEqual({ kind: "delegate", cli: "claude", instruction: "Review", mode: "plan", freshContext: true });
+    expect(parseBrief(reply({ steps: [{ kind: "command", command: "publish" }] }), ctx(), first).steps).toEqual([{ kind: "command", command: "publish" }]);
+  });
+
+  it("refine that turns a restricted step into a command asks and can't be saved", () => {
+    const changed = parseBrief(reply({ steps: [{ kind: "command", id: "review", command: "review.sh" }, { kind: "command", command: "publish" }] }), ctx(), draft());
+    expect(changed.missing).toEqual([{ field: "steps.0.kind", question: expect.stringMatching(/command step, which can't run read-only/) }]);
+    expect(describeRoutineError(briefToRoutine(changed))).toMatch(/only a delegate step can run read-only/);
+  });
+
+  it("a drafted command or chat step asking for a restriction is refused visibly", () => {
+    const brief = parseBrief(reply({ steps: [{ kind: "command", command: "x", mode: "plan" }, { kind: "chat", instruction: "y", freshContext: true }] }), ctx());
+    expect(brief.missing.map((m) => m.field)).toEqual(["steps.0.kind", "steps.1.kind"]);
+    expect(describeRoutineError(briefToRoutine(brief))).toMatch(/step 1: only a delegate step can run read-only/);
+  });
+
+  it("the chat delivery preference is its own option and survives a refine", () => {
+    expect(system()).toMatch(/chatopsVerbatim: true only when.*short brief there, even with finalStepDigest/);
+    const first = parseBrief(reply({ steps: [{ kind: "chat", instruction: "x" }], sinks: { chatops: [{ transport: "discord", channel: "1" }], chatopsVerbatim: true } }), ctx());
+    const refined = parseBrief(reply({ steps: [{ kind: "chat", instruction: "x" }], sinks: { chatops: [{ transport: "discord", channel: "1" }] } }), ctx(), first);
+    expect(refined.sinks.chatopsVerbatim).toBe(true);
+    expect(refined).not.toHaveProperty("finalStepDigest");
+  });
+
+  it("command watch: refine drops the restriction, the build still saves it", () => {
+    const first = watch(parseBrief(reply({ steps: [{ kind: "delegate", id: "review", mode: "plan", instruction: "Review" }] }), ctx()).steps);
+    const refined = parseBrief(JSON.stringify({ ...first, everyMinutes: 10, steps: [{ kind: "delegate", id: "review", instruction: "Review" }], finalStepDigest: undefined }), ctx(), first);
+    expect(refined).toMatchObject({ trigger: "watch", finalStepDigest: true, steps: [{ mode: "plan", cli: "claude" }] });
+    const r = parseBuildResult(build([{ kind: "delegate", id: "review", instruction: "Review the PR" }]), refined).routine!;
+    expect(r).toMatchObject({ finalStepDigest: true, steps: [{ id: "review", cli: "claude", mode: "plan" }] });
+    expect(describeRoutineError(r)).toBeNull();
+  });
+
+  it("command watch: the build can't move a pinned read-only step to the other agent", () => {
+    const brief = watch([{ kind: "delegate", id: "review", cli: "codex", model: "gpt-c", mode: "plan", instruction: "Review" }]);
+    const r = parseBuildResult(build([{ kind: "delegate", id: "review", cli: "claude", model: "opus", instruction: "Review" }]), brief).routine!;
+    expect(r.steps[0]).toEqual({ kind: "delegate", id: "review", cli: "codex", model: "gpt-c", instruction: "Review", mode: "plan" });
+  });
 });

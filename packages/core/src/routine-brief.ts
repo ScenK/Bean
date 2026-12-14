@@ -60,7 +60,7 @@ export function briefMessages(sentence: string, ctx: BriefContext, previous?: Ro
  "steps": [{"kind": "delegate", "skill": "<skill name>", "project": "<project path>", "cli"?: "claude" | "codex" | "opencode" | "agy", "mode"?: "plan", "freshContext"?: true, "instruction": "..."} | {"kind": "chat", "skill": "<optional>", "instruction": "..."} | {"kind": "command", "command": "shell check, e.g. pnpm test", "project"?: "<project path>"}],
    every step may also carry "id": "kebab-case", "gate": {"onFail": "stop" | {"goto": "<step id>", "maxRounds"?: 1-5}}, "next": "<later step id>" | "end",
    or instead of gate/next, "route": {"paths": [{"when": "kebab-label", "goto": "<later step id>" | "end" | "quiet" | "done"}, ...], "otherwise"?: "<later step id>" | "end" | "quiet" | "done"} ("quiet" ends the run ok and delivers nothing — for "nothing worth saying"; "done" delivers the run, then turns the sprout off — for "the thing it watches for happened"),
- "sinks": {"chatops": [{"transport": "discord" | "teams", "channel": "id"}], "note": true, "notify": true},
+ "sinks": {"chatops": [{"transport": "discord" | "teams", "channel": "id"}], "chatopsVerbatim"?: true, "note": true, "notify": true},
  "feedBrain": true,
  "finalStepDigest"?: true,
  "missing": [{"field": "steps.0.project" | "sinks" | "source" | "cron" | ..., "question": "plain question"}]}`,
@@ -75,6 +75,7 @@ export function briefMessages(sentence: string, ctx: BriefContext, previous?: Ro
     "- command steps: a deterministic shell check (tests, lint, build) — exit 0 passes. Use one only when the user describes a check a command can run.",
     "- Handing a result to a command: a command step after the first can read the previous step's full output from the file named by $BEAN_PRIOR_OUTPUT_FILE. Pass it as a quoted file path, as data — e.g. \"python3 publish.py \\\"$BEAN_PRIOR_OUTPUT_FILE\\\"\" or \"jq . < \\\"$BEAN_PRIOR_OUTPUT_FILE\\\"\" — never run, source, eval or splice its contents into the command line (no $(cat …), no sh/bash/eval/source on it). The rule above still decides whether a command step belongs at all.",
     "- \"finalStepDigest\": true when the user wants the last step's report delivered as it is (\"send the final report exactly\", \"don't summarise it\"): the run then delivers the final step's own output instead of Bean's summary. It doesn't pick where the report goes — keep sinks and feedBrain as the user said. Leave it out otherwise.",
+    "- sinks.chatopsVerbatim: true only when the user wants the Discord/Teams post itself to be the full report; without it a successful run posts Bean's short brief there, even with finalStepDigest. The two are separate choices — set each only when asked.",
     "- Gates: when the user says to stop, loop back, or branch on a step's result, give that step a gate. \"stop if it fails\" = {\"onFail\": \"stop\"}; \"loop back to X up to N times\" = {\"onFail\": {\"goto\": \"<X's id>\", \"maxRounds\": N}} (an earlier step); a goto to a later step is a branch. \"next\": \"end\" ends the run after that step on success. Give a step an id only when an edge points at it, and point edges only at ids in this brief. No gates unless the user asked for that control flow.",
     "- Routes: when the user picks between paths by what a step finds (\"if it's X do A, if it's Y do B, otherwise …\"), give that deciding step a route — at least 2 paths, one per case, each \"when\" a short kebab-case label (never pass/fail) and \"goto\" the id of that path's first step; \"otherwise\" covers everything else (\"end\" to stop). Write the criteria for each label into the deciding step's instruction. Lay each path's steps out after the deciding step; a path that rejoins a shared later step sets \"next\" on its last step to that step's id. Every path that doesn't rejoin, including the last one, ends explicitly: \"goto\": \"end\", or \"next\": \"end\" on its last step. A route step has no gate or next. No routes unless the user described choices.",
     "- Pick a step skill only from the skill list; for a delegate step set project only when the user named one from the project list. For scanning or triaging the user's email/inbox, use a schedule trigger with a delegate step using the \"email-triage\" skill (if listed) and a route {\"paths\": [{\"when\": \"report\", \"goto\": \"end\"}, {\"when\": \"nothing\", \"goto\": \"quiet\"}]}.",
@@ -113,23 +114,24 @@ function cleanStep(v: unknown, ctx: BriefContext): RoutineStep | undefined {
   const id = str(s.id) && STEP_ID_RE.test(s.id) ? { id: s.id } : {};
   const project = str(s.project) && ctx.projects.some((p) => p.path === s.project) ? s.project : undefined;
   const edges = cleanEdges(s);
+  // Dropping these would silently turn a read-only / isolated step into an unrestricted one. On a
+  // command or chat step they're kept too, so parseBrief asks and the save refuses (`lockKindProblems`).
+  const lock = { ...(s.mode === "plan" ? { mode: "plan" as const } : {}), ...(s.freshContext === true ? { freshContext: true as const } : {}) };
   if (s.kind === "command" && str(s.command) && s.command.trim()) {
-    return { kind: "command", ...id, command: s.command.trim(), ...(project ? { project } : {}), ...edges };
+    return { kind: "command", ...id, command: s.command.trim(), ...(project ? { project } : {}), ...lock, ...edges } as RoutineStep;
   }
   if (s.kind === "delegate") {
     const asked = CLI_NAMES.find((c) => c === s.cli);
     // Read-only runs only on claude/codex: re-pin like the editor's toggle (its model belonged to
     // the other agent). Neither enabled = no pin, so the save refuses it rather than running unrestricted.
-    const plan = s.mode === "plan";
+    const plan = lock.mode === "plan";
     const cli = !plan || asked === "claude" || asked === "codex" ? asked : PLAN_CLIS.find((c) => ctx.clis.includes(c));
     const pinned = cli ? { cli, ...(str(s.model) && s.model && cli === asked ? { model: s.model } : {}) } : {};
     // Shape-only, like an edge: parseBrief drops it when the continues rules reject it.
     const continues = str(s.continues) && STEP_ID_RE.test(s.continues) ? { continues: s.continues } : {};
-    // Dropping these would silently turn a read-only / isolated step into an unrestricted one.
-    const lock = { ...(plan ? { mode: "plan" as const } : {}), ...(s.freshContext === true ? { freshContext: true as const } : {}) };
     return { kind: "delegate", ...id, ...(skill ? { skill } : {}), ...(project ? { project } : {}), ...pinned, instruction, ...continues, ...lock, ...edges };
   }
-  return { kind: "chat", ...id, ...(skill ? { skill } : {}), instruction, ...edges };
+  return { kind: "chat", ...id, ...(skill ? { skill } : {}), instruction, ...lock, ...edges } as RoutineStep;
 }
 
 /** Shape-only: whether the targets exist and point the right way is checked once every step's
@@ -196,7 +198,7 @@ const slug = (s: string): string =>
 
 /** Sanitizes the model's brief: unknown skills/projects dropped (and asked about), bad values
  * reset to safe defaults. Throws only when the reply isn't JSON at all. */
-export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
+export function parseBrief(raw: string, ctx: BriefContext, previous?: RoutineBrief): RoutineBrief {
   const b = parseJsonObject(raw);
   const trigger = b.trigger === "schedule" ? "schedule" : "watch";
   const name = str(b.name) && NAME_RE.test(b.name) ? b.name : slug(str(b.name) ? b.name : "");
@@ -214,6 +216,9 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
       const { id: _dup, ...rest } = s; // a repeated id would fail validation — the editor re-assigns one
       return rest as RoutineStep;
     });
+  // Refining: the model may drop a restriction the user chose — code keeps it (turning one off is the
+  // editor's toggle). Before the edge checks, so a carried freshContext drops a `continues`.
+  if (Array.isArray(previous?.steps)) carryLocks(previous.steps, steps, { strict: false, clis: ctx.clis });
   // A bad edge (missing target, backward next, rounds on a branch, a malformed route) or a
   // rejected `continues` is dropped,
   // never the step — each edge on its own, so a bad `next` can't take a valid stop gate with it,
@@ -231,6 +236,10 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
       : { ...kept, ...(gate && !bad.gate[i] ? { gate } : {}), ...(next && !bad.next[i] ? { next } : {}) }) as RoutineStep;
   });
   steps.forEach((s, i) => {
+    const lock = s as { mode?: unknown; freshContext?: unknown };
+    if (s.kind !== "delegate" && (lock.mode !== undefined || lock.freshContext !== undefined) && !missing.some((m) => m.field === `steps.${i}.kind`)) {
+      missing.push({ field: `steps.${i}.kind`, question: `Step ${i + 1} is a ${s.kind} step, which can't run read-only or from a fresh context — make it a coding-agent step, or drop that.` });
+    }
     if (s.kind === "delegate" && s.mode === "plan" && !s.cli && !missing.some((m) => m.field === `steps.${i}.cli`)) {
       missing.push({ field: `steps.${i}.cli`, question: `Step ${i + 1} is read-only, which needs Claude Code or Codex — enable one in Settings, or turn read-only off.` });
     }
@@ -241,6 +250,7 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
     : source && /^https?:\/\//i.test(source) ? "feed" : "command";
   const notifyOnly = trigger === "watch" && (b.notifyOnly === true || steps.length === 0);
   const sinks = cleanSinks(b.sinks);
+  if (previous?.sinks?.chatopsVerbatim && sinks.chatops?.length) sinks.chatopsVerbatim = true;
   // A Discord/Teams ask with no target is dropped (never a DM to the owner, #1221): ask for the channel.
   const targetless = targetlessChatops(b.sinks).filter((t) => !sinks.chatops?.some((c) => c.transport === t));
   if (targetless.length > 0 && !missing.some((m) => m.field === "sinks")) {
@@ -262,7 +272,8 @@ export function parseBrief(raw: string, ctx: BriefContext): RoutineBrief {
     steps: notifyOnly ? [] : steps,
     sinks,
     ...(b.feedBrain === true ? { feedBrain: true } : {}),
-    ...(b.finalStepDigest === true ? { finalStepDigest: true as const } : {}),
+    // Kept through a refine like a step's restrictions: no Builder control turns it off.
+    ...(b.finalStepDigest === true || previous?.finalStepDigest ? { finalStepDigest: true as const } : {}),
     missing,
   };
 }
@@ -312,28 +323,28 @@ function lastJsonFence(raw: string): Record<string, unknown> | undefined {
   try { return parseJsonObject(unfence(text)); } catch { return undefined; }
 }
 
-/** The agent redrafts the steps, but the brief's read-only / fresh-context choices must survive it:
- * re-applied to the same step (by id, else by position when the count is unchanged). One that
- * can't be placed fails the build — never a saved step that quietly runs unrestricted. */
-function keepLocks(briefSteps: RoutineStep[], agentSteps: RoutineStep[]): RoutineStep[] {
-  const out = [...agentSteps];
-  briefSteps.forEach((b, i) => {
+/** Re-applies `from`'s read-only / fresh-context choices to the same step in `to` (by id, else by
+ * position when the count is unchanged and that step has no id of its own), in place. `strict` (the build agent's redraft): a step it
+ * can't place fails the build, and a read-only step keeps the brief's pinned agent. Otherwise (a
+ * refine): a step that's gone was removed on purpose, and only an unsupported agent is re-pinned. */
+function carryLocks(from: RoutineStep[], to: RoutineStep[], opts: { strict: boolean; clis?: CliName[] }): void {
+  const count = to.length;
+  from.forEach((b, i) => {
     if (b.kind !== "delegate" || (!b.mode && !b.freshContext)) return;
-    const j = b.id ? agentSteps.findIndex((a) => a?.id === b.id) : agentSteps.length === briefSteps.length ? i : -1;
-    const a = agentSteps[j];
-    if (a?.kind !== "delegate") {
-      const what = [b.mode ? "read-only" : "", b.freshContext ? "fresh-context" : ""].filter(Boolean).join(" and ");
-      throw new Error(`the build agent dropped step ${i + 1}'s ${what} setting — build it again`);
-    }
-    // A read-only step off claude/codex goes back to the brief's pin (with no model of the other agent's).
-    const repin = b.mode && a.cli !== "claude" && a.cli !== "codex";
-    const { model: _m, ...rest } = a;
-    out[j] = {
-      ...(repin ? { ...rest, ...(b.cli ? { cli: b.cli } : {}), ...(b.model ? { model: b.model } : {}) } : a),
-      ...(b.mode ? { mode: b.mode } : {}), ...(b.freshContext ? { freshContext: true as const } : {}),
-    };
+    const byId = b.id ? to.findIndex((a) => a?.id === b.id) : -1;
+    const j = byId >= 0 ? byId : count === from.length && !to[i]?.id ? i : -1;
+    const a = to[j];
+    const what = [b.mode ? "read-only" : "", b.freshContext ? "fresh-context" : ""].filter(Boolean).join(" and ");
+    if (opts.strict && a?.kind !== "delegate") throw new Error(`the build agent dropped step ${i + 1}'s ${what} setting — build it again`);
+    if (!a) return;
+    const lock = { ...(b.mode ? { mode: b.mode } : {}), ...(b.freshContext ? { freshContext: true as const } : {}) };
+    if (a.kind !== "delegate") { to[j] = { ...a, ...lock } as RoutineStep; return; } // refused visibly by parseBrief
+    const supported = a.cli === "claude" || a.cli === "codex";
+    const repin = b.mode && (opts.strict ? a.cli !== b.cli && (b.cli !== undefined || !supported) : !supported);
+    const { model: _m, cli: _c, ...rest } = a;
+    const cli = b.cli ?? (opts.strict ? undefined : PLAN_CLIS.find((c) => opts.clis?.includes(c)));
+    to[j] = { ...(repin ? { ...rest, ...(cli ? { cli } : {}), ...(cli && cli === b.cli && b.model ? { model: b.model } : {}) } : a), ...lock };
   });
-  return out;
 }
 
 /** The build agent's output contract: the LAST fenced ```json block of its final message,
@@ -352,7 +363,8 @@ export function parseBuildResult(text: string, brief: RoutineBrief): BuildResult
   if (typeof r !== "object" || r === null) throw new Error("the build agent's JSON has no sprout");
   const w = r.watch as Record<string, unknown> | undefined;
   if (!w || w.kind !== "command" || !str(w.command) || !w.command.trim()) throw new Error("the built sprout has no watch command");
-  const agentSteps = Array.isArray(r.steps) ? keepLocks(brief.steps, r.steps as RoutineStep[]) : brief.steps;
+  const agentSteps = Array.isArray(r.steps) ? [...r.steps as RoutineStep[]] : brief.steps;
+  if (agentSteps !== brief.steps) carryLocks(brief.steps, agentSteps, { strict: true });
   const routine = briefToRoutine(brief, { kind: "command", command: w.command.trim() }, agentSteps);
   const error = describeRoutineError(routine);
   if (error) throw new Error(`the built sprout is invalid: ${error}`);
