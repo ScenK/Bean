@@ -139,7 +139,7 @@ test("a continued run is a compact card: what it continues, its instruction and 
     projectOptions: [{ name: "Bean", path: "/p" }],
   });
   const all = text(card);
-  expect(all).toContain("↻ continuing claude · Bean");
+  expect(all).toContain("↻ continuing|claude · Bean");
   expect(all).toContain("add a test");
   expect(nodes(card).some((n) => n.type === "textarea")).toBe(false);
   const stop = nodes(card).find((n) => n.type === "button" && n.props?.children === "Stop");
@@ -157,7 +157,7 @@ test("Bean's own follow-up shows which of its budget it is (#1132)", () => {
     onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
     projectOptions: [{ name: "Bean", path: "/p" }],
   });
-  expect(text(card)).toContain("↻ following up (1/2) claude · Bean");
+  expect(text(card)).toContain("↻ following up (1/2)|claude · Bean");
   expect(text(card)).toContain("finish the ledger step");
   expect(nodes(card).some((n) => n.type === "button" && n.props?.children === "Stop")).toBe(true);
 });
@@ -174,8 +174,8 @@ test("the grant line shows only while the card's grant is live (#1113)", () => {
   expect(text(DelegateCard({ item, onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn() }))).not.toContain(line);
 });
 
-test("a delegate card's status leads with its glyph (#1296)", () => {
-  const labels: Array<[DelegateState, string]> = [["done", "✅ Finished"], ["failed", "❌ Failed"], ["cancelled", "⏹ Cancelled"], ["running", "⌛️ Working..."]];
+test("a started card shows its state as a status line, colored by state class", () => {
+  const labels: Array<[DelegateState, string]> = [["done", "Finished"], ["failed", "Failed"], ["cancelled", "Cancelled"], ["running", "Working 0:00"]];
   for (const [state, label] of labels) {
     hookState.n = 0;
     const card = DelegateCard({
@@ -183,6 +183,7 @@ test("a delegate card's status leads with its glyph (#1296)", () => {
       onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
     });
     expect(text(card)).toContain(label);
+    expect(nodes(card).some((n) => n.props?.class === `bean-delegate-state bean-delegate-state--${state}`)).toBe(true);
   }
 });
 
@@ -228,4 +229,20 @@ test("a follow-up's compact card offers Run again too when it's the one offered 
   });
   nodes(card).find((n) => n.type === "button" && n.props?.children === "Run again")?.props?.onClick?.();
   expect(onRunAgain).toHaveBeenCalledOnce();
+});
+
+test("a pending card folds the prompt and shows the task without repeating the skill", () => {
+  const card = (instruction: string) => {
+    hookState.n = 0;
+    return DelegateCard({
+      item: { kind: "delegate", id: "p", state: "pending", tail: [], proposal: { projectPath: "/p", instruction, composedPrompt: "x", skillName: "deploy" } },
+      onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), cliOptions: ["claude"], modelOptions: MODELS,
+    });
+  };
+  const task = (c: unknown) => nodes(c).find((n) => n.props?.class === "bean-delegate-task")?.props?.children;
+  expect(task(card("deploy — fix X"))).toBe("fix X");
+  expect(task(card("deploy"))).toBeUndefined();
+  expect(task(card("check the repo"))).toBe("check the repo");
+  expect(nodes(card("deploy — fix X")).some((n) => n.type === "textarea")).toBe(false);
+  expect(text(card("deploy — fix X"))).toContain("Edit prompt");
 });

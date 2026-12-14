@@ -189,7 +189,7 @@ test("chat history: New chat in place, and a delegate keeps running in a chat sw
     await expect(shown.locator(".bean-slash-menu")).toContainText("review-pr"); // catalogs loaded
     await shown.locator(".bean-input--composer").fill("/review-pr now");
     await chat.keyboard.down("Enter");
-    const card = shown.locator(".bean-card", { hasText: "delegate" });
+    const card = shown.locator(".bean-delegate");
     const start = card.getByRole("button", { name: "Delegate" });
     await expect(start).toBeFocused();
     await expect(shown.locator(".bean-bubble--bean")).toContainText("Here's what I'd do:"); // #978: no bare card
@@ -213,7 +213,7 @@ test("chat history: New chat in place, and a delegate keeps running in a chat sw
     const taskBubble = (await app.firstWindow()).locator('.bean-bubble[title="Open chat"]');
     await taskBubble.click();
     await expect(chat.locator(".bean-chat-sidebar-row--active")).toContainText("review-pr");
-    await expect(shown.locator(".bean-card", { hasText: "delegate" })).toBeVisible();
+    await expect(shown.locator(".bean-delegate")).toBeVisible();
     await firstRow.locator(".bean-chat-sidebar-open").click();
     await expect(shown.locator(".bean-bubble--bean")).toContainText("First!");
 

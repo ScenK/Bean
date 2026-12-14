@@ -38,7 +38,7 @@ test("delegate card: picking codex over a claude-only remembered model spawns co
     await composer.fill("/review-pr fix X");
     await composer.press("Enter");
 
-    const card = chat.locator(".bean-card").filter({ hasText: "delegate · background agent" });
+    const card = chat.locator(".bean-card").filter({ hasText: "background agent" });
     const trigger = (text: string) => card.locator(".bean-chip-menu-trigger", { hasText: text });
     await expect(trigger("claude")).toBeVisible(); // the remembered claude-only model picks claude
     await expect(trigger("sonnet")).toBeVisible();
