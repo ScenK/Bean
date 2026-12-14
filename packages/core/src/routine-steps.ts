@@ -83,11 +83,12 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
         },
         {
           onOutput: () => {},
-          onDone: (out, sessionId) => {
+          onDone: (out, sessionId, images) => {
             cleanup();
             resolve({
               output: out, cli,
               ...(model ? { model } : {}),
+              ...(images?.length ? { images } : {}),
               ...(sessionId && isValidSessionId(sessionId) ? { sessionId } : {}),
             });
           },

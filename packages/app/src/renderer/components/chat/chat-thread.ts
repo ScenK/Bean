@@ -3,6 +3,7 @@ import { sproutFailureAsk } from "@bean/core/prompt";
 import { newId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
+import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-images.js";
 
 // A desktop chat thread's saved form — pure and node-free, so it tests without a DOM. Every save and
 // every restore passes through normalizeForSave: nothing transient (task ids, live session ids,
@@ -70,19 +71,23 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       };
     }
     case "reply": {
-      const { images, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, ...rest } = it;
+      const { images, agentImages, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, ...rest } = it;
+      // An agent's images: their paths, plus their links appended after the caps (agent-image-links).
+      // `it` is the in-memory form — its text is the agent's own (restoreItems takes saved links off).
+      const paths = validAgentImages(agentImages).agentImages;
       return {
-        ...rest, ...validAt(at), ...validReactionFields(target, reactions),
-        text: cap(withPlaceholder(it.text, !!images?.length)),
-        ...(it.display !== undefined ? { display: capEnd(it.display) } : {}),
+        ...rest, ...validAt(at), ...validReactionFields(target, reactions), ...(paths ? { agentImages: paths } : {}),
+        text: withImageLinks(cap(withPlaceholder(it.text, !!images?.length && !paths)), paths),
+        ...(it.display !== undefined ? { display: withImageLinks(capEnd(it.display), paths) } : {}),
         ...(streaming ? { footer: "— turn interrupted" } : {}),
       };
     }
     case "delegate": {
-      const { taskId: _t, ...rest } = it;
+      // Images are saved as paths only — never `images` (data URLs); a restored card shows their links.
+      const { taskId: _t, images: _i, agentImages, ...rest } = it;
       const state = it.state === "pending" ? "expired" : it.state === "starting" || it.state === "running" ? "interrupted" : it.state;
       return {
-        ...rest, state, tail: [],
+        ...rest, ...validAgentImages(agentImages), state, tail: [],
         ...(it.result !== undefined ? { result: cap(it.result) } : {}),
         ...(it.error !== undefined ? { error: cap(it.error) } : {}),
       };
@@ -221,15 +226,26 @@ const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —
  * restored turns are context, never citable by memory extraction again. */
+/** A reply's text/display without its saved image links (exactly one suffix, so an agent's own links stay):
+ * in memory the text is the agent's own — the model's history and handoffs read it. */
+function ownReplyText(it: ChatItem): ChatItem {
+  if (it.kind !== "reply") return it;
+  const paths = validAgentImages(it.agentImages).agentImages;
+  if (!paths) return it;
+  return { ...it, text: withoutImageLinks(it.text, paths), ...(it.display !== undefined ? { display: withoutImageLinks(it.display, paths) } : {}) };
+}
+
 export function restoreItems(saved: unknown): ChatItem[] {
   if (!Array.isArray(saved)) return [];
   const wellFormed = saved.filter((it): it is ChatItem => {
     const o = it as { kind?: unknown; id?: unknown } | null;
     return typeof o === "object" && o !== null && KINDS.has(o.kind as string) && typeof o.id === "string";
   });
-  const kept = normalizeForSave(wellFormed);
+  const kept = normalizeForSave(wellFormed.map(ownReplyText));
   const ids = new Map(kept.map((it) => [it.id, newId()]));
   return kept.map((it): ChatItem => {
+    // normalizeForSave appended the links again; in memory they render from `agentImages`.
+    if (it.kind === "reply") return { ...ownReplyText(it), id: ids.get(it.id)! };
     if (it.kind !== "user") return { ...it, id: ids.get(it.id)! };
     const { source: _s, ...rest } = it;
     // A quote follows its message's new id; one whose message is gone keeps only its snapshot.

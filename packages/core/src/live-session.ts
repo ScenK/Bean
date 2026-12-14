@@ -83,6 +83,9 @@ export interface TurnSummary {
   failed?: string;
   /** Set when interrupt() cut the turn short: the session stays, ready for the next turn. */
   interrupted?: true;
+  /** Absolute paths of images the agent generated this turn (codex/agy, completed or failed turns
+   * only; agent-images.ts). Absent when there are none. */
+  images?: string[];
 }
 
 export function claudeTurnSummary(event: unknown): TurnSummary | undefined {

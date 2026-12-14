@@ -12,6 +12,7 @@ import {
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
+import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
@@ -130,8 +131,9 @@ export function applyDelegateEventToItems(
       if (it.kind !== "delegate" || it.taskId !== e.taskId) return it;
       if (e.type === "output") return { ...it, tail: [...it.tail.slice(-29), e.line] };
       const receipt = e.type !== "started" && e.receipt ? { receipt: e.receipt } : {};
-      if (e.type === "done") return { ...it, state: "done" as const, result: e.result, ...receipt };
-      if (e.type === "failed") return { ...it, state: "failed" as const, error: e.message, ...receipt };
+      const images = (e.type === "done" || e.type === "failed") && e.images?.length ? { agentImages: e.images } : {};
+      if (e.type === "done") return { ...it, state: "done" as const, result: e.result, ...receipt, ...images };
+      if (e.type === "failed") return { ...it, state: "failed" as const, error: e.message, ...receipt, ...images };
       if (e.type === "cancelled") return { ...it, state: "cancelled" as const, ...receipt };
       return it;
     }).concat(!refused ? [] : match.proposal.followUp
@@ -1502,6 +1504,13 @@ export function ChatSession({
     if (e.type === "turn" || e.type === "ended") flushRef.current = true;
     if (e.type === "turn" && hiddenRef.current) onUnread();
     setItems((prev) => applyLiveEvent(prev, e, newId));
+    // The paths are on the reply already (a save keeps them as links); thumbnails fill in as each
+    // loads, matched by that same array so a later turn's reply never gets them.
+    const paths = e.type === "turn" ? e.images : undefined;
+    if (paths?.length) {
+      void loadAgentImages(paths, mountId, (img) => setItems((prev) => prev.map((it) =>
+        it.kind === "reply" && it.agentImages === paths ? { ...it, images: [...(it.images ?? []), img] } : it)));
+    }
     // Rows and mode changes only for the current session; a late event from an ended one just
     // closes its bubbles.
     const cur = liveRef.current;
@@ -1923,7 +1932,8 @@ export function ChatSession({
       for (const b of buffered) applyDelegateEvent(b);
       return;
     }
-    const { loopback } = applyDelegateEventToItems(itemsRef.current, e);
+    const applied = applyDelegateEventToItems(itemsRef.current, e);
+    const { loopback } = applied;
     if (!itemsRef.current.some((it) => it.kind === "delegate" && it.taskId === e.taskId)) {
       pendingDelegateEventsRef.current.set(e.taskId, [...(pendingDelegateEventsRef.current.get(e.taskId) ?? []), e]);
       return;
@@ -1937,6 +1947,13 @@ export function ChatSession({
       noteGrant(itemsRef.current, e);
     }
     setItems((prev) => applyDelegateEventToItems(prev, e).items);
+    // Thumbnails fill in as each loads, matched by the card's own paths array — a replayed `done`
+    // (the card already settled, so `applied` changed nothing) loads nothing.
+    const paths = applied.items !== itemsRef.current && (e.type === "done" || e.type === "failed") ? e.images : undefined;
+    if (paths?.length) {
+      void loadAgentImages(paths, mountId, (img) => setItems((prev) => prev.map((it) =>
+        it.kind === "delegate" && it.agentImages === paths ? { ...it, images: [...(it.images ?? []), img] } : it)));
+    }
     if (loopback) void sendRef.current(loopback.text, loopback.display, true, undefined, loopback.source, loopback.settledTask);
   };
 

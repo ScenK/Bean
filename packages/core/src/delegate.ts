@@ -5,6 +5,7 @@ import { escalateKill, killPendingGroups, killTree, signalGroups, treeGroups } f
 import { spawnEnv } from "./spawn-env.js";
 import { BEAN_GIT_IDENTITY, failedReason, withCliRules } from "./agent-rules.js";
 import { isCodexSessionId } from "./delegate-runs.js";
+import { agentImages } from "./agent-images.js";
 
 export interface DelegateRequest {
   cli: CliName;
@@ -240,11 +241,17 @@ export function opencodeResult(event: unknown): string | undefined {
 type AgyStep = { step_index?: unknown; state?: unknown; step_type?: unknown; tool_name?: unknown; text_delta?: unknown };
 type AgyEvent = { event?: unknown; conversation_id?: unknown; step_update?: AgyStep; result?: { status?: unknown; response?: unknown; error?: unknown } } | null;
 
+/** agy's raw `result.response`, whatever the status — an ERROR run's reply can still link the
+ * images it made (agentImages); never shown as the answer. */
+export function agyResponse(event: unknown): string | undefined {
+  const e = event as AgyEvent;
+  return e?.event === "result" && typeof e.result?.response === "string" ? e.result.response : undefined;
+}
+
 /** agy's final answer: `result.response` of a non-ERROR result event. */
 export function agyResult(event: unknown): string | undefined {
   const e = event as AgyEvent;
-  if (e?.event !== "result" || e.result?.status === "ERROR") return undefined;
-  return typeof e.result?.response === "string" ? e.result.response : undefined;
+  return e?.result?.status === "ERROR" ? undefined : agyResponse(event);
 }
 
 /** agy's failure reason: a result event with `status: "ERROR"` (a non-string error reads as unknown). */
@@ -297,11 +304,14 @@ export interface DelegateCallbacks {
   /** One completed agent message's prose (trimmed, never blank, no tool lines) — for surfaces
    * that show the agent's words only (Discord). Fires alongside onOutput's tail lines. */
   onText?: (text: string) => void;
-  /** sessionId: the CLI's own session id when it reported one — pass it back as `resume`. */
-  onDone: (result: string, sessionId?: string) => void;
+  /** sessionId: the CLI's own session id when it reported one — pass it back as `resume`.
+   * `images`: absolute paths of images the agent generated (codex/agy; agent-images.ts), only when
+   * there are some. */
+  onDone: (result: string, sessionId?: string, images?: string[]) => void;
   /** `final`: the agent's final message as runDelegate read it (the text a `FAILED:` is judged
-   * from, else its latest prose) — the outcome's own report (#1131). Absent when it said nothing. */
-  onError: (err: Error, final?: string) => void;
+   * from, else its latest prose) — the outcome's own report (#1131). Absent when it said nothing.
+   * `images`: as onDone's, for a `FAILED:` reply or a non-zero exit only. */
+  onError: (err: Error, final?: string, images?: string[]) => void;
   /** The CLI reported its session started, from the child with this pid. After this point a
    * rejected-resume retry can no longer happen, so the child's pid is safe to track. Fires at
    * most once per run, so callers can keep `sessionId` for every terminal outcome (done, error,
@@ -398,10 +408,20 @@ export function runDelegate(
   let stdoutBuf = "";
   let stderrBuf = "";
   let agyFailure: string | undefined; // agy's `status: "ERROR"` result reason
+  let agyReply: string | undefined; // agy's raw response even on ERROR — only for image discovery
+  let sinceMs = 0; // this spawn attempt's start (wall clock), for agentImages' mtime filter
   let agyStep = agyStream();
 
   // The agent's final message so far: its final answer, else its latest prose, else raw stdout.
   const finalMessage = (): string | undefined => result ?? lastText ?? (rawLines.length > 0 ? rawLines.join("\n") : undefined);
+
+  // Collected before settling; [] for claude/opencode. Spread as a trailing arg only when non-empty,
+  // so those CLIs' callbacks are called exactly as before.
+  const imagesArg = (): [string[]] | [] => {
+    // agy: only its result response — earlier prose may link an older image.
+    const images = agentImages({ cli: req.cli, sessionId, reply: req.cli === "agy" ? agyReply : finalMessage(), sinceMs });
+    return images.length > 0 ? [images] : [];
+  };
 
   const settle = (fn: () => void): void => {
     if (settled) return;
@@ -508,6 +528,7 @@ export function runDelegate(
       if (failure !== undefined) agyFailure = failure;
       const r = agyResult(event);
       if (r !== undefined) result = r;
+      agyReply = agyResponse(event) ?? agyReply;
       const { tail, text } = agyStep(event);
       if (text) callbacks.onText?.(text);
       lastText = text ?? lastText;
@@ -530,6 +551,8 @@ export function runDelegate(
     result = undefined;
     lastText = undefined;
     agyFailure = undefined;
+    agyReply = undefined;
+    sinceMs = Date.now();
     agyStep = agyStream();
     sessionId = undefined;
     rawLines = [];
@@ -580,8 +603,9 @@ export function runDelegate(
         const out = finalMessage() ?? NO_RESULT_NOTICE;
         // Checked before the resume notice is prepended; never retried (a post may have gone out).
         const failed = failedReason(out);
-        if (failed !== undefined) settle(() => callbacks.onError(new Error(failed), out));
-        else settle(() => callbacks.onDone(notice + out, sessionId));
+        const images = imagesArg();
+        if (failed !== undefined) settle(() => callbacks.onError(new Error(failed), out, ...images));
+        else settle(() => callbacks.onDone(notice + out, sessionId, ...images));
         return;
       }
       // Died before the session started: the CLI rejected the resume id (store cleared, other
@@ -595,7 +619,8 @@ export function runDelegate(
       }
       // claude prints an API refusal (credits, rate limit) as its final message, not on stderr.
       const tail = req.cli === "agy" ? agyFailure ?? "" : stderrBuf.trim().split("\n").slice(-5).join("\n") || (finalMessage() ?? "").trim().slice(-500);
-      settle(() => callbacks.onError(new Error(`${command} exited with code ${code}${tail ? ` - ${tail}` : ""}`), finalMessage()));
+      const images = imagesArg();
+      settle(() => callbacks.onError(new Error(`${command} exited with code ${code}${tail ? ` - ${tail}` : ""}`), finalMessage(), ...images));
     });
   };
 

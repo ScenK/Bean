@@ -77,13 +77,17 @@ export type ChatItem =
   // in `text`, then `footer` ("— turn done (12.3s, $0.04)").
   // `target` (#1287) = Bean's reply's main-log turn key (`desktop:<turn id>:reply`), what a reaction
   // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🌱✅ that took).
+  // `agentImages` (#1407) = paths of images a live agent generated this turn, set when the turn lands;
+  // `images` fills in as each loads (agent-images.ts). Saved as paths plus link lines in the saved text; unloaded ones show as file links.
   | { kind: "reply"; id: string; text: string; display?: string; images?: Array<{ path: string; dataUrl: string }>; agent?: AgentId; at?: string;
-      session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[] }
+      agentImages?: string[]; session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[] }
   | { kind: "working"; id: string; text: string; agent?: AgentId }
   | { kind: "proposal"; id: string; run: ProposedRun; state: "pending" | "confirmed" | "cancelled" | "expired" }
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
+      // As a reply's (#1408): paths of images the agent generated (done/failed), `images` as each loads.
+      agentImages?: string[]; images?: Array<{ path: string; dataUrl: string }>;
       // Started with no card: a follow-up the host resumed on the chat's task grant (epic #1111).
       continued?: true;
       // The effort the run started with (Start saves it; Run again prefills it) — renderer-only.

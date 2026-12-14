@@ -395,6 +395,56 @@ describe("ChatWindow agent mode", () => {
   });
   afterEach(() => { render(null, root); document.body.innerHTML = ""; });
 
+  it("a live turn's images show as thumbnails under the reply; one that didn't load stays a file link (#1407)", async () => {
+    bean.chatPreviewFile = vi.fn(async (raw: string) => raw.endsWith("/ok.png")
+      ? { kind: "image", path: "/g/ok.png", name: "ok.png", ext: ".png", size: 4, dataUrl: "data:image/png;base64,AAAA" }
+      : { kind: "error", message: "Couldn't read image." });
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("/claude draw");
+    await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+    await live({ type: "turn", result: "Drew two.", images: ["/g/ok.png", "/g/bad one.png"] });
+    expect(bean.chatPreviewFile!.mock.calls.map((c) => c[0])).toEqual(["file:///g/ok.png", "file:///g/bad%20one.png"]);
+    const bubble = [...root.querySelectorAll(".bean-bubble--bean")].find((b) => b.textContent?.includes("Drew two."))!;
+    expect([...bubble.querySelectorAll(".bean-chat-thumb img")].map((i) => i.getAttribute("src"))).toEqual(["data:image/png;base64,AAAA"]);
+    expect([...bubble.querySelectorAll(".bean-agent-image-links a")].map((a) => a.getAttribute("href"))).toEqual(["file:///g/bad%20one.png"]);
+    // a thumbnail Chromium can't decode falls back to its link too
+    await act(async () => { bubble.querySelector(".bean-chat-thumb img")!.dispatchEvent(new Event("error")); });
+    expect(bubble.querySelector(".bean-chat-thumb")).toBeNull();
+    expect([...bubble.querySelectorAll(".bean-agent-image-links a")].map((a) => a.getAttribute("href"))).toEqual(["file:///g/ok.png", "file:///g/bad%20one.png"]);
+  });
+
+  it("a delegate's images show on its card, done or failed; one that didn't load stays a file link (#1408)", async () => {
+    bean.chatPreviewFile = vi.fn(async (raw: string) => raw.endsWith("/ok.png")
+      ? { kind: "image", path: "/g/ok.png", name: "ok.png", ext: ".png", size: 4, dataUrl: "data:image/png;base64,AAAA" }
+      : { kind: "error", message: "Couldn't read image." });
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const proposal = { projectPath: "/p", instruction: "draw", composedPrompt: "draw" };
+    const cards = (): Element[] => [...root.querySelectorAll(".bean-card")];
+    for (const [taskId, e] of [
+      ["task1", { type: "done", result: "Drew two." }],
+      ["task2", { type: "failed", message: "codex exited with code 1" }],
+    ] as const) {
+      bean.delegateStart!.mockResolvedValueOnce(taskId);
+      bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: proposal });
+      bean.chat!.mockResolvedValueOnce({ reply: "noted", model: "m" }); // the outcome loopback
+      await send("draw");
+      await click("Delegate");
+      await act(async () => { listeners.onDelegateEvent!({ taskId, ...e, images: ["/g/ok.png", "/g/bad one.png"] } satisfies DelegateEvent); });
+      await flush();
+      const card = cards().at(-1)!;
+      // Visible without "Show result"
+      expect([...card.querySelectorAll(".bean-chat-thumb img")].map((i) => i.getAttribute("src"))).toEqual(["data:image/png;base64,AAAA"]);
+      expect([...card.querySelectorAll(".bean-agent-image-links a")].map((a) => a.getAttribute("href"))).toEqual(["file:///g/bad%20one.png"]);
+    }
+    expect(bean.chatPreviewFile!.mock.calls).toHaveLength(4);
+    // A replayed done (remote reconnect) loads nothing again.
+    await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "Drew two.", images: ["/g/ok.png"] } satisfies DelegateEvent); });
+    await flush();
+    expect(bean.chatPreviewFile!.mock.calls).toHaveLength(4);
+  });
+
   it("a pushed prompt that isn't Add to current chat (a Plan skill) goes to Bean even in agent mode", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
