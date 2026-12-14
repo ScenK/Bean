@@ -67,3 +67,10 @@
   agent (`takePendingPdf`) leaves Bean: `/claude <ask>` prefixes its path, a mode switch refills the
   composer with it. A *sent* pin stays for Bean; the handoff marks the turn
   `[PDF attached: name — not handed over]`.
+- **Agent-generated images (#1405 epic, desktop live sessions #1407).** The core sends paths only
+  (`TurnSummary.images` → the `turn` push's `images`); the reply stores them as `agentImages` at once
+  and `loadAgentImages` (`chat/agent-images.ts`) fills `images` one at a time via `chatPreviewFile`
+  (works over remote attach). An unloaded path shows as a `[name](file:///…)` link. Save drops
+  `agentImages`/`images` and appends those links to `text`/`display` after the caps (no
+  `[image attached]` for them); `chatTurns` strips the trailing image-link block so the model never
+  sees it. Paths are percent-encoded per segment (`imageFileUrl`) — `#` would otherwise be cut.

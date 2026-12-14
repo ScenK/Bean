@@ -121,6 +121,16 @@ describe("createLiveTasks", () => {
     ]);
   });
 
+  it("carries a turn's image paths on the turn push, and omits the field when there are none", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "draw" });
+    h.cbs[0]!.onTurnComplete({ result: "here", images: ["/h/.codex/generated_images/x/a.png"] });
+    h.cbs[0]!.onTurnComplete({ result: "again", images: [] });
+    const turns = h.events.filter(({ e }) => e.type === "turn").map(({ e }) => e);
+    expect(turns[0]).toMatchObject({ result: "here", images: ["/h/.codex/generated_images/x/a.png"] });
+    expect(turns[1]).not.toHaveProperty("images");
+  });
+
   it("starts, sends and stops a session, releasing its record only once the process exits", async () => {
     const h = harness();
     const res = await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "fix the bug" });

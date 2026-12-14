@@ -8,6 +8,7 @@ import { newId, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { postTurn } from "@bean/core/prompt";
 import { pdfPlaceholder, SPROUT_UNKNOWN } from "./chat-thread.js";
+import { withoutImageLinks } from "./agent-images.js";
 
 // Agent mode's pure pieces — slash parsing, the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
@@ -159,7 +160,8 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
       return record ? [{ role: "assistant", content: record }] : [];
     }
     if (!isLiveAgent(it.agent)) return [{ role: "assistant", content: it.text }];
-    const text = it.text.trim();
+    // A restored reply's appended image links are for the user, not the model.
+    const text = withoutImageLinks(it.text).trim();
     if (it.streaming || !text) return [];
     const max = opts.memory ? MEMORY_FINAL_CHARS : AGENT_FINAL_CHARS;
     const capped = text.length > max ? `${text.slice(0, max)}…` : text;
@@ -416,7 +418,7 @@ export function applyLiveEvent(items: ChatItem[], e: LiveEvent, newId: () => str
     }));
   }
   if (e.type === "turn") {
-    const done = { text: e.result, footer: turnFooter(e), streaming: false };
+    const done = { text: e.result, footer: turnFooter(e), streaming: false, ...(e.images?.length ? { agentImages: e.images } : {}) };
     if (open < 0) return [...items, { kind: "reply", id: newId(), agent: e.agent, session: e.sessionId, tail: [], ...done, at: new Date().toISOString() }];
     // The final answer is usually the last streamed message already — don't show it twice.
     // agy's `result.response` joins every agent_response step with `\n` while `display` joined

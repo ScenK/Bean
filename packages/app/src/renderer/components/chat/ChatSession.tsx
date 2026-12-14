@@ -12,6 +12,7 @@ import {
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
+import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
@@ -1502,6 +1503,13 @@ export function ChatSession({
     if (e.type === "turn" || e.type === "ended") flushRef.current = true;
     if (e.type === "turn" && hiddenRef.current) onUnread();
     setItems((prev) => applyLiveEvent(prev, e, newId));
+    // The paths are on the reply already (a save keeps them as links); thumbnails fill in as each
+    // loads, matched by that same array so a later turn's reply never gets them.
+    const paths = e.type === "turn" ? e.images : undefined;
+    if (paths?.length) {
+      void loadAgentImages(paths, mountId, (img) => setItems((prev) => prev.map((it) =>
+        it.kind === "reply" && it.agentImages === paths ? { ...it, images: [...(it.images ?? []), img] } : it)));
+    }
     // Rows and mode changes only for the current session; a late event from an ended one just
     // closes its bubbles.
     const cur = liveRef.current;

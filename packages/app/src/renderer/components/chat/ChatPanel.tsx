@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren, type RefObject } from "preact";
 import { ProposalCard } from "../../shared/ProposalCard.js";
 import { Markdown } from "../../shared/Markdown.js";
+import { imageFileLinks } from "./agent-images.js";
 import { NoteCard } from "./NoteCard.js";
 import { SkillCard } from "./SkillCard.js";
 import { TodoCard } from "./TodoCard.js";
@@ -966,6 +967,11 @@ export function ChatPanel({
                     <img src={img.dataUrl} alt="generated image" />
                   </button>
                 ))}
+                {(() => {
+                  // An agent image not (yet) loaded — failed, missing or too large — stays a clickable file link.
+                  const unloaded = it.agentImages?.filter((p) => !it.images?.some((img) => img.path === p));
+                  return unloaded?.length ? <div class="bean-agent-image-links"><Markdown text={imageFileLinks(unloaded)} /></div> : null;
+                })()}
                 {reactions(it)}
               </div>
             ));

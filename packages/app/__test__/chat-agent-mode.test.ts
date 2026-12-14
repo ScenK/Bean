@@ -395,6 +395,21 @@ describe("ChatWindow agent mode", () => {
   });
   afterEach(() => { render(null, root); document.body.innerHTML = ""; });
 
+  it("a live turn's images show as thumbnails under the reply; one that didn't load stays a file link (#1407)", async () => {
+    bean.chatPreviewFile = vi.fn(async (raw: string) => raw.endsWith("/ok.png")
+      ? { kind: "image", path: "/g/ok.png", name: "ok.png", ext: ".png", size: 4, dataUrl: "data:image/png;base64,AAAA" }
+      : { kind: "error", message: "Couldn't read image." });
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("/claude draw");
+    await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+    await live({ type: "turn", result: "Drew two.", images: ["/g/ok.png", "/g/bad one.png"] });
+    expect(bean.chatPreviewFile!.mock.calls.map((c) => c[0])).toEqual(["file:///g/ok.png", "file:///g/bad%20one.png"]);
+    const bubble = [...root.querySelectorAll(".bean-bubble--bean")].find((b) => b.textContent?.includes("Drew two."))!;
+    expect([...bubble.querySelectorAll(".bean-chat-thumb img")].map((i) => i.getAttribute("src"))).toEqual(["data:image/png;base64,AAAA"]);
+    expect([...bubble.querySelectorAll(".bean-agent-image-links a")].map((a) => a.getAttribute("href"))).toEqual(["file:///g/bad%20one.png"]);
+  });
+
   it("a pushed prompt that isn't Add to current chat (a Plan skill) goes to Bean even in agent mode", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
