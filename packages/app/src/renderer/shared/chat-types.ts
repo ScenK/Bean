@@ -86,6 +86,8 @@ export type ChatItem =
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
+      // As a reply's (#1408): paths of images the agent generated (done/failed), `images` as each loads.
+      agentImages?: string[]; images?: Array<{ path: string; dataUrl: string }>;
       // Started with no card: a follow-up the host resumed on the chat's task grant (epic #1111).
       continued?: true;
       // The effort the run started with (Start saves it; Run again prefills it) — renderer-only.

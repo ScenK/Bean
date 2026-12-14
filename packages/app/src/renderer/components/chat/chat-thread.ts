@@ -83,10 +83,11 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       };
     }
     case "delegate": {
-      const { taskId: _t, ...rest } = it;
+      // Images are saved as paths only — never `images` (data URLs); a restored card shows their links.
+      const { taskId: _t, images: _i, agentImages, ...rest } = it;
       const state = it.state === "pending" ? "expired" : it.state === "starting" || it.state === "running" ? "interrupted" : it.state;
       return {
-        ...rest, state, tail: [],
+        ...rest, ...validAgentImages(agentImages), state, tail: [],
         ...(it.result !== undefined ? { result: cap(it.result) } : {}),
         ...(it.error !== undefined ? { error: cap(it.error) } : {}),
       };

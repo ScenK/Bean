@@ -80,3 +80,7 @@
   `chat.homeTurns` and core `main-cutover` (both read saved Home JSON before the main-log cutover). A
   new reader of saved desktop reply text that feeds a model must call `savedReplyText` too. No data URLs, no `[image attached]` for them. Paths are percent-encoded per segment
   (`imageFileUrl`) — a raw `#` would be cut as a fragment.
+  Delegate cards (#1408): `done`/`failed` `DelegateEvent`s carry `images` (paths); the card item stores
+  `agentImages` and loads through the same loader (skipped for a replayed `done` of a settled card);
+  `ImageRow` (thumbnails + link fallback) is shared by replies and cards. A saved card keeps only
+  `agentImages` (`images` dropped) — no links appended to its `result`, nothing model-facing reads them.
