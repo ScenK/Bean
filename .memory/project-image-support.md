@@ -88,5 +88,7 @@
   `sendFile` (Discord) else the `(image saved to <path> …)` line (Teams). Live turns: `summary.images`
   hang on that turn's seal (`turnImages`, rebased with the seals) and go out in `flushSession` right
   after its sealed text, taken out of state first so a failed upload (logged) is never retried. Runs:
-  `RunEvents.onDone`/`onError` carry `images` (trailing arg only when present); `startRun` posts them
-  after `answer()` (in a `finally`), each upload caught.
+  `RunEvents.onDone`/`onError` carry `images` (trailing arg only when present); they ride into
+  `outcomeTurn` and go out after its one final post (`postResultThenImages`). An automatic follow-up
+  posts nothing, so the images carry into it (`continued.images`) and leave with the chain's settled
+  message (or after "Run cancelled.").

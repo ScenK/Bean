@@ -664,6 +664,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     console.error("chatops run effect failed:", err);
   }
 
+  // Agent images (#1409) go out after the run's result post — even when that post failed — each
+  // upload caught on its own, never retried into a duplicate.
+  async function sendImages(fx: BotEffects, images: string[] | undefined): Promise<void> {
+    for (const path of images ?? []) await deliverImage(fx, path).catch(logRunEffectError);
+  }
+  async function postResultThenImages(fx: BotEffects, text: string, notify: NotifyOptions | undefined, images: string[] | undefined): Promise<void> {
+    try { await postResultTo(fx, text, notify); } finally { await sendImages(fx, images); }
+  }
+
   // Live-capable CLIs available right now, claude first (the default engine).
   const liveClis = (): LiveCli[] => {
     if (!deps.liveSessionsEnabled()) return [];
@@ -764,6 +773,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       /** Bean's own follow-up (#1133): its number; never renews the idle clock; `refused` replaces
        * the default notice when the recheck stops it. */
       followUp?: number; refused?: (why: string) => Promise<void>;
+      /** Agent images of the runs before this follow-up: they go out with the chain's one final post. */
+      images?: string[];
     },
     actor?: RunActor,
   ): Promise<void> {
@@ -907,7 +918,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     // run's own words (`raw`: a failure keeps the agent's report of what it did finish).
     // Not `runId`: a launch that fails synchronously ends before it has one.
     const endKey = randomUUID();
-    const answerFor = (sessionId: string | undefined, outcome: Exclude<DelegateOutcome, { type: "cancelled" }>): (() => Promise<void>) => {
+    // This run's agent images join those carried from the runs before it (#1409).
+    const carried = continued?.images ?? [];
+    const answerFor = (sessionId: string | undefined, outcome: Exclude<DelegateOutcome, { type: "cancelled" }>, own: string[] = []): (() => Promise<void>) => {
+      const images = [...carried, ...own];
       const conv = p.conversationId;
       const failure = outcome.type === "failed" ? outcome.message : undefined;
       const final = outcome.type === "failed" ? trimDelegateFinal(outcome.final) : undefined;
@@ -921,13 +935,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         ? outcomeTurn({
             endKey, conv, actor, fx, raw, turn, spokeAtEnd, card: p.cardActivityId,
             ...(generation !== undefined ? { generation } : {}), ...(failure !== undefined ? { failure } : {}),
-            ...(p.notify ? { notify: p.notify } : {}),
+            ...(p.notify ? { notify: p.notify } : {}), ...(images.length > 0 ? { images } : {}),
           })
-        : postResultTo(fx, raw, p.notify);
-    };
-    // After the run's result post; each upload caught on its own, never retried into a duplicate.
-    const sendRunImages = async (images: string[] | undefined): Promise<void> => {
-      for (const path of images ?? []) await deliverImage(fx, path).catch(logRunEffectError);
+        : postResultThenImages(fx, raw, p.notify, images);
     };
     const started = await deps.runs.start(
       req,
@@ -941,22 +951,22 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             deps.conversations.setThreadSession(p.conversationId, cli, sessionId);
           }
           settleGrant(sessionId);
-          const answer = answerFor(sessionId, { type: "done", result });
+          const answer = answerFor(sessionId, { type: "done", result }, images);
           void (async () => {
             appendHistory(p.conversationId, { role: "assistant", content: delegateOutcomeRecord(p.proposal.instruction, { type: "done", result }) });
             await updateTo(deps.cards.finishedCard({ projectName, instruction: p.proposal.instruction, startedBy, outcome: "done", ...receipt(sessionId, result) })).catch(logRunEffectError);
-            try { await answer(); } finally { await sendRunImages(images); }
+            await answer();
           })().catch(logRunEffectError);
         },
         onError: (message, sessionId, last, images) => {
           ended = true;
           settleGrant(sessionId);
-          const answer = answerFor(sessionId, { type: "failed", message, ...(last !== undefined ? { final: last } : {}) });
+          const answer = answerFor(sessionId, { type: "failed", message, ...(last !== undefined ? { final: last } : {}) }, images);
           void (async () => {
             recordCard(p.conversationId, "delegate", "failed", p.proposal.skillName);
             appendHistory(p.conversationId, { role: "assistant", content: delegateOutcomeRecord(p.proposal.instruction, { type: "failed", message, final: last }) });
             await updateTo(deps.cards.finishedCard({ projectName, instruction: p.proposal.instruction, startedBy, outcome: "error", ...receipt(sessionId, last) })).catch(logRunEffectError);
-            try { await answer(); } finally { await sendRunImages(images); }
+            await answer();
           })().catch(logRunEffectError);
         },
         onCancelled: (sessionId, last) => {
@@ -967,6 +977,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             appendHistory(p.conversationId, { role: "assistant", content: delegateOutcomeRecord(p.proposal.instruction, { type: "cancelled", final: last }) });
             await updateTo(deps.cards.finishedCard({ projectName, instruction: p.proposal.instruction, startedBy, outcome: "cancelled", ...receipt(sessionId, last) })).catch(logRunEffectError);
             await fx.post("Run cancelled.");
+            await sendImages(fx, carried); // a stopped follow-up still ends the chain
           })().catch(logRunEffectError);
         },
       },
@@ -1043,6 +1054,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     /** The original requester's notify target (#1295), carried across follow-ups; only this
      * turn's own final message uses it — a follow-up that runs posts nothing here. */
     notify?: NotifyOptions;
+    /** Agent images of this run (and the runs it followed up): posted after the final message only,
+     * or carried into the follow-up that replaces it. */
+    images?: string[];
   }): Promise<void> {
     const { conv, actor, fx } = o;
     if (answeredRuns.has(o.endKey)) return;
@@ -1053,7 +1067,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     // The settled message also shows in the other owner DM (#1188); its card stays here.
     const mirror = hid === MAIN_CONVERSATION_ID && deps.mainLog && role === "owner";
     const post = async (text: string): Promise<void> => {
-      await postResultTo(fx, text, o.notify);
+      await postResultThenImages(fx, text, o.notify, o.images);
       if (mirror) deps.onOwnerExchange?.("", text);
     };
     // Stable per completion, so a redelivery is never counted twice (the cap admits a known id again).
@@ -1138,7 +1152,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     };
     await startRun(
       { proposal, conversationId: conv, ...(o.card !== undefined ? { cardActivityId: o.card } : {}), ...withNotify(o.notify) }, g.cli, g.model, actor.name, fx, undefined,
-      { grant: next, recheck: dispatchCheck, followUp: next.followUps ?? 1, refused: skipped }, actor,
+      { grant: next, recheck: dispatchCheck, followUp: next.followUps ?? 1, refused: skipped, ...(o.images ? { images: o.images } : {}) }, actor,
     );
   }
 

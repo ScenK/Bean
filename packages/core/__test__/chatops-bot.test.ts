@@ -2121,6 +2121,7 @@ test("a done run's agent images post after its result as the saved path where th
   delegateCalls[0]?.cb.onDone("the answer", undefined, ["/a.png"]);
   const line = "(image saved to /a.png — this surface can't display it)";
   await vi.waitFor(() => expect(effects.posted).toContain(line));
+  expect(effects.posted).toContain("the answer");
   expect(effects.posted.indexOf("the answer")).toBeLessThan(effects.posted.indexOf(line));
 });
 
@@ -6300,6 +6301,29 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
     expect(asked.posted[0]).toBe("Outcome 2: unstarred the email; the ledger is still open.");
     expect(asked.posted.some((p) => p.includes("Delegate run failed"))).toBe(false);
     expect(asked.updates.at(-1)?.card).toMatchObject({ kind: "finished", outcome: "done" });
+  });
+
+  test.each([
+    ["failed then done", "onError", "onDone"],
+    ["done then failed", "onDone", "onError"],
+  ] as const)("agent images wait for the follow-up and go out after the one settled message (%s, #1409)", async (_, first, second) => {
+    const seen: string[][] = [];
+    const { delegateCalls, asked } = await confirmed(outcomeChat(seen, (n) => n === 1));
+    const end = (i: number, how: "onDone" | "onError", images: string[]) => how === "onDone"
+      ? delegateCalls[i]!.cb.onDone("ok", "sess-1", images)
+      : delegateCalls[i]!.cb.onError(new Error("ledger read-only"), PARTIAL, images);
+    end(0, first, ["/one.png"]);
+    await vi.waitFor(() => expect(delegateCalls).toHaveLength(2));
+    await vi.waitFor(() => expect(asked.updates.at(-1)?.card).toMatchObject({ kind: "running", followUp: 1 }));
+    expect(asked.posted).toEqual([]); // no image ahead of the reply it belongs to
+    delegateCalls[1]!.cb.onSessionStart?.(2, "sess-1");
+    end(1, second, ["/two.png"]);
+    await vi.waitFor(() => expect(asked.posted).toHaveLength(3));
+    expect(asked.posted).toEqual([
+      "Outcome 2: unstarred the email; the ledger is still open.",
+      "(image saved to /one.png — this surface can't display it)",
+      "(image saved to /two.png — this surface can't display it)",
+    ]);
   });
 
   test("the budget holds at two: the third outcome turn gets no session and asks", async () => {
