@@ -52,6 +52,19 @@ describe("routine builder", () => {
     expect(t.builder.list()).toEqual([]);
   });
 
+  it("keeps a read-only / fresh-context step the agent dropped, or fails without saving", async () => {
+    const locked = brief({ steps: [{ kind: "delegate", id: "review", cli: "claude", mode: "plan", freshContext: true, instruction: "Review" }], finalStepDigest: true });
+    const t = setup(ok.replace('"kind":"delegate"', '"kind":"delegate","id":"review"'));
+    await t.builder.start(locked);
+    await flush();
+    expect(t.saved[0]).toMatchObject({ finalStepDigest: true, steps: [{ cli: "claude", mode: "plan", freshContext: true, instruction: "Review the PR" }] });
+    const dropped = setup('```json\n{"routine":{"watch":{"kind":"command","command":"gh search prs"},"steps":[{"kind":"chat","id":"review","instruction":"Review"}]}}\n```');
+    await dropped.builder.start(locked);
+    await flush();
+    expect(dropped.saved).toEqual([]);
+    expect(dropped.builder.list()[0]).toMatchObject({ status: "failed", error: expect.stringMatching(/dropped or duplicated step 1's read-only and fresh-context setting/) });
+  });
+
   it("fails when Bean's own re-run of the command fails", async () => {
     const t = setup(ok, { pollWatch: vi.fn(async () => { throw new Error("exit 1"); }) });
     await t.builder.start(brief());

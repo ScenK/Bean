@@ -2914,6 +2914,13 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   color: var(--bean-text-dim);
 }
 .bean-routines-sink-hint { font-size: 11.5px; }
+.bean-routines-final-step .bean-routines-chip-select { flex: none; }
+/* Command step: the inputs it can read (#1397). */
+.bean-routines-command-help { font-size: 11.5px; color: var(--bean-text-dim); }
+.bean-routines-command-help summary { cursor: pointer; width: fit-content; }
+.bean-routines-command-help dl { margin: 4px 0 0; }
+.bean-routines-command-help dd { margin: 0 0 4px 12px; }
+.bean-routines-command-help code { font-size: 11px; }
 /* "Post to your chat with {persona name}" (#1001): a long name ellipsizes. */
 .bean-routines-sink-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bean-routines-sink-suboption {

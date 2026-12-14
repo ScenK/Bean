@@ -14,8 +14,10 @@
  * unreleased stack): the main conversation's name. Ship #1000 alone and this needs a v6.
  * v6 (#1113): a `chat` reply may carry `continuedDelegate` — a run the core already started with no
  * card — and `delegateNotice`; `delegateRevoke` ends a chat's task grant. A v5 shell would leave that
- * run invisible and never revoke the grant. */
-export const CONTRACT_VERSION = 6;
+ * run invisible and never revoke the grant.
+ * v7 (#1388): delegate sprout steps may carry `mode: "plan"` (read-only) and `freshContext: true`; a
+ * v6 core drops both on save and would run a read-only verifier step unrestricted. */
+export const CONTRACT_VERSION = 7;
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
  * terminals, and opening/picking paths on its desktop. Host-bound channels each need one. */
