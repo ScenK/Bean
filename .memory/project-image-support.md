@@ -73,8 +73,10 @@
   (works over remote attach). A path with no decoded thumbnail shows as a `[name](file:///…)` link,
   rendered outside the reply's Markdown. Saved threads keep the paths twice: `agentImages` and the
   link lines appended to `text`/`display` after the caps (older shells and thread search read those).
-  `normalizeItem` takes the exact suffix off before capping and `restoreItems` leaves it off, so in
-  memory the text is the agent's own — `chatTurns`/`handoffItems`/`keyedTurns` never see the paths.
-  Strip by the exact suffix the paths produce (`withoutImageLinks`), never a regex: it ate agents' own
-  links. No data URLs, no `[image attached]` for them. Paths are percent-encoded per segment
+  The helpers live node-free in `@bean/core/agent-image-links`. Only readers of the *serialized*
+  thread strip, and exactly one suffix the paths produce (`withoutImageLinks`/`savedReplyText`, never
+  a regex — it ate agents' own links): `restoreItems` (before normalizing, and again after, so in
+  memory the text is the agent's own for `chatTurns`/`handoffItems`/`keyedTurns`), host
+  `chat.homeTurns` and core `main-cutover` (both read saved Home JSON before the main-log cutover). A
+  new reader of saved desktop reply text that feeds a model must call `savedReplyText` too. No data URLs, no `[image attached]` for them. Paths are percent-encoded per segment
   (`imageFileUrl`) — a raw `#` would be cut as a fragment.

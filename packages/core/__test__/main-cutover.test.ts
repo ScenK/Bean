@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { openDb } from "../src/db.js";
 import {
   ConversationCatalog, ConversationStore, HOME_THREAD_ID, MAIN_CONVERSATION_ID, MAIN_CUTOVER_KEY, listChatopsConversations,
-  mainCutover, runMainCutover, saveDesktopChat, type ChatTurn, type ConverseDeps,
+  mainCutover, runMainCutover, saveDesktopChat, withImageLinks, type ChatTurn, type ConverseDeps,
 } from "../src/index.js";
 
 function setup() {
@@ -40,6 +40,7 @@ describe("main conversation cutover (#999)", () => {
         { kind: "summary", id: "s", text: "home so far" },
         { kind: "user", id: "b", text: "undated desk" },
         { kind: "reply", id: "c", text: "desk reply", at: "2026-11-01T10:00:00Z" },
+        { kind: "reply", id: "g", agent: "codex", text: withImageLinks("agent drew", ["/g/secret-path.png"]), agentImages: ["/g/secret-path.png"], at: "2026-11-01T10:05:00Z" },
         { kind: "proposal", id: "d", state: "expired", run: { skillName: "ship" } },
         { kind: "send", id: "e", state: "sent", at: "2026-11-01T10:30:00Z" },
         { kind: "sprout", id: "f", state: "done", plan: { action: "check", routine: "inbox" }, result: "nothing new", at: "2026-11-01T10:40:00Z" },
@@ -58,6 +59,8 @@ describe("main conversation cutover (#999)", () => {
     expect(prompt).toContain("Summary so far:\nhome so far");
     expect(prompt).not.toContain("old, covered");
     expect(prompt).not.toContain("member secret");
+    expect(prompt).toContain("[codex] agent drew");
+    expect(prompt).not.toContain("secret-path"); // a live agent's saved image links (#1407)
     const order = ["undated desk", '[card: run "ship" — expired]', "discord fact", "desk reply", "[card: send — sent]", '[card: sprout "inbox" — checked]', "teams fact"].map((s) => prompt.indexOf(s));
     expect(order.every((n, i) => n >= 0 && (i === 0 || n > order[i - 1]!))).toBe(true);
 

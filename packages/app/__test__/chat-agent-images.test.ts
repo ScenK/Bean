@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveEvent } from "@bean/host";
-import { imageFileLinks, imageFileUrl, loadAgentImages, validAgentImages, withImageLinks, withoutImageLinks } from "../src/renderer/components/chat/agent-images.js";
+import { imageFileLinks, imageFileUrl, loadAgentImages, validAgentImages } from "../src/renderer/components/chat/agent-images.js";
 import { applyLiveEvent, chatTurns, handoffItems } from "../src/renderer/components/chat/agent-mode.js";
 import { IMAGE_PLACEHOLDER, THREAD_TEXT_MAX, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -69,12 +69,12 @@ describe("live turn with images", () => {
     expect(items).toEqual(first);
   });
 
-  it("removes only the exact suffix its own paths produced", () => {
-    const own = "See [mine](file:///tmp/mine.png)";
-    expect(withoutImageLinks(withImageLinks(own, [PLAIN]), [PLAIN])).toBe(own);
-    expect(withoutImageLinks(withImageLinks("", [PLAIN]), [PLAIN])).toBe("");
-    expect(withoutImageLinks(own, ["/tmp/mine.png"])).toBe(own); // no "\n\n" before it: the agent's, not ours
-    expect(withoutImageLinks(withImageLinks(own, [PLAIN]), [ODD])).toBe(withImageLinks(own, [PLAIN]));
+  it("keeps an agent answer that is exactly its generated image's link through save/restore", () => {
+    const agy = imageFileLinks([PLAIN]);
+    const reply: ChatItem = { kind: "reply", id: "r", text: agy, agent: "agy", agentImages: [PLAIN] };
+    const back = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([reply]))));
+    expect(back[0]).toMatchObject({ text: agy, agentImages: [PLAIN] });
+    expect(chatTurns(back)).toEqual([{ role: "assistant", content: `[Antigravity] ${agy}` }]);
   });
 
   it("keeps Bean's own image placeholder", () => {

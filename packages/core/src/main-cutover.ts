@@ -3,6 +3,7 @@ import { openDb } from "./db.js";
 import { HOME_THREAD_ID } from "./desktop-chats.js";
 import { postTurn } from "./prompt.js";
 import { cardRecord, runEndState, type CardRecordKind, type CardRecordState } from "./card-record.js";
+import { savedReplyText } from "./agent-image-links.js";
 import type { ChatTurn, ConverseDeps } from "./converse.js";
 import type { ChatopsSurface } from "./chatops/catalog.js";
 import { archiveTurns, insertTurn } from "./chatops/conversation.js";
@@ -87,7 +88,8 @@ function homeTurns(itemsJson: string): { summary?: string; turns: Array<{ at?: n
     if (it.kind === "user") return [{ ...dated, turn: { role: "user", content: it.text } }];
     if (it.kind === "reply") {
       const agent = typeof it.agent === "string" && it.agent !== "bean" ? `[${it.agent}] ` : "";
-      return [{ ...dated, turn: { role: "assistant", content: `${agent}${it.text}` } }];
+      // A live agent's saved image links (#1407) are for the user, not the summary.
+      return [{ ...dated, turn: { role: "assistant", content: `${agent}${savedReplyText(it.text, it.agentImages)}` } }];
     }
     if (it.kind === "post" && typeof it.sprout === "string") return [{ ...dated, turn: { role: "user", content: postTurn({ sprout: it.sprout, text: it.text }) } }];
     return [];

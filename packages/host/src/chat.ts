@@ -7,6 +7,7 @@ import {
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
+  savedReplyText,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -690,9 +691,9 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       let items: unknown = [];
       if (row) try { items = JSON.parse(row.itemsJson); } catch { items = []; }
       return taskContextTail((Array.isArray(items) ? items : []).flatMap((it): ChatTurn[] => {
-        const o = it as { kind?: unknown; text?: unknown } | null;
+        const o = it as { kind?: unknown; text?: unknown; agentImages?: unknown } | null;
         if (!o || typeof o.text !== "string") return [];
-        return o.kind === "user" ? [{ role: "user", content: o.text }] : o.kind === "reply" ? [{ role: "assistant", content: o.text }] : [];
+        return o.kind === "user" ? [{ role: "user", content: o.text }] : o.kind === "reply" ? [{ role: "assistant", content: savedReplyText(o.text, o.agentImages) }] : [];
       }));
     },
     exists: (id: string): boolean => deps.getDesktopChat(deps.dbFile, id) !== undefined,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   ConversationStore, deleteDesktopChat, getDesktopChat, groupDesktopChats, HOME_THREAD_ID, listDesktopChats, MAIN_CONVERSATION_ID,
-  renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, starDesktopChat, type ChatTurn, type ConverseDeps, type TaskAnchor,
+  renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, starDesktopChat, withImageLinks, type ChatTurn, type ConverseDeps, type TaskAnchor,
 } from "@bean/core";
 import { buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
@@ -72,7 +72,9 @@ describe("chat.gatherContext (#1328)", () => {
 
   it("before the cutover, reads the saved Home thread's bubbles", async () => {
     const { dbFile, sessions, gatherContext, release } = setup(false);
-    const items = [{ kind: "user", text: "hi" }, { kind: "post", text: "pulse" }, { kind: "reply", text: "hello" }, { kind: "reply" }];
+    // A live agent's saved image links (#1407) never reach the model.
+    const items = [{ kind: "user", text: "hi" }, { kind: "post", text: "pulse" }, { kind: "reply", text: "hello" }, { kind: "reply" },
+      { kind: "reply", agent: "codex", text: withImageLinks("drew it", ["/g/a.png"]), agentImages: ["/g/a.png"] }];
     saveDesktopChat(dbFile, { id: HOME_THREAD_ID, title: "Home", itemsJson: JSON.stringify(items) });
     sessions.attach(CLIENT, HOME);
     sessions.threadGet(CLIENT, HOME, HOME_TARGET);
@@ -80,7 +82,7 @@ describe("chat.gatherContext (#1328)", () => {
     await vi.waitFor(() => expect(gatherContext).toHaveBeenCalled());
     release();
     await run;
-    expect(gatherContext.mock.calls[0]![0]).toEqual([{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);
+    expect(gatherContext.mock.calls[0]![0]).toEqual([{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "assistant", content: "drew it" }]);
   });
 });
 
