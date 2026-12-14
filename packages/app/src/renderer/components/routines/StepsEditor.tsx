@@ -165,7 +165,12 @@ export function StepsEditor(props: {
     const { effort: _old, ...rest } = step;
     setStep(i, { ...rest, cli, model: nextModel, ...(keepEffort ? { effort: keepEffort } : {}) });
   };
-  const switchKind = (i: number, step: RoutineStep, kind: RoutineStep["kind"]): void => setStep(i, switchStepKind(step, kind));
+  const switchKind = (i: number, step: RoutineStep, kind: RoutineStep["kind"]): void => {
+    const next = switchStepKind(step, kind);
+    // A carried read-only ask needs its harness pinned, like the toggle.
+    if (next.kind === "delegate" && next.mode === "plan") setCli(i, next, readOnlyCli(next.cli, clis));
+    else setStep(i, next);
+  };
   // Read-only needs a harness that can lock down: "auto"/opencode/agy is pinned to claude or codex.
   const setReadOnly = (i: number, step: RoutineStep & { kind: "delegate" }, on: boolean): void => {
     const { mode: _old, ...rest } = step;

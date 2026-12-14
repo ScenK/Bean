@@ -250,7 +250,10 @@ export function parseBrief(raw: string, ctx: BriefContext, previous?: RoutineBri
     : source && /^https?:\/\//i.test(source) ? "feed" : "command";
   const notifyOnly = trigger === "watch" && (b.notifyOnly === true || steps.length === 0);
   const sinks = cleanSinks(b.sinks);
-  if (previous?.sinks?.chatopsVerbatim && sinks.chatops?.length) sinks.chatopsVerbatim = true;
+  // Only an omitted key on unchanged destinations: an explicit false, or a new channel, is the user's call.
+  const rawSinks = (typeof b.sinks === "object" && b.sinks !== null ? b.sinks : {}) as Record<string, unknown>;
+  if (previous?.sinks?.chatopsVerbatim && !("chatopsVerbatim" in rawSinks) && sinks.chatops?.length
+    && JSON.stringify(sinks.chatops) === JSON.stringify(previous.sinks.chatops)) sinks.chatopsVerbatim = true;
   // A Discord/Teams ask with no target is dropped (never a DM to the owner, #1221): ask for the channel.
   const targetless = targetlessChatops(b.sinks).filter((t) => !sinks.chatops?.some((c) => c.transport === t));
   if (targetless.length > 0 && !missing.some((m) => m.field === "sinks")) {
@@ -323,27 +326,34 @@ function lastJsonFence(raw: string): Record<string, unknown> | undefined {
   try { return parseJsonObject(unfence(text)); } catch { return undefined; }
 }
 
-/** Re-applies `from`'s read-only / fresh-context choices to the same step in `to` (by id, else by
- * position when the count is unchanged and that step has no id of its own), in place. `strict` (the build agent's redraft): a step it
- * can't place fails the build, and a read-only step keeps the brief's pinned agent. Otherwise (a
- * refine): a step that's gone was removed on purpose, and only an unsupported agent is re-pinned. */
+/** Re-applies `from`'s read-only / fresh-context choices to the same step in `to`, in place, or
+ * throws — a restriction is never silently lost or moved. `strict` (the build agent's redraft): by
+ * id, else by position when the count is unchanged and that step has no id; a read-only step keeps
+ * the brief's pinned agent; a brief still holding a command/chat step with a restriction fails.
+ * Otherwise (a refine): by id only — a guessed position could restrict the wrong step and free the
+ * right one — and only an unsupported agent is re-pinned. A command/chat match keeps the flags, so
+ * parseBrief keeps asking and the save keeps refusing. */
 function carryLocks(from: RoutineStep[], to: RoutineStep[], opts: { strict: boolean; clis?: CliName[] }): void {
   const count = to.length;
   from.forEach((b, i) => {
-    if (b.kind !== "delegate" || (!b.mode && !b.freshContext)) return;
+    const want = b as { mode?: unknown; freshContext?: unknown; cli?: CliName; model?: string };
+    if (want.mode !== "plan" && want.freshContext !== true) return;
+    const what = [want.mode === "plan" ? "read-only" : "", want.freshContext === true ? "fresh-context" : ""].filter(Boolean).join(" and ");
+    if (opts.strict && b.kind !== "delegate") throw new Error(`step ${i + 1} is a ${b.kind} step, which can't be ${what} — fix it in the brief first`);
     const byId = b.id ? to.findIndex((a) => a?.id === b.id) : -1;
-    const j = byId >= 0 ? byId : count === from.length && !to[i]?.id ? i : -1;
+    const j = byId >= 0 || !opts.strict ? byId : count === from.length && !to[i]?.id ? i : -1;
     const a = to[j];
-    const what = [b.mode ? "read-only" : "", b.freshContext ? "fresh-context" : ""].filter(Boolean).join(" and ");
-    if (opts.strict && a?.kind !== "delegate") throw new Error(`the build agent dropped step ${i + 1}'s ${what} setting — build it again`);
-    if (!a) return;
-    const lock = { ...(b.mode ? { mode: b.mode } : {}), ...(b.freshContext ? { freshContext: true as const } : {}) };
-    if (a.kind !== "delegate") { to[j] = { ...a, ...lock } as RoutineStep; return; } // refused visibly by parseBrief
+    if (!a || (opts.strict && a.kind !== "delegate")) {
+      throw new Error(opts.strict ? `the build agent dropped step ${i + 1}'s ${what} setting — build it again`
+        : `that change would drop step ${i + 1}'s ${what} setting — turn it off on that step first, or rephrase`);
+    }
+    const lock = { ...(want.mode === "plan" ? { mode: "plan" as const } : {}), ...(want.freshContext === true ? { freshContext: true as const } : {}) };
+    if (a.kind !== "delegate") { to[j] = { ...a, ...lock } as RoutineStep; return; }
     const supported = a.cli === "claude" || a.cli === "codex";
-    const repin = b.mode && (opts.strict ? a.cli !== b.cli && (b.cli !== undefined || !supported) : !supported);
+    const repin = lock.mode && (opts.strict ? a.cli !== want.cli && (want.cli !== undefined || !supported) : !supported);
     const { model: _m, cli: _c, ...rest } = a;
-    const cli = b.cli ?? (opts.strict ? undefined : PLAN_CLIS.find((c) => opts.clis?.includes(c)));
-    to[j] = { ...(repin ? { ...rest, ...(cli ? { cli } : {}), ...(cli && cli === b.cli && b.model ? { model: b.model } : {}) } : a), ...lock };
+    const cli = want.cli ?? (opts.strict ? undefined : PLAN_CLIS.find((c) => opts.clis?.includes(c)));
+    to[j] = { ...(repin ? { ...rest, ...(cli ? { cli } : {}), ...(cli && cli === want.cli && want.model ? { model: want.model } : {}) } : a), ...lock };
   });
 }
 

@@ -35,9 +35,10 @@ The Sprouts editor's read-only toggle pins "auto"/opencode/agy to claude (if ena
 locks those rows; fresh context clears `continues`. Both fields are why the contract is v7 (#1388): a
 v6 core drops them on save.
 The describe-it Builder (#1396) drafts both: `cleanStep` re-pins a plan step off claude/codex like the
-toggle (neither enabled = no pin + a `steps.<n>.cli` question, so the save refuses it); `carryLocks`
-re-applies `mode`/`freshContext` a refine reply (`parseBrief(…, previous)`, plus `finalStepDigest` and
-`chatopsVerbatim`) or the build agent dropped (by id, else position). Turning one off is the editor's
-toggle, never the model's say. A build step it can't place fails the build; a command/chat step
-carrying one keeps it, gets a `steps.<n>.kind` question and is refused at save — never a saved
-unrestricted step.
+toggle (neither enabled = no pin + a `steps.<n>.cli` question, so the save refuses it). `carryLocks`
+re-applies `mode`/`freshContext` a refine reply (`parseBrief(…, previous)`) or the build agent dropped,
+or throws — never a silent loss or a move: refine matches **by id only** (a guessed position could
+restrict the wrong step), the build by id else position; turning one off is the editor's toggle.
+A command/chat step carrying one keeps it (a `steps.<n>.kind` question, refused at save and at build;
+switching it to a delegate in the editor carries it over). `finalStepDigest` carries through a refine;
+`chatopsVerbatim` only when the reply omits the key on unchanged destinations.

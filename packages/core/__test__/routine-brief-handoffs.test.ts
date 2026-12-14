@@ -161,10 +161,24 @@ describe("draft → refine → saved definition", () => {
     const saved = briefToRoutine(rename);
     expect(saved).toMatchObject({ name: "renamed", finalStepDigest: true, steps: [{ id: "review", cli: "claude", mode: "plan", freshContext: true }, { kind: "command" }] });
     expect(describeRoutineError(saved)).toBeNull();
-    // Matched by position when the ids are gone too; a removed step stays removed.
-    const noIds = parseBrief(reply({ steps: [{ kind: "delegate", cli: "opencode", continues: "x", instruction: "Review" }, { kind: "command", command: "publish" }] }), ctx(), first);
-    expect(noIds.steps[0]).toEqual({ kind: "delegate", cli: "claude", instruction: "Review", mode: "plan", freshContext: true });
-    expect(parseBrief(reply({ steps: [{ kind: "command", command: "publish" }] }), ctx(), first).steps).toEqual([{ kind: "command", command: "publish" }]);
+    // An unsupported agent on the kept step is re-pinned, and a now-invalid continues dropped.
+    const repinned = parseBrief(reply({ steps: [{ kind: "command", command: "x" }, { kind: "delegate", id: "review", cli: "opencode", continues: "x", instruction: "Review" }] }), ctx(), first);
+    expect(repinned.steps[1]).toEqual({ kind: "delegate", id: "review", cli: "claude", instruction: "Review", mode: "plan", freshContext: true });
+  });
+
+  it("refine: a restricted step it can't match by id fails visibly instead of saving unrestricted", () => {
+    const first = draft();
+    const drop = /would drop step 1's read-only and fresh-context setting — turn it off on that step first/;
+    // renamed id, ids gone (a guessed position could restrict the wrong step), step removed
+    expect(() => parseBrief(reply({ steps: [{ kind: "delegate", id: "check", instruction: "Review" }, { kind: "command", command: "p" }] }), ctx(), first)).toThrow(drop);
+    expect(() => parseBrief(reply({ steps: [{ kind: "command", command: "p" }, { kind: "delegate", instruction: "Review" }] }), ctx(), first)).toThrow(drop);
+    expect(() => parseBrief(reply({ steps: [{ kind: "command", command: "p" }] }), ctx(), first)).toThrow(drop);
+    // A conflicting command step from an earlier draft keeps asking through a refine too.
+    const conflict = parseBrief(reply({ steps: [{ kind: "command", id: "c", command: "x", mode: "plan" }] }), ctx());
+    expect(() => parseBrief(reply({ steps: [] }), ctx(), conflict)).toThrow(/drop step 1's read-only/);
+    const kept = parseBrief(reply({ steps: [{ kind: "command", id: "c", command: "x" }] }), ctx(), conflict);
+    expect(kept.missing.map((m) => m.field)).toEqual(["steps.0.kind"]);
+    expect(describeRoutineError(briefToRoutine(kept))).toMatch(/only a delegate step can run read-only/);
   });
 
   it("refine that turns a restricted step into a command asks and can't be saved", () => {
@@ -185,6 +199,11 @@ describe("draft → refine → saved definition", () => {
     const refined = parseBrief(reply({ steps: [{ kind: "chat", instruction: "x" }], sinks: { chatops: [{ transport: "discord", channel: "1" }] } }), ctx(), first);
     expect(refined.sinks.chatopsVerbatim).toBe(true);
     expect(refined).not.toHaveProperty("finalStepDigest");
+    // An explicit false, or a new destination, is the user's call.
+    const off = parseBrief(reply({ steps: [{ kind: "chat", instruction: "x" }], sinks: { chatops: [{ transport: "discord", channel: "1" }], chatopsVerbatim: false } }), ctx(), first);
+    expect(off.sinks).not.toHaveProperty("chatopsVerbatim");
+    const moved = parseBrief(reply({ steps: [{ kind: "chat", instruction: "x" }], sinks: { chatops: [{ transport: "discord", channel: "2" }] } }), ctx(), first);
+    expect(moved.sinks).not.toHaveProperty("chatopsVerbatim");
   });
 
   it("command watch: refine drops the restriction, the build still saves it", () => {
@@ -194,6 +213,12 @@ describe("draft → refine → saved definition", () => {
     const r = parseBuildResult(build([{ kind: "delegate", id: "review", instruction: "Review the PR" }]), refined).routine!;
     expect(r).toMatchObject({ finalStepDigest: true, steps: [{ id: "review", cli: "claude", mode: "plan" }] });
     expect(describeRoutineError(r)).toBeNull();
+  });
+
+  it("command watch: a brief still holding a restricted command step can't be built", () => {
+    const brief = watch([{ kind: "command", id: "c", command: "x", mode: "plan" } as unknown as RoutineStep]);
+    expect(() => parseBuildResult(build([{ kind: "command", id: "c", command: "x" }]), brief)).toThrow(/step 1 is a command step, which can't be read-only/);
+    expect(() => parseBuildResult('```json\n{"routine":{"watch":{"kind":"command","command":"c"}}}\n```', brief)).toThrow(/invalid.*only a delegate step can run read-only/);
   });
 
   it("command watch: the build can't move a pinned read-only step to the other agent", () => {

@@ -109,12 +109,18 @@ export function readOnlyCli(cli: CliName | undefined, clis: readonly CliName[]):
 /** Step `step` as a `kind` step. `id` and the gate/next/route/alongside edges ride along so a kind
  * change never re-keys or re-wires it; `cli`, `continues`, `mode` and `freshContext` are delegate-only; the text carries
  * over as instruction ⇄ command. Picking the kind it already is changes nothing. */
+const lockOf = (step: RoutineStep): { mode?: "plan"; freshContext?: true } => {
+  const s = step as { mode?: unknown; freshContext?: unknown };
+  return { ...(s.mode === "plan" ? { mode: "plan" as const } : {}), ...(s.freshContext === true ? { freshContext: true as const } : {}) };
+};
+
 export function switchStepKind(step: RoutineStep, kind: RoutineStep["kind"]): RoutineStep {
   if (kind === step.kind) return step;
   const edges = { ...(step.gate ? { gate: step.gate } : {}), ...(step.next ? { next: step.next } : {}), ...(step.route ? { route: step.route } : {}), ...(step.alongside ? { alongside: step.alongside } : {}) };
   const text = step.kind === "command" ? step.command : step.instruction;
   return kind === "delegate"
-    ? { kind: "delegate", id: step.id, ...(step.skill ? { skill: step.skill } : {}), model: step.model, instruction: text, ...edges }
+    // A read-only / fresh-context ask on a command or chat step (the builder flags it) moves with it.
+    ? { kind: "delegate", id: step.id, ...(step.skill ? { skill: step.skill } : {}), model: step.model, instruction: text, ...edges, ...lockOf(step) }
     : kind === "chat"
       ? { kind: "chat", id: step.id, skill: step.skill || undefined, model: step.model, instruction: text, ...edges }
       : { kind: "command", id: step.id, command: text, ...(step.kind !== "chat" && step.project ? { project: step.project } : {}), ...edges };
