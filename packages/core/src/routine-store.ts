@@ -115,7 +115,7 @@ export interface Routine {
   feedBrain?: boolean;
   /** Opt-in: the run's digest is the final step's cleaned output (`finalStepOutput`), never a
    * `composeDigest` rewrite — for pipelines whose last step formats the deliverable. With
-   * `sinks.chatopsVerbatim` no model call touches it. No panel toggle; set it in the JSON. */
+   * `sinks.chatopsVerbatim` no model call touches it. Set by the editor's and Builder's Report choice. */
   finalStepDigest?: true;
   /** Set on a chatops draft saved by a non-owner (#1254): no admin may turn it on until the owner
    * has — enabling it or saving it as the owner clears it (`ownerApproved`). Absent = false. */

@@ -100,6 +100,12 @@ export function setStepContinues(steps: RoutineStep[], i: number, target: number
   });
 }
 
+/** The run-report choice (`Routine.finalStepDigest`), shared by the manual editor and the Builder brief. */
+export const FINAL_STEP_HINT = {
+  digest: "a lone step's output as it is; several steps are summed up",
+  final: "per task, the last step or group that ran supplies the report, word for word — the Discord/Teams brief stays its own choice",
+} as const;
+
 /** The harness a read-only (`mode: "plan"`) step runs on: its own when that's claude or codex,
  * else claude if enabled, else codex — opencode and agy are refused (safety-plan-delegate-read-only). */
 export function readOnlyCli(cli: CliName | undefined, clis: readonly CliName[]): CliName {
