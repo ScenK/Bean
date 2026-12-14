@@ -84,3 +84,11 @@
   `agentImages` and loads through the same loader (skipped for a replayed `done` of a settled card);
   `ImageRow` (thumbnails + link fallback) is shared by replies and cards. A saved card keeps only
   `agentImages` (`images` dropped) — no links appended to its `result`, nothing model-facing reads them.
+  Chatops (#1409): one `deliverImage()` (chatops `live-sessions.ts`) for Bean's own and agent images —
+  `sendFile` (Discord) else the `(image saved to <path> …)` line (Teams). Live turns: `summary.images`
+  hang on that turn's seal (`turnImages`, rebased with the seals) and go out in `flushSession` right
+  after its sealed text, taken out of state first so a failed upload (logged) is never retried. Runs:
+  `RunEvents.onDone`/`onError` carry `images` (trailing arg only when present); they ride into
+  `outcomeTurn` and go out after its one final post (`postResultThenImages`). An automatic follow-up
+  posts nothing, so the images carry into it (`continued.images`) and leave with the chain's settled
+  message (or after "Run cancelled.").

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runDelegate } from "../src/delegate.js";
+import { makeRoutineSteps } from "../src/routine-steps.js";
 
 vi.mock("node:child_process", async (orig) => ({ ...(await orig<typeof import("node:child_process")>()), execFileSync: () => "" }));
 
@@ -62,6 +63,19 @@ describe("runDelegate images", () => {
     emit(child, line({ type: "thread.started", thread_id: TID }), codexMsg("drew it"));
     child.emit("close", 0);
     expect(out.done).toEqual(["drew it", TID, [codexImg]]);
+  });
+
+  it("a sprout delegate step resolves the images apart from its output", async () => {
+    const child = new FakeChild();
+    const { delegateStep } = makeRoutineSteps({
+      dir: mkdtempSync(join(tmpdir(), "delegate-images-dir-")), path: "",
+      selectCli: () => ({ cli: "codex" }),
+      spawnFn: () => child as unknown as ChildProcess,
+    });
+    const done = delegateStep({ projectPath: home, instruction: "draw", priorOutputs: "" });
+    emit(child, line({ type: "thread.started", thread_id: TID }), codexMsg("drew it\nVERDICT: PASS"));
+    child.emit("close", 0);
+    await expect(done).resolves.toMatchObject({ output: "drew it\nVERDICT: PASS", images: [codexImg] });
   });
 
   it("a FAILED: reply and a non-zero exit carry images on onError", () => {
