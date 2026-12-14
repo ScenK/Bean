@@ -14,6 +14,11 @@ Rules now encoded in `routine-runner.ts`:
   step-chaining cap. `PRIOR_OUTPUT_CAP` stays 4k — it exists to keep *later steps'* prompts
   small, not to size the deliverable.
 
+- `Routine.finalStepDigest: true` (#1387; the editor and Builder "Report" choice since #1397) → digest is `finalStepOutput()` (the final
+  step's cleaned output, per todo), no `composeDigest` at all; with `sinks.chatopsVerbatim` no model
+  touches the deliverable. It lives in `routine-runner.ts` (with `cleanStep`) so the runner doesn't
+  import `routine-chat-brief.ts`, which imports the runner — keep that direction.
+
 If you add a new digest path, don't reintroduce a summarizing pass over content a skill already
 formatted for the reader.
 

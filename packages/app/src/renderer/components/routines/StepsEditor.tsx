@@ -6,9 +6,11 @@ import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { StepFlow } from "../../shared/StepFlow.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { duplicateStep, moveStep, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, switchStepKind, withStepIds } from "./step-ids.js";
+import { duplicateStep, moveStep, readOnlyCli, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, switchStepKind, withStepIds } from "./step-ids.js";
 
 const HARNESSES: CliName[] = ["claude", "codex", "opencode", "agy"];
+// The harnesses a read-only (`mode: "plan"`) step can run on — the others are refused before spawn.
+const READ_ONLY_CLIS: readonly CliName[] = ["claude", "codex"];
 
 // The numbered step cards — shared by the manual editor and the builder's brief (2a), so what
 // Bean guessed is edited with exactly the same chips as a routine you wrote by hand.
@@ -163,7 +165,23 @@ export function StepsEditor(props: {
     const { effort: _old, ...rest } = step;
     setStep(i, { ...rest, cli, model: nextModel, ...(keepEffort ? { effort: keepEffort } : {}) });
   };
-  const switchKind = (i: number, step: RoutineStep, kind: RoutineStep["kind"]): void => setStep(i, switchStepKind(step, kind));
+  const switchKind = (i: number, step: RoutineStep, kind: RoutineStep["kind"]): void => {
+    const next = switchStepKind(step, kind);
+    // A carried read-only ask needs its harness pinned, like the toggle.
+    if (next.kind === "delegate" && next.mode === "plan") setCli(i, next, readOnlyCli(next.cli, clis));
+    else setStep(i, next);
+  };
+  // Read-only needs a harness that can lock down: "auto"/opencode/agy is pinned to claude or codex.
+  const setReadOnly = (i: number, step: RoutineStep & { kind: "delegate" }, on: boolean): void => {
+    const { mode: _old, ...rest } = step;
+    if (on) setCli(i, { ...rest, mode: "plan" }, readOnlyCli(step.cli, clis));
+    else setStep(i, rest);
+  };
+  // A fresh step never resumes a session, so turning it on drops `continues`.
+  const setFresh = (i: number, step: RoutineStep & { kind: "delegate" }, on: boolean): void => {
+    const { freshContext: _old, continues: _continues, ...rest } = step;
+    setStep(i, on ? { ...rest, freshContext: true } : { ...rest, ...(step.continues ? { continues: step.continues } : {}) });
+  };
 
   return (
     <div class="bean-routines-steps">
@@ -195,11 +213,15 @@ export function StepsEditor(props: {
         const group = groupOf.get(i);
         // The group the toggle joins (or would join): the one the step above is in, else that step.
         const joins = (groupOf.get(i - 1)?.first ?? i - 1) + 1;
-        const caption = [pathCaptions[i], groupCaptions[i], continueCaptions[i]].filter(Boolean).join(" · ");
+        const readOnly = step.kind === "delegate" && step.mode === "plan";
+        const fresh = step.kind === "delegate" && step.freshContext === true;
+        const caption = [readOnly ? "read-only" : null, fresh ? "fresh context" : null, pathCaptions[i], groupCaptions[i], continueCaptions[i]].filter(Boolean).join(" · ");
+        const browserSkill = readOnly && !!step.skill && allSkills.some((s) => s.name === step.skill && s.browser === true);
         // Delegate-only by type, but hand-edited JSON may put one anywhere: the chip stays to clear it.
         const continues = (step as { continues?: string }).continues;
         const continueIndex = continues === undefined ? -1 : indexOf(continues);
-        const sessions = step.kind === "delegate" || continues !== undefined ? continueTargets(steps, i) : [];
+        // A fresh step never resumes a session; a hand-edited `continues` still shows, to clear it.
+        const sessions = (step.kind === "delegate" && !fresh) || continues !== undefined ? continueTargets(steps, i) : [];
         return (
           <div
             key={i}
@@ -311,27 +333,56 @@ export function StepsEditor(props: {
                       <div class="bean-chip-menu-list">
                         <button
                           type="button"
-                          class={`bean-chip-menu-row${cli ? "" : " bean-chip-menu-row--on"}`}
+                          disabled={readOnly}
+                          class={`bean-chip-menu-row${cli ? "" : " bean-chip-menu-row--on"}${readOnly ? " bean-chip-menu-row--dimmed" : ""}`}
                           onClick={() => { setCli(i, step, undefined); close(); }}
                         >
                           <span class="bean-chip-menu-row-title">{cli ? "" : "✓ "}auto</span>
-                          <span class="bean-chip-menu-caption">picked from the model and your Settings default</span>
+                          <span class="bean-chip-menu-caption">{readOnly ? "can't run read-only" : "picked from the model and your Settings default"}</span>
                         </button>
                         <div class="bean-chip-menu-divider" />
-                        {HARNESSES.map((h) => (
-                          <button
-                            key={h}
-                            type="button"
-                            class={`bean-chip-menu-row${cli === h ? " bean-chip-menu-row--on" : ""}${clis.includes(h) ? "" : " bean-chip-menu-row--dimmed"}`}
-                            onClick={() => { setCli(i, step, h); close(); }}
-                          >
-                            <span class="bean-chip-menu-row-title">{cli === h ? "✓ " : ""}{h}</span>
-                            {clis.includes(h) ? null : <span class="bean-chip-menu-caption">not enabled on this Mac</span>}
-                          </button>
-                        ))}
+                        {HARNESSES.map((h) => {
+                          const locked = readOnly && !READ_ONLY_CLIS.includes(h);
+                          return (
+                            <button
+                              key={h}
+                              type="button"
+                              disabled={locked}
+                              class={`bean-chip-menu-row${cli === h ? " bean-chip-menu-row--on" : ""}${clis.includes(h) && !locked ? "" : " bean-chip-menu-row--dimmed"}`}
+                              onClick={() => { setCli(i, step, h); close(); }}
+                            >
+                              <span class="bean-chip-menu-row-title">{cli === h ? "✓ " : ""}{h}</span>
+                              {locked ? <span class="bean-chip-menu-caption">can't run read-only</span>
+                                : clis.includes(h) ? null : <span class="bean-chip-menu-caption">not enabled on this Mac</span>}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </ChipMenu>
+                ) : null}
+
+                {step.kind === "delegate" ? (
+                  <>
+                    <button
+                      type="button"
+                      class={`bean-chip-menu-trigger${readOnly ? "" : " bean-chip-menu-trigger--dashed"}`}
+                      aria-pressed={readOnly}
+                      title="Read-only: limits what the chosen agent may do — it reads, but doesn't write, edit or browse; what else it may run depends on claude or codex. It isn't confined to the step's folder."
+                      onClick={() => setReadOnly(i, step, !readOnly)}
+                    >
+                      <span class="bean-routines-chip-label">read-only</span>
+                    </button>
+                    <button
+                      type="button"
+                      class={`bean-chip-menu-trigger${fresh ? "" : " bean-chip-menu-trigger--dashed"}`}
+                      aria-pressed={fresh}
+                      title="Fresh context: the prompt carries only this step's instruction and the queued task — no earlier step output, memories or resumed session. It doesn't change what the agent may read or run."
+                      onClick={() => setFresh(i, step, !fresh)}
+                    >
+                      <span class="bean-routines-chip-label">fresh context</span>
+                    </button>
+                  </>
                 ) : null}
 
                 {sessions.length || continues !== undefined ? (
@@ -547,12 +598,28 @@ export function StepsEditor(props: {
                 >⠿</span>
               </div>
               {step.kind === "command" ? (
+                <>
                 <textarea
                   class="bean-routines-step-instruction"
                   placeholder="Shell command, e.g. pnpm test && pnpm typecheck"
                   value={step.command}
                   onInput={(e) => setStep(i, { ...step, command: (e.target as HTMLTextAreaElement).value })}
                 />
+                {/* Static help only — never live task data or file contents. */}
+                <details class="bean-routines-command-help">
+                  <summary>Inputs this command can read</summary>
+                  <dl>
+                    <dt><code>$BEAN_TODO_ID</code> · <code>$BEAN_TODO_TEXT</code></dt>
+                    <dd>The queued task&apos;s id and text — set only when the run works a queued task.</dd>
+                    <dt><code>$BEAN_PRIOR_OUTPUT_FILE</code></dt>
+                    <dd>
+                      The path of a file holding the previous step&apos;s result as plain text — set only when a step before this one
+                      returned one, and deleted when the command ends. It&apos;s only as complete as that step&apos;s output. Read it as
+                      data from the quoted path, e.g. <code>python3 publish.py &quot;$BEAN_PRIOR_OUTPUT_FILE&quot;</code> — never run or eval it.
+                    </dd>
+                  </dl>
+                </details>
+                </>
               ) : (
                 <textarea
                   class="bean-routines-step-instruction"
@@ -598,6 +665,8 @@ export function StepsEditor(props: {
                 </div>
               ) : null}
               {caption ? <div class="bean-routines-step-path">{caption}</div> : null}
+              {browserSkill ? <div class="bean-routines-step-warning">Skill {step.skill} uses the browser — a read-only step runs without it.</div> : null}
+              {readOnly && (cli === undefined || !READ_ONLY_CLIS.includes(cli)) ? <div class="bean-routines-step-missing" role="alert">A read-only step needs its agent pinned to claude or codex.</div> : null}
               {missingSkill ? <div class="bean-routines-step-warning bean-routines-step-skill-missing">Runs on its instruction alone. Pick No skill to remove the link.</div> : null}
               {edgeWarnings[i] ? <div class="bean-routines-step-warning">{edgeWarnings[i]}</div> : null}
               {edgeProblems[i] ? <div class="bean-routines-step-missing bean-routines-step-edge-problem" role="alert">{edgeProblems[i]}</div> : null}

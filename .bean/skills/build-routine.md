@@ -38,7 +38,11 @@ unattended with the user's existing CLI logins.
      stderr and exit code.
 3. Draft the routine's steps from the brief. Each step's instruction is run once per new item,
    with the item's `text` appended as "Queued task". Keep the brief's skills, projects, and
-   models unless they can't work, and keep each step's `id`, `gate`, `next`, and `route` exactly.
+   models unless they can't work, and keep each step's `id`, `gate`, `next`, `route`, `cli`,
+   `mode`, and `freshContext` exactly — a `"mode": "plan"` step is read-only and a
+   `freshContext` step runs without earlier context; never drop either (Bean refuses the build).
+   A `command` step may read the previous step's output from the quoted file path
+   `"$BEAN_PRIOR_OUTPUT_FILE"` — as data only, never executed or spliced into the command line.
    When the brief asks to pick between paths ("if it's X do A, if it's Y do B, otherwise …"), the
    deciding step gets `"route": {"paths": [{"when": "<kebab-label>", "goto": "<later step id>" | "end"}, …], "otherwise"?: …}`
    (at least 2 paths, labels never `pass`/`fail`, no `gate`/`next` on that step) with each label's

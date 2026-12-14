@@ -2,10 +2,9 @@
 import type { ConverseDeps } from "./converse.js";
 import { composePersonaPrompt, type Persona } from "./persona.js";
 import { quoteFence } from "./prompt.js";
-import { stepGroups } from "./routine-graph.js";
-import { unfence, type StepResult } from "./routine-runner.js";
-import type { Routine } from "./routine-store.js";
-import { dropRouteLine } from "./step-attempts.js";
+import { cleanStep, type StepResult } from "./routine-runner.js";
+
+export { finalStepOutput } from "./routine-runner.js";
 
 /** Over this many input characters the chat sinks get the final step's output as it is. */
 export const BRIEF_INPUT_CAP = 60_000;
@@ -36,14 +35,6 @@ const fidelityRules = (purpose: boolean): string => [
   "On facts and length, these fidelity rules outrank the persona.",
 ].join("\n");
 
-const cleanStep = (r: StepResult): string => {
-  const label = r.todo !== undefined ? `[todo: ${r.todo}] ` : "";
-  let out = label && r.output.startsWith(label) ? r.output.slice(label.length) : r.output;
-  out = out.split("\n").filter((l) => !l.trim().startsWith("VERDICT:")).join("\n");
-  if (r.kind === "command") out = out.replace(/\n?\(exit 0\)$/, ""); // commandOutput's own suffix
-  return unfence(dropRouteLine(out.trim()).trim()).trim();
-};
-
 /** What the brief is written from: the latest attempt of each step, per todo, cleaned of Bean's
  * own scaffolding (todo label, `VERDICT:` lines, a trailing `ROUTE:` line, a command's exit line,
  * an outer fence). */
@@ -59,23 +50,6 @@ export function chatBriefInput(results: StepResult[]): string {
     [...steps.values()].sort((x, y) => x.index - y.index).map(cleanStep).filter(Boolean).join("\n\n");
   if (byTodo.size === 1 && byTodo.has("")) return section(byTodo.get("")!);
   return [...byTodo].map(([todo, steps]) => `## Task: ${todo}\n\n${section(steps)}`).join("\n\n");
-}
-
-/** The cleaned report of the step each todo's pipeline ended on (every member, when that was a
- * parallel group): what chat gets when the brief is skipped, and whose links the brief always carries. */
-export function finalStepOutput(routine: Routine, results: StepResult[]): string {
-  const groups = stepGroups(routine.steps);
-  const byTodo = new Map<string, StepResult[]>();
-  for (const r of results) byTodo.set(r.todo ?? "", [...(byTodo.get(r.todo ?? "") ?? []), r]);
-  const final = (rs: StepResult[]): string => {
-    const last = rs.at(-1)!;
-    const g = groups.find((x) => last.index >= x.first && last.index <= x.last);
-    const latest = new Map<number, StepResult>(); // a later round overwrites its earlier attempts
-    for (const r of rs) if (g ? r.index >= g.first && r.index <= g.last : r === last) latest.set(r.index, r);
-    return [...latest.values()].sort((x, y) => x.index - y.index).map(cleanStep).filter(Boolean).join("\n\n");
-  };
-  const parts = [...byTodo].map(([todo, rs]) => ({ todo, text: final(rs) })).filter((p) => p.text);
-  return parts.map((p) => (byTodo.size > 1 ? `## Task: ${p.todo}\n\n${p.text}` : p.text)).join("\n\n");
 }
 
 // A balanced `(…)` belongs to the URL (wiki links); a bare `)` ends it (markdown `[text](url)`).
