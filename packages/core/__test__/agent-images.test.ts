@@ -107,7 +107,7 @@ describe("agentImages — agy", () => {
   it("takes local file: links in the reply, deduped, in reply order", () => {
     const a = file(join(agyDir, "a b.png"), 0); // agy links are not mtime-filtered
     const b = file(join(agyDir, "b.jpeg"));
-    const reply = `Here: ![a](file://${a.replace(" ", "%20")}) and file://localhost${b}. Again file:${b}`;
+    const reply = `Here: ![a](file://${a.replaceAll(" ", "%20")}) and file://localhost${b}. Again file:${b}`;
     expect(agy(reply)).toEqual([a, b]);
   });
 
