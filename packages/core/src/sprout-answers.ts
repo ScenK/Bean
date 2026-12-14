@@ -17,8 +17,9 @@ export function answerStepIndex(r: Pick<Routine, "steps">): number {
   return r.steps.findIndex(isAnswerStep);
 }
 
-/** A step that may read answers: a delegate or a non-retro chat step. */
-export const isAnswerStep = (s: Routine["steps"][number]): boolean => s.kind === "delegate" || (s.kind === "chat" && s.skill !== RETRO_SKILL);
+/** A step that may read answers: a delegate (not a `freshContext` one) or a non-retro chat step. */
+export const isAnswerStep = (s: Routine["steps"][number]): boolean =>
+  (s.kind === "delegate" && s.freshContext !== true) || (s.kind === "chat" && s.skill !== RETRO_SKILL);
 
 /** Whether an owner's reply to `r`'s post gets a todo card (#1135): a plain sprout with an answer
  * step takes it as an answer; a todo-driven one with steps queues it as a todo. */

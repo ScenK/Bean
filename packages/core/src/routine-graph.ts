@@ -181,6 +181,9 @@ function continueProblem(steps: readonly Record<string, unknown>[], i: number, t
   if (t === i) return `${at} can't continue its own session — a gate loop already resumes it`;
   if (t > i) return `${at}: continues must point to an earlier step`;
   if (target.kind !== "delegate") return `${at}: step ${t + 1} is a ${String(target.kind)} step — only a delegate step's session can be continued`;
+  if (s.freshContext === true) return `${at} starts from a fresh context, so it can't continue step ${t + 1}'s session`;
+  if (s.mode !== target.mode) return `${at}: step ${t + 1} is ${target.mode === "plan" ? "read-only" : "not read-only"}, this step ${s.mode === "plan" ? "is" : "isn't"} — a session can't cross the read-only boundary`;
+  if (target.mode === "plan" && target.cli === "codex") return `${at}: a read-only codex step's session can't be continued (codex resumes only without its sandbox)`;
   if (s.cli === undefined || target.cli === undefined) return `${at}: pin the same coding agent on this step and step ${t + 1} to continue its session`;
   if (s.cli !== target.cli) return `${at}: step ${t + 1} runs on ${String(target.cli)}, this step on ${String(s.cli)} — a session only continues on the same coding agent`;
   if ((s.project ?? "") !== (target.project ?? "")) return `${at}: step ${t + 1} works in a different project — a session only continues in the same project`;

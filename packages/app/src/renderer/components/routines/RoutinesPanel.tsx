@@ -13,7 +13,7 @@ import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/
 import { StepsEditor } from "./StepsEditor.js";
 import { chatTargets, cleanChatSinks, isDmSink } from "./chat-sinks.js";
 import { DestinationPicker } from "./DestinationPicker.js";
-import { stepProblemsText } from "./step-ids.js";
+import { FINAL_STEP_HINT, stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
 import { ARCHIVED, NEEDS_FIXING, derivedSectionLabel, folderName, isListedUnder, sproutSections, toggleListedUnder, type SproutRow } from "./sprout-sections.js";
 import { everyMinutes, failureCount, intervalText, needsReview, WATCH_MINUTES, watchRowSub, watchStatusLine, windowTooShortNote } from "./watch-status.js";
@@ -497,7 +497,7 @@ export function RoutinesPanel() {
   // switching to steps needs an instruction before it can validate, so it saves with the rest.
   const setWatchNotifyOnly = (notifyOnly: boolean): void =>
     setDraft(notifyOnly
-      ? { ...dropParallel(draft), steps: [], todoDriven: undefined }
+      ? { ...dropParallel(draft), steps: [], todoDriven: undefined, finalStepDigest: undefined }
       : { ...draft, steps: draft.steps.length > 0 ? draft.steps : [{ kind: "chat", instruction: "" }], todoDriven: true });
 
   // The editor holds a Restore (an ended sprout's draft switched back on) until Save sprout.
@@ -1359,6 +1359,24 @@ export function RoutinesPanel() {
               {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
             </div>
           ) : null}
+          {notifyOnly ? null : (
+            <label class="bean-routines-sink-row bean-routines-final-step">
+              <span>Report</span>
+              <select
+                class="bean-routines-chip-select"
+                aria-label="What each run reports"
+                value={draft.finalStepDigest ? "final" : "digest"}
+                onChange={(e) => {
+                  const { finalStepDigest: _d, ...rest } = draft;
+                  setDraft((e.target as HTMLSelectElement).value === "final" ? { ...rest, finalStepDigest: true } : rest);
+                }}
+              >
+                <option value="digest">{beanName}&apos;s digest (default)</option>
+                <option value="final">Use final step output</option>
+              </select>
+              <span class="bean-routines-sink-hint">{FINAL_STEP_HINT[draft.finalStepDigest ? "final" : "digest"]}</span>
+            </label>
+          )}
           <div class="bean-routines-sink-heading">For you</div>
           {/* One Home relationship: feed Bean's proactive brain (Seeds & check-ins), never raw sprout broadcasts. */}
           <label class="bean-routines-sink-row bean-routines-feed-brain">

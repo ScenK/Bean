@@ -58,13 +58,18 @@ export type RoutineStep = StepEdges & (
    * `cli` pins the coding-agent harness: unavailable = the step refuses before spawning (no
    * fallback); absent = today's inference from `model` + the Settings preference.
    * `continues`: an earlier delegate step's id — this step resumes the newest session of that
-   * step's lane (same `cli` and `project` required; rules: `describeContinueErrors`). */
-  | { kind: "delegate"; id?: string; skill?: string; project?: string; cli?: CliName; model?: string; effort?: string; timeoutMinutes?: number; instruction: string; continues?: string }
-  | { kind: "chat"; id?: string; skill?: string; model?: string; effort?: string; instruction: string; continues?: never }
+   * step's lane (same `cli` and `project` required; rules: `describeContinueErrors`).
+   * `mode: "plan"`: a read-only run, locked down by argv (safety-plan-delegate-read-only) — needs
+   * `cli` pinned to claude or codex. `freshContext`: the step's prompt gets only its own
+   * instruction (+ the queued task and VERDICT/ROUTE contracts) — no earlier outputs, memories,
+   * Seeds, gate feedback or answers — and never resumes or hands on a session. Prompt/session
+   * isolation only, not filesystem isolation. */
+  | { kind: "delegate"; id?: string; skill?: string; project?: string; cli?: CliName; model?: string; effort?: string; timeoutMinutes?: number; instruction: string; continues?: string; mode?: "plan"; freshContext?: true }
+  | { kind: "chat"; id?: string; skill?: string; model?: string; effort?: string; instruction: string; continues?: never; mode?: never; freshContext?: never }
   /** A deterministic check: runs `command` in a shell (in `project`, else the run's scratch dir)
    * — no model, memories, or skill (the `never`s keep `step.skill`/`.model` readable on the
    * union; the validator rejects them). Exit 0 = PASS, non-zero = FAIL, timeout = step error. */
-  | { kind: "command"; id?: string; command: string; project?: string; timeoutMinutes?: number; skill?: never; model?: never; effort?: never; cli?: never; continues?: never });
+  | { kind: "command"; id?: string; command: string; project?: string; timeoutMinutes?: number; skill?: never; model?: never; effort?: never; cli?: never; continues?: never; mode?: never; freshContext?: never });
 
 export type StepKind = RoutineStep["kind"];
 
@@ -108,6 +113,10 @@ export interface Routine {
    * included), whatever its sinks. Absent = false. Only the owner sets it — chat drafts outside the
    * owner's 1:1 and the routine builder never carry it. */
   feedBrain?: boolean;
+  /** Opt-in: the run's digest is the final step's cleaned output (`finalStepOutput`), never a
+   * `composeDigest` rewrite — for pipelines whose last step formats the deliverable. With
+   * `sinks.chatopsVerbatim` no model call touches it. Set by the editor's and Builder's Report choice. */
+  finalStepDigest?: true;
   /** Set on a chatops draft saved by a non-owner (#1254): no admin may turn it on until the owner
    * has — enabling it or saving it as the owner clears it (`ownerApproved`). Absent = false. */
   needsOwnerApproval?: boolean;
@@ -252,6 +261,15 @@ function describeStepError(v: unknown, index: number, cliModels?: CliModels[]): 
     if (s.kind !== "delegate") return `${at}: only a delegate step can continue another step's session`;
     if (!str(s.continues) || !STEP_ID_RE.test(s.continues)) return `${at} has an invalid continues id (use a-z, 0-9, "-")`;
   }
+  if (s.mode !== undefined) {
+    if (s.kind !== "delegate") return `${at}: only a delegate step can run read-only (mode "plan")`;
+    if (s.mode !== "plan") return `${at} has an unknown mode ${JSON.stringify(s.mode)} (use "plan")`;
+    if (s.cli !== "claude" && s.cli !== "codex") return `${at}: a read-only (mode "plan") step needs its coding agent pinned to claude or codex`;
+  }
+  if (s.freshContext !== undefined) {
+    if (s.kind !== "delegate") return `${at}: only a delegate step can start from a fresh context`;
+    if (s.freshContext !== true) return `${at}: freshContext must be true or left out`;
+  }
   if (s.kind === "command") {
     if (!str(s.command) || !s.command.trim()) return `${at} (command) needs a command to run`;
     for (const k of ["skill", "model", "effort", "cli", "instruction"]) {
@@ -333,6 +351,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (r.todoDriven !== undefined && typeof r.todoDriven !== "boolean") return "todoDriven must be true or false";
   if (r.webSearch !== undefined && typeof r.webSearch !== "boolean") return "webSearch must be true or false";
   if (r.feedBrain !== undefined && typeof r.feedBrain !== "boolean") return "feedBrain must be true or false";
+  if (r.finalStepDigest !== undefined && r.finalStepDigest !== true) return "finalStepDigest must be true when set";
   if (r.needsOwnerApproval !== undefined && typeof r.needsOwnerApproval !== "boolean") return "needsOwnerApproval must be true or false";
   if (r.projects !== undefined && (!Array.isArray(r.projects) || r.projects.some((p) => !str(p) || !p))) {
     return "projects must be a list of folder paths";
