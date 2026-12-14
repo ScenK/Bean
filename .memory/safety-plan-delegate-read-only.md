@@ -34,3 +34,7 @@ memories, Seeds, gate feedback, answers or lane resume) — not a filesystem san
 The Sprouts editor's read-only toggle pins "auto"/opencode/agy to claude (if enabled) else codex and
 locks those rows; fresh context clears `continues`. Both fields are why the contract is v7 (#1388): a
 v6 core drops them on save.
+The describe-it Builder (#1396) drafts both: `cleanStep` re-pins a plan step off claude/codex like the
+toggle (neither enabled = no pin + a `steps.<n>.cli` question, so the save refuses it), and
+`parseBuildResult`'s `keepLocks` re-applies `mode`/`freshContext` the build agent dropped (matched by
+id, else position); one it can't place fails the build — never a saved unrestricted step.

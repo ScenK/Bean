@@ -118,6 +118,7 @@ export function DescribePane(props: CatalogProps & {
         name: brief.name, ...(brief.description ? { description: brief.description } : {}),
         enabled: true, cron: brief.cron ?? "0 8 * * *", steps: brief.steps, sinks: brief.sinks,
         ...(brief.feedBrain ? { feedBrain: true } : {}),
+        ...(brief.finalStepDigest ? { finalStepDigest: true } : {}),
       });
       return;
     }
