@@ -14,8 +14,10 @@ import { spawnEnv } from "./spawn-env.js";
 export const AGENT_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 export const AGENT_IMAGE_MAX_COUNT = 4;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
-// A link ends at whitespace or markdown/HTML delimiters; capped so the scan stays linear.
-const FILE_URL = /file:[^\s<>()[\]"'`]{1,4096}/gi;
+// A link starts the text or follows whitespace or a markdown/HTML delimiter (never mid-URL, as in
+// `https://x/file:///…`) and ends at one; capped so the scan stays linear.
+const FILE_URL = /(?<![^\s<>()[\]"'`])file:[^\s<>()[\]"'`]{1,4096}/gi;
+const TRAILING_PUNCT = ".,;:!?";
 const MAX_LINKS = 32;
 // A decoded path with a control char (NUL, newline, DEL) is never a real link.
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -43,9 +45,12 @@ const inside = (root: string, p: string): boolean => p.startsWith(root.endsWith(
  * A remote authority, malformed %-encoding or a control character drops that link. */
 export function fileLinkPaths(reply: string): string[] {
   const out: string[] = [];
+  let examined = 0;
   for (const m of reply.matchAll(FILE_URL)) {
-    if (out.length >= MAX_LINKS) break;
-    let rest = m[0].slice("file:".length).replace(/[.,;:!?]+$/, "");
+    if (++examined > MAX_LINKS) break; // rejected links count too, so the work stays bounded
+    let end = m[0].length;
+    while (end > 0 && TRAILING_PUNCT.includes(m[0][end - 1]!)) end--;
+    let rest = m[0].slice("file:".length, end);
     if (rest.startsWith("//")) {
       const slash = rest.indexOf("/", 2);
       if (slash === -1) continue;
@@ -77,8 +82,10 @@ export function agentImages(req: AgentImagesRequest, deps: AgentImagesDeps = {})
     const root = fs.realpathSync(
       req.cli === "codex" ? (codexHome?.startsWith("/") ? codexHome : join(home, ".codex")) : join(home, ".gemini", "antigravity-cli"),
     );
-    const sessionDir = fs.realpathSync(join(root, req.cli === "codex" ? "generated_images" : "brain", req.sessionId));
-    if (!inside(root, sessionDir)) return [];
+    const expected = join(root, req.cli === "codex" ? "generated_images" : "brain", req.sessionId);
+    const sessionDir = fs.realpathSync(expected);
+    // Exactly the expected dir: a symlink to anywhere else (another session too) is refused.
+    if (sessionDir !== expected) return [];
     const candidates = req.cli === "codex"
       ? fs.readdirSync(sessionDir).map((name) => join(sessionDir, name))
       : fileLinkPaths(req.reply ?? "");

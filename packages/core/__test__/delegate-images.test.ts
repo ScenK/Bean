@@ -85,6 +85,16 @@ describe("runDelegate images", () => {
     expect(out.error).toEqual(["agy exited with code 1 - quota", undefined, [agyImg]]);
   });
 
+  it("agy: an ERROR result without a response finds nothing, even if earlier prose linked an image", () => {
+    const { child, out } = run("agy");
+    emit(child,
+      line({ event: "init", conversation_id: TID }),
+      line({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: `old file://${agyImg}` } }),
+      line({ event: "result", result: { status: "ERROR", error: "quota" } }));
+    child.emit("close", 1);
+    expect(out.error).toEqual(["agy exited with code 1 - quota", `old file://${agyImg}`]);
+  });
+
   it("agy onDone carries images linked in the reply", () => {
     const { child, out } = run("agy");
     emit(child, line({ event: "init", conversation_id: TID }), line({ event: "result", result: { status: "SUCCESS", response: `![x](file://${agyImg})` } }));

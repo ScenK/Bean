@@ -62,6 +62,16 @@ describe("agentImages — codex", () => {
     expect(codex(SINCE, other)).toEqual([]);
   });
 
+  it("refuses a session dir symlinked to another session under the same root", () => {
+    const sibling = "33333333-2222-3333-4444-555555555555";
+    mkdirSync(join(home, ".codex", "generated_images", sibling));
+    file(join(home, ".codex", "generated_images", sibling, "theirs.png"));
+    const mine = "44444444-2222-3333-4444-555555555555";
+    symlinkSync(join(home, ".codex", "generated_images", sibling), join(home, ".codex", "generated_images", mine));
+    expect(codex(SINCE, mine)).toEqual([]);
+    expect(codex(SINCE, sibling)).toHaveLength(1);
+  });
+
   it("drops a symlinked file pointing outside the session dir, a directory, an oversized file", () => {
     const outside = file(join(home, "secret.png"));
     symlinkSync(outside, join(codexDir, "link.png"));
@@ -130,5 +140,16 @@ describe("fileLinkPaths", () => {
 
   it("rejects remote authorities, relative paths, bad encoding and control characters", () => {
     expect(fileLinkPaths("file://host/a.png file:a.png file:///%ZZ.png file:///a%00.png file://x")).toEqual([]);
+  });
+
+  it("ignores a file: scheme embedded in another URL or word", () => {
+    expect(fileLinkPaths("https://example.org/file:///a.png xfile:///b.png (file:///c.png)")).toEqual(["/c.png"]);
+  });
+
+  it("stays fast on long punctuation runs and many rejected links", () => {
+    const reply = `file:///a${".".repeat(4000)}x `.repeat(32) + "file://host/b.png ".repeat(10_000);
+    const t = performance.now();
+    fileLinkPaths(reply);
+    expect(performance.now() - t).toBeLessThan(100);
   });
 });

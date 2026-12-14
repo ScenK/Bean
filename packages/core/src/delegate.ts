@@ -418,7 +418,8 @@ export function runDelegate(
   // Collected before settling; [] for claude/opencode. Spread as a trailing arg only when non-empty,
   // so those CLIs' callbacks are called exactly as before.
   const imagesArg = (): [string[]] | [] => {
-    const images = agentImages({ cli: req.cli, sessionId, reply: agyReply ?? finalMessage(), sinceMs });
+    // agy: only its result response — earlier prose may link an older image.
+    const images = agentImages({ cli: req.cli, sessionId, reply: req.cli === "agy" ? agyReply : finalMessage(), sinceMs });
     return images.length > 0 ? [images] : [];
   };
 
