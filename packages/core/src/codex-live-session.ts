@@ -10,8 +10,11 @@ import { startTurnLiveSession, type TurnAdapter, type TurnEvent } from "./turn-l
 
 export const CODEX_SIGNED_OUT = "Codex is signed out on the host — someone needs to run `codex login` on that Mac.";
 export const CODEX_THREAD_MISMATCH = "Couldn't reopen that session — codex started a different one, which was stopped.";
+export const CODEX_THREAD_BUSY = "That codex session is open somewhere else (e.g. `codex resume` in a terminal) — close it there, then send again.";
 
 const AUTH_ERROR = /\b(401|unauthori[sz]ed|not (?:signed|logged) in|codex login)\b/i;
+// codex allows one writer per thread; a TUI `codex resume` on the same thread holds it.
+const BUSY_ERROR = /already has an active writer/i;
 
 /** One tail line per codex event; a shell command shows as `▸ shell` (no raw argv or paths in chat). */
 function codexLiveTail(event: unknown): string | undefined {
@@ -37,7 +40,11 @@ export const codexTurnAdapter: TurnAdapter = {
   validResume: isCodexSessionId,
   parser: () => parseCodex,
   rejected: /no rollout found/i,
-  failureText: (failure, stderr) => (AUTH_ERROR.test(`${failure ?? ""}\n${stderr}`) ? CODEX_SIGNED_OUT : undefined),
+  failureText: (failure, stderr) => {
+    const text = `${failure ?? ""}\n${stderr}`;
+    if (BUSY_ERROR.test(text)) return CODEX_THREAD_BUSY;
+    return AUTH_ERROR.test(text) ? CODEX_SIGNED_OUT : undefined;
+  },
   mismatch: CODEX_THREAD_MISMATCH,
   // SIGINT to codex's own group only: codex runs tool commands in their own groups and reaps
   // them on SIGINT (SIGTERM/SIGKILL orphan them, #237); the tree is the SIGKILL backstop.
@@ -46,7 +53,7 @@ export const codexTurnAdapter: TurnAdapter = {
     signalGroups([pid], "SIGINT");
     return groups;
   },
-  endMessages: [CODEX_SIGNED_OUT, CODEX_THREAD_MISMATCH],
+  endMessages: [CODEX_SIGNED_OUT, CODEX_THREAD_MISMATCH, CODEX_THREAD_BUSY],
 };
 
 export function startCodexLiveSession(
