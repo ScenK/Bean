@@ -10,7 +10,7 @@ import { startTurnLiveSession, type TurnAdapter, type TurnEvent } from "./turn-l
 
 export const CODEX_SIGNED_OUT = "Codex is signed out on the host — someone needs to run `codex login` on that Mac.";
 export const CODEX_THREAD_MISMATCH = "Couldn't reopen that session — codex started a different one, which was stopped.";
-export const CODEX_THREAD_BUSY = "That codex session is open somewhere else (e.g. `codex resume` in a terminal) — close it there, then send again.";
+export const CODEX_THREAD_BUSY = "That codex session is open somewhere else (e.g. `codex resume` in a terminal) — close it there, then try again (if this session ended, reopen it with Continue live).";
 
 const AUTH_ERROR = /\b(401|unauthori[sz]ed|not (?:signed|logged) in|codex login)\b/i;
 // codex allows one writer per thread; a TUI `codex resume` on the same thread holds it.
