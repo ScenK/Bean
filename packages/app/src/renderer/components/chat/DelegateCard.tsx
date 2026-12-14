@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { JSX } from "preact";
 import type { ChatItem } from "../../shared/chat-types.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
@@ -14,11 +15,11 @@ type DelegateItem = Extract<ChatItem, { kind: "delegate" }>;
 
 const STATE_LABEL: Record<DelegateItem["state"], string> = {
   pending: "Delegate",
-  starting: "Starting...",
-  running: "⌛️ Working...",
-  done: "✅ Finished",
-  failed: "❌ Failed",
-  cancelled: "⏹ Cancelled",
+  starting: "Starting",
+  running: "Working",
+  done: "Finished",
+  failed: "Failed",
+  cancelled: "Cancelled",
   dismissed: "Dismissed",
   expired: "Expired",
   interrupted: "Interrupted",
@@ -31,10 +32,9 @@ function ResumeReceipt({ receipt }: { receipt: NonNullable<DelegateItem["receipt
     navigator.clipboard.writeText(receipt.command).then(() => setCopied(true), () => {});
   };
   return (
-    <div class="bean-card-chips">
-      <span class="bean-chip" title={receipt.command}>{receipt.label}</span>
-      <button type="button" class="bean-btn bean-btn--ghost" onClick={copy}>{copied ? "Copied" : "Copy resume command"}</button>
-    </div>
+    <button type="button" class="bean-delegate-link" title={`${receipt.label}\n${receipt.command}`} onClick={copy}>
+      {copied ? "Copied" : "Copy resume command"}
+    </button>
   );
 }
 
@@ -92,6 +92,10 @@ export function DelegateCard({
 }) {
   const [prompt, setPrompt] = useState(item.proposal.composedPrompt);
   const [showDetail, setShowDetail] = useState(false);
+  // The composed prompt is rarely edited: folded behind "Edit prompt", the task line stands in for it —
+  // unless there's no short ask (a started run's instruction becomes its prompt, so Run again copies it).
+  const shortAsk = item.proposal.instruction !== item.proposal.composedPrompt;
+  const [editing, setEditing] = useState(!shortAsk);
   const [elapsed, setElapsed] = useState(0);
   const pending = item.state === "pending";
   // Seeded from what the card saved (Bean's ask, or a Run again's last run); the resolvers below drop
@@ -139,14 +143,15 @@ export function DelegateCard({
   const starting = item.state === "starting";
   const running = item.state === "running";
   const mmss = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
-  const output = (running && item.tail.length > 0) || (item.state === "done" && item.result) ? (
-    <>
-      <button type="button" class="bean-btn bean-btn--ghost" onClick={() => setShowDetail(!showDetail)}>
-        {running ? (showDetail ? "Hide output" : `Show output (${item.tail.length})`) : showDetail ? "Hide result" : "Show result"}
-      </button>
-      {showDetail ? <pre class="bean-card-prompt bean-delegate-output">{running ? item.tail.join("\n") : item.result}</pre> : null}
-    </>
+  const hasOutput = (running && item.tail.length > 0) || (item.state === "done" && !!item.result);
+  const outputToggle = hasOutput ? (
+    <button type="button" class="bean-delegate-link" onClick={() => setShowDetail(!showDetail)}>
+      {running ? (showDetail ? "Hide output" : `Show output (${item.tail.length})`) : showDetail ? "Hide result" : "Show result"}
+    </button>
   ) : null;
+  const output = hasOutput && showDetail
+    ? <pre class="bean-card-prompt bean-delegate-output">{running ? item.tail.join("\n") : item.result}</pre>
+    : null;
 
   // Images the agent generated (#1408): under the status, without opening the result.
   const images = item.agentImages?.length
@@ -154,80 +159,130 @@ export function DelegateCard({
     : null;
 
   const runAgain = onRunAgain ? (
-    <button type="button" class="bean-btn bean-btn--ghost" onClick={onRunAgain}>
+    <button type="button" class="bean-delegate-link" onClick={onRunAgain}>
       {item.state === "expired" ? "Start again" : "Run again"}
     </button>
   ) : null;
 
+  // A started card is one header line — title, where it runs, status — plus a row of quiet links.
+  const remote = core.kind === "remote" && (pending || starting || running);
+  const browserNote = pending && cli === "codex" ? "uses your browser and computer" : "uses your browser";
+  const status = pending ? null : (
+    <span class={`bean-delegate-state bean-delegate-state--${item.state}`}>
+      {running || starting ? `${STATE_LABEL[item.state]} ${mmss}` : STATE_LABEL[item.state]}
+    </span>
+  );
+  const meta = (
+    <span class="bean-delegate-meta">
+      {`${item.proposal.cli ?? "agent"} · ${projectName}`}
+      {remote ? <span title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>{` · on ${core.host}`}</span> : null}
+      {browser ? <span title={browserNote}> · 🌐</span> : null}
+    </span>
+  );
+  const links = (stop: string) => {
+    const any = outputToggle || running || runAgain || item.receipt;
+    return any ? (
+      <div class="bean-delegate-links">
+        {outputToggle}
+        {running ? <button type="button" class="bean-delegate-link" onClick={onCancelTask}>{stop}</button> : null}
+        {runAgain}
+        {onContinueLive && item.receipt?.agent ? (
+          <button type="button" class="bean-delegate-link" onClick={onContinueLive}>
+            <AgentAvatar agent={item.receipt.agent} size={12} /> Continue live
+          </button>
+        ) : null}
+        {item.receipt ? <ResumeReceipt receipt={item.receipt} /> : null}
+      </div>
+    ) : null;
+  };
+  const error = item.state === "failed" && item.error ? <div class="bean-delegate-error">{item.error}</div> : null;
+
+  // A `/skill rest` instruction is "skill — rest" (ChatSession); the title already names the skill.
+  const skill = item.proposal.skillName;
+  const instruction = item.proposal.instruction;
+  const task = !shortAsk || (skill && instruction === skill) ? "" : skill && instruction.startsWith(`${skill} — `) ? instruction.slice(skill.length + 3) : instruction;
+
+  // The card sits in a chat row behind the CLI's avatar, like an agent's reply bubble.
+  const agent = (pending ? cli : item.proposal.cli) ?? "bean";
+  const row = (card: JSX.Element) => (
+    <div class="bean-chat-row bean-delegate-row">
+      <span class="bean-chat-row-avatar"><AgentAvatar agent={agent} /></span>
+      <div class="bean-chat-stack">{card}</div>
+    </div>
+  );
+
   // A follow-up resumed with no card (the user's, or Bean's own): what it was asked, how long, Stop — nothing to confirm.
   if (item.continued) {
-    return (
-      <div class="bean-card bean-card--continued">
-        <div class="bean-card-chips">
+    return row(
+      <div class="bean-card bean-delegate bean-card--continued">
+        <div class="bean-delegate-head">
           {/* Bean's own follow-up (#1132): which one of its budget, beside the instruction it sent. */}
-          <span class="bean-chip">
-            {item.proposal.followUp ? `↻ following up (${item.proposal.followUp}/${FOLLOW_UP_MAX})` : "↻ continuing"} {item.proposal.cli ?? "agent"} · {projectName}
+          <span class="bean-delegate-title">
+            {item.proposal.followUp ? `↻ following up (${item.proposal.followUp}/${FOLLOW_UP_MAX})` : "↻ continuing"}
           </span>
+          {meta}
+          {status}
         </div>
-        <div class="bean-offer-ask">{item.proposal.instruction}</div>
+        <div class="bean-delegate-ask">{item.proposal.instruction}</div>
         {output}
-        {item.state === "failed" && item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
+        {error}
         {images}
-        {item.receipt ? <ResumeReceipt receipt={item.receipt} /> : null}
-        <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled>
-            {running || starting ? `${STATE_LABEL[item.state]} ${mmss}` : STATE_LABEL[item.state]}
-          </button>
-          {running ? <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancelTask}>Stop</button> : null}
-          {runAgain}
-        </div>
+        {links("Stop")}
       </div>
     );
   }
 
-  return (
+  if (!pending) {
+    return row(
+      <div class="bean-card bean-delegate">
+        <div class="bean-delegate-head">
+          <span class="bean-delegate-title">{item.proposal.skillName ?? "Background agent"}</span>
+          {meta}
+          {status}
+        </div>
+        {output}
+        {error}
+        {images}
+        {granted ? <div class="bean-delegate-ask">Follow-ups of this task continue this session automatically while this chat is open.</div> : null}
+        {links("Cancel")}
+      </div>
+    );
+  }
+
+  return row(
     <div
-      class="bean-card"
+      class="bean-card bean-delegate"
       onKeyDown={(e) => { if (e.key === "Escape" && onReturnFocus) { e.preventDefault(); onReturnFocus(); } }}
     >
+      <div class="bean-delegate-head">
+        <span class="bean-delegate-title">{item.proposal.skillName ?? "Delegate"}</span>
+        <span class="bean-delegate-meta">background agent</span>
+      </div>
+      {task ? <div class="bean-delegate-task">{task}</div> : null}
       <div class="bean-card-chips">
-        <span class="bean-chip">delegate · background agent</span>
-        {pending ? (
-          <ChipMenu
-            chipLabel={<>project · {projectName}</>}
-            chipClass={projectPath === "" ? "bean-chip-menu-trigger--dashed" : undefined}
-          >
-            {(close) => (
-              <div class="bean-chip-menu-list">
-                {projectOptions?.map((p) => (
-                  <button key={p.path} type="button" class="bean-chip-menu-row" onClick={() => { setProjectPath(p.path); close(); }}>
-                    {projectPath === p.path ? "✓ " : ""}{p.name}
-                  </button>
-                ))}
-                <div class="bean-chip-menu-divider" />
-                <button
-                  type="button"
-                  class="bean-chip-menu-row bean-chip-menu-row--no-project"
-                  onClick={() => { setProjectPath(""); close(); }}
-                >
-                  {projectPath === "" ? "✓ " : ""}No project — scratch
+        <ChipMenu
+          chipLabel={<>project · {projectName}</>}
+          chipClass={projectPath === "" ? "bean-chip-menu-trigger--dashed" : undefined}
+        >
+          {(close) => (
+            <div class="bean-chip-menu-list">
+              {projectOptions?.map((p) => (
+                <button key={p.path} type="button" class="bean-chip-menu-row" onClick={() => { setProjectPath(p.path); close(); }}>
+                  {projectPath === p.path ? "✓ " : ""}{p.name}
                 </button>
-              </div>
-            )}
-          </ChipMenu>
-        ) : (
-          <span class="bean-chip">project · {projectName}</span>
-        )}
-        {item.proposal.skillName ? <span class="bean-chip">skill · {item.proposal.skillName}</span> : null}
-        {core.kind === "remote" && (pending || starting || running) ? (
-          <span class="bean-chip" title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>
-            runs on {core.host} · stops 30 min after a disconnect
-          </span>
-        ) : null}
-        {browser ? (
-          <span class="bean-chip">{pending && cli === "codex" ? "🌐 uses your browser and computer" : "🌐 uses your browser"}</span>
-        ) : null}
-        {pending && cli ? (
+              ))}
+              <div class="bean-chip-menu-divider" />
+              <button
+                type="button"
+                class="bean-chip-menu-row bean-chip-menu-row--no-project"
+                onClick={() => { setProjectPath(""); close(); }}
+              >
+                {projectPath === "" ? "✓ " : ""}No project — scratch
+              </button>
+            </div>
+          )}
+        </ChipMenu>
+        {cli ? (
           <>
             <ChipMenu chipLabel={<>{cli}</>}>
               {(close) => (
@@ -271,44 +326,41 @@ export function DelegateCard({
               <span class="bean-chip">{modelLabel}</span>
             )}
           </>
-        ) : pending ? (
+        ) : (
           <span class="bean-chip">no CLI enabled · Settings</span>
+        )}
+        {remote ? (
+          <span class="bean-chip" title={`Stops 30 minutes after this shell disconnects from ${core.host}`}>runs on {core.host}</span>
         ) : null}
+        {browser ? <span class="bean-chip">🌐 {browserNote}</span> : null}
       </div>
-      {pending ? (
+      {editing ? (
         <textarea
           class="bean-card-prompt"
+          aria-label="Prompt the agent gets"
           value={prompt}
           onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)}
         />
       ) : null}
-      {output}
-      {item.state === "failed" && item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
-      {images}
-      {item.receipt ? <ResumeReceipt receipt={item.receipt} /> : null}
-      {granted ? <div class="bean-offer-ask">Follow-ups of this task continue this session automatically while this chat is open.</div> : null}
       <div class="bean-card-actions">
         <button
           type="button"
           class="bean-btn"
           ref={startRef}
-          disabled={!pending || !cli}
+          disabled={!cli}
           onClick={start}
           // A held Enter (the one that sent the `/` command) must not press the new Start.
           onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
         >
-          {running || starting
-            ? `${STATE_LABEL[item.state]} ${mmss}`
-            : pending && !cli ? "Enable a CLI in Settings" : STATE_LABEL[item.state]}
+          {cli ? STATE_LABEL.pending : "Enable a CLI in Settings"}
         </button>
-        {pending ? <button type="button" class="bean-btn bean-btn--ghost" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button> : null}
-        {running ? <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancelTask}>Cancel</button> : null}
-        {runAgain}
-        {onContinueLive && item.receipt?.agent ? (
-          <button type="button" class="bean-btn bean-btn--ghost" onClick={onContinueLive}>
-            <AgentAvatar agent={item.receipt.agent} size={16} /> Continue live
+        <button type="button" class="bean-delegate-link" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button>
+        {/* An edited prompt stays open: the card is what the user authorizes, so it shows what will run. */}
+        {editing && prompt !== item.proposal.composedPrompt ? null : (
+          <button type="button" class="bean-delegate-link" aria-expanded={editing} onClick={() => setEditing(!editing)}>
+            {editing ? "Hide prompt" : "Edit prompt"}
           </button>
-        ) : null}
+        )}
       </div>
     </div>
   );

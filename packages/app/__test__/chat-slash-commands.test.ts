@@ -286,9 +286,9 @@ describe("ChatWindow slash commands", () => {
     expect(Object.keys(req).sort()).toEqual(["cli", "instruction", "model", "projectPath", "prompt", "skillName"]); // no browser flag
     expect(bean.setModelMemory).toHaveBeenCalledWith("deploy", "sonnet");
     expect(bean.chat).not.toHaveBeenCalled();
-    expect(root.textContent).toContain("Starting...");
-    const buttons = (): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".bean-card .bean-card-actions button")];
-    expect(buttons()[0]!.disabled).toBe(true);
+    expect(root.querySelector(".bean-delegate-state")?.textContent).toMatch(/^Starting \d+:\d\d$/);
+    expect(root.querySelector(".bean-card .bean-card-actions")).toBeNull(); // Start/Dismiss gone once started
+    const buttons = (): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>(".bean-card .bean-delegate-links button")];
     expect(root.querySelector(".bean-card .bean-chip-menu-trigger")).toBeNull(); // pickers locked once started
 
     await act(async () => { started("t1"); });
@@ -322,7 +322,7 @@ describe("ChatWindow slash commands", () => {
     await act(async () => { (document.activeElement as HTMLButtonElement).click(); });
     await flush();
     expect(bean.delegateStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "/p/other", skillName: "deploy" });
-    expect(root.textContent).toContain("project · Other"); // the committed project
+    expect(root.querySelector(".bean-delegate-meta")?.textContent).toBe("claude · Other"); // the committed project
   });
 
   it("a Bean-proposed delegate card gets the project picker but never takes the composer's focus", async () => {
@@ -344,7 +344,7 @@ describe("ChatWindow slash commands", () => {
     await act(async () => { listeners.onDelegateEvent!({ taskId: "t9", type: "failed", message: "No enabled delegate CLI found — enable one in Settings." }); });
     await flush();
     expect(root.textContent).toContain("No enabled delegate CLI found — enable one in Settings.");
-    expect(root.textContent).toContain("project · scratch");
+    expect(root.querySelector(".bean-delegate-meta")?.textContent).toMatch(/ · scratch$/);
   });
 
   it("commands parse only from the composer — a pushed chat prompt is sent as is", async () => {
