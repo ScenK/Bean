@@ -246,3 +246,14 @@ test("a pending card folds the prompt and shows the task without repeating the s
   expect(nodes(card("deploy — fix X")).some((n) => n.type === "textarea")).toBe(false);
   expect(text(card("deploy — fix X"))).toContain("Edit prompt");
 });
+
+test("a Run again card, whose instruction is its prompt, opens the prompt instead of a task line", () => {
+  hookState.n = 0;
+  const body = "# Review PR\n\n## Task\nfix X";
+  const card = DelegateCard({
+    item: { kind: "delegate", id: "r", state: "pending", tail: [], proposal: { projectPath: "/p", instruction: body, composedPrompt: body, skillName: "deploy" } },
+    onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(), cliOptions: ["claude"], modelOptions: MODELS,
+  });
+  expect(nodes(card).some((n) => n.props?.class === "bean-delegate-task")).toBe(false);
+  expect(nodes(card).some((n) => n.type === "textarea")).toBe(true);
+});

@@ -92,8 +92,10 @@ export function DelegateCard({
 }) {
   const [prompt, setPrompt] = useState(item.proposal.composedPrompt);
   const [showDetail, setShowDetail] = useState(false);
-  // The composed prompt is rarely edited: folded behind "Edit prompt", the task line stands in for it.
-  const [editing, setEditing] = useState(false);
+  // The composed prompt is rarely edited: folded behind "Edit prompt", the task line stands in for it —
+  // unless there's no short ask (a started run's instruction becomes its prompt, so Run again copies it).
+  const shortAsk = item.proposal.instruction !== item.proposal.composedPrompt;
+  const [editing, setEditing] = useState(!shortAsk);
   const [elapsed, setElapsed] = useState(0);
   const pending = item.state === "pending";
   // Seeded from what the card saved (Bean's ask, or a Run again's last run); the resolvers below drop
@@ -198,7 +200,7 @@ export function DelegateCard({
   // A `/skill rest` instruction is "skill — rest" (ChatSession); the title already names the skill.
   const skill = item.proposal.skillName;
   const instruction = item.proposal.instruction;
-  const task = skill && instruction === skill ? "" : skill && instruction.startsWith(`${skill} — `) ? instruction.slice(skill.length + 3) : instruction;
+  const task = !shortAsk || (skill && instruction === skill) ? "" : skill && instruction.startsWith(`${skill} — `) ? instruction.slice(skill.length + 3) : instruction;
 
   // The card sits in a chat row behind the CLI's avatar, like an agent's reply bubble.
   const agent = (pending ? cli : item.proposal.cli) ?? "bean";
@@ -353,9 +355,12 @@ export function DelegateCard({
           {cli ? STATE_LABEL.pending : "Enable a CLI in Settings"}
         </button>
         <button type="button" class="bean-delegate-link" onClick={() => { onDismiss(); onReturnFocus?.(); }}>Dismiss</button>
-        <button type="button" class="bean-delegate-link" aria-expanded={editing} onClick={() => setEditing(!editing)}>
-          {editing ? "Hide prompt" : prompt === item.proposal.composedPrompt ? "Edit prompt" : "Edit prompt · edited"}
-        </button>
+        {/* An edited prompt stays open: the card is what the user authorizes, so it shows what will run. */}
+        {editing && prompt !== item.proposal.composedPrompt ? null : (
+          <button type="button" class="bean-delegate-link" aria-expanded={editing} onClick={() => setEditing(!editing)}>
+            {editing ? "Hide prompt" : "Edit prompt"}
+          </button>
+        )}
       </div>
     </div>
   );
