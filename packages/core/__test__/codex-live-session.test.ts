@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CODEX_SIGNED_OUT, CODEX_THREAD_MISMATCH, startCodexLiveSession } from "../src/codex-live-session.js";
+import { CODEX_SIGNED_OUT, CODEX_THREAD_BUSY, CODEX_THREAD_MISMATCH, startCodexLiveSession } from "../src/codex-live-session.js";
 import { killPendingGroups } from "../src/kill-tree.js";
 import { withCliRules } from "../src/agent-rules.js";
 import { TURN_QUEUE_LIMIT } from "../src/turn-live-session.js";
@@ -286,6 +286,13 @@ describe("startCodexLiveSession", () => {
     h.last().stderr.write("Error: 401 Unauthorized\n");
     await h.close(1);
     expect(h.exits[0]?.message).toBe(CODEX_SIGNED_OUT);
+  });
+
+  it("a thread held by another codex (e.g. a TUI resume) renders the busy message", async () => {
+    const h = harness({ resume: TID });
+    h.last().stderr.write(`Error: thread/resume: thread/resume failed: thread ${TID} already has an active writer (code -32600)\n`);
+    await h.close(1);
+    expect(h.exits[0]?.message).toBe(CODEX_THREAD_BUSY);
   });
 
   it("a resumed turn 1 with no rollout is RESUME_REJECTED, never a fresh session", async () => {
