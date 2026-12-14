@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates,
+  addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates, hasPendingCard,
   markDelegateStarting, placeContinued, runAgainCardId, runAgainItems,
 } from "../src/renderer/components/chat/ChatSession.js";
 import { delegateOutcomeTurn } from "@bean/core/prompt";
@@ -222,5 +222,39 @@ describe("Run again (#1376)", () => {
       proposal: { projectPath: "/q", instruction: "fix", composedPrompt: "edited", cli: "codex", model: "gpt" },
     });
     expect(runAgainCardId(next, false)).toBeUndefined();
+  });
+});
+
+describe("pending cards keep their chat (#1402)", () => {
+  const cards: ChatItem[] = [
+    { kind: "proposal", id: "p", run: {} as never, state: "pending" },
+    { ...delegate, state: "pending" },
+    { kind: "note", id: "n", note: {} as never, state: "pending" },
+    { kind: "skill", id: "s", skill: {} as never, state: "pending" },
+    { kind: "offer", id: "o", offer: {} as never, state: "pending" },
+    { kind: "todo", id: "t", todo: {} as never, state: "pending" },
+    { kind: "sprout", id: "sp", plan: {} as never, state: "pending" },
+    { kind: "send", id: "se", card: {} as never, state: "pending" },
+    { kind: "routine", id: "r", card: {} as never, state: "pending" },
+  ];
+  const reply: ChatItem = { kind: "reply", id: "x", text: "Here's what I'd do:" };
+
+  it("holds the chat while its latest card of any kind waits for an answer", () => {
+    for (const card of cards) expect(hasPendingCard([reply, card, reply]), card.kind).toBe(true);
+  });
+
+  it("lets it go once the latest card is answered, dismissed or expired", () => {
+    expect(hasPendingCard([])).toBe(false);
+    expect(hasPendingCard([reply])).toBe(false);
+    expect(hasPendingCard([{ kind: "note", id: "n", note: {} as never, state: "saved" }])).toBe(false);
+    expect(hasPendingCard([{ kind: "send", id: "s", card: {} as never, state: "sending" }])).toBe(false);
+    expect(hasPendingCard([{ ...delegate, state: "dismissed" }])).toBe(false);
+    expect(hasPendingCard([{ kind: "skill", id: "s", skill: {} as never, state: "expired" }])).toBe(false);
+  });
+
+  it("counts only the latest card: an older pending one behind an answered one doesn't hold", () => {
+    expect(hasPendingCard([cards[2]!, { kind: "todo", id: "t2", todo: {} as never, state: "dismissed" }])).toBe(false);
+    // A receipt after the card isn't a card: the card still waits.
+    expect(hasPendingCard([cards[2]!, { kind: "memory", id: "m", saved: [], state: "saved" }])).toBe(true);
   });
 });

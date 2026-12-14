@@ -516,3 +516,22 @@ test("message hits join title matches after a pause with an excerpt (Home too); 
   await pause();
   expect(titles()).toEqual([]);
 });
+
+test("a chat whose latest card waits on you shows the Awaiting your OK ring, under the spinner (#1402)", async () => {
+  const row = (id: string) => ({ id, title: id, updatedAt: new Date().toISOString(), agents: [] as string[], starred: false });
+  const none = new Set<string>();
+  const noop = () => {};
+  await act(async () => {
+    render(h(ChatSidebar, {
+      threads: [row("waits"), row("both"), row("idle")], synced: [], activeId: "idle", busy: false,
+      working: new Set(["both"]), unread: new Set(["waits"]), awaiting: new Set(["waits", "both"]), live: none, terminal: none,
+      overlay: false, onNew: noop, onOpen: noop, onDelete: noop, onStar: async () => {}, onRename: async () => {},
+    }), root);
+  });
+  const line = (id: string) => [...root.querySelectorAll(".bean-chat-sidebar-row")].find((r) => r.textContent?.includes(id))!;
+  expect(line("waits").querySelector('[aria-label="Awaiting your OK"]')).not.toBeNull();
+  expect(line("waits").querySelector(".bean-chat-sidebar-dot")).toBeNull(); // the ring, not the unread dot
+  expect(line("both").querySelector(".bean-chat-sidebar-spinner")).not.toBeNull();
+  expect(line("both").querySelector(".bean-chat-sidebar-awaiting")).toBeNull();
+  expect(line("idle").querySelector(".bean-chat-sidebar-awaiting, .bean-chat-sidebar-dot, .bean-chat-sidebar-spinner")).toBeNull();
+});

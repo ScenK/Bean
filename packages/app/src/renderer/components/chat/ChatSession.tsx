@@ -99,6 +99,17 @@ export function hasActiveDelegates(items: ChatItem[], pendingStarts: number): bo
 export const hasRunningSprouts = (items: readonly ChatItem[]): boolean =>
   items.some((it) => (it.kind === "sprout" || it.kind === "todo") && (it.state === "running" || it.state === "sending"));
 
+// Every card that waits on a tap; memory/forgot receipts and status rows aren't decisions.
+const CARD_KINDS: ReadonlySet<ChatItem["kind"]> = new Set(["proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine"]);
+
+/** The chat's latest card still waits for your answer (#1402): it keeps the chat mounted on a switch,
+ * like an unsent draft, and marks its sidebar row. Only the latest counts — an older one left behind
+ * doesn't hold the chat forever. */
+export const hasPendingCard = (items: readonly ChatItem[]): boolean => {
+  const card = items.findLast((it) => CARD_KINDS.has(it.kind));
+  return card !== undefined && "state" in card && card.state === "pending";
+};
+
 export function addDelegateProposal(items: ChatItem[], proposal: ProposedDelegate, id: string): ChatItem[] {
   return [...items, { kind: "delegate", id, proposal, state: "pending", tail: [] }];
 }
@@ -342,6 +353,8 @@ export interface ChatSessionProps {
   onWorking: (threadId: string | undefined) => void;
   /** Its thread while an agent (live) session is open — the sidebar's green bar; undefined = none. */
   onLive: (threadId: string | undefined) => void;
+  /** Its thread while its latest card waits for your answer — the sidebar's "awaiting your OK" mark. */
+  onAwaiting: (threadId: string | undefined) => void;
   /** Its terminal has a live shell (the sidebar's `>_`), or no longer does. */
   onTerminal: (alive: boolean) => void;
   /** A reply or live turn landed while hidden (the sidebar dot). */
@@ -377,7 +390,7 @@ export interface ChatSessionProps {
 /** One chat inside the chat window. A switch evicts it — final save, close-time memory, release —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
 export function ChatSession({
-  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
+  mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
   spinOff, onSpinOff, onFirstSave, onOpenThread,
 }: ChatSessionProps) {
   const [items, setItems] = useState<ChatItem[]>([]);
@@ -1941,8 +1954,10 @@ export function ChatSession({
   const continuingRef = useRef<Promise<unknown> | undefined>(undefined);
   // An unsent draft counts too (#1197): kept mounted, it comes back with its text, attachments and
   // agent pick — a saved thread's through its sidebar row, an unsaved chat's only while it holds the
-  // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to.
-  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
+  // window's draft slot (+ New task chat). An unsavable chat's has nowhere to come back to. A card
+  // still waiting for your answer is held the same way (#1402): eviction would expire it.
+  const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot())
+      && (hasDraft() || hasPendingCard(itemsRef.current)))
     || busyRef.current || queuedSendsRef.current.length > 0 || liveRef.current !== undefined
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
@@ -1971,6 +1986,8 @@ export function ChatSession({
     else if (stopTarget?.kind === "bean") stopBeanTurn();
   };
   useEffect(() => onLive(isLive ? threadRef.current?.id : undefined), [isLive]);
+  const awaiting = hasPendingCard(items);
+  useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
   // Window close: write the thread one last time (main re-checks the incognito latch), hand off memory.
   const closeOut = async (): Promise<void> => {

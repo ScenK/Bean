@@ -63,6 +63,8 @@ interface Props {
   /** Threads with work in flight (a spinner) and with a reply that landed while hidden (a dot). */
   working: Set<string>;
   unread: Set<string>;
+  /** Threads whose latest card waits for your answer (#1402): a hollow ring, under the spinner. */
+  awaiting?: Set<string>;
   /** Threads with an open agent (live) session: a green wash and a breathing dot before the title. */
   live: Set<string>;
   /** Threads whose chat holds a live terminal shell: a calm `>_` (a dev server never finishes, so no spinner). */
@@ -188,7 +190,7 @@ export function rowTime(iso: string, now: Date): string {
   return agoText(iso, now).replace("just now", "now").replace(" ago", "");
 }
 
-export function ChatSidebar({ threads, synced, activeId, busy, working, unread, live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
+export function ChatSidebar({ threads, synced, activeId, busy, working, unread, awaiting = new Set(), live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
   const now = new Date();
   const beanName = usePersonaName(); // the main conversation's name (#1001)
   const seeds = useSeeds(); // the Home row's "Watching N seeds" (#1159)
@@ -383,6 +385,7 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
   const dropClass = (g: SidebarSection): string => (over === g.key ? " bean-chat-sidebar-group--drop" : "");
   const marker = (key: string) => (working.has(key)
     ? <span class="bean-chat-sidebar-spinner" role="img" aria-label="Working" />
+    : awaiting.has(key) ? <span class="bean-chat-sidebar-awaiting" role="img" aria-label="Awaiting your OK" title="Awaiting your OK" />
     : unread.has(key) ? <span class="bean-chat-sidebar-dot" role="img" aria-label="New reply" /> : null);
   return (
     <nav
@@ -428,9 +431,9 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
               <span class="bean-chat-sidebar-home-sub">{homeSubLabel(seeds)}</span>
               {homeHit !== undefined ? <span class="bean-chat-sidebar-excerpt">{homeHit}</span> : null}
             </span>
-            {homeId !== undefined && working.has(homeId) ? marker(homeId) : null}
+            {homeId !== undefined && (working.has(homeId) || awaiting.has(homeId)) ? marker(homeId) : null}
             {/* Pending posts show even beside a running Home turn's spinner (#961). */}
-            {homePending || (homeId !== undefined && !working.has(homeId) && unread.has(homeId))
+            {homePending || (homeId !== undefined && !working.has(homeId) && !awaiting.has(homeId) && unread.has(homeId))
               ? <span class="bean-chat-sidebar-dot" role="img" aria-label={homePending ? "New posts" : "New reply"} /> : null}
           </span>
         </button>
