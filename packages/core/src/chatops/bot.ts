@@ -68,7 +68,7 @@ import { systemControlTool } from "../system-control.js";
 import type { RunAuditMeta, RunDelegateFn, RunMeta, RunRegistry } from "./runs.js";
 import type { AuditPerson } from "../run-audit.js";
 import { LiveSessionProposalStore, type PendingLiveSession } from "./live-session-proposals.js";
-import { LiveSessionRegistry, type LiveSessionSink } from "./live-sessions.js";
+import { deliverImage, LiveSessionRegistry, type LiveSessionSink } from "./live-sessions.js";
 import {
   atLeast, can, cardActionNeeds, cardTapRefusal, dmAllowed, dmRefusal, needs, parseRoleCommand, refusal, roleLine,
   ownerApprovalRefusal, routineDraftRefusal,
@@ -925,13 +925,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           })
         : postResultTo(fx, raw, p.notify);
     };
+    // After the run's result post; each upload caught on its own, never retried into a duplicate.
+    const sendRunImages = async (images: string[] | undefined): Promise<void> => {
+      for (const path of images ?? []) await deliverImage(fx, path).catch(logRunEffectError);
+    };
     const started = await deps.runs.start(
       req,
       {
         onTail: (line) => {
           updateTo(running(line)).catch(logRunEffectError);
         },
-        onDone: (result, sessionId) => {
+        onDone: (result, sessionId, images) => {
           ended = true;
           if (sessionId && !onMain && (resets.get(p.conversationId) ?? 0) === resetsAtLaunch) {
             deps.conversations.setThreadSession(p.conversationId, cli, sessionId);
@@ -941,10 +945,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           void (async () => {
             appendHistory(p.conversationId, { role: "assistant", content: delegateOutcomeRecord(p.proposal.instruction, { type: "done", result }) });
             await updateTo(deps.cards.finishedCard({ projectName, instruction: p.proposal.instruction, startedBy, outcome: "done", ...receipt(sessionId, result) })).catch(logRunEffectError);
-            await answer();
+            try { await answer(); } finally { await sendRunImages(images); }
           })().catch(logRunEffectError);
         },
-        onError: (message, sessionId, last) => {
+        onError: (message, sessionId, last, images) => {
           ended = true;
           settleGrant(sessionId);
           const answer = answerFor(sessionId, { type: "failed", message, ...(last !== undefined ? { final: last } : {}) });
@@ -952,7 +956,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             recordCard(p.conversationId, "delegate", "failed", p.proposal.skillName);
             appendHistory(p.conversationId, { role: "assistant", content: delegateOutcomeRecord(p.proposal.instruction, { type: "failed", message, final: last }) });
             await updateTo(deps.cards.finishedCard({ projectName, instruction: p.proposal.instruction, startedBy, outcome: "error", ...receipt(sessionId, last) })).catch(logRunEffectError);
-            await answer();
+            try { await answer(); } finally { await sendRunImages(images); }
           })().catch(logRunEffectError);
         },
         onCancelled: (sessionId, last) => {
@@ -1353,6 +1357,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       post: fx.postStream ?? ((text) => fx.postCard({ content: text })),
       edit: fx.editStream ?? ((id, text) => fx.updateCard(id, { content: text })),
       typing: fx.sendTyping,
+      ...(fx.sendFile ? { sendFile: fx.sendFile } : {}),
     };
     // A picked skill's body frames the opening turn (composePrompt = body + "## Task" + text). A
     // resume has none: the channel's first message opens it, so no turn is spent until then.
@@ -3094,10 +3099,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // Drains (splices) the collector so a later pass — the chat-target follow-up below
         // shares this same tool instance — never re-sends already-delivered images.
         const deliverImages = async (): Promise<void> => {
-          for (const p of imageTool?.paths.splice(0) ?? []) {
-            if (fx.sendFile) await fx.sendFile(p);
-            else await fx.post(`(image saved to ${p} — this surface can't display it)`);
-          }
+          for (const p of imageTool?.paths.splice(0) ?? []) await deliverImage(fx, p);
         };
         await deliverImages();
         // DM auto-capture (#1213): the turn joins the speaker's episode, written after a lull. Only

@@ -2112,6 +2112,40 @@ test("a rejected card edit neither crashes the bot nor blocks posting the run's 
   errSpy.mockRestore();
 });
 
+test("a done run's agent images post after its result as the saved path where the surface can't upload (#1409)", async () => {
+  const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+  const effects = fx();
+  const id = await proposeThenGetId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
+  delegateCalls[0]?.cb.onDone("the answer", undefined, ["/a.png"]);
+  const line = "(image saved to /a.png — this surface can't display it)";
+  await vi.waitFor(() => expect(effects.posted).toContain(line));
+  expect(effects.posted.indexOf("the answer")).toBeLessThan(effects.posted.indexOf(line));
+});
+
+test("a failed run's agent images upload after its result; a failed upload is logged and the rest still go (#1409)", async () => {
+  const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+  const uploads: { path: string; afterPosts: string[] }[] = [];
+  const base = fx();
+  const effects = {
+    ...base,
+    sendFile: async (path: string) => {
+      if (path === "/bad.png") throw new Error("413");
+      uploads.push({ path, afterPosts: [...base.posted] });
+    },
+  };
+  const id = await proposeThenGetId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
+  const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  delegateCalls[0]?.cb.onError(new Error("FAILED: half done"), "half done", ["/bad.png", "/a.png"]);
+  await vi.waitFor(() => expect(uploads.map((u) => u.path)).toEqual(["/a.png"]));
+  expect(uploads[0]?.afterPosts.some((t) => t.includes("half done"))).toBe(true);
+  expect(errSpy).toHaveBeenCalled();
+  errSpy.mockRestore();
+});
+
 // ── Continue live (#234) ────────────────────────────────────────────────────────────────────
 
 const CODEX_ID = "019a6b1e-7c3d-7f00-9a1b-2c3d4e5f6a7b";

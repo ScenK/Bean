@@ -24,6 +24,16 @@ export interface LiveSessionSink {
    * interval until that turn completes — so the surface shows a live indicator during the
    * agent's think/stream gap. Surfaces that omit it simply get no indicator. */
   typing?: () => void;
+  /** Upload a local file (an agent-generated image). Absent = the saved path is posted instead. */
+  sendFile?: (path: string) => Promise<void>;
+}
+
+/** One image out, the same on every chatops path: an upload where the surface has one (Discord),
+ * else the saved path as text (Teams — no file hosting, see project-image-support). */
+export function deliverImage(
+  out: { sendFile?: (path: string) => Promise<void>; post: (text: string) => Promise<unknown> }, path: string,
+): Promise<unknown> {
+  return out.sendFile ? out.sendFile(path) : out.post(`(image saved to ${path} — this surface can't display it)`);
 }
 
 /** Who may steer an active session:
@@ -96,10 +106,15 @@ const TYPING_PING_MS = 4000;
 /** Drops a delivered `buf` prefix (plus the one separator newline after it) and rebases every
  * remaining seal by what was removed. Called only after the send succeeds — a failed send
  * leaves buf/seals untouched for the retry, and a delivered chunk is never resent. */
-function consumePrefix(s: ActiveSession, n: number): void {
+function consumePrefix(s: ActiveSession, n: number): string[] {
   const removed = s.buf[n] === "\n" ? n + 1 : n;
   s.buf = s.buf.slice(removed);
   s.seals = s.seals.filter((x) => x > n).map((x) => x - removed);
+  // A turn's images are due once its sealed text has been delivered; taken out of state before the
+  // upload, so a failed one is never retried into a duplicate.
+  const due = s.turnImages.filter((t) => t.seal <= n).flatMap((t) => t.paths);
+  s.turnImages = s.turnImages.filter((t) => t.seal > n).map((t) => ({ ...t, seal: t.seal - removed }));
+  return due;
 }
 
 const pipeLed = (line: string): boolean => line.trimStart().startsWith("|");
@@ -165,6 +180,9 @@ interface ActiveSession {
    * in proseOnly mode the previous agent message when the next one arrives. Rebased by
    * consumePrefix whenever a delivered prefix leaves `buf`. */
   seals: number[];
+  /** Agent-generated images of a completed or failed turn, keyed by that turn's seal (rebased with
+   * the seals) — posted right after the turn's text, never before it. */
+  turnImages: { seal: number; paths: string[] }[];
   /** Repeats sink.typing() while a turn is in flight; cleared on turn complete / teardown. */
   typingTimer?: ReturnType<typeof setInterval>;
   onEnded?: (notice: string) => void;
@@ -272,7 +290,7 @@ export class LiveSessionRegistry {
       sink: input.sink,
       images: 0,
       timer: setInterval(() => void this.flush(input.channelId), this.opts.throttleMs ?? DEFAULT_THROTTLE_MS),
-      buf: "", msgId: undefined, sent: "", dirty: false, rendering: false, seals: [],
+      buf: "", msgId: undefined, sent: "", dirty: false, rendering: false, seals: [], turnImages: [],
       onEnded: input.onEnded,
     };
     this.byChannel.set(input.channelId, s);
@@ -305,6 +323,7 @@ export class LiveSessionRegistry {
           s.buf += (s.buf ? "\n" : "") + turnFooter(summary);
           s.dirty = true;
           s.seals.push(s.buf.length);
+          if (summary.images?.length) s.turnImages.push({ seal: s.buf.length, paths: summary.images });
         },
         onExit: (err) => this.teardown(input.channelId, err),
       },
@@ -454,6 +473,17 @@ export class LiveSessionRegistry {
     if (s) await this.flushSession(s);
   }
 
+  // Each upload caught on its own: one failure (logged) never stops the rest or re-posts the text.
+  private async sendImages(s: ActiveSession, paths: string[]): Promise<void> {
+    for (const p of paths) {
+      try {
+        await deliverImage(s.sink, p);
+      } catch (err) {
+        console.error(`[live] image upload failed (${p}): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
   private flushSession(s: ActiveSession): Promise<void> {
     if (!s.dirty || s.rendering) return s.inFlight ?? Promise.resolve();
     s.rendering = true;
@@ -473,7 +503,7 @@ export class LiveSessionRegistry {
             if (s.msgId === undefined) await s.sink.post(head);
             else if (head !== s.sent) await s.sink.edit(s.msgId, head);
             s.msgId = undefined;
-            consumePrefix(s, at);
+            await this.sendImages(s, consumePrefix(s, at)); // none due: a rollover cuts before its seal
           } else if (s.seals.length > 0) {
             // A completed turn: deliver exactly its content as that message's final text.
             const text = s.buf.slice(0, end);
@@ -481,7 +511,7 @@ export class LiveSessionRegistry {
               if (text) await s.sink.post(text);
             } else if (text !== s.sent) await s.sink.edit(s.msgId, text);
             s.msgId = undefined;
-            consumePrefix(s, end);
+            await this.sendImages(s, consumePrefix(s, end));
           } else {
             // The turn still running: s.buf is the CURRENT message's full cumulative content,
             // resent whole every tick (post the first time, edit thereafter) — never trimmed here.

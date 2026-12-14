@@ -307,6 +307,57 @@ describe("LiveSessionRegistry", () => {
     expect(s.posts[1]).toBe("next turn output"); // fresh message, not an edit
   });
 
+  describe("agent-generated images (#1409)", () => {
+    function imageSink(failOn?: string) {
+      const log: string[] = [];
+      const sink: LiveSessionSink = {
+        post: async (text) => { log.push(`post:${text}`); return `m${log.length}`; },
+        edit: async (id, text) => { log.push(`edit:${text}`); },
+        sendFile: async (path) => {
+          if (path === failOn) throw new Error("413");
+          log.push(`file:${path}`);
+        },
+      };
+      return { sink, log };
+    }
+
+    it("uploads a completed turn's images after its sealed text, before the next turn's text", async () => {
+      const f = fakeStart();
+      const reg = new LiveSessionRegistry(f.startFn as never, { throttleMs: 1000, dir: tmp() });
+      const s = imageSink();
+      reg.start({ channelId: "c", projectPath: "/p", instruction: "go", sink: s.sink });
+      f.cbs().onOutput("drawing");
+      await flushTicks(reg, 1001); // the running message is posted first
+      f.cbs().onTurnComplete({ result: "ok", images: ["/a.png", "/b.png"] });
+      f.cbs().onOutput("turn two");
+      await flushTicks(reg, 1001);
+      expect(s.log).toEqual(["post:drawing", "edit:drawing\n— turn done", "file:/a.png", "file:/b.png", "post:turn two"]);
+    });
+
+    it("a failed turn's images go out too; a failed upload is logged, not retried, and never re-posts text", async () => {
+      const f = fakeStart();
+      const reg = new LiveSessionRegistry(f.startFn as never, { throttleMs: 1000, dir: tmp() });
+      const s = imageSink("/a.png");
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      reg.start({ channelId: "c", projectPath: "/p", instruction: "go", sink: s.sink });
+      f.cbs().onTurnComplete({ result: "", failed: "boom", images: ["/a.png", "/b.png"] });
+      await flushTicks(reg, 3003);
+      expect(s.log).toEqual(["post:— turn failed: boom", "file:/b.png"]);
+      expect(err).toHaveBeenCalledWith(expect.stringContaining("/a.png"));
+      err.mockRestore();
+    });
+
+    it("without sendFile (Teams) posts the saved path line instead", async () => {
+      const f = fakeStart();
+      const reg = new LiveSessionRegistry(f.startFn as never, { throttleMs: 1000, dir: tmp() });
+      const s = fakeSink();
+      reg.start({ channelId: "c", projectPath: "/p", instruction: "go", sink: s.sink });
+      f.cbs().onTurnComplete({ result: "ok", images: ["/a.png"] });
+      await flushTicks(reg, 1001);
+      expect(s.posts).toEqual(["— turn done", "(image saved to /a.png — this surface can't display it)"]);
+    });
+  });
+
   it("send forwards to the handle; stop tears down and fires onEnded once", async () => {
     const f = fakeStart();
     const notices: string[] = [];
