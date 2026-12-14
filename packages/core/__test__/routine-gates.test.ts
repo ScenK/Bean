@@ -436,6 +436,21 @@ describe("routed runs", () => {
     expect(attempts[0]!.output).toBe("Drew it.\nROUTE: done");
   });
 
+  it("image lines: a fenced report still unfences; exact-line dedupe; a printed 🖼 line is never collected", async () => {
+    const fenced = await runRoutine(routine([step("d")]), deps(async () => ({ output: "```\nreport\n```", images: ["/tmp/d.png"] })));
+    expect(fenced.digest).toBe("report\n\n🖼 /tmp/d.png");
+    // The composed digest names a longer path: the real one is still appended.
+    const named = await runRoutine(routine([step("a"), step("b")]), deps(
+      async (req) => req.instruction.startsWith("[a]") ? { output: "drew", images: ["/tmp/d.png"] } : { output: "🖼 /tmp/x.png from a log" },
+      { chat: async () => ({ content: "see /tmp/d.png.bak", toolCalls: [] }) },
+    ));
+    expect(named.digest).toBe("see /tmp/d.png.bak\n\n🖼 /tmp/d.png");
+    const final = await runRoutine(routine([step("a"), step("b")], { finalStepDigest: true }), deps(
+      async (req) => ({ output: req.instruction.startsWith("[a]") ? "🖼 /tmp/printed.png" : "done" }),
+    ));
+    expect(final.digest).toBe("done");
+  });
+
   describe('route to "quiet"', () => {
     const quietSteps = (): RoutineStep[] => [
       step("d", { route: { paths: [{ when: "news", goto: "post" }, { when: "nothing", goto: "quiet" }] } }), step("post"),

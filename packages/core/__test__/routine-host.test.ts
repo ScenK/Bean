@@ -372,19 +372,29 @@ describe("createRoutineHost", () => {
       expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => m.body)).toEqual(["Shipped: PR #7 is open.", "PR #7 is open"]);
     });
 
-    it("code appends every step's image paths to the chat copy, brief or skipped brief", async () => {
-      let reply = "Drew two pictures.";
+    it("code appends every step's image paths to the chat copy, brief or skipped brief — every round and todo", async () => {
+      let reply = "Drew pictures.";
       let n = 0;
       const h = host({ newId: () => `id-${n++}`, converse: async () => ({ content: reply, toolCalls: [] }) });
       const r = routine([{ kind: "delegate", instruction: "a" }, { kind: "delegate", instruction: "b" }], { sinks: { chatops: [{ transport: "discord", channel: "d1" }] } });
-      const step = (index: number, output: string) => ({ index, kind: "delegate" as const, ok: true, output });
-      const res = { digest: "DIGEST", results: [step(0, "drew\n\n🖼 /tmp/a.png"), step(1, "drew more\n\n🖼 /tmp/b.png")], record: { status: "ok" } as never };
+      const step = (index: number, output: string, images: string[], extra: object = {}) =>
+        ({ index, kind: "delegate" as const, ok: true, output: `${output}\n\n${images.map((p) => `🖼 ${p}`).join("\n")}`, images, ...extra });
+      const res = { digest: "DIGEST", record: { status: "ok" } as never, results: [
+        step(0, "drew", ["/tmp/a.png"]),
+        step(1, "drew more", ["/tmp/b.png"], { round: 1 }),
+        step(1, "drew again", ["/tmp/c.png"], { round: 2 }), // a later gate round: the brief input keeps only this one
+      ] };
       await h.deliverDigest(r, res);
       reply = "I drew 99 pictures."; // guard miss: the final step's output goes instead
       await h.deliverDigest(r, res);
+      // A "🖼" line the step merely printed is not an image of the run.
+      const printed = { ...res, results: [{ index: 0, kind: "command" as const, ok: true, output: "🖼 /etc/passwd" }] };
+      reply = "Ran it.";
+      await h.deliverDigest(r, printed);
       expect((await claimOutbox(outboxDir(dir), "discord")).map((m) => m.body)).toEqual([
-        "Drew two pictures.\n\n🖼 /tmp/a.png\n🖼 /tmp/b.png",
-        "drew more\n\n🖼 /tmp/b.png\n\n🖼 /tmp/a.png",
+        "Drew pictures.\n\n🖼 /tmp/a.png\n🖼 /tmp/b.png\n🖼 /tmp/c.png",
+        "drew again\n\n🖼 /tmp/c.png\n\n🖼 /tmp/a.png\n🖼 /tmp/b.png",
+        "Ran it.",
       ]);
     });
 

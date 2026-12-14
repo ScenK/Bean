@@ -54,16 +54,25 @@ export interface DelegateStepRequest {
  * images the agent generated (codex/agy) — kept apart from `output`, so gates and routes never see them. */
 export interface DelegateStepResult { output: string; cli?: CliName; model?: string; sessionId?: string; images?: string[] }
 
-/** The reported line for one agent-generated image. */
-const IMAGE_LINE = "🖼 ";
+/** The reported lines for agent-generated images: one `🖼 <path>` per image. */
+const imageBlock = (images: string[]): string => images.map((p) => `🖼 ${p}`).join("\n");
 
-/** `text` plus every `🖼 <path>` line of `from` whose path `text` doesn't already mention — so a
- * rewrite (a model digest or chat brief) or a final-step-only body can't drop an image path. */
-export function withImageLines(text: string, from: string): string {
-  const missing = [...new Set(from.split("\n").filter((l) => l.startsWith(IMAGE_LINE)))]
-    .filter((l) => !text.includes(l.slice(IMAGE_LINE.length)));
-  if (missing.length === 0) return text;
-  return text.trim() ? `${text.trimEnd()}\n\n${missing.join("\n")}` : missing.join("\n");
+const appendBlock = (text: string, block: string): string =>
+  !block ? text : text.trim() ? `${text.trimEnd()}\n\n${block}` : block;
+
+/** `text` plus a line for every image of `results` (each step, round and todo) that isn't already
+ * an exact line of it — so a rewrite (a model digest or chat brief) or a final-step-only body
+ * can't drop an image path. Only the steps' collected paths, never lines scanned from output. */
+export function withImageLines(text: string, results: StepResult[]): string {
+  const lines = new Set(text.split("\n").map((l) => l.trim()));
+  const missing = [...new Set(results.flatMap((r) => r.images ?? []))].filter((p) => !lines.has(`🖼 ${p}`));
+  return appendBlock(text, imageBlock(missing));
+}
+
+/** `output` without the image block the runner appended to it (its own suffix), and that block. */
+function splitImages(r: StepResult, output: string): { text: string; block: string } {
+  const block = r.images?.length ? imageBlock(r.images) : "";
+  return block && output.endsWith(block) ? { text: output.slice(0, -block.length).trimEnd(), block } : { text: output, block: "" };
 }
 
 /** A command step to run. `env` carries BEAN_TODO_ID / BEAN_TODO_TEXT in todo-driven runs
@@ -148,6 +157,8 @@ export interface StepResult {
   todo?: string;
   /** That todo's id: two todos may share text. */
   todoId?: string;
+  /** Paths of images the step's agent generated; `output` ends with their `🖼 <path>` lines. */
+  images?: string[];
 }
 /** `stopped`: the user stopped it mid-run — status failed, a fixed digest, and no sink gets it.
  * `footer`: code-owned text already appended to `digest` (the retro proposal line), so a chat
@@ -590,7 +601,7 @@ async function runSteps(
     const reported = !step.route || !ok ? output
       : exitCode !== undefined ? commandOutput(dropRouteLine(said), exitCode) : dropRouteLine(output);
     // Image paths join only the report, after the verdict/route were read from the raw output.
-    const shown = ran.images?.length ? `${reported.trimEnd()}\n\n${ran.images.map((p) => IMAGE_LINE + p).join("\n")}` : reported;
+    const shown = ran.images?.length ? appendBlock(reported, imageBlock(ran.images)) : reported;
     const cli = ran.cli ?? (effective.kind === "delegate" ? effective.cli : undefined);
     const model = ran.model ?? (effective.kind === "delegate" ? effective.model
       : effective.kind === "chat" ? effective.model ?? deps.model : undefined);
@@ -602,6 +613,7 @@ async function runSteps(
         index, kind: step.kind, ok, output: labelPrefix + shown,
         ...(step.id ? { stepId: step.id } : {}), ...(cli ? { cli } : {}), ...(verdict ? { verdict } : {}),
         ...(graph ? { round } : {}), ...(chose ? { chose } : {}), ...(todo ? { todo: todo.text, todoId: todo.id } : {}),
+        ...(ran.images?.length ? { images: ran.images } : {}),
       },
       attempt: {
         runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok, output, startedAt,
@@ -908,13 +920,13 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const label = only?.todo !== undefined ? `[todo: ${only.todo}] ` : "";
   // Already cleaned (one outer fence off), so no second unfence; empty stays empty — never a model fallback.
   const body = routine.finalStepDigest === true && delivered.length > 0 ? finalStepOutput(routine, delivered)
-    : unfence(only?.ok
-      ? (label && only.output.startsWith(label) ? only.output.slice(label.length) : only.output)
-      : await composeDigest(routine, delivered, deps, timeoutMs));
+    : only?.ok ? (({ text, block }) => appendBlock(unfence(text), block))(
+      splitImages(only, label && only.output.startsWith(label) ? only.output.slice(label.length) : only.output))
+    : unfence(await composeDigest(routine, delivered, deps, timeoutMs));
   // Done: the delivery ends with the recommended next step (re-appended to a chat brief via `footer`).
   const footer = done ? `\n\n${DONE_FOOTER}` : "";
   // Any step's image paths, so a composed digest or a final-step-only body still lists them.
-  const withImages = withImageLines(body, delivered.map((r) => r.output).join("\n"));
+  const withImages = withImageLines(body, delivered);
   const digest = (attention.length ? `${attention.map((a) => `Needs attention: ${a}`).join("\n")}\n\n${withImages}` : withImages) + footer;
   const record: RunRecord = {
     id,
@@ -937,10 +949,11 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
  * `ROUTE:` line, a command's exit line, an outer fence). */
 export const cleanStep = (r: StepResult): string => {
   const label = r.todo !== undefined ? `[todo: ${r.todo}] ` : "";
-  let out = label && r.output.startsWith(label) ? r.output.slice(label.length) : r.output;
-  out = out.split("\n").filter((l) => !l.trim().startsWith("VERDICT:")).join("\n");
+  const { text, block } = splitImages(r, label && r.output.startsWith(label) ? r.output.slice(label.length) : r.output);
+  let out = text.split("\n").filter((l) => !l.trim().startsWith("VERDICT:")).join("\n");
   if (r.kind === "command") out = out.replace(/\n?\(exit 0\)$/, ""); // commandOutput's own suffix
-  return unfence(dropRouteLine(out.trim()).trim()).trim();
+  // The image lines go back after the cleaning, so an outer fence still comes off.
+  return appendBlock(unfence(dropRouteLine(out.trim()).trim()).trim(), block);
 };
 
 /** The cleaned report of the step each todo's pipeline ended on (every member, when that was a

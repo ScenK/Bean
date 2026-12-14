@@ -257,7 +257,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
       input: chatBriefInput(result.results), final, purpose: routine.description, persona, chat: deps.converse, model: deps.getBriefModel?.() || deps.getModel(),
     });
     // Code, not the model, carries every step's image paths onto the chat copy.
-    const body = withImageLines(brief ?? final, chatBriefInput(result.results));
+    const body = withImageLines(brief ?? final, result.results);
     return body ? body + (result.footer ?? "") : result.digest;
   };
 
