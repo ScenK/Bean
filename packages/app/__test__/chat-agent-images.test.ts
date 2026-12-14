@@ -1,9 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveEvent } from "@bean/host";
-import { imageFileLinks, imageFileUrl, loadAgentImages, withoutImageLinks } from "../src/renderer/components/chat/agent-images.js";
-import { applyLiveEvent, chatTurns } from "../src/renderer/components/chat/agent-mode.js";
-import { IMAGE_PLACEHOLDER, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
+import { imageFileLinks, imageFileUrl, loadAgentImages, validAgentImages } from "../src/renderer/components/chat/agent-images.js";
+import { applyLiveEvent, chatTurns, handoffItems } from "../src/renderer/components/chat/agent-mode.js";
+import { IMAGE_PLACEHOLDER, THREAD_TEXT_MAX, normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 const ODD = "/Users/me/My Pics (v2)/#1 [draft] 100%.png";
@@ -23,11 +23,10 @@ describe("agent image links", () => {
     expect(fileURLToPath(href!)).toBe(ODD);
   });
 
-  it("strips only a trailing block of image links", () => {
-    expect(withoutImageLinks(`Done.\n\n${imageFileLinks([ODD, PLAIN])}`)).toBe("Done.");
-    expect(withoutImageLinks(imageFileLinks([PLAIN]))).toBe("");
-    const report = "Done.\n\n[report.md](file:///tmp/report.md)";
-    expect(withoutImageLinks(report)).toBe(report);
+  it("restores only absolute, control-free paths, at most 4", () => {
+    expect(validAgentImages([PLAIN, "rel.png", 7, "/a\nb.png", "/1", "/2", "/3", "/4"])).toEqual({ agentImages: [PLAIN, "/1", "/2", "/3"] });
+    expect(validAgentImages("nope")).toEqual({});
+    expect(validAgentImages(["x"])).toEqual({});
   });
 });
 
@@ -38,7 +37,7 @@ describe("live turn with images", () => {
     expect(applyLiveEvent([streaming], turn(), () => "x")[0]).not.toHaveProperty("agentImages");
   });
 
-  it("saves the paths as file links (never data URLs), before or after the thumbnails load, stably", () => {
+  it("saves only the paths (never data URLs), before or after the thumbnails load, stably", () => {
     const [landed] = applyLiveEvent([streaming], turn([ODD, PLAIN]), () => "x");
     const loaded = { ...landed!, images: [{ path: PLAIN, dataUrl: DATA }] } as ChatItem;
     for (const item of [landed!, loaded]) {
@@ -46,16 +45,26 @@ describe("live turn with images", () => {
       const json = JSON.stringify(saved);
       expect(json).not.toContain("data:");
       expect(json).not.toContain(IMAGE_PLACEHOLDER);
-      expect(saved[0]).not.toHaveProperty("agentImages");
-      const links = imageFileLinks([ODD, PLAIN]);
-      expect(saved[0]).toMatchObject({ text: `Here you go.\n\n${links}`, display: `Drawing…\n\nHere you go.\n\n${links}` });
+      expect(saved[0]).toMatchObject({ text: "Here you go.", display: "Drawing…\n\nHere you go.", agentImages: [ODD, PLAIN] });
+      expect(saved[0]).not.toHaveProperty("images");
       // restore → save again changes nothing
       const back = restoreItems(JSON.parse(json));
       expect(normalizeForSave(back)).toEqual(back);
       expect({ ...back[0], id: "" }).toEqual({ ...saved[0], id: "" });
-      // the model never sees the links
+      // the model and the next agent never see the paths
       expect(chatTurns(back)).toEqual([{ role: "assistant", content: "[Codex] Here you go." }]);
+      expect(JSON.stringify(handoffItems(back))).not.toContain("generated_images");
     }
+  });
+
+  it("keeps every path through repeated save/restore at the text limit", () => {
+    const long = "x".repeat(THREAD_TEXT_MAX - 10);
+    const reply: ChatItem = { kind: "reply", id: "r", text: long, display: `progress\n\n${long}`, agent: "codex", agentImages: [ODD] };
+    const first = normalizeForSave([reply]);
+    let items = first;
+    for (let i = 0; i < 3; i++) items = restoreItems(JSON.parse(JSON.stringify(items)));
+    expect(items[0]).toMatchObject({ text: long, agentImages: [ODD] });
+    expect({ ...items[0], id: "" }).toEqual({ ...first[0], id: "" });
   });
 
   it("keeps Bean's own image placeholder", () => {

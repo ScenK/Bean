@@ -408,6 +408,10 @@ describe("ChatWindow agent mode", () => {
     const bubble = [...root.querySelectorAll(".bean-bubble--bean")].find((b) => b.textContent?.includes("Drew two."))!;
     expect([...bubble.querySelectorAll(".bean-chat-thumb img")].map((i) => i.getAttribute("src"))).toEqual(["data:image/png;base64,AAAA"]);
     expect([...bubble.querySelectorAll(".bean-agent-image-links a")].map((a) => a.getAttribute("href"))).toEqual(["file:///g/bad%20one.png"]);
+    // a thumbnail Chromium can't decode falls back to its link too
+    await act(async () => { bubble.querySelector(".bean-chat-thumb img")!.dispatchEvent(new Event("error")); });
+    expect(bubble.querySelector(".bean-chat-thumb")).toBeNull();
+    expect([...bubble.querySelectorAll(".bean-agent-image-links a")].map((a) => a.getAttribute("href"))).toEqual(["file:///g/ok.png", "file:///g/bad%20one.png"]);
   });
 
   it("a pushed prompt that isn't Add to current chat (a Plan skill) goes to Bean even in agent mode", async () => {

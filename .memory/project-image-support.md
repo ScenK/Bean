@@ -70,7 +70,9 @@
 - **Agent-generated images (#1405 epic, desktop live sessions #1407).** The core sends paths only
   (`TurnSummary.images` → the `turn` push's `images`); the reply stores them as `agentImages` at once
   and `loadAgentImages` (`chat/agent-images.ts`) fills `images` one at a time via `chatPreviewFile`
-  (works over remote attach). An unloaded path shows as a `[name](file:///…)` link. Save drops
-  `agentImages`/`images` and appends those links to `text`/`display` after the caps (no
-  `[image attached]` for them); `chatTurns` strips the trailing image-link block so the model never
-  sees it. Paths are percent-encoded per segment (`imageFileUrl`) — `#` would otherwise be cut.
+  (works over remote attach). A path with no decoded thumbnail shows as a `[name](file:///…)` link,
+  rendered outside the reply's Markdown. Save keeps `agentImages` (paths, `validAgentImages` on
+  restore) and drops `images` — no data URLs, no `[image attached]`. Don't splice the links into
+  `text`/`display`: restore re-caps them (links cut at the limit) and every model-facing reader
+  (`chatTurns`, `handoffItems`, `keyedTurns`) would need to strip them. Paths are percent-encoded per
+  segment (`imageFileUrl`) — a raw `#` would be cut as a fragment.

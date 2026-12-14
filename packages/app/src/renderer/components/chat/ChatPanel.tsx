@@ -342,6 +342,8 @@ export function ChatPanel({
   const localPaths = caps.has("pathOpen");
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
+  // Thumbnails Chromium couldn't decode (a corrupt agent image): shown as their file link instead.
+  const [brokenThumbs, setBrokenThumbs] = useState<ReadonlySet<string>>(() => new Set());
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
@@ -957,19 +959,19 @@ export function ChatPanel({
                   );
                 })() : null}
                 {it.footer ? <div class="bean-agent-footer">{it.footer}</div> : null}
-                {it.images?.map((img) => (
+                {it.images?.filter((img) => !brokenThumbs.has(img.dataUrl)).map((img) => (
                   <button
                     type="button"
                     class="bean-chat-thumb"
                     title="Preview"
                     onClick={() => setPreview({ dataUrl: img.dataUrl, path: img.path })}
                   >
-                    <img src={img.dataUrl} alt="generated image" />
+                    <img src={img.dataUrl} alt="generated image" onError={() => setBrokenThumbs((b) => new Set(b).add(img.dataUrl))} />
                   </button>
                 ))}
                 {(() => {
-                  // An agent image not (yet) loaded — failed, missing or too large — stays a clickable file link.
-                  const unloaded = it.agentImages?.filter((p) => !it.images?.some((img) => img.path === p));
+                  // An agent image not shown — failed, missing, too large, undecodable or a restored chat — stays a clickable file link.
+                  const unloaded = it.agentImages?.filter((p) => !it.images?.some((img) => img.path === p && !brokenThumbs.has(img.dataUrl)));
                   return unloaded?.length ? <div class="bean-agent-image-links"><Markdown text={imageFileLinks(unloaded)} /></div> : null;
                 })()}
                 {reactions(it)}

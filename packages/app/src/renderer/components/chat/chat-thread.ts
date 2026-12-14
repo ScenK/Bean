@@ -3,7 +3,7 @@ import { sproutFailureAsk } from "@bean/core/prompt";
 import { newId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
-import { withImageLinks } from "./agent-images.js";
+import { validAgentImages } from "./agent-images.js";
 
 // A desktop chat thread's saved form — pure and node-free, so it tests without a DOM. Every save and
 // every restore passes through normalizeForSave: nothing transient (task ids, live session ids,
@@ -72,11 +72,12 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     }
     case "reply": {
       const { images, agentImages, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, ...rest } = it;
-      // An agent's images ride as file links (never data URLs), appended after the caps so they survive.
+      // An agent's images keep only their paths (shown as file links on restore); the reply text stays
+      // the agent's own, so caps, the model's history and handoffs never see them.
       return {
-        ...rest, ...validAt(at), ...validReactionFields(target, reactions),
-        text: withImageLinks(cap(withPlaceholder(it.text, !!images?.length && !agentImages?.length)), agentImages),
-        ...(it.display !== undefined ? { display: withImageLinks(capEnd(it.display), agentImages) } : {}),
+        ...rest, ...validAt(at), ...validReactionFields(target, reactions), ...validAgentImages(agentImages),
+        text: cap(withPlaceholder(it.text, !!images?.length && !agentImages?.length)),
+        ...(it.display !== undefined ? { display: capEnd(it.display) } : {}),
         ...(streaming ? { footer: "— turn interrupted" } : {}),
       };
     }
