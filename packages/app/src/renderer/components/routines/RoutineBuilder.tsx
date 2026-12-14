@@ -5,7 +5,7 @@ import type {
 import type { RoutineStateView, RoutineBuildView } from "@bean/host";
 import { ROUTINE_EXAMPLES, exampleRoutine } from "@bean/core/routine-examples";
 import { StepsEditor } from "./StepsEditor.js";
-import { remapStepMissing, stepProblemsText, withStepIds } from "./step-ids.js";
+import { FINAL_STEP_HINT, remapStepMissing, stepProblemsText, withStepIds } from "./step-ids.js";
 import { intervalText, WATCH_MINUTES } from "./watch-status.js";
 import { destinations } from "./chat-sinks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -307,6 +307,18 @@ export function DescribePane(props: CatalogProps & {
                     note={(i) => missingFor(`steps.${i}`)}
                     addHint={watch ? "— runs on each new item, in order" : undefined}
                   />
+                </div>
+              </div>
+            ) : null}
+            {!(watch && brief.notifyOnly) ? (
+              <div class="bean-rb-row">
+                <span class="bean-rb-label">Report</span>
+                <div class="bean-rb-field">
+                  <div class="bean-rb-seg bean-rb-seg--small" role="group" aria-label="What each run reports">
+                    <button type="button" class={`bean-rb-seg-btn${brief.finalStepDigest ? "" : " bean-rb-seg-btn--on"}`} aria-pressed={!brief.finalStepDigest} onClick={() => { const { finalStepDigest: _d, ...rest } = brief; setBrief(rest); }}>{beanName}&apos;s digest</button>
+                    <button type="button" class={`bean-rb-seg-btn${brief.finalStepDigest ? " bean-rb-seg-btn--on" : ""}`} aria-pressed={brief.finalStepDigest === true} onClick={() => setBrief({ ...brief, finalStepDigest: true })}>Use final step output</button>
+                  </div>
+                  <span class="bean-rb-caption">{FINAL_STEP_HINT[brief.finalStepDigest ? "final" : "digest"]}</span>
                 </div>
               </div>
             ) : null}

@@ -80,6 +80,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
     await win.getByRole("button", { name: "Open in editor" }).click(); // never run → review view first
     await expect(win.getByLabel("Discord channel id")).toHaveValue("111");
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
+    await expect(win.getByLabel("What each run reports")).toHaveCount(0);
   } finally {
     await app.close();
     await Promise.allSettled([stub.close(), home.cleanup()]);
@@ -87,7 +88,9 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
 });
 
 /** "Sum up as a short brief": checked by default with a chat sink; unchecking saves
- * `chatopsVerbatim: true`, re-checking removes it, and dropping the last chat sink drops it too. */
+ * `chatopsVerbatim: true`, re-checking removes it, and dropping the last chat sink drops it too.
+ * The run report (#1397) is its own choice: "Use final step output" saves `finalStepDigest`,
+ * survives a reload, and the default digest omits it. */
 test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
   const home = await makeBeanHome();
   const dir = join(home.homeDir, ".bean", "routines");
@@ -122,12 +125,21 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect.poll(async () => (await saved()).chatopsVerbatim).toBe(true);
 
+    const report = win.getByLabel("What each run reports");
+    await expect(report).toHaveValue("digest");
+    await report.selectOption("final");
+    await win.getByRole("button", { name: "Save sprout" }).click();
+    await expect.poll(async () => (JSON.parse(await readFile(file, "utf8")) as { finalStepDigest?: boolean }).finalStepDigest).toBe(true);
+
     await win.reload();
     await win.locator(".bean-routines-row", { hasText: "brief" }).click();
     await expect(win.getByLabel(BRIEF)).not.toBeChecked();
+    await expect(win.getByLabel("What each run reports")).toHaveValue("final");
+    await win.getByLabel("What each run reports").selectOption("digest");
     await win.getByLabel(BRIEF).check();
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect.poll(async () => "chatopsVerbatim" in (await saved())).toBe(false);
+    expect(JSON.parse(await readFile(file, "utf8"))).not.toHaveProperty("finalStepDigest");
 
     await win.getByLabel(BRIEF).uncheck();
     await win.getByRole("button", { name: "Remove Discord channel" }).click();

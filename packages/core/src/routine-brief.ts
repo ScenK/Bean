@@ -298,7 +298,8 @@ export function briefToRoutine(brief: RoutineBrief, watch?: RoutineWatch, steps?
     steps: finalSteps,
     sinks: brief.sinks,
     ...(brief.feedBrain ? { feedBrain: true } : {}),
-    ...(brief.finalStepDigest ? { finalStepDigest: true as const } : {}),
+    // A notify-only watch has no step to report from.
+    ...(brief.finalStepDigest && finalSteps.length > 0 ? { finalStepDigest: true as const } : {}),
   };
 }
 

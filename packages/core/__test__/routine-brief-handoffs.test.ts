@@ -90,6 +90,12 @@ describe("handoff + final report", () => {
     expect(describeRoutineError(routine)).toBeNull();
   });
 
+  it("drops the digest flag on a notify-only watch — no step to report from (#1397)", () => {
+    const routine = briefToRoutine({ ...handoff(), trigger: "watch", notifyOnly: true }, { kind: "feed", url: "https://example.invalid/feed.xml" });
+    expect(routine.steps).toEqual([]);
+    expect(routine).not.toHaveProperty("finalStepDigest");
+  });
+
   it("runs end to end: the previous output is read as data, never as shell code", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bean-handoff-"));
     const marker = join(dir, "pwned");
