@@ -278,8 +278,10 @@ export async function createHost(deps: HostDeps) {
       push(event.mountId, "live", event);
     },
   });
-  // Synchronous on purpose (see delegate-tasks.ts's interruptAll): no preventDefault-then-requeue.
-  deps.onQuit(() => {
+  // Every child process tree the host spawned, reaped by a normal quit and by the app's update
+  // relaunch (which skips before-quit). Synchronous on purpose (see delegate-tasks.ts's
+  // interruptAll): no preventDefault-then-requeue.
+  const killChildren = (): void => {
     delegateTasks.interruptAll();
     // Live agent sessions run permissions-bypassed in their own process groups: SIGKILL every
     // tree now (no outbox notice — the next boot's sweepDeadRuns clears their records silently).
@@ -289,7 +291,8 @@ export async function createHost(deps: HostDeps) {
     // 5s escalation can't fire after exit.
     killAllDelegates();
     killAllCommands();
-  });
+  };
+  deps.onQuit(killChildren);
 
   // --- Routines: cron-scheduled multi-step automations (see .memory/project-routines.md). ---
   const routinesPath = routinesDir(dir);
@@ -863,6 +866,7 @@ export async function createHost(deps: HostDeps) {
     attachments,
     schedulerLease,
     bots,
+    killChildren,
     coreUpdate: {
       close: () => { updating = true; },
       open: () => { updating = false; },
