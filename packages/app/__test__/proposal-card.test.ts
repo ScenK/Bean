@@ -25,10 +25,8 @@ test("a restored pending card that isn't target: chat stays inert (never run as 
   for (const target of ["terminal", undefined] as const) {
     const onConfirm = vi.fn();
     const root = mount({ skillName: "s", projectPath: "/p", composedPrompt: "go", confidence: 0, target }, onConfirm);
-    const [confirm, cancel] = buttons(root);
-    expect(confirm!.disabled).toBe(true);
-    expect(cancel!.textContent).toBe("Expired");
-    act(() => confirm!.click());
+    expect(buttons(root)).toEqual([]); // no Confirm to tap
+    expect(root.querySelector("[role=status]")?.textContent).toBe("Expired");
     expect(onConfirm).not.toHaveBeenCalled();
   }
 });

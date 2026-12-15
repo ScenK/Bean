@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { cardHead, cardStatus } from "./CardBubble.js";
 import type { ProposedNote } from "@bean/core";
 
 /** Draft-note confirm card: like ProposalCard, everything is editable until confirmed.
@@ -33,14 +34,17 @@ export function NoteCard({
 
   return (
     <div class="bean-card">
-      <div class="bean-card-chips">
-        <span class="bean-chip">
-          {updating
-            ? ["Update note", note.originalTitle && `"${note.originalTitle}"`, version && `v${version} → v${version + 1}`].filter(Boolean).join(" · ")
-            : "draft note"}
-        </span>
-        <span class="bean-chip">{note.project ? `project · ${note.project}` : "general"}</span>
-      </div>
+      {cardHead(
+        updating ? "Update note" : "Draft note",
+        note.project ? `project · ${note.project}` : "general",
+        done ? cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Dismissed" : "Expired", state === "saved" ? "done" : "idle") : null,
+      )}
+      {/* The overwrite target: its own wrapping line, never cut off in the header. */}
+      {updating ? (
+        <div class="bean-delegate-task" aria-label="Updates">
+          {[note.originalTitle && `"${note.originalTitle}"`, version && `v${version} → v${version + 1}`].filter(Boolean).join(" · ")}
+        </div>
+      ) : null}
       {changed.length > 0 ? (
         <pre class="bean-proposal-diff" aria-label="Changed lines">
           {changed.map(([op, l], i) => <div key={i} class={op === "+" ? "bean-diff-add" : "bean-diff-del"}>{op} {l}</div>)}
@@ -65,19 +69,19 @@ export function NoteCard({
           {" "}{images.length} image(s) attached
         </label>
       ) : null}
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={done} onClick={() => onSave({ ...note, title, body }, false, carried)}>
-          {state === "saved" ? "Saved" : updating ? "Update note" : "Save note"}
-        </button>
-        {updating ? (
-          <button type="button" class="bean-btn bean-btn--ghost" disabled={done} onClick={() => onSave({ ...note, title, body }, true, carried)}>
-            Save as new note
+      {done ? null : (
+        <div class="bean-card-actions">
+          <button type="button" class="bean-btn" onClick={() => onSave({ ...note, title, body }, false, carried)}>
+            {updating ? "Update note" : "Save note"}
           </button>
-        ) : null}
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={done} onClick={onDismiss}>
-          {state === "dismissed" ? "Dismissed" : state === "expired" ? "Expired" : "Dismiss"}
-        </button>
-      </div>
+          {updating ? (
+            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => onSave({ ...note, title, body }, true, carried)}>
+              Save as new note
+            </button>
+          ) : null}
+          <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Dismiss</button>
+        </div>
+      )}
     </div>
   );
 }

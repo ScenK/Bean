@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import { expect, test } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import type { SproutRunPlan } from "@bean/core";
+import type { CardRecordState } from "@bean/core/card-record";
+import { SproutRunCard } from "../src/renderer/components/chat/SproutRunCard.js";
+
+const plan = { routine: "Bean Release", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: true, queuesNew: false } as SproutRunPlan;
+const mount = (state: "pending" | "running" | "done" | "dismissed", result?: string, outcome?: CardRecordState): HTMLElement => {
+  const root = document.createElement("div");
+  act(() => render(h(SproutRunCard, { plan, state, result, outcome, onTrigger: () => {}, onDismiss: () => {} }), root));
+  return root;
+};
+const status = (root: HTMLElement): string => {
+  const el = root.querySelector("[role=status]");
+  return el ? `${el.firstChild?.textContent} (${el.className.split("--")[1]})` : "";
+};
+
+test("a settled sprout card is one header line with its outcome — no disabled buttons", () => {
+  const done = mount("done", "Finished", "finished");
+  expect(status(done)).toBe("Finished (done)");
+  expect(done.querySelectorAll("button")).toHaveLength(0);
+  expect(done.textContent).not.toContain("Runs its steps once now");
+  expect(done.textContent).not.toContain("FinishedFinished"); // the result isn't repeated under its own status
+  expect(status(mount("done", "Needs attention", "needs attention"))).toBe("Needs attention (failed)");
+  expect(status(mount("running"))).toBe("Running (running)");
+  expect(status(mount("dismissed"))).toBe("Cancelled (idle)");
+});
+
+test("a refused, interrupted or unknown end never reads as done; its sentence stays below", () => {
+  const refused = mount("done", "it's archived — restore it first", "didn't start");
+  expect(status(refused)).toBe("Didn't start (idle)");
+  expect(refused.textContent).toContain("restore it first");
+  // The explanation rides the live region too, not only the visible line below.
+  expect(refused.querySelector("[role=status]")?.textContent).toBe("Didn't start — it's archived — restore it first");
+  expect(status(mount("done", "Interrupted — Bean restarted before it finished, nothing was re-run", "interrupted"))).toBe("Interrupted (idle)");
+  const unknown = mount("done", "Started — see the Dashboard for how it went", "unknown");
+  expect(status(unknown)).toBe("Outcome unknown (idle)");
+  expect(unknown.textContent).toContain("see the Dashboard");
+});
+
+test("a pending sprout card shows what a tap does and its two buttons", () => {
+  const root = mount("pending");
+  expect(status(root)).toBe("");
+  expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Run", "Cancel"]);
+  expect(root.textContent).toContain("Results go to this chat");
+});

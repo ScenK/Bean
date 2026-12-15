@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { cardHead, cardStatus } from "./CardBubble.js";
 import type { ProposedSkill, Skill } from "@bean/core";
 import { SKILL_BROWSER_NOTES, skillBrowserChange } from "@bean/core/frontmatter";
 
@@ -33,11 +34,13 @@ export function SkillCard({
 
   return (
     <div class="bean-card">
-      <div class="bean-card-chips">
-        <span class="bean-chip">{collides ? "update skill" : "draft skill"}</span>
-        {collides ? <span class="bean-chip">replaces existing</span> : null}
-        {browser ? <span class="bean-chip">{SKILL_BROWSER_NOTES[browser]}</span> : null}
-      </div>
+      {cardHead(
+        collides ? "Update skill" : "Draft skill",
+        collides ? "replaces existing" : undefined,
+        done ? cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Dismissed" : "Expired", state === "saved" ? "done" : "idle") : null,
+      )}
+      {/* A permission change: its own wrapping line, never cut off in the header. */}
+      {browser ? <div class="bean-delegate-ask">{SKILL_BROWSER_NOTES[browser]}</div> : null}
       <input
         class="bean-input bean-input--boxed"
         type="text"
@@ -54,14 +57,14 @@ export function SkillCard({
         disabled={done}
         onInput={(e) => setBody((e.target as HTMLTextAreaElement).value)}
       />
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={done || nameInvalid} onClick={() => onSave({ ...skill, name: trimmedName, body })}>
-          {state === "saved" ? "Saved" : collides ? "Update skill" : "Save skill"}
-        </button>
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={done} onClick={onDismiss}>
-          {state === "dismissed" ? "Dismissed" : state === "expired" ? "Expired" : "Dismiss"}
-        </button>
-      </div>
+      {done ? null : (
+        <div class="bean-card-actions">
+          <button type="button" class="bean-btn" disabled={nameInvalid} onClick={() => onSave({ ...skill, name: trimmedName, body })}>
+            {collides ? "Update skill" : "Save skill"}
+          </button>
+          <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Dismiss</button>
+        </div>
+      )}
     </div>
   );
 }

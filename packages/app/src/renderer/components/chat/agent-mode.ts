@@ -231,6 +231,14 @@ function doneState(result: string | undefined, started: boolean): CardRecordStat
   return started ? runEndState(result ?? "") : "didn't start";
 }
 
+/** How a settled sprout/todo card ended — its history record and its header status share it. */
+export function sproutOutcome(it: Extract<ChatItem, { kind: "sprout" | "todo" }>): CardRecordState {
+  if (it.kind === "todo") return doneState(it.result, true);
+  return it.result === SPROUT_UNKNOWN ? "unknown"
+    : it.plan.action === "check" ? (it.failed ? "failed" : "checked")
+    : doneState(it.result, it.jobId !== undefined);
+}
+
 /** A confirm card as its one-line history record (#941), from the item's current state; any other
  * item → undefined. Only catalog names ride (sprout, skill) — never note/todo/send text, a delegate
  * instruction, a path or a result. */
@@ -252,12 +260,9 @@ export function cardItemRecord(it: ChatItem): string | undefined {
       // A draft that can't be saved never waits on a tap: the brain must read it as failed.
       return cardRecord("sprout draft", it.card.problem ? "failed" : it.state, it.card.name);
     case "todo":
-      return cardRecord("todo", it.state === "done" ? doneState(it.result, true) : it.state, it.todo.routine);
+      return cardRecord("todo", it.state === "done" ? sproutOutcome(it) : it.state, it.todo.routine);
     case "sprout":
-      return cardRecord("sprout", it.state !== "done" ? it.state
-        : it.result === SPROUT_UNKNOWN ? "unknown"
-        : it.plan.action === "check" ? (it.failed ? "failed" : "checked")
-        : doneState(it.result, it.jobId !== undefined), it.plan.routine);
+      return cardRecord("sprout", it.state !== "done" ? it.state : sproutOutcome(it), it.plan.routine);
     default:
       return undefined;
   }

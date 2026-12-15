@@ -1200,9 +1200,10 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   overflow-x: hidden;
 }
 .bean-card-actions { display: flex; gap: 8px; }
-/* DelegateCard (#chat): a reply bubble behind the CLI's avatar — header line (title · cli · project ·
-   status), then quiet links. A pending card adds the task line, borderless pickers and the folded prompt. */
-.bean-delegate-row > .bean-chat-stack > .bean-delegate {
+/* Chat cards (CardRow): a reply bubble behind the asker's avatar — header line (title · meta · status),
+   then the body; actions only while pending. DelegateCard adds quiet links, borderless pickers and the
+   folded prompt. */
+.bean-delegate-row > .bean-chat-stack > .bean-card {
   align-self: flex-start;
   max-width: calc(80% + 25.6px);
   box-sizing: border-box;
@@ -1212,7 +1213,7 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   border: 1px solid var(--bean-border);
   border-radius: 4px 14px 14px 14px;
 }
-.bean-delegate-row > .bean-chat-stack > .bean-delegate:has(textarea) { width: calc(80% + 25.6px); }
+.bean-delegate-row > .bean-chat-stack > .bean-card:has(textarea, input, select, dl) { width: calc(80% + 25.6px); }
 .bean-delegate-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
 .bean-delegate-title,
 .bean-delegate-meta {
@@ -1225,6 +1226,9 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   text-overflow: ellipsis;
 }
 .bean-delegate-title { font-weight: 600; font-size: 12.5px; color: var(--bean-text); }
+.bean-delegate-head--wrap { flex-wrap: wrap; row-gap: 2px; }
+.bean-delegate-head--wrap > .bean-delegate-title,
+.bean-delegate-head--wrap > .bean-delegate-meta { white-space: normal; overflow-wrap: anywhere; }
 .bean-delegate-state {
   flex: none;
   display: inline-flex;
@@ -1289,9 +1293,9 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   border-color: transparent;
 }
 .bean-delegate .bean-delegate-output { height: auto; max-height: 240px; overflow-y: auto; }
-.bean-delegate .bean-card-actions { align-items: center; gap: 12px; margin-top: 2px; }
+.bean-delegate-row .bean-card-actions { align-items: center; gap: 12px; margin-top: 2px; }
 .bean-delegate .bean-card-actions > .bean-delegate-link:last-child { margin-right: auto; }
-.bean-chat-window .bean-delegate .bean-btn { height: 26px; padding: 0 14px; }
+.bean-chat-window .bean-delegate-row .bean-btn { height: 26px; padding: 0 14px; }
 .bean-delegate .bean-delegate-output { max-height: 240px; overflow-y: auto; }
 /* LiveOfferCard: the hand-off question, then the ask line the agent gets. */
 .bean-offer-title { display: flex; align-items: center; gap: 6px; color: var(--bean-text); font-size: 13px; }
