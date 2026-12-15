@@ -92,7 +92,8 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
               ...(sessionId && isValidSessionId(sessionId) ? { sessionId } : {}),
             });
           },
-          onError: (err) => { cleanup(); reject(err); },
+          // A failed run's images ride the rejection, so the runner still reports them.
+          onError: (err, _final, images) => { cleanup(); reject(images?.length ? Object.assign(err, { images }) : err); },
           onSessionStart: (pid, sessionId) => {
             if (pid) updateRunPid(dir, runId, pid); // a resume fallback is a new child
             recordDelegateSession(dbFile(dir), { surface: "routine", cli, sessionId, projectPath, instruction: req.instruction });
