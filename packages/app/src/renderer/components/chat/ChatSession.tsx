@@ -166,12 +166,14 @@ export function failedTurnRow(id: string, turn: string, f: { reply: string; acti
 }
 
 /** The error row offering Try again / Edit & resend (#1422), with its failed user turn: only the latest
- * failed Bean turn's, while that turn is still the chat's last — an older failure is never replayed. */
+ * failed Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
+ * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
 export function retryRow(items: readonly ChatItem[]):
   { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
   const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
   const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
-  return row?.kind === "status" && row.retry && turn?.id === row.retry.turn ? { row: { ...row, retry: row.retry }, turn } : undefined;
+  if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
+  return row.retry.edit && turn.source !== "typed" ? undefined : { row: { ...row, retry: row.retry }, turn };
 }
 
 /** Run again: a new pending card after the settled one, prefilled with what it last ran (Start saved
@@ -1632,7 +1634,15 @@ export function ChatSession({
     if (busyRef.current || continuedTo(itemsRef.current) || hit?.row.id !== rowId) return;
     const { row, turn } = hit;
     const images = turn.images?.flatMap((u) => dataUrlToAttachment(u) ?? []);
-    if (row.retry.edit) { setRefill({ text: turn.text, images, quote: turn.quote }); return; }
+    if (row.retry.edit) {
+      // The composer's own images and reply stay: a refill that can't fit beside them says so instead.
+      if (stagedRef.current + (images?.length ?? 0) > MAX_IMAGES_PER_MESSAGE || (turn.quote && quoteRef.current)) {
+        addStatus("Send or clear the draft's images and reply first, then Edit & resend.", "info");
+        return;
+      }
+      setRefill({ text: turn.text, images, quote: turn.quote });
+      return;
+    }
     itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id && it.id !== turn.id);
     setItems(itemsRef.current);
     void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote);

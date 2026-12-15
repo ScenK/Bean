@@ -389,7 +389,7 @@ describe("remote attach over the unix socket", () => {
     expect(await b.next((m) => m.type === "error")).toMatchObject({ handshake: { contract: CONTRACT_VERSION } });
     await b.closed;
     // A v6 shell (pre-#1388: a v6 core would drop a read-only step's `mode: "plan"`) is refused too.
-    expect(CONTRACT_VERSION).toBe(7);
+    expect(CONTRACT_VERSION).toBe(8);
     const c = shellOverBridge(path);
     c.send({ type: "attach", shellId: SHELL, contract: 6 });
     expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/mismatch/) });

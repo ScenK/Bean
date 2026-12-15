@@ -285,5 +285,11 @@ describe("a failed turn's error row (#1422)", () => {
     expect(retryRow([ask, row, { kind: "user", id: "u2", text: "next" }, row2])?.row.id).toBe("e2");
     expect(modelHistory([ask, row]).turns).toEqual([{ role: "user", content: "remind me", source: "typed" }]);
     expect(normalizeForSave([ask, row])[1]).not.toHaveProperty("retry");
+    // Edit & resend refills only typed words: a loopback or skill turn gets Try again only.
+    const loop: ChatItem = { kind: "user", id: "l", text: "[delegate result]", source: "loopback" };
+    expect(retryRow([loop, failedTurnRow("e", "l", { reply: "x", actionsRan: true })])).toBeUndefined();
+    expect(retryRow([loop, failedTurnRow("e", "l", { unreachable: "Failed to reach Bean." })])).toBeUndefined();
+    expect(retryRow([loop, failedTurnRow("e", "l", { reply: "x" })])?.row.id).toBe("e");
+    expect(retryRow([ask, failedTurnRow("e", "u", { reply: "x", actionsRan: true })])?.row.retry.edit).toBe(true);
   });
 });
