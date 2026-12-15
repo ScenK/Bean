@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates, hasPendingCard,
-  markDelegateStarting, placeContinued, runAgainCardId, runAgainItems,
+  failedTurnRow, markDelegateStarting, placeContinued, retryRow, runAgainCardId, runAgainItems,
 } from "../src/renderer/components/chat/ChatSession.js";
 import { delegateOutcomeTurn } from "@bean/core/prompt";
 import { insertDroppedPath, type ChatItem } from "../src/renderer/shared/chat-types.js";
+import { modelHistory } from "../src/renderer/components/chat/agent-mode.js";
+import { normalizeForSave } from "../src/renderer/components/chat/chat-thread.js";
 import type { DelegateEvent } from "@bean/host";
 
 const delegate = {
@@ -256,5 +258,32 @@ describe("pending cards keep their chat (#1402)", () => {
     expect(hasPendingCard([cards[2]!, { kind: "todo", id: "t2", todo: {} as never, state: "dismissed" }])).toBe(false);
     // A receipt after the card isn't a card: the card still waits.
     expect(hasPendingCard([cards[2]!, { kind: "memory", id: "m", saved: [], state: "saved" }])).toBe(true);
+  });
+});
+
+describe("a failed turn's error row (#1422)", () => {
+  const ask: ChatItem = { kind: "user", id: "u", text: "remind me", source: "typed" };
+
+  it("offers Try again only for a clean failure; an action that ran or an unreachable core gets Edit & resend", () => {
+    expect(failedTurnRow("e", "u", { reply: "I couldn't reach the model (m): down" }))
+      .toEqual({ kind: "status", id: "e", tone: "error", text: "I couldn't reach the model (m): down", retry: { turn: "u" } });
+    const ran = failedTurnRow("e", "u", { reply: "I couldn't reach the model (m): down", actionsRan: true });
+    expect(ran).toMatchObject({ retry: { turn: "u", edit: true } });
+    expect((ran as { text: string }).text).toContain("An action already ran, so check before you resend.");
+    expect(failedTurnRow("e", "u", { unreachable: "Failed to reach Bean." }))
+      .toEqual({ kind: "status", id: "e", tone: "error", text: "Failed to reach Bean.", retry: { turn: "u", edit: true } });
+  });
+
+  it("is offered only while its failed turn is still the chat's last, and never joins model history or a save", () => {
+    const row = failedTurnRow("e", "u", { reply: "I couldn't reach the model (m): down" });
+    expect(retryRow([ask, row])?.row.id).toBe("e");
+    expect(retryRow([ask, row])?.turn).toBe(ask);
+    expect(retryRow([ask, row, { kind: "user", id: "u2", text: "next" }, { kind: "reply", id: "r", text: "ok" }])).toBeUndefined();
+    expect(retryRow([ask, { kind: "status", id: "s", tone: "error", text: "plain" }])).toBeUndefined();
+    // Two failures in a row: only the newer one.
+    const row2 = failedTurnRow("e2", "u2", { reply: "again" });
+    expect(retryRow([ask, row, { kind: "user", id: "u2", text: "next" }, row2])?.row.id).toBe("e2");
+    expect(modelHistory([ask, row]).turns).toEqual([{ role: "user", content: "remind me", source: "typed" }]);
+    expect(normalizeForSave([ask, row])[1]).not.toHaveProperty("retry");
   });
 });

@@ -123,8 +123,10 @@ export type ChatItem =
   // `details` expand under the row (e.g. the messages handed over to an agent). `receipt`: an ended
   // live session's CLI session, offered as Continue live; `exiting` = Bean's id for that session
   // while its child is still stopping (the button waits for its `ended` event).
+  // `retry` (#1422): a failed Bean turn's error row — `turn` = the failed user item; `edit` = offer
+  // Edit & resend (an action already ran, or the outcome is unknown), else Try again. Never saved.
   | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[];
-      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string }
+      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true } }
   // An automatic memory receipt: "Remembered: … · Undo". Legacy (#1214): a current core saves
   // silently (Persona's "Just remembered · Undo"); only an older core's `memoryUpdated` push still adds
   // one, and saved threads restore theirs as `kept` (no Undo). Undo deletes exactly `saved`'s ids.

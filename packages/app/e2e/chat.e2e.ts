@@ -8,6 +8,8 @@ import { startStubOpenAI } from "./fixtures/stub-openai.js";
 test("chat: sending a message renders the stubbed reply", { tag: "@ci" }, async () => {
   const home = await makeBeanHome();
   const stub = await startStubOpenAI();
+  // The first call fails cleanly (#1422): an error row with Try again, which resends the turn once.
+  stub.queue({ status: 400 });
   stub.queue({ content: "Hello from stub!" });
   const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
   try {
@@ -19,7 +21,15 @@ test("chat: sending a message renders the stubbed reply", { tag: "@ci" }, async 
     await chat.waitForLoadState("domcontentloaded");
     await chat.locator(".bean-input--composer").fill("hi bean");
     await chat.locator(".bean-send").click();
+    const error = chat.locator(".bean-status--error");
+    await expect(error).toContainText("stub failure");
+    await expect(chat.locator(".bean-bubble--bean")).toHaveCount(0);
+    await error.getByRole("button", { name: "Try again" }).click();
     await expect(chat.locator(".bean-bubble--bean")).toContainText("Hello from stub!");
+    await expect(error).toHaveCount(0);
+    await expect(chat.locator(".bean-bubble--user")).toHaveCount(1);
+    // The retry asked once: the failed attempt left no copy of the question in what the model read.
+    expect(JSON.stringify(stub.requests[1]).split("hi bean").length - 1).toBe(1);
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }
