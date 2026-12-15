@@ -453,6 +453,7 @@ app.whenReady().then(async () => {
   ipcMain.on(IPC.hideChat, (evt, requestId: unknown) => chatClose()?.hideChat(evt.sender.id, requestId));
   ipcMain.handle(IPC.claimChatClose, (evt, requestId: unknown) => chatClose()?.claim(evt.sender.id, requestId) ?? false);
   ipcMain.on(IPC.showChatForReview, (evt, requestId: unknown) => chatClose()?.showChatForReview(evt.sender.id, requestId));
+  ipcMain.on(IPC.chatCloseStopping, (evt, requestId: unknown) => chatClose()?.stopping(evt.sender.id, requestId));
   // A core switch or a quit waits for the chat window to close through its review (`review`: the
   // Keep/Stop card for busy work, shown even from a tucked window; `quit`: no card); "Keep working"
   // (chatCloseKept) calls it off.

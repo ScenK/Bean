@@ -144,8 +144,10 @@ describe("createRemoteJobs (#1440)", () => {
     end();
     expect(jobs.list()).toEqual([]);
     jobs.chatTurn(M)("No API key");
-    jobs.chatTurn(M)("No API key");
-    expect(jobs.list()).toEqual([expect.objectContaining({ id: `chat:error:${M}`, state: "failed", count: 2, mountId: M })]);
+    jobs.chatTurn(M)("ENOENT /home/me/secret/app");
+    expect(jobs.list()).toEqual([expect.objectContaining({ id: `chat:error:${M}`, state: "failed", count: 2, mountId: M,
+      line: "Failed — details in the chat", detail: "" })]);
+    expect(JSON.stringify(sent)).not.toContain("secret");
     vi.advanceTimersByTime(60_000);
     expect(jobs.list().length).toBe(1);
     jobs.dismiss(`chat:error:${M}`);

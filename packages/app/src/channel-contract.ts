@@ -282,6 +282,7 @@ export const CHANNEL_CONTRACT = {
   coreUpdateStatus: core(),
   coreUpdateApply: core(bool),
   chatCloseKept: shell,
+  chatCloseStopping: shell,
 } satisfies Record<keyof typeof IPC, ChannelContract>;
 
 const BY_CHANNEL = new Map<string, ChannelContract>(

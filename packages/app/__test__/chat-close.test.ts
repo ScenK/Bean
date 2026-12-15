@@ -30,8 +30,13 @@ describe("chat window close coordinator", () => {
     c.showChatForReview(WIN, last().requestId);
     c.navigated();
     expect(c.reviewing()).toBe(false);
-    // Stop & close: the user chose — the quit's deadline runs again from here.
+    // Stop & close: the user chose — before the stop (which can hang) runs, not only at the claim.
     c.request("review", { run: vi.fn() });
+    c.showChatForReview(WIN, last().requestId);
+    c.stopping(99, last().requestId); // another window's
+    expect(c.reviewing()).toBe(true);
+    c.stopping(WIN, last().requestId);
+    expect(c.reviewing()).toBe(false);
     c.showChatForReview(WIN, last().requestId);
     expect(c.claim(WIN, last().requestId)).toBe(true);
     expect(c.reviewing()).toBe(false);

@@ -278,6 +278,7 @@ declare global {
       showChatForReview(requestId: number): void;
       /** The Keep/Stop card's "Keep working": a switch or quit waiting on the close is called off. */
       chatCloseKept(requestId: number): void;
+      chatCloseStopping(requestId: number): void;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

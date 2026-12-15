@@ -355,13 +355,30 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await shown.locator(".bean-send").click();
     const failed = avatar.locator('.bean-bubble[data-id^="chat:error:"]');
     await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave"); // the stack holds while hovered
-    await expect(failed).toContainText("The model refused.");
+    await expect(failed).toContainText("Failed — details in the chat"); // the error text stays in the chat
     await failed.click();
     await expect(failed).toHaveCount(0);
     // Another machine takes over: the work bubbles go, no dialog.
     await shown.locator(".bean-input--composer").fill("takeover");
     await shown.locator(".bean-send").click();
     await expect(chat.locator(".bean-core-bar")).toContainText("Another machine took over this core.");
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await expect(avatar.locator(".bean-bubble")).toHaveCount(0);
+    await expect(avatar.locator(".bean-orb-badge")).toBeHidden();
+    // Taken back, work again, then a reconnect finds another machine busy on the core: the bubbles go too.
+    await chat.locator(".bean-core-bar").getByRole("button", { name: "Take back" }).click();
+    await expect(chat.locator(".bean-core-bar")).toBeHidden();
+    await shown.locator(".bean-input--composer").fill("work");
+    await shown.locator(".bean-send").click();
+    await expect(shown.locator(".bean-bubble--bean").last()).toContainText("remote echo: work");
+    await shown.locator(".bean-input--composer").fill("fail"); // ends the delegate: a quit then has no Keep/Stop card
+    await shown.locator(".bean-send").click();
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await expect(liveBubble).toBeVisible();
+    await writeFile(`${log}.core`, JSON.stringify({ other: { generation: 9, working: true, idleS: 5 } }));
+    await shown.locator(".bean-input--composer").fill("drop");
+    await shown.locator(".bean-send").click();
+    await expect(chat.locator(".bean-core-bar")).toContainText("Another machine has work running on this core", { timeout: 10_000 });
     await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
     await expect(avatar.locator(".bean-bubble")).toHaveCount(0);
     await expect(avatar.locator(".bean-orb-badge")).toBeHidden();

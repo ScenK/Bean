@@ -85,7 +85,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     claim(sender: W | null | undefined, requestId: unknown): boolean {
       if (!answer(sender, requestId, ["tuck", "review", "quit"])) return false;
       claimed = true;
-      reviewing = false; // the user chose (Stop & close): a quit's deadline runs from here
+      reviewing = false;
       return true;
     },
     allowClose(sender: W | null | undefined, requestId: unknown): void {
@@ -93,6 +93,11 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
       active = undefined;
       allowed = true;
       deps.close();
+    },
+    /** Stop & close on the card: the user chose, so the stop and close that follow (which can hang on a
+     * disconnected core) no longer count as the user deciding. */
+    stopping(sender: W | null | undefined, requestId: unknown): void {
+      if (answer(sender, requestId, ["review"])) reviewing = false;
     },
     kept(sender: W | null | undefined, requestId: unknown): void {
       if (!answer(sender, requestId, ["review"])) return;

@@ -101,7 +101,8 @@ export function createRemoteJobs(deps: {
       work.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
       return (error) => {
         work.dismiss(id);
-        if (error && !gone) work.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: error, detail: error, mountId });
+        // The error text stays in the chat (it can carry paths): the bubble, broadcast to every window, says where.
+        if (error && !gone) work.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: "Failed — details in the chat", mountId });
       };
     },
     dismiss: (id: unknown): void => { if (str(id)) work.dismiss(id); },

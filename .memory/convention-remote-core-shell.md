@@ -37,13 +37,13 @@ key); selecting one boots `remote-core.ts` instead of the local core.
 - **Avatar bubbles (#1440, `remote-jobs.ts`):** the core sends a shell no job feed, so main projects the
   chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and this shell's in-flight `chat`
   turns onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
-  raw output or error broadcast — those stay in the chat). Home is kept apart (a poll can't touch work
+  raw output or error broadcast, Bean-turn errors included — those stay in the chat). Home is kept apart (a poll can't touch work
   jobs). `dismissTask` is local, no REMOTE_OPS. A released chat's running bubbles go (the core sends no
   `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`
   clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
   Chat-window ops (`CHAT_WINDOW_OPS`) are refused from any other window (`isChatClient`).
-- A remote quit waits on the chat's Keep/Stop card only while it's up (`chatClose.reviewing()`, ended by
-  Stop & close's claim); otherwise it goes ahead `QUIT_MEMORY_WAIT_MS` after the card was last up (a hung
+- A remote quit waits on the chat's Keep/Stop card only while it's up (`chatClose.reviewing()`, ended the
+  moment Stop & close is clicked — `chatCloseStopping`, before the stop that can hang); otherwise it goes ahead `QUIT_MEMORY_WAIT_MS` after the card was last up (a hung
   renderer, or a Stop & close stuck on a disconnected core).
 - Renderer windows re-run their mount-time pulls (sidebar lists, Home restore + DM pull, `/` catalogs, Skills) on every
   transition to `attached` (#1095): a window opened while connecting had them refused. Local cores never see `attached`.

@@ -824,6 +824,7 @@ describe("ChatWindow agent mode", () => {
 
   it("Stop & close keeps the card up, both actions off, until the work stops; a stop a newer close superseded never answers it", async () => {
     bean.showChatForReview = vi.fn();
+    bean.chatCloseStopping = vi.fn();
     bean.delegateCancel = vi.fn();
     let started: (id: string) => void = () => {};
     bean.delegateStart = vi.fn(() => new Promise((r) => { started = r; }));
@@ -835,6 +836,7 @@ describe("ChatWindow agent mode", () => {
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
     await flush();
     await click("Stop & close");
+    expect(bean.chatCloseStopping).toHaveBeenCalledWith(5); // before the hung stop: a remote quit stops waiting on the card (#1440)
     const buttons = [...root.querySelectorAll<HTMLButtonElement>(".bean-memory-review button")];
     expect(buttons.map((b) => [b.textContent, b.disabled])).toEqual([["Keep working", true], ["Stopping…", true]]);
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 6 }); });
