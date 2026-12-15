@@ -253,26 +253,21 @@ button, input, textarea, select, a {
   font-size: 12px;
 }
 .bean-chat-sidebar-group--named .bean-chat-sidebar-rename { margin: -3px 6px -3px 0; }
-/* A named group's set (#765): a card tinted with the group's colour (--bean-group-N, picked by
-   groupColors) around its header and rows. The header stays plain text; the colour also inks the
-   chevron and fills the count's pill. Row backgrounds (active, live, hover, focus) are untouched. */
+/* A named group's set (#765): a rail in the group's colour (--bean-group-N, picked by groupColors)
+   down its left edge, also inking the chevron and filling the count's pill. No card around it, so
+   the selected row's own card is the only box inside a group. */
 .bean-chat-sidebar-set {
   margin: 8px 0 2px;
-  padding: 2px 3px 3px;
-  border: 1px solid color-mix(in oklch, var(--bean-group-color) 38%, transparent);
-  border-radius: 10px;
-  background: color-mix(in oklch, var(--bean-group-color) 9%, transparent);
-  /* The tint costs the dim ink its 4.5:1, so inside the card it sits a step nearer the text ink. */
-  --bean-text-dim: color-mix(in oklch, var(--bean-text) 80%, var(--bean-surface));
+  padding-left: 6px;
+  border-left: 2px solid var(--bean-group-color);
 }
 .bean-chat-sidebar-set > .bean-chat-sidebar-group {
   align-items: center;
   padding: 6px 7px 4px;
   color: var(--bean-text);
 }
-/* Coloured glyphs likewise (contrast.e2e.ts scans them as text). */
+/* The chevron sits a step nearer the text ink: contrast.e2e.ts scans glyphs as text. */
 .bean-chat-sidebar-set .bean-chat-sidebar-chevron { color: color-mix(in oklch, var(--bean-group-color), var(--bean-text) 35%); }
-.bean-chat-sidebar-set .bean-notes-star--on { color: color-mix(in oklch, var(--bean-star), var(--bean-text) 35%); }
 .bean-chat-sidebar-set > .bean-chat-sidebar-group > span:last-child {
   padding: 1px 7px;
   border-radius: 999px;
@@ -380,6 +375,11 @@ button, input, textarea, select, a {
 /* An open agent (live) session: a faint green wash on the row and a small breathing dot before the
    title — still running, not ended. With no spinner beside it, the agent is waiting for you. */
 .bean-chat-sidebar-row--live { background: color-mix(in oklch, var(--bean-orb-check-ink) 9%, transparent); }
+/* Active, live and ⌘-selected rows are tinted, which costs the dim ink and the gold star their 4.5:1,
+   so both step nearer the text ink (selected sets its dim ink below; contrast.e2e.ts scans the star as text). */
+.bean-chat-sidebar-row--active,
+.bean-chat-sidebar-row--live { --bean-text-dim: color-mix(in oklch, var(--bean-text) 80%, var(--bean-surface)); }
+:is(.bean-chat-sidebar-row--active, .bean-chat-sidebar-row--live, .bean-chat-sidebar-row--selected) .bean-notes-star--on { color: color-mix(in oklch, var(--bean-star), var(--bean-text) 35%); }
 .bean-chat-sidebar-row--live:hover { background: color-mix(in oklch, var(--bean-orb-check-ink) 14%, var(--bean-surface-2)); }
 .bean-chat-sidebar-live {
   flex: none;

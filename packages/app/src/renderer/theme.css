@@ -30,8 +30,8 @@
   /* Agent mascot fills (AgentAvatar) — graphics, 3:1 on every surface; the mascot's features are
      drawn in --bean-surface, so the same ratio holds inside the body. */
   --bean-agent-claude: oklch(0.56 0.15 33);
-  /* Starred chat-group colours (ChatSidebar's groupColors picks one per group): the group card's
-     tint and border, and its header's chevron — 3:1 on every surface as a graphic. */
+  /* Starred chat-group colours (ChatSidebar's groupColors picks one per group): the group's
+     left rail and its header's chevron — 3:1 on every surface as a graphic. */
   --bean-group-1: oklch(0.54 0.1 25);
   --bean-group-2: oklch(0.54 0.1 85);
   --bean-group-3: oklch(0.54 0.1 145);
