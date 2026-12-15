@@ -1,5 +1,6 @@
 import type { ProposedTodo } from "@bean/core";
-import { cardHead, cardStatus } from "./CardBubble.js";
+import type { CardRecordState } from "@bean/core/card-record";
+import { cardHead, cardStatus, outcomeStatus } from "./CardBubble.js";
 
 /** Draft-todo confirm card: unlike Note/SkillCard there's only one field to show (the todo
  * text), so it's a read-only card rather than an editable draft. Run now runs only this task;
@@ -9,6 +10,7 @@ export function TodoCard({
   todo,
   state,
   result,
+  outcome,
   onRun,
   onQueue,
   onDismiss,
@@ -16,17 +18,18 @@ export function TodoCard({
   todo: ProposedTodo;
   state: "pending" | "sending" | "queued" | "running" | "done" | "dismissed" | "expired";
   result?: string;
+  /** How a `done` card ended (`sproutOutcome`). */
+  outcome?: CardRecordState;
   onRun: () => void;
   onQueue: () => void;
   onDismiss: () => void;
 }) {
   const ahead = todo.ahead === undefined ? undefined : todo.ahead === 0 ? "nothing ahead in queue" : `${todo.ahead} ahead in queue`;
-  // A run's end ("Finished", "Failed") is the status itself; the queue's sentences stay below it.
-  const settled = state === "done" && result !== undefined && result.length <= 24 ? result : undefined;
+  const ended = state === "done" ? outcomeStatus(outcome ?? "unknown", result) : undefined;
   const status = state === "pending" ? null
     : state === "sending" || state === "running" ? cardStatus(state === "sending" ? "Sending" : "Running", "running")
     : state === "queued" ? cardStatus("Queued", "done")
-    : state === "done" ? cardStatus(settled ?? "Done", /^(Failed|Needs attention)/.test(settled ?? "") ? "failed" : "done")
+    : ended ? ended.status
     : cardStatus(state === "dismissed" ? "Dismissed" : "Expired");
 
   return (
@@ -36,7 +39,7 @@ export function TodoCard({
       {state === "pending" && (
         <div class="bean-delegate-ask">{`Run now runs only this task${ahead ? ` · Queue: ${ahead}` : ""}`}</div>
       )}
-      {result !== undefined && !settled && <div class="bean-delegate-ask">{result}</div>}
+      {(ended ? ended.detail : result) !== undefined && <div class="bean-delegate-ask">{ended ? ended.detail : result}</div>}
       {state === "pending" ? (
         <div class="bean-card-actions">
           <button type="button" class="bean-btn" onClick={onRun}>Run now</button>

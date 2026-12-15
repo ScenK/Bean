@@ -36,9 +36,11 @@ export function SkillCard({
     <div class="bean-card">
       {cardHead(
         collides ? "Update skill" : "Draft skill",
-        [collides ? "replaces existing" : "", browser ? SKILL_BROWSER_NOTES[browser] : ""].filter(Boolean).join(" · "),
+        collides ? "replaces existing" : undefined,
         done ? cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Dismissed" : "Expired", state === "saved" ? "done" : "idle") : null,
       )}
+      {/* A permission change: its own wrapping line, never cut off in the header. */}
+      {browser ? <div class="bean-delegate-ask">{SKILL_BROWSER_NOTES[browser]}</div> : null}
       <input
         class="bean-input bean-input--boxed"
         type="text"

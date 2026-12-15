@@ -19,7 +19,7 @@ import { effortLabel } from "@bean/core/models";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote } from "./quote.js";
 import {
-  HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, type ImageLabels,
+  HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, sproutOutcome, type ImageLabels,
 } from "./agent-mode.js";
 import { dividerLabel, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
@@ -1176,6 +1176,7 @@ export function ChatPanel({
                   todo={it.todo}
                   state={it.state}
                   {...(it.result ? { result: it.result } : {})}
+                  {...(it.state === "done" ? { outcome: sproutOutcome(it) } : {})}
                   onRun={() => onTodoDispatch(it.id, "run")}
                   onQueue={() => onTodoDispatch(it.id, "queue")}
                   onDismiss={() => onTodoDismiss(it.id)}
@@ -1214,7 +1215,7 @@ export function ChatPanel({
                   plan={it.plan}
                   state={it.state}
                   result={it.result}
-                  failed={it.failed}
+                  {...(it.state === "done" ? { outcome: sproutOutcome(it) } : {})}
                   onTrigger={() => onSproutTrigger(it.id)}
                   onDismiss={() => onSproutDismiss(it.id)}
                 />

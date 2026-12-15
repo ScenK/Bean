@@ -65,7 +65,9 @@ describe("note update card", () => {
     await flush();
     await ask();
     const card = shown().querySelector(".bean-card")!;
-    expect(card.querySelector(".bean-delegate-title")?.textContent).toBe('Update note · "Trip checklist" · v3 → v4');
+    expect(card.querySelector(".bean-delegate-title")?.textContent).toBe("Update note");
+    // The overwrite target sits on its own wrapping line, never ellipsized in the header.
+    expect(card.querySelector("[aria-label=Updates]")?.textContent).toBe('"Trip checklist" · v3 → v4');
     expect([...card.querySelectorAll(".bean-diff-add")].map((d) => d.textContent)).toEqual(["+ - [ ] passport renewal"]);
     expect([...card.querySelectorAll(".bean-diff-del")].map((d) => d.textContent)).toEqual(["- - [ ] old line"]);
     expect((card.querySelector("textarea") as HTMLTextAreaElement).value).toContain("- [ ] tickets");

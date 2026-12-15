@@ -35,12 +35,16 @@ export function NoteCard({
   return (
     <div class="bean-card">
       {cardHead(
-        updating
-          ? ["Update note", note.originalTitle && `"${note.originalTitle}"`, version && `v${version} → v${version + 1}`].filter(Boolean).join(" · ")
-          : "Draft note",
+        updating ? "Update note" : "Draft note",
         note.project ? `project · ${note.project}` : "general",
         done ? cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Dismissed" : "Expired", state === "saved" ? "done" : "idle") : null,
       )}
+      {/* The overwrite target: its own wrapping line, never cut off in the header. */}
+      {updating ? (
+        <div class="bean-delegate-task" aria-label="Updates">
+          {[note.originalTitle && `"${note.originalTitle}"`, version && `v${version} → v${version + 1}`].filter(Boolean).join(" · ")}
+        </div>
+      ) : null}
       {changed.length > 0 ? (
         <pre class="bean-proposal-diff" aria-label="Changed lines">
           {changed.map(([op, l], i) => <div key={i} class={op === "+" ? "bean-diff-add" : "bean-diff-del"}>{op} {l}</div>)}

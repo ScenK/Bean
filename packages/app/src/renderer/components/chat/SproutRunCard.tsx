@@ -1,5 +1,6 @@
 import type { SproutRunPlan } from "@bean/core";
-import { cardHead, cardStatus } from "./CardBubble.js";
+import type { CardRecordState } from "@bean/core/card-record";
+import { cardHead, cardStatus, outcomeStatus } from "./CardBubble.js";
 
 /** "Run the X sprout" confirm card (modeled on TodoCard): what a tap does and where results go;
  * once tapped, one header line with the outcome in place. */
@@ -7,23 +8,23 @@ export function SproutRunCard({
   plan,
   state,
   result,
-  failed,
+  outcome,
   onTrigger,
   onDismiss,
 }: {
   plan: SproutRunPlan;
   state: "pending" | "running" | "done" | "dismissed" | "expired";
   result?: string;
-  failed?: boolean;
+  /** How a `done` card ended (`sproutOutcome`). */
+  outcome?: CardRecordState;
   onTrigger: () => void;
   onDismiss: () => void;
 }) {
   const check = plan.action === "check";
-  // A short result ("Finished", "Needs attention") is the status itself; a sentence stays below it.
-  const short = result !== undefined && result.length <= 24;
+  const ended = state === "done" ? outcomeStatus(outcome ?? "unknown", result) : undefined;
   const status = state === "pending" ? null
     : state === "running" ? cardStatus(check ? "Checking" : "Running", "running")
-    : state === "done" ? cardStatus(short ? result : failed ? "Failed" : "Done", failed || /^(Failed|Needs attention|Couldn't)/.test(result ?? "") ? "failed" : "done")
+    : ended ? ended.status
     : cardStatus(state === "dismissed" ? "Cancelled" : "Expired");
   return (
     <div class="bean-card">
@@ -37,7 +38,7 @@ export function SproutRunCard({
             <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
           </div>
         </>
-      ) : result !== undefined && !short ? <div class="bean-delegate-ask">{result}</div> : null}
+      ) : ended?.detail ? <div class="bean-delegate-ask">{ended.detail}</div> : null}
     </div>
   );
 }
