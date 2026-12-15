@@ -528,13 +528,16 @@ describe("buildHandoff", () => {
 });
 
 describe("live-session teardown", () => {
-  // The host's quit hook must SIGKILL live trees. The app's update relaunch (which skips
-  // before-quit) is guarded in packages/app/__test__/live-teardown.test.ts.
+  // The host's quit hook and the app's update relaunch (which skips before-quit; guarded in
+  // packages/app/__test__/live-teardown.test.ts) share killChildren.
   const src = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
   const block = (text: string, start: string): string => text.slice(text.indexOf(start), text.indexOf("});", text.indexOf(start)));
 
-  it("force-kills live sessions on quit", () => {
-    expect(block(src("../src/host.ts"), "deps.onQuit(() => {\n    delegateTasks.interruptAll();")).toContain("liveTasks.forceKillAll();");
+  it("reaps delegates, commands and live sessions on quit and update relaunch", () => {
+    const host = src("../src/host.ts");
+    const helper = host.slice(host.indexOf("const killChildren = (): void => {"), host.indexOf("};", host.indexOf("const killChildren = (): void => {")));
+    for (const call of ["delegateTasks.interruptAll();", "liveTasks.forceKillAll();", "killAllDelegates();", "killAllCommands();"]) expect(helper).toContain(call);
+    expect(host).toContain("deps.onQuit(killChildren);");
   });
 });
 

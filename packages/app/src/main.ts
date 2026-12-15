@@ -730,7 +730,7 @@ app.whenReady().then(async () => {
       // What the update relaunch must stop first: exit() skips before-quit.
       stopCore = () => {
         h.bots.stopAll();
-        h.liveTasks.forceKillAll();
+        h.killChildren(); // delegates, commands, live sessions: the same trees a normal quit reaps
         killAllTerminals();
         // Release now, or the new app waits out the lease's TTL.
         h.schedulerLease.stop();
