@@ -42,7 +42,7 @@ Mechanics (v1, mockup `Notes.dc.html` in the Claude Design project):
   retrieve_note output and propose_note spec unchanged), retrieve_note appends an `updateRef` for its
   top match, issued through the ActionTool `ctx.noteRef` and held in a per-`converse()`-call map
   (random, never the slug — another turn's ref is unknown). `propose_note({ updateRef })` →
-  `ProposedNote` with `slug`, `baseVersion`, `originalTitle`, `added`/`removed` (`noteLineDiff`,
+  `ProposedNote` with `slug`, `baseVersion`, `originalTitle`, `added`/`removed` (`noteLineDiff`, blank lines dropped first, LCS capped at 4M cells then line counts,
   pure `note-diff.ts`, subpath `@bean/core/note-diff` for the renderer). Save with
   `expectedVersion: baseVersion` → `saveNote` throws `NoteChangedError` on a stale version; linked-note
   and manual saves send none and stay last-writer-wins (#303).

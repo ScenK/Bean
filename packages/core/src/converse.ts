@@ -1224,7 +1224,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
         }
         return card({
           proposedNote: {
-            title: args.title.trim(), body: args.body, project: args.project === undefined ? read.project : project,
+            title: args.title.trim(), body: args.body, project: project ?? read.project,
             slug: read.slug, baseVersion: read.version, originalTitle: read.title, ...noteLineDiff(read.body, args.body),
           },
         });

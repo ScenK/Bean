@@ -1752,6 +1752,21 @@ describe("propose_note updateRef (noteUpdateAvailable)", () => {
     });
   });
 
+  test("an unknown or malformed project keeps the note's own project", async () => {
+    for (const project of [null, "/nowhere"]) {
+      const deps: ConverseDeps = {
+        model: "m",
+        chat: async ({ messages }) => {
+          const last = messages[messages.length - 1]!;
+          if (last.role !== "tool") return { content: "", toolCalls: [{ name: "retrieve_note", args: { query: "g" } }] };
+          return { content: "ok", toolCalls: [{ name: "propose_note", args: { title: "G", body: "b", project, updateRef: refOf(String(last.content)) } }] };
+        },
+      };
+      const res = await conv({ latestUserText: "update", deps, actions: [retrieve], noteUpdateAvailable: true });
+      expect(res.proposedNote?.project).toBe("/work/api");
+    }
+  });
+
   test("an unknown reference is rejected back to the model", async () => {
     const { deps, seen } = scripted(() => "note-made-up");
     const res = await conv({ latestUserText: "update it", deps, actions: [retrieve], noteUpdateAvailable: true });
