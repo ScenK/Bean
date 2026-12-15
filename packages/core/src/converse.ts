@@ -242,6 +242,9 @@ export interface ConverseResult {
   delegateNotice?: string;
   /** Set when the model call itself failed; `reply` then carries the user-facing explanation. */
   error?: string;
+  /** Set with `error` when an action tool ran in an earlier round of this turn (any action tool,
+   * read-only ones included), so a retry could repeat a side effect. */
+  actionsRan?: true;
   /** A new rolling summary of the desktop chat (#975), covering the request's first `covers`
    * history turns — set by the desktop handler (compactHistory), never by converse() itself. */
   summary?: { text: string; covers: number };
@@ -1041,6 +1044,9 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   // An abort is checked before every model call and after every await, and is never reported
   // as an error or fed back to the model as a tool result.
   const stopped = (): ConverseResult => ({ reply: "", model: deps.model, stopped: true });
+  // A failed turn says whether an action tool already ran, so the shell can tell a safe retry.
+  let actionsRan = false;
+  const ran = (): { actionsRan?: true } => (actionsRan ? { actionsRan: true } : {});
   let content = "";
   // Every confirm card comes with a sentence of speech: the model's own, else CARD_LEAD.
   const card = (proposal: Omit<ConverseResult, "reply" | "model">): ConverseResult =>
@@ -1058,7 +1064,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       // params all land here, and blaming the API key for every one of them sent a past
       // debugging session down the wrong path entirely.
       const why = err instanceof Error ? err.message : String(err);
-      return { reply: `I couldn't reach the model (${deps.model}): ${why}`, model: deps.model, error: why };
+      return { reply: `I couldn't reach the model (${deps.model}): ${why}`, model: deps.model, error: why, ...ran() };
     }
     if (signal?.aborted) return stopped();
 
@@ -1270,6 +1276,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     if (actionCalls.length === 0) return { reply: content, model: deps.model };
 
     messages.push({ role: "assistant", content, toolCalls });
+    actionsRan = true;
     for (const c of actionCalls) {
       let result: string;
       try {
@@ -1291,7 +1298,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   } catch (err) {
     if (signal?.aborted) return stopped();
     const why = err instanceof Error ? err.message : String(err);
-    return { reply: `I couldn't reach the model (${deps.model}): ${why}`, model: deps.model, error: why };
+    return { reply: `I couldn't reach the model (${deps.model}): ${why}`, model: deps.model, error: why, ...ran() };
   }
   if (signal?.aborted) return stopped();
   return { reply: content, model: deps.model };

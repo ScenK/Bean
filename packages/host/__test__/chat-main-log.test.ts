@@ -24,15 +24,21 @@ function setup(reach: { discord?: number; teams?: number } = {}) {
     personaName: () => "Pip", mirror,
   });
   const seen: ChatMessage[][] = [];
-  const replies = { next: "reply", fail: false };
+  // failAfterTool: the first call runs the `noop` action tool, the next one fails (#1421).
+  const replies = { next: "reply", fail: false, failAfterTool: false };
   const chat = buildChatHandler({
     loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
     loadMemories: async () => [], appendMemories: async () => {}, deleteMemories: async () => [],
     converse: async ({ messages }) => {
       seen.push(messages);
       if (replies.fail) throw new Error("model down");
+      if (replies.failAfterTool) {
+        if (messages.at(-1)?.role === "tool") throw new Error("model down");
+        return { content: "", toolCalls: [{ name: "noop", args: {} }] };
+      }
       return { content: replies.next, toolCalls: [] };
     },
+    actions: [{ spec: { name: "noop", description: "noop", parameters: { type: "object", properties: {} } }, run: async () => "done" }],
     getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
     mirror,
@@ -291,6 +297,53 @@ describe("a quoted Home turn mirrors its quote with the exchange (#1306)", () =>
     const signal = AbortSignal.abort();
     await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a", signal).catch(() => undefined);
     expect(sent.some((m) => m.body.includes("↩️"))).toBe(false);
+  });
+});
+
+describe("a failed Home turn stays out of the log and the DMs (#1421)", () => {
+  const home = () => {
+    const ctx = setup({ discord: 1 });
+    ctx.flags.cutover = true;
+    ctx.threads.get("a", HOME_TARGET);
+    return ctx;
+  };
+  const quoteTurn = (turnId: string) => ({ key: `${turnId}:quote`, role: "user" as const, content: "[framed]\n> the plan", display: "> ↩️ the plan" });
+  const card = { key: "c1", role: "assistant" as const, content: "[card: note — saved]" };
+
+  it("a clean failure logs and mirrors nothing of the turn, but the model still read its quote; earlier delta turns land", async () => {
+    const { chat, log, sent, seen, replies } = home();
+    replies.fail = true;
+    const res = await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [card, quoteTurn("t1")] }, 1, "a");
+    expect(res.error).toBe("model down");
+    expect(res.actionsRan).toBeUndefined();
+    expect(said(seen[0]!)).toEqual(expect.arrayContaining(["[framed]\n> the plan"]));
+    expect(log()).toEqual([card].map(({ role, content }) => ({ role, content })));
+    expect(sent).toEqual([]);
+  });
+
+  it("a retry after a clean failure, with a fresh turn id, logs the question once", async () => {
+    const { chat, log, sent, replies } = home();
+    replies.fail = true;
+    await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a");
+    replies.fail = false;
+    await chat({ history: [], message: "do it", source: "typed", turnId: "t2", delta: [quoteTurn("t2")] }, 1, "a");
+    expect(log().map((t) => t.content)).toEqual(["[framed]\n> the plan", "do it", "reply"]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a failure after an action tool ran logs and mirrors the user line only", async () => {
+    const { chat, log, sent, replies } = home();
+    replies.failAfterTool = true;
+    const res = await chat({ history: [], message: "do it", source: "typed", turnId: "t1" }, 1, "a");
+    expect(res).toMatchObject({ error: "model down", actionsRan: true });
+    expect(log()).toEqual([{ role: "user", content: "do it" }]);
+    expect(sent.map((m) => m.body)).toEqual(["> 🖥 **You, at the desk**\n> do it"]);
+  });
+
+  it("a stopped turn still logs its user line and quote, as before", async () => {
+    const { chat, log } = home();
+    await chat({ history: [], message: "do it", source: "typed", turnId: "t1", delta: [quoteTurn("t1")] }, 1, "a", AbortSignal.abort()).catch(() => undefined);
+    expect(log().map((t) => t.content)).toEqual(["[framed]\n> the plan", "do it"]);
   });
 });
 

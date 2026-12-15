@@ -238,8 +238,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     let history: ChatTurn[];
     let gapMarker: string | undefined;
     let newSummary: { text: string; covers: number } | undefined;
-    // This turn's quote display (#1306): held for the exchange's mirror, never sent before converse().
-    let quoteShown: string | undefined;
+    // This turn's quote (#1306): kept out of the log until the turn's outcome is known (#1421), and its
+    // display held for the exchange's mirror, never sent before converse().
+    let quoteTurn: KeyedTurn | undefined;
     if (log) {
       // The main conversation (#997): the history is the log — its summary and turns — never the
       // shell's items. The gap is judged from the log's own times, before this turn's delta lands.
@@ -247,11 +248,16 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       const last = log.lastTurnAt(MAIN_CONVERSATION_ID);
       if (last !== undefined && arrived.getTime() - Date.parse(last) >= CHAT_GAP_MS) gapMarker = gapMarkerLine(arrived);
       const quoteKey = req.turnId !== undefined ? `${req.turnId}:quote` : undefined;
-      const shown = appendDelta(log, delta);
-      quoteShown = shown.find((s) => s.key === quoteKey)?.display;
-      if (req.incognito !== true) await mirrorAll(deps.mirror, shown.filter((s) => s.key !== quoteKey).map((s) => s.display));
+      quoteTurn = delta.find((t) => t.key === quoteKey);
+      const shown = appendDelta(log, delta.filter((t) => t !== quoteTurn));
+      // A quote never mirrors alone: it heads its own exchange, and a re-sent one has none.
+      if (req.incognito !== true) await mirrorAll(deps.mirror, shown.filter((s) => !s.key.endsWith(":quote")).map((s) => s.display));
       // The desktop budget (#975) on the log, before the model sees it (core boundMainLog).
       history = await boundMainLog(log, { chat: deps.converse, model: deps.getModel() }, signal);
+      // The model still reads this turn's quote, right before the message (unless a re-send already logged it).
+      if (quoteTurn && !log.hasTurn(MAIN_CONVERSATION_ID, desktopTurnKey(quoteTurn.key), quoteTurn.role)) {
+        history = [...history, { role: quoteTurn.role, content: quoteTurn.content }];
+      }
     } else {
       // Bounded here, on the core (a remote shell never holds the API key): the summary rides back
       // with the reply and the shell keeps it as a hidden item (#975).
@@ -322,9 +328,14 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     }
     if (memoryTools && memoryTools.remembered.length > 0) result.remembered = memoryTools.remembered;
     if (memoryTools && memoryTools.forgotten.length > 0) result.forgotten = memoryTools.forgotten;
-    if (log) {
+    // A failed Home turn stays out of the log and the DMs (#1421): a clean failure leaves no trace (a
+    // retry logs the question once); one that already ran an action tool keeps the user line, the
+    // side effect's cause — never the error reply.
+    const failed = result.error !== undefined && !result.stopped;
+    if (log && !(failed && !result.actionsRan)) {
       // This turn and its reply join the log, keyed by the shell's turn id: the shell's own copy of
       // the user turn (a later delta, a save) then appends nothing. The next turn bounds the log.
+      const quoteShown = quoteTurn ? appendDelta(log, [quoteTurn])[0]?.display : undefined;
       const key = req.turnId ?? randomUUID();
       const said = [
         gapMarker ? `${gapMarker}\n${req.message}` : req.message,
@@ -333,7 +344,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       ].join("\n");
       const userNew = log.append(MAIN_CONVERSATION_ID, { role: "user", content: said }, { surface: "desktop", turnKey: desktopTurnKey(key) });
       const replyKey = desktopTurnKey(`${key}:reply`);
-      const replyNew = result.reply.trim() !== ""
+      const replyNew = !failed && result.reply.trim() !== ""
         && log.append(MAIN_CONVERSATION_ID, { role: "assistant", content: result.reply }, { surface: "desktop", turnKey: replyKey });
       // Bound now (#1286), so 👍❤️👎 on it still apply after compaction folds the turn away.
       if (replyNew) {

@@ -17,6 +17,11 @@ Without it every path below is skipped and Home runs on renderer history (#975) 
   own turn (`desktop:<turnId>`) and reply (`desktop:<turnId>:reply`) after `converse()`; the renderer
   acks the reply item's id. A lost ack only re-sends. Restored items count as acked (the save that
   kept them flushed them).
+- **Failed turns (#1421):** a turn with `error` (not `stopped`) logs no reply and mirrors none. A clean
+  failure (no `ConverseResult.actionsRan`) logs nothing of the turn — not its user line, not its
+  `<turnId>:quote` (held out of `appendDelta`, added to this turn's in-memory history only) — so a retry
+  with a fresh turn id logs the question once. With `actionsRan` the user line stays (the side effect's
+  cause). A `:quote` delta entry never mirrors alone.
 - **Flush:** `chat` carries `delta`, `chatThreadSave` carries `turns` — so card outcomes and live
   finals land on save/close without a next model turn. Posts never ride: the drain
   (`saveDesktopChatDraining(…, { mainLog })`) appends each in the same transaction as `post:<id>` —

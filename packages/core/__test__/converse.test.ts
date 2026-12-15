@@ -733,6 +733,30 @@ test("action tool loop terminates even if the model keeps calling tools", async 
   expect(res.reply).toBe("Done.");
 });
 
+test("a failed turn says whether an action tool already ran (#1421)", async () => {
+  const failOn = (n: number, toolsFirst: boolean): ConverseDeps => {
+    let calls = 0;
+    return {
+      model: "m",
+      chat: async ({ tools }) => {
+        calls++;
+        if (calls === n) throw new Error("model down");
+        return toolsFirst && tools.length > 0 ? { content: "", toolCalls: [{ name: "set_reminder", args: {} }] } : { content: "ok", toolCalls: [] };
+      },
+    };
+  };
+  // The first call fails: nothing ran.
+  const first = await conv({ latestUserText: "remind me", deps: failOn(1, true), actions: [reminderAction([])] });
+  expect(first.error).toBe("model down");
+  expect(first.actionsRan).toBeUndefined();
+  // A mid-loop round fails after a round that ran an action tool.
+  const mid = await conv({ latestUserText: "remind me", deps: failOn(2, true), actions: [reminderAction([])] });
+  expect(mid).toMatchObject({ error: "model down", actionsRan: true });
+  // The closing call (after three tool rounds) fails.
+  const closing = await conv({ latestUserText: "remind me", deps: failOn(4, true), actions: [reminderAction([])] });
+  expect(closing).toMatchObject({ error: "model down", actionsRan: true });
+});
+
 test("a throwing action feeds an error string back instead of crashing", async () => {
   const action: ActionTool = {
     spec: { name: "boom", description: "boom", parameters: { type: "object", properties: {} } },
