@@ -46,6 +46,10 @@ Mechanics (v1, mockup `Notes.dc.html` in the Claude Design project):
   pure `note-diff.ts`, subpath `@bean/core/note-diff` for the renderer). Save with
   `expectedVersion: baseVersion` → `saveNote` throws `NoteChangedError` on a stale version; linked-note
   and manual saves send none and stay last-writer-wins (#303).
+  Desktop (#1428): host chat turns opt in for local windows only (`clientId >= 0`; a remote shell has
+  no saveNote). The host notes handler copies `expectedVersion` explicitly (it copies known fields
+  only). Saving an update refreshes the linked chip only when the chat was already linked to that
+  note — never links Home or an unlinked task chat; a stale refusal shows a redraft hint, no link change.
 - Images (#182): bytes live in `bean.db`'s `note_images` table as raw BLOBs (`core/note-images.ts`);
   a body references one as `![alt](bean-image:<uuid>)`, and the renderer swaps refs for `data:`
   URLs (`renderer/shared/note-images.ts`) *before* Markdown — DOMPurify is never loosened.

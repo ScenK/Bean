@@ -32,8 +32,8 @@ export function buildNotesHandlers(deps: NotesHandlerDeps) {
         : [];
       const body = valid.length > 0 ? await attachNoteImages(storeImage, draft.body, valid) : draft.body;
       // Copy known fields only — never spread the renderer payload into core.
-      const { title, project, source, slug } = draft;
-      return deps.saveNote(deps.dbFile, { title, body, project, source, slug });
+      const { title, project, source, slug, expectedVersion } = draft;
+      return deps.saveNote(deps.dbFile, { title, body, project, source, slug, expectedVersion });
     },
     // Trust boundary for editor paste/drop: bytes only, never a path; size capped here before
     // storing, format checked by magic bytes in core.
