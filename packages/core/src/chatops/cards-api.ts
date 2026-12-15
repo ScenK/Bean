@@ -108,19 +108,22 @@ export interface NoteProposalCardInput {
 /** The target and code-computed line diff of a note update (ProposedNote's baseVersion fields). */
 export interface NoteChange { fromTitle: string; fromVersion: number; added: string[]; removed: string[] }
 
-/** `"Trip" · v3 → v4` — and the new title when the update renames the note. */
+const NOTE_TITLE_MAX = 100;
+const clampTitle = (t: string): string => (t.length <= NOTE_TITLE_MAX ? t : t.slice(0, NOTE_TITLE_MAX - 1) + "…");
+
+/** `"Trip" · v3 → v4` — and the new title when the update renames the note (titles clamped). */
 export function noteChangeHeader(change: NoteChange, title: string): string {
-  const renamed = title !== change.fromTitle ? ` → "${title}"` : "";
-  return `"${change.fromTitle}"${renamed} · v${change.fromVersion} → v${change.fromVersion + 1}`;
+  const renamed = title !== change.fromTitle ? ` → "${clampTitle(title)}"` : "";
+  return `"${clampTitle(change.fromTitle)}"${renamed} · v${change.fromVersion} → v${change.fromVersion + 1}`;
 }
 
-const NOTE_ROW_MAX = 300;
-
-/** A note update's changed lines as "- old" / "+ new" rows (removed first, each clamped), cut to
- * `maxChars` in total and `maxRows` rows; `cut` = rows that didn't fit, which the card must say. */
-export function noteChangeRows(change: NoteChange, maxChars: number, maxRows = Infinity): { rows: string[]; cut: number } {
-  const all = [...change.removed.map((l) => `- ${l}`), ...change.added.map((l) => `+ ${l}`)]
-    .map((r) => (r.length <= NOTE_ROW_MAX ? r : r.slice(0, NOTE_ROW_MAX - 1) + "…"));
+/** A note update's changed lines as "- old" / "+ new" rows (removed first), whole lines only, cut to
+ * `maxChars` in total and `maxRows` rows; `cut` = rows that didn't fit, which the card must say.
+ * `escape` maps each row as the surface will print it, so the budget counts what is sent. */
+export function noteChangeRows(
+  change: NoteChange, maxChars: number, maxRows = Infinity, escape = (r: string): string => r,
+): { rows: string[]; cut: number } {
+  const all = [...change.removed.map((l) => `- ${l}`), ...change.added.map((l) => `+ ${l}`)].map(escape);
   const rows: string[] = [];
   let used = 0;
   for (const r of all) {

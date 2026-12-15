@@ -177,10 +177,14 @@ function noteDescription(title: string, body: string): string {
 // the diff is what the owner checks, and a clamped body could hide a dropped line.
 function noteChangeDescription(title: string, change: NonNullable<NoteProposalCardInput["change"]>): string {
   const header = `**${noteChangeHeader(change, title)}**`;
-  const { rows, cut } = noteChangeRows(change, EMBED_DESC_LIMIT - header.length - 80);
-  // A zero-width space keeps a ``` inside a line from closing the code block.
-  const diff = rows.length > 0 ? `\n\n\`\`\`diff\n${rows.join("\n").replaceAll("```", "`\u200b``")}\n\`\`\`` : "\n\nNo lines changed.";
-  return clampInstruction(header + diff + (cut > 0 ? `\n${noteCutLine(cut)}` : "")); // a huge title still fits
+  const open = "\n\n```diff\n";
+  const close = "\n```";
+  // Reserve the fences and the longest cut notice; a zero-width space keeps a ``` inside a line
+  // from closing the code block, and is budgeted as sent.
+  const budget = EMBED_DESC_LIMIT - header.length - open.length - close.length - noteCutLine(Number.MAX_SAFE_INTEGER).length - 1;
+  const { rows, cut } = noteChangeRows(change, budget, Infinity, (r) => r.replaceAll("```", "`\u200b``"));
+  const diff = rows.length > 0 ? open + rows.join("\n") + close : cut > 0 ? "" : "\n\nNo lines changed.";
+  return header + diff + (cut > 0 ? `\n${noteCutLine(cut)}` : "");
 }
 
 function noteProposalCard(input: NoteProposalCardInput): object {

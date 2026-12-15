@@ -458,3 +458,24 @@ test("note result: a stale save says the note changed since Bean read it (#1429)
   const card = discordCards.noteResultCard({ title: "Trip", savedBy: "scen", outcome: "stale" });
   expect(JSON.stringify(card)).toContain("changed since Bean read it");
 });
+
+test("note update card keeps whole long lines, a long title, and escaped backticks inside the limit (#1429)", () => {
+  const desc = (change: { fromTitle: string; fromVersion: number; added: string[]; removed: string[] }, title = change.fromTitle) =>
+    (discordCards.noteProposalCard({ proposalId: "note-1", title, body: "", updating: true, change }) as { embeds: { description: string }[] }).embeds[0]?.description ?? "";
+  const prefix = "x".repeat(400);
+  const kept = desc({ fromTitle: "Bills", fromVersion: 1, added: [`${prefix} paid`], removed: [`${prefix} due`] });
+  expect(kept).toContain(`- ${prefix} due`);
+  expect(kept).toContain(`+ ${prefix} paid`);
+
+  const titled = desc({ fromTitle: "T".repeat(5000), fromVersion: 1, added: ["new line"], removed: [] });
+  expect(titled).toContain("+ new line");
+  expect(titled.length).toBeLessThanOrEqual(4096);
+
+  const ticks = desc({ fromTitle: "T", fromVersion: 1, added: Array.from({ length: 300 }, () => "```".repeat(10)), removed: [] });
+  expect(ticks.length).toBeLessThanOrEqual(4096);
+  expect(ticks).toMatch(/```\n…\d+ more changed line\(s\) not shown$/);
+
+  const oneHuge = desc({ fromTitle: "T", fromVersion: 1, added: ["y".repeat(5000)], removed: [] });
+  expect(oneHuge).not.toContain("No lines changed");
+  expect(oneHuge).toMatch(/…1 more changed line\(s\) not shown$/);
+});

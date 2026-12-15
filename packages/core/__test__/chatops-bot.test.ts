@@ -1078,7 +1078,7 @@ async function proposeNoteThenId(deps: TeamsBotDeps, effects: ReturnType<typeof 
   const bot = buildTeamsBot(deps);
   await bot.onMessage(msg, effects);
   const card = JSON.stringify(effects.cards[0]);
-  const match = /"proposalId":"(note-\d+)"/.exec(card);
+  const match = /"proposalId":"(note-[\w-]+)"/.exec(card);
   if (!match?.[1]) throw new Error("no note proposal id in card");
   return match[1];
 }
@@ -1191,7 +1191,7 @@ test("save-note stores this turn's images and appends refs bound to the stored i
   const bot = buildTeamsBot(deps);
   await bot.onMessage({ ...msg, images: [pic, pic] }, effects);
   expect(JSON.stringify(effects.cards[0])).toContain('"imageCount":2');
-  const id = /"proposalId":"(note-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(note-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: id } }, effects);
   expect(stored).toEqual([pic.data, pic.data]);
   expect(savedNotes[0]!.body).toBe(
@@ -1209,7 +1209,7 @@ test("a follow-up 'save that image' turn carries the conversation's recent image
   const bot = buildTeamsBot(deps);
   await bot.onMessage({ ...msg, images: [pic] }, effects);
   await bot.onMessage({ ...msg, text: "save that image to a note" }, effects);
-  const id = /"proposalId":"(note-\d+)"/.exec(JSON.stringify(effects.cards.at(-1)))![1]!;
+  const id = /"proposalId":"(note-[\w-]+)"/.exec(JSON.stringify(effects.cards.at(-1)))![1]!;
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: id } }, effects);
   expect(stored).toHaveLength(1);
   expect(savedNotes[0]!.body).toContain("bean-image:00000000-0000-4000-8000-000000000001");
@@ -1221,7 +1221,7 @@ test("save-note tapped from another conversation saves nothing", async () => {
   const effects = fx();
   const bot = buildTeamsBot(deps);
   await bot.onMessage({ ...msg, images: [pic] }, effects);
-  const id = /"proposalId":"(note-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(note-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   await bot.onCardAction({ conversationId: "elsewhere", fromName: "eve", value: { beanAction: "save-note", proposalId: id } }, effects);
   expect(savedNotes).toHaveLength(0);
   expect(stored).toHaveLength(0);
