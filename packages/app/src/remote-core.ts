@@ -243,7 +243,9 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         if (m.kind === "delegate" && isObj(p) && typeof p.taskId === "string") {
           setWorking(`d:${p.taskId}`, p.type === "started" || p.type === "output");
         } else if (m.kind === "live" && isObj(p) && typeof p.sessionId === "string") {
-          setWorking(`l:${p.sessionId}`, p.type !== "ended");
+          // A session idle between turns ("Waiting for you") isn't work: it can sit there for hours.
+          if ((p.type === "started" && p.waiting !== true) || p.type === "output" || p.type === "turn-start") setWorking(`l:${p.sessionId}`, true);
+          else if (p.type === "started" || p.type === "turn" || p.type === "ended") setWorking(`l:${p.sessionId}`, false);
         }
         deps.onPush(m.mountId, m.kind as MountPushKind, m.payload);
         const seen: (Start & { id: string }) | undefined = !isObj(p) ? undefined
@@ -404,6 +406,15 @@ export function createRemoteHomePoll(deps: {
   };
 }
 
+/** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
+ * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
+const CHAT_WINDOW_OPS = new Set([
+  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince",
+  "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
+  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue",
+  "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
+]);
+
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat
  * mounts' windows tracked here so the core's pushes reach the window that holds each chat. Every other
  * core or host-bound channel rejects; the renderer hides host-bound controls (`useCapabilities`, #812). Each call passes the contract
@@ -417,9 +428,23 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onConfigSaved?: () => void;
   /** A transcript save went through: it may have drained Home posts (#961). */
   onThreadSaved?: () => void;
+  /** Whether a client is the chat window: the only one that may make chat ops. */
+  isChatClient: (clientId: number) => boolean;
+  /** A Bean turn went to the core: its bubble, ended with the turn's error (if any) when it settles. */
+  onChatTurn?: (mountId: string) => (error?: string) => void;
+  /** A bubble's dismiss: local only — the core has no job list for this shell. */
+  dismissTask?: (id: unknown) => void;
 }) {
   const ipc = guardIpc(electronIpc, []);
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
+    if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
+    if (key === "chat" && typeof args[1] === "string" && deps.onChatTurn) {
+      const end = deps.onChatTurn(args[1]);
+      const done = deps.core.call(key, args);
+      done.then((v) => end(isObj(v) && typeof v.error === "string" && v.error ? v.error : undefined),
+        (err: unknown) => end(err instanceof Error ? err.message : String(err)));
+      return done;
+    }
     const mountId = args[0];
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.
     if (key === "chatAttach" && typeof mountId === "string") deps.mounts.set(mountId, sender);
@@ -437,6 +462,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         if (!h) throw new Error("Not connected to the core — reconnecting.");
         return h;
       });
+    } else if (key === "dismissTask") {
+      ipc.on(channel, (_e, id: unknown) => deps.dismissTask?.(id));
     } else if (Object.hasOwn(REMOTE_OPS, key)) {
       ipc.handle(channel, (e, ...args: unknown[]) => call(key, e.sender.id, args));
       ipc.on(channel, (e, ...args: unknown[]) => {

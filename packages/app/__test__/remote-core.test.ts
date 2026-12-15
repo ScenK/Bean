@@ -372,7 +372,7 @@ describe("registerRemoteIpc", () => {
     const onConfigSaved = vi.fn();
     const remote = registerRemoteIpc(
       { handle: (c, f) => { handles.set(c, f); }, on: (c, f) => { ons.set(c, f); } },
-      { core: { call, handshake: () => undefined }, mounts, onConfigSaved },
+      { core: { call, handshake: () => undefined }, mounts, onConfigSaved, isChatClient: (id) => id === 7 },
     );
     const e = { sender: { id: 7 } };
     expect(await handles.get(IPC.getModel)!(e)).toBe("gpt");
@@ -394,6 +394,98 @@ describe("registerRemoteIpc", () => {
     remote.releaseClient(7);
     expect(call).toHaveBeenCalledWith("chatRelease", [MOUNT]);
     expect(mounts.size).toBe(0);
+  });
+});
+
+describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#1440)", () => {
+  const setup = (call: (op: string, args: unknown[]) => Promise<unknown>) => {
+    const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const ons = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const turns: Array<{ mountId: string; error?: string; ended: boolean }> = [];
+    const dismissed: unknown[] = [];
+    const mounts = new Map<string, number>();
+    registerRemoteIpc(
+      { handle: (c, f) => { handles.set(c, f); }, on: (c, f) => { ons.set(c, f); } },
+      {
+        core: { call: vi.fn(call), handshake: () => undefined }, mounts, isChatClient: (id) => id === 7,
+        onChatTurn: (mountId) => { const t = { mountId, ended: false } as { mountId: string; error?: string; ended: boolean }; turns.push(t); return (error) => { t.ended = true; if (error) t.error = error; }; },
+        dismissTask: (id) => dismissed.push(id),
+      },
+    );
+    return { handles, ons, turns, dismissed, mounts };
+  };
+
+  it("refuses a mount-scoped op from any window but the chat window, before anything is sent", async () => {
+    const call = vi.fn(async () => undefined);
+    const { handles, mounts } = setup(call);
+    const other = { sender: { id: 9 } };
+    for (const [ch, args] of [[IPC.chatAttach, [MOUNT]], [IPC.liveSend, ["s", "hi", MOUNT]], [IPC.delegateStart, [START, MOUNT]], [IPC.liveStop, ["s", MOUNT]]] as const) {
+      await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args))).rejects.toThrow(/only for the chat window/);
+    }
+    expect(call).not.toHaveBeenCalled();
+    expect(mounts.size).toBe(0);
+    // Other windows' ops still go through.
+    await handles.get(IPC.getModel)!(other);
+    expect(call).toHaveBeenCalledWith("getModel", []);
+  });
+
+  it("a Bean turn has a bubble while in flight; the reply's error or a failed call ends it with that error", async () => {
+    let answer: (v: unknown) => void = () => {};
+    let fail: (e: Error) => void = () => {};
+    const call = vi.fn((op: string) => (op !== "chat" ? Promise.resolve(undefined)
+      : new Promise((res, rej) => { answer = res; fail = rej; })));
+    const { handles, turns } = setup(call);
+    const chat = { sender: { id: 7 } };
+    const req = { history: [], message: "hi" };
+    const ok = handles.get(IPC.chat)!(chat, req, MOUNT) as Promise<unknown>;
+    expect(turns).toEqual([{ mountId: MOUNT, ended: false }]);
+    answer({ reply: "hello" });
+    await expect(ok).resolves.toEqual({ reply: "hello" });
+    expect(turns[0]).toEqual({ mountId: MOUNT, ended: true });
+    const bad = handles.get(IPC.chat)!(chat, req, MOUNT) as Promise<unknown>;
+    answer({ reply: "", error: "No API key" });
+    await bad;
+    expect(turns[1]).toMatchObject({ ended: true, error: "No API key" });
+    const lost = handles.get(IPC.chat)!(chat, req, MOUNT) as Promise<unknown>;
+    fail(new Error("Lost the connection to me@box."));
+    await expect(lost).rejects.toThrow(/Lost/);
+    expect(turns[2]).toMatchObject({ ended: true, error: "Lost the connection to me@box." });
+  });
+
+  it("dismissTask stays in the shell: no call to the core", () => {
+    const call = vi.fn(async () => undefined);
+    const { ons, dismissed } = setup(call);
+    ons.get(IPC.dismissTask)!({ sender: { id: 3 } }, "chat:error:x");
+    expect(dismissed).toEqual(["chat:error:x"]);
+    expect(call).not.toHaveBeenCalled();
+  });
+});
+
+describe("remote keep-awake follows a live session's turns (#1440)", () => {
+  it("holds while a turn runs and releases while it waits for the user", async () => {
+    const { kids, spawn, attached } = scripted();
+    const working: boolean[] = [];
+    const core = createRemoteCore({
+      label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: (w) => working.push(w), retryMs: [1],
+    });
+    core.connect();
+    kids[0]!.send(attached);
+    await tick();
+    const live = (seq: number, payload: Record<string, unknown>) =>
+      kids[0]!.send({ type: "push", mountId: MOUNT, seq, kind: "live", payload: { sessionId: "s1", agent: "claude", mountId: MOUNT, seq, ...payload } });
+    live(1, { type: "started", projectPath: "/p", handedOver: 0, waiting: true }); // a lazy resume: nothing runs
+    await tick();
+    expect(working).toEqual([]);
+    live(2, { type: "turn-start" });
+    live(3, { type: "output", line: "x" });
+    live(4, { type: "turn", result: "ok" });
+    await tick();
+    expect(working).toEqual([true, false]);
+    live(5, { type: "started", projectPath: "/p", handedOver: 0 });
+    live(6, { type: "ended", reason: "stopped" });
+    await tick();
+    expect(working).toEqual([true, false, true, false]);
+    core.detach();
   });
 });
 

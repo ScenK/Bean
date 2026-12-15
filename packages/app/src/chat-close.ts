@@ -27,6 +27,8 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
   let allowed = false;
   let tucked = false;
   let claimed = false;
+  // The renderer put the Keep/Stop card up for the current request: the user is deciding.
+  let reviewing = false;
   // A core switch or a remote/local quit waiting on this window's close; Keep working calls it off.
   let after: { run: () => void; kept?: () => void } | undefined;
   const answer = (sender: W | null | undefined, requestId: unknown, modes: readonly ChatCloseMode[]): boolean =>
@@ -38,6 +40,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
   };
   return {
     tucked: (): boolean => tucked,
+    reviewing: (): boolean => reviewing,
     allowed: (): boolean => allowed,
     /** A close of `mode`; `then` waits on the window actually closing (superseding an older wait). */
     request(mode: ChatCloseMode, then?: { run: () => void; kept?: () => void }): void {
@@ -49,6 +52,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
       }
       if (active && (claimed || active.mode === mode)) return;
       active = { mode, requestId: ++nextId };
+      reviewing = false;
       deps.send(active);
     },
     /** The native close event: true = hold the window open (prevent it) for the renderer's answer. */
@@ -73,6 +77,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     },
     showChatForReview(sender: W | null | undefined, requestId: unknown): void {
       if (deps.quitting() || !answer(sender, requestId, ["review"])) return;
+      reviewing = true;
       tucked = false;
       deps.show();
     },
@@ -91,6 +96,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     kept(sender: W | null | undefined, requestId: unknown): void {
       if (!answer(sender, requestId, ["review"])) return;
       active = undefined;
+      reviewing = false;
       keptAfter();
     },
     /** The renderer reloaded: whatever it was answering is gone with the old page — a switch or quit
@@ -98,6 +104,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     navigated(): void {
       active = undefined;
       claimed = false;
+      reviewing = false;
       if (!allowed) keptAfter();
     },
     /** `closed`: a waiting switch/quit runs only for a close the renderer approved (or a quit). */

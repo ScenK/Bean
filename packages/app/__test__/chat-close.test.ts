@@ -18,6 +18,20 @@ const setup = () => {
 // #1439: Cmd+W tucks a busy chat window; a core switch / quit reviews it; only the newest request's
 // id, from the chat's own renderer, with a reply its mode permits, is answered.
 describe("chat window close coordinator", () => {
+  it("reviewing: only once the renderer puts the Keep/Stop card up for the current request (#1440 quit deadline)", () => {
+    const { c, last } = setup();
+    c.request("review", { run: vi.fn() });
+    expect(c.reviewing()).toBe(false); // a hung renderer never gets here
+    c.showChatForReview(WIN, last().requestId);
+    expect(c.reviewing()).toBe(true);
+    c.kept(WIN, last().requestId);
+    expect(c.reviewing()).toBe(false);
+    c.request("review", { run: vi.fn() });
+    c.showChatForReview(WIN, last().requestId);
+    c.navigated();
+    expect(c.reviewing()).toBe(false);
+  });
+
   it("a native close is held for a tuck request; hideChat tucks, a fresh window (show: false) isn't tucked", () => {
     const { c, deps, last } = setup();
     expect(c.tucked()).toBe(false);
