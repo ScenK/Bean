@@ -386,6 +386,7 @@ describe("ChatWindow agent mode", () => {
       delegateStart: vi.fn(async () => "task1"),
       rememberOnClose: vi.fn(),
       allowChatClose: vi.fn(),
+      claimChatClose: vi.fn(async () => true),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
       get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (a: unknown) => void) => { listeners[k] = cb; } : async () => undefined),
@@ -744,6 +745,32 @@ describe("ChatWindow agent mode", () => {
       expect(bean.hideChat).toHaveBeenCalledWith(1);
       expect(bean.allowChatClose).not.toHaveBeenCalled();
       expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("a tuck main called off (the window re-summoned) sends no close-time memory and no close", async () => {
+      bean.hideChat = vi.fn();
+      bean.claimChatClose = vi.fn(async () => false);
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      expect(bean.claimChatClose).toHaveBeenCalledWith(1);
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.hideChat).not.toHaveBeenCalled();
+    });
+
+    it("an off-the-record chat's unsent draft hides it too", async () => {
+      bean.hideChat = vi.fn();
+      bean.setChatIncognito = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await click("Off the record");
+      composer().value = "keep this between us";
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
     });
 
     it("a tuck superseded mid-save by a review never answers; the review's close does", async () => {

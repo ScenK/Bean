@@ -436,16 +436,21 @@ app.whenReady().then(async () => {
   };
   ipcMain.on(IPC.allowChatClose, (evt, requestId: unknown) => chatClose()?.allowClose(evt.sender.id, requestId));
   ipcMain.on(IPC.hideChat, (evt, requestId: unknown) => chatClose()?.hideChat(evt.sender.id, requestId));
+  ipcMain.handle(IPC.claimChatClose, (evt, requestId: unknown) => chatClose()?.claim(evt.sender.id, requestId) ?? false);
   ipcMain.on(IPC.showChatForReview, (evt, requestId: unknown) => chatClose()?.showChatForReview(evt.sender.id, requestId));
   // A core switch or a quit waits for the chat window to close through its review (`review`: the
   // Keep/Stop card for busy work, shown even from a tucked window; `quit`: no card); "Keep working"
   // (chatCloseKept) calls it off.
   // A chat renderer that died (often unseen, tucked) took its chats with it: a sticky bubble says so. A
   // remote shell's job list is only the Home bubble, so it gets a notification instead.
-  const CHAT_CRASHED = "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured.";
   const chatCrashed = (): void => {
-    if (host) host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: CHAT_CRASHED });
-    else if (Notification.isSupported()) new Notification({ title: "Bean", body: CHAT_CRASHED }).show();
+    if (host) {
+      host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat",
+        line: "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured." });
+    } else if (Notification.isSupported()) {
+      // The remote core's release isn't confirmed here, so no claim that its work stopped.
+      new Notification({ title: "Bean", body: "The chat window closed unexpectedly — memory from its unsaved chats couldn't be captured." }).show();
+    }
   };
   const closeChatThen = (mode: "review" | "quit", run: () => void, kept?: () => void): void => {
     const close = chatClose();

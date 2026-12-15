@@ -198,11 +198,19 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   const name = shownPath ? projects.find((p) => p.path === shownPath)?.name ?? shownPath.split("/").pop() ?? shownPath : "Scratch";
   const live = tabs.filter((t) => t.alive).length;
   const liveSent = useRef(0);
+  // Shells that came up but aren't in the live count sent yet: they leave the starting count only
+  // once it has them, so a close in between never sees neither.
+  const handoffRef = useRef(0);
   useEffect(() => {
-    if (live === liveSent.current) return;
-    liveSent.current = live;
-    onShellsRef.current(live);
-  }, [live]);
+    if (live !== liveSent.current) {
+      liveSent.current = live;
+      onShellsRef.current(live);
+    }
+    if (handoffRef.current > 0) {
+      onStartingRef.current?.(-handoffRef.current);
+      handoffRef.current = 0;
+    }
+  }, [live, tabs]);
 
   /** Fit the shown tab — never at zero size (folded, hidden chat) or mid-fold: xterm would reflow to 1 column. */
   const fitNow = (): void => {
@@ -332,8 +340,9 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
     const path = projectRef.current;
     onStartingRef.current?.(1);
     const res = await window.bean.terminalStart(path, v.term.cols, v.term.rows, mountId, id)
-      .catch((err: unknown) => ({ error: `The terminal couldn't start: ${err instanceof Error ? err.message : String(err)}` }))
-      .finally(() => onStartingRef.current?.(-1));
+      .catch((err: unknown) => ({ error: `The terminal couldn't start: ${err instanceof Error ? err.message : String(err)}` }));
+    if (views.get(id) !== v || "error" in res) onStartingRef.current?.(-1);
+    else handoffRef.current += 1; // handed to the live count by the effect above
     if (views.get(id) !== v) return; // closed meanwhile (its stop already dropped the start)
     if ("error" in res) patchTab(id, { strip: { kind: "error", text: res.error } });
     else patchTab(id, { alive: true, failed: false, startedIn: path, shell: res.shell });

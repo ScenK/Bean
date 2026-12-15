@@ -130,6 +130,54 @@ describe("chat window close coordinator", () => {
     expect(c.onNativeClose()).toBe(false);
   });
 
+  it("a claimed close is committed: a re-summon or a newer request can't call it off", () => {
+    const { c, deps, sent } = setup();
+    c.onNativeClose();
+    expect(c.claim(99, 1)).toBe(false); // another renderer
+    expect(c.claim(WIN, 1)).toBe(true);
+    c.summon();
+    const after = { run: vi.fn(), kept: vi.fn() };
+    c.request("review", after); // waits on the committed close, no new request
+    expect(sent).toHaveLength(1);
+    c.allowClose(WIN, 1);
+    expect(deps.close).toHaveBeenCalledTimes(1);
+    c.closed();
+    expect(after.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unclaimed tuck a re-summon called off can't be claimed (no close-time memory goes out)", () => {
+    const { c } = setup();
+    c.onNativeClose();
+    c.summon();
+    expect(c.claim(WIN, 1)).toBe(false);
+  });
+
+  it("a weaker request than the one in flight is refused with its own wait called off", () => {
+    const { c, sent } = setup();
+    const quit = { run: vi.fn() };
+    const review = { run: vi.fn(), kept: vi.fn() };
+    c.request("quit", quit);
+    c.request("review", review);
+    expect(review.kept).toHaveBeenCalledTimes(1);
+    expect(sent.map((r) => r.mode)).toEqual(["quit"]);
+    c.allowClose(WIN, 1);
+    c.closed();
+    expect(quit.run).toHaveBeenCalledTimes(1);
+    expect(review.run).not.toHaveBeenCalled();
+  });
+
+  it("a reload during a review calls the switch off; a later ordinary close doesn't carry it out", () => {
+    const { c, last } = setup();
+    const after = { run: vi.fn(), kept: vi.fn() };
+    c.request("review", after);
+    c.navigated();
+    expect(after.kept).toHaveBeenCalledTimes(1);
+    c.onNativeClose();
+    c.allowClose(WIN, last().requestId);
+    c.closed();
+    expect(after.run).not.toHaveBeenCalled();
+  });
+
   it("a reload drops the outstanding request, so the next close asks again", () => {
     const { c, sent } = setup();
     c.onNativeClose();

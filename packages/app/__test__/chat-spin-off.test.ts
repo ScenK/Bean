@@ -213,6 +213,7 @@ describe("ChatWindow Open as task", () => {
     // What Home had saved when the window was let go — a save after that never happens for real.
     let closed = false;
     let linkedAtClose = false;
+    bean.claimChatClose = vi.fn(async () => true);
     bean.allowChatClose = vi.fn(() => { closed = true; linkedAtClose = homeSaves().some((r) => r.items.some((it) => it.kind === "task-link")); });
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 1 }); });
     await flush();

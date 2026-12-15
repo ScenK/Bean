@@ -335,9 +335,9 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save and (unless `remember` is false) close-time memory. */
-  closeOut: (remember?: boolean) => Promise<void>;
-  /** Close-time memory alone, after a `closeOut(false)`. */
+  /** Window close: the final save. */
+  closeOut: () => Promise<void>;
+  /** Close-time memory, once main has committed to the close (after `closeOut`). */
   remember: () => void;
   /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
    * record), a card waiting on you, or a terminal still starting. */
@@ -2070,11 +2070,11 @@ export function ChatSession({
   const awaiting = hasPendingCard(items);
   useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
-  // Window close: write the thread one last time (main re-checks the incognito latch), hand off memory.
-  const closeOut = async (remember = true): Promise<void> => {
+  // Window close: write the thread one last time (main re-checks the incognito latch); its memory
+  // follows once the close is committed (ChatWindow's finish).
+  const closeOut = async (): Promise<void> => {
     await continuingRef.current;
     await saveThread();
-    if (remember) rememberNow();
   };
 
   // The final save must land (otherwise this chat stays, with an error row when shown), then memory,

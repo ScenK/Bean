@@ -37,7 +37,10 @@ only for busy `tasks()`; `quit` (local quit) → close, no card. `win.hide()` le
 Mission Control entry — minimizing would. Tucked-ness is an explicit flag set by `hideChat`, never
 `!isVisible()` (component windows are created `show: false` while loading). Only the newest
 request id from the chat's own webContents is answered; any re-summon (`openComponent("chat")` and
-everything routed through it) cancels a pending tuck. The avatar's Chat tile / double-click restore
+everything routed through it) cancels a pending tuck. Close-time memory is sent only after the
+renderer's `claimChatClose` succeeds — that commits the close (no re-summon or newer request can keep
+the window open), because the host treats a remembered mount as closed for good. A reload during a
+review calls the waiting switch/quit off. The avatar's Chat tile / double-click restore
 a tucked window as-is (no Home switch); the Home bubble still goes to Home. Chat leaves
 `componentWindows` only when its close passes through or on `closed` (`trackComponentWindow` skips
 `once("close")` for chat). A chat `render-process-gone` (not `clean-exit`, not quitting) never counts as

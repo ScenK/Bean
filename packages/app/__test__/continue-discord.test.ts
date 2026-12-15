@@ -44,6 +44,7 @@ describe("Continue in Discord", () => {
       deskContinue: vi.fn(() => new Promise((r) => { ack = r; })),
       syncedChatList: vi.fn(async () => []),
       allowChatClose: vi.fn(),
+      claimChatClose: vi.fn(async () => true),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
       get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),

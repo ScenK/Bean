@@ -222,6 +222,8 @@ export const IPC = {
   // chat window → main: a `tuck` close hides the window (work or unsaved state in some chat); a `review`
   // close with busy work shows a tucked window for its Keep/Stop card (chat-close.ts).
   hideChat: "bean:hide-chat",
+  // chat window → main: about to send close-time memory and close — true = committed (chat-close.ts).
+  claimChatClose: "bean:claim-chat-close",
   showChatForReview: "bean:show-chat-for-review",
   chatopsStatus: "bean:chatops-status",
   chatopsStart: "bean:chatops-start",

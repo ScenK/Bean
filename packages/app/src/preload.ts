@@ -238,6 +238,7 @@ contextBridge.exposeInMainWorld("bean", {
   onReviewBeforeClose: (cb: (req: ChatCloseRequest) => void) => ipcRenderer.on(IPC.reviewBeforeClose, (_e, req: ChatCloseRequest) => cb(req)),
   allowChatClose: (requestId: number): void => ipcRenderer.send(IPC.allowChatClose, requestId),
   hideChat: (requestId: number): void => ipcRenderer.send(IPC.hideChat, requestId),
+  claimChatClose: (requestId: number): Promise<boolean> => ipcRenderer.invoke(IPC.claimChatClose, requestId),
   showChatForReview: (requestId: number): void => ipcRenderer.send(IPC.showChatForReview, requestId),
   chatopsStatus: (): Promise<Record<ChatopsBot, ChatopsState>> => ipcRenderer.invoke(IPC.chatopsStatus),
   destinationsList: (): Promise<DestinationView[]> => ipcRenderer.invoke(IPC.destinationsList),

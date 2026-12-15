@@ -346,11 +346,18 @@ export function ChatWindow() {
   const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
   // Every chat's final save; spun-off task chats first (#1329): a first save landing now gives Home its
   // pointer row, which Home's own final save must then carry.
-  const saveAll = async (remember: boolean): Promise<void> => {
+  const saveAll = async (): Promise<void> => {
     const all = [...sessions.values()];
     const spun = all.filter((s) => spinsRef.current.has(s.mountId));
-    await Promise.all(spun.map((s) => s.closeOut(remember)));
-    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut(remember)));
+    await Promise.all(spun.map((s) => s.closeOut()));
+    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut()));
+  };
+  // Close-time memory goes out only once main has committed to the close (a re-summon can no longer
+  // keep the window open — the host treats a remembered chat as closed).
+  const finish = async (requestId: number): Promise<void> => {
+    if (!(await window.bean.claimChatClose(requestId).catch(() => false))) return;
+    for (const s of sessions.values()) s.remember();
+    window.bean.allowChatClose(requestId);
   };
   // Closing for real: writes and remembers each chat. Runs once at a time; it answers the newest
   // request (a quit that superseded the review it started for).
@@ -359,19 +366,18 @@ export function ChatWindow() {
     setClosing(null);
     if (closingAllRef.current) return;
     closingAllRef.current = true;
-    try { await saveAll(true); } finally { closingAllRef.current = false; }
+    try { await saveAll(); } finally { closingAllRef.current = false; }
     const req = closeReqRef.current;
-    if (req) window.bean.allowChatClose(req.requestId);
+    if (req) await finish(req.requestId);
   };
   // Cmd+W: hidden, no card, when anything would be lost or stopped; otherwise saved and closed — unless
   // work arrived during the save, which hides it after all.
   const tuck = async (requestId: number): Promise<void> => {
     if (shouldTuck()) { window.bean.hideChat(requestId); return; }
-    await saveAll(false).catch(() => undefined);
+    await saveAll().catch(() => undefined);
     if (!current(requestId)) return;
     if (shouldTuck()) { window.bean.hideChat(requestId); return; }
-    for (const s of sessions.values()) s.remember();
-    window.bean.allowChatClose(requestId);
+    await finish(requestId);
   };
   // A core switch or a remote quit: one card for every chat's running tasks (the window shown for it).
   const review = async (requestId: number): Promise<void> => {

@@ -18,12 +18,15 @@ export interface ChatCloseDeps {
  * `win`'s own renderer, and only by a reply its mode permits: `quit` supersedes `review`, `review`
  * supersedes `tuck`, a repeat of the outstanding mode coalesces, and a re-summon cancels a `tuck` so a
  * late `hideChat` can't re-hide a window the user just brought back. `tucked` is set only by a
- * `hideChat` — a window still loading (`show: false`) isn't tucked. */
+ * `hideChat` — a window still loading (`show: false`) isn't tucked. Before its close-time memory the
+ * renderer `claim`s the close: from then on it's committed — no re-summon or newer request can call
+ * it off, so a chat whose memory was handed off never stays open. */
 export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
   let active: ChatCloseRequest | undefined;
   let nextId = 0;
   let allowed = false;
   let tucked = false;
+  let claimed = false;
   // A core switch or a remote/local quit waiting on this window's close; Keep working calls it off.
   let after: { run: () => void; kept?: () => void } | undefined;
   const answer = (sender: W | null | undefined, requestId: unknown, modes: readonly ChatCloseMode[]): boolean =>
@@ -38,11 +41,13 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     allowed: (): boolean => allowed,
     /** A close of `mode`; `then` waits on the window actually closing (superseding an older wait). */
     request(mode: ChatCloseMode, then?: { run: () => void; kept?: () => void }): void {
+      // A weaker close than the one in flight is refused outright (its own wait is off).
+      if (active && !claimed && RANK[active.mode] > RANK[mode]) { then?.kept?.(); return; }
       if (then) {
         keptAfter();
         after = then;
       }
-      if (active && RANK[active.mode] >= RANK[mode]) return;
+      if (active && (claimed || active.mode === mode)) return;
       active = { mode, requestId: ++nextId };
       deps.send(active);
     },
@@ -54,7 +59,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     },
     /** Brought back by the user: shows a tucked window; an outstanding tuck is off. Returns whether it was tucked. */
     summon(): boolean {
-      if (active?.mode === "tuck") active = undefined;
+      if (active?.mode === "tuck" && !claimed) active = undefined;
       const was = tucked;
       tucked = false;
       if (was) deps.show();
@@ -71,6 +76,12 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
       tucked = false;
       deps.show();
     },
+    /** The renderer is about to send close-time memory and close: true = go ahead, committed. */
+    claim(sender: W | null | undefined, requestId: unknown): boolean {
+      if (!answer(sender, requestId, ["tuck", "review", "quit"])) return false;
+      claimed = true;
+      return true;
+    },
     allowClose(sender: W | null | undefined, requestId: unknown): void {
       if (!answer(sender, requestId, ["tuck", "review", "quit"])) return;
       active = undefined;
@@ -82,8 +93,13 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
       active = undefined;
       keptAfter();
     },
-    /** The renderer reloaded: whatever it was answering is gone with the old page. */
-    navigated(): void { active = undefined; },
+    /** The renderer reloaded: whatever it was answering is gone with the old page — a switch or quit
+     * waiting on it too (a later ordinary close must not carry it out). */
+    navigated(): void {
+      active = undefined;
+      claimed = false;
+      if (!allowed) keptAfter();
+    },
     /** `closed`: a waiting switch/quit runs only for a close the renderer approved (or a quit). */
     closed(): void {
       active = undefined;

@@ -218,6 +218,7 @@ export const CHANNEL_CONTRACT = {
   reviewBeforeClose: shell,
   allowChatClose: shell,
   hideChat: shell,
+  claimChatClose: shell,
   showChatForReview: shell,
   chatopsStatus: core(),
   chatopsStart: core(bot),

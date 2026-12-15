@@ -273,6 +273,8 @@ declare global {
       onReviewBeforeClose(cb: (req: ChatCloseRequest) => void): void;
       allowChatClose(requestId: number): void;
       hideChat(requestId: number): void;
+      /** Before close-time memory: true = the close is committed (a re-summon can't call it off). */
+      claimChatClose(requestId: number): Promise<boolean>;
       showChatForReview(requestId: number): void;
       /** The Keep/Stop card's "Keep working": a switch or quit waiting on the close is called off. */
       chatCloseKept(requestId: number): void;
