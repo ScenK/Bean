@@ -54,7 +54,9 @@ const mountOf = (target: string): string | undefined => (target.startsWith(MOUNT
 
 /** The window-close card for the chats with running tasks (one entry per chat). */
 export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
-  const count = busy.reduce((n, t) => n + t.delegates + (t.live ? 1 : 0) + (t.terminal?.length ?? 0), 0);
+  const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
+  const count = busy.reduce((n, t) => n + t.delegates + (t.live ? 1 : 0) + (t.terminal?.length ?? 0), 0) + queued;
+  if (queued === count) return { title: queued === 1 ? "A message you queued hasn't been sent yet — closing drops it." : `${queued} messages you queued haven't been sent yet — closing drops them.`, stop: "Close anyway" };
   const only = busy.length === 1 ? busy[0] : undefined;
   const cmds = only?.terminal ?? [];
   if (cmds.length === 1 && count === 1) return { title: `${cmds[0]} is still running in the terminal — closing stops it.`, stop: "Stop & close" };
@@ -348,11 +350,11 @@ export function ChatWindow() {
   const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
   // Every chat's final save; spun-off task chats first (#1329): a first save landing now gives Home its
   // pointer row, which Home's own final save must then carry.
-  const saveAll = async (): Promise<void> => {
+  const saveAll = async (dropQueued = false): Promise<void> => {
     const all = [...sessions.values()];
     const spun = all.filter((s) => spinsRef.current.has(s.mountId));
-    await Promise.all(spun.map((s) => s.closeOut()));
-    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut()));
+    await Promise.all(spun.map((s) => s.closeOut(dropQueued)));
+    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut(dropQueued)));
   };
   // Close-time memory goes out only once main has committed to the close (a re-summon can no longer
   // keep the window open — the host treats a remembered chat as closed). The chat is inert while main
@@ -371,7 +373,7 @@ export function ChatWindow() {
     setClosing((c) => (c?.stopping ? c : null)); // Stop & close keeps its card up through the save and approval
     if (closingAllRef.current) return;
     closingAllRef.current = true;
-    try { await saveAll(); } finally { closingAllRef.current = false; }
+    try { await saveAll(true); } finally { closingAllRef.current = false; }
     const req = closeReqRef.current;
     if (req) await finish(req.requestId);
   };
@@ -389,7 +391,7 @@ export function ChatWindow() {
   const review = async (requestId: number): Promise<void> => {
     const all = await Promise.all([...sessions.values()].map((s) => s.tasks()));
     if (!current(requestId)) return;
-    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal);
+    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued);
     if (busy.length === 0) { void closeAll(); return; }
     window.bean.showChatForReview(requestId);
     setClosing(closeCard(busy));

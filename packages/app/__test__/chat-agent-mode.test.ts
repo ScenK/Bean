@@ -955,22 +955,217 @@ describe("ChatWindow agent mode", () => {
     expect(chatCalls().at(-1)).toMatchObject({ message: "back to you", source: "typed" });
   });
 
-  it("type-ahead: the composer stays editable while Bean answers, and Enter keeps the draft until the turn ends", async () => {
+  // #1435 (replaces #493's keep-the-draft rule): a message typed while Bean answers queues like one to a busy agent.
+  const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+  const waiting = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent ?? "");
+  const hold = (): ((v: unknown) => void) => {
+    let answer!: (v: unknown) => void;
+    bean.chat!.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    return (v) => answer(v);
+  };
+
+  it("queued: Enter mid-turn posts Not read yet bubbles, clears the composer, and sends them in order as typed turns", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
-    let answer!: (v: { reply: string; model: string }) => void;
-    bean.chat!.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const answer = hold();
     await send("first");
-    const ta = root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
-    expect(ta.disabled).toBe(false);
+    expect(composer().disabled).toBe(false);
+    const second = hold();
     await send("second");
+    await send("third");
     expect(bean.chat).toHaveBeenCalledTimes(1);
-    expect(ta.value).toBe("second");
+    expect(composer().value).toBe("");
+    expect(waiting()).toEqual(["You: second (not read yet)", "You: third (not read yet)"]);
+    expect(root.textContent).toContain("Not read yet");
     await act(async () => { answer({ reply: "ok", model: "m" }); });
     await flush();
-    await send("second");
-    expect(chatCalls().map((c) => c.message)).toEqual(["first", "second"]);
-    expect(ta.value).toBe("");
+    expect(chatCalls().map((c) => [c.message, c.source])).toEqual([["first", "typed"], ["second", "typed"]]);
+    expect(waiting()).toEqual(["You: third (not read yet)"]);
+    // A queued message is in no turn's history before it is sent.
+    expect(JSON.stringify(chatCalls()[1]!.history)).not.toContain("third");
+    // A reply ending in a card doesn't hold the queue; the card stays open.
+    await act(async () => { second({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } }); });
+    await flush();
+    expect(chatCalls().map((c) => c.message)).toEqual(["first", "second", "third"]);
+    expect(waiting()).toEqual([]);
+    expect([...root.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Delegate")).toBe(true);
+  });
+
+  it("queued: a delegate result already queued goes first; a / command mid-turn keeps the draft with a hint", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("hi bean");
+    await click("Delegate");
+    const answer = hold();
+    await send("long one");
+    await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "audit ok" } satisfies DelegateEvent); });
+    await flush();
+    await send("/bean");
+    expect(composer().value).toBe("/bean");
+    expect(root.textContent).toContain("Bean is still answering — send the command once the reply is in.");
+    composer().value = "";
+    await send("and then this");
+    await act(async () => { answer({ reply: "done", model: "m" }); });
+    await flush();
+    expect(chatCalls().slice(-3).map((c) => c.source)).toEqual(["typed", "loopback", "typed"]);
+    expect(chatCalls().at(-1)!.message).toBe("and then this");
+    expect(root.textContent).not.toContain("still answering");
+  });
+
+  it("queued: a failed turn or Stop sends nothing and returns the queued text above a newer draft", async () => {
+    bean.chatStop = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    let answer = hold();
+    await send("first");
+    await send("queued one");
+    await send("queued two");
+    composer().value = "newer draft";
+    await act(async () => { answer({ reply: "Something went wrong.", model: "m", error: "boom" }); });
+    await flush();
+    expect(bean.chat).toHaveBeenCalledTimes(1);
+    expect(waiting()).toEqual([]);
+    expect(composer().value).toBe("queued one\n\nqueued two\nnewer draft");
+
+    composer().value = "";
+    answer = hold();
+    await send("again");
+    await send("after stop");
+    await click("Stop");
+    await act(async () => { answer({ reply: "", model: "m", stopped: true }); });
+    await flush();
+    expect(chatCalls().map((c) => c.message)).toEqual(["first", "again"]);
+    expect(composer().value).toBe("after stop");
+  });
+
+  it("queued: a returned message whose reply can't fit beside the draft's stays as its bubble, marked not sent", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("hello");
+    const replyTo = async (): Promise<void> => {
+      const btn = [...root.querySelectorAll('[aria-label="Reply to this message"]')].at(-1) as HTMLButtonElement;
+      await act(async () => { btn.click(); });
+    };
+    const answer = hold();
+    await send("first");
+    await replyTo();
+    await send("quoting");
+    await send("plain");
+    await replyTo(); // the draft holds a reply now
+    await act(async () => { answer({ reply: "Something went wrong.", model: "m", error: "boom" }); });
+    await flush();
+    expect(waiting()).toEqual([]);
+    expect(composer().value).toBe("plain");
+    expect(root.textContent).toContain("Not sent — its images or reply didn't fit beside your draft.");
+    expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("quoting"))).toBe(true);
+    // Renderer-only: sending the blocking draft keeps "quoting" out of that turn's history, then hands it back.
+    await send("plain");
+    expect(JSON.stringify(chatCalls().at(-1)!.history)).not.toContain("quoting");
+    expect(root.textContent).not.toContain("Not sent —");
+    expect(composer().value).toBe("quoting");
+  });
+
+  it("queued: a disconnect between the reply and the drain hands the queue back and frees the chat", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const answer = hold();
+    await send("first");
+    await send("queued");
+    try {
+      await act(async () => {
+        answer({ reply: "ok", model: "m" });
+        await Promise.resolve();
+        listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "connecting" });
+      });
+      await flush();
+      expect(chatCalls().map((c) => c.message)).toEqual(["first"]);
+      expect(composer().value).toBe("queued");
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+    composer().value = "";
+    await send("after reconnect");
+    expect(chatCalls().at(-1)!.message).toBe("after reconnect");
+    expect(waiting()).toEqual([]);
+  });
+
+  it("queued: a send while Bean answers frees room for a Not sent message too", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("hello");
+    const replyTo = async (): Promise<void> => {
+      const btn = [...root.querySelectorAll('[aria-label="Reply to this message"]')].at(-1) as HTMLButtonElement;
+      await act(async () => { btn.click(); });
+    };
+    let answer = hold();
+    await send("first");
+    for (const t of ["q1", "q2", "q3"]) { await replyTo(); await send(t); }
+    await act(async () => { answer({ reply: "x", model: "m", error: "boom" }); });
+    await flush();
+    expect(composer().value).toBe("q1");
+    answer = hold();
+    await send("q1"); // sent: q2 comes back, q3 still waits for room
+    expect(composer().value).toBe("q2");
+    await send("q2"); // queued behind q1's turn: q3 comes back now
+    expect(composer().value).toBe("q3");
+    expect(waiting()).toHaveLength(1);
+    expect(waiting()[0]).toContain("q2");
+    expect(root.textContent).not.toContain("Not sent —");
+  });
+
+  it("queued: a Stop that loses the race to a finished reply still sends nothing", async () => {
+    bean.chatStop = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const answer = hold();
+    await send("first");
+    await send("queued");
+    await click("Stop");
+    await act(async () => { answer({ reply: "done anyway", model: "m" }); });
+    await flush();
+    expect(chatCalls().map((c) => c.message)).toEqual(["first"]);
+    expect(composer().value).toBe("queued");
+  });
+
+  it("queued: switching Off the record mid-turn hands the queued message back; a sent one keeps its bubble's id", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    let answer = hold();
+    await send("first");
+    await send("typed on the record");
+    await act(async () => { (root.querySelector(".bean-chat-incognito") as HTMLButtonElement).click(); });
+    await flush();
+    expect(waiting()).toEqual([]);
+    expect(composer().value).toBe("typed on the record");
+    composer().value = "";
+    await send("queued off the record");
+    const bubbleId = (root.querySelector(".bean-pending .bean-bubble--user") as HTMLElement).dataset.itemId;
+    await act(async () => { answer({ reply: "ok", model: "m" }); });
+    await flush();
+    expect(chatCalls().at(-1)).toMatchObject({ message: "queued off the record", incognito: true, turnId: bubbleId });
+  });
+
+  it("queued: Cmd+W with a message queued hides the window and keeps it; a reviewed close asks first", async () => {
+    bean.hideChat = vi.fn();
+    bean.showChatForReview = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    hold();
+    await send("first");
+    await send("queued");
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "tuck", requestId: 1 }); });
+    await flush();
+    expect(bean.hideChat).toHaveBeenCalledWith(1);
+    expect(waiting()).toHaveLength(1);
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 2 }); });
+    await flush();
+    expect(bean.showChatForReview).toHaveBeenCalledWith(2);
+    expect(root.textContent).toContain("A message you queued hasn't been sent yet — closing drops it.");
+    expect(bean.allowChatClose).not.toHaveBeenCalled();
+    await click("Close anyway");
+    expect(waiting()).toEqual([]);
+    expect(bean.chat).toHaveBeenCalledTimes(1);
   });
   // #740: Stop / Esc Esc for Bean's own running turn.
   const esc = async (): Promise<void> => {

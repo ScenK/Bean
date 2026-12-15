@@ -6,6 +6,7 @@ import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
+import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
@@ -64,6 +65,14 @@ interface LiveState {
 
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
+/** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
+ * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained. */
+type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true };
+/** Its bubble: "Not read yet" while it waits (`pending`), as agent mode shows a message the session hasn't read. */
+export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
+  kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { pending: "bean-queue" } : {}), ...(m.quote ? { quote: m.quote } : {}),
+  ...(m.images?.length ? { images: m.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
+});
 
 /** A chat continued in Discord starts no work here any more: every card still awaiting a tap expires. */
 export const expirePending = (items: readonly ChatItem[]): ChatItem[] =>
@@ -269,7 +278,7 @@ export function attachDelegateTaskId(
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
  * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. */
-export interface ChatTasks { delegates: number; live?: LiveCli; terminal?: string[] }
+export interface ChatTasks { delegates: number; live?: LiveCli; terminal?: string[]; queued?: number }
 
 /** Running commands for a card: "npm", "npm and vim", "npm, vim + 1 more". */
 export function commandList(cmds: string[]): string {
@@ -284,7 +293,8 @@ export function leaveTitle(t: ChatTasks): string | undefined {
   if (cmds.length > 0) {
     return `Leaving discards this chat and stops ${task ? "its task and " : ""}${commandList(cmds)} in its terminal${cmds.length > 1 ? "s" : ""}.`;
   }
-  return task ? "Leaving discards this chat and stops its task." : undefined;
+  if (task) return "Leaving discards this chat and stops its task.";
+  return t.queued ? "Leaving discards this chat and the messages you queued." : undefined;
 }
 
 /** A prompt pushed from outside the chat window: Notes' Continue in chat, a Dashboard ask, a Plan run. */
@@ -335,8 +345,8 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save. */
-  closeOut: () => Promise<void>;
+  /** Window close: the final save. `dropQueued` = closing for real: messages still queued are dropped. */
+  closeOut: (dropQueued?: boolean) => Promise<void>;
   /** What's on screen is what the last landed write holds (or there's nothing to write). */
   saved: () => boolean;
   /** Close-time memory, once main has committed to the close (after `closeOut`). */
@@ -449,6 +459,8 @@ export function ChatSession({
     if (homeRef.current) { open("incognito"); return; }
     const on = !incognitoRef.current;
     incognitoRef.current = on;
+    // A queued message was typed under the old setting: it goes back to you rather than out under the new one.
+    returnQueued();
     window.bean.setChatIncognito(on, mountId);
     setIncognito(on);
     // Main deletes the saved thread and latches the window unsavable; mirrored here so no save is
@@ -650,6 +662,14 @@ export function ChatSession({
   const setBeanTurn = (t: { id: string; stopping?: boolean; user?: true } | undefined): void => { beanTurnRef.current = t; setBeanTurnState(t); };
   const queuedSendsRef = useRef<QueuedSend[]>([]);
   const [turnsSettled, setTurnsSettled] = useState(0);
+  // Messages typed while Bean answers (#1435), sent in order after a turn that succeeded. Renderer-only:
+  // shown after the transcript as "Not read yet" bubbles but never in `items`, so no save, model
+  // history or handoff holds one before it is sent.
+  const typedQueueRef = useRef<QueuedTyped[]>([]);
+  const [typedQueue, setTypedQueueState] = useState<QueuedTyped[]>([]);
+  const setTypedQueue = (q: QueuedTyped[]): void => { typedQueueRef.current = q; setTypedQueueState(q); };
+  // Whether the last settled Bean turn succeeded: a failure, Stop or unreachable core sends nothing queued.
+  const lastTurnOkRef = useRef(true);
   const pendingDelegateStartsRef = useRef(new Map<string, Promise<string>>());
   const delegateTaskIdsRef = useRef(new Map<string, string>());
   const pendingDelegateEventsRef = useRef(new Map<string, DelegateEvent[]>());
@@ -685,7 +705,7 @@ export function ChatSession({
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
-  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string) => Promise<void>>(async () => {});
+  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string) => Promise<void>>(async () => {});
 
   const snapshot = (): string => JSON.stringify([normalizeForSave(itemsRef.current), linkedNoteRef.current?.slug ?? null, logRef.current ? mainCursorRef.current : null]);
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
@@ -1007,7 +1027,7 @@ export function ChatSession({
 
   const sendMessage = async (
     text: string, display?: string, queueIfBusy = false, images?: ImageAttachment[], source: TurnSource = "typed",
-    settledTask?: string, quote?: ChatQuote,
+    settledTask?: string, quote?: ChatQuote, id?: string,
   ): Promise<void> => {
     const message = text.trim();
     if (!message || continuedTo(itemsRef.current)) return; // read-only: no turn, so no new cards
@@ -1022,7 +1042,7 @@ export function ChatSession({
     setBusy(true);
     setStatus("working");
     const workingId = newId();
-    const turnId = newId();
+    const turnId = id ?? newId();
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
     const doc = pdfRef.current;
@@ -1070,6 +1090,8 @@ export function ChatSession({
       // earlier turn already read stays pinned.
       if (res.stopped && attaching) unpinFailed();
       const failed = res.error !== undefined && !res.stopped;
+      // A Stop that lost the race to a finished reply still means "don't go on" (#1435).
+      lastTurnOkRef.current = !failed && !res.stopped && !(beanTurnRef.current?.id === turnId && beanTurnRef.current.stopping);
       if (doc && failed) {
         unpinFailed();
         res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — it may have too many pages or be password-protected, ` +
@@ -1152,12 +1174,13 @@ export function ChatSession({
       // Main refuses a document that isn't a real PDF (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
+      lastTurnOkRef.current = false;
       setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` })]);
       setStatus("error");
     } finally {
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
       // meanwhile overtakes it.
-      if (queuedSendsRef.current.length === 0) {
+      if (queuedSendsRef.current.length === 0 && !(lastTurnOkRef.current && typedQueueRef.current.some((m) => !m.unsent))) {
         busyRef.current = false;
         setBusy(false);
       }
@@ -1169,13 +1192,51 @@ export function ChatSession({
   sendRef.current = sendMessage;
   // A queued turn starts only once the one before it has rendered: itemsRef follows the render, so its
   // history then holds that turn's reply, summary and gap marker (#977).
+  // Internal turns (delegate results) go first; typed ones only after a success — after a failure
+  // they go back to the composer, even while an internal turn still runs.
   useEffect(() => {
+    // An unreachable core counts as a failure: the next send would only fail too.
+    if (!lastTurnOkRef.current || coreOffline(coreStatusNow())) { lastTurnOkRef.current = false; returnQueued(); }
     const next = queuedSendsRef.current.shift();
-    if (!next) return;
+    const typed = next || !lastTurnOkRef.current ? undefined : typedQueueRef.current.find((m) => !m.unsent);
+    if (!next && !typed) {
+      // The hold `finally` kept for a typed turn whose queue emptied since (handed back): let go of it.
+      if (!beanTurnRef.current && busyRef.current) { busyRef.current = false; setBusy(false); }
+      return;
+    }
     busyRef.current = false;
     setBusy(false); // the send below takes the turn straight back (or leaves it free if it sends nothing)
-    void sendRef.current(next.text, next.display, true, undefined, next.source, next.settledTask);
+    if (next) { void sendRef.current(next.text, next.display, true, undefined, next.source, next.settledTask); return; }
+    setTypedQueue(typedQueueRef.current.filter((m) => m !== typed));
+    // Its bubble's id carries on as the turn's, so a Reply made to the queued bubble still finds it.
+    void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote, typed!.id);
   }, [turnsSettled]);
+
+  // Queued messages back to the composer, above any newer draft (the refill). One whose images or
+  // quote don't fit beside the draft's stays (renderer-only, like the queue) as a "Not sent" bubble
+  // and comes back once you've sent that draft. `empty` = the composer was just cleared by a send.
+  // `unsentOnly` = leave messages still waiting their turn in the queue.
+  const returnQueued = (empty = false, unsentOnly = false): void => {
+    const queued = typedQueueRef.current;
+    if (queued.length === 0) return;
+    let room = MAX_IMAGES_PER_MESSAGE - (empty ? 0 : stagedRef.current);
+    let quoteFree = empty || quoteRef.current === undefined;
+    const back: QueuedTyped[] = [];
+    const kept: QueuedTyped[] = [];
+    for (const m of queued) {
+      if (unsentOnly && !m.unsent) { kept.push(m); continue; }
+      const n = m.images?.length ?? 0;
+      if (n > room || (m.quote && !quoteFree)) { kept.push({ ...m, unsent: true }); continue; }
+      room -= n;
+      if (m.quote) quoteFree = false;
+      back.push(m);
+    }
+    setTypedQueue(kept);
+    if (back.length === 0) return;
+    const images = back.flatMap((m) => m.images ?? []);
+    const quote = back.find((m) => m.quote)?.quote;
+    setRefill({ text: back.map((m) => m.text).join("\n\n"), ...(images.length ? { images } : {}), ...(quote ? { quote } : {}) });
+  };
 
   const addStatus = (text: string, tone: "info" | "done" | "error", details?: string[], id = newId()): void => {
     setItems((prev) => [...prev, { kind: "status", id, text, tone, ...(details?.length ? { details } : {}) }]);
@@ -1403,7 +1464,11 @@ export function ChatSession({
     }
     const agent = modeRef.current;
     if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
+    // Bean is answering (#1435): it waits its turn, like a message to a busy agent.
+    else if (busyRef.current) setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}) }]);
     else void sendMessage(text, undefined, false, images, "typed", undefined, quote);
+    // The draft that blocked a "Not sent" message is out (sent or queued): the composer has room now.
+    if (!isLiveAgent(agent) && typedQueueRef.current.some((m) => m.unsent)) returnQueued(true, true);
   };
 
   // A note body for an agent: up to MAX_IMAGES_PER_MESSAGE of its images fetched, staged and
@@ -2044,7 +2109,7 @@ export function ChatSession({
   // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
   const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
-    || busyRef.current || queuedSendsRef.current.length > 0 || liveRef.current !== undefined
+    || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || liveRef.current !== undefined
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
     || hasRunningSprouts(itemsRef.current);
@@ -2055,6 +2120,7 @@ export function ChatSession({
         itemsRef.current.filter((it) => it.kind === "delegate" && (it.state === "starting" || it.state === "running")).length),
       ...(liveRef.current ? { live: liveRef.current.agent } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
+      ...(typedQueueRef.current.length > 0 ? { queued: typedQueueRef.current.length } : {}),
     };
   };
   // The sidebar spinner follows the same work, from state — a live session only while its turn runs
@@ -2078,7 +2144,9 @@ export function ChatSession({
   // Window close: write the thread one last time (main re-checks the incognito latch); its memory
   // follows once the close is committed (ChatWindow's finish). The second write picks up anything that
   // arrived during the first; whether it all landed is `saved()`, checked right before the close.
-  const closeOut = async (): Promise<void> => {
+  const closeOut = async (dropQueued = false): Promise<void> => {
+    // Before any await. A Cmd+W save never drops: one queued meanwhile hides the window instead (shouldTuck).
+    if (dropQueued) setTypedQueue([]);
     await continuingRef.current;
     if (await saveThread()) await saveThread();
   };
@@ -2176,6 +2244,7 @@ export function ChatSession({
   };
 
   const stopTasks = async (): Promise<void> => {
+    setTypedQueue([]); // Stop & close / Stop & switch drop what's queued — before any await
     await Promise.allSettled(pendingDelegateStartsRef.current.values());
     const cancelled = new Set<string>();
     for (const taskId of delegateTaskIdsRef.current.values()) {
@@ -2337,8 +2406,11 @@ export function ChatSession({
         onShells={onShells}
         onShellStarting={onShellStarting}
         terminalShortcut={terminalShortcutRef}
-        items={shownItems}
+        items={typedQueue.length ? [...shownItems, ...typedQueue.flatMap((m) => m.unsent
+          ? [queuedRow(m, false), { kind: "status" as const, id: `${m.id}:unsent`, tone: "error" as const, text: "Not sent — its images or reply didn't fit beside your draft. It comes back to the composer once you send that draft." }]
+          : [queuedRow(m, true)])] : shownItems}
         busy={busy || evicting}
+        canQueue={!evicting && !isLiveAgent(mode)}
         model={model}
         status={status}
         prefillUrl={prefillUrl}
