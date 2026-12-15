@@ -23,7 +23,7 @@ import {
 } from "./agent-mode.js";
 import { dividerLabel, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { SECTION_TITLES, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
+import { SECTION_TITLES, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
@@ -115,6 +115,7 @@ export function ChatPanel({
   terminalShortcut,
   items,
   busy,
+  canQueue = false,
   model,
   status,
   prefillUrl,
@@ -214,6 +215,8 @@ export function ChatPanel({
   terminalShortcut: { current: ((s: TabShortcut) => void) | null };
   items: ChatItem[];
   busy: boolean;
+  /** While `busy`, a Bean-bound send queues (#1435) instead of staying in the composer. */
+  canQueue?: boolean;
   model: string;
   status: "idle" | "working" | "done" | "error";
   // A path/URL just dropped on the avatar's box (no skill chosen) — inserted as literal,
@@ -352,6 +355,9 @@ export function ChatPanel({
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
+  // A command typed while Bean answers isn't queued (#1435): this says why the draft stayed, for as
+  // long as that turn runs (keyed by it, so it's derived away — no effect to reset it).
+  const [busyHintFor, setBusyHintFor] = useState<string | undefined>(undefined);
   // The message the next send replies to (the strip above the composer); cleared by a send or ✕.
   const [quote, setQuote] = useState<ChatQuote | undefined>(initialQuote);
   useEffect(() => { if (initialQuote) inputRef.current?.focus(); }, []);
@@ -673,8 +679,11 @@ export function ChatPanel({
   const recalledRef = useRef(false);
   const submit = (): void => {
     const el = inputRef.current;
-    // Type-ahead: while Bean answers the draft and images stay put — return before clearing.
-    if (!el || busy || offline || imageReadsInFlight > 0) return;
+    if (!el || offline || imageReadsInFlight > 0) return;
+    // While Bean answers (#1435): a message queues; a command (or agent mode's case, Bean busy beside
+    // a live session) keeps the draft and its images — return before clearing.
+    if (busy && !canQueue) return;
+    if (busy && resolveSlash(el.value, mode, { agents: liveAgents, skills })) { setBusyHintFor(stopTarget?.key ?? ""); return; }
     // An agent's image labels mean nothing to Bean: refuse a Bean-bound send that holds them.
     const slashTo = parseSlash(el.value)?.agent;
     const stray = (slashTo ? slashTo !== "bean" : isLiveAgent(mode)) ? [] : mappedImageLabels(el.value, imageLabels);
@@ -1341,6 +1350,7 @@ export function ChatPanel({
           </div>
         ) : null}
         {imageError ? <div class="bean-status bean-status--error">{imageError}</div> : null}
+        {busy && busyHintFor === (stopTarget?.key ?? "") ? <div class="bean-status bean-status--info">{beanName} is still answering — send the command once the reply is in.</div> : null}
         {pdf && !agentMode ? (
           <div class="bean-chat-pending-images">
             <span class="bean-chat-pending-file" title={pdf.sent ? `${beanName} reads it on every turn until you remove it` : undefined}>
@@ -1493,7 +1503,7 @@ export function ChatPanel({
               disabled={busy || !items.some((it) => it.kind === "reply")}
               onClick={onSaveToNotes}
             >Save to notes</button>
-            <button type="button" class="bean-send" aria-label="Send" disabled={busy || offline || imageReadsInFlight > 0} onClick={submit}>
+            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue) || offline || imageReadsInFlight > 0} onClick={submit}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
             </button>
           </div>

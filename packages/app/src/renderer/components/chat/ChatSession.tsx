@@ -64,6 +64,13 @@ interface LiveState {
 
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
+/** A message typed while Bean answers (#1435), waiting for its turn. */
+type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote };
+/** Its bubble: "Not read yet" while it waits (`pending`), as agent mode shows a message the session hasn't read. */
+export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
+  kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { pending: "bean-queue" } : {}), ...(m.quote ? { quote: m.quote } : {}),
+  ...(m.images?.length ? { images: m.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
+});
 
 /** A chat continued in Discord starts no work here any more: every card still awaiting a tap expires. */
 export const expirePending = (items: readonly ChatItem[]): ChatItem[] =>
@@ -269,7 +276,7 @@ export function attachDelegateTaskId(
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
  * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. */
-export interface ChatTasks { delegates: number; live?: LiveCli; terminal?: string[] }
+export interface ChatTasks { delegates: number; live?: LiveCli; terminal?: string[]; queued?: number }
 
 /** Running commands for a card: "npm", "npm and vim", "npm, vim + 1 more". */
 export function commandList(cmds: string[]): string {
@@ -638,6 +645,14 @@ export function ChatSession({
   const setBeanTurn = (t: { id: string; stopping?: boolean; user?: true } | undefined): void => { beanTurnRef.current = t; setBeanTurnState(t); };
   const queuedSendsRef = useRef<QueuedSend[]>([]);
   const [turnsSettled, setTurnsSettled] = useState(0);
+  // Messages typed while Bean answers (#1435), sent in order after a turn that succeeded. Renderer-only:
+  // shown after the transcript as "Not read yet" bubbles but never in `items`, so no save, model
+  // history or handoff holds one before it is sent.
+  const typedQueueRef = useRef<QueuedTyped[]>([]);
+  const [typedQueue, setTypedQueueState] = useState<QueuedTyped[]>([]);
+  const setTypedQueue = (q: QueuedTyped[]): void => { typedQueueRef.current = q; setTypedQueueState(q); };
+  // Whether the last settled Bean turn succeeded: a failure, Stop or unreachable core sends nothing queued.
+  const lastTurnOkRef = useRef(true);
   const pendingDelegateStartsRef = useRef(new Map<string, Promise<string>>());
   const delegateTaskIdsRef = useRef(new Map<string, string>());
   const pendingDelegateEventsRef = useRef(new Map<string, DelegateEvent[]>());
@@ -673,7 +688,7 @@ export function ChatSession({
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
-  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string) => Promise<void>>(async () => {});
+  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote) => Promise<void>>(async () => {});
 
   const snapshot = (): string => JSON.stringify([normalizeForSave(itemsRef.current), linkedNoteRef.current?.slug ?? null, logRef.current ? mainCursorRef.current : null]);
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
@@ -1057,6 +1072,7 @@ export function ChatSession({
       // earlier turn already read stays pinned.
       if (res.stopped && attaching) unpinFailed();
       const failed = res.error !== undefined && !res.stopped;
+      lastTurnOkRef.current = !failed && !res.stopped;
       if (doc && failed) {
         unpinFailed();
         res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — it may have too many pages or be password-protected, ` +
@@ -1139,12 +1155,13 @@ export function ChatSession({
       // Main refuses a document that isn't a real PDF (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
+      lastTurnOkRef.current = false;
       setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` })]);
       setStatus("error");
     } finally {
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
       // meanwhile overtakes it.
-      if (queuedSendsRef.current.length === 0) {
+      if (queuedSendsRef.current.length === 0 && !(lastTurnOkRef.current && typedQueueRef.current.length > 0)) {
         busyRef.current = false;
         setBusy(false);
       }
@@ -1156,13 +1173,46 @@ export function ChatSession({
   sendRef.current = sendMessage;
   // A queued turn starts only once the one before it has rendered: itemsRef follows the render, so its
   // history then holds that turn's reply, summary and gap marker (#977).
+  // Internal turns (delegate results) go first; typed ones only after a success — after a failure
+  // they go back to the composer, even while an internal turn still runs.
   useEffect(() => {
+    if (!lastTurnOkRef.current) returnQueued();
     const next = queuedSendsRef.current.shift();
-    if (!next) return;
+    const typed = next || !lastTurnOkRef.current ? undefined : typedQueueRef.current[0];
+    if (!next && !typed) return;
     busyRef.current = false;
     setBusy(false); // the send below takes the turn straight back (or leaves it free if it sends nothing)
-    void sendRef.current(next.text, next.display, true, undefined, next.source, next.settledTask);
+    if (next) { void sendRef.current(next.text, next.display, true, undefined, next.source, next.settledTask); return; }
+    setTypedQueue(typedQueueRef.current.slice(1));
+    void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote);
   }, [turnsSettled]);
+
+  // Queued messages back to the composer, above any newer draft (the refill). One whose images or
+  // quote don't fit beside the draft's stays in the transcript, marked not sent.
+  const returnQueued = (): void => {
+    const queued = typedQueueRef.current;
+    if (queued.length === 0) return;
+    setTypedQueue([]);
+    let room = MAX_IMAGES_PER_MESSAGE - stagedRef.current;
+    let quoteFree = quoteRef.current === undefined;
+    const back: QueuedTyped[] = [];
+    const kept: ChatItem[] = [];
+    for (const m of queued) {
+      const n = m.images?.length ?? 0;
+      if (n > room || (m.quote && !quoteFree)) {
+        kept.push(queuedRow(m, false), { kind: "status", id: newId(), tone: "error", text: "Not sent — its images or reply didn't fit beside your draft. Copy it and send it again." });
+        continue;
+      }
+      room -= n;
+      if (m.quote) quoteFree = false;
+      back.push(m);
+    }
+    if (kept.length > 0) setItems((prev) => [...prev, ...kept]);
+    if (back.length === 0) return;
+    const images = back.flatMap((m) => m.images ?? []);
+    const quote = back.find((m) => m.quote)?.quote;
+    setRefill({ text: back.map((m) => m.text).join("\n\n"), ...(images.length ? { images } : {}), ...(quote ? { quote } : {}) });
+  };
 
   const addStatus = (text: string, tone: "info" | "done" | "error", details?: string[], id = newId()): void => {
     setItems((prev) => [...prev, { kind: "status", id, text, tone, ...(details?.length ? { details } : {}) }]);
@@ -1390,6 +1440,8 @@ export function ChatSession({
     }
     const agent = modeRef.current;
     if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
+    // Bean is answering (#1435): it waits its turn, like a message to a busy agent.
+    else if (busyRef.current) setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}) }]);
     else void sendMessage(text, undefined, false, images, "typed", undefined, quote);
   };
 
@@ -2042,6 +2094,7 @@ export function ChatSession({
         itemsRef.current.filter((it) => it.kind === "delegate" && (it.state === "starting" || it.state === "running")).length),
       ...(liveRef.current ? { live: liveRef.current.agent } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
+      ...(typedQueueRef.current.length > 0 ? { queued: typedQueueRef.current.length } : {}),
     };
   };
   // The sidebar spinner follows the same work, from state — a live session only while its turn runs
@@ -2319,8 +2372,9 @@ export function ChatSession({
         onTerminalOpen={setTerminalOpen}
         onShells={onShells}
         terminalShortcut={terminalShortcutRef}
-        items={shownItems}
+        items={typedQueue.length ? [...shownItems, ...typedQueue.map((m) => queuedRow(m, true))] : shownItems}
         busy={busy || evicting}
+        canQueue={!evicting && !isLiveAgent(mode)}
         model={model}
         status={status}
         prefillUrl={prefillUrl}

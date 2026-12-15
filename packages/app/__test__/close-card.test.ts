@@ -37,6 +37,12 @@ describe("close and leave cards", () => {
     expect(closeCard([{ delegates: 2, terminal: ["pnpm"] }, { delegates: 0, live: "codex" }]).title).toBe("Closing stops 4 tasks in 2 chats.");
   });
 
+  it("queued messages alone (#1435): says they'd be dropped; with other work they count as tasks", () => {
+    expect(closeCard([{ delegates: 0, queued: 1 }])).toEqual({ title: "A message you queued hasn't been sent yet — closing drops it.", stop: "Close anyway" });
+    expect(closeCard([{ delegates: 0, queued: 1 }, { delegates: 0, queued: 2 }]).title).toBe("3 messages you queued haven't been sent yet — closing drops them.");
+    expect(closeCard([{ delegates: 1, queued: 1 }]).title).toBe("Closing stops 2 tasks in 1 chat.");
+  });
+
   it("without a terminal the existing wording holds", () => {
     expect(closeCard([{ delegates: 1 }]).title).toBe("A delegated task is still running — closing will stop it.");
     expect(closeCard([{ delegates: 0, live: "claude" }]).stop).toBe("End Claude Code session & close");
