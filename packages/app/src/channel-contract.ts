@@ -217,6 +217,9 @@ export const CHANNEL_CONTRACT = {
   dreamDetails: core(),
   reviewBeforeClose: shell,
   allowChatClose: shell,
+  hideChat: shell,
+  claimChatClose: shell,
+  showChatForReview: shell,
   chatopsStatus: core(),
   chatopsStart: core(bot),
   chatopsStop: core(bot),
@@ -279,6 +282,7 @@ export const CHANNEL_CONTRACT = {
   coreUpdateStatus: core(),
   coreUpdateApply: core(bool),
   chatCloseKept: shell,
+  chatCloseStopping: shell,
 } satisfies Record<keyof typeof IPC, ChannelContract>;
 
 const BY_CHANNEL = new Map<string, ChannelContract>(

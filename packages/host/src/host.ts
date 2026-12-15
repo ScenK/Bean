@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import {
   configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, CLI_NAMES, watchCliModels,
@@ -34,7 +34,7 @@ import {
   buildDeleteSkillHandler, buildListProjectsHandler, buildListSkillsHandler, buildSaveProjectsHandler, buildSaveSkillHandler,
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
-import { createLiveTasks, LIVE_AGENT_NAMES } from "./live-tasks.js";
+import { createLiveTasks } from "./live-tasks.js";
 import { buildDeskContinueHandler } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
@@ -48,7 +48,7 @@ import { createRoutineBuilder } from "./routine-builder.js";
 import { buildRoutineHandlers } from "./routines.js";
 import { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
-import { createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
@@ -232,18 +232,7 @@ export async function createHost(deps: HostDeps) {
     },
     skillBrowser: async (name) => (await loadSkills()).find((s) => s.name === name)?.browser === true,
     send: (event) => {
-      if (event.type === "started") {
-        taskStatus.upsert(event.taskId, {
-          kind: "delegate", name: event.projectPath ? basename(event.projectPath) : "delegate",
-          line: "Starting…", detail: event.instruction, startedAt: Date.now(), state: "running",
-          ...(event.mountId ? { mountId: event.mountId } : {}),
-        });
-      } else if (event.type === "output") {
-        const line = event.line.trim();
-        if (line) taskStatus.upsert(event.taskId, { line });
-      } else if (event.type === "done") taskStatus.finish(event.taskId, "done", "Done");
-      else if (event.type === "failed") taskStatus.finish(event.taskId, "failed", event.message);
-      else taskStatus.finish(event.taskId, "failed", "Stopped", false); // the user's own Stop isn't a failure to chase
+      applyDelegateJob(taskStatus, event);
       if (event.mountId) push(event.mountId, "delegate", event);
     },
     newId: () => randomUUID(),
@@ -260,26 +249,14 @@ export async function createHost(deps: HostDeps) {
     projectAllowed,
     newId: () => randomUUID(),
     send: (event) => {
-      const id = `live:${event.sessionId}`;
-      if (event.type === "started") {
-        taskStatus.upsert(id, {
-          kind: "live", agent: event.agent, name: `${LIVE_AGENT_NAMES[event.agent]} · ${basename(event.projectPath) || "scratch"}`,
-          line: "Starting…", detail: event.projectPath, startedAt: Date.now(), state: "running", mountId: event.mountId,
-        });
-      } else if (event.type === "output") {
-        const line = event.line.trim();
-        if (line) taskStatus.upsert(id, { line });
-      } else if (event.type === "turn") {
-        taskStatus.upsert(id, { line: event.interrupted ? "Turn stopped" : event.failed ? "Turn failed" : "Waiting for you" });
-      } else if (event.type === "session" || event.type === "text" || event.type === "turn-start" || event.type === "consumed") {
-        // the receipt and prose are for the chat window only
-      } else if (event.reason === "failed") taskStatus.finish(id, "failed", event.error ?? "Session died");
-      else taskStatus.finish(id, "done", event.reason === "stopped" ? "Session ended" : "Session ended on its own", false);
+      applyLiveJob(taskStatus, event);
       push(event.mountId, "live", event);
     },
   });
-  // Synchronous on purpose (see delegate-tasks.ts's interruptAll): no preventDefault-then-requeue.
-  deps.onQuit(() => {
+  // Every child process tree the host spawned, reaped by a normal quit and by the app's update
+  // relaunch (which skips before-quit). Synchronous on purpose (see delegate-tasks.ts's
+  // interruptAll): no preventDefault-then-requeue.
+  const killChildren = (): void => {
     delegateTasks.interruptAll();
     // Live agent sessions run permissions-bypassed in their own process groups: SIGKILL every
     // tree now (no outbox notice — the next boot's sweepDeadRuns clears their records silently).
@@ -289,7 +266,8 @@ export async function createHost(deps: HostDeps) {
     // 5s escalation can't fire after exit.
     killAllDelegates();
     killAllCommands();
-  });
+  };
+  deps.onQuit(killChildren);
 
   // --- Routines: cron-scheduled multi-step automations (see .memory/project-routines.md). ---
   const routinesPath = routinesDir(dir);
@@ -650,12 +628,13 @@ export async function createHost(deps: HostDeps) {
     onChatTurn: (mountId) => {
       const id = `chat:${randomUUID()}`;
       chatTurnIds.set(mountId, id);
-      taskStatus.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running" });
+      taskStatus.upsert(id, { kind: "chat", name: "Chat", line: "Thinking…", startedAt: Date.now(), state: "running", mountId });
       return (error) => {
         if (chatTurnIds.get(mountId) === id) chatTurnIds.delete(mountId);
         // The reply is already in the chat window — a done bubble would only echo it.
         taskStatus.dismiss(id);
-        if (error) taskStatus.error("chat:error", { kind: "chat", name: "Chat", line: error, detail: error });
+        // Per chat, so its click opens the chat that failed; repeats there still count up one bubble.
+        if (error) taskStatus.error(`chat:error:${mountId}`, { kind: "chat", name: "Chat", line: error, detail: error, mountId });
       };
     },
   });
@@ -863,6 +842,7 @@ export async function createHost(deps: HostDeps) {
     attachments,
     schedulerLease,
     bots,
+    killChildren,
     coreUpdate: {
       close: () => { updating = true; },
       open: () => { updating = false; },

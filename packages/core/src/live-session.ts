@@ -300,6 +300,8 @@ export function startLiveSession(
           settle(err instanceof Error ? err : new Error(String(err)));
           return true;
         }
+        // A lazy start's first turn has no earlier `result` to relight from (afterResult): report it here.
+        if (!stopping) cbs.onTurnStart?.();
       }
       resetIdle();
       return true;

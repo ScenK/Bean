@@ -59,7 +59,25 @@ process.stdin.on("data", (d) => {
       const text = m.args[0].message;
       if (text === "drop") process.exit(1);
       if (text === "takeover") { send({ type: "revoked" }); process.exit(0); }
-      send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } });
+      // #1440: a failed turn's reply carries its error.
+      if (text === "fail") {
+        send({ type: "result", id: m.id, ok: true, value: { reply: "", error: "The model refused." } });
+        // The delegate "work" started is done: nothing left for a quit's Keep/Stop card.
+        send({ type: "push", mountId: m.args[1], seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "done", result: "ok", mountId: m.args[1] } });
+        continue;
+      }
+      // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
+      // on the core — a live session (one turn, then waiting) and a delegate.
+      if (text !== "work") { send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } }); continue; }
+      setTimeout(() => {
+        send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } });
+        const mountId = m.args[1];
+        const live = (type, extra) => send({ type: "push", mountId, seq: ++pushSeq, kind: "live", payload: { sessionId: "s1", agent: "claude", mountId, seq: pushSeq, type, ...extra } });
+        live("started", { projectPath: "/srv/secret/app", handedOver: 0 });
+        send({ type: "push", mountId, seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "started", projectPath: "/srv/api", instruction: "the secret instruction", mountId,
+          continued: { projectPath: "/srv/api", instruction: "the secret instruction", composedPrompt: "the secret instruction" } } });
+        setTimeout(() => live("turn", { result: "ok" }), 200);
+      }, 1_500);
       continue;
     }
     if (m.op === "chatThreadGet" && m.args[0] === "home") {
@@ -243,7 +261,10 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
 // #812: a Linux core — no terminal pane, no system controls or Terminal/Editor apps in Settings, and a
 // Settings save is a patch that never carries (so never clears) the API key.
 // #876: the Skills list loads though the core has no proposals op.
-test("remote core: capability-gated chat and key-preserving Settings", async () => {
+// #1440: the core's live session and delegate show as avatar bubbles (with the agent badge); a tucked
+// chat comes back on its bubble's click, on that chat; a failed turn's bubble dismisses locally; a
+// takeover clears the work bubbles without a dialog.
+test("remote core: capability-gated chat, key-preserving Settings, work bubbles", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "bean-e2e-home-"));
   const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
   const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
@@ -300,6 +321,68 @@ test("remote core: capability-gated chat and key-preserving Settings", async () 
     expect(saves).toHaveLength(1);
     expect(saves[0]!.args[0]).toMatchObject({ model: "gpt-remote" });
     for (const k of ["openaiApiKey", "terminalApp", "editorApp", "systemControls"]) expect(saves[0]!.args[0]).not.toHaveProperty(k);
+
+    // #1440: work on the core in a task chat → its bubbles on the avatar.
+    const chatVisible = (): Promise<boolean | undefined> => app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))?.isVisible());
+    await chat.bringToFront();
+    await startTaskChat(chat);
+    const shown = chat.locator(".bean-chat:not([hidden])");
+    await shown.locator(".bean-input--composer").fill("work");
+    await shown.locator(".bean-send").click();
+    await expect(avatar.locator('.bean-bubble[data-id^="chat:"]')).toContainText("Thinking…");
+    await expect(shown.locator(".bean-bubble--bean")).toContainText("remote echo: work");
+    await expect(avatar.locator('.bean-bubble[data-id^="chat:"]')).toHaveCount(0);
+    const liveBubble = avatar.locator('.bean-bubble[data-id="live:s1"]');
+    await expect(liveBubble).toContainText("Claude Code · app");
+    await expect(liveBubble.locator(".bean-bubble-line")).toHaveText("Waiting for you");
+    await expect(avatar.locator(".bean-orb-badge")).toBeVisible();
+    await expect(avatar.locator('.bean-bubble[data-id="t1"]')).toContainText("api");
+    await expect(avatar.locator(".bean-bubble-stack")).not.toContainText("secret");
+    // Back on Home: the close tucks the window (the task chat's delegate runs, #1439), and the bubble
+    // brings it back on the task chat.
+    await chat.locator(".bean-chat-sidebar-home").click();
+    await expect(chat.locator(".bean-chat-sidebar-home")).toHaveClass(/bean-chat-sidebar-home--active/);
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close(); });
+    await expect.poll(chatVisible).toBe(false);
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await liveBubble.click();
+    await expect.poll(chatVisible).toBe(true);
+    await expect(chat.locator(".bean-chat-sidebar-home")).not.toHaveClass(/bean-chat-sidebar-home--active/);
+    await expect(shown.locator(".bean-bubble--bean").first()).toContainText("remote echo: work");
+    // A failed turn: a sticky bubble on that chat; its click clears it here, nothing sent to the core.
+    await shown.locator(".bean-input--composer").fill("fail");
+    await shown.locator(".bean-send").click();
+    const failed = avatar.locator('.bean-bubble[data-id^="chat:error:"]');
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave"); // the stack holds while hovered
+    await expect(failed).toContainText("Failed — details in the chat"); // the error text stays in the chat
+    await failed.click();
+    await expect(failed).toHaveCount(0);
+    // Another machine takes over: the work bubbles go, no dialog.
+    await shown.locator(".bean-input--composer").fill("takeover");
+    await shown.locator(".bean-send").click();
+    await expect(chat.locator(".bean-core-bar")).toContainText("Another machine took over this core.");
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await expect(avatar.locator(".bean-bubble")).toHaveCount(0);
+    await expect(avatar.locator(".bean-orb-badge")).toBeHidden();
+    // Taken back, work again, then a reconnect finds another machine busy on the core: the bubbles go too.
+    await chat.locator(".bean-core-bar").getByRole("button", { name: "Take back" }).click();
+    await expect(chat.locator(".bean-core-bar")).toBeHidden();
+    await shown.locator(".bean-input--composer").fill("work");
+    await shown.locator(".bean-send").click();
+    await expect(shown.locator(".bean-bubble--bean").last()).toContainText("remote echo: work");
+    await shown.locator(".bean-input--composer").fill("fail"); // ends the delegate: a quit then has no Keep/Stop card
+    await shown.locator(".bean-send").click();
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await expect(liveBubble).toBeVisible();
+    await writeFile(`${log}.core`, JSON.stringify({ other: { generation: 9, working: true, idleS: 5 } }));
+    await shown.locator(".bean-input--composer").fill("drop");
+    await shown.locator(".bean-send").click();
+    await expect(chat.locator(".bean-core-bar")).toContainText("Another machine has work running on this core", { timeout: 10_000 });
+    await avatar.locator(".bean-bubble-stack").dispatchEvent("pointerleave");
+    await expect(avatar.locator(".bean-bubble")).toHaveCount(0);
+    await expect(avatar.locator(".bean-orb-badge")).toBeHidden();
+    expect((await readFile(`${log}.calls`, "utf8")).includes("dismissTask")).toBe(false);
   } finally {
     await app.close().catch(() => {});
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { IPC, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult } from "./channels.js";
+import { IPC, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
@@ -148,7 +148,8 @@ contextBridge.exposeInMainWorld("bean", {
   coreTakeOver: (): void => ipcRenderer.send(IPC.coreTakeOver),
   coreUpdateStatus: (): Promise<CoreUpdateStatus> => ipcRenderer.invoke(IPC.coreUpdateStatus),
   coreUpdateApply: (force: boolean): Promise<RemoteUpdateResult> => ipcRenderer.invoke(IPC.coreUpdateApply, force),
-  chatCloseKept: (): void => ipcRenderer.send(IPC.chatCloseKept),
+  chatCloseKept: (requestId: number): void => ipcRenderer.send(IPC.chatCloseKept, requestId),
+  chatCloseStopping: (requestId: number): void => ipcRenderer.send(IPC.chatCloseStopping, requestId),
   listNotes: (opts?: { includeArchived?: boolean }): Promise<Note[]> => ipcRenderer.invoke(IPC.listNotes, opts),
   saveNote: (draft: NoteDraft, images?: ImageAttachment[]): Promise<string> => ipcRenderer.invoke(IPC.saveNote, draft, images),
   saveNoteImage: (bytes: Uint8Array): Promise<string> => ipcRenderer.invoke(IPC.saveNoteImage, bytes),
@@ -235,8 +236,11 @@ contextBridge.exposeInMainWorld("bean", {
   getLastDream: (): Promise<DreamDigest | undefined> => ipcRenderer.invoke(IPC.getLastDream),
   undoLastDream: (): Promise<{ restored: number; skipped: number }> => ipcRenderer.invoke(IPC.undoLastDream),
   dreamDetails: (): Promise<{ before: string[]; after?: string }[]> => ipcRenderer.invoke(IPC.dreamDetails),
-  onReviewBeforeClose: (cb: (quit: boolean) => void) => ipcRenderer.on(IPC.reviewBeforeClose, (_e, quit) => cb(quit === true)),
-  allowChatClose: (): void => ipcRenderer.send(IPC.allowChatClose),
+  onReviewBeforeClose: (cb: (req: ChatCloseRequest) => void) => ipcRenderer.on(IPC.reviewBeforeClose, (_e, req: ChatCloseRequest) => cb(req)),
+  allowChatClose: (requestId: number): void => ipcRenderer.send(IPC.allowChatClose, requestId),
+  hideChat: (requestId: number): void => ipcRenderer.send(IPC.hideChat, requestId),
+  claimChatClose: (requestId: number): Promise<boolean> => ipcRenderer.invoke(IPC.claimChatClose, requestId),
+  showChatForReview: (requestId: number): void => ipcRenderer.send(IPC.showChatForReview, requestId),
   chatopsStatus: (): Promise<Record<ChatopsBot, ChatopsState>> => ipcRenderer.invoke(IPC.chatopsStatus),
   destinationsList: (): Promise<DestinationView[]> => ipcRenderer.invoke(IPC.destinationsList),
   destinationsName: (surface: string, conversationId: string, alias: string): Promise<AliasResult> =>

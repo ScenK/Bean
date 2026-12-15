@@ -112,6 +112,7 @@ export function ChatPanel({
   onToggleTerminal,
   onTerminalOpen,
   onShells,
+  onShellStarting,
   terminalShortcut,
   items,
   busy,
@@ -212,6 +213,8 @@ export function ChatPanel({
   onToggleTerminal: () => void;
   onTerminalOpen: (open: boolean) => void;
   onShells: (count: number) => void;
+  /** A terminal tab's shell started (+1) or finished starting (-1). */
+  onShellStarting?: (delta: number) => void;
   terminalShortcut: { current: ((s: TabShortcut) => void) | null };
   items: ChatItem[];
   busy: boolean;
@@ -1517,6 +1520,7 @@ export function ChatPanel({
         projects={projects}
         onOpenChange={onTerminalOpen}
         onShells={onShells}
+        onStarting={onShellStarting}
         shortcutRef={terminalShortcut}
       /> : null}
       {preview ? <ImagePreview image={preview} onClose={() => setPreview(null)} /> : null}

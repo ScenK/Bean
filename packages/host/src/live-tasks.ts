@@ -6,6 +6,7 @@ import {
 } from "@bean/core";
 import type { CliModels, CliName, LiveCli, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, ResumableRun } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
+import { LIVE_AGENT_NAMES } from "./task-status.js";
 
 // Desktop live agent sessions: Claude Code / Codex / opencode streaming into the chat window.
 // The desktop sibling of chatops' LiveSessionRegistry, without its Discord-shaped parts
@@ -18,7 +19,8 @@ export interface LiveReceipt { sessionId: string; agent: LiveCli; label: string 
  * Bean's own id for the session; the CLI's id travels only in the `session` receipt. `mountId` = the
  * chat that owns it, so the window routes it there even while that chat is hidden. */
 export type LiveEvent = { sessionId: string; agent: LiveCli; mountId: string; seq: number } & (
-  | { type: "started"; projectPath: string; handedOver: number }
+  // `waiting` = a lazy resume (no opening turn): the agent waits on the user's first send.
+  | { type: "started"; projectPath: string; handedOver: number; waiting?: true }
   | { type: "output"; line: string }
   // One completed agent message's prose — shown in the bubble; `output` is only its tool steps.
   | { type: "text"; text: string }
@@ -88,8 +90,6 @@ export const LIVE_CAP_REACHED = `${LIVE_SESSION_CAP} live agent sessions are alr
 /** A session's owner: one chat (mount) in one chat window. */
 /** A chat: the client (window) it runs in plus its mount id (push.ts). */
 export interface LiveOwner { clientId: ClientId; mountId: string }
-
-export const LIVE_AGENT_NAMES: Record<LiveCli, string> = { claude: "Claude Code", codex: "Codex", opencode: "opencode", agy: "Antigravity" };
 
 /** The opening turn: the recent chat as quoted, non-authoritative context, then the ask. Bean's
  * memories and persona never go in — only what the user already sees in the transcript.
@@ -286,7 +286,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     recordRun(deps.dir, sessionId, projectPath, process.pid);
     const known = mountProjects.get(s.mountId);
     mountProjects.set(s.mountId, known === undefined || known === projectPath ? projectPath : null);
-    emit(sessionId, s, { type: "started", projectPath, handedOver });
+    emit(sessionId, s, { type: "started", projectPath, handedOver, ...(prompt === "" ? { waiting: true as const } : {}) });
     const wire = resolveWireModel(deps.cliModels(), agent, s.model, s.effort);
     try {
       s.handle = engine(

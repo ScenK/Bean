@@ -17,5 +17,7 @@ keep-the-draft rule; agent mode is unchanged.
   Stop that loses the race to a finished reply counts as a Stop; toggling Off the record hands
   queued messages back (they were typed under the other setting); a sent one keeps its bubble's id.
 - `/` commands and agent switches mid-turn are not queued: the draft stays with a hint keyed to the
-  running turn's stop key (derived, no reset effect). Window close and an incognito leave ask while
-  anything is queued (`ChatTasks.queued`); `closeOut`/`stopTasks` drop the queue before any await.
+  running turn's stop key (derived, no reset effect). Cmd+W hides the window while anything is queued
+  (`shouldTuck` via `hasWork`, #1439) and its save never drops the queue; a reviewed close (core switch,
+  remote quit) and an incognito leave ask (`ChatTasks.queued`). `stopTasks` and a real close
+  (`closeOut(true)`) drop the queue before any await.

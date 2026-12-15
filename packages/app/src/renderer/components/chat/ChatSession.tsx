@@ -345,8 +345,15 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save and close-time memory. */
-  closeOut: () => Promise<void>;
+  /** Window close: the final save. `dropQueued` = closing for real: messages still queued are dropped. */
+  closeOut: (dropQueued?: boolean) => Promise<void>;
+  /** What's on screen is what the last landed write holds (or there's nothing to write). */
+  saved: () => boolean;
+  /** Close-time memory, once main has committed to the close (after `closeOut`). */
+  remember: () => void;
+  /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
+   * record), a card waiting on you, or a terminal still starting. */
+  shouldTuck: () => boolean;
   /** A switch elsewhere: a hidden chat with nothing running evicts itself (onEvicted). */
   sweep: () => void;
   /** Control+` while this chat is shown: fold/unfold its terminal pane. */
@@ -488,6 +495,8 @@ export function ChatSession({
   // An off-the-record chat has no thread: its sprout runs name this one, known only to main's memory.
   const offRecordThreadRef = useRef(crypto.randomUUID());
   const savedRef = useRef<string | undefined>(undefined);
+  // The last snapshot whose write landed (savedRef runs ahead of it while a write is in flight).
+  const landedRef = useRef<string | undefined>(undefined);
   // The conversation the last landed save held (conversationKeys): a save adding to it touches the thread.
   const savedKeysRef = useRef(new Set<string>());
   // The thread has a sidebar row to come back through: restored, or a save of it landed (#1402).
@@ -587,6 +596,9 @@ export function ChatSession({
   // How many of its tabs hold a running shell (idle or busy) — any keeps a hidden chat mounted.
   const shellRef = useRef(0);
   const onShells = (count: number): void => { shellRef.current = count; onTerminal(count > 0); };
+  // Terminal tabs whose shell is still starting (not yet counted in shellRef).
+  const startingShellsRef = useRef(0);
+  const onShellStarting = (delta: number): void => { startingShellsRef.current += delta; };
   // The pane's tab-shortcut handler (Cmd+T / Cmd+1…4 / Cmd+Shift+[ ]), set by TerminalPane.
   const terminalShortcutRef = useRef<((s: TabShortcut) => void) | null>(null);
   // A discarding leave is awaiting main's terminal check: a second pick meanwhile is ignored.
@@ -717,6 +729,7 @@ export function ChatSession({
       .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}),
         touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
+        landedRef.current = snap;
         if (ack) { savedKeysRef.current = keys; rowRef.current = true; }
         for (const id of drained) undrainedRef.current.delete(id);
         if (ack && turns) ackKeys(turns.map((x) => x.key));
@@ -883,7 +896,7 @@ export function ChatSession({
       // never writes; restoredPdf skips the ask once a later save has kept it.
       const pdfName = restoredPdf(restored);
       itemsRef.current = [...restored, ...(pdfName ? [{ kind: "status", id: newId(), tone: "info", text: pdfAskAgain(pdfName) } satisfies ChatItem] : []), ...itemsRef.current];
-      savedRef.current = snapshot();
+      savedRef.current = landedRef.current = snapshot();
       savedKeysRef.current = conversationKeys(normalizeForSave(itemsRef.current));
       rowRef.current = true;
       // A receipt that missed this chat (it was switched away mid-capture) comes back live, Undo
@@ -2128,12 +2141,14 @@ export function ChatSession({
   const awaiting = hasPendingCard(items);
   useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
-  // Window close: write the thread one last time (main re-checks the incognito latch), hand off memory.
-  const closeOut = async (): Promise<void> => {
-    setTypedQueue([]); // closing drops what's queued (the close card said so) — before any await
+  // Window close: write the thread one last time (main re-checks the incognito latch); its memory
+  // follows once the close is committed (ChatWindow's finish). The second write picks up anything that
+  // arrived during the first; whether it all landed is `saved()`, checked right before the close.
+  const closeOut = async (dropQueued = false): Promise<void> => {
+    // Before any await. A Cmd+W save never drops: one queued meanwhile hides the window instead (shouldTuck).
+    if (dropQueued) setTypedQueue([]);
     await continuingRef.current;
-    await saveThread();
-    rememberNow();
+    if (await saveThread()) await saveThread();
   };
 
   // The final save must land (otherwise this chat stays, with an error row when shown), then memory,
@@ -2291,6 +2306,9 @@ export function ChatSession({
     tasks,
     stopTasks,
     closeOut,
+    saved: () => !threadRef.current || unsavableRef.current || snapshot() === landedRef.current,
+    remember: rememberNow,
+    shouldTuck: () => hasWork() || hasDraft() || hasPendingCard(itemsRef.current) || startingShellsRef.current > 0,
     sweep,
     toggleTerminal,
     terminalShortcut: (sc) => terminalShortcutRef.current?.(sc),
@@ -2386,6 +2404,7 @@ export function ChatSession({
         onToggleTerminal={toggleTerminal}
         onTerminalOpen={setTerminalOpen}
         onShells={onShells}
+        onShellStarting={onShellStarting}
         terminalShortcut={terminalShortcutRef}
         items={typedQueue.length ? [...shownItems, ...typedQueue.flatMap((m) => m.unsent
           ? [queuedRow(m, false), { kind: "status" as const, id: `${m.id}:unsent`, tone: "error" as const, text: "Not sent — its images or reply didn't fit beside your draft. It comes back to the composer once you send that draft." }]

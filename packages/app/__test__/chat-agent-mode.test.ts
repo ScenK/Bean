@@ -386,6 +386,7 @@ describe("ChatWindow agent mode", () => {
       delegateStart: vi.fn(async () => "task1"),
       rememberOnClose: vi.fn(),
       allowChatClose: vi.fn(),
+      claimChatClose: vi.fn(async () => true),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
       get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (a: unknown) => void) => { listeners[k] = cb; } : async () => undefined),
@@ -520,7 +521,7 @@ describe("ChatWindow agent mode", () => {
     expect(last).toMatchObject({ message: "what did claude do?", source: "typed" });
     expect(last.history.some((t) => t.role === "assistant" && t.content === "[Claude Code] Fixed X in x.ts")).toBe(true);
 
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     const transcript = bean.rememberOnClose!.mock.calls[0]![0] as ChatTurn[];
     // What the user typed to the agent is citable; the agent's final is context only.
@@ -538,7 +539,7 @@ describe("ChatWindow agent mode", () => {
     await send("remember that I live in Seattle");
     bean.chat!.mockResolvedValueOnce({ reply: "Forgotten.", model: "m", forgotten: [x] });
     await send("forget that");
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.rememberOnClose).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ rejected: ["Lives in Seattle"] }));
   });
@@ -565,7 +566,7 @@ describe("ChatWindow agent mode", () => {
     expect(rows()[0]!.textContent).toBe("🧠 Restored — Lives in Seattle");
 
     // Restored → close catch-up may cite it again; the still-forgotten fact stays rejected.
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.rememberOnClose).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ rejected: ["Uses zed"] }));
   });
@@ -670,7 +671,7 @@ describe("ChatWindow agent mode", () => {
     await flush();
     await send("/claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.allowChatClose).not.toHaveBeenCalled();
     expect(root.textContent).toContain("Claude Code is still running");
@@ -679,13 +680,232 @@ describe("ChatWindow agent mode", () => {
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
   });
 
+  // #1439: Cmd+W (`tuck`) hides the window — no card — while anything would be lost or stopped.
+  describe("Cmd+W (tuck)", () => {
+    const tuck = async (requestId = 1): Promise<void> => {
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "tuck", requestId }); });
+      await flush();
+    };
+    const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+
+    it("mid-session hides the window: no card, the session keeps running", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("/claude go");
+      await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+      await tuck(4);
+      expect(bean.hideChat).toHaveBeenCalledWith(4);
+      expect(root.textContent).not.toContain("Claude Code is still running");
+      expect(bean.liveStop).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("an idle chat saves, remembers and closes", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(2);
+      expect(bean.hideChat).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+
+    it("an unsent draft in a fresh chat or a card still waiting on you hides it", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      composer().value = "half a thought";
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenLastCalledWith(1);
+
+      composer().value = "";
+      // Unsaved (this harness's saves don't ack): the pending card alone holds it.
+      bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+      await send("audit");
+      await tuck(2);
+      expect(bean.hideChat).toHaveBeenLastCalledWith(2);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+    });
+
+    it("work that lands during the close-time save hides it after all", async () => {
+      bean.hideChat = vi.fn();
+      const saves: Array<() => void> = [];
+      bean.chatThreadSave = vi.fn(() => new Promise((r) => { saves.push(() => r(undefined)); }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled(); // waiting on the save
+      composer().value = "one more thing";
+      await act(async () => { for (const r of saves.splice(0)) r(); });
+      await flush();
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("a failed close-time save hides it instead of closing on unsaved history", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      bean.chatThreadSave = vi.fn(async () => { throw new Error("disk full"); });
+      composer().value = "";
+      await send("one more");
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("the chat is inert while main answers the close; a declined close gives it back", async () => {
+      bean.hideChat = vi.fn();
+      let answer: (ok: boolean) => void = () => {};
+      bean.claimChatClose = vi.fn(() => new Promise<boolean>((r) => { answer = r; }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      expect(bean.claimChatClose).toHaveBeenCalledWith(1);
+      const inert = (): boolean => [...root.querySelectorAll<HTMLElement>("*")].some((el) => el.inert && el.contains(composer()));
+      expect(inert()).toBe(true);
+      await act(async () => { answer(false); });
+      await flush();
+      expect(inert()).toBe(false);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+    });
+
+    it("a tuck main called off (the window re-summoned) sends no close-time memory and no close", async () => {
+      bean.hideChat = vi.fn();
+      bean.claimChatClose = vi.fn(async () => false);
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      expect(bean.claimChatClose).toHaveBeenCalledWith(1);
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.hideChat).not.toHaveBeenCalled();
+    });
+
+    it("an off-the-record chat's unsent draft hides it too", async () => {
+      bean.hideChat = vi.fn();
+      bean.setChatIncognito = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await click("Off the record");
+      composer().value = "keep this between us";
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+    });
+
+    it("a tuck superseded mid-save by a review never answers; the review's close does", async () => {
+      bean.hideChat = vi.fn();
+      const saves: Array<() => void> = [];
+      bean.chatThreadSave = vi.fn(() => new Promise((r) => { saves.push(() => r(undefined)); }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 2 }); });
+      await flush();
+      await act(async () => { for (const r of saves.splice(0)) r(); });
+      await flush();
+      expect(bean.hideChat).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+  });
+
+  it("Stop & close keeps the card up, both actions off, until the work stops; a stop a newer close superseded never answers it", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.chatCloseStopping = vi.fn();
+    bean.delegateCancel = vi.fn();
+    let started: (id: string) => void = () => {};
+    bean.delegateStart = vi.fn(() => new Promise((r) => { started = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("audit");
+    await click("Delegate"); // its start hangs: the stop waits on it
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
+    await flush();
+    await click("Stop & close");
+    expect(bean.chatCloseStopping).toHaveBeenCalledWith(5); // before the hung stop: a remote quit stops waiting on the card (#1440)
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>(".bean-memory-review button")];
+    expect(buttons.map((b) => [b.textContent, b.disabled])).toEqual([["Keep working", true], ["Stopping…", true]]);
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 6 }); });
+    await flush();
+    await act(async () => { started("task1"); });
+    await flush();
+    expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+    expect(bean.allowChatClose).toHaveBeenCalledWith(6);
+  });
+
+  it("while Stop & close stops and saves, the chat under the card is inert, keys are swallowed, and the card stays until main approves", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.delegateCancel = vi.fn();
+    let started: (id: string) => void = () => {};
+    bean.delegateStart = vi.fn(() => new Promise((r) => { started = r; }));
+    let claimed: (ok: boolean) => void = () => {};
+    bean.claimChatClose = vi.fn(() => new Promise<boolean>((r) => { claimed = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("audit");
+    await click("Delegate");
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
+    await flush();
+    await click("Stop & close");
+    const composers = (): number => root.querySelectorAll("textarea.bean-input--composer").length;
+    const before = composers();
+    const n = new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true });
+    await act(async () => { document.body.dispatchEvent(n); });
+    await flush();
+    expect(n.defaultPrevented).toBe(true);
+    expect(composers()).toBe(before);
+    const chatWindow = root.querySelector(".bean-chat-window")!;
+    const under = [...chatWindow.children].filter((el) => !el.classList.contains("bean-memory-review")) as HTMLElement[];
+    expect(under.every((el) => el.inert)).toBe(true);
+    await act(async () => { started("task1"); });
+    await flush();
+    expect(bean.claimChatClose).toHaveBeenCalledWith(5);
+    expect(root.textContent).toContain("Stopping…"); // saved, awaiting main's approval: still covered
+    await act(async () => { claimed(true); });
+    await flush();
+    expect(bean.allowChatClose).toHaveBeenCalledWith(5);
+    expect(root.querySelector(".bean-memory-review")).toBeNull();
+    expect(under.every((el) => el.inert)).toBe(true); // committed: inert until the window goes
+  });
+
+  it("a core switch (review) of a hidden busy chat shows it for the card; Keep working answers that request", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.chatCloseKept = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("/claude go");
+    await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
+    await flush();
+    expect(bean.showChatForReview).toHaveBeenCalledWith(5);
+    expect(root.textContent).toContain("Claude Code is still running");
+    await click("Keep working");
+    expect(bean.chatCloseKept).toHaveBeenCalledWith(5);
+    expect(bean.allowChatClose).not.toHaveBeenCalled();
+  });
+
   it("a local-core quit closes mid-session without the card and still sends the agent turns to memory (#862)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("/claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     await send("my staging db is pg-7");
-    await act(async () => { listeners.onReviewBeforeClose!(true); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 1 }); });
     await flush();
     expect(root.textContent).not.toContain("Claude Code is still running");
     const transcript = bean.rememberOnClose!.mock.calls[0]![0] as ChatTurn[];
@@ -926,14 +1146,21 @@ describe("ChatWindow agent mode", () => {
     expect(chatCalls().at(-1)).toMatchObject({ message: "queued off the record", incognito: true, turnId: bubbleId });
   });
 
-  it("queued: closing the window with a message queued asks first", async () => {
+  it("queued: Cmd+W with a message queued hides the window and keeps it; a reviewed close asks first", async () => {
+    bean.hideChat = vi.fn();
+    bean.showChatForReview = vi.fn();
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     hold();
     await send("first");
     await send("queued");
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "tuck", requestId: 1 }); });
     await flush();
+    expect(bean.hideChat).toHaveBeenCalledWith(1);
+    expect(waiting()).toHaveLength(1);
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 2 }); });
+    await flush();
+    expect(bean.showChatForReview).toHaveBeenCalledWith(2);
     expect(root.textContent).toContain("A message you queued hasn't been sent yet — closing drops it.");
     expect(bean.allowChatClose).not.toHaveBeenCalled();
     await click("Close anyway");
