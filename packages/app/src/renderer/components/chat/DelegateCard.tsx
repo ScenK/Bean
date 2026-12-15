@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import type { ChatItem } from "../../shared/chat-types.js";
+import { CardRow } from "./CardBubble.js";
 import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { AgentAvatar } from "../../shared/AgentAvatar.js";
@@ -204,12 +205,7 @@ export function DelegateCard({
 
   // The card sits in a chat row behind the CLI's avatar, like an agent's reply bubble.
   const agent = (pending ? cli : item.proposal.cli) ?? "bean";
-  const row = (card: JSX.Element) => (
-    <div class="bean-chat-row bean-delegate-row">
-      <span class="bean-chat-row-avatar"><AgentAvatar agent={agent} /></span>
-      <div class="bean-chat-stack">{card}</div>
-    </div>
-  );
+  const row = (card: JSX.Element) => <CardRow agent={agent}>{card}</CardRow>;
 
   // A follow-up resumed with no card (the user's, or Bean's own): what it was asked, how long, Stop — nothing to confirm.
   if (item.continued) {

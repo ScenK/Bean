@@ -40,7 +40,8 @@ test("sprout draft card: a commitment shows when it stops; Save writes it on wit
 
     await card.getByRole("button", { name: "Save" }).click();
     await expect(chat.locator(".bean-status").last()).toContainText('Saved sprout "album-watch" — it\'s on.');
-    await expect(card.getByRole("button", { name: "Saved" })).toBeDisabled();
+    await expect(card.getByRole("status")).toHaveText("Saved");
+    await expect(card.getByRole("button")).toHaveCount(0);
 
     const saved = JSON.parse(await readFile(join(beanDir, "routines", "album-watch.json"), "utf8")) as Record<string, unknown>;
     expect(saved).toMatchObject({ enabled: true, description: draft.description, feedBrain: true, sinks: {} });

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { cardHead, cardStatus } from "./CardBubble.js";
 import type { ChatopsSurface, SendCard as SendProposal } from "@bean/core";
 
 const PLATFORM: Record<ChatopsSurface, string> = { discord: "Discord", teams: "Teams" };
@@ -31,10 +32,13 @@ export function SendCard({
     .filter((g) => g.options.length > 0);
   return (
     <div class="bean-card bean-send-card">
-      <div class="bean-card-chips">
-        <span class="bean-chip">Send a message</span>
-      </div>
-      <label class="bean-send-pick">
+      {cardHead(
+        "Send a message",
+        `to "${card.destination}"`,
+        open ? null : state === "sending" ? cardStatus("Sending", "running")
+          : cardStatus(state === "sent" ? "Queued" : state === "dismissed" ? "Cancelled" : "Expired", state === "sent" ? "done" : "idle"),
+      )}
+      {open ? <label class="bean-send-pick">
         <span class="bean-offer-ask">{`To "${card.destination}"`}</span>
         <select
           class="bean-send-select"
@@ -50,7 +54,7 @@ export function SendCard({
             </optgroup>
           ))}
         </select>
-      </label>
+      </label> : null}
       {chosen && (
         <div class="bean-send-target">
           <strong>{chosen.label}</strong>
@@ -58,19 +62,19 @@ export function SendCard({
         </div>
       )}
       <div class="bean-card-prompt bean-send-body">{card.body}</div>
-      <div class="bean-offer-ask">Posts as Bean</div>
-      {chosen && botOn[chosen.surface] === false && (
-        <div class="bean-offer-ask" role="note">{`The ${PLATFORM[chosen.surface]} bot is off — this posts when it starts.`}</div>
-      )}
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={!open || !chosen} onClick={() => onSend(pick)}>
-          {state === "sending" ? "Sending…" : state === "sent" ? "Queued" : "Send"}
-        </button>
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={!open} onClick={onDismiss}>
-          {state === "dismissed" ? "Cancelled" : state === "expired" ? "Expired" : "Cancel"}
-        </button>
-      </div>
-      <div class="bean-offer-ask bean-send-footer">Missing one? Name it in Settings → ChatOps.</div>
+      {open ? (
+        <>
+          <div class="bean-offer-ask">Posts as Bean</div>
+          {chosen && botOn[chosen.surface] === false && (
+            <div class="bean-offer-ask" role="note">{`The ${PLATFORM[chosen.surface]} bot is off — this posts when it starts.`}</div>
+          )}
+          <div class="bean-card-actions">
+            <button type="button" class="bean-btn" disabled={!chosen} onClick={() => onSend(pick)}>Send</button>
+            <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
+          </div>
+          <div class="bean-offer-ask bean-send-footer">Missing one? Name it in Settings → ChatOps.</div>
+        </>
+      ) : null}
     </div>
   );
 }

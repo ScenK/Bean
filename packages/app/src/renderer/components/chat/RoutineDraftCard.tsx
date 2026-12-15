@@ -1,4 +1,5 @@
 import type { RoutineDraftCard as RoutineDraft } from "@bean/core";
+import { cardHead, cardStatus } from "./CardBubble.js";
 
 export type RoutineDraftState = "pending" | "sending" | "saved" | "dismissed" | "expired";
 
@@ -33,10 +34,12 @@ export function RoutineDraftCard({
   ];
   return (
     <div class="bean-card bean-routine-draft">
-      <div class="bean-card-chips">
-        <span class="bean-chip">Sprout</span>
-        <span class="bean-chip">{card.name}</span>
-      </div>
+      {cardHead(
+        `Sprout "${card.name}"`,
+        "draft",
+        open ? null : state === "sending" ? cardStatus("Saving", "running")
+          : cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Cancelled" : "Expired", state === "saved" ? "done" : "idle"),
+      )}
       {replace && <div class="bean-offer-ask" role="note">{replace}</div>}
       {card.problem
         ? <div class="bean-offer-ask" role="alert">{`Can't save: ${card.problem}`}</div>
@@ -50,14 +53,12 @@ export function RoutineDraftCard({
             ))}
           </dl>
         )}
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={!open || card.problem !== undefined} onClick={onSave}>
-          {state === "sending" ? "Saving…" : state === "saved" ? "Saved" : "Save"}
-        </button>
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={!open} onClick={onDismiss}>
-          {state === "dismissed" ? "Cancelled" : state === "expired" ? "Expired" : "Cancel"}
-        </button>
-      </div>
+      {open ? (
+        <div class="bean-card-actions">
+          <button type="button" class="bean-btn" disabled={card.problem !== undefined} onClick={onSave}>Save</button>
+          <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
+        </div>
+      ) : null}
     </div>
   );
 }

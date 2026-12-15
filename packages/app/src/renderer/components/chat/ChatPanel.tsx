@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren, type RefObject } from "preact";
 import { ProposalCard } from "../../shared/ProposalCard.js";
+import { CardRow } from "./CardBubble.js";
 import { Markdown } from "../../shared/Markdown.js";
 import { ImageRow } from "./ImageRow.js";
 import { NoteCard } from "./NoteCard.js";
@@ -1143,90 +1144,98 @@ export function ChatPanel({
           }
           if (it.kind === "note") {
             return (
-              <NoteCard
-                key={it.id}
-                note={it.note}
-                state={it.state}
-                linkedVersion={it.note.slug !== undefined && it.note.slug === linkedNote?.slug ? linkedNote.version : undefined}
-                images={it.images}
-                onSave={(edited, asNew, images) => onNoteSave(it.id, edited, asNew, images)}
-                onDismiss={() => onNoteDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <NoteCard
+                  note={it.note}
+                  state={it.state}
+                  linkedVersion={it.note.slug !== undefined && it.note.slug === linkedNote?.slug ? linkedNote.version : undefined}
+                  images={it.images}
+                  onSave={(edited, asNew, images) => onNoteSave(it.id, edited, asNew, images)}
+                  onDismiss={() => onNoteDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "skill") {
             return (
-              <SkillCard
-                key={it.id}
-                skill={it.skill}
-                skills={skills}
-                state={it.state}
-                onSave={(edited) => onSkillSave(it.id, edited)}
-                onDismiss={() => onSkillDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <SkillCard
+                  skill={it.skill}
+                  skills={skills}
+                  state={it.state}
+                  onSave={(edited) => onSkillSave(it.id, edited)}
+                  onDismiss={() => onSkillDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "todo") {
             return (
-              <TodoCard
-                key={it.id}
-                todo={it.todo}
-                state={it.state}
-                {...(it.result ? { result: it.result } : {})}
-                onRun={() => onTodoDispatch(it.id, "run")}
-                onQueue={() => onTodoDispatch(it.id, "queue")}
-                onDismiss={() => onTodoDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <TodoCard
+                  todo={it.todo}
+                  state={it.state}
+                  {...(it.result ? { result: it.result } : {})}
+                  onRun={() => onTodoDispatch(it.id, "run")}
+                  onQueue={() => onTodoDispatch(it.id, "queue")}
+                  onDismiss={() => onTodoDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "send") {
             return (
-              <SendCard
-                key={it.id}
-                card={it.card}
-                state={it.state}
-                onSend={(optionId) => onSendConfirm(it.id, optionId)}
-                onDismiss={() => onSendDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <SendCard
+                  card={it.card}
+                  state={it.state}
+                  onSend={(optionId) => onSendConfirm(it.id, optionId)}
+                  onDismiss={() => onSendDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "routine") {
             return (
-              <RoutineDraftCard
-                key={it.id}
-                card={it.card}
-                state={it.state}
-                onSave={() => onRoutineDraftSave(it.id)}
-                onDismiss={() => onRoutineDraftDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <RoutineDraftCard
+                  card={it.card}
+                  state={it.state}
+                  onSave={() => onRoutineDraftSave(it.id)}
+                  onDismiss={() => onRoutineDraftDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "sprout") {
             return (
-              <SproutRunCard
-                key={it.id}
-                plan={it.plan}
-                state={it.state}
-                result={it.result}
-                onTrigger={() => onSproutTrigger(it.id)}
-                onDismiss={() => onSproutDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <SproutRunCard
+                  plan={it.plan}
+                  state={it.state}
+                  result={it.result}
+                  failed={it.failed}
+                  onTrigger={() => onSproutTrigger(it.id)}
+                  onDismiss={() => onSproutDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "offer") {
             const launch = offerLaunch(it.offer.projectPath);
             return (
-              <LiveOfferCard
-                key={it.id}
-                offer={it.offer}
-                agent={offerAgent(clis)}
-                projectName={projectName(launch.projectPath)}
-                modelName={launch.model ? modelName(launch.model) : undefined}
-                effortName={launch.effort ? effortLabel(launch.effort) : undefined}
-                state={it.state}
-                onStart={() => onOfferStart(it.id)}
-                onDismiss={() => onOfferDismiss(it.id)}
-              />
+              <CardRow key={it.id}>
+                <LiveOfferCard
+                  offer={it.offer}
+                  agent={offerAgent(clis)}
+                  projectName={projectName(launch.projectPath)}
+                  modelName={launch.model ? modelName(launch.model) : undefined}
+                  effortName={launch.effort ? effortLabel(launch.effort) : undefined}
+                  state={it.state}
+                  onStart={() => onOfferStart(it.id)}
+                  onDismiss={() => onOfferDismiss(it.id)}
+                />
+              </CardRow>
             );
           }
           if (it.kind === "delegate") {
@@ -1260,13 +1269,14 @@ export function ChatPanel({
           }
           if (it.kind === "summary") return null; // model history only (#975); ChatSession filters it out
           return (
-            <ProposalCard
-              key={it.id}
-              run={it.run}
-              state={it.state}
-              onConfirm={(edited) => onConfirm(it.id, edited, it.run)}
-              onCancel={() => onCancel(it.id)}
-            />
+            <CardRow key={it.id}>
+              <ProposalCard
+                run={it.run}
+                state={it.state}
+                onConfirm={(edited) => onConfirm(it.id, edited, it.run)}
+                onCancel={() => onCancel(it.id)}
+              />
+            </CardRow>
           );
         }))}
       </div>

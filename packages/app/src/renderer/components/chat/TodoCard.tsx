@@ -1,4 +1,5 @@
 import type { ProposedTodo } from "@bean/core";
+import { cardHead, cardStatus } from "./CardBubble.js";
 
 /** Draft-todo confirm card: unlike Note/SkillCard there's only one field to show (the todo
  * text), so it's a read-only card rather than an editable draft. Run now runs only this task;
@@ -19,30 +20,30 @@ export function TodoCard({
   onQueue: () => void;
   onDismiss: () => void;
 }) {
-  const done = state !== "pending";
   const ahead = todo.ahead === undefined ? undefined : todo.ahead === 0 ? "nothing ahead in queue" : `${todo.ahead} ahead in queue`;
+  // A run's end ("Finished", "Failed") is the status itself; the queue's sentences stay below it.
+  const settled = state === "done" && result !== undefined && result.length <= 24 ? result : undefined;
+  const status = state === "pending" ? null
+    : state === "sending" || state === "running" ? cardStatus(state === "sending" ? "Sending" : "Running", "running")
+    : state === "queued" ? cardStatus("Queued", "done")
+    : state === "done" ? cardStatus(settled ?? "Done", /^(Failed|Needs attention)/.test(settled ?? "") ? "failed" : "done")
+    : cardStatus(state === "dismissed" ? "Dismissed" : "Expired");
 
   return (
     <div class="bean-card">
-      <div class="bean-card-chips">
-        <span class="bean-chip">{`Sprout "${todo.routine}"`}</span>
-      </div>
-      <div class="bean-card-prompt">{todo.text}</div>
+      {cardHead(`Sprout "${todo.routine}"`, "todo", status)}
+      <div class="bean-delegate-task">{todo.text}</div>
       {state === "pending" && (
-        <div class="bean-offer-ask">{`Run now runs only this task${ahead ? ` · Queue: ${ahead}` : ""}`}</div>
+        <div class="bean-delegate-ask">{`Run now runs only this task${ahead ? ` · Queue: ${ahead}` : ""}`}</div>
       )}
-      {result !== undefined && <div class="bean-offer-ask" role="status">{result}</div>}
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={done} onClick={onRun}>
-          {state === "running" ? "Running…" : "Run now"}
-        </button>
-        <button type="button" class="bean-btn" disabled={done} onClick={onQueue}>
-          {state === "queued" ? "Queued" : "Queue"}
-        </button>
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={done} onClick={onDismiss}>
-          {state === "dismissed" ? "Dismissed" : state === "expired" ? "Expired" : "Dismiss"}
-        </button>
-      </div>
+      {result !== undefined && !settled && <div class="bean-delegate-ask">{result}</div>}
+      {state === "pending" ? (
+        <div class="bean-card-actions">
+          <button type="button" class="bean-btn" onClick={onRun}>Run now</button>
+          <button type="button" class="bean-btn" onClick={onQueue}>Queue</button>
+          <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Dismiss</button>
+        </div>
+      ) : null}
     </div>
   );
 }

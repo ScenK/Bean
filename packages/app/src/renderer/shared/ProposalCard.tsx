@@ -1,4 +1,5 @@
 import { useState } from "preact/hooks";
+import { cardHead, cardStatus } from "../components/chat/CardBubble.js";
 import type { ProposedRun } from "@bean/core";
 
 /** A `target: chat` propose_run card: the prompt runs in this chat on Bean's own model. A restored
@@ -29,10 +30,14 @@ export function ProposalCard({
 
   return (
     <div class="bean-card">
-      <div class="bean-card-chips">
-        <span class="bean-chip">skill · {run.skillName}</span>
-        {isChat ? <span class="bean-chip">runs · in chat</span> : null}
-      </div>
+      {cardHead(
+        run.skillName,
+        isChat ? "runs in chat" : undefined,
+        done ? cardStatus(
+          shown === "confirmed" ? (isChat ? "Running in chat" : "Launched in Terminal") : shown === "cancelled" ? "Cancelled" : "Expired",
+          shown === "confirmed" ? "done" : "idle",
+        ) : null,
+      )}
       <textarea
         class="bean-card-prompt"
         value={prompt}
@@ -47,14 +52,12 @@ export function ProposalCard({
         placeholder="Add extra instructions for this run…"
         onInput={(e) => setExtra((e.target as HTMLInputElement).value)}
       />
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={done} onClick={runFinalPrompt}>
-          {shown === "confirmed" ? (isChat ? "Running in chat" : "Launched in Terminal") : "Confirm & run"}
-        </button>
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={done} onClick={onCancel}>
-          {shown === "cancelled" ? "Cancelled" : shown === "expired" ? "Expired" : "Cancel"}
-        </button>
-      </div>
+      {done ? null : (
+        <div class="bean-card-actions">
+          <button type="button" class="bean-btn" onClick={runFinalPrompt}>Confirm & run</button>
+          <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancel}>Cancel</button>
+        </div>
+      )}
     </div>
   );
 }

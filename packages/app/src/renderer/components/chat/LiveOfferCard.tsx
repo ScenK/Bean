@@ -1,4 +1,5 @@
 import type { LiveCli, ProposedLiveSession } from "@bean/core";
+import { cardStatus } from "./CardBubble.js";
 import { AgentAvatar, AGENT_NAMES } from "../../shared/AgentAvatar.js";
 
 /** Bean's offer to hand this chat to a live agent. `agent` is undefined when no live agent is
@@ -36,16 +37,15 @@ export function LiveOfferCard({
         ) : (
           <span>This looks like a job for a coding agent, but none is turned on in Settings.</span>
         )}
+        {done ? cardStatus(state === "started" ? "Started" : state === "dismissed" ? "Not now" : "Expired", state === "started" ? "done" : "idle") : null}
       </div>
       <div class="bean-offer-ask">{offer.instruction}</div>
-      <div class="bean-card-actions">
-        <button type="button" class="bean-btn" disabled={done || !agent} onClick={onStart}>
-          {state === "started" ? "Started" : "Start"}
-        </button>
-        <button type="button" class="bean-btn bean-btn--ghost" disabled={done} onClick={onDismiss}>
-          {state === "expired" ? "Expired" : "Not now"}
-        </button>
-      </div>
+      {done ? null : (
+        <div class="bean-card-actions">
+          <button type="button" class="bean-btn" disabled={!agent} onClick={onStart}>Start</button>
+          <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Not now</button>
+        </div>
+      )}
     </div>
   );
 }
