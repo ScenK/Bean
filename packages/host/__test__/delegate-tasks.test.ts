@@ -552,3 +552,70 @@ describe("createDelegateTasks — hasMount (#1378)", () => {
     expect(tasks.hasMount("a")).toBe(false);
   });
 });
+
+describe("createDelegateTasks — cancel during the async checks (#1442)", () => {
+  function pendingHarness(gate: "project" | "skill") {
+    const resolvers: ((ok: boolean) => void)[] = [];
+    const deferred = (): Promise<boolean> => new Promise<boolean>((r) => { resolvers.push(r); });
+    const sent: DelegateEvent[] = [];
+    const run = vi.fn((_req: DelegateRequest, _cbs: DelegateCallbacks) => ({ cancel: () => {} }) satisfies DelegateHandle);
+    const dir = tmp();
+    let n = 0;
+    const tasks = createDelegateTasks({
+      projectAllowed: gate === "project" ? deferred : async () => true,
+      skillBrowser: gate === "skill" ? deferred : async () => false,
+      resolveCli: () => ({ cli: "claude" }), send: (e) => { sent.push(e); }, newId: () => `t${++n}`, dir, run,
+    });
+    const start = (mountId: string) => tasks.start({ projectPath: "/p", prompt: "go", instruction: "go", skillName: "web", mountId });
+    // Wait until the start is parked on the gated check (skillBrowser runs after a resolved projectAllowed).
+    const parked = async (): Promise<void> => { while (resolvers.length === 0) await new Promise((r) => setImmediate(r)); };
+    return { tasks, sent, run, dir, start, parked, resolve: (ok: boolean) => resolvers.shift()!(ok) };
+  }
+
+  it("cancelMount while projectAllowed is pending spawns nothing and leaks nothing", async () => {
+    const h = pendingHarness("project");
+    const started = h.start("m");
+    await h.parked();
+    h.tasks.cancelMount("m");
+    h.resolve(true);
+    const taskId = await started;
+    await new Promise((r) => setImmediate(r));
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.tasks.hasMount("m")).toBe(false);
+    expect(h.sent).toEqual([{ taskId, type: "cancelled", mountId: "m" }]);
+    expect(readdirSync(h.dir).filter((f) => f.startsWith("run"))).toEqual([]); // no recordRun
+  });
+
+  it("cancelAll while skillBrowser is pending spawns nothing", async () => {
+    const h = pendingHarness("skill");
+    const started = h.start("m");
+    await h.parked();
+    h.tasks.cancelAll();
+    h.resolve(true);
+    await started;
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.tasks.hasMount("m")).toBe(false);
+  });
+
+  it("interruptAll while pending spawns nothing", async () => {
+    const h = pendingHarness("project");
+    const started = h.start("m");
+    await h.parked();
+    h.tasks.interruptAll();
+    h.resolve(true);
+    await started;
+    expect(h.run).not.toHaveBeenCalled();
+  });
+
+  it("cancelling another chat leaves the pending start alone", async () => {
+    const h = pendingHarness("project");
+    const started = h.start("m");
+    await h.parked();
+    h.tasks.cancelMount("other");
+    h.resolve(true);
+    await started;
+    expect(h.run).toHaveBeenCalledTimes(1);
+    expect(h.tasks.hasMount("m")).toBe(true);
+    expect(h.sent[0]).toMatchObject({ type: "started", mountId: "m" });
+  });
+});

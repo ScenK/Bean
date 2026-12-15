@@ -131,6 +131,9 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
   const reserved = new Set<string>();
   // Starts per chat (mount) still in their async checks (before `tasks`): already work for that chat.
   const starting = new Map<string, number>();
+  // Starts still in their async checks, keyed by task id: a cancel that lands meanwhile marks them so
+  // `launch` spawns nothing once the checks resolve (mirrors live-tasks' pending session + `stopping`).
+  const pending = new Map<string, { mountId?: string; cancelled: boolean }>();
 
   // Release only once the delegate's own close event has actually fired (done/failed/cancelled
   // all only reach here after that — see delegate.ts's settle()/onCancelled wiring) — i.e. once
@@ -153,7 +156,8 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     deps.send(task?.mountId ? { ...sent, mountId: task.mountId } : sent);
   };
 
-  const cancelWhere = (pick: (t: Task) => boolean): void => {
+  const cancelWhere = (pick: (t: { mountId?: string }) => boolean): void => {
+    for (const p of pending.values()) if (pick(p)) p.cancelled = true;
     for (const [taskId, t] of [...tasks]) {
       if (t.cancelling || !pick(t)) continue;
       t.cancelling = true;
@@ -170,9 +174,23 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
       setImmediate(() => deps.send({ taskId, type: "failed", message, ...(req.mountId ? { mountId: req.mountId } : {}) }));
       return taskId;
     };
-    if (!(await deps.projectAllowed(req.projectPath).catch(() => false))) return fail("That project isn't configured in Bean.");
-    // Runs on one project overlap freely: each agent isolates itself in its own worktree.
-    const browser = opts.browserAllowed !== false && req.skillName && deps.skillBrowser ? await deps.skillBrowser(req.skillName) : false;
+    const slot = { ...(req.mountId ? { mountId: req.mountId } : {}), cancelled: false };
+    pending.set(taskId, slot);
+    let allowed: boolean;
+    let browser: boolean | "" | undefined;
+    try {
+      allowed = await deps.projectAllowed(req.projectPath).catch(() => false);
+      // Runs on one project overlap freely: each agent isolates itself in its own worktree.
+      browser = allowed && opts.browserAllowed !== false && req.skillName && deps.skillBrowser ? await deps.skillBrowser(req.skillName) : false;
+    } finally {
+      pending.delete(taskId);
+    }
+    // Stopped (chat released, window closed, quitting) while the checks ran: nothing was spawned.
+    if (slot.cancelled) {
+      setImmediate(() => deps.send({ taskId, type: "cancelled", ...(req.mountId ? { mountId: req.mountId } : {}) }));
+      return taskId;
+    }
+    if (!allowed) return fail("That project isn't configured in Bean.");
     const choice = deps.resolveCli(req.model, req.cli, req.effort);
     if (!choice) return fail("No enabled delegate CLI found — enable one in Settings.");
     if (req.cli && choice.cli !== req.cli) {
@@ -300,6 +318,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     // the time it returns, not just "eventually" (Electron's before-quit doesn't reliably await
     // async work, and a preventDefault-then-requeue dance is its own source of flakiness).
     interruptAll(): void {
+      for (const p of pending.values()) p.cancelled = true;
       for (const [, t] of [...tasks]) {
         t.cancelling = true;
         t.cancel(() => {});
