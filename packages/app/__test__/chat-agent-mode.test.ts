@@ -791,7 +791,7 @@ describe("ChatWindow agent mode", () => {
     });
   });
 
-  it("Stop & close takes the card away at once; a stop a newer close superseded never answers it", async () => {
+  it("Stop & close keeps the card up, both actions off, until the work stops; a stop a newer close superseded never answers it", async () => {
     bean.showChatForReview = vi.fn();
     bean.delegateCancel = vi.fn();
     let started: (id: string) => void = () => {};
@@ -804,7 +804,8 @@ describe("ChatWindow agent mode", () => {
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
     await flush();
     await click("Stop & close");
-    expect(root.querySelector(".bean-memory-review")).toBeNull();
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>(".bean-memory-review button")];
+    expect(buttons.map((b) => [b.textContent, b.disabled])).toEqual([["Keep working", true], ["Stopping…", true]]);
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 6 }); });
     await flush();
     await act(async () => { started("task1"); });

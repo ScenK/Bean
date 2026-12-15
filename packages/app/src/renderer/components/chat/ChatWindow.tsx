@@ -86,7 +86,7 @@ export function ChatWindow() {
   const [live, setLive] = useState<Record<string, string>>({}); // mount → thread with an open agent session
   const [awaiting, setAwaiting] = useState<Record<string, string>>({}); // mount → thread whose latest card waits on you
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
-  const [closing, setClosing] = useState<{ title: string; stop: string } | null>(null);
+  const [closing, setClosing] = useState<{ title: string; stop: string; stopping?: true } | null>(null);
   const [find, setFind] = useState(0); // Cmd/Ctrl+F presses while the find bar is open; 0 = closed
   // A sidebar message hit's query for the find bar (#1352); `n` remounts the bar for each hit opened.
   const [findInit, setFindInit] = useState<{ query: string; n: number } | undefined>(undefined);
@@ -395,12 +395,13 @@ export function ChatWindow() {
   };
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  // The card goes at once (no Keep working mid-stop), and a stop that a newer close superseded meanwhile
-  // never answers it — that one runs its own flow.
+  // The card stays up, both actions off, while the work stops (nothing can be started or typed meanwhile),
+  // and a stop that a newer close superseded never answers it — that one runs its own flow.
   const stopAndClose = async (): Promise<void> => {
     const req = closeReqRef.current;
-    setClosing(null);
     if (!req) return;
+    setClosing((c) => c && { ...c, stopping: true });
+    (document.activeElement as HTMLElement | null)?.blur(); // keys can't reach the composer under the card either
     await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
     if (current(req.requestId)) await closeAll();
   };
@@ -706,12 +707,14 @@ export function ChatWindow() {
           <div class="bean-memory-review-card">
             <div class="bean-memory-review-title">{closing.title}</div>
             <div class="bean-card-actions">
-              <button type="button" class="bean-btn" onClick={() => {
+              <button type="button" class="bean-btn" disabled={closing.stopping} onClick={() => {
                 setClosing(null);
                 const req = closeReqRef.current;
                 if (req) window.bean.chatCloseKept(req.requestId);
               }}>Keep working</button>
-              <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void stopAndClose()}>{closing.stop}</button>
+              <button type="button" class="bean-btn bean-btn--ghost" disabled={closing.stopping} onClick={() => void stopAndClose()}>
+                {closing.stopping ? "Stopping…" : closing.stop}
+              </button>
             </div>
           </div>
         </div>
