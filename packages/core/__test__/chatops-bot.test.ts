@@ -35,7 +35,7 @@ import { AWAY_SUGGESTION_DAILY_CAP, AWAY_SUGGESTION_MAX, awaySuggestion, closeAw
 import { NO_PLAN_CLI, PREPARE_INTERRUPTED } from "../src/chatops/away-prepare.js";
 import type { AmbientLine } from "../src/chatops/ambient-capture.js";
 import type { CardBuilders } from "../src/chatops/cards-api.js";
-import type { DelegateCallbacks, DelegateRequest, NoteDraft } from "../src/index.js";
+import { NoteChangedError, type DelegateCallbacks, type DelegateRequest, type NoteDraft } from "../src/index.js";
 import { SkillProposalStore } from "../src/chatops/skill-proposals.js";
 import { RoutineProposalStore } from "../src/chatops/routine-proposals.js";
 import { SproutRunProposalStore } from "../src/chatops/sprout-run-proposals.js";
@@ -1250,6 +1250,58 @@ test("save-note on an expired draft posts a message and saves nothing", async ()
   );
   expect(savedNotes).toHaveLength(0);
   expect(effects.posted.some((p) => p.includes("expired"))).toBe(true);
+});
+
+// #1429: the owner updates a note retrieve_note read this turn.
+const tripNote = {
+  slug: "trip-uuid", title: "Trip checklist", body: "- [ ] book hotel\n- [ ] pack charger", updated: "2026-12-01T00:00:00.000Z",
+  version: 3, source: "chat" as const, openCount: 2, starred: false,
+};
+const updateChat: TeamsBotDeps["chat"] = async ({ messages, tools }) => {
+  const last = messages.at(-1);
+  if (last?.role !== "tool") return { content: "", toolCalls: [{ id: "r1", name: "retrieve_note", args: { query: "trip checklist" } }] };
+  const ref = /updateRef for this note: (\S+)\)/.exec(String(last.content))?.[1];
+  const offered = tools.find((t) => t.name === "propose_note");
+  if (!ref || !JSON.stringify(offered).includes("updateRef")) return { content: "no ref", toolCalls: [] };
+  return {
+    content: "Here's the update.",
+    toolCalls: [{ name: "propose_note", args: { title: "Trip checklist", body: `${tripNote.body}\n- [ ] renew passport`, updateRef: ref } }],
+  };
+};
+
+test("owner: an update card names the note and versions and carries the line diff; save sends expectedVersion (#1429)", async () => {
+  const { deps, savedNotes } = makeDeps({ chat: updateChat, searchNotes: async () => [tripNote] });
+  const effects = fx();
+  const id = await proposeNoteThenId(deps, effects);
+  expect(effects.cards[0]).toMatchObject({
+    kind: "note-proposal", updating: true,
+    change: { fromTitle: "Trip checklist", fromVersion: 3, added: ["- [ ] renew passport"], removed: [] },
+  });
+  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "Scen", value: { beanAction: "save-note", proposalId: id } }, effects);
+  expect(savedNotes[0]).toMatchObject({ slug: "trip-uuid", expectedVersion: 3, body: `${tripNote.body}\n- [ ] renew passport` });
+});
+
+test("a note that changed since Bean read it: the save is refused on the card and in the reply (#1429)", async () => {
+  const { deps } = makeDeps({
+    chat: updateChat, searchNotes: async () => [tripNote],
+    saveNote: async (d) => { throw new NoteChangedError(d.slug ?? ""); },
+  });
+  const effects = fx();
+  const id = await proposeNoteThenId(deps, effects);
+  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "Scen", value: { beanAction: "save-note", proposalId: id } }, effects);
+  expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "note-result", outcome: "stale" });
+  expect(effects.posted).toContain('"Trip checklist" changed since Bean read it — ask again.');
+  expect(cardRecords(deps)).toEqual(["[card: note — pending]", "[card: note — failed]"]);
+});
+
+test("only the owner's turns get the note-update opt-in (#1429)", async () => {
+  for (const role of ["owner", "admin", "member"] as const) {
+    const { deps } = makeDeps({ chat: updateChat, searchNotes: async () => [tripNote] });
+    deps.roles = { ...deps.roles, roleOf: () => role };
+    const effects = fx();
+    await buildTeamsBot(deps).onMessage(msg, effects);
+    expect(effects.cards.length).toBe(role === "owner" ? 1 : 0);
+  }
 });
 
 // propose_todo fires when the model calls the tool with a routine + text; requires

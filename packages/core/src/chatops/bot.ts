@@ -45,7 +45,7 @@ import type { TurnCap } from "./turn-cap.js";
 import { BAD_SESSION_ID, isLiveSessionId, isValidSessionId, resumeCommand, type DelegateRunRow, type ResumableRun } from "../delegate-runs.js";
 import { LIVE_CLIS, isLiveCli, type LiveCli } from "../live-session.js";
 import { TURN_QUEUE_FULL } from "../turn-live-session.js";
-import { lastSaidLine, skillBrowserChange, type CardBuilders, type NoContinueReason } from "./cards-api.js";
+import { lastSaidLine, skillBrowserChange, type CardBuilders, type NoContinueReason, type NoteResultCardInput } from "./cards-api.js";
 import { formatAmbientBlock, formatCarriedBlock, formatRepliedBlock, REPLIED_UNAVAILABLE, type AmbientMessage, type RepliedMessage } from "./ambient.js";
 import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
 import type { ConversationStore } from "./conversation.js";
@@ -62,7 +62,7 @@ import type { SkillProposalStore } from "./skill-proposals.js";
 import {
   ownerDraftNotice, parseRoutineCommand, routineCardInput, routineListText, type RoutineCommand, type RoutineProposalStore,
 } from "./routine-proposals.js";
-import { retrieveNoteTool, type Note, type NoteDraft } from "../note-store.js";
+import { NoteChangedError, retrieveNoteTool, type Note, type NoteDraft } from "../note-store.js";
 import { attachNoteImages } from "../note-images.js";
 import { systemControlTool } from "../system-control.js";
 import type { RunAuditMeta, RunDelegateFn, RunMeta, RunRegistry } from "./runs.js";
@@ -1631,7 +1631,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post("That note draft expired — ask me to take the note again.");
       return;
     }
-    const resultCard = (outcome: "saved" | "cancelled"): object =>
+    const resultCard = (outcome: NoteResultCardInput["outcome"]): object =>
       deps.cards.noteResultCard({ title: pending.note.title, savedBy: actor, outcome });
     const updateTo = async (card: object): Promise<void> => {
       if (pending.cardActivityId !== undefined) await fx.updateCard(pending.cardActivityId, card);
@@ -1649,6 +1649,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await deps.saveNote({
         title: pending.note.title, body,
         project: pending.note.project, slug: pending.note.slug, source: "chat",
+        // An update of a note Bean read this turn: refused if it changed since (#1429).
+        expectedVersion: pending.note.baseVersion,
       });
       saved = true;
       recordCard(pending.conversationId, "note", "saved");
@@ -1656,6 +1658,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post(`Saved note "${pending.note.title}".`);
     } catch (err) {
       if (!saved) recordCard(pending.conversationId, "note", "failed");
+      if (err instanceof NoteChangedError) {
+        await fx.post(`"${pending.note.originalTitle ?? pending.note.title}" changed since Bean read it — ask again.`);
+        await updateTo(resultCard("stale"));
+        return;
+      }
       await fx.post(`Couldn't save the note: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -3033,6 +3040,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           liveSessionAvailable: can(role, "liveSession") && liveClis().length > 0,
           noteAvailable: can(role, "notes"),
           noteArchiveAvailable: can(role, "notes"),
+          // Update a note retrieve_note read this turn (#1429) — notes are owner-only by role.
+          noteUpdateAvailable: can(role, "notes"),
           skillAuthoringAvailable: can(role, "skillWrites"),
           roleNote: roleLine(role, deps.roles, scopeId),
           availableClis: detected,
@@ -3211,6 +3220,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           const activityId = await fx.postCard(deps.cards.noteProposalCard({
             proposalId: pending.id, title: note.title, body: note.body, projectName, updating: note.slug !== undefined,
             imageCount: images?.length,
+            ...(note.baseVersion !== undefined ? {
+              change: { fromTitle: note.originalTitle ?? note.title, fromVersion: note.baseVersion, added: note.added ?? [], removed: note.removed ?? [] },
+            } : {}),
           }));
           deps.noteProposals.setCardActivityId(pending.id, activityId);
           recordCard(msg.conversationId, "note", "pending");

@@ -433,3 +433,28 @@ test("reminder receipt (#1358): a series shows Repeats + Next and a Stop repeati
   expect(once.embeds[0]!.fields.map((f) => f.name)).toEqual(["When"]);
   expect(once.components[0]!.components[0]).toMatchObject({ label: "Cancel", custom_id: "bean:cancel-reminder:r-1" });
 });
+
+test("note update card: target, versions and changed lines instead of the body; a long diff says it was cut (#1429)", () => {
+  const change = { fromTitle: "Trip", fromVersion: 3, added: ["- [ ] renew passport", "```"], removed: ["- [ ] old line"] };
+  const card = discordCards.noteProposalCard({
+    proposalId: "note-1", title: "Trip", body: "SECRET-BODY", updating: true, change,
+  }) as { embeds: { description: string }[] };
+  const desc = card.embeds[0]?.description ?? "";
+  expect(desc).toContain('"Trip" · v3 → v4');
+  expect(desc).toContain("```diff\n- - [ ] old line\n+ - [ ] renew passport\n+ `​``\n```");
+  expect(desc).not.toContain("SECRET-BODY");
+  expect(JSON.stringify(card)).toContain('"label":"Update note"');
+
+  const long = discordCards.noteProposalCard({
+    proposalId: "note-1", title: "Trip", body: "", updating: true,
+    change: { ...change, added: Array.from({ length: 200 }, (_, i) => `line ${i} ${"x".repeat(40)}`) },
+  }) as { embeds: { description: string }[] };
+  const ld = long.embeds[0]?.description ?? "";
+  expect(ld.length).toBeLessThanOrEqual(4096);
+  expect(ld).toMatch(/…\d+ more changed line\(s\) not shown$/);
+});
+
+test("note result: a stale save says the note changed since Bean read it (#1429)", () => {
+  const card = discordCards.noteResultCard({ title: "Trip", savedBy: "scen", outcome: "stale" });
+  expect(JSON.stringify(card)).toContain("changed since Bean read it");
+});

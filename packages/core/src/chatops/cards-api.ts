@@ -100,12 +100,44 @@ export interface NoteProposalCardInput {
   updating: boolean;
   /** Chat images that Save will store and append to the note ("N image(s) attached"). */
   imageCount?: number;
+  /** An update of a note Bean read this turn (#1429): the card names it and its versions and shows
+   * these changed lines instead of the body. */
+  change?: NoteChange;
 }
+
+/** The target and code-computed line diff of a note update (ProposedNote's baseVersion fields). */
+export interface NoteChange { fromTitle: string; fromVersion: number; added: string[]; removed: string[] }
+
+/** `"Trip" · v3 → v4` — and the new title when the update renames the note. */
+export function noteChangeHeader(change: NoteChange, title: string): string {
+  const renamed = title !== change.fromTitle ? ` → "${title}"` : "";
+  return `"${change.fromTitle}"${renamed} · v${change.fromVersion} → v${change.fromVersion + 1}`;
+}
+
+const NOTE_ROW_MAX = 300;
+
+/** A note update's changed lines as "- old" / "+ new" rows (removed first, each clamped), cut to
+ * `maxChars` in total and `maxRows` rows; `cut` = rows that didn't fit, which the card must say. */
+export function noteChangeRows(change: NoteChange, maxChars: number, maxRows = Infinity): { rows: string[]; cut: number } {
+  const all = [...change.removed.map((l) => `- ${l}`), ...change.added.map((l) => `+ ${l}`)]
+    .map((r) => (r.length <= NOTE_ROW_MAX ? r : r.slice(0, NOTE_ROW_MAX - 1) + "…"));
+  const rows: string[] = [];
+  let used = 0;
+  for (const r of all) {
+    if (rows.length >= maxRows || used + r.length + 1 > maxChars) break;
+    rows.push(r);
+    used += r.length + 1;
+  }
+  return { rows, cut: all.length - rows.length };
+}
+
+export const noteCutLine = (cut: number): string => `…${cut} more changed line(s) not shown`;
 
 export interface NoteResultCardInput {
   title: string;
   savedBy: string;
-  outcome: "saved" | "cancelled";
+  /** "stale" = the save was refused: the note changed since Bean read it (#1429). */
+  outcome: "saved" | "cancelled" | "stale";
 }
 
 export interface NoteArchiveProposalCardInput {
