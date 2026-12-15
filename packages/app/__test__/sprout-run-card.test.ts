@@ -14,7 +14,7 @@ const mount = (state: "pending" | "running" | "done" | "dismissed", result?: str
 };
 const status = (root: HTMLElement): string => {
   const el = root.querySelector("[role=status]");
-  return el ? `${el.textContent} (${el.className.split("--")[1]})` : "";
+  return el ? `${el.firstChild?.textContent} (${el.className.split("--")[1]})` : "";
 };
 
 test("a settled sprout card is one header line with its outcome — no disabled buttons", () => {
@@ -32,6 +32,8 @@ test("a refused, interrupted or unknown end never reads as done; its sentence st
   const refused = mount("done", "it's archived — restore it first", "didn't start");
   expect(status(refused)).toBe("Didn't start (idle)");
   expect(refused.textContent).toContain("restore it first");
+  // The explanation rides the live region too, not only the visible line below.
+  expect(refused.querySelector("[role=status]")?.textContent).toBe("Didn't start — it's archived — restore it first");
   expect(status(mount("done", "Interrupted — Bean restarted before it finished, nothing was re-run", "interrupted"))).toBe("Interrupted (idle)");
   const unknown = mount("done", "Started — see the Dashboard for how it went", "unknown");
   expect(status(unknown)).toBe("Outcome unknown (idle)");

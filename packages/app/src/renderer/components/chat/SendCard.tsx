@@ -32,9 +32,10 @@ export function SendCard({
     .filter((g) => g.options.length > 0);
   return (
     <div class="bean-card bean-send-card">
+      {/* No destination here: card.destination is Bean's guess, not the row picked below. */}
       {cardHead(
         "Send a message",
-        `to "${card.destination}"`,
+        undefined,
         open ? null : state === "sending" ? cardStatus("Sending", "running")
           : cardStatus(state === "sent" ? "Queued" : state === "dismissed" ? "Cancelled" : "Expired", state === "sent" ? "done" : "idle"),
       )}

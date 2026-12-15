@@ -27,8 +27,8 @@ export function TodoCard({
   const ahead = todo.ahead === undefined ? undefined : todo.ahead === 0 ? "nothing ahead in queue" : `${todo.ahead} ahead in queue`;
   const ended = state === "done" ? outcomeStatus(outcome ?? "unknown", result) : undefined;
   const status = state === "pending" ? null
-    : state === "sending" || state === "running" ? cardStatus(state === "sending" ? "Sending" : "Running", "running")
-    : state === "queued" ? cardStatus("Queued", "done")
+    : state === "sending" || state === "running" ? cardStatus(state === "sending" ? "Sending" : "Running", "running", result)
+    : state === "queued" ? cardStatus("Queued", "done", result)
     : ended ? ended.status
     : cardStatus(state === "dismissed" ? "Dismissed" : "Expired");
 
