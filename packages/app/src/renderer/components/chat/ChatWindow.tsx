@@ -87,6 +87,8 @@ export function ChatWindow() {
   const [awaiting, setAwaiting] = useState<Record<string, string>>({}); // mount → thread whose latest card waits on you
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
   const [closing, setClosing] = useState<{ title: string; stop: string; stopping?: true } | null>(null);
+  // main is answering whether the window may close (finish): the chat is inert meanwhile.
+  const [claiming, setClaiming] = useState(false);
   const [find, setFind] = useState(0); // Cmd/Ctrl+F presses while the find bar is open; 0 = closed
   // A sidebar message hit's query for the find bar (#1352); `n` remounts the bar for each hit opened.
   const [findInit, setFindInit] = useState<{ query: string; n: number } | undefined>(undefined);
@@ -345,17 +347,21 @@ export function ChatWindow() {
   const current = (requestId: number): boolean => closeReqRef.current?.requestId === requestId;
   const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
   // Every chat's final save; spun-off task chats first (#1329): a first save landing now gives Home its
-  // pointer row, which Home's own final save must then carry.
-  const saveAll = async (): Promise<void> => {
+  // pointer row, which Home's own final save must then carry. Resolves to whether every chat is saved.
+  const saveAll = async (): Promise<boolean> => {
     const all = [...sessions.values()];
     const spun = all.filter((s) => spinsRef.current.has(s.mountId));
-    await Promise.all(spun.map((s) => s.closeOut()));
-    await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut()));
+    const first = await Promise.all(spun.map((s) => s.closeOut()));
+    const rest = await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut()));
+    return [...first, ...rest].every(Boolean);
   };
   // Close-time memory goes out only once main has committed to the close (a re-summon can no longer
-  // keep the window open — the host treats a remembered chat as closed).
+  // keep the window open — the host treats a remembered chat as closed). The chat is inert while main
+  // answers, so nothing starts that the close would then discard.
   const finish = async (requestId: number): Promise<void> => {
-    if (!(await window.bean.claimChatClose(requestId).catch(() => false))) return;
+    setClaiming(true);
+    const claimed = await window.bean.claimChatClose(requestId).catch(() => false);
+    if (!claimed) { setClaiming(false); return; }
     for (const s of sessions.values()) s.remember();
     window.bean.allowChatClose(requestId);
   };
@@ -371,12 +377,12 @@ export function ChatWindow() {
     if (req) await finish(req.requestId);
   };
   // Cmd+W: hidden, no card, when anything would be lost or stopped; otherwise saved and closed — unless
-  // work arrived during the save, which hides it after all.
+  // the save failed or work arrived during it, which hides it after all.
   const tuck = async (requestId: number): Promise<void> => {
     if (shouldTuck()) { window.bean.hideChat(requestId); return; }
-    await saveAll().catch(() => undefined);
+    const saved = await saveAll().catch(() => false);
     if (!current(requestId)) return;
-    if (shouldTuck()) { window.bean.hideChat(requestId); return; }
+    if (!saved || shouldTuck()) { window.bean.hideChat(requestId); return; }
     await finish(requestId);
   };
   // A core switch or a remote quit: one card for every chat's running tasks (the window shown for it).
@@ -413,7 +419,7 @@ export function ChatWindow() {
   // (window capture runs before the document shortcuts), so nothing can be started or typed that
   // the close would then discard.
   const rootRef = useRef<HTMLDivElement>(null);
-  const stopping = closing?.stopping === true;
+  const stopping = closing?.stopping === true || claiming;
   useLayoutEffect(() => {
     const under = stopping ? [...(rootRef.current?.children ?? [])].filter((el): el is HTMLElement => el instanceof HTMLElement && !el.classList.contains("bean-memory-review")) : [];
     if (under.length === 0) return;

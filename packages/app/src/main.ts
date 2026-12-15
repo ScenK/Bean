@@ -445,8 +445,8 @@ app.whenReady().then(async () => {
   // remote shell's job list is only the Home bubble, so it gets a notification instead.
   const chatCrashed = (): void => {
     if (host) {
-      host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat",
-        line: "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured." });
+      host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: "Chat closed unexpectedly",
+        detail: "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured." });
     } else if (Notification.isSupported()) {
       // The remote core's release isn't confirmed here, so no claim that its work stopped.
       new Notification({ title: "Bean", body: "The chat window closed unexpectedly — memory from its unsaved chats couldn't be captured." }).show();

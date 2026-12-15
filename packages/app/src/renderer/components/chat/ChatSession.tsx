@@ -335,8 +335,8 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save. */
-  closeOut: () => Promise<void>;
+  /** Window close: the final save. Resolves to whether the latest transcript is saved. */
+  closeOut: () => Promise<boolean>;
   /** Close-time memory, once main has committed to the close (after `closeOut`). */
   remember: () => void;
   /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
@@ -2071,10 +2071,12 @@ export function ChatSession({
   useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
   // Window close: write the thread one last time (main re-checks the incognito latch); its memory
-  // follows once the close is committed (ChatWindow's finish).
-  const closeOut = async (): Promise<void> => {
+  // follows once the close is committed (ChatWindow's finish). The second write picks up anything that
+  // landed during the first; a change landing after it still counts as unsaved.
+  const closeOut = async (): Promise<boolean> => {
     await continuingRef.current;
-    await saveThread();
+    const saved = (await saveThread()) && (await saveThread());
+    return saved && (!threadRef.current || unsavableRef.current || snapshot() === savedRef.current);
   };
 
   // The final save must land (otherwise this chat stays, with an error row when shown), then memory,

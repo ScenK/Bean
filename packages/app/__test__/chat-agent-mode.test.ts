@@ -747,6 +747,37 @@ describe("ChatWindow agent mode", () => {
       expect(bean.rememberOnClose).not.toHaveBeenCalled();
     });
 
+    it("a failed close-time save hides it instead of closing on unsaved history", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      bean.chatThreadSave = vi.fn(async () => { throw new Error("disk full"); });
+      composer().value = "";
+      await send("one more");
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("the chat is inert while main answers the close; a declined close gives it back", async () => {
+      bean.hideChat = vi.fn();
+      let answer: (ok: boolean) => void = () => {};
+      bean.claimChatClose = vi.fn(() => new Promise<boolean>((r) => { answer = r; }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      expect(bean.claimChatClose).toHaveBeenCalledWith(1);
+      const inert = (): boolean => [...root.querySelectorAll<HTMLElement>("*")].some((el) => el.inert && el.contains(composer()));
+      expect(inert()).toBe(true);
+      await act(async () => { answer(false); });
+      await flush();
+      expect(inert()).toBe(false);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+    });
+
     it("a tuck main called off (the window re-summoned) sends no close-time memory and no close", async () => {
       bean.hideChat = vi.fn();
       bean.claimChatClose = vi.fn(async () => false);
@@ -847,7 +878,7 @@ describe("ChatWindow agent mode", () => {
     await flush();
     expect(bean.allowChatClose).toHaveBeenCalledWith(5);
     expect(root.querySelector(".bean-memory-review")).toBeNull();
-    expect(under.some((el) => el.inert)).toBe(false);
+    expect(under.every((el) => el.inert)).toBe(true); // committed: inert until the window goes
   });
 
   it("a core switch (review) of a hidden busy chat shows it for the card; Keep working answers that request", async () => {
