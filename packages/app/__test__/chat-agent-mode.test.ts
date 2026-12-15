@@ -839,6 +839,43 @@ describe("ChatWindow agent mode", () => {
     expect(composer().value).toBe("plain");
     expect(root.textContent).toContain("Not sent — its images or reply didn't fit beside your draft.");
     expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("quoting"))).toBe(true);
+    // Renderer-only: sending the blocking draft keeps "quoting" out of that turn's history, then hands it back.
+    await send("plain");
+    expect(JSON.stringify(chatCalls().at(-1)!.history)).not.toContain("quoting");
+    expect(root.textContent).not.toContain("Not sent —");
+    expect(composer().value).toBe("quoting");
+  });
+
+  it("queued: a Stop that loses the race to a finished reply still sends nothing", async () => {
+    bean.chatStop = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const answer = hold();
+    await send("first");
+    await send("queued");
+    await click("Stop");
+    await act(async () => { answer({ reply: "done anyway", model: "m" }); });
+    await flush();
+    expect(chatCalls().map((c) => c.message)).toEqual(["first"]);
+    expect(composer().value).toBe("queued");
+  });
+
+  it("queued: switching Off the record mid-turn hands the queued message back; a sent one keeps its bubble's id", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    let answer = hold();
+    await send("first");
+    await send("typed on the record");
+    await act(async () => { (root.querySelector(".bean-chat-incognito") as HTMLButtonElement).click(); });
+    await flush();
+    expect(waiting()).toEqual([]);
+    expect(composer().value).toBe("typed on the record");
+    composer().value = "";
+    await send("queued off the record");
+    const bubbleId = (root.querySelector(".bean-pending .bean-bubble--user") as HTMLElement).dataset.itemId;
+    await act(async () => { answer({ reply: "ok", model: "m" }); });
+    await flush();
+    expect(chatCalls().at(-1)).toMatchObject({ message: "queued off the record", incognito: true, turnId: bubbleId });
   });
 
   it("queued: closing the window with a message queued asks first", async () => {
@@ -851,6 +888,9 @@ describe("ChatWindow agent mode", () => {
     await flush();
     expect(root.textContent).toContain("A message you queued hasn't been sent yet — closing drops it.");
     expect(bean.allowChatClose).not.toHaveBeenCalled();
+    await click("Close anyway");
+    expect(waiting()).toEqual([]);
+    expect(bean.chat).toHaveBeenCalledTimes(1);
   });
   // #740: Stop / Esc Esc for Bean's own running turn.
   const esc = async (): Promise<void> => {

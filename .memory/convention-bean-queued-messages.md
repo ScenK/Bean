@@ -9,8 +9,11 @@ keep-the-draft rule; agent mode is unchanged.
   Don't move them into `items` "for simplicity" — every reader would then need a filter.
 - **Order:** internal turns (`queuedSendsRef`, delegate results) drain first; typed ones go out one
   per settled turn, and only after a turn that succeeded (`lastTurnOkRef`). A failure, Stop or
-  unreachable core returns them all to the composer through `refill` (above the newer draft); one
-  whose images/quote don't fit stays as a plain bubble with a "Not sent" error row.
+  unreachable core (at settle or at drain) returns them all to the composer through `refill`
+  (above the newer draft); one whose images/quote don't fit stays in the queue as `unsent` (a "Not
+  sent" bubble, still renderer-only, never drained) and comes back after the next composer send. A
+  Stop that loses the race to a finished reply counts as a Stop; toggling Off the record hands
+  queued messages back (they were typed under the other setting); a sent one keeps its bubble's id.
 - `/` commands and agent switches mid-turn are not queued: the draft stays with a hint keyed to the
-  running turn's stop key (derived, no reset effect). Window close asks while anything is queued
-  (`ChatTasks.queued`).
+  running turn's stop key (derived, no reset effect). Window close and an incognito leave ask while
+  anything is queued (`ChatTasks.queued`); `closeOut`/`stopTasks` drop the queue before any await.

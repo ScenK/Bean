@@ -50,6 +50,7 @@ describe("close and leave cards", () => {
 
   it("leave card: one, two, three-plus commands, with and without a task", () => {
     expect(leaveTitle({ delegates: 0, terminal: ["pnpm"] })).toBe("Leaving discards this chat and stops pnpm in its terminal.");
+    expect(leaveTitle({ delegates: 0, queued: 2 })).toBe("Leaving discards this chat and the messages you queued.");
     expect(leaveTitle({ delegates: 0, terminal: ["npm", "vim"] })).toBe("Leaving discards this chat and stops npm and vim in its terminals.");
     expect(leaveTitle({ delegates: 0, terminal: ["npm", "vim", "top"] })).toBe("Leaving discards this chat and stops npm, vim + 1 more in its terminals.");
     expect(leaveTitle({ delegates: 1 })).toBe("Leaving discards this chat and stops its task.");
