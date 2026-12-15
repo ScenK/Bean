@@ -395,9 +395,14 @@ export function ChatWindow() {
   };
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // The card goes at once (no Keep working mid-stop), and a stop that a newer close superseded meanwhile
+  // never answers it — that one runs its own flow.
   const stopAndClose = async (): Promise<void> => {
+    const req = closeReqRef.current;
+    setClosing(null);
+    if (!req) return;
     await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
-    await closeAll();
+    if (current(req.requestId)) await closeAll();
   };
 
   const dropMount = (mountId: string): void => {

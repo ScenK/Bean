@@ -791,6 +791,28 @@ describe("ChatWindow agent mode", () => {
     });
   });
 
+  it("Stop & close takes the card away at once; a stop a newer close superseded never answers it", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.delegateCancel = vi.fn();
+    let started: (id: string) => void = () => {};
+    bean.delegateStart = vi.fn(() => new Promise((r) => { started = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("audit");
+    await click("Delegate"); // its start hangs: the stop waits on it
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
+    await flush();
+    await click("Stop & close");
+    expect(root.querySelector(".bean-memory-review")).toBeNull();
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 6 }); });
+    await flush();
+    await act(async () => { started("task1"); });
+    await flush();
+    expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+    expect(bean.allowChatClose).toHaveBeenCalledWith(6);
+  });
+
   it("a core switch (review) of a hidden busy chat shows it for the card; Keep working answers that request", async () => {
     bean.showChatForReview = vi.fn();
     bean.chatCloseKept = vi.fn();

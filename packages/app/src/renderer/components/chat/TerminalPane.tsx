@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Terminal, type IBufferLine, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -199,9 +199,10 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   const live = tabs.filter((t) => t.alive).length;
   const liveSent = useRef(0);
   // Shells that came up but aren't in the live count sent yet: they leave the starting count only
-  // once it has them, so a close in between never sees neither.
+  // once it has them, so a close in between never sees neither. A layout effect: a passive one from an
+  // earlier render could still be pending and drain the handoff with that render's (stale) count.
   const handoffRef = useRef(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (live !== liveSent.current) {
       liveSent.current = live;
       onShellsRef.current(live);

@@ -42,7 +42,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     /** A close of `mode`; `then` waits on the window actually closing (superseding an older wait). */
     request(mode: ChatCloseMode, then?: { run: () => void; kept?: () => void }): void {
       // A weaker close than the one in flight is refused outright (its own wait is off).
-      if (active && !claimed && RANK[active.mode] > RANK[mode]) { then?.kept?.(); return; }
+      if (active && RANK[active.mode] > RANK[mode]) { then?.kept?.(); return; }
       if (then) {
         keptAfter();
         after = then;

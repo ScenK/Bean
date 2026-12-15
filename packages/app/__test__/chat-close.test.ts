@@ -145,6 +145,20 @@ describe("chat window close coordinator", () => {
     expect(after.run).toHaveBeenCalledTimes(1);
   });
 
+  it("a weaker request after a claimed quit is refused too; the quit's wait still runs", () => {
+    const { c } = setup();
+    const quit = { run: vi.fn() };
+    const review = { run: vi.fn(), kept: vi.fn() };
+    c.request("quit", quit);
+    c.claim(WIN, 1);
+    c.request("review", review);
+    expect(review.kept).toHaveBeenCalledTimes(1);
+    c.allowClose(WIN, 1);
+    c.closed();
+    expect(quit.run).toHaveBeenCalledTimes(1);
+    expect(review.run).not.toHaveBeenCalled();
+  });
+
   it("an unclaimed tuck a re-summon called off can't be claimed (no close-time memory goes out)", () => {
     const { c } = setup();
     c.onNativeClose();
