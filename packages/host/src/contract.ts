@@ -16,8 +16,10 @@
  * card — and `delegateNotice`; `delegateRevoke` ends a chat's task grant. A v5 shell would leave that
  * run invisible and never revoke the grant.
  * v7 (#1388): delegate sprout steps may carry `mode: "plan"` (read-only) and `freshContext: true`; a
- * v6 core drops both on save and would run a read-only verifier step unrestricted. */
-export const CONTRACT_VERSION = 7;
+ * v6 core drops both on save and would run a read-only verifier step unrestricted.
+ * v8 (#1421/#1422): a failed `chat` result says `actionsRan`; a v7 core never does, so its shell would
+ * offer Try again on a turn that already ran an action and repeat the side effect. */
+export const CONTRACT_VERSION = 8;
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
  * terminals, and opening/picking paths on its desktop. Host-bound channels each need one. */

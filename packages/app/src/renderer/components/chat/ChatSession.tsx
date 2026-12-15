@@ -156,6 +156,26 @@ export function runAgainCardId(items: readonly ChatItem[], busy: boolean): strin
   return card && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
 }
 
+/** A failed Bean turn's error row (#1422), never a reply bubble: Try again only when the turn surely
+ * did nothing — the core answered and no action tool ran. A call that never came back (`unreachable`)
+ * or one that already ran an action offers Edit & resend, so a retry never repeats a side effect. */
+export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }): ChatItem {
+  const edit = "unreachable" in f || f.actionsRan === true;
+  const text = "unreachable" in f ? f.unreachable : f.actionsRan ? `${f.reply} An action already ran, so check before you resend.` : f.reply;
+  return { kind: "status", id, tone: "error", text, retry: edit ? { turn, edit: true } : { turn } };
+}
+
+/** The error row offering Try again / Edit & resend (#1422), with its failed user turn: only the latest
+ * failed Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
+ * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
+export function retryRow(items: readonly ChatItem[]):
+  { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
+  const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
+  const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
+  if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
+  return row.retry.edit && turn.source !== "typed" ? undefined : { row: { ...row, retry: row.retry }, turn };
+}
+
 /** Run again: a new pending card after the settled one, prefilled with what it last ran (Start saved
  * the prompt, project, CLI and model on its proposal, effort on the item; a follow-up's card has its
  * own instruction and prompt) — always a fresh session. The old card is untouched. */
@@ -600,7 +620,7 @@ export function ChatSession({
   };
   const stageImage = (img: ImageAttachment): Promise<string> => window.bean.chatStageImage(img.data, img.mimeType, mountId);
   // Text handed back to the composer (a rejected Continue live); a fresh object per hand-back.
-  const [refill, setRefill] = useState<{ text: string } | undefined>(undefined);
+  const [refill, setRefill] = useState<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
   const liveRef = useRef<LiveState | undefined>(undefined);
   const setLive = (l: LiveState | undefined): void => { liveRef.current = l; setLiveState(l); };
   // Sessions this window adopted — events from any other (a start abandoned mid-startup) are ignored.
@@ -1036,7 +1056,8 @@ export function ChatSession({
       // Stopped while attaching: the file may be what hung, so it's unpinned like a failure. A PDF an
       // earlier turn already read stays pinned.
       if (res.stopped && attaching) unpinFailed();
-      if (doc && res.error && !res.stopped) {
+      const failed = res.error !== undefined && !res.stopped;
+      if (doc && failed) {
         unpinFailed();
         res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — it may have too many pages or be password-protected, ` +
           "or this model doesn't take files. I've unpinned it; drop it again to retry.";
@@ -1063,7 +1084,8 @@ export function ChatSession({
         const generated = res.generatedImages?.filter(
           (g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string",
         );
-        if (res.reply.trim() || generated?.length) {
+        if (failed) next.push(failedTurnRow(newId(), turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }));
+        else if (res.reply.trim() || generated?.length) {
           // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
           next.push({ kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString(), target: `desktop:${turnId}:reply` });
         }
@@ -1117,7 +1139,7 @@ export function ChatSession({
       // Main refuses a document that isn't a real PDF (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
-      setItems((prev) => [...prev.filter((it) => it.id !== workingId), { kind: "status", id: newId(), text: `Failed to reach ${beanNameRef.current}.${why}`, tone: "error" }]);
+      setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` })]);
       setStatus("error");
     } finally {
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
@@ -1603,6 +1625,27 @@ export function ChatSession({
     itemsRef.current = runAgainItems(itemsRef.current, id, newCardId, lead);
     setItems(itemsRef.current);
     setAutoFocusDelegateId(newCardId);
+  };
+
+  // A failed turn's error row (#1422): Try again drops the failed turn and its row and resends the same
+  // words, images and quote as a fresh turn; Edit & resend only puts them back in the composer.
+  const retryFailedTurn = (rowId: string): void => {
+    const hit = retryRow(itemsRef.current);
+    if (busyRef.current || continuedTo(itemsRef.current) || hit?.row.id !== rowId) return;
+    const { row, turn } = hit;
+    const images = turn.images?.flatMap((u) => dataUrlToAttachment(u) ?? []);
+    if (row.retry.edit) {
+      // The composer's own images and reply stay: a refill that can't fit beside them says so instead.
+      if (stagedRef.current + (images?.length ?? 0) > MAX_IMAGES_PER_MESSAGE || (turn.quote && quoteRef.current)) {
+        addStatus("Send or clear the draft's images and reply first, then Edit & resend.", "info");
+        return;
+      }
+      setRefill({ text: turn.text, images, quote: turn.quote });
+      return;
+    }
+    itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id && it.id !== turn.id);
+    setItems(itemsRef.current);
+    void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote);
   };
 
   // `/` terminal skill: adds a pending delegate card at the destination its menu caption named; the
@@ -2333,6 +2376,8 @@ export function ChatSession({
         grantCardId={grant?.card}
         runAgainCardId={continuedTo(items) ? undefined : runAgainCardId(items, busy)}
         onDelegateRunAgain={runDelegateAgain}
+        retryRowId={continuedTo(items) ? undefined : retryRow(items)?.row.id}
+        onRetryTurn={retryFailedTurn}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
         onUnlink={() => setLinkedNote(undefined)}
