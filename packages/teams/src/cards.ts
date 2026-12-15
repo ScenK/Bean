@@ -6,7 +6,7 @@ import type {
   RoutineProposalCardInput, RoutineResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CardBuilders,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, todoCardLines, todoCardTitle } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle } from "@bean/core";
 
 const SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json";
 
@@ -140,7 +140,25 @@ function continueLiveActions(sessionId: string | undefined): object[] {
   return sessionId ? [{ type: "Action.Submit", title: "Continue live", data: { beanAction: "resume-live", proposalId: sessionId } }] : [];
 }
 
-/** Confirm-first note draft: title, body, project/general, Save/Cancel.
+// TEAMS_NOTE_DIFF_*: one block per row keeps the card well under Teams' ~28 KB payload cap.
+const TEAMS_NOTE_DIFF_CHARS = 4000;
+const TEAMS_NOTE_DIFF_ROWS = 60;
+
+/** An update of a note Bean read (#1429): its changed lines, not the body. RichTextBlock text is
+ * never parsed as markdown, so a "- old" row stays a row, not a bullet. */
+function noteChangeBlocks(change: NonNullable<NoteProposalCardInput["change"]>): object[] {
+  const { rows, cut } = noteChangeRows(change, TEAMS_NOTE_DIFF_CHARS, TEAMS_NOTE_DIFF_ROWS);
+  if (rows.length === 0 && cut === 0) return [{ type: "TextBlock", text: "No lines changed.", wrap: true, isSubtle: true }];
+  return [
+    ...rows.map((r, i) => ({
+      type: "RichTextBlock", spacing: i === 0 ? "medium" : "none",
+      inlines: [{ type: "TextRun", text: r, fontType: "monospace", color: r.startsWith("+") ? "good" : "attention" }],
+    })),
+    ...(cut > 0 ? [{ type: "TextBlock", text: noteCutLine(cut), wrap: true, isSubtle: true }] : []),
+  ];
+}
+
+/** Confirm-first note draft: title, body (an update: target, versions and changed lines), project/general, Save/Cancel.
  * data ids come back merged into the Action.Submit payload as beanAction + proposalId. */
 export function noteProposalCard(input: NoteProposalCardInput): object {
   return {
@@ -149,7 +167,7 @@ export function noteProposalCard(input: NoteProposalCardInput): object {
     version: "1.4",
     body: [
       { type: "TextBlock", size: "medium", weight: "bolder", text: input.updating ? "Bean proposes a note update" : "Bean proposes a note" },
-      { type: "TextBlock", weight: "bolder", text: input.title, wrap: true },
+      { type: "TextBlock", weight: "bolder", text: input.change ? noteChangeHeader(input.change, input.title) : input.title, wrap: true },
       {
         type: "FactSet",
         facts: [
@@ -157,7 +175,7 @@ export function noteProposalCard(input: NoteProposalCardInput): object {
           ...(input.imageCount ? [{ title: "Images", value: `${input.imageCount} image(s) attached` }] : []),
         ],
       },
-      { type: "TextBlock", text: input.body, wrap: true },
+      ...(input.change ? noteChangeBlocks(input.change) : [{ type: "TextBlock", text: input.body, wrap: true }]),
     ],
     actions: [
       {
@@ -177,7 +195,10 @@ export function noteResultCard(input: NoteResultCardInput): object {
     type: "AdaptiveCard",
     version: "1.4",
     body: [
-      { type: "TextBlock", weight: "bolder", text: `Note ${input.outcome} (by ${input.savedBy})` },
+      {
+        type: "TextBlock", weight: "bolder", wrap: true,
+        text: input.outcome === "stale" ? "Note not updated — it changed since Bean read it" : `Note ${input.outcome} (by ${input.savedBy})`,
+      },
       { type: "TextBlock", text: input.title, wrap: true, isSubtle: true },
     ],
     actions: [],

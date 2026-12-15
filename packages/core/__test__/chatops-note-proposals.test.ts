@@ -8,10 +8,19 @@ test("add assigns unique note-* ids and claim is one-shot", () => {
   const s = new NoteProposalStore(() => 0);
   const a = s.add(base);
   const b = s.add(base);
-  expect(a.id).toMatch(/^note-\d+$/);
+  expect(a.id).toMatch(/^note-[0-9a-f-]{36}$/);
   expect(a.id).not.toBe(b.id);
   expect(s.claim(a.id)?.proposedBy).toBe("alice");
   expect(s.claim(a.id)).toBeUndefined(); // already claimed
+});
+
+test("a card from before a bot restart can't claim a new store's draft (#1429)", () => {
+  const before = new NoteProposalStore(() => 0).add(base);
+  const after = new NoteProposalStore(() => 0);
+  const fresh = after.add({ ...base, note: { title: "Other", body: "x", slug: "b", baseVersion: 2 } });
+  expect(fresh.id).not.toBe(before.id);
+  expect(after.claim(before.id)).toBeUndefined();
+  expect(after.claim(fresh.id)?.note.slug).toBe("b");
 });
 
 test("claim returns undefined after the 10-minute expiry", () => {
