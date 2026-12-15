@@ -231,6 +231,23 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           // The outline is a graphic: 3:1 against the surface it sits on (WCAG 1.4.11).
           expect(await win.evaluate(OUTLINE), `pending outline / ${theme}`).toBeGreaterThanOrEqual(3);
         }
+        // A grouped chat opened (sidebar inline again): its tinted active card's dim ink and star.
+        await app.evaluate(({ BrowserWindow }) => {
+          BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.setSize(1000, 700);
+        });
+        await win.locator(".bean-chat-sidebar-row", { hasText: "Work chat" }).locator(".bean-chat-sidebar-open").click();
+        await expect(win.locator(".bean-chat-sidebar-set .bean-chat-sidebar-row--active")).toHaveCount(1);
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `chat grouped active / ${theme}`).toEqual([]);
+        }
+        // …and a ⌘-selected grouped row's tint.
+        await win.locator(".bean-chat-sidebar-row", { hasText: "Home chat" }).locator(".bean-chat-sidebar-open").click({ modifiers: ["Meta"] });
+        await expect(win.locator(".bean-chat-sidebar-set .bean-chat-sidebar-row--selected")).toHaveCount(1);
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `chat grouped selected / ${theme}`).toEqual([]);
+        }
       }
       await win.close();
     }
