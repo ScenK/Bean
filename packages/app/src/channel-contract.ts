@@ -217,6 +217,8 @@ export const CHANNEL_CONTRACT = {
   dreamDetails: core(),
   reviewBeforeClose: shell,
   allowChatClose: shell,
+  hideChat: shell,
+  showChatForReview: shell,
   chatopsStatus: core(),
   chatopsStart: core(bot),
   chatopsStop: core(bot),

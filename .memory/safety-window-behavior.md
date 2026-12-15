@@ -4,8 +4,8 @@ The Electron windowing has several non-obvious behaviors. Don't "fix" them away.
 
 **The avatar window never navigates.** Unlike the old avatar+intake single-window model,
 `avatar.html` is loaded once and stays loaded for the app's lifetime — except that the tray's
-**Bring Bean Back** reloads that same page (see "Bring Bean Back reloads" below). Double-click is
-intentionally not wired on the bean body; component opens still call `window.bean.openComponent(kind,
+**Bring Bean Back** reloads that same page (see "Bring Bean Back reloads" below). Double-click on the bean opens chat
+like the Chat tile; component opens call `window.bean.openComponent(kind,
 droppedUrl?)` (IPC), which opens or focuses one of the separate singleton component
 `BrowserWindow`s — it does not `location.href` the avatar window anywhere. There is no more
 single "dashboard" window (retired in SP8).
@@ -27,6 +27,24 @@ seems — verify empirically (a code review alone missed this).
 **Component windows do not respawn on close.** Like the old dashboard window, closing any
 component window just clears its entry from `main.ts`'s `componentWindows` map; a later
 `openComponent(kind)` call creates a fresh one. There is intentionally no auto-respawn.
+
+**Cmd+W tucks a busy chat window (#1439) — hide, never minimize.** Main holds every chat close
+and asks the renderer with `{ mode, requestId }` (`chat-close.ts`): `tuck` (Cmd+W / red button) →
+the renderer calls `hideChat` when any chat `shouldTuck()` (work, an unsent draft incl. unsaved,
+off-the-record and synced ones, a card waiting on you, a terminal starting), else saves, re-checks
+and `allowChatClose`; `review` (core switch, remote quit) → `showChatForReview` + the Keep/Stop card
+only for busy `tasks()`; `quit` (local quit) → close, no card. `win.hide()` leaves no Dock tile or
+Mission Control entry — minimizing would. Tucked-ness is an explicit flag set by `hideChat`, never
+`!isVisible()` (component windows are created `show: false` while loading). Only the newest
+request id from the chat's own webContents is answered; any re-summon (`openComponent("chat")` and
+everything routed through it) cancels a pending tuck. The avatar's Chat tile / double-click restore
+a tucked window as-is (no Home switch); the Home bubble still goes to Home. Chat leaves
+`componentWindows` only when its close passes through or on `closed` (`trackComponentWindow` skips
+`once("close")` for chat). A chat `render-process-gone` (not `clean-exit`, not quitting) never counts as
+Stop/Switch consent: the waiting switch is kept, the window destroyed (its `closed` cleanup stops
+the work) and a sticky `chat:crashed` bubble posted. Covered by `chat-close.test.ts` and
+`terminal-pane.e2e.ts` (a core switch to a spare `cores.json` entry, relaunch stubbed, is the
+e2e's reviewed close).
 
 **Cmd+W hides the avatar, it does not destroy it.** The avatar's `close` event is
 intercepted in `main.ts` (`e.preventDefault(); avatar.hide()`) unless `quitting` is set, so

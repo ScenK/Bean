@@ -1,6 +1,6 @@
 import { test, expect, type ElectronApplication, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { launchBean } from "./fixtures/launch-app.js";
@@ -72,18 +72,37 @@ async function openChat(app: ElectronApplication): Promise<Page> {
 const closeChat = (app: ElectronApplication): Promise<void> => app.evaluate(({ BrowserWindow }) => {
   BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close();
 });
+const chatVisible = (app: ElectronApplication): Promise<boolean | undefined> => app.evaluate(({ BrowserWindow }) =>
+  BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))?.isVisible());
+type CoreBean = { bean: { openComponent: (k: string) => Promise<void>; coreSwitch: (id: string) => Promise<string> } };
+/** The avatar's Chat tile. */
+const chatTile = async (app: ElectronApplication): Promise<void> => {
+  await (await app.firstWindow()).evaluate(() => (window as unknown as CoreBean).bean.openComponent("chat"));
+};
+/** A local core with a spare (never dialled) core to switch to: a core switch is the reviewed close (#1439). */
+const spareCoreUserData = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-e2e-userdata-"));
+  writeFileSync(join(dir, "cores.json"), JSON.stringify({ selected: "local", cores: [{ id: "spare", host: "me@spare" }] }));
+  return dir;
+};
+const switchCore = async (app: ElectronApplication): Promise<string> =>
+  (await app.firstWindow()).evaluate(() => (window as unknown as CoreBean).bean.coreSwitch("spare"));
+/** Stop & close goes on with the switch: the relaunch is stubbed, so the app just quits. */
+const stubRelaunch = (app: ElectronApplication): Promise<void> => app.evaluate(({ app: a }) => { a.relaunch = () => {}; });
 /** Whether a process whose command line is exactly `cmd` is alive (pgrep exits 1 on none). */
 const running = (cmd: string): boolean => {
   try { execFileSync("pgrep", ["-fx", cmd]); return true; } catch { return false; }
 };
 
-// #664: a shell keeps its chat mounted across a switch (with a calm >_ marker), and a running command
-// joins the window-close card.
-test("chat terminal lifecycle: a shell keeps its chat mounted; a running command asks before close, Stop & close kills it", async () => {
+// #664: a shell keeps its chat mounted across a switch (with a calm >_ marker). #1439: Cmd+W tucks the
+// busy window away (no card) and the Chat tile brings it back; a core switch shows it with the
+// window-close card, where the running command is named and Stop & close kills it.
+test("chat terminal lifecycle: a shell keeps its chat mounted; Cmd+W tucks a running command, a core switch asks, Stop & close kills it", async () => {
   const home = await makeBeanHome({ autoMemory: false });
   const stub = await startStubOpenAI();
   stub.queue({ content: "Hello from stub!" });
-  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
+  const userData = spareCoreUserData();
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url }, userData);
   const sleeper = `sleep ${100_000 + (process.pid % 50_000)}`;
   try {
     const chat = await openChat(app);
@@ -116,25 +135,42 @@ test("chat terminal lifecycle: a shell keeps its chat mounted; a running command
     await expect.poll(() => running(sleeper)).toBe(true);
 
     await closeChat(app);
+    await expect.poll(() => chatVisible(app)).toBe(false);
+    await expect(chat.locator(".bean-memory-review")).toHaveCount(0);
+    expect(running(sleeper)).toBe(true);
+    await chatTile(app);
+    await expect.poll(() => chatVisible(app)).toBe(true);
+    await expect(pane.locator(".xterm-rows")).toContainText(sleeper); // the same chat, not Home
+
+    await closeChat(app);
+    await expect.poll(() => chatVisible(app)).toBe(false);
+    const kept = switchCore(app);
+    await expect.poll(() => chatVisible(app)).toBe(true);
     await expect(chat.locator(".bean-memory-review-title")).toHaveText("sleep is still running in the terminal — closing stops it.");
     await chat.getByRole("button", { name: "Keep working" }).click();
+    expect(await kept).toBe("kept");
     await expect(chat.locator(".bean-memory-review")).toHaveCount(0);
     expect(running(sleeper)).toBe(true);
 
-    const closed = chat.waitForEvent("close");
-    await closeChat(app);
+    await stubRelaunch(app);
+    const quit = app.waitForEvent("close");
+    void switchCore(app).catch(() => undefined); // its window goes with the quit
     await chat.getByRole("button", { name: "Stop & close" }).click();
-    await closed;
+    await quit;
     await expect.poll(() => running(sleeper)).toBe(false);
   } finally {
     try { execFileSync("pkill", ["-fx", sleeper]); } catch { /* already gone */ }
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
+    rmSync(userData, { recursive: true, force: true });
   }
 });
 
-test("chat terminal lifecycle: an idle shell closes the window without a card", async () => {
+// #1439: an idle shell is still live work: Cmd+W tucks the window; a core switch, with nothing running,
+// closes it without a card.
+test("chat terminal lifecycle: an idle shell tucks the window; a core switch closes it without a card", async () => {
   const home = await makeBeanHome({ autoMemory: false });
-  const app = await launchBean({ HOME: home.homeDir });
+  const userData = spareCoreUserData();
+  const app = await launchBean({ HOME: home.homeDir }, userData);
   try {
     const chat = await openChat(app);
     await chat.keyboard.press("Control+Backquote");
@@ -143,11 +179,15 @@ test("chat terminal lifecycle: an idle shell closes the window without a card", 
     await chat.keyboard.type("echo idle-$((3*3))");
     await chat.keyboard.press("Enter");
     await expect(pane.locator(".xterm-rows")).toContainText("idle-9");
-    const closed = chat.waitForEvent("close");
     await closeChat(app);
-    await closed;
+    await expect.poll(() => chatVisible(app)).toBe(false);
+    await stubRelaunch(app);
+    const quit = app.waitForEvent("close");
+    await switchCore(app).catch(() => undefined);
+    await quit;
   } finally {
     await Promise.allSettled([app.close(), home.cleanup()]);
+    rmSync(userData, { recursive: true, force: true });
   }
 });
 
@@ -314,7 +354,8 @@ const alive = (pid: number): boolean => {
 // #675: the window-close card lists every tab's running command; Stop & close leaves no shell or child.
 test("chat terminal tabs: closing the window with two busy tabs names both, Stop & close kills every shell and command", { tag: "@ci" }, async () => {
   const home = await makeBeanHome({ autoMemory: false });
-  const app = await launchBean({ HOME: home.homeDir });
+  const userData = spareCoreUserData();
+  const app = await launchBean({ HOME: home.homeDir }, userData);
   const sleeper = `sleep ${200_000 + (process.pid % 50_000)}`;
   const tailed = join(tmpdir(), `bean-tab-tail-${process.pid}`);
   const tailer = `tail -f ${tailed}`;
@@ -347,12 +388,14 @@ test("chat terminal tabs: closing the window with two busy tabs names both, Stop
     await expect.poll(() => running(sleeper) && running(tailer)).toBe(true);
     expect(alive(pid1) && alive(pid2)).toBe(true);
 
-    await closeChat(app);
+    // The reviewed close (#1439: Cmd+W would just tuck the window): a core switch, relaunch stubbed.
+    await stubRelaunch(app);
+    void switchCore(app).catch(() => undefined);
     await expect(chat.locator(".bean-memory-review-title"))
       .toHaveText("sleep and tail are still running in this chat's terminals — closing stops them.");
-    const closed = chat.waitForEvent("close");
+    const quit = app.waitForEvent("close");
     await chat.getByRole("button", { name: "Stop & close" }).click();
-    await closed;
+    await quit;
     await expect.poll(() => [running(sleeper), running(tailer), alive(pid1), alive(pid2)]).toEqual([false, false, false, false]);
   } finally {
     for (const cmd of [sleeper, tailer]) {
@@ -360,5 +403,6 @@ test("chat terminal tabs: closing the window with two busy tabs names both, Stop
     }
     rmSync(tailed, { force: true });
     await Promise.allSettled([app.close(), home.cleanup()]);
+    rmSync(userData, { recursive: true, force: true });
   }
 });

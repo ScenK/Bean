@@ -678,11 +678,12 @@ if (el && orbSlot && hint && bloom && bubbles) {
     downX = lastX = e.screenX;
     downY = lastY = e.screenY;
   });
-  // Double-click opens the main conversation (#1001); its two clicks just toggled the menu open and shut.
+  // Double-click opens the main conversation (#1001), or a tucked chat window as it was (main decides,
+  // like the Chat tile); its two clicks just toggled the menu open and shut.
   el.addEventListener("dblclick", (e) => {
     if (e.button !== 0) return;
     setMenuOpen(false);
-    window.bean.openChatHome();
+    void window.bean.openComponent("chat");
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;

@@ -1,0 +1,140 @@
+import { describe, expect, it, vi } from "vitest";
+import { createChatClose } from "../src/chat-close.js";
+import type { ChatCloseRequest } from "../src/channels.js";
+
+const WIN = 7; // the chat window's webContents id
+const setup = () => {
+  const sent: ChatCloseRequest[] = [];
+  let quitting = false;
+  const deps = {
+    send: (req: ChatCloseRequest) => { sent.push(req); },
+    hide: vi.fn(), show: vi.fn(), close: vi.fn(), destroy: vi.fn(), crashed: vi.fn(),
+    quitting: () => quitting,
+  };
+  const c = createChatClose(WIN, deps);
+  return { c, deps, sent, last: () => sent.at(-1)!, quit: () => { quitting = true; } };
+};
+
+// #1439: Cmd+W tucks a busy chat window; a core switch / quit reviews it; only the newest request's
+// id, from the chat's own renderer, with a reply its mode permits, is answered.
+describe("chat window close coordinator", () => {
+  it("a native close is held for a tuck request; hideChat tucks, a fresh window (show: false) isn't tucked", () => {
+    const { c, deps, last } = setup();
+    expect(c.tucked()).toBe(false);
+    expect(c.onNativeClose()).toBe(true);
+    expect(last()).toEqual({ mode: "tuck", requestId: 1 });
+    c.hideChat(WIN, 1);
+    expect(deps.hide).toHaveBeenCalledTimes(1);
+    expect(c.tucked()).toBe(true);
+  });
+
+  it("ignores another window's renderer, a stale id and a reply the mode doesn't permit", () => {
+    const { c, deps, last } = setup();
+    c.onNativeClose();
+    c.hideChat(99, 1); // not the chat window
+    c.hideChat(WIN, 2); // no such request
+    c.kept(WIN, 1); // Keep working answers only a review
+    c.showChatForReview(WIN, 1); // a tuck is never shown for review
+    expect(deps.hide).not.toHaveBeenCalled();
+    expect(deps.show).not.toHaveBeenCalled();
+    c.request("review", { run: vi.fn() });
+    c.hideChat(WIN, 1); // the superseded tuck
+    c.hideChat(WIN, last().requestId); // hide isn't a review's answer
+    expect(deps.hide).not.toHaveBeenCalled();
+  });
+
+  it("quit supersedes review supersedes tuck; a repeat coalesces and a weaker one is ignored", () => {
+    const { c, sent } = setup();
+    c.onNativeClose();
+    c.onNativeClose();
+    expect(sent).toEqual([{ mode: "tuck", requestId: 1 }]);
+    c.request("review", { run: vi.fn() });
+    c.onNativeClose(); // Cmd+W while the Keep/Stop card is up
+    c.request("quit", { run: vi.fn() });
+    c.request("review");
+    expect(sent.map((r) => r.mode)).toEqual(["tuck", "review", "quit"]);
+    expect(new Set(sent.map((r) => r.requestId)).size).toBe(3);
+  });
+
+  it("a re-summon calls off a pending tuck and shows a tucked window", () => {
+    const { c, deps, last } = setup();
+    c.onNativeClose();
+    expect(c.summon()).toBe(false); // not tucked yet: nothing to show
+    c.hideChat(WIN, 1); // the late answer can't hide the summoned window
+    c.allowClose(WIN, 1);
+    expect(deps.hide).not.toHaveBeenCalled();
+    expect(deps.close).not.toHaveBeenCalled();
+
+    c.onNativeClose();
+    c.hideChat(WIN, last().requestId);
+    expect(c.summon()).toBe(true);
+    expect(deps.show).toHaveBeenCalledTimes(1);
+    expect(c.tucked()).toBe(false);
+  });
+
+  it("review: shown for its card; Keep working calls the switch off; Stop & close runs it once closed", () => {
+    const { c, deps, last } = setup();
+    c.onNativeClose();
+    c.hideChat(WIN, 1);
+    const first = { run: vi.fn(), kept: vi.fn() };
+    c.request("review", first);
+    c.showChatForReview(WIN, last().requestId);
+    expect(deps.show).toHaveBeenCalledTimes(1);
+    expect(c.tucked()).toBe(false);
+    c.kept(WIN, last().requestId);
+    expect(first.kept).toHaveBeenCalledTimes(1);
+
+    const second = { run: vi.fn(), kept: vi.fn() };
+    c.request("review", second);
+    c.allowClose(WIN, last().requestId);
+    expect(deps.close).toHaveBeenCalledTimes(1);
+    expect(c.onNativeClose()).toBe(false); // the re-issued close passes through
+    c.closed();
+    expect(second.run).toHaveBeenCalledTimes(1);
+    expect(second.kept).not.toHaveBeenCalled();
+  });
+
+  it("a newer switch supersedes an older one's wait (kept), and a close the renderer never approved doesn't run it", () => {
+    const { c } = setup();
+    const a = { run: vi.fn(), kept: vi.fn() };
+    const b = { run: vi.fn(), kept: vi.fn() };
+    c.request("review", a);
+    c.request("review", b);
+    expect(a.kept).toHaveBeenCalledTimes(1);
+    c.closed();
+    expect(b.run).not.toHaveBeenCalled();
+    expect(b.kept).toHaveBeenCalledTimes(1);
+  });
+
+  it("a crash during a review keeps the switch, destroys the window and posts the bubble", () => {
+    const { c, deps } = setup();
+    const after = { run: vi.fn(), kept: vi.fn() };
+    c.request("review", after);
+    c.renderGone("crashed");
+    expect(after.kept).toHaveBeenCalledTimes(1);
+    expect(deps.destroy).toHaveBeenCalledTimes(1);
+    expect(deps.crashed).toHaveBeenCalledTimes(1);
+    c.closed();
+    expect(after.run).not.toHaveBeenCalled();
+  });
+
+  it("a clean exit or a quit's renderer teardown isn't a crash; hide/show are ignored once quitting", () => {
+    const { c, deps, quit } = setup();
+    c.renderGone("clean-exit");
+    c.onNativeClose();
+    quit();
+    c.hideChat(WIN, 1);
+    c.renderGone("killed");
+    expect(deps.hide).not.toHaveBeenCalled();
+    expect(deps.destroy).not.toHaveBeenCalled();
+    expect(c.onNativeClose()).toBe(false);
+  });
+
+  it("a reload drops the outstanding request, so the next close asks again", () => {
+    const { c, sent } = setup();
+    c.onNativeClose();
+    c.navigated();
+    c.onNativeClose();
+    expect(sent.map((r) => r.requestId)).toEqual([1, 2]);
+  });
+});

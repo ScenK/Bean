@@ -527,7 +527,7 @@ describe("ChatWindow switches chats in place", () => {
     await send("audit this one too");
     await clickEl(button("Delegate", shownChat()));
 
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(root.textContent).toContain("Closing stops 2 tasks in 2 chats.");
     expect(bean.allowChatClose).not.toHaveBeenCalled();

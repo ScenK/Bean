@@ -141,7 +141,7 @@ for (const Ctx of [globalThis.CanvasRenderingContext2D, globalThis.OffscreenCanv
 
 const tabTitle = (t: Tab): string => t.command ?? t.shell ?? "shell";
 
-export function TerminalPane({ mountId, open, projectPath, projects, onOpenChange, onShells, shortcutRef }: {
+export function TerminalPane({ mountId, open, projectPath, projects, onOpenChange, onShells, onStarting, shortcutRef }: {
   mountId: string;
   /** Unfolded. Fold state is per chat and never persisted. */
   open: boolean;
@@ -152,6 +152,8 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   onOpenChange: (open: boolean) => void;
   /** How many tabs hold a running shell: any keeps the chat mounted. */
   onShells: (count: number) => void;
+  /** A tab's shell started (+1) or finished starting (-1, up or failed). */
+  onStarting?: (delta: number) => void;
   /** Filled with this pane's tab-shortcut handler (ChatWindow → ChatSession → here). */
   shortcutRef: { current: ((s: TabShortcut) => void) | null };
 }) {
@@ -179,6 +181,8 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   openRef.current = open;
   const onShellsRef = useRef(onShells);
   onShellsRef.current = onShells;
+  const onStartingRef = useRef(onStarting);
+  onStartingRef.current = onStarting;
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   // Agent mode: the agent's project; Bean mode: "" (Scratch) — the Brain has no folder to start in.
@@ -326,8 +330,10 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
     v.started = true;
     patchTab(id, { strip: null });
     const path = projectRef.current;
+    onStartingRef.current?.(1);
     const res = await window.bean.terminalStart(path, v.term.cols, v.term.rows, mountId, id)
-      .catch((err: unknown) => ({ error: `The terminal couldn't start: ${err instanceof Error ? err.message : String(err)}` }));
+      .catch((err: unknown) => ({ error: `The terminal couldn't start: ${err instanceof Error ? err.message : String(err)}` }))
+      .finally(() => onStartingRef.current?.(-1));
     if (views.get(id) !== v) return; // closed meanwhile (its stop already dropped the start)
     if ("error" in res) patchTab(id, { strip: { kind: "error", text: res.error } });
     else patchTab(id, { alive: true, failed: false, startedIn: path, shell: res.shell });

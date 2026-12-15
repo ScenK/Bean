@@ -12,7 +12,7 @@
 ## safety — things that broke before, don't undo
 
 - [safety-preload-must-be-cjs.md](safety-preload-must-be-cjs.md) — why the Electron preload is built as `.cjs` and guarded against ESM syntax.
-- [safety-window-behavior.md](safety-window-behavior.md) — avatar page never navigates (separate singleton component windows, no respawn on close); no-drag on the real click target, Cmd+W hides, closing the avatar never quits, per-kind main-side remembered size, and Bring Bean Back's reload + Space hop.
+- [safety-window-behavior.md](safety-window-behavior.md) — avatar page never navigates (separate singleton component windows, no respawn on close); no-drag on the real click target, Cmd+W hides (the avatar; a busy chat window is tucked, #1439), closing the avatar never quits, per-kind main-side remembered size, and Bring Bean Back's reload + Space hop.
 - [safety-dev-children-not-detached.md](safety-dev-children-not-detached.md) — `pnpm dev`'s watch/Electron children must stay in the orchestrator's process group (no `detached`) so Ctrl+C reaches them; detaching orphans the Electron app on quit.
 - [safety-single-instance-lock-and-dev-relaunch.md](safety-single-instance-lock-and-dev-relaunch.md) — dev relaunch must wait for the old Electron's exit (single-instance lock race), main.ts handles SIGINT/SIGTERM itself, and lock failure uses `app.exit` not `app.quit`.
 - [safety-one-scheduler-per-data-dir.md](safety-one-scheduler-per-data-dir.md) — the sprout scheduler + reminder loop run only under `bean.db`'s `leases` heartbeat lease: desktop and `bean-core` stand by and take over on expiry (`bean-core` exits 1 when it loses it); the update relaunch must release it.

@@ -26,6 +26,11 @@ export type CoreStatus =
   };
 /** How a core switch ended: the app restarts, or the panel can offer the cores again. */
 export type CoreSwitchOutcome = "restarting" | "kept" | "refused" | "failed";
+/** How the chat window is being closed (chat-close.ts). `tuck` = Cmd+W / the close button: hidden when
+ * any chat has work or unsaved state, closed otherwise. `review` = a core switch or a remote quit: busy
+ * work gets the Keep/Stop card. `quit` = a local-core quit: close, no card. */
+export type ChatCloseMode = "tuck" | "review" | "quit";
+export interface ChatCloseRequest { mode: ChatCloseMode; requestId: number }
 /** The Cores panel's list: the saved remote cores, which one is selected, and whether this machine can
  * run its own core. */
 export interface CoreListing {
@@ -214,6 +219,10 @@ export const IPC = {
   dreamDetails: "bean:dream-details",
   reviewBeforeClose: "bean:review-before-close",
   allowChatClose: "bean:allow-chat-close",
+  // chat window → main: a `tuck` close hides the window (work or unsaved state in some chat); a `review`
+  // close with busy work shows a tucked window for its Keep/Stop card (chat-close.ts).
+  hideChat: "bean:hide-chat",
+  showChatForReview: "bean:show-chat-for-review",
   chatopsStatus: "bean:chatops-status",
   chatopsStart: "bean:chatops-start",
   chatopsStop: "bean:chatops-stop",

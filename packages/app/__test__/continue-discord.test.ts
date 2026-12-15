@@ -62,7 +62,7 @@ describe("Continue in Discord", () => {
     expect(bean.deskContinue).toHaveBeenCalledTimes(1);
     expect(bean.deskContinue!.mock.calls[0]![0]).toMatchObject({ channelId: "c1", title: "audit the repo", history: expect.any(Array) });
 
-    await act(async () => { listeners.onReviewBeforeClose!(); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.allowChatClose).not.toHaveBeenCalled(); // waiting on the bot
 

@@ -4,7 +4,7 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
-import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult } from "../channels.js";
+import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, LiveEvent, LiveResumeResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
@@ -267,11 +267,15 @@ declare global {
       /** Restores the last dream run; `skipped` groups were edited since and kept. */
       undoLastDream(): Promise<{ restored: number; skipped: number }>;
       dreamDetails(): Promise<{ before: string[]; after?: string }[]>;
-      /** `quit` = a local-core app quit: close without the Keep/Stop card (the quit stops the work). */
-      onReviewBeforeClose(cb: (quit: boolean) => void): void;
-      allowChatClose(): void;
+      /** Main holds the window's close for this answer (chat-close.ts): `tuck` = Cmd+W (hide when any
+       * chat has work or unsaved state), `review` = a core switch or remote quit (Keep/Stop card for busy
+       * work), `quit` = a local-core quit (close, no card). Every reply carries the request's id. */
+      onReviewBeforeClose(cb: (req: ChatCloseRequest) => void): void;
+      allowChatClose(requestId: number): void;
+      hideChat(requestId: number): void;
+      showChatForReview(requestId: number): void;
       /** The Keep/Stop card's "Keep working": a switch or quit waiting on the close is called off. */
-      chatCloseKept(): void;
+      chatCloseKept(requestId: number): void;
       chatopsStatus(): Promise<Record<ChatopsBot, ChatopsState>>;
       /** Settings → ChatOps → Destinations: every conversation the bots have seen. */
       destinationsList(): Promise<DestinationView[]>;

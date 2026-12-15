@@ -52,3 +52,18 @@ test("sendToWindow re-checks before sending after load", () => {
 
   expect(sent).toEqual([]);
 });
+
+test("keeps the chat window through a held close and forgets it once closed", () => {
+  const windows = new Map();
+  const win = new EventEmitter() as EventEmitter & { isDestroyed: () => boolean };
+  win.isDestroyed = () => false;
+
+  trackComponentWindow(windows, "chat", win);
+  win.emit("close");
+  expect(windows.get("chat")).toBe(win);
+
+  const next = new EventEmitter() as EventEmitter & { isDestroyed: () => boolean };
+  windows.set("chat", next);
+  win.emit("closed"); // the old window's late `closed` leaves a newer chat window alone
+  expect(windows.get("chat")).toBe(next);
+});

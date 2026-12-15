@@ -296,7 +296,7 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
     takeBack: () => void;
     takeOver: () => void;
     /** The Keep/Stop card's "Keep working": whatever was waiting on the chat closing is off. */
-    closeKept: () => void;
+    closeKept: (senderId: number, requestId: unknown) => void;
   };
 }
 
@@ -600,7 +600,7 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.handle(IPC.coreStatus, () => deps.cores.status());
   ipcMain.on(IPC.coreTakeBack, () => deps.cores.takeBack());
   ipcMain.on(IPC.coreTakeOver, () => deps.cores.takeOver());
-  ipcMain.on(IPC.chatCloseKept, () => deps.cores.closeKept());
+  ipcMain.on(IPC.chatCloseKept, (evt, requestId: unknown) => deps.cores.closeKept(evt.sender.id, requestId));
 
   // Lets a component window grow to fit its own content (e.g. About growing when an update
   // notice appears) instead of clipping it.

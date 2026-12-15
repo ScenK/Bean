@@ -214,7 +214,7 @@ describe("ChatWindow Open as task", () => {
     let closed = false;
     let linkedAtClose = false;
     bean.allowChatClose = vi.fn(() => { closed = true; linkedAtClose = homeSaves().some((r) => r.items.some((it) => it.kind === "task-link")); });
-    await act(async () => { listeners.onReviewBeforeClose!(true); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 1 }); });
     await flush();
     expect(closed).toBe(false);
     ack();

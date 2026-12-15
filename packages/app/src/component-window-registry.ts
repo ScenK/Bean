@@ -7,8 +7,10 @@ export function trackComponentWindow(
   win: BrowserWindow,
 ): void {
   windows.set(kind, win);
-  const forget = (): void => { windows.delete(kind); };
-  win.once("close", forget);
+  const forget = (): void => { if (windows.get(kind) === win) windows.delete(kind); };
+  // Chat's close is usually held (hidden or reviewed, chat-close.ts): main forgets it when the close
+  // actually passes through.
+  if (kind !== "chat") win.once("close", forget);
   win.once("closed", forget);
 }
 

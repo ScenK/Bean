@@ -335,8 +335,13 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save and close-time memory. */
-  closeOut: () => Promise<void>;
+  /** Window close: the final save and (unless `remember` is false) close-time memory. */
+  closeOut: (remember?: boolean) => Promise<void>;
+  /** Close-time memory alone, after a `closeOut(false)`. */
+  remember: () => void;
+  /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
+   * record), a card waiting on you, or a terminal still starting. */
+  shouldTuck: () => boolean;
   /** A switch elsewhere: a hidden chat with nothing running evicts itself (onEvicted). */
   sweep: () => void;
   /** Control+` while this chat is shown: fold/unfold its terminal pane. */
@@ -575,6 +580,9 @@ export function ChatSession({
   // How many of its tabs hold a running shell (idle or busy) — any keeps a hidden chat mounted.
   const shellRef = useRef(0);
   const onShells = (count: number): void => { shellRef.current = count; onTerminal(count > 0); };
+  // Terminal tabs whose shell is still starting (not yet counted in shellRef).
+  const startingShellsRef = useRef(0);
+  const onShellStarting = (delta: number): void => { startingShellsRef.current += delta; };
   // The pane's tab-shortcut handler (Cmd+T / Cmd+1…4 / Cmd+Shift+[ ]), set by TerminalPane.
   const terminalShortcutRef = useRef<((s: TabShortcut) => void) | null>(null);
   // A discarding leave is awaiting main's terminal check: a second pick meanwhile is ignored.
@@ -2063,10 +2071,10 @@ export function ChatSession({
   useEffect(() => onAwaiting(awaiting ? threadRef.current?.id : undefined), [awaiting]);
 
   // Window close: write the thread one last time (main re-checks the incognito latch), hand off memory.
-  const closeOut = async (): Promise<void> => {
+  const closeOut = async (remember = true): Promise<void> => {
     await continuingRef.current;
     await saveThread();
-    rememberNow();
+    if (remember) rememberNow();
   };
 
   // The final save must land (otherwise this chat stays, with an error row when shown), then memory,
@@ -2223,6 +2231,8 @@ export function ChatSession({
     tasks,
     stopTasks,
     closeOut,
+    remember: rememberNow,
+    shouldTuck: () => hasWork() || hasDraft() || hasPendingCard(itemsRef.current) || startingShellsRef.current > 0,
     sweep,
     toggleTerminal,
     terminalShortcut: (sc) => terminalShortcutRef.current?.(sc),
@@ -2318,6 +2328,7 @@ export function ChatSession({
         onToggleTerminal={toggleTerminal}
         onTerminalOpen={setTerminalOpen}
         onShells={onShells}
+        onShellStarting={onShellStarting}
         terminalShortcut={terminalShortcutRef}
         items={shownItems}
         busy={busy || evicting}

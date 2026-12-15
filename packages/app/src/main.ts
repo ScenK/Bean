@@ -27,6 +27,7 @@ import {
   hasRequestedNotificationPermission, markNotificationPermissionRequested, notificationPermissionFile,
 } from "./notification-permission-store.js";
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
+import { createChatClose, type ChatClose } from "./chat-close.js";
 import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
@@ -131,11 +132,11 @@ app.whenReady().then(async () => {
     if (chat && !chat.isDestroyed()) {
       e.preventDefault();
       if (remote) {
-        closeChatThen(() => { quitReviewed = true; app.quit(); });
+        closeChatThen("review", () => { quitReviewed = true; app.quit(); });
         return;
       }
       quitReviewed = quitClosing = true;
-      const closed = new Promise<void>((r) => closeChatThen(r));
+      const closed = new Promise<void>((r) => closeChatThen("quit", r));
       const deadline = new Promise<void>((r) => setTimeout(r, QUIT_MEMORY_WAIT_MS));
       void Promise.race([closed.then(() => host?.handlers.memory.settled()), deadline]).then(() => app.quit());
       return;
@@ -426,24 +427,30 @@ app.whenReady().then(async () => {
   let killAllTerminals: () => void = () => {};
   // Chat terminals' shells and their jobs.
   onQuitTeardown(() => killAllTerminals());
-  const allowClose = new WeakSet<BrowserWindow>();
-  ipcMain.on(IPC.allowChatClose, (evt) => {
-    const w = BrowserWindow.fromWebContents(evt.sender);
-    if (!w) return;
-    allowClose.add(w);
-    if (!w.isDestroyed()) w.close();
-  });
-
   const componentWindows = new Map<ComponentKind, BrowserWindow>();
-  // A core switch or a remote quit waits for the chat window to close through its Keep/Stop review;
-  // "Keep working" (chatCloseKept) calls it off.
-  let afterChatClose: { run: () => void; kept?: () => void } | undefined;
-  const closeChatThen = (run: () => void, kept?: () => void): void => {
+  // Each chat window's close requests (chat-close.ts), answered only by its own renderer.
+  const chatCloses = new WeakMap<BrowserWindow, ChatClose<number>>();
+  const chatClose = (): ChatClose<number> | undefined => {
     const chat = componentWindows.get("chat");
-    if (!chat || chat.isDestroyed()) { run(); return; }
-    afterChatClose?.kept?.(); // a newer close supersedes it
-    afterChatClose = { run, kept };
-    chat.close();
+    return chat && !chat.isDestroyed() ? chatCloses.get(chat) : undefined;
+  };
+  ipcMain.on(IPC.allowChatClose, (evt, requestId: unknown) => chatClose()?.allowClose(evt.sender.id, requestId));
+  ipcMain.on(IPC.hideChat, (evt, requestId: unknown) => chatClose()?.hideChat(evt.sender.id, requestId));
+  ipcMain.on(IPC.showChatForReview, (evt, requestId: unknown) => chatClose()?.showChatForReview(evt.sender.id, requestId));
+  // A core switch or a quit waits for the chat window to close through its review (`review`: the
+  // Keep/Stop card for busy work, shown even from a tucked window; `quit`: no card); "Keep working"
+  // (chatCloseKept) calls it off.
+  // A chat renderer that died (often unseen, tucked) took its chats with it: a sticky bubble says so. A
+  // remote shell's job list is only the Home bubble, so it gets a notification instead.
+  const CHAT_CRASHED = "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured.";
+  const chatCrashed = (): void => {
+    if (host) host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: CHAT_CRASHED });
+    else if (Notification.isSupported()) new Notification({ title: "Bean", body: CHAT_CRASHED }).show();
+  };
+  const closeChatThen = (mode: "review" | "quit", run: () => void, kept?: () => void): void => {
+    const close = chatClose();
+    if (!close) { run(); return; }
+    close.request(mode, { run, kept });
   };
   // Every cores.json write goes through one chain, each with the whole current choice.
   let coreSave: Promise<void> = Promise.resolve();
@@ -455,7 +462,7 @@ app.whenReady().then(async () => {
   const switchCore = (id: unknown): Promise<CoreSwitchOutcome> => {
     const known = id === "local" ? IS_MAC : coreChoice.cores.some((c) => c.id === id);
     if (!known || id === coreChoice.selected) return Promise.resolve("refused");
-    return new Promise((resolve) => closeChatThen(() => {
+    return new Promise((resolve) => closeChatThen("review", () => {
       const before = coreChoice.selected;
       coreChoice = { ...coreChoice, selected: id as string };
       saveCores().then(
@@ -488,6 +495,8 @@ app.whenReady().then(async () => {
     const existing = componentWindows.get(kind);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
+      // A tucked chat comes back as it was; any re-summon calls off a hide still on its way.
+      chatCloses.get(existing)?.summon();
       existing.focus();
       if (target) {
         // Still loading (opened a moment ago): it may not have subscribed yet, so it pulls too.
@@ -506,27 +515,34 @@ app.whenReady().then(async () => {
     const win = createComponentWindow(kind, anchor);
     trackComponentWindow(componentWindows, kind, win);
     if (kind === "chat") {
-      win.on("close", (e) => {
-        // First close attempt: hold the window open just long enough for the renderer to hand its
-        // transcript to rememberOnClose (main extracts in the background — no review card) or
-        // show the running-delegates Keep/Stop prompt, then re-issue the close via
-        // allowChatClose. quitting/allowClose bypass it
-        // so app-quit and the second close aren't blocked (safety-window-behavior: chat is its
-        // own window, so this never touches avatar/intake).
-        if (quitting || allowClose.has(win)) return;
-        e.preventDefault();
-        // trackComponentWindow's once("close") fired on this same cancelable close and dropped our
-        // map entry; we're keeping the window open for that hand-off, so re-register it — otherwise
-        // a reopen would spawn a second chat window instead of focusing this one.
-        componentWindows.set(kind, win);
-        sendToWindow(win, IPC.reviewBeforeClose, quitClosing);
-      });
       // Captured now: the webContents is destroyed by the time `closed` fires.
       const clientId = win.webContents.id;
+      const close = createChatClose(clientId, {
+        send: (req) => sendToWindow(win, IPC.reviewBeforeClose, req),
+        hide: () => { if (!win.isDestroyed()) win.hide(); },
+        show: () => { if (!win.isDestroyed()) win.show(); },
+        close: () => { if (!win.isDestroyed()) win.close(); },
+        destroy: () => { if (!win.isDestroyed()) win.destroy(); },
+        crashed: () => chatCrashed(),
+        quitting: () => quitting,
+      });
+      chatCloses.set(win, close);
+      win.on("close", (e) => {
+        // Cmd+W / the close button: held open for the renderer's answer — hide (`hideChat`: work or
+        // unsaved state in some chat, no card, no Dock tile) or close (`allowChatClose`, after the
+        // final saves and close-time memory). A quit or an allowed close passes through, and only
+        // then does the window leave the registry (safety-window-behavior: chat is its own window,
+        // so this never touches avatar/intake).
+        if (close.onNativeClose()) { e.preventDefault(); return; }
+        if (componentWindows.get(kind) === win) componentWindows.delete(kind);
+      });
+      // A dead renderer can't answer a close or keep its chats' work: destroyed, its cleanup below.
+      win.webContents.on("render-process-gone", (_e, d) => close.renderGone(d.reason));
       // A reload (Cmd+R) keeps this webContents but drops the page without its unmount releases: free
       // the old page's chats, or their threads stay held and the new page's restore is refused.
       // did-navigate, not did-start-navigation: a link click starts one that will-navigate cancels.
       win.webContents.on("did-navigate", () => {
+        close.navigated();
         host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
@@ -536,9 +552,7 @@ app.whenReady().then(async () => {
         host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
-        const next = afterChatClose;
-        afterChatClose = undefined;
-        next?.run();
+        close.closed();
       });
     }
     if (droppedUrl && kind === "chat") {
@@ -828,8 +842,10 @@ app.whenReady().then(async () => {
       cleanupStagedUpdate: (stagedUpdatePath: string) => cleanupStagedUpdate(stagedUpdatePath),
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
       getCurrentTheme, setCurrentTheme,
-      // Opening chat from the avatar always lands on the main conversation (#1001); a drop still opens its chat.
-      openComponent: (kind, payload) => (kind === "chat" && payload === undefined ? openChatHome() : openComponent(kind, payload)),
+      // Opening chat from the avatar lands on the main conversation (#1001) — unless the chat window is
+      // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
+      openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()
+        ? openChatHome() : openComponent(kind, payload)),
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
       getPendingDroppedUrl: droppedUrlStore.get,
@@ -869,11 +885,7 @@ app.whenReady().then(async () => {
         status: coreStatus,
         takeBack: () => remote?.takeBack(),
         takeOver: () => remote?.takeOver(),
-        closeKept: () => {
-          const kept = afterChatClose?.kept;
-          afterChatClose = undefined;
-          kept?.();
-        },
+        closeKept: (senderId, requestId) => chatClose()?.kept(senderId, requestId),
       },
     });
 

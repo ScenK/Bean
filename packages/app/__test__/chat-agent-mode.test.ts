@@ -520,7 +520,7 @@ describe("ChatWindow agent mode", () => {
     expect(last).toMatchObject({ message: "what did claude do?", source: "typed" });
     expect(last.history.some((t) => t.role === "assistant" && t.content === "[Claude Code] Fixed X in x.ts")).toBe(true);
 
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     const transcript = bean.rememberOnClose!.mock.calls[0]![0] as ChatTurn[];
     // What the user typed to the agent is citable; the agent's final is context only.
@@ -538,7 +538,7 @@ describe("ChatWindow agent mode", () => {
     await send("remember that I live in Seattle");
     bean.chat!.mockResolvedValueOnce({ reply: "Forgotten.", model: "m", forgotten: [x] });
     await send("forget that");
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.rememberOnClose).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ rejected: ["Lives in Seattle"] }));
   });
@@ -565,7 +565,7 @@ describe("ChatWindow agent mode", () => {
     expect(rows()[0]!.textContent).toBe("🧠 Restored — Lives in Seattle");
 
     // Restored → close catch-up may cite it again; the still-forgotten fact stays rejected.
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.rememberOnClose).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ rejected: ["Uses zed"] }));
   });
@@ -670,7 +670,7 @@ describe("ChatWindow agent mode", () => {
     await flush();
     await send("/claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.allowChatClose).not.toHaveBeenCalled();
     expect(root.textContent).toContain("Claude Code is still running");
@@ -679,13 +679,114 @@ describe("ChatWindow agent mode", () => {
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
   });
 
+  // #1439: Cmd+W (`tuck`) hides the window — no card — while anything would be lost or stopped.
+  describe("Cmd+W (tuck)", () => {
+    const tuck = async (requestId = 1): Promise<void> => {
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "tuck", requestId }); });
+      await flush();
+    };
+    const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+
+    it("mid-session hides the window: no card, the session keeps running", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("/claude go");
+      await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+      await tuck(4);
+      expect(bean.hideChat).toHaveBeenCalledWith(4);
+      expect(root.textContent).not.toContain("Claude Code is still running");
+      expect(bean.liveStop).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("an idle chat saves, remembers and closes", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(2);
+      expect(bean.hideChat).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+
+    it("an unsent draft in a fresh chat or a card still waiting on you hides it", async () => {
+      bean.hideChat = vi.fn();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      composer().value = "half a thought";
+      await tuck(1);
+      expect(bean.hideChat).toHaveBeenLastCalledWith(1);
+
+      composer().value = "";
+      // Unsaved (this harness's saves don't ack): the pending card alone holds it.
+      bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+      await send("audit");
+      await tuck(2);
+      expect(bean.hideChat).toHaveBeenLastCalledWith(2);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+    });
+
+    it("work that lands during the close-time save hides it after all", async () => {
+      bean.hideChat = vi.fn();
+      const saves: Array<() => void> = [];
+      bean.chatThreadSave = vi.fn(() => new Promise((r) => { saves.push(() => r(undefined)); }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled(); // waiting on the save
+      composer().value = "one more thing";
+      await act(async () => { for (const r of saves.splice(0)) r(); });
+      await flush();
+      expect(bean.hideChat).toHaveBeenCalledWith(1);
+      expect(bean.allowChatClose).not.toHaveBeenCalled();
+      expect(bean.rememberOnClose).not.toHaveBeenCalled();
+    });
+
+    it("a tuck superseded mid-save by a review never answers; the review's close does", async () => {
+      bean.hideChat = vi.fn();
+      const saves: Array<() => void> = [];
+      bean.chatThreadSave = vi.fn(() => new Promise((r) => { saves.push(() => r(undefined)); }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hi bean");
+      await tuck(1);
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 2 }); });
+      await flush();
+      await act(async () => { for (const r of saves.splice(0)) r(); });
+      await flush();
+      expect(bean.hideChat).not.toHaveBeenCalled();
+      expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+      expect(bean.allowChatClose).toHaveBeenCalledWith(2);
+    });
+  });
+
+  it("a core switch (review) of a hidden busy chat shows it for the card; Keep working answers that request", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.chatCloseKept = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("/claude go");
+    await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
+    await flush();
+    expect(bean.showChatForReview).toHaveBeenCalledWith(5);
+    expect(root.textContent).toContain("Claude Code is still running");
+    await click("Keep working");
+    expect(bean.chatCloseKept).toHaveBeenCalledWith(5);
+    expect(bean.allowChatClose).not.toHaveBeenCalled();
+  });
+
   it("a local-core quit closes mid-session without the card and still sends the agent turns to memory (#862)", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("/claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     await send("my staging db is pg-7");
-    await act(async () => { listeners.onReviewBeforeClose!(true); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 1 }); });
     await flush();
     expect(root.textContent).not.toContain("Claude Code is still running");
     const transcript = bean.rememberOnClose!.mock.calls[0]![0] as ChatTurn[];
