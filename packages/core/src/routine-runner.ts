@@ -94,7 +94,8 @@ export interface CommandStepRequest {
 export interface RoutineRunnerDeps {
   chat: ConverseDeps["chat"];
   model: string;
-  /** Runs a delegate step to completion; rejects on failure/cancel/timeout (timeout owned by the impl). */
+  /** Runs a delegate step to completion; rejects on failure/cancel/timeout (timeout owned by the impl).
+   * A rejection may carry an `images` array: paths the failed agent generated, reported like a pass's. */
   delegate: (req: DelegateStepRequest) => Promise<string | DelegateStepResult>;
   /** Runs a command step; resolves with its exit code + output tail, rejects on timeout (the
    * impl kills the process group). Absent = command steps fail with a clear error. */
@@ -587,6 +588,8 @@ async function runSteps(
     } catch (err) {
       ok = false;
       output = err instanceof Error ? err.message : String(err);
+      const images = (err as { images?: unknown } | null | undefined)?.images;
+      if (Array.isArray(images) && images.length) ran = { ...ran, images: images.map(String) };
     }
     // Parsed from the full output, before any cap; a failed adapter still reports a pinned cli.
     // A gate's verdict is the strict last-line PASS/FAIL that drives the walk.

@@ -90,6 +90,19 @@ describe("runDelegate images", () => {
     expect(died.out.error).toEqual(["codex exited with code 2 - partial", "partial", [codexImg]]);
   });
 
+  it("a failed sprout delegate step rejects with the images on the error", async () => {
+    const child = new FakeChild();
+    const { delegateStep } = makeRoutineSteps({
+      dir: mkdtempSync(join(tmpdir(), "delegate-images-dir-")), path: "",
+      selectCli: () => ({ cli: "codex" }),
+      spawnFn: () => child as unknown as ChildProcess,
+    });
+    const failed = delegateStep({ projectPath: home, instruction: "draw", priorOutputs: "" });
+    emit(child, line({ type: "thread.started", thread_id: TID }), codexMsg("partial"));
+    child.emit("close", 1);
+    await expect(failed).rejects.toMatchObject({ message: "codex exited with code 1 - partial", images: [codexImg] });
+  });
+
   it("agy: links in an ERROR result's response are found; the failure text is unchanged", () => {
     const { child, out } = run("agy");
     emit(child,

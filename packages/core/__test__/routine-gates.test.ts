@@ -436,6 +436,21 @@ describe("routed runs", () => {
     expect(attempts[0]!.output).toBe("Drew it.\nROUTE: done");
   });
 
+  it("a failed step that made images reports them like a pass; its attempt stays image-free", async () => {
+    const attempts: StepAttempt[] = [];
+    const delegate: RoutineRunnerDeps["delegate"] = async () => {
+      throw Object.assign(new Error("codex exited with code 1 - oops"), { images: ["/tmp/e.png", "/tmp/f.png"] });
+    };
+    const res = await runRoutine(routine([step("d")]), deps(delegate, { recordAttempt: (a) => attempts.push(a) }));
+    expect(res.results[0]).toMatchObject({
+      ok: false, images: ["/tmp/e.png", "/tmp/f.png"],
+      output: "codex exited with code 1 - oops\n\n🖼 /tmp/e.png\n🖼 /tmp/f.png",
+    });
+    expect(res.results[0]!.verdict).toBeUndefined();
+    expect(attempts[0]!.output).toBe("codex exited with code 1 - oops");
+    expect(res.digest).toContain("🖼 /tmp/e.png\n🖼 /tmp/f.png");
+  });
+
   it("image lines: a fenced report still unfences; exact-line dedupe; a printed 🖼 line is never collected", async () => {
     const fenced = await runRoutine(routine([step("d")]), deps(async () => ({ output: "```\nreport\n```", images: ["/tmp/d.png"] })));
     expect(fenced.digest).toBe("report\n\n🖼 /tmp/d.png");
