@@ -6,8 +6,8 @@ import type { DashboardTarget } from "../channels.js";
 // clicking an expanded failure dismisses it — failures stay until then. A memory bubble is the
 // exception: its click opens Persona's "Just remembered" (where Undo lives) — never an undo itself,
 // so a misclick can't lose data. A finished routine likewise: one click dismisses it and opens that
-// run in the Dashboard, whose card is the lasting record of a failure. A chat's delegate or live
-// session opens that chat (dismissing it once finished) — the chat shows its detail and output.
+// run in the Dashboard, whose card is the lasting record of a failure. A chat's delegate, live
+// session or Bean turn opens that chat (dismissing it once finished) — the chat shows its detail and output.
 // A bot's live session opens its Discord/Teams conversation as a synced chat the same way.
 // The Home bubble (#961) opens Home and never dismisses: only draining the posts clears it.
 // A running sprout's expanded detail carries the one control: Stop. It sits beside the bubble's
@@ -59,8 +59,10 @@ export function liveBadgeAgent(jobs: readonly TaskJob[]): TaskJob["agent"] {
 const iconKey = (j: TaskJob): keyof typeof ICONS => (j.state === "running" || j.kind === "home" ? j.kind : j.state);
 
 const opensRun = (j: TaskJob): boolean => j.kind === "routine" && j.state !== "running";
-// A chat's delegate or live session: the chat is where you answer it ("Waiting for you").
-const opensChat = (j: TaskJob): boolean => (j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.synced !== undefined);
+// A chat's delegate, live session or Bean turn: the chat is where you answer it ("Waiting for you").
+const opensChat = (j: TaskJob): boolean =>
+  ((j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.synced !== undefined))
+  || (j.kind === "chat" && j.mountId !== undefined);
 
 function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh: boolean, now: number, stop?: string): string {
   const running = j.state === "running";
@@ -79,7 +81,7 @@ function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh:
   const detail = open && (j.detail || steps.length || failed || stop)
     ? `<div class="bean-bubble-detail">${j.detail ? `<div class="bean-bubble-note">${esc(j.detail)}</div>` : ""}${stepRows ? `<div class="bean-bubble-steps">${stepRows}</div>` : ""}${hint}${room}</div>`
     : "";
-  const caret = running && (j.kind === "delegate" || j.kind === "live") ? '<span class="bean-bubble-caret"></span>' : "";
+  const caret = running && !j.waiting && (j.kind === "delegate" || j.kind === "live") ? '<span class="bean-bubble-caret"></span>' : "";
   // A finished routine doesn't expand, it navigates — the label keeps its name and result audible.
   const action = opensRun(j)
     ? `title="Open in Dashboard" aria-label="${esc(`${j.name} — ${j.line}. Open in Dashboard`)}"`
@@ -297,7 +299,8 @@ export function createTaskBubbles(
       if (pressed) pending = true;
       else apply();
     },
-    running: (): boolean => latest.some((j) => j.state === "running"),
+    /** Anything working — a live session waiting on the user isn't (the orb rests; its badge stays). */
+    running: (): boolean => latest.some((j) => j.state === "running" && !j.waiting),
     /** From main's layout: which side of the bean, and how tall the stack may get before it scrolls. */
     setLayout(nextBelow: boolean, stackMax: number | undefined): void {
       stack.style.maxHeight = stackMax ? `${stackMax}px` : "";

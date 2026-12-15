@@ -1,8 +1,11 @@
 // What the avatar's status bubbles show: one entry per thing Bean is working on (design 2a) —
 // delegate tasks, routine runs, chat turns — plus failures, so a glance says Bean is alive or
 // broken. Main owns the list and pushes the whole thing on every change.
+// Browser-safe: the avatar renderer bundles this file, so value imports stay node-free (types only).
 import type { LiveCli, RoutineHostStatus } from "@bean/core";
 import type { ChatopsBot } from "./chatops-servers.js";
+import type { DelegateEvent } from "./delegate-tasks.js";
+import type { LiveEvent } from "./live-tasks.js";
 
 export interface TaskJob {
   id: string;
@@ -19,6 +22,8 @@ export interface TaskJob {
   step?: number;
   startedAt: number;
   state: "running" | "done" | "failed";
+  /** A running live session idle between turns, waiting on the user: the orb rests, no caret. */
+  waiting?: boolean;
   /** Repeats merged into one error bubble (see `error()`); absent means 1. The Home bubble: its
    * pending post count. */
   count?: number;
@@ -71,7 +76,7 @@ export function createTaskStatus(
     },
     /** A standalone failure. Reusing an id that's already showing an error bumps its count
      * instead of stacking another bubble — a crash loop stays one bubble. */
-    error(id: string, e: { kind: TaskJob["kind"]; name: string; line: string; detail?: string }): void {
+    error(id: string, e: { kind: TaskJob["kind"]; name: string; line: string; detail?: string; mountId?: string }): void {
       const cur = jobs.get(id);
       const count = cur?.state === "failed" ? (cur.count ?? 1) + 1 : 1;
       const t = lingers.get(id);
@@ -126,4 +131,47 @@ export function createRoutineBubbles(status: TaskStatus) {
       }
     },
   };
+}
+
+export const LIVE_AGENT_NAMES: Record<LiveCli, string> = { claude: "Claude Code", codex: "Codex", opencode: "opencode", agy: "Antigravity" };
+
+// node:path's basename, without node:path (this file ships to the browser).
+const pathTail = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? "";
+
+/** A chat delegate's events onto its bubble. */
+export function applyDelegateJob(status: TaskStatus, event: DelegateEvent): void {
+  if (event.type === "started") {
+    status.upsert(event.taskId, {
+      kind: "delegate", name: (event.projectPath && pathTail(event.projectPath)) || "delegate",
+      line: "Starting…", detail: event.instruction, startedAt: Date.now(), state: "running",
+      ...(event.mountId ? { mountId: event.mountId } : {}),
+    });
+  } else if (event.type === "output") {
+    const line = event.line.trim();
+    if (line) status.upsert(event.taskId, { line });
+  } else if (event.type === "done") status.finish(event.taskId, "done", "Done");
+  else if (event.type === "failed") status.finish(event.taskId, "failed", event.message);
+  else status.finish(event.taskId, "failed", "Stopped", false); // the user's own Stop isn't a failure to chase
+}
+
+/** A desktop live session's events onto its bubble. Between turns it stays running but `waiting`. */
+export function applyLiveJob(status: TaskStatus, event: LiveEvent): void {
+  const id = `live:${event.sessionId}`;
+  if (event.type === "started") {
+    const waiting = event.waiting === true; // a lazy resume: nothing runs until the user sends
+    status.upsert(id, {
+      kind: "live", agent: event.agent, name: `${LIVE_AGENT_NAMES[event.agent]} · ${pathTail(event.projectPath) || "scratch"}`,
+      line: waiting ? "Waiting for you" : "Starting…", detail: event.projectPath, startedAt: Date.now(), state: "running",
+      mountId: event.mountId, waiting,
+    });
+  } else if (event.type === "turn-start") status.upsert(id, { line: "Working…", waiting: false });
+  else if (event.type === "output") {
+    const line = event.line.trim();
+    if (line) status.upsert(id, { line, waiting: false });
+  } else if (event.type === "turn") {
+    status.upsert(id, { line: event.interrupted ? "Turn stopped" : event.failed ? "Turn failed" : "Waiting for you", waiting: true });
+  } else if (event.type === "ended") {
+    if (event.reason === "failed") status.finish(id, "failed", event.error ?? "Session died", undefined, { waiting: false });
+    else status.finish(id, "done", event.reason === "stopped" ? "Session ended" : "Session ended on its own", false, { waiting: false });
+  } // session / text / consumed are for the chat window only
 }

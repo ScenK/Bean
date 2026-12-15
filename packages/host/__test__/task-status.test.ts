@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRoutineBubbles, createTaskStatus, FINISHED_LINGER_MS, type TaskJob } from "../src/task-status.js";
+import type { DelegateEvent } from "../src/delegate-tasks.js";
+import type { LiveEvent } from "../src/live-tasks.js";
+import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, FINISHED_LINGER_MS, type TaskJob } from "../src/task-status.js";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -103,5 +106,82 @@ describe("createRoutineBubbles", () => {
     b.onStatus({ type: "finish", id: "routine:r", state: "failed", line: "Finished with a failed step" });
     vi.advanceTimersByTime(FINISHED_LINGER_MS * 2);
     expect(s.list()).toMatchObject([{ state: "failed" }]);
+  });
+});
+
+describe("job projections", () => {
+  it("task-status.ts stays browser-safe: no node:* imports, value imports type-only", () => {
+    const src = readFileSync(new URL("../src/task-status.ts", import.meta.url), "utf8");
+    expect(src).not.toMatch(/from\s+["']node:/);
+    expect(src.match(/^import (?!type ).*$/gm) ?? []).toEqual([]);
+  });
+
+  it("applyDelegateJob: start (with or without a mount), output, done / failed / user Stop", () => {
+    vi.useFakeTimers();
+    const s = createTaskStatus(() => {});
+    const d = (e: DelegateEvent): void => applyDelegateJob(s, e);
+    d({ taskId: "a", type: "started", projectPath: "/work/repo/", instruction: "fix it", mountId: "m1" });
+    d({ taskId: "b", type: "started", projectPath: "", instruction: "look" });
+    expect(s.list()).toMatchObject([
+      { id: "a", kind: "delegate", name: "repo", line: "Starting…", detail: "fix it", state: "running", mountId: "m1" },
+      { id: "b", name: "delegate" },
+    ]);
+    expect(s.list()[1]!.mountId).toBeUndefined();
+    d({ taskId: "a", type: "output", line: "  step one \n" });
+    d({ taskId: "a", type: "output", line: "   " });
+    expect(s.list()[0]!.line).toBe("step one");
+    d({ taskId: "a", type: "done", result: "ok" });
+    d({ taskId: "b", type: "failed", message: "boom" });
+    d({ taskId: "c", type: "cancelled" }); // unknown id: dropped
+    expect(s.list().map((j) => [j.id, j.state, j.line])).toEqual([["a", "done", "Done"], ["b", "failed", "boom"]]);
+    d({ taskId: "b", type: "started", projectPath: "/r", instruction: "again" });
+    d({ taskId: "b", type: "cancelled" });
+    vi.advanceTimersByTime(FINISHED_LINGER_MS);
+    expect(s.list()).toEqual([]); // done and the user's Stop linger out
+  });
+
+  const base = { sessionId: "s1", agent: "claude" as const, mountId: "m1", seq: 0 };
+  const live = (s: ReturnType<typeof createTaskStatus>, e: Record<string, unknown>): void =>
+    applyLiveJob(s, { ...base, ...e } as LiveEvent);
+
+  it("applyLiveJob: a fresh start works, a turn's end waits, the next turn works again", () => {
+    const s = createTaskStatus(() => {});
+    live(s, { type: "started", projectPath: "/work/repo", handedOver: 0 });
+    expect(s.list()).toMatchObject([{ id: "live:s1", kind: "live", agent: "claude", name: "Claude Code · repo", line: "Starting…", state: "running", mountId: "m1", waiting: false }]);
+    live(s, { type: "output", line: " Read file " });
+    expect(s.list()[0]).toMatchObject({ line: "Read file", waiting: false });
+    live(s, { type: "turn", result: "ok" });
+    expect(s.list()[0]).toMatchObject({ line: "Waiting for you", waiting: true, state: "running" });
+    live(s, { type: "turn-start" });
+    expect(s.list()[0]).toMatchObject({ line: "Working…", waiting: false });
+    live(s, { type: "turn", result: "", failed: "x" });
+    expect(s.list()[0]).toMatchObject({ line: "Turn failed", waiting: true });
+    live(s, { type: "turn", result: "", interrupted: true });
+    expect(s.list()[0]!.line).toBe("Turn stopped");
+    live(s, { type: "text", text: "prose" }); // chat-only
+    expect(s.list()[0]!.line).toBe("Turn stopped");
+  });
+
+  it("applyLiveJob: a lazy resume starts waiting; ended finishes not waiting", () => {
+    vi.useFakeTimers();
+    const s = createTaskStatus(() => {});
+    live(s, { type: "started", projectPath: "", handedOver: 0, waiting: true });
+    expect(s.list()[0]).toMatchObject({ name: "Claude Code · scratch", line: "Waiting for you", waiting: true, state: "running" });
+    live(s, { type: "ended", reason: "stopped" });
+    expect(s.list()[0]).toMatchObject({ state: "done", line: "Session ended", waiting: false });
+    vi.advanceTimersByTime(FINISHED_LINGER_MS);
+    expect(s.list()).toEqual([]);
+    live(s, { sessionId: "s2", type: "started", projectPath: "/r", handedOver: 0 });
+    live(s, { sessionId: "s2", type: "turn", result: "" });
+    live(s, { sessionId: "s2", type: "ended", reason: "failed" });
+    vi.advanceTimersByTime(FINISHED_LINGER_MS * 2);
+    expect(s.list()).toMatchObject([{ id: "live:s2", state: "failed", line: "Session died", waiting: false }]);
+  });
+
+  it("error() carries a mount, so a chat's failure opens that chat", () => {
+    const s = createTaskStatus(() => {});
+    s.error("chat:error:m1", { kind: "chat", name: "Chat", line: "boom", mountId: "m1" });
+    s.error("chat:error:m1", { kind: "chat", name: "Chat", line: "boom 2", mountId: "m1" });
+    expect(s.list()).toMatchObject([{ id: "chat:error:m1", state: "failed", count: 2, line: "boom 2", mountId: "m1" }]);
   });
 });
