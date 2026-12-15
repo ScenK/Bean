@@ -66,16 +66,18 @@ process.stdin.on("data", (d) => {
         send({ type: "push", mountId: m.args[1], seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "done", result: "ok", mountId: m.args[1] } });
         continue;
       }
-      send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } });
-      // #1440: work in this chat on the core — a live session (one turn, then waiting) and a delegate.
-      if (text === "work") {
+      // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
+      // on the core — a live session (one turn, then waiting) and a delegate.
+      if (text !== "work") { send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } }); continue; }
+      setTimeout(() => {
+        send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } });
         const mountId = m.args[1];
         const live = (type, extra) => send({ type: "push", mountId, seq: ++pushSeq, kind: "live", payload: { sessionId: "s1", agent: "claude", mountId, seq: pushSeq, type, ...extra } });
         live("started", { projectPath: "/srv/secret/app", handedOver: 0 });
         send({ type: "push", mountId, seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "started", projectPath: "/srv/api", instruction: "the secret instruction", mountId,
           continued: { projectPath: "/srv/api", instruction: "the secret instruction", composedPrompt: "the secret instruction" } } });
         setTimeout(() => live("turn", { result: "ok" }), 200);
-      }
+      }, 1_500);
       continue;
     }
     if (m.op === "chatThreadGet" && m.args[0] === "home") {
@@ -328,7 +330,9 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     const shown = chat.locator(".bean-chat:not([hidden])");
     await shown.locator(".bean-input--composer").fill("work");
     await shown.locator(".bean-send").click();
+    await expect(avatar.locator('.bean-bubble[data-id^="chat:"]')).toContainText("Thinking…");
     await expect(shown.locator(".bean-bubble--bean")).toContainText("remote echo: work");
+    await expect(avatar.locator('.bean-bubble[data-id^="chat:"]')).toHaveCount(0);
     const liveBubble = avatar.locator('.bean-bubble[data-id="live:s1"]');
     await expect(liveBubble).toContainText("Claude Code · app");
     await expect(liveBubble.locator(".bean-bubble-line")).toHaveText("Waiting for you");

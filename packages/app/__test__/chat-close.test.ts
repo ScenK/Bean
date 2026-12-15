@@ -30,6 +30,11 @@ describe("chat window close coordinator", () => {
     c.showChatForReview(WIN, last().requestId);
     c.navigated();
     expect(c.reviewing()).toBe(false);
+    // Stop & close: the user chose — the quit's deadline runs again from here.
+    c.request("review", { run: vi.fn() });
+    c.showChatForReview(WIN, last().requestId);
+    expect(c.claim(WIN, last().requestId)).toBe(true);
+    expect(c.reviewing()).toBe(false);
   });
 
   it("a native close is held for a tuck request; hideChat tucks, a fresh window (show: false) isn't tucked", () => {

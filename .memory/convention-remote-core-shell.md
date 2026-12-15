@@ -31,17 +31,20 @@ key); selecting one boots `remote-core.ts` instead of the local core.
 - **Switch and quit go through the chat's Keep/Stop card** (`closeChatThen`; "Keep working" sends
   `chatCloseKept` to call it off; `coreSwitch` resolves `kept` so the Cores panel re-enables), then
   relaunch / detach. A remote quit is a deliberate `detach`.
-- Keep-awake: delegate `started`/`output` and a live session's running turn (`started` unless `waiting`,
-  `output`, `turn-start`) hold it; its `turn`/`ended` release it — a session idle at "Waiting for you"
-  never holds the machine awake (`keepAwake.setWorking`), including while reconnecting.
+- Keep-awake follows the remote job list (`remoteWorking`): a running delegate or a live session in a
+  turn holds it, one idle at "Waiting for you" doesn't; whatever clears a bubble (sweep, release,
+  takeover) releases it — no second running set to drift.
 - **Avatar bubbles (#1440, `remote-jobs.ts`):** the core sends a shell no job feed, so main projects the
   chats' own `delegate`/`live` pushes (shape- and `mountId`-checked) and this shell's in-flight `chat`
-  turns onto a shell-side `TaskStatus`; detail is blanked (no instruction / full path broadcast). Home is
-  kept apart (a poll can't touch work jobs). `dismissTask` is local, no REMOTE_OPS. `revoked`/`busy`/
-  `mismatch` clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
+  turns onto a shell-side `TaskStatus`; lines are the fixed status labels only (no instruction, path,
+  raw output or error broadcast — those stay in the chat). Home is kept apart (a poll can't touch work
+  jobs). `dismissTask` is local, no REMOTE_OPS. A released chat's running bubbles go (the core sends no
+  `ended` for a mount it dropped) and pushes for unheld mounts are ignored. `revoked`/`busy`/`mismatch`
+  clear the work bubbles silently; `reconnecting` past `DISCONNECT_GRACE_MS` sweeps them.
   Chat-window ops (`CHAT_WINDOW_OPS`) are refused from any other window (`isChatClient`).
-- A remote quit waits on the chat's Keep/Stop card only once the renderer put it up (`chatClose.reviewing()`);
-  a renderer that never answers is passed over after `QUIT_MEMORY_WAIT_MS`.
+- A remote quit waits on the chat's Keep/Stop card only while it's up (`chatClose.reviewing()`, ended by
+  Stop & close's claim); otherwise it goes ahead `QUIT_MEMORY_WAIT_MS` after the card was last up (a hung
+  renderer, or a Stop & close stuck on a disconnected core).
 - Renderer windows re-run their mount-time pulls (sidebar lists, Home restore + DM pull, `/` catalogs, Skills) on every
   transition to `attached` (#1095): a window opened while connecting had them refused. Local cores never see `attached`.
 - e2e `remote-core.e2e.ts` puts a fake `ssh` on PATH that speaks the wire — use it for new remote UI.

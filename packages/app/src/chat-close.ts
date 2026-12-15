@@ -85,6 +85,7 @@ export function createChatClose<W>(win: W, deps: ChatCloseDeps) {
     claim(sender: W | null | undefined, requestId: unknown): boolean {
       if (!answer(sender, requestId, ["tuck", "review", "quit"])) return false;
       claimed = true;
+      reviewing = false; // the user chose (Stop & close): a quit's deadline runs from here
       return true;
     },
     allowClose(sender: W | null | undefined, requestId: unknown): void {

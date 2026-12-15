@@ -22,7 +22,7 @@ import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTa
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
-import { createRemoteJobs, type RemoteJobs } from "./remote-jobs.js";
+import { createRemoteJobs, remoteWorking, type RemoteJobs } from "./remote-jobs.js";
 import { saveTheme, themeFile } from "./theme-store.js";
 import {
   hasRequestedNotificationPermission, markNotificationPermissionRequested, notificationPermissionFile,
@@ -137,8 +137,16 @@ app.whenReady().then(async () => {
         let settled = false;
         const quit = (): void => { if (settled) return; settled = true; quitReviewed = true; app.quit(); };
         closeChatThen("review", quit, () => { settled = true; });
-        // A card the user is looking at waits for them; a renderer that never answered doesn't hold the quit.
-        setTimeout(() => { if (!settled && !chatClose()?.reviewing()) quit(); }, QUIT_MEMORY_WAIT_MS);
+        // A card the user is looking at waits for them; otherwise (a renderer that never answered, or a
+        // Stop & close that hangs — say a start waiting on a reattach) the quit goes ahead
+        // QUIT_MEMORY_WAIT_MS after the card was last up.
+        let since = Date.now();
+        const check = (): void => {
+          if (settled) return;
+          if (chatClose()?.reviewing()) since = Date.now();
+          if (Date.now() - since >= QUIT_MEMORY_WAIT_MS) quit(); else setTimeout(check, 1_000);
+        };
+        setTimeout(check, 1_000);
         return;
       }
       quitReviewed = quitClosing = true;
@@ -753,7 +761,12 @@ app.whenReady().then(async () => {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
       mkdirSync(userData, { recursive: true });
       // Mid-reload the old document is gone; the finished reload replays the current list.
-      const jobs = remoteJobs = createRemoteJobs({ send: (list) => { if (!avatarControls.reloading()) broadcastJobs(list); } });
+      const jobs = remoteJobs = createRemoteJobs({
+        send: (list) => {
+          keepAwake.setWorking(remoteWorking(list)); // before the avatar check, as the local core's setJobs
+          if (!avatarControls.reloading()) broadcastJobs(list);
+        },
+      });
       const r = remote = createRemoteCore({
         label: coreLabel(remoteTarget),
         spawn: () => spawn("ssh", sshArgs(remoteTarget), { stdio: ["pipe", "pipe", "pipe"] }),
@@ -763,7 +776,8 @@ app.whenReady().then(async () => {
         // The core's safe attach asks how long this machine's user has been away.
         idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
         onPush: (mountId, kind, payload) => {
-          jobs.onPush(mountId, kind, payload);
+          // A chat this shell already released gets no bubble: nothing would ever end it.
+          if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
         // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's
@@ -783,7 +797,6 @@ app.whenReady().then(async () => {
             push.broadcast(IPC.cliAvailabilityChanged, undefined);
           }
         },
-        onWorking: (working) => keepAwake.setWorking(working),
       });
       const homePoll = createRemoteHomePoll({
         call: (op, args) => r.call(op, args),
@@ -805,6 +818,7 @@ app.whenReady().then(async () => {
         isChatClient,
         onChatTurn: jobs.chatTurn,
         dismissTask: jobs.dismiss,
+        onRelease: jobs.releaseMount,
         onThreadSaved: () => homePoll.check(),
         // As the local save does: a CLI switched off in Settings leaves every picker.
         onConfigSaved: () => push.broadcast(IPC.cliAvailabilityChanged, undefined),

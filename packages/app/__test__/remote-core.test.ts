@@ -81,7 +81,6 @@ describe("remote core over the attach bridge (#811)", () => {
   function shell(path: string, shellId: string) {
     const statuses: CoreStatus[] = [];
     const pushes: Array<{ mountId: string; kind: string; payload: unknown }> = [];
-    const working: boolean[] = [];
     const events: Array<{ kind: string; payload: unknown }> = [];
     const children: Array<ReturnType<typeof bridge>> = [];
     const core = createRemoteCore({
@@ -92,14 +91,13 @@ describe("remote core over the attach bridge (#811)", () => {
       onPush: (mountId, kind, payload) => pushes.push({ mountId, kind, payload }),
       onEvent: (kind, payload) => events.push({ kind, payload }),
       onStatus: (s) => statuses.push(s),
-      onWorking: (w) => working.push(w),
       retryMs: [20],
     });
     const state = (): string | undefined => (core.status() as { state?: string }).state;
-    return { core, statuses, pushes, working, events, children, state };
+    return { core, statuses, pushes, events, children, state };
   }
 
-  it("attaches, runs a chat turn, gets its events, and holds keep-awake while work runs", async () => {
+  it("attaches, runs a chat turn, gets its events, and gets its pushes", async () => {
     const { path } = await serve();
     const a = shell(path, SHELL_A);
     a.core.connect();
@@ -109,7 +107,6 @@ describe("remote core over the attach bridge (#811)", () => {
     expect(await a.core.call("chat", [{ history: [], message: "hi" }, MOUNT])).toEqual({ reply: "echo: hi" });
     await until(() => a.pushes.length === 1);
     expect(a.pushes[0]).toMatchObject({ mountId: MOUNT, kind: "delegate", payload: { taskId: "t1", type: "started" } });
-    expect(a.working).toEqual([true]);
     await expect(a.core.call("chatOpenPath", ["/etc/hosts", MOUNT])).rejects.toThrow(/not allowed/);
     a.core.detach();
   });
@@ -207,7 +204,7 @@ describe("remote core over the attach bridge (#811)", () => {
     const statuses: CoreStatus[] = [];
     const core = createRemoteCore({
       label: "me@box", spawn: () => child, shellId: SHELL_A, setupCommand: "ssh-copy-id me@box",
-      onPush: () => {}, onStatus: (s) => statuses.push(s), onWorking: () => {}, retryMs: [60_000],
+      onPush: () => {}, onStatus: (s) => statuses.push(s), retryMs: [60_000],
     });
     core.connect();
     stderr.write("me@box: Permission denied (publickey).\n");
@@ -229,7 +226,7 @@ describe("remote core over the attach bridge (#811)", () => {
         spawned++;
         return { stdin: new PassThrough(), stdout, stderr: new PassThrough(), on: () => {}, kill: () => {} } as unknown as SshChild;
       },
-      shellId: SHELL_A, setupCommand: "x", cli: "ssh me@box", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1],
+      shellId: SHELL_A, setupCommand: "x", cli: "ssh me@box", onPush: () => {}, onStatus: () => {}, retryMs: [1],
     });
     core.connect();
     stdout.write(encodeFrame({ type: "error", handshake: { contract: 999, core: "9", platform: "linux", capabilities: [] }, message: "mismatch" })!);
@@ -270,7 +267,7 @@ const started = (seq: number, taskId: string) =>
 
 describe("a delegate start whose reply a drop lost (#811 review)", () => {
   const make = (spawn: () => SshChild) => createRemoteCore({
-    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1],
+    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
   });
 
   it("resolves with the task id from the `started` the core sent before the drop", async () => {
@@ -403,6 +400,7 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     const ons = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
     const turns: Array<{ mountId: string; error?: string; ended: boolean }> = [];
     const dismissed: unknown[] = [];
+    const released: string[] = [];
     const mounts = new Map<string, number>();
     registerRemoteIpc(
       { handle: (c, f) => { handles.set(c, f); }, on: (c, f) => { ons.set(c, f); } },
@@ -410,9 +408,10 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
         core: { call: vi.fn(call), handshake: () => undefined }, mounts, isChatClient: (id) => id === 7,
         onChatTurn: (mountId) => { const t = { mountId, ended: false } as { mountId: string; error?: string; ended: boolean }; turns.push(t); return (error) => { t.ended = true; if (error) t.error = error; }; },
         dismissTask: (id) => dismissed.push(id),
+        onRelease: (mountId) => released.push(mountId),
       },
     );
-    return { handles, ons, turns, dismissed, mounts };
+    return { handles, ons, turns, dismissed, mounts, released };
   };
 
   it("refuses a mount-scoped op from any window but the chat window, before anything is sent", async () => {
@@ -452,6 +451,24 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(turns[2]).toMatchObject({ ended: true, error: "Lost the connection to me@box." });
   });
 
+  it("a released chat — its own chatRelease or its window gone — is reported, so its bubbles go", async () => {
+    const call = vi.fn(async () => undefined);
+    const ons = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const released: string[] = [];
+    const mounts = new Map<string, number>();
+    const remote = registerRemoteIpc(
+      { handle: (c, f) => { handles.set(c, f); }, on: (c, f) => { ons.set(c, f); } },
+      { core: { call, handshake: () => undefined }, mounts, isChatClient: () => true, onRelease: (m) => released.push(m) },
+    );
+    const e = { sender: { id: 7 } };
+    await handles.get(IPC.chatAttach)!(e, "m1");
+    await handles.get(IPC.chatAttach)!(e, "m2");
+    await handles.get(IPC.chatRelease)!(e, "m1");
+    remote.releaseClient(7);
+    expect(released).toEqual(["m1", "m2"]);
+  });
+
   it("dismissTask stays in the shell: no call to the core", () => {
     const call = vi.fn(async () => undefined);
     const { ons, dismissed } = setup(call);
@@ -461,39 +478,11 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
   });
 });
 
-describe("remote keep-awake follows a live session's turns (#1440)", () => {
-  it("holds while a turn runs and releases while it waits for the user", async () => {
-    const { kids, spawn, attached } = scripted();
-    const working: boolean[] = [];
-    const core = createRemoteCore({
-      label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: (w) => working.push(w), retryMs: [1],
-    });
-    core.connect();
-    kids[0]!.send(attached);
-    await tick();
-    const live = (seq: number, payload: Record<string, unknown>) =>
-      kids[0]!.send({ type: "push", mountId: MOUNT, seq, kind: "live", payload: { sessionId: "s1", agent: "claude", mountId: MOUNT, seq, ...payload } });
-    live(1, { type: "started", projectPath: "/p", handedOver: 0, waiting: true }); // a lazy resume: nothing runs
-    await tick();
-    expect(working).toEqual([]);
-    live(2, { type: "turn-start" });
-    live(3, { type: "output", line: "x" });
-    live(4, { type: "turn", result: "ok" });
-    await tick();
-    expect(working).toEqual([true, false]);
-    live(5, { type: "started", projectPath: "/p", handedOver: 0 });
-    live(6, { type: "ended", reason: "stopped" });
-    await tick();
-    expect(working).toEqual([true, false, true, false]);
-    core.detach();
-  });
-});
-
 describe("translate against an older core (#1322)", () => {
   it("surfaces the core's unknown-op refusal", async () => {
     const { kids, spawn, attached } = scripted();
     const core = createRemoteCore({
-      label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1],
+      label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
     });
     core.connect();
     kids[0]!.send(attached);
@@ -510,7 +499,7 @@ describe("translate against an older core (#1322)", () => {
 
 describe("a chat sprout start whose reply a drop lost (#922)", () => {
   const make = (spawn: () => SshChild) => createRemoteCore({
-    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1],
+    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
   });
   const THREAD = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
   const admitted = (seq: number, jobId: string, name: string) =>
@@ -603,7 +592,7 @@ describe("remote Home count (#961)", () => {
 
 describe("safe attach: busy, Check again, Take over (#1379)", () => {
   const make = (spawn: () => SshChild, extra: { idleSeconds?: () => number | undefined; onStatus?: (s: CoreStatus) => void } = {}) => createRemoteCore({
-    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [1], ...extra,
+    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1], ...extra,
   });
   const attachOf = (k: { frames: Record<string, unknown>[] }) => k.frames.find((f) => f.type === "attach");
 
@@ -638,16 +627,14 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
 
   it("busy stops retrying, says who has the core, and a quit sends no detach", async () => {
     const { kids, spawn, attached } = scripted();
-    const working: boolean[] = [];
     const core = createRemoteCore({
       label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {},
-      onWorking: (w) => working.push(w), retryMs: [1],
+      retryMs: [1],
     });
     core.connect();
     kids[0]!.send(attached);
     kids[0]!.send(started(1, "t1"));
     await tick();
-    expect(working).toEqual([true]);
     kids[0]!.exit(); // dropped: the reconnect finds another machine on the core
     await tick();
     const before = Date.now();
@@ -661,7 +648,6 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     expect(s.activeAt).toBeLessThanOrEqual(Date.now() - 120_000);
     expect(s).not.toHaveProperty("staleTakeover");
     expect(s).not.toHaveProperty("generation");
-    expect(working).toEqual([true, false]);
     expect(kids).toHaveLength(2);
     await expect(core.call("getModel", [])).rejects.toThrow("Another machine is using me@box.");
     core.detach();
@@ -751,7 +737,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     await expect(mm.call("getModel", [])).rejects.toThrow(/v999/);
     const r = scripted();
-    const rr = createRemoteCore({ label: "me@box", spawn: r.spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, onWorking: () => {}, retryMs: [60_000] });
+    const rr = createRemoteCore({ label: "me@box", spawn: r.spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [60_000] });
     rr.connect();
     r.kids[0]!.exit();
     await expect(rr.call("getModel", [])).rejects.toThrow("Not connected to me@box — reconnecting.");

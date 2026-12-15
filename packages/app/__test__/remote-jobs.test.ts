@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { homeJob, type TaskJob } from "@bean/host";
-import { createRemoteJobs, REMOTE_STALE_MS } from "../src/remote-jobs.js";
+import { createRemoteJobs, REMOTE_STALE_MS, remoteWorking } from "../src/remote-jobs.js";
 import type { CoreStatus } from "../src/channels.js";
 
 const M = "mount-1";
@@ -26,10 +26,17 @@ describe("createRemoteJobs (#1440)", () => {
     expect(sent.at(-1)![0]!.detail).toBe("");
   });
 
-  it("projects a delegate without broadcasting its instruction", () => {
+  it("projects a delegate without broadcasting its instruction, raw output or error", () => {
     jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p/app", instruction: "fix the secret thing", mountId: M });
-    jobs.onPush(M, "delegate", { taskId: "t1", type: "output", line: "reading", mountId: M });
-    expect(jobs.list()[0]).toMatchObject({ id: "t1", kind: "delegate", name: "app", line: "reading", detail: "", mountId: M });
+    jobs.onPush(M, "delegate", { taskId: "t1", type: "output", line: "$ cat /home/me/secret/app/.env", mountId: M });
+    expect(jobs.list()[0]).toMatchObject({ id: "t1", kind: "delegate", name: "app", line: "Working…", detail: "", mountId: M });
+    jobs.onPush(M, "delegate", { taskId: "t1", type: "failed", message: "ENOENT /home/me/secret/app", mountId: M });
+    expect(jobs.list()[0]).toMatchObject({ state: "failed", line: "Failed — details in the chat" });
+    expect(JSON.stringify(sent)).not.toContain("secret");
+    jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
+    jobs.onPush(M, "live", live({ type: "ended", reason: "failed", error: "crashed in /home/me/secret" }));
+    expect(jobs.list()[1]).toMatchObject({ state: "failed", line: "Failed — details in the chat" });
+    expect(JSON.stringify(sent)).not.toContain("secret");
   });
 
   it("drops malformed pushes: wrong chat, unknown agent or type, missing fields", () => {
@@ -40,15 +47,51 @@ describe("createRemoteJobs (#1440)", () => {
     jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x" }); // no mountId
     jobs.onPush(M, "delegate", { taskId: 5, type: "started", projectPath: "/p", instruction: "x", mountId: M });
     jobs.onPush(M, "delegate", null);
+    jobs.onPush(M, "live", live({ type: "ended", reason: "failed", error: { not: "a string" } }));
     jobs.onPush(M, "sprout", { jobId: "j", name: "n", mountId: M });
     expect(jobs.list()).toEqual([]);
   });
 
   it("rebuilds a bubble for a later event whose acked `started` it no longer shows", () => {
     jobs.onPush(M, "live", live({ type: "output", line: "still going" }));
-    expect(jobs.list()[0]).toMatchObject({ id: "live:s1", kind: "live", agent: "claude", line: "still going", mountId: M, state: "running" });
+    expect(jobs.list()[0]).toMatchObject({ id: "live:s1", kind: "live", agent: "claude", line: "Working…", mountId: M, state: "running" });
     jobs.onPush(M, "delegate", { taskId: "t2", type: "output", line: "step", mountId: M });
-    expect(jobs.list()[1]).toMatchObject({ id: "t2", kind: "delegate", line: "step", mountId: M });
+    expect(jobs.list()[1]).toMatchObject({ id: "t2", kind: "delegate", line: "Working…", mountId: M });
+    // Only the failure replayed: still a sticky failed bubble, not nothing.
+    jobs.onPush(M, "delegate", { taskId: "t3", type: "failed", message: "boom", mountId: M });
+    jobs.onPush(M, "live", { ...live({ type: "ended", reason: "failed" }), sessionId: "s2" });
+    expect(jobs.list().slice(2)).toEqual([
+      expect.objectContaining({ id: "t3", kind: "delegate", state: "failed", mountId: M }),
+      expect.objectContaining({ id: "live:s2", kind: "live", state: "failed", mountId: M }),
+    ]);
+    vi.advanceTimersByTime(60_000);
+    expect(jobs.list().length).toBe(4);
+  });
+
+  it("a released chat's running work goes (the core sends no `ended` for it); its failures stay", () => {
+    jobs.onPush(M, "live", live({ type: "started", projectPath: "/p" }));
+    jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
+    jobs.chatTurn(M)("boom");
+    jobs.onPush("m2", "delegate", { taskId: "t2", type: "started", projectPath: "/p", instruction: "x", mountId: "m2" });
+    jobs.releaseMount(M);
+    expect(ids()).toEqual([`chat:error:${M}`, "t2"]);
+  });
+
+  it("keep-awake: a delegate or a live turn holds it, a session waiting for the user doesn't, nor does a cleared one", () => {
+    jobs.onPush(M, "live", live({ type: "started", projectPath: "/p", waiting: true }));
+    expect(remoteWorking(jobs.list())).toBe(false);
+    jobs.onPush(M, "live", live({ type: "turn-start" }));
+    expect(remoteWorking(jobs.list())).toBe(true);
+    jobs.onPush(M, "live", live({ type: "turn", result: "ok" }));
+    expect(remoteWorking(jobs.list())).toBe(false);
+    jobs.onPush(M, "delegate", { taskId: "t1", type: "started", projectPath: "/p", instruction: "x", mountId: M });
+    expect(remoteWorking(sent.at(-1)!)).toBe(true);
+    jobs.onStatus(remote("reconnecting"));
+    vi.advanceTimersByTime(REMOTE_STALE_MS);
+    expect(remoteWorking(sent.at(-1)!)).toBe(false); // the sweep releases it too: one list, one source
+    jobs.onPush(M, "delegate", { taskId: "t2", type: "started", projectPath: "/p", instruction: "x", mountId: M });
+    jobs.releaseMount(M);
+    expect(remoteWorking(sent.at(-1)!)).toBe(false);
   });
 
   it("keeps the Home bubble apart: a poll neither overwrites nor brings back work, a clear keeps Home", () => {

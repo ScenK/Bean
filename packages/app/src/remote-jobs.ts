@@ -33,12 +33,23 @@ function liveEvent(mountId: string, p: unknown): LiveEvent | undefined {
   if (p.type === "started" && !str(p.projectPath)) return undefined;
   if (p.type === "output" && !str(p.line)) return undefined;
   if (p.type === "ended" && !(p.reason === "stopped" || p.reason === "ended" || p.reason === "failed")) return undefined;
+  if (p.type === "ended" && p.error !== undefined && !str(p.error)) return undefined;
   return p as unknown as LiveEvent;
 }
 
-// The avatar is broadcast to every window: a remote bubble keeps its label (a folder name) but not
-// the delegate's instruction or the live session's full project path.
-const generic = (j: TaskJob): TaskJob => (j.kind === "delegate" || j.kind === "live" ? { ...j, detail: "" } : j);
+// The avatar is broadcast to every window: a remote bubble keeps its label (a folder name) and the
+// fixed status lines task-status.ts writes, never the delegate's instruction, the session's full path or
+// the agent's raw output and errors (they may carry paths) — those stay in the owning chat.
+const FIXED_LINES = new Set(["Starting…", "Working…", "Waiting for you", "Turn stopped", "Turn failed", "Done", "Stopped",
+  "Session ended", "Session ended on its own"]);
+const generic = (j: TaskJob): TaskJob => (j.kind !== "delegate" && j.kind !== "live" ? j : {
+  ...j, detail: "", line: FIXED_LINES.has(j.line) ? j.line : j.state === "failed" ? "Failed — details in the chat" : "Working…",
+});
+
+/** Keep-awake on a remote core: a delegate, or a live session in a turn, this shell's chats run there.
+ * A session waiting for the user isn't work — it can sit there for hours. */
+export const remoteWorking = (jobs: readonly TaskJob[]): boolean =>
+  jobs.some((j) => j.state === "running" && (j.kind === "delegate" || (j.kind === "live" && !j.waiting)));
 
 export function createRemoteJobs(deps: {
   send: (jobs: TaskJob[]) => void;
@@ -55,7 +66,8 @@ export function createRemoteJobs(deps: {
 
   const clearWork = (): void => { for (const j of work.list()) work.dismiss(j.id); };
   /** A later event for a job this shell no longer shows (cleared by a sweep, then a Take back resumed
-   * past its acked `started`): rebuilt with a generic label, so `output`/`turn` don't drop on the floor. */
+   * past its acked `started`): rebuilt with a generic label, so `output`/`turn` or a failure don't drop
+   * on the floor. */
   const ensure = (id: string, job: Omit<TaskJob, "id" | "line" | "detail" | "startedAt" | "state">): void => {
     if (!work.list().some((j) => j.id === id)) work.upsert(id, { ...job, line: "", startedAt: Date.now(), state: "running" });
   };
@@ -72,12 +84,12 @@ export function createRemoteJobs(deps: {
       if (kind === "delegate") {
         const e = delegateEvent(mountId, payload);
         if (!e) return;
-        if (e.type === "output") ensure(e.taskId, { kind: "delegate", name: "delegate", mountId });
+        if (e.type === "output" || e.type === "failed") ensure(e.taskId, { kind: "delegate", name: "delegate", mountId });
         applyDelegateJob(work, e);
       } else if (kind === "live") {
         const e = liveEvent(mountId, payload);
         if (!e) return;
-        if (e.type === "output" || e.type === "turn-start" || e.type === "turn") {
+        if (e.type === "output" || e.type === "turn-start" || e.type === "turn" || (e.type === "ended" && e.reason === "failed")) {
           ensure(`live:${e.sessionId}`, { kind: "live", agent: e.agent, name: LIVE_AGENT_NAMES[e.agent], mountId });
         }
         applyLiveJob(work, e);
@@ -93,6 +105,11 @@ export function createRemoteJobs(deps: {
       };
     },
     dismiss: (id: unknown): void => { if (str(id)) work.dismiss(id); },
+    /** A chat released on the core (window closed, reloaded or crashed, or the chat discarded): its work
+     * stopped there, but the core sends no `ended` for a mount it no longer holds. Failures stay. */
+    releaseMount(mountId: string): void {
+      for (const j of work.list()) if (j.mountId === mountId && j.state === "running") work.dismiss(j.id);
+    },
     /** The connection's state: a core this shell lost for good (taken over, busy, mismatch) clears every
      * work bubble at once; reconnecting clears them only if it's still down after the core's grace. */
     onStatus(status: CoreStatus): void {
