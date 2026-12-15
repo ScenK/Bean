@@ -291,6 +291,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       droppedUrl: req.droppedUrl,
       actions,
       linkedNote: req.linkedNote,
+      // Update a note Bean read this turn (#1428) — local windows only: a remote shell (negative id) has no saveNote.
+      noteUpdateAvailable: (clientId ?? 0) >= 0,
       delegateAvailable: deps.delegateAvailable?.() ?? false,
       scratchPath: deps.beanDirPath ? scratchDir(deps.beanDirPath) : undefined,
       liveSessionAvailable: clientId !== undefined && mountId !== undefined && (deps.liveSessionAvailable?.(clientId, mountId) ?? false),

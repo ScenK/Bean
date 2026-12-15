@@ -2,8 +2,9 @@ import { useState } from "preact/hooks";
 import type { ProposedNote } from "@bean/core";
 
 /** Draft-note confirm card: like ProposalCard, everything is editable until confirmed.
- * note.slug present = this chat is linked to that note, so Save updates it in place and
- * "Save as new" is the escape hatch. */
+ * note.slug present = an update in place (the chat's linked note, or one Bean read this turn —
+ * `baseVersion`), and "Save as new" is the escape hatch. An update names its target and versions
+ * and lists Bean's added/removed lines above the full note (#1428). */
 export function NoteCard({
   note,
   state,
@@ -27,15 +28,24 @@ export function NoteCard({
   const done = state !== "pending";
   const carried = images?.length && withImages ? images : undefined;
   const updating = note.slug !== undefined;
+  const version = note.baseVersion ?? linkedVersion;
+  const changed = [...(note.removed ?? []).map((l) => ["-", l] as const), ...(note.added ?? []).map((l) => ["+", l] as const)];
 
   return (
     <div class="bean-card">
       <div class="bean-card-chips">
         <span class="bean-chip">
-          {updating && linkedVersion ? `update note · v${linkedVersion} → v${linkedVersion + 1}` : "draft note"}
+          {updating
+            ? ["Update note", note.originalTitle && `"${note.originalTitle}"`, version && `v${version} → v${version + 1}`].filter(Boolean).join(" · ")
+            : "draft note"}
         </span>
         <span class="bean-chip">{note.project ? `project · ${note.project}` : "general"}</span>
       </div>
+      {changed.length > 0 ? (
+        <pre class="bean-proposal-diff" aria-label="Changed lines">
+          {changed.map(([op, l], i) => <div key={i} class={op === "+" ? "bean-diff-add" : "bean-diff-del"}>{op} {l}</div>)}
+        </pre>
+      ) : null}
       <input
         class="bean-input bean-input--boxed"
         type="text"

@@ -316,3 +316,25 @@ test("delegate card titles lead with a status glyph; an error reads as failed (#
   expect(title(finishedCard({ ...base, outcome: "error" }))).toBe("❌ Run failed in bean (started by bob)");
   expect(title(finishedCard({ ...base, outcome: "cancelled" }))).toBe("⏹ Run cancelled in bean (started by bob)");
 });
+
+test("note update card: target, versions and changed lines instead of the body; a long diff says it was cut (#1429)", () => {
+  const change = { fromTitle: "Trip", fromVersion: 3, added: ["- [ ] renew passport"], removed: ["- [ ] old line"] };
+  const s = flatten(noteProposalCard({ proposalId: "note-1", title: "Trip", body: "SECRET-BODY", updating: true, change }));
+  expect(s).toContain('\\"Trip\\" · v3 → v4');
+  expect(s).toContain('"type":"RichTextBlock"');
+  expect(s).toContain('"text":"- - [ ] old line"');
+  expect(s).toContain('"text":"+ - [ ] renew passport"');
+  expect(s).not.toContain("SECRET-BODY");
+  expect(s).toContain('"title":"Update note"');
+
+  const long = flatten(noteProposalCard({
+    proposalId: "note-1", title: "Trip", body: "", updating: true,
+    change: { ...change, added: Array.from({ length: 200 }, (_, i) => `line ${i}`) },
+  }));
+  expect(long).toContain("more changed line(s) not shown");
+  expect(long.length).toBeLessThan(28_000);
+});
+
+test("note result card: a stale save says the note changed since Bean read it (#1429)", () => {
+  expect(flatten(noteResultCard({ title: "Trip", savedBy: "bob", outcome: "stale" }))).toContain("changed since Bean read it");
+});

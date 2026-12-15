@@ -40,7 +40,7 @@ const configUpdate = shape({
   webSearch: opt(bool), autoMemory: opt(bool), gitName: opt(str), gitEmail: opt(str),
   proactivity: opt(oneOf(...PROACTIVITY_LEVELS)),
 });
-const noteDraft = shape({ title: str, body: str, project: opt(str), source: opt(oneOf("chat", "manual")), slug: opt(str) });
+const noteDraft = shape({ title: str, body: str, project: opt(str), source: opt(oneOf("chat", "manual")), slug: opt(str), expectedVersion: opt(num) });
 const memory = shape({
   id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
   sourceId: opt(str), sourceTitle: opt(str),

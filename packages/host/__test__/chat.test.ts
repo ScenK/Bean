@@ -882,3 +882,27 @@ test("desktop recall is the owner's scope: a member's private row never reaches 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a local window's turn may update a note Bean read; a remote shell's may not (#1428)", async () => {
+  let spec = "";
+  const retrieve = { spec: { name: "retrieve_note", description: "r", parameters: { type: "object", properties: {} } }, run: async () => "" };
+  const handler = buildChatHandler({
+    loadSkills: async () => [],
+    loadProjects: async () => [],
+    loadPersona: async () => ({ name: "Bean", tags: [] }),
+    converse: async ({ tools }) => { spec = JSON.stringify(tools.find((t) => t.name === "propose_note")); return { content: "ok", toolCalls: [] }; },
+    getModel: () => "m",
+    projectSkillsDir: "/b/project-skills",
+    skillsDir: "/b/skills",
+    projectsFile: "/b/projects.json",
+    personaFile: "/b/persona.json",
+    projectPersonaFile: "/b/project-persona.json",
+    loadMemories: async () => [],
+    dbFile: "/b/memory.json",
+    actions: [retrieve],
+  });
+  await handler({ history: [], message: "add passport to my trip checklist" }, 7, "m1");
+  expect(spec).toContain("updateRef");
+  await handler({ history: [], message: "add passport to my trip checklist" }, -1, "m1");
+  expect(spec).not.toContain("updateRef");
+});
