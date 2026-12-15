@@ -34,8 +34,8 @@ test("notes save copies only known draft fields", async () => {
     starNote: async () => {}, loadNoteHistory: async () => [],
     saveNoteImage: async () => "x", loadNoteImage: async () => undefined, dbFile: "/b/bean.db",
   });
-  await handlers.save({ title: "T", body: "B", slug: "s1", project: "/p", source: "manual", archivedAt: "x", upsert: true } as never);
-  expect(drafts).toEqual([{ title: "T", body: "B", slug: "s1", project: "/p", source: "manual" }]);
+  await handlers.save({ title: "T", body: "B", slug: "s1", project: "/p", source: "manual", expectedVersion: 3, archivedAt: "x", upsert: true } as never);
+  expect(drafts).toEqual([{ title: "T", body: "B", slug: "s1", project: "/p", source: "manual", expectedVersion: 3 }]);
 });
 
 test("notes handlers pass the configured dir through to the injected store fns", async () => {

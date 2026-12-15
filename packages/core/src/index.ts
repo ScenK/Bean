@@ -8,6 +8,7 @@ export * from "./config.js";
 export * from "./persona.js";
 export * from "./persona-store.js";
 export * from "./note-store.js";
+export * from "./note-diff.js";
 export * from "./note-images.js";
 export * from "./stage-images.js";
 export * from "./todo-store.js";

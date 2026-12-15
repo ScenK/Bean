@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadNotes, loadNoteHistory, saveNote, archiveNote, restoreNote, purgeNote, starNote, openQuestionCount, retrieveNoteTool, searchNotes } from "../src/note-store.js";
+import { loadNotes, loadNoteHistory, NoteChangedError, saveNote, archiveNote, restoreNote, purgeNote, starNote, openQuestionCount, retrieveNoteTool, searchNotes } from "../src/note-store.js";
 import { closeDb, openDb } from "../src/db.js";
 import { dbFile } from "../src/config.js";
 
@@ -332,4 +332,45 @@ test("an older build recreating notes_fts can't break note saves once a new buil
   expect(tables()).toEqual(["notes_search"]);
   expect((await searchNotes(file, "旧版")).map((n) => n.slug)).toEqual(["from-old"]);
   expect((await searchNotes(file, "后来")).map((n) => n.slug)).toEqual([slug]);
+});
+
+test("saveNote with a matching expectedVersion updates and snapshots history as usual", async () => {
+  const slug = await saveNote(file, { title: "T", body: "v1" }, t0);
+  await saveNote(file, { slug, title: "T", body: "v2", expectedVersion: 1 }, t1);
+  const [n] = await loadNotes(file);
+  expect(n).toMatchObject({ body: "v2", version: 2 });
+  expect((await loadNoteHistory(file, slug)).map((h) => h.body)).toEqual(["v1"]);
+});
+
+test("saveNote with a stale expectedVersion throws NoteChangedError and writes nothing", async () => {
+  const slug = await saveNote(file, { title: "T", body: "v1" }, t0);
+  await saveNote(file, { slug, title: "T", body: "v2 by hand", source: "manual" }, t1);
+  const save = saveNote(file, { slug, title: "T", body: "Bean's draft", expectedVersion: 1 }, t1);
+  await expect(save).rejects.toBeInstanceOf(NoteChangedError);
+  await expect(save).rejects.toThrow("changed since Bean read it");
+  const [n] = await loadNotes(file);
+  expect(n).toMatchObject({ body: "v2 by hand", version: 2 });
+  expect((await loadNoteHistory(file, slug)).map((h) => h.body)).toEqual(["v1"]);
+});
+
+test("saveNote without expectedVersion stays last-writer-wins", async () => {
+  const slug = await saveNote(file, { title: "T", body: "v1" }, t0);
+  await saveNote(file, { slug, title: "T", body: "v2" }, t1);
+  await saveNote(file, { slug, title: "T", body: "v3" }, t1);
+  expect((await loadNotes(file))[0]).toMatchObject({ body: "v3", version: 3 });
+});
+
+test("retrieveNoteTool adds a reference for the top match only when converse passes noteRef", async () => {
+  await saveNote(file, { title: "Roadmap Q3", body: "ship roadmap" }, t0);
+  await saveNote(file, { title: "Roadmap Q4", body: "later" }, t1);
+  const tool = retrieveNoteTool((q) => searchNotes(file, q));
+  const plain = await tool.run({ query: "roadmap" });
+  expect(plain).not.toContain("updateRef");
+  const seen: string[] = [];
+  const withRef = await tool.run({ query: "roadmap" }, { noteRef: (n) => { seen.push(n.title); return "note-abc"; } });
+  expect(withRef).toBe(`${plain}\n\n(updateRef for this note: note-abc)`);
+  expect(seen).toHaveLength(1);
+  expect(plain.startsWith(`# ${seen[0]}`)).toBe(true);
+  // No match → no reference issued.
+  expect(await tool.run({ query: "nonexistent" }, { noteRef: () => { throw new Error("issued"); } })).toContain("no saved notes matched");
 });

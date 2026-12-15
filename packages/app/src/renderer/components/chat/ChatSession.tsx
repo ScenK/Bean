@@ -1684,10 +1684,13 @@ export function ChatSession({
         body: edited.body,
         project: edited.project,
         slug: asNew ? undefined : edited.slug,
+        // A note Bean read this turn: refuse the save if it changed since (#1428).
+        ...(!asNew && edited.baseVersion !== undefined ? { expectedVersion: edited.baseVersion } : {}),
         source: "chat",
       }, attachments.length > 0 ? attachments : undefined);
-      // Keep the linked chip current after an in-place update (v3 → v4).
-      if (!asNew && edited.slug !== undefined) {
+      // Keep the linked chip current after an in-place update (v3 → v4) — only when this chat was
+      // already linked to that note: saving never links Home or an unlinked task chat (#1428).
+      if (!asNew && edited.slug !== undefined && linkedNoteRef.current?.slug === edited.slug) {
         const fresh = (await window.bean.listNotes()).find((n) => n.slug === slug);
         if (fresh) setLinkedNote({ slug: fresh.slug, title: fresh.title, version: fresh.version, body: fresh.body });
       }
@@ -1696,7 +1699,13 @@ export function ChatSession({
         { kind: "status", id: newId(), text: `✓ Saved to Notes — "${edited.title}"`, tone: "done" },
       ]);
     } catch (err) {
-      let text = `Couldn't save the note: ${err instanceof Error ? err.message : String(err)}`;
+      const message = err instanceof Error ? err.message : String(err);
+      let text = `Couldn't save the note: ${message}`;
+      // A stale-version refusal (core NoteChangedError) changes no link.
+      if (message.includes("changed since Bean read it")) {
+        setItems((prev) => [...prev, { kind: "status", id: newId(), text: "This note changed since Bean read it — ask again to redraft.", tone: "error" }]);
+        return;
+      }
       // A linked update fails once its note is archived or deleted elsewhere: unlink and point
       // at the way out. Any other failure (transient) keeps the link so a retry still updates.
       if (!asNew && edited.slug !== undefined) {

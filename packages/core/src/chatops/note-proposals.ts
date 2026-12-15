@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ImageAttachment, ProposedNote } from "../converse.js";
 
 /** A pending confirm-first note draft awaiting a Save/Cancel tap on its card. */
@@ -26,12 +27,12 @@ const heldBytes = (images: ImageAttachment[] | undefined): number =>
 export class NoteProposalStore {
   private byId = new Map<string, PendingNote>();
   private recent = new Map<string, { images: ImageAttachment[]; at: number }>();
-  private seq = 0;
 
   constructor(private nowMs: () => number = () => Date.now(), private maxHeldBytes = MAX_HELD_BYTES) {}
 
   add(p: Omit<PendingNote, "id" | "createdAt">): PendingNote {
-    const full: PendingNote = { ...p, id: `note-${++this.seq}`, createdAt: this.nowMs() };
+    // Random, not a counter: a card from before a bot restart must never claim a new draft (#1429).
+    const full: PendingNote = { ...p, id: `note-${randomUUID()}`, createdAt: this.nowMs() };
     this.byId.set(full.id, full);
     this.prune();
     return full;
