@@ -335,8 +335,10 @@ export interface ChatSessionApi {
   tasks: () => Promise<ChatTasks>;
   /** Stop them (window close's Stop & close). */
   stopTasks: () => Promise<void>;
-  /** Window close: the final save. Resolves to whether the latest transcript is saved. */
-  closeOut: () => Promise<boolean>;
+  /** Window close: the final save. */
+  closeOut: () => Promise<void>;
+  /** What's on screen is what the last landed write holds (or there's nothing to write). */
+  saved: () => boolean;
   /** Close-time memory, once main has committed to the close (after `closeOut`). */
   remember: () => void;
   /** Cmd+W hides the window instead of closing it: work, an unsent draft (any chat's, unsaved or off the
@@ -481,6 +483,8 @@ export function ChatSession({
   // An off-the-record chat has no thread: its sprout runs name this one, known only to main's memory.
   const offRecordThreadRef = useRef(crypto.randomUUID());
   const savedRef = useRef<string | undefined>(undefined);
+  // The last snapshot whose write landed (savedRef runs ahead of it while a write is in flight).
+  const landedRef = useRef<string | undefined>(undefined);
   // The conversation the last landed save held (conversationKeys): a save adding to it touches the thread.
   const savedKeysRef = useRef(new Set<string>());
   // The thread has a sidebar row to come back through: restored, or a save of it landed (#1402).
@@ -705,6 +709,7 @@ export function ChatSession({
       .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}),
         touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
+        landedRef.current = snap;
         if (ack) { savedKeysRef.current = keys; rowRef.current = true; }
         for (const id of drained) undrainedRef.current.delete(id);
         if (ack && turns) ackKeys(turns.map((x) => x.key));
@@ -871,7 +876,7 @@ export function ChatSession({
       // never writes; restoredPdf skips the ask once a later save has kept it.
       const pdfName = restoredPdf(restored);
       itemsRef.current = [...restored, ...(pdfName ? [{ kind: "status", id: newId(), tone: "info", text: pdfAskAgain(pdfName) } satisfies ChatItem] : []), ...itemsRef.current];
-      savedRef.current = snapshot();
+      savedRef.current = landedRef.current = snapshot();
       savedKeysRef.current = conversationKeys(normalizeForSave(itemsRef.current));
       rowRef.current = true;
       // A receipt that missed this chat (it was switched away mid-capture) comes back live, Undo
@@ -2072,11 +2077,10 @@ export function ChatSession({
 
   // Window close: write the thread one last time (main re-checks the incognito latch); its memory
   // follows once the close is committed (ChatWindow's finish). The second write picks up anything that
-  // landed during the first; a change landing after it still counts as unsaved.
-  const closeOut = async (): Promise<boolean> => {
+  // arrived during the first; whether it all landed is `saved()`, checked right before the close.
+  const closeOut = async (): Promise<void> => {
     await continuingRef.current;
-    const saved = (await saveThread()) && (await saveThread());
-    return saved && (!threadRef.current || unsavableRef.current || snapshot() === savedRef.current);
+    if (await saveThread()) await saveThread();
   };
 
   // The final save must land (otherwise this chat stays, with an error row when shown), then memory,
@@ -2233,6 +2237,7 @@ export function ChatSession({
     tasks,
     stopTasks,
     closeOut,
+    saved: () => !threadRef.current || unsavableRef.current || snapshot() === landedRef.current,
     remember: rememberNow,
     shouldTuck: () => hasWork() || hasDraft() || hasPendingCard(itemsRef.current) || startingShellsRef.current > 0,
     sweep,
