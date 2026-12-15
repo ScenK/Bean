@@ -846,6 +846,54 @@ describe("ChatWindow agent mode", () => {
     expect(composer().value).toBe("quoting");
   });
 
+  it("queued: a disconnect between the reply and the drain hands the queue back and frees the chat", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const answer = hold();
+    await send("first");
+    await send("queued");
+    try {
+      await act(async () => {
+        answer({ reply: "ok", model: "m" });
+        await Promise.resolve();
+        listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "connecting" });
+      });
+      await flush();
+      expect(chatCalls().map((c) => c.message)).toEqual(["first"]);
+      expect(composer().value).toBe("queued");
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+    composer().value = "";
+    await send("after reconnect");
+    expect(chatCalls().at(-1)!.message).toBe("after reconnect");
+    expect(waiting()).toEqual([]);
+  });
+
+  it("queued: a send while Bean answers frees room for a Not sent message too", async () => {
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("hello");
+    const replyTo = async (): Promise<void> => {
+      const btn = [...root.querySelectorAll('[aria-label="Reply to this message"]')].at(-1) as HTMLButtonElement;
+      await act(async () => { btn.click(); });
+    };
+    let answer = hold();
+    await send("first");
+    for (const t of ["q1", "q2", "q3"]) { await replyTo(); await send(t); }
+    await act(async () => { answer({ reply: "x", model: "m", error: "boom" }); });
+    await flush();
+    expect(composer().value).toBe("q1");
+    answer = hold();
+    await send("q1"); // sent: q2 comes back, q3 still waits for room
+    expect(composer().value).toBe("q2");
+    await send("q2"); // queued behind q1's turn: q3 comes back now
+    expect(composer().value).toBe("q3");
+    expect(waiting()).toHaveLength(1);
+    expect(waiting()[0]).toContain("q2");
+    expect(root.textContent).not.toContain("Not sent —");
+  });
+
   it("queued: a Stop that loses the race to a finished reply still sends nothing", async () => {
     bean.chatStop = vi.fn();
     await act(async () => { render(h(ChatWindow, {}), root); });

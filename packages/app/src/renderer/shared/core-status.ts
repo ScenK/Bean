@@ -29,6 +29,9 @@ export function useCoreStatus(): CoreStatus {
   return s;
 }
 
+/** The latest status, read synchronously (a hook's copy lags until its next render). */
+export const coreStatusNow = (): CoreStatus => current;
+
 /** A remote core that can't take a turn right now: the composer is read-only. */
 export const coreOffline = (s: CoreStatus): boolean => s.kind === "remote" && s.state !== "attached";
 

@@ -6,7 +6,7 @@ import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
+import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
@@ -658,8 +658,6 @@ export function ChatSession({
   const setTypedQueue = (q: QueuedTyped[]): void => { typedQueueRef.current = q; setTypedQueueState(q); };
   // Whether the last settled Bean turn succeeded: a failure, Stop or unreachable core sends nothing queued.
   const lastTurnOkRef = useRef(true);
-  const offlineRef = useRef(false);
-  offlineRef.current = coreOffline(useCoreStatus());
   const pendingDelegateStartsRef = useRef(new Map<string, Promise<string>>());
   const delegateTaskIdsRef = useRef(new Map<string, string>());
   const pendingDelegateEventsRef = useRef(new Map<string, DelegateEvent[]>());
@@ -1185,10 +1183,14 @@ export function ChatSession({
   // they go back to the composer, even while an internal turn still runs.
   useEffect(() => {
     // An unreachable core counts as a failure: the next send would only fail too.
-    if (!lastTurnOkRef.current || offlineRef.current) { lastTurnOkRef.current = false; returnQueued(); }
+    if (!lastTurnOkRef.current || coreOffline(coreStatusNow())) { lastTurnOkRef.current = false; returnQueued(); }
     const next = queuedSendsRef.current.shift();
     const typed = next || !lastTurnOkRef.current ? undefined : typedQueueRef.current.find((m) => !m.unsent);
-    if (!next && !typed) return;
+    if (!next && !typed) {
+      // The hold `finally` kept for a typed turn whose queue emptied since (handed back): let go of it.
+      if (!beanTurnRef.current && busyRef.current) { busyRef.current = false; setBusy(false); }
+      return;
+    }
     busyRef.current = false;
     setBusy(false); // the send below takes the turn straight back (or leaves it free if it sends nothing)
     if (next) { void sendRef.current(next.text, next.display, true, undefined, next.source, next.settledTask); return; }
@@ -1200,7 +1202,8 @@ export function ChatSession({
   // Queued messages back to the composer, above any newer draft (the refill). One whose images or
   // quote don't fit beside the draft's stays (renderer-only, like the queue) as a "Not sent" bubble
   // and comes back once you've sent that draft. `empty` = the composer was just cleared by a send.
-  const returnQueued = (empty = false): void => {
+  // `unsentOnly` = leave messages still waiting their turn in the queue.
+  const returnQueued = (empty = false, unsentOnly = false): void => {
     const queued = typedQueueRef.current;
     if (queued.length === 0) return;
     let room = MAX_IMAGES_PER_MESSAGE - (empty ? 0 : stagedRef.current);
@@ -1208,6 +1211,7 @@ export function ChatSession({
     const back: QueuedTyped[] = [];
     const kept: QueuedTyped[] = [];
     for (const m of queued) {
+      if (unsentOnly && !m.unsent) { kept.push(m); continue; }
       const n = m.images?.length ?? 0;
       if (n > room || (m.quote && !quoteFree)) { kept.push({ ...m, unsent: true }); continue; }
       room -= n;
@@ -1449,11 +1453,9 @@ export function ChatSession({
     if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
     // Bean is answering (#1435): it waits its turn, like a message to a busy agent.
     else if (busyRef.current) setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}) }]);
-    else {
-      void sendMessage(text, undefined, false, images, "typed", undefined, quote);
-      // The draft that blocked a "Not sent" message is out: the composer has room for it now.
-      if (typedQueueRef.current.some((m) => m.unsent)) returnQueued(true);
-    }
+    else void sendMessage(text, undefined, false, images, "typed", undefined, quote);
+    // The draft that blocked a "Not sent" message is out (sent or queued): the composer has room now.
+    if (!isLiveAgent(agent) && typedQueueRef.current.some((m) => m.unsent)) returnQueued(true, true);
   };
 
   // A note body for an agent: up to MAX_IMAGES_PER_MESSAGE of its images fetched, staged and

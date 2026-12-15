@@ -11,7 +11,9 @@ keep-the-draft rule; agent mode is unchanged.
   per settled turn, and only after a turn that succeeded (`lastTurnOkRef`). A failure, Stop or
   unreachable core (at settle or at drain) returns them all to the composer through `refill`
   (above the newer draft); one whose images/quote don't fit stays in the queue as `unsent` (a "Not
-  sent" bubble, still renderer-only, never drained) and comes back after the next composer send. A
+  sent" bubble, still renderer-only, never drained) and comes back after the next composer send
+  (sent or queued). The drain reads the core status synchronously (`coreStatusNow()`, not a hook's
+  lagging copy) and lets go of `finally`'s busy hold when the queue emptied before it ran. A
   Stop that loses the race to a finished reply counts as a Stop; toggling Off the record hands
   queued messages back (they were typed under the other setting); a sent one keeps its bubble's id.
 - `/` commands and agent switches mid-turn are not queued: the draft stays with a hint keyed to the
