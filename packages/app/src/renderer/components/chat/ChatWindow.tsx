@@ -363,7 +363,7 @@ export function ChatWindow() {
   // request (a quit that superseded the review it started for).
   const closingAllRef = useRef(false);
   const closeAll = async (): Promise<void> => {
-    setClosing(null);
+    setClosing((c) => (c?.stopping ? c : null)); // Stop & close keeps its card up through the save and approval
     if (closingAllRef.current) return;
     closingAllRef.current = true;
     try { await saveAll(); } finally { closingAllRef.current = false; }
@@ -401,10 +401,34 @@ export function ChatWindow() {
     const req = closeReqRef.current;
     if (!req) return;
     setClosing((c) => c && { ...c, stopping: true });
-    (document.activeElement as HTMLElement | null)?.blur(); // keys can't reach the composer under the card either
-    await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
-    if (current(req.requestId)) await closeAll();
+    (document.activeElement as HTMLElement | null)?.blur();
+    try {
+      await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
+      if (current(req.requestId)) await closeAll();
+    } finally {
+      setClosing((c) => (c?.stopping ? null : c)); // closed, or main kept the window: either way the card is done
+    }
   };
+  // While Stop & close runs, the chat under its card is inert and every key but Cmd+Q is swallowed
+  // (window capture runs before the document shortcuts), so nothing can be started or typed that
+  // the close would then discard.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stopping = closing?.stopping === true;
+  useLayoutEffect(() => {
+    const under = stopping ? [...(rootRef.current?.children ?? [])].filter((el): el is HTMLElement => el instanceof HTMLElement && !el.classList.contains("bean-memory-review")) : [];
+    if (under.length === 0) return;
+    for (const el of under) el.inert = true;
+    const swallow = (e: KeyboardEvent): void => {
+      if (e.metaKey && e.key.toLowerCase() === "q") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", swallow, true);
+    return () => {
+      window.removeEventListener("keydown", swallow, true);
+      for (const el of under) el.inert = false;
+    };
+  }, [stopping]);
 
   const dropMount = (mountId: string): void => {
     const thread = sessions.get(mountId)?.threadId();
@@ -606,7 +630,7 @@ export function ChatWindow() {
   );
 
   return (
-    <div class="bean-dashboard bean-chat-window">
+    <div ref={rootRef} class="bean-dashboard bean-chat-window">
       <ListFoldToggle folded={!sidebarOpen} onToggle={toggleSidebar} listId="bean-chat-sidebar" name="chat history" />
       {sidebarOpen ? (
         <ChatSidebar

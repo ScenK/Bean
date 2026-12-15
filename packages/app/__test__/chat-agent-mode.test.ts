@@ -814,6 +814,42 @@ describe("ChatWindow agent mode", () => {
     expect(bean.allowChatClose).toHaveBeenCalledWith(6);
   });
 
+  it("while Stop & close stops and saves, the chat under the card is inert, keys are swallowed, and the card stays until main approves", async () => {
+    bean.showChatForReview = vi.fn();
+    bean.delegateCancel = vi.fn();
+    let started: (id: string) => void = () => {};
+    bean.delegateStart = vi.fn(() => new Promise((r) => { started = r; }));
+    let claimed: (ok: boolean) => void = () => {};
+    bean.claimChatClose = vi.fn(() => new Promise<boolean>((r) => { claimed = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("audit");
+    await click("Delegate");
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 5 }); });
+    await flush();
+    await click("Stop & close");
+    const composers = (): number => root.querySelectorAll("textarea.bean-input--composer").length;
+    const before = composers();
+    const n = new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true });
+    await act(async () => { document.body.dispatchEvent(n); });
+    await flush();
+    expect(n.defaultPrevented).toBe(true);
+    expect(composers()).toBe(before);
+    const chatWindow = root.querySelector(".bean-chat-window")!;
+    const under = [...chatWindow.children].filter((el) => !el.classList.contains("bean-memory-review")) as HTMLElement[];
+    expect(under.every((el) => el.inert)).toBe(true);
+    await act(async () => { started("task1"); });
+    await flush();
+    expect(bean.claimChatClose).toHaveBeenCalledWith(5);
+    expect(root.textContent).toContain("Stopping…"); // saved, awaiting main's approval: still covered
+    await act(async () => { claimed(true); });
+    await flush();
+    expect(bean.allowChatClose).toHaveBeenCalledWith(5);
+    expect(root.querySelector(".bean-memory-review")).toBeNull();
+    expect(under.some((el) => el.inert)).toBe(false);
+  });
+
   it("a core switch (review) of a hidden busy chat shows it for the card; Keep working answers that request", async () => {
     bean.showChatForReview = vi.fn();
     bean.chatCloseKept = vi.fn();
