@@ -161,6 +161,8 @@ export function ChatPanel({
   grantCardId,
   runAgainCardId,
   onDelegateRunAgain,
+  retryRowId,
+  onRetryTurn,
   onContinueLive,
   onSaveToNotes,
   onUnlink,
@@ -218,8 +220,9 @@ export function ChatPanel({
   // silently riding along as hidden context on whatever they type next. Image files attach the
   // way a drop on the composer does.
   prefillUrl?: ChatDrop;
-  // Text the chat hands back to the composer (a Continue live the host rejected), above any draft.
-  refill?: { text: string };
+  // Text the chat hands back to the composer (a Continue live the host rejected), above any draft;
+  // Edit & resend (#1422) also hands back the failed turn's images and quote.
+  refill?: { text: string; images?: ImageAttachment[]; quote?: ChatQuote };
   // The note this chat continues from (header chip; ✕ unlinks so saves become new notes).
   linkedNote?: LinkedNote;
   // Run-choice data for DelegateCard's project/model/CLI pickers.
@@ -279,6 +282,9 @@ export function ChatPanel({
   /** The settled delegate card offering Run again / Start again (#1376). */
   runAgainCardId?: string;
   onDelegateRunAgain: (id: string) => void;
+  /** The failed turn's error row offering Try again / Edit & resend (#1422), if any. */
+  retryRowId?: string;
+  onRetryTurn: (id: string) => void;
   onContinueLive: (id: string) => void;
   onSaveToNotes: () => void;
   onUnlink: () => void;
@@ -641,6 +647,9 @@ export function ChatPanel({
     const el = inputRef.current;
     if (!refill || !el) return;
     el.value = el.value ? `${refill.text}\n${el.value}` : refill.text;
+    const back = (refill.images ?? []).map((a) => ({ attachment: a, dataUrl: `data:${a.mimeType};base64,${a.data}` }));
+    if (back.length) setPendingImages((prev) => [...prev, ...back].slice(0, MAX_IMAGES_PER_MESSAGE));
+    if (refill.quote) setQuote(refill.quote);
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
     resizeInput();
@@ -977,6 +986,17 @@ export function ChatPanel({
             ));
           }
           if (it.kind === "status") {
+            if (it.retry && it.id === retryRowId) {
+              return (
+                <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
+                  {it.text}
+                  {" · "}
+                  <button type="button" class="bean-status-action" disabled={busy} onClick={() => onRetryTurn(it.id)}>
+                    {it.retry.edit ? "Edit & resend" : "Try again"}
+                  </button>
+                </div>
+              );
+            }
             if (it.receipt) {
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>

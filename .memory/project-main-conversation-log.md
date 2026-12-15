@@ -22,6 +22,9 @@ Without it every path below is skipped and Home runs on renderer history (#975) 
   `<turnId>:quote` (held out of `appendDelta`, added to this turn's in-memory history only) — so a retry
   with a fresh turn id logs the question once. With `actionsRan` the user line stays (the side effect's
   cause). A `:quote` delta entry never mirrors alone.
+  The shell (#1422) shows it as an error row (status `retry`, never history or saved): Try again drops
+  the failed user item and resends under a fresh turn id; Edit & resend (action ran / IPC failed) only refills.
+  Wire: `CONTRACT_VERSION` 8 — a v7 core never says `actionsRan`, so Try again could repeat an action.
 - **Flush:** `chat` carries `delta`, `chatThreadSave` carries `turns` — so card outcomes and live
   finals land on save/close without a next model turn. Posts never ride: the drain
   (`saveDesktopChatDraining(…, { mainLog })`) appends each in the same transaction as `post:<id>` —

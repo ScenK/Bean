@@ -8,6 +8,8 @@ export interface StubReply {
   hang?: boolean;
   /** Answer only after this many ms (a slow model, still answering after the client moved on). */
   delayMs?: number;
+  /** Fail the call with this HTTP status (a 4xx: the SDK doesn't retry it) — a clean model failure. */
+  status?: number;
 }
 
 export interface StubOpenAI {
@@ -46,6 +48,11 @@ export async function startStubOpenAI(): Promise<StubOpenAI> {
       const reply = replies.shift();
       if (reply?.hang) {
         res.on("close", () => { aborted++; });
+        return;
+      }
+      if (reply?.status) {
+        res.writeHead(reply.status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "stub failure", type: "invalid_request_error" } }));
         return;
       }
       const output: Record<string, unknown>[] = [
