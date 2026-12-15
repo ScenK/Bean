@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { openDb } from "./db.js";
 import { cjkBigrams, ftsMatchQuery } from "./fts-text.js";
-import type { ActionTool } from "./converse.js";
+import type { ActionTool, NoteRef } from "./converse.js";
 
 /** A saved note: conversation output parked for later. Unlike memories, notes are never
  * injected into prompts — they do nothing until the user explicitly continues one in chat. */
@@ -32,6 +32,17 @@ export interface NoteDraft {
   /** Present = update that note in place (version bump, prior version kept in notes_history).
    * Slugs are opaque IDs: an update to a missing or archived slug throws (see saveNote's `upsert`). */
   slug?: string;
+  /** With `slug`: the version the draft was based on — the save throws NoteChangedError if the stored
+   * note moved on. Only a draft of a note Bean read this turn sends it; other updates stay last-writer-wins. */
+  expectedVersion?: number;
+}
+
+/** saveNote refused an update because the note changed after Bean read it (stale `expectedVersion`). */
+export class NoteChangedError extends Error {
+  constructor(slug: string) {
+    super(`note ${slug} changed since Bean read it`);
+    this.name = "NoteChangedError";
+  }
 }
 
 export function openQuestionCount(body: string): number {
@@ -99,6 +110,9 @@ export async function saveNote(
       const prev = db.prepare(`${SELECT_NOTE} WHERE slug = ?`).get(slug) as NoteRow | undefined;
       if (!opts.upsert && (!prev || prev.archived_at)) {
         throw new Error(`note ${slug} ${prev ? "is archived" : "does not exist"}`);
+      }
+      if (draft.expectedVersion !== undefined && prev && prev.version !== draft.expectedVersion) {
+        throw new NoteChangedError(slug);
       }
       if (prev) {
         version = prev.version + 1;
@@ -221,15 +235,17 @@ export function retrieveNoteTool(searchNotesFn: (query: string) => Promise<Note[
         required: ["query"],
       },
     },
-    run: async (args) => {
+    run: async (args, ctx) => {
       const { query } = (args ?? {}) as { query?: unknown };
       if (typeof query !== "string" || !query.trim()) return "error: retrieve_note needs { query }";
       const matches = await searchNotesFn(query);
       if (matches.length === 0) return `no saved notes matched "${query}"`;
       const note = matches[0]!;
       const others = matches.slice(1, 5).map((n) => n.title);
+      // Only converse()'s note-update opt-in passes noteRef; without it the output is unchanged.
       return `# ${note.title}\n\n${note.body}` +
-        (others.length > 0 ? `\n\n(other matches: ${others.join(", ")})` : "");
+        (others.length > 0 ? `\n\n(other matches: ${others.join(", ")})` : "") +
+        (ctx?.noteRef ? `\n\n(updateRef for this note: ${ctx.noteRef(note)})` : "");
     },
   };
 }

@@ -1718,3 +1718,90 @@ test("Seeds (#1157) ride one fenced user-role data message after the recall, nev
   for (const m of withSeeds.filter((x) => x.role === "system")) expect(m.content).not.toContain("Dentist");
   expect(without.some((m) => String(m.content).startsWith("Seeds"))).toBe(false);
 });
+
+describe("propose_note updateRef (noteUpdateAvailable)", () => {
+  const stored = { slug: "uuid-1", version: 4, title: "Groceries", body: "- [ ] eggs\n- [ ] milk", project: "/work/api" };
+  const retrieve: ActionTool = {
+    spec: { name: "retrieve_note", description: "d", parameters: { type: "object", properties: {} } },
+    run: async (_args, ctx) => `# ${stored.title}\n\n${stored.body}` + (ctx?.noteRef ? `\n\n(updateRef for this note: ${ctx.noteRef(stored)})` : ""),
+  };
+  // Round 1 reads the note; round 2 drafts with whatever ref `pickRef` takes from the tool result.
+  function scripted(pickRef: (toolResult: string) => unknown, body = "- [ ] eggs\n- [ ] bread"): { deps: ConverseDeps; seen: ConvoMsg[][] } {
+    const seen: ConvoMsg[][] = [];
+    const deps: ConverseDeps = {
+      model: "m",
+      chat: async ({ messages }) => {
+        seen.push([...messages]);
+        const last = messages[messages.length - 1]!;
+        if (last.role !== "tool") return { content: "", toolCalls: [{ name: "retrieve_note", args: { query: "groceries" } }] };
+        if (String(last.content).startsWith("error:")) return { content: "couldn't", toolCalls: [] };
+        const updateRef = pickRef(String(last.content));
+        return { content: "Here's the update.", toolCalls: [{ name: "propose_note", args: { title: "Groceries", body, ...(updateRef === undefined ? {} : { updateRef }) } }] };
+      },
+    };
+    return { deps, seen };
+  }
+  const refOf = (r: string): string => /updateRef for this note: (\S+)\)/.exec(r)![1]!;
+
+  test("a valid updateRef yields slug, baseVersion, original title, kept project and the line diff", async () => {
+    const { deps } = scripted(refOf);
+    const res = await conv({ latestUserText: "swap milk for bread", deps, actions: [retrieve], noteUpdateAvailable: true });
+    expect(res.proposedNote).toEqual({
+      title: "Groceries", body: "- [ ] eggs\n- [ ] bread", project: "/work/api",
+      slug: "uuid-1", baseVersion: 4, originalTitle: "Groceries", added: ["- [ ] bread"], removed: ["- [ ] milk"],
+    });
+  });
+
+  test("an unknown reference is rejected back to the model", async () => {
+    const { deps, seen } = scripted(() => "note-made-up");
+    const res = await conv({ latestUserText: "update it", deps, actions: [retrieve], noteUpdateAvailable: true });
+    expect(res.proposedNote).toBeUndefined();
+    expect(String(seen[seen.length - 1]!.at(-1)!.content)).toContain("unknown updateRef");
+  });
+
+  test("a reference from another turn is rejected", async () => {
+    let first = "";
+    await conv({ latestUserText: "read it", deps: scripted((r) => { first = refOf(r); return undefined; }).deps, actions: [retrieve], noteUpdateAvailable: true });
+    expect(first).toMatch(/^note-/);
+    const { deps } = scripted(() => first);
+    const res = await conv({ latestUserText: "now update it", deps, actions: [retrieve], noteUpdateAvailable: true });
+    expect(res.proposedNote).toBeUndefined();
+  });
+
+  test("no updateRef keeps today's linked / new behavior", async () => {
+    const res = await conv({ latestUserText: "note", deps: scripted(() => undefined).deps, actions: [retrieve], noteUpdateAvailable: true });
+    expect(res.proposedNote).toEqual({ title: "Groceries", body: "- [ ] eggs\n- [ ] bread", project: undefined, slug: undefined });
+    const linked = { slug: "linked", title: "L", version: 1, body: "b" };
+    const res2 = await conv({ latestUserText: "note", deps: scripted(() => undefined).deps, actions: [retrieve], noteUpdateAvailable: true, linkedNote: linked });
+    expect(res2.proposedNote?.slug).toBe("linked");
+    expect(res2.proposedNote?.baseVersion).toBeUndefined();
+  });
+
+  test("opt-in off: propose_note spec and retrieve_note output are byte-identical to today", async () => {
+    const specs = async (noteUpdateAvailable?: boolean): Promise<{ tools: ToolSpec[]; results: string[] }> => {
+      let tools: ToolSpec[] = [];
+      const { deps, seen } = scripted(() => undefined);
+      const wrapped: ConverseDeps = { ...deps, chat: async (a) => { tools = a.tools.length ? a.tools : tools; return deps.chat(a); } };
+      await conv({ latestUserText: "x", deps: wrapped, actions: [retrieve], ...(noteUpdateAvailable === undefined ? {} : { noteUpdateAvailable }) });
+      return { tools, results: seen.flat().filter((m) => m.role === "tool").map((m) => String(m.content)) };
+    };
+    const def = await specs();
+    const off = await specs(false);
+    const on = await specs(true);
+    expect(JSON.stringify(off)).toBe(JSON.stringify(def));
+    expect(off.results.every((r) => !r.includes("updateRef"))).toBe(true);
+    expect(JSON.stringify(off.tools.find((t) => t.name === "propose_note"))).not.toContain("updateRef");
+    expect(JSON.stringify(on.tools.find((t) => t.name === "propose_note"))).toContain("updateRef");
+    expect(on.results.some((r) => r.includes("updateRef"))).toBe(true);
+    // Off ignores a stray updateRef: today's new-note draft.
+    const res = await conv({ latestUserText: "x", deps: scripted(() => "note-x").deps, actions: [retrieve] });
+    expect(res.proposedNote?.slug).toBeUndefined();
+  });
+
+  test("the opt-in needs retrieve_note among the actions", async () => {
+    let tools: ToolSpec[] = [];
+    const deps: ConverseDeps = { model: "m", chat: async (a) => { tools = a.tools; return { content: "ok", toolCalls: [] }; } };
+    await conv({ latestUserText: "x", deps, noteUpdateAvailable: true });
+    expect(JSON.stringify(tools.find((t) => t.name === "propose_note"))).not.toContain("updateRef");
+  });
+});

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { KeyedTurn } from "./main-conversation.js";
 import { composePrompt, linkedNoteData, quoteFence } from "./prompt.js";
 import { CARD_LEAD } from "./card-record.js";
@@ -15,6 +16,7 @@ import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
 import type { SproutRunPlan } from "./sprout-trigger.js";
 import { seedsData, type MindItem } from "./mind-store.js";
+import { noteLineDiff } from "./note-diff.js";
 
 /** The raster formats OpenAI vision input accepts — every ingest surface must filter to
  * these (a bare image/* check lets HEIC/SVG/TIFF through and fails the whole turn at the
@@ -85,7 +87,10 @@ export interface ToolCall { id?: string; name: string; args: unknown; }
 // A tool Bean executes itself (in the Electron main process), unlike propose_run
 // which is confirm-first. run() returns a plain-text result fed back to the model.
 // ctx.signal = the turn's abort signal: forward it to IO and check it before any write.
-export interface ActionTool { spec: ToolSpec; run: (args: unknown, ctx?: { signal?: AbortSignal }) => Promise<string>; }
+/** The note retrieve_note returned in full — what a draft update of it is checked against. */
+export interface NoteRef { slug: string; version: number; title: string; body: string; project?: string; }
+/** `noteRef` (converse's note-update opt-in only): issues a this-turn reference for a note read in full. */
+export interface ActionTool { spec: ToolSpec; run: (args: unknown, ctx?: { signal?: AbortSignal; noteRef?: (note: NoteRef) => string }) => Promise<string>; }
 /** OpenAI prompt-cache routing bucket per caller family (#1212): callers with different system
  * prompts and tool schemas don't share a `prompt_cache_key`. A closed union — the adapter maps it
  * to a static `bean-<family>` string, never a user-derived one. */
@@ -110,8 +115,13 @@ export interface ConverseDeps {
 
 export type ProposedRun = RouteSuggestion;
 /** A note draft awaiting user confirmation in the chat — notes are never saved silently.
- * `slug` present = update that existing note in place (chat linked to a note). */
-export interface ProposedNote { title: string; body: string; project?: string; slug?: string; }
+ * `slug` present = update that existing note in place (chat linked to a note, or `baseVersion` set).
+ * `baseVersion` present = an update of a note Bean read this turn: save it with
+ * `expectedVersion: baseVersion`; `originalTitle` and `added`/`removed` (noteLineDiff) describe it. */
+export interface ProposedNote {
+  title: string; body: string; project?: string; slug?: string;
+  baseVersion?: number; originalTitle?: string; added?: string[]; removed?: string[];
+}
 /** A request to archive a saved note (chatops). The bot resolves `query` to its top match and
  * shows a confirm card — converse() has no note search of its own. */
 export interface ProposedNoteArchive { query: string; }
@@ -378,12 +388,16 @@ const LINKED_NOTE_POINTER =
   "This chat continues from a linked note, shown in the next message. When the talk resolves its " +
   "open threads, offer to fold the outcome back into the note via propose_note.";
 
-function proposeNoteTool(projects: Project[], linkedNote?: LinkedNote): ToolSpec {
+function proposeNoteTool(projects: Project[], linkedNote?: LinkedNote, noteUpdate = false): ToolSpec {
   const properties: Record<string, unknown> = {
     title: { type: "string", description: "short note title" },
     body: {
       type: "string",
       description:
+        (noteUpdate
+          ? "with updateRef: the whole updated note — keep its existing structure, project, bean-image " +
+            "lines and every line unrelated to the request, and don't impose the sections below. Otherwise: "
+          : "") +
         "the note as markdown with exactly these sections: '## Summary' (a short paragraph), " +
         "'## Key ideas' (bullets), and — only if threads are unresolved — '## Open questions' " +
         "with one unchecked '- [ ]' item per question. To embed an image generated in this " +
@@ -396,6 +410,15 @@ function proposeNoteTool(projects: Project[], linkedNote?: LinkedNote): ToolSpec
       type: "string",
       enum: projects.map((p) => p.path),
       description: "the project this note is about; omit for a general note",
+    };
+  }
+  if (noteUpdate) {
+    properties.updateRef = {
+      type: "string",
+      description:
+        "to change an existing saved note the user asked about: the updateRef retrieve_note returned for it " +
+        "this turn (call retrieve_note first). If the request could mean more than one of the listed " +
+        "matches, ask the user which note they meant instead of drafting. Omit for a new note",
     };
   }
   return {
@@ -852,6 +875,9 @@ export interface ConverseInput {
   skillAuthoringAvailable?: boolean;
   /** Offer propose_note_archive (default false — chatops only; the desktop has its own Archive). */
   noteArchiveAvailable?: boolean;
+  /** Let propose_note update a note retrieve_note read this turn (`updateRef`; default false). Off =
+   * retrieve_note's output and propose_note's spec are unchanged. Needs retrieve_note in `actions`. */
+  noteUpdateAvailable?: boolean;
   /** Per-turn code-built guidance — the speaker's role (chatops), an automatic follow-up's budget
    * (desktop, #1132); rides the trailing system message. */
   roleNote?: string;
@@ -936,6 +962,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     noteAvailable = true,
     skillAuthoringAvailable = true,
     noteArchiveAvailable = false,
+    noteUpdateAvailable = false,
     roleNote,
     routineAuthoring,
     sendAvailable = false,
@@ -1020,6 +1047,15 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   const detectedLive = availableClis.filter(isLiveCli);
   const liveClis: LiveCli[] = detectedLive.length > 0 ? detectedLive : ["claude"];
   const desktopLive = liveSessionHost === "desktop";
+  const noteUpdate = noteUpdateAvailable && noteAvailable && actions.some((a) => a.spec.name === "retrieve_note");
+  // References retrieve_note issued during this call: code-held and opaque (never the slug), so a
+  // reference from another turn, or a made-up one, is unknown here.
+  const noteRefs = new Map<string, NoteRef>();
+  const issueNoteRef = (note: NoteRef): string => {
+    const ref = `note-${randomUUID().slice(0, 8)}`;
+    noteRefs.set(ref, { slug: note.slug, version: note.version, title: note.title, body: note.body, project: note.project });
+    return ref;
+  };
   const tools = [
     ...(runnableSkills.length > 0 ? [proposeRunTool(runnableSkills, projects)] : []),
     ...(delegateOffered
@@ -1028,7 +1064,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ...(!liveSessionAvailable ? []
       : desktopLive ? (projects.length > 0 || scratchPath !== undefined ? [proposeDesktopLiveSessionTool(projects)] : [])
       : projects.length > 0 ? [proposeLiveSessionTool(projects, models, liveClis)] : []),
-    ...(noteAvailable ? [proposeNoteTool(projects, linkedNote)] : []),
+    ...(noteAvailable ? [proposeNoteTool(projects, linkedNote, noteUpdate)] : []),
     ...(skillAuthoringAvailable ? [proposeSkillTool()] : []),
     ...(noteArchiveAvailable ? [PROPOSE_NOTE_ARCHIVE] : []),
     ...(todoRoutines.length > 0 ? [proposeTodoTool(todoRoutines)] : []),
@@ -1174,12 +1210,25 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
 
     const noteCall = toolCalls.find((c) => c.name === "propose_note");
     if (noteCall) {
-      const args = (noteCall.args ?? {}) as { title?: unknown; body?: unknown; project?: unknown };
+      const args = (noteCall.args ?? {}) as { title?: unknown; body?: unknown; project?: unknown; updateRef?: unknown };
       if (typeof args.title !== "string" || !args.title.trim() || typeof args.body !== "string") {
         reject(noteCall, "a note needs a title and body.");
         continue;
       }
       const project = projects.find((p) => p.path === args.project)?.path;
+      if (noteUpdate && args.updateRef !== undefined) {
+        const read = typeof args.updateRef === "string" ? noteRefs.get(args.updateRef) : undefined;
+        if (!read) {
+          reject(noteCall, "unknown updateRef: only a reference retrieve_note returned this turn works — call retrieve_note to read the note first.");
+          continue;
+        }
+        return card({
+          proposedNote: {
+            title: args.title.trim(), body: args.body, project: args.project === undefined ? read.project : project,
+            slug: read.slug, baseVersion: read.version, originalTitle: read.title, ...noteLineDiff(read.body, args.body),
+          },
+        });
+      }
       return card({
         proposedNote: { title: args.title.trim(), body: args.body, project, slug: linkedNote?.slug },
       });
@@ -1280,7 +1329,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     for (const c of actionCalls) {
       let result: string;
       try {
-        result = await untilAbort(actionByName.get(c.name)!.run(c.args, { signal }), signal);
+        result = await untilAbort(actionByName.get(c.name)!.run(c.args, { signal, ...(noteUpdate ? { noteRef: issueNoteRef } : {}) }), signal);
       } catch (err) {
         if (signal?.aborted) return stopped();
         result = `error: ${err instanceof Error ? err.message : String(err)}`;

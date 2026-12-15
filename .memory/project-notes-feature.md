@@ -38,6 +38,14 @@ Mechanics (v1, mockup `Notes.dc.html` in the Claude Design project):
   staged PDF makes a chat non-empty (it would ride along). main both stores and pushes the payload;
   the renderer runs only what `getPendingChatPrompt` (consume-on-get) hands it, on pull and on push
   alike — running the pushed copy directly replayed it at the window's next open.
+- Update a note Bean read (#1427, epic #1426): behind `converse()`'s `noteUpdateAvailable` (off =
+  retrieve_note output and propose_note spec unchanged), retrieve_note appends an `updateRef` for its
+  top match, issued through the ActionTool `ctx.noteRef` and held in a per-`converse()`-call map
+  (random, never the slug — another turn's ref is unknown). `propose_note({ updateRef })` →
+  `ProposedNote` with `slug`, `baseVersion`, `originalTitle`, `added`/`removed` (`noteLineDiff`,
+  pure `note-diff.ts`, subpath `@bean/core/note-diff` for the renderer). Save with
+  `expectedVersion: baseVersion` → `saveNote` throws `NoteChangedError` on a stale version; linked-note
+  and manual saves send none and stay last-writer-wins (#303).
 - Images (#182): bytes live in `bean.db`'s `note_images` table as raw BLOBs (`core/note-images.ts`);
   a body references one as `![alt](bean-image:<uuid>)`, and the renderer swaps refs for `data:`
   URLs (`renderer/shared/note-images.ts`) *before* Markdown — DOMPurify is never loosened.
