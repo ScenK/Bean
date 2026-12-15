@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildHandshake, createHost, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
+import { buildHandshake, createHost, HOME_JOB_ID, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -22,6 +22,7 @@ import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTa
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
+import { createRemoteJobs, remoteWorking, type RemoteJobs } from "./remote-jobs.js";
 import { saveTheme, themeFile } from "./theme-store.js";
 import {
   hasRequestedNotificationPermission, markNotificationPermissionRequested, notificationPermissionFile,
@@ -43,7 +44,8 @@ const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url))
 const IS_MAC = process.platform === "darwin";
 const IS_WIN = process.platform === "win32";
 // How long a local-core quit waits for the chat window's close and its memory catch-up (one model
-// call per chat) before exiting anyway.
+// call per chat) before exiting anyway — and a remote quit for a chat window that never put its
+// Keep/Stop card up (a hung renderer).
 const QUIT_MEMORY_WAIT_MS = 10_000;
 // Windows toasts are attributed by AppUserModelID; without it they show as Electron (or not at all).
 // Literal, not pkg.build.appId: electron-builder strips `build` from the packaged package.json, so
@@ -132,7 +134,19 @@ app.whenReady().then(async () => {
     if (chat && !chat.isDestroyed()) {
       e.preventDefault();
       if (remote) {
-        closeChatThen("review", () => { quitReviewed = true; app.quit(); });
+        let settled = false;
+        const quit = (): void => { if (settled) return; settled = true; quitReviewed = true; app.quit(); };
+        closeChatThen("review", quit, () => { settled = true; });
+        // A card the user is looking at waits for them; otherwise (a renderer that never answered, or a
+        // Stop & close that hangs — say a start waiting on a reattach) the quit goes ahead
+        // QUIT_MEMORY_WAIT_MS after the card was last up.
+        let since = Date.now();
+        const check = (): void => {
+          if (settled) return;
+          if (chatClose()?.reviewing()) since = Date.now();
+          if (Date.now() - since >= QUIT_MEMORY_WAIT_MS) quit(); else setTimeout(check, 1_000);
+        };
+        setTimeout(check, 1_000);
         return;
       }
       quitReviewed = quitClosing = true;
@@ -195,11 +209,12 @@ app.whenReady().then(async () => {
   // Remote core: chat mount id → the window (webContents id) holding it (remote-core.ts).
   const remoteMounts = new Map<string, number>();
   let remoteIpc: ReturnType<typeof registerRemoteIpc> | undefined;
-  // A remote core's polled pending Home count (#961) — a remote shell's whole job list is that bubble
-  // (the core sends it no job feed).
+  // A remote core's polled pending Home count (#961), and its chats' work projected from their pushes
+  // (#1440) — the core sends a shell no job feed.
   let homeCount = 0;
-  let remoteJobs: TaskJob[] = [];
-  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs): void => push.broadcast(IPC.taskStatus, jobs);
+  let remoteJobs: RemoteJobs | undefined;
+  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
+  const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
   const push = createPush({
     clientOfMount: (mountId) => host?.handlers.chat.clientOf(mountId) ?? remoteMounts.get(mountId),
     client: (id) => webContents.fromId(id),
@@ -438,6 +453,7 @@ app.whenReady().then(async () => {
   ipcMain.on(IPC.hideChat, (evt, requestId: unknown) => chatClose()?.hideChat(evt.sender.id, requestId));
   ipcMain.handle(IPC.claimChatClose, (evt, requestId: unknown) => chatClose()?.claim(evt.sender.id, requestId) ?? false);
   ipcMain.on(IPC.showChatForReview, (evt, requestId: unknown) => chatClose()?.showChatForReview(evt.sender.id, requestId));
+  ipcMain.on(IPC.chatCloseStopping, (evt, requestId: unknown) => chatClose()?.stopping(evt.sender.id, requestId));
   // A core switch or a quit waits for the chat window to close through its review (`review`: the
   // Keep/Stop card for busy work, shown even from a tucked window; `quit`: no card); "Keep working"
   // (chatCloseKept) calls it off.
@@ -668,7 +684,6 @@ app.whenReady().then(async () => {
       // releases every chat it held), before-quit, and the update relaunch below. Created after the
       // host (it needs projectAllowed); a chat released before then has no terminals.
       let terminalTasks: TerminalTasks | undefined;
-      const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
       // The Electron-free host: chats, delegates, live sessions, routines + scheduler, memory (@bean/host).
       const h = host = await createHost({
         dir,
@@ -746,6 +761,13 @@ app.whenReady().then(async () => {
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
       mkdirSync(userData, { recursive: true });
+      // Mid-reload the old document is gone; the finished reload replays the current list.
+      const jobs = remoteJobs = createRemoteJobs({
+        send: (list) => {
+          keepAwake.setWorking(remoteWorking(list)); // before the avatar check, as the local core's setJobs
+          if (!avatarControls.reloading()) broadcastJobs(list);
+        },
+      });
       const r = remote = createRemoteCore({
         label: coreLabel(remoteTarget),
         spawn: () => spawn("ssh", sshArgs(remoteTarget), { stdio: ["pipe", "pipe", "pipe"] }),
@@ -755,6 +777,8 @@ app.whenReady().then(async () => {
         // The core's safe attach asks how long this machine's user has been away.
         idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
         onPush: (mountId, kind, payload) => {
+          // A chat this shell already released gets no bubble: nothing would ever end it.
+          if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
         // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's
@@ -765,6 +789,7 @@ app.whenReady().then(async () => {
         },
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
+          jobs.onStatus(status);
           if (status.kind === "remote" && status.state === "attached") homePoll.attached();
           else homePoll.detached();
           if (status.kind === "remote" && status.state === "attached") {
@@ -773,7 +798,6 @@ app.whenReady().then(async () => {
             push.broadcast(IPC.cliAvailabilityChanged, undefined);
           }
         },
-        onWorking: (working) => keepAwake.setWorking(working),
       });
       const homePoll = createRemoteHomePoll({
         call: (op, args) => r.call(op, args),
@@ -785,13 +809,17 @@ app.whenReady().then(async () => {
             : Promise.resolve(undefined);
           void named.then((name) => {
             if (homeCount !== n) return; // a newer count landed meanwhile
-            remoteJobs = n > 0 ? [homeJob(n, typeof name === "string" && name ? name : "Bean", remoteJobs[0]?.startedAt)] : [];
-            if (!avatarControls.reloading()) broadcastJobs(remoteJobs);
+            const since = jobs.list().find((j) => j.id === HOME_JOB_ID)?.startedAt;
+            jobs.setHome(n > 0 ? homeJob(n, typeof name === "string" && name ? name : "Bean", since) : undefined);
           });
         },
       });
       remoteIpc = registerRemoteIpc(ipcMain, {
         core: r, mounts: remoteMounts,
+        isChatClient,
+        onChatTurn: jobs.chatTurn,
+        dismissTask: jobs.dismiss,
+        onRelease: jobs.releaseMount,
         onThreadSaved: () => homePoll.check(),
         // As the local save does: a CLI switched off in Settings leaves every picker.
         onConfigSaved: () => push.broadcast(IPC.cliAvailabilityChanged, undefined),

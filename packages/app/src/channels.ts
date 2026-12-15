@@ -300,4 +300,6 @@ export const IPC = {
   coreTakeOver: "bean:core-take-over",
   // Chat → main: the Keep/Stop card's "Keep working" — a close waiting on it (a core switch, a quit) is off.
   chatCloseKept: "bean:chat-close-kept",
+  // The user chose Stop & close on the Keep/Stop card (#1440): a remote quit's deadline runs from here.
+  chatCloseStopping: "bean:chat-close-stopping",
 } as const;

@@ -407,6 +407,7 @@ export function ChatWindow() {
     const req = closeReqRef.current;
     if (!req) return;
     setClosing((c) => c && { ...c, stopping: true });
+    window.bean.chatCloseStopping(req.requestId); // the user chose: a remote quit no longer waits on the card
     (document.activeElement as HTMLElement | null)?.blur();
     try {
       await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
