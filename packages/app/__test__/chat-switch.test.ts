@@ -50,6 +50,7 @@ describe("ChatWindow switches chats in place", () => {
       chatRelease: vi.fn((m: string) => { calls.push(`release ${m}`); }),
       rememberOnClose: vi.fn((_t: unknown, o: { mountId: string }) => { calls.push(`remember ${o.mountId}`); }),
       allowChatClose: vi.fn(),
+      claimChatClose: vi.fn(async () => true),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
       get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
@@ -527,7 +528,7 @@ describe("ChatWindow switches chats in place", () => {
     await send("audit this one too");
     await clickEl(button("Delegate", shownChat()));
 
-    await act(async () => { listeners.onReviewBeforeClose!(undefined); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(root.textContent).toContain("Closing stops 2 tasks in 2 chats.");
     expect(bean.allowChatClose).not.toHaveBeenCalled();

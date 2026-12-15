@@ -104,6 +104,41 @@ test("a bot live session bubble opens its synced chat; a finished one is dismiss
   expect(onChat).not.toHaveBeenCalled();
 });
 
+test("a Bean turn's bubble opens its chat: running stays, a failed one is dismissed by the click", () => {
+  const box = document.createElement("div");
+  document.body.append(box);
+  const onChat = vi.fn(), onDismiss = vi.fn();
+  const b = createTaskBubbles(box, () => {}, onDismiss, () => {}, () => {}, onChat);
+  const turn = job("chat:1", { kind: "chat", steps: undefined, line: "Thinking…", mountId: "m1" });
+  b.update([turn, job("chat:old", { kind: "chat", steps: undefined })]); // no mount: expands as before
+  const el = (id: string): HTMLElement => box.querySelector<HTMLElement>(`.bean-bubble[data-id="${id}"]`)!;
+  expect(el("chat:1").title).toBe("Open chat");
+  expect(el("chat:old").getAttribute("aria-expanded")).toBe("false");
+  el("chat:1").click();
+  expect(onChat).toHaveBeenCalledExactlyOnceWith("m1");
+  expect(onDismiss).not.toHaveBeenCalled();
+  b.update([job("chat:error:m1", { kind: "chat", steps: undefined, state: "failed", line: "boom", mountId: "m1" })]);
+  el("chat:error:m1").click();
+  expect(onDismiss).toHaveBeenCalledExactlyOnceWith("chat:error:m1");
+  expect(onChat).toHaveBeenLastCalledWith("m1");
+});
+
+test("a live session waiting on the user has no caret and doesn't count as running", () => {
+  const live = job("live:1", { kind: "live", agent: "claude", steps: undefined, line: "Working…", mountId: "m1" });
+  const { box, b } = mount([live]);
+  expect(box.querySelector(".bean-bubble-caret")).not.toBeNull();
+  expect(b.running()).toBe(true);
+  const waiting = { ...live, line: "Waiting for you", waiting: true };
+  b.update([waiting]);
+  expect(box.querySelector(".bean-bubble-caret")).toBeNull();
+  expect(box.textContent).toContain("Waiting for you");
+  expect(b.running()).toBe(false);
+  expect(liveBadgeAgent([waiting])).toBe("claude"); // the pet keeps its badge
+  b.update([live]);
+  expect(box.querySelector(".bean-bubble-caret")).not.toBeNull();
+  expect(b.running()).toBe(true);
+});
+
 test("a frozen stack's Stop counts runs that started under the pointer and still shows Stopping", () => {
   const { box, b, open } = mount([job("routine:r:1", { routine: "r" })]);
   open("routine:r:1");

@@ -300,7 +300,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const h = harness({ findResumable: r.find });
     expect(h.live.resume(A, "sess-1")).toEqual({ sessionId: "s1", agent: "claude", projectPath: r.proj });
     expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: r.proj, prompt: "", resume: "sess-1", fileLinks: true });
-    expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: r.proj, handedOver: 0 });
+    expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: r.proj, handedOver: 0, waiting: true });
   });
 
   it("reapplies the run's recorded model while clis.json still offers it, else the CLI default (#613)", () => {

@@ -44,6 +44,7 @@ describe("Continue in Discord", () => {
       deskContinue: vi.fn(() => new Promise((r) => { ack = r; })),
       syncedChatList: vi.fn(async () => []),
       allowChatClose: vi.fn(),
+      claimChatClose: vi.fn(async () => true),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
       get: (t, k: string) => t[k] ?? (k.startsWith("on") ? (cb: (...a: unknown[]) => void) => { listeners[k] = cb; } : async () => undefined),
@@ -62,7 +63,7 @@ describe("Continue in Discord", () => {
     expect(bean.deskContinue).toHaveBeenCalledTimes(1);
     expect(bean.deskContinue!.mock.calls[0]![0]).toMatchObject({ channelId: "c1", title: "audit the repo", history: expect.any(Array) });
 
-    await act(async () => { listeners.onReviewBeforeClose!(); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.allowChatClose).not.toHaveBeenCalled(); // waiting on the bot
 

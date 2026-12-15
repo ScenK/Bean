@@ -10,9 +10,13 @@ see `db.ts`'s `migrateFromFiles`.
 
 - **Automatic, no confirm card (#177):** closing the chat window is instant — the renderer sends
   `rememberOnClose(transcript, { incognito })` fire-and-forget and calls `allowChatClose` (the
-  `reviewBeforeClose` intercept survives only for the running-delegates Keep/Stop prompt).
+  `reviewBeforeClose` intercept carries a mode, `chat-close.ts`). **Close memory is deferred while
+  the window is tucked (#1439):** Cmd+W on a window with work or unsaved state hides it instead,
+  so no close-time memory is sent — a live session's turns are captured only when the window really
+  closes (a later tuck that finds it idle, a core switch, a quit). A hidden renderer that crashes
+  loses that capture (the "closed unexpectedly" bubble says so).
   **A quit is a close too (#862):** `before-quit` cancels the first quit while the chat window
-  closes. Local core: `reviewBeforeClose(true)` = close with no Keep/Stop card (quit stops the
+  closes. Local core: a `quit`-mode request = close with no Keep/Stop card (quit stops the
   work), then the exit waits for `memory.settled()` (in-flight captures + catch-ups; capped at
   `QUIT_MEMORY_WAIT_MS`) — the extraction runs in-process and would die with it. Host `onQuit`
   teardown and terminal kills run once (`onQuitTeardown`) — on a local quit *before* the

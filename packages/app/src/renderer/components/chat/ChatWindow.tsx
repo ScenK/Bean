@@ -11,7 +11,7 @@ import { isTerminalToggle, tabShortcut } from "./TerminalPane.js";
 import type { DesktopChatListing } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { SyncedChatListing } from "@bean/host";
-import type { CoreStatus } from "../../../channels.js";
+import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
@@ -47,6 +47,11 @@ export function CoreBar({ status }: { status: CoreStatus }) {
   );
 }
 
+/** A switch target that's a mounted chat with no saved thread yet (an avatar bubble's click). */
+const MOUNT_TARGET = "mount:";
+export const mountTarget = (mountId: string): string => `${MOUNT_TARGET}${mountId}`;
+const mountOf = (target: string): string | undefined => (target.startsWith(MOUNT_TARGET) ? target.slice(MOUNT_TARGET.length) : undefined);
+
 /** The window-close card for the chats with running tasks (one entry per chat). */
 export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
   const count = busy.reduce((n, t) => n + t.delegates + (t.live ? 1 : 0) + (t.terminal?.length ?? 0), 0);
@@ -81,7 +86,9 @@ export function ChatWindow() {
   const [live, setLive] = useState<Record<string, string>>({}); // mount → thread with an open agent session
   const [awaiting, setAwaiting] = useState<Record<string, string>>({}); // mount → thread whose latest card waits on you
   const [shells, setShells] = useState<Set<string>>(new Set()); // mounts with a live terminal shell
-  const [closing, setClosing] = useState<{ title: string; stop: string } | null>(null);
+  const [closing, setClosing] = useState<{ title: string; stop: string; stopping?: true } | null>(null);
+  // main is answering whether the window may close (finish): the chat is inert meanwhile.
+  const [claiming, setClaiming] = useState(false);
   const [find, setFind] = useState(0); // Cmd/Ctrl+F presses while the find bar is open; 0 = closed
   // A sidebar message hit's query for the find bar (#1352); `n` remounts the bar for each hit opened.
   const [findInit, setFindInit] = useState<{ query: string; n: number } | undefined>(undefined);
@@ -181,7 +188,7 @@ export function ChatWindow() {
   // Layout effect: main's first close is cancelled and only completes through this hand-off, so the
   // listener must exist by the first commit — a passive effect lags it, and a close in that gap is lost.
   useLayoutEffect(() => {
-    window.bean.onReviewBeforeClose((quit) => void (quit ? closeAll() : reviewBeforeClose()));
+    window.bean.onReviewBeforeClose((req) => { closeReqRef.current = req; void onCloseRef.current(req); });
   }, []);
 
   // A prompt pushed from outside (Notes' Continue in chat, a Dashboard ask, a Plan run) starts its own
@@ -314,12 +321,13 @@ export function ChatWindow() {
     // An avatar bubble's click: show the chat that owns that task, the way a sidebar pick would.
     window.bean.onShowChatMount((mountId) => {
       // An idle owner may be evicted by now (a finished task's bubble outlives it): its thread reopens.
-      // ponytail: a mounted owner with no thread yet (a fresh runPrompt chat) can't be targeted — the
-      // switch flow keys on threads; add a mount-level switch if that case shows up in use.
+      // A mounted owner with no thread yet (a fresh runPrompt or off-the-record chat) is switched to by
+      // its mount, through the same leave checks.
       const thread = sessions.get(mountId)?.threadId() ?? evictedRef.current.get(mountId);
       if (thread !== undefined) openThreadRef.current(thread);
       else if (mountId === draftSlotRef.current?.mountId) openThreadRef.current("new"); // its parked draft
       else if (mountId === shownRef.current) { setOverlayOpen(false); setSyncedShown(undefined); } // not saved yet, but on screen
+      else if (sessions.has(mountId)) openThreadRef.current(mountTarget(mountId));
     });
   }, []);
 
@@ -332,27 +340,102 @@ export function ChatWindow() {
     return () => clearTimeout(t);
   }, [droppedUrl]);
 
-  // Window close: one card for every chat's running tasks; closing writes and remembers each chat.
-  const closeAll = async (): Promise<void> => {
-    setClosing(null);
-    // Spun-off task chats first (#1329): a first save landing now gives Home its pointer row, which
-    // Home's own final save must then carry.
+  // Window close (main's request, chat-close.ts). Only the newest request is answered: main supersedes
+  // tuck → review → quit, and a re-summon calls off a tuck, so an older flow that finds it's been
+  // superseded just stops.
+  const closeReqRef = useRef<ChatCloseRequest | undefined>(undefined);
+  const current = (requestId: number): boolean => closeReqRef.current?.requestId === requestId;
+  const shouldTuck = (): boolean => syncedDraftsRef.current.size > 0 || [...sessions.values()].some((s) => s.shouldTuck());
+  // Every chat's final save; spun-off task chats first (#1329): a first save landing now gives Home its
+  // pointer row, which Home's own final save must then carry.
+  const saveAll = async (): Promise<void> => {
     const all = [...sessions.values()];
     const spun = all.filter((s) => spinsRef.current.has(s.mountId));
     await Promise.all(spun.map((s) => s.closeOut()));
     await Promise.all(all.filter((s) => !spun.includes(s)).map((s) => s.closeOut()));
-    window.bean.allowChatClose();
   };
-  const reviewBeforeClose = async (): Promise<void> => {
+  // Close-time memory goes out only once main has committed to the close (a re-summon can no longer
+  // keep the window open — the host treats a remembered chat as closed). The chat is inert while main
+  // answers, so nothing starts that the close would then discard.
+  const finish = async (requestId: number): Promise<void> => {
+    setClaiming(true);
+    const claimed = await window.bean.claimChatClose(requestId).catch(() => false);
+    if (!claimed) { setClaiming(false); return; }
+    for (const s of sessions.values()) s.remember();
+    window.bean.allowChatClose(requestId);
+  };
+  // Closing for real: writes and remembers each chat. Runs once at a time; it answers the newest
+  // request (a quit that superseded the review it started for).
+  const closingAllRef = useRef(false);
+  const closeAll = async (): Promise<void> => {
+    setClosing((c) => (c?.stopping ? c : null)); // Stop & close keeps its card up through the save and approval
+    if (closingAllRef.current) return;
+    closingAllRef.current = true;
+    try { await saveAll(); } finally { closingAllRef.current = false; }
+    const req = closeReqRef.current;
+    if (req) await finish(req.requestId);
+  };
+  // Cmd+W: hidden, no card, when anything would be lost or stopped; otherwise saved and closed — unless
+  // work arrived during the save or some chat's latest change hasn't landed (a failed or still-running
+  // write), which hides it after all — checked right before the claim, nothing in between.
+  const tuck = async (requestId: number): Promise<void> => {
+    if (shouldTuck()) { window.bean.hideChat(requestId); return; }
+    await saveAll().catch(() => undefined);
+    if (!current(requestId)) return;
+    if (shouldTuck() || ![...sessions.values()].every((s) => s.saved())) { window.bean.hideChat(requestId); return; }
+    await finish(requestId);
+  };
+  // A core switch or a remote quit: one card for every chat's running tasks (the window shown for it).
+  const review = async (requestId: number): Promise<void> => {
     const all = await Promise.all([...sessions.values()].map((s) => s.tasks()));
+    if (!current(requestId)) return;
     const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal);
-    if (busy.length === 0) void closeAll();
-    else setClosing(closeCard(busy));
+    if (busy.length === 0) { void closeAll(); return; }
+    window.bean.showChatForReview(requestId);
+    setClosing(closeCard(busy));
   };
+  const onClose = async ({ mode, requestId }: ChatCloseRequest): Promise<void> => {
+    if (mode === "tuck") await tuck(requestId);
+    else if (mode === "review") await review(requestId);
+    else await closeAll();
+  };
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // The card stays up, both actions off, while the work stops (nothing can be started or typed meanwhile),
+  // and a stop that a newer close superseded never answers it — that one runs its own flow.
   const stopAndClose = async (): Promise<void> => {
-    await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
-    await closeAll();
+    const req = closeReqRef.current;
+    if (!req) return;
+    setClosing((c) => c && { ...c, stopping: true });
+    window.bean.chatCloseStopping(req.requestId); // the user chose: a remote quit no longer waits on the card
+    (document.activeElement as HTMLElement | null)?.blur();
+    try {
+      await Promise.all([...sessions.values()].map((s) => s.stopTasks()));
+      if (current(req.requestId)) await closeAll();
+    } finally {
+      setClosing((c) => (c?.stopping ? null : c)); // closed, or main kept the window: either way the card is done
+    }
   };
+  // While Stop & close runs, the chat under its card is inert and every key but Cmd+Q is swallowed
+  // (window capture runs before the document shortcuts), so nothing can be started or typed that
+  // the close would then discard.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stopping = closing?.stopping === true || claiming;
+  useLayoutEffect(() => {
+    const under = stopping ? [...(rootRef.current?.children ?? [])].filter((el): el is HTMLElement => el instanceof HTMLElement && !el.classList.contains("bean-memory-review")) : [];
+    if (under.length === 0) return;
+    for (const el of under) el.inert = true;
+    const swallow = (e: KeyboardEvent): void => {
+      if (e.metaKey && e.key.toLowerCase() === "q") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", swallow, true);
+    return () => {
+      window.removeEventListener("keydown", swallow, true);
+      for (const el of under) el.inert = false;
+    };
+  }, [stopping]);
 
   const dropMount = (mountId: string): void => {
     const thread = sessions.get(mountId)?.threadId();
@@ -381,10 +464,12 @@ export function ChatWindow() {
       if (keep) return;
     }
     const slot = target === "draft" ? draftSlotRef.current?.mountId : undefined;
+    const mount = mountOf(target);
     const held = slot !== undefined ? sessions.get(slot)
+      : mount !== undefined ? (mount !== from ? sessions.get(mount) : undefined)
       : overlay || target === "new" || target === "task" || target === "incognito" || target === "draft" ? undefined
       : [...sessions.values()].find((s) => s.mountId !== from && (target === "home" ? s.home() : s.threadId() === target));
-    const restore = overlay || held || ["new", "task", "incognito", "draft"].includes(target) ? undefined : target;
+    const restore = overlay || held || mount !== undefined || ["new", "task", "incognito", "draft"].includes(target) ? undefined : target;
     const prompt = target === "task" ? pendingPromptRef.current : undefined;
     pendingPromptRef.current = undefined;
     const spin = target === "task" ? pendingSpinRef.current : undefined;
@@ -552,7 +637,7 @@ export function ChatWindow() {
   );
 
   return (
-    <div class="bean-dashboard bean-chat-window">
+    <div ref={rootRef} class="bean-dashboard bean-chat-window">
       <ListFoldToggle folded={!sidebarOpen} onToggle={toggleSidebar} listId="bean-chat-sidebar" name="chat history" />
       {sidebarOpen ? (
         <ChatSidebar
@@ -653,8 +738,14 @@ export function ChatWindow() {
           <div class="bean-memory-review-card">
             <div class="bean-memory-review-title">{closing.title}</div>
             <div class="bean-card-actions">
-              <button type="button" class="bean-btn" onClick={() => { setClosing(null); window.bean.chatCloseKept(); }}>Keep working</button>
-              <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void stopAndClose()}>{closing.stop}</button>
+              <button type="button" class="bean-btn" disabled={closing.stopping} onClick={() => {
+                setClosing(null);
+                const req = closeReqRef.current;
+                if (req) window.bean.chatCloseKept(req.requestId);
+              }}>Keep working</button>
+              <button type="button" class="bean-btn bean-btn--ghost" disabled={closing.stopping} onClick={() => void stopAndClose()}>
+                {closing.stopping ? "Stopping…" : closing.stop}
+              </button>
             </div>
           </div>
         </div>

@@ -254,16 +254,19 @@ describe("startLiveSession resume", () => {
     const written: string[] = [];
     f.stdin.on("data", (c: Buffer) => written.push(c.toString("utf8")));
     const spawn = vi.fn(() => f.child);
-    const h = startLiveSession({ projectPath: "/p", prompt: "", resume: "s1" }, { onOutput: () => {}, onTurnComplete: () => {}, onExit: () => {} }, spawn);
+    const onTurnStart = vi.fn();
+    const h = startLiveSession({ projectPath: "/p", prompt: "", resume: "s1" }, { onOutput: () => {}, onTurnComplete: () => {}, onExit: () => {}, onTurnStart }, spawn);
     expect(spawn).not.toHaveBeenCalled();
     expect(h.pid).toBeUndefined();
     h.send("what changed?");
+    expect(onTurnStart).toHaveBeenCalledTimes(1); // no earlier result to relight from: the send is the turn's start
     expect(spawn).toHaveBeenCalledWith("claude", expect.arrayContaining(["--resume", "s1"]), "/p");
     expect(h.pid).toBe(4242);
     const first = JSON.parse(written.join("").split("\n")[0]!);
     expect(first.message.content[0].text).toBe(withCliRules("what changed?", "live"));
     h.send("and then?");
     expect(spawn).toHaveBeenCalledTimes(1);
+    expect(onTurnStart).toHaveBeenCalledTimes(1); // a mid-turn send isn't another turn start
   });
 
   it("a lazy resume rejected on its first send fails with RESUME_REJECTED and never starts fresh", () => {
