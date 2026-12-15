@@ -133,6 +133,20 @@ describe("ChatWindow synced chats", () => {
     expect(composer().value).toBe("");
   });
 
+  // #1439: an unsent synced-chat reply is unsaved state: Cmd+W hides the window instead of closing it.
+  it("a typed synced reply makes Cmd+W hide the window", async () => {
+    bean.hideChat = vi.fn();
+    bean.allowChatClose = vi.fn();
+    await mount();
+    await openRow("DM");
+    composer().value = "half a reply";
+    await act(async () => { composer().dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "tuck", requestId: 1 }); });
+    await flush();
+    expect(bean.hideChat).toHaveBeenCalledWith(1);
+    expect(bean.allowChatClose).not.toHaveBeenCalled();
+  });
+
   // #1197: an off-the-record draft asks before a synced chat takes the window, like any other switch.
   it("an off-the-record draft asks first; Leave & discard shows the synced chat over a fresh one", async () => {
     const desk = (): Element => root.querySelector(".bean-chat:not([hidden]):not(.bean-chat--synced)")!;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Terminal, type IBufferLine, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -141,7 +141,7 @@ for (const Ctx of [globalThis.CanvasRenderingContext2D, globalThis.OffscreenCanv
 
 const tabTitle = (t: Tab): string => t.command ?? t.shell ?? "shell";
 
-export function TerminalPane({ mountId, open, projectPath, projects, onOpenChange, onShells, shortcutRef }: {
+export function TerminalPane({ mountId, open, projectPath, projects, onOpenChange, onShells, onStarting, shortcutRef }: {
   mountId: string;
   /** Unfolded. Fold state is per chat and never persisted. */
   open: boolean;
@@ -152,6 +152,8 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   onOpenChange: (open: boolean) => void;
   /** How many tabs hold a running shell: any keeps the chat mounted. */
   onShells: (count: number) => void;
+  /** A tab's shell started (+1) or finished starting (-1, up or failed). */
+  onStarting?: (delta: number) => void;
   /** Filled with this pane's tab-shortcut handler (ChatWindow → ChatSession → here). */
   shortcutRef: { current: ((s: TabShortcut) => void) | null };
 }) {
@@ -179,6 +181,8 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   openRef.current = open;
   const onShellsRef = useRef(onShells);
   onShellsRef.current = onShells;
+  const onStartingRef = useRef(onStarting);
+  onStartingRef.current = onStarting;
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   // Agent mode: the agent's project; Bean mode: "" (Scratch) — the Brain has no folder to start in.
@@ -194,11 +198,20 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
   const name = shownPath ? projects.find((p) => p.path === shownPath)?.name ?? shownPath.split("/").pop() ?? shownPath : "Scratch";
   const live = tabs.filter((t) => t.alive).length;
   const liveSent = useRef(0);
-  useEffect(() => {
-    if (live === liveSent.current) return;
-    liveSent.current = live;
-    onShellsRef.current(live);
-  }, [live]);
+  // Shells that came up but aren't in the live count sent yet: they leave the starting count only
+  // once it has them, so a close in between never sees neither. A layout effect: a passive one from an
+  // earlier render could still be pending and drain the handoff with that render's (stale) count.
+  const handoffRef = useRef(0);
+  useLayoutEffect(() => {
+    if (live !== liveSent.current) {
+      liveSent.current = live;
+      onShellsRef.current(live);
+    }
+    if (handoffRef.current > 0) {
+      onStartingRef.current?.(-handoffRef.current);
+      handoffRef.current = 0;
+    }
+  }, [live, tabs]);
 
   /** Fit the shown tab — never at zero size (folded, hidden chat) or mid-fold: xterm would reflow to 1 column. */
   const fitNow = (): void => {
@@ -326,8 +339,11 @@ export function TerminalPane({ mountId, open, projectPath, projects, onOpenChang
     v.started = true;
     patchTab(id, { strip: null });
     const path = projectRef.current;
+    onStartingRef.current?.(1);
     const res = await window.bean.terminalStart(path, v.term.cols, v.term.rows, mountId, id)
       .catch((err: unknown) => ({ error: `The terminal couldn't start: ${err instanceof Error ? err.message : String(err)}` }));
+    if (views.get(id) !== v || "error" in res) onStartingRef.current?.(-1);
+    else handoffRef.current += 1; // handed to the live count by the effect above
     if (views.get(id) !== v) return; // closed meanwhile (its stop already dropped the start)
     if ("error" in res) patchTab(id, { strip: { kind: "error", text: res.error } });
     else patchTab(id, { alive: true, failed: false, startedIn: path, shell: res.shell });

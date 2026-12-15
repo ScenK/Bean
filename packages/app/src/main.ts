@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { release } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, dirname } from "node:path";
-import { buildHandshake, createHost, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
+import { buildHandshake, createHost, HOME_JOB_ID, homeJob, shellClientId, type ChatopsBot, type ChatopsState, type Host, type TaskJob } from "@bean/host";
 import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAwayOn } from "./chatops-tray-menu.js";
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
@@ -22,11 +22,13 @@ import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTa
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
+import { createRemoteJobs, remoteWorking, type RemoteJobs } from "./remote-jobs.js";
 import { saveTheme, themeFile } from "./theme-store.js";
 import {
   hasRequestedNotificationPermission, markNotificationPermissionRequested, notificationPermissionFile,
 } from "./notification-permission-store.js";
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
+import { createChatClose, type ChatClose } from "./chat-close.js";
 import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
@@ -42,7 +44,8 @@ const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url))
 const IS_MAC = process.platform === "darwin";
 const IS_WIN = process.platform === "win32";
 // How long a local-core quit waits for the chat window's close and its memory catch-up (one model
-// call per chat) before exiting anyway.
+// call per chat) before exiting anyway — and a remote quit for a chat window that never put its
+// Keep/Stop card up (a hung renderer).
 const QUIT_MEMORY_WAIT_MS = 10_000;
 // Windows toasts are attributed by AppUserModelID; without it they show as Electron (or not at all).
 // Literal, not pkg.build.appId: electron-builder strips `build` from the packaged package.json, so
@@ -131,11 +134,23 @@ app.whenReady().then(async () => {
     if (chat && !chat.isDestroyed()) {
       e.preventDefault();
       if (remote) {
-        closeChatThen(() => { quitReviewed = true; app.quit(); });
+        let settled = false;
+        const quit = (): void => { if (settled) return; settled = true; quitReviewed = true; app.quit(); };
+        closeChatThen("review", quit, () => { settled = true; });
+        // A card the user is looking at waits for them; otherwise (a renderer that never answered, or a
+        // Stop & close that hangs — say a start waiting on a reattach) the quit goes ahead
+        // QUIT_MEMORY_WAIT_MS after the card was last up.
+        let since = Date.now();
+        const check = (): void => {
+          if (settled) return;
+          if (chatClose()?.reviewing()) since = Date.now();
+          if (Date.now() - since >= QUIT_MEMORY_WAIT_MS) quit(); else setTimeout(check, 1_000);
+        };
+        setTimeout(check, 1_000);
         return;
       }
       quitReviewed = quitClosing = true;
-      const closed = new Promise<void>((r) => closeChatThen(r));
+      const closed = new Promise<void>((r) => closeChatThen("quit", r));
       const deadline = new Promise<void>((r) => setTimeout(r, QUIT_MEMORY_WAIT_MS));
       void Promise.race([closed.then(() => host?.handlers.memory.settled()), deadline]).then(() => app.quit());
       return;
@@ -194,11 +209,12 @@ app.whenReady().then(async () => {
   // Remote core: chat mount id → the window (webContents id) holding it (remote-core.ts).
   const remoteMounts = new Map<string, number>();
   let remoteIpc: ReturnType<typeof registerRemoteIpc> | undefined;
-  // A remote core's polled pending Home count (#961) — a remote shell's whole job list is that bubble
-  // (the core sends it no job feed).
+  // A remote core's polled pending Home count (#961), and its chats' work projected from their pushes
+  // (#1440) — the core sends a shell no job feed.
   let homeCount = 0;
-  let remoteJobs: TaskJob[] = [];
-  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs): void => push.broadcast(IPC.taskStatus, jobs);
+  let remoteJobs: RemoteJobs | undefined;
+  const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
+  const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
   const push = createPush({
     clientOfMount: (mountId) => host?.handlers.chat.clientOf(mountId) ?? remoteMounts.get(mountId),
     client: (id) => webContents.fromId(id),
@@ -426,24 +442,36 @@ app.whenReady().then(async () => {
   let killAllTerminals: () => void = () => {};
   // Chat terminals' shells and their jobs.
   onQuitTeardown(() => killAllTerminals());
-  const allowClose = new WeakSet<BrowserWindow>();
-  ipcMain.on(IPC.allowChatClose, (evt) => {
-    const w = BrowserWindow.fromWebContents(evt.sender);
-    if (!w) return;
-    allowClose.add(w);
-    if (!w.isDestroyed()) w.close();
-  });
-
   const componentWindows = new Map<ComponentKind, BrowserWindow>();
-  // A core switch or a remote quit waits for the chat window to close through its Keep/Stop review;
-  // "Keep working" (chatCloseKept) calls it off.
-  let afterChatClose: { run: () => void; kept?: () => void } | undefined;
-  const closeChatThen = (run: () => void, kept?: () => void): void => {
+  // Each chat window's close requests (chat-close.ts), answered only by its own renderer.
+  const chatCloses = new WeakMap<BrowserWindow, ChatClose<number>>();
+  const chatClose = (): ChatClose<number> | undefined => {
     const chat = componentWindows.get("chat");
-    if (!chat || chat.isDestroyed()) { run(); return; }
-    afterChatClose?.kept?.(); // a newer close supersedes it
-    afterChatClose = { run, kept };
-    chat.close();
+    return chat && !chat.isDestroyed() ? chatCloses.get(chat) : undefined;
+  };
+  ipcMain.on(IPC.allowChatClose, (evt, requestId: unknown) => chatClose()?.allowClose(evt.sender.id, requestId));
+  ipcMain.on(IPC.hideChat, (evt, requestId: unknown) => chatClose()?.hideChat(evt.sender.id, requestId));
+  ipcMain.handle(IPC.claimChatClose, (evt, requestId: unknown) => chatClose()?.claim(evt.sender.id, requestId) ?? false);
+  ipcMain.on(IPC.showChatForReview, (evt, requestId: unknown) => chatClose()?.showChatForReview(evt.sender.id, requestId));
+  ipcMain.on(IPC.chatCloseStopping, (evt, requestId: unknown) => chatClose()?.stopping(evt.sender.id, requestId));
+  // A core switch or a quit waits for the chat window to close through its review (`review`: the
+  // Keep/Stop card for busy work, shown even from a tucked window; `quit`: no card); "Keep working"
+  // (chatCloseKept) calls it off.
+  // A chat renderer that died (often unseen, tucked) took its chats with it: a sticky bubble says so. A
+  // remote shell's job list is only the Home bubble, so it gets a notification instead.
+  const chatCrashed = (): void => {
+    if (host) {
+      host.taskStatus.error("chat:crashed", { kind: "chat", name: "Chat", line: "Chat closed unexpectedly",
+        detail: "The chat window closed unexpectedly — its running work was stopped, and memory from its unsaved chats couldn't be captured." });
+    } else if (Notification.isSupported()) {
+      // The remote core's release isn't confirmed here, so no claim that its work stopped.
+      new Notification({ title: "Bean", body: "The chat window closed unexpectedly — memory from its unsaved chats couldn't be captured." }).show();
+    }
+  };
+  const closeChatThen = (mode: "review" | "quit", run: () => void, kept?: () => void): void => {
+    const close = chatClose();
+    if (!close) { run(); return; }
+    close.request(mode, { run, kept });
   };
   // Every cores.json write goes through one chain, each with the whole current choice.
   let coreSave: Promise<void> = Promise.resolve();
@@ -455,7 +483,7 @@ app.whenReady().then(async () => {
   const switchCore = (id: unknown): Promise<CoreSwitchOutcome> => {
     const known = id === "local" ? IS_MAC : coreChoice.cores.some((c) => c.id === id);
     if (!known || id === coreChoice.selected) return Promise.resolve("refused");
-    return new Promise((resolve) => closeChatThen(() => {
+    return new Promise((resolve) => closeChatThen("review", () => {
       const before = coreChoice.selected;
       coreChoice = { ...coreChoice, selected: id as string };
       saveCores().then(
@@ -488,6 +516,8 @@ app.whenReady().then(async () => {
     const existing = componentWindows.get(kind);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
+      // A tucked chat comes back as it was; any re-summon calls off a hide still on its way.
+      chatCloses.get(existing)?.summon();
       existing.focus();
       if (target) {
         // Still loading (opened a moment ago): it may not have subscribed yet, so it pulls too.
@@ -506,27 +536,34 @@ app.whenReady().then(async () => {
     const win = createComponentWindow(kind, anchor);
     trackComponentWindow(componentWindows, kind, win);
     if (kind === "chat") {
-      win.on("close", (e) => {
-        // First close attempt: hold the window open just long enough for the renderer to hand its
-        // transcript to rememberOnClose (main extracts in the background — no review card) or
-        // show the running-delegates Keep/Stop prompt, then re-issue the close via
-        // allowChatClose. quitting/allowClose bypass it
-        // so app-quit and the second close aren't blocked (safety-window-behavior: chat is its
-        // own window, so this never touches avatar/intake).
-        if (quitting || allowClose.has(win)) return;
-        e.preventDefault();
-        // trackComponentWindow's once("close") fired on this same cancelable close and dropped our
-        // map entry; we're keeping the window open for that hand-off, so re-register it — otherwise
-        // a reopen would spawn a second chat window instead of focusing this one.
-        componentWindows.set(kind, win);
-        sendToWindow(win, IPC.reviewBeforeClose, quitClosing);
-      });
       // Captured now: the webContents is destroyed by the time `closed` fires.
       const clientId = win.webContents.id;
+      const close = createChatClose(clientId, {
+        send: (req) => sendToWindow(win, IPC.reviewBeforeClose, req),
+        hide: () => { if (!win.isDestroyed()) win.hide(); },
+        show: () => { if (!win.isDestroyed()) win.show(); },
+        close: () => { if (!win.isDestroyed()) win.close(); },
+        destroy: () => { if (!win.isDestroyed()) win.destroy(); },
+        crashed: () => chatCrashed(),
+        quitting: () => quitting,
+      });
+      chatCloses.set(win, close);
+      win.on("close", (e) => {
+        // Cmd+W / the close button: held open for the renderer's answer — hide (`hideChat`: work or
+        // unsaved state in some chat, no card, no Dock tile) or close (`allowChatClose`, after the
+        // final saves and close-time memory). A quit or an allowed close passes through, and only
+        // then does the window leave the registry (safety-window-behavior: chat is its own window,
+        // so this never touches avatar/intake).
+        if (close.onNativeClose()) { e.preventDefault(); return; }
+        if (componentWindows.get(kind) === win) componentWindows.delete(kind);
+      });
+      // A dead renderer can't answer a close or keep its chats' work: destroyed, its cleanup below.
+      win.webContents.on("render-process-gone", (_e, d) => close.renderGone(d.reason));
       // A reload (Cmd+R) keeps this webContents but drops the page without its unmount releases: free
       // the old page's chats, or their threads stay held and the new page's restore is refused.
       // did-navigate, not did-start-navigation: a link click starts one that will-navigate cancels.
       win.webContents.on("did-navigate", () => {
+        close.navigated();
         host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
@@ -536,9 +573,7 @@ app.whenReady().then(async () => {
         host?.liveTasks.stopClient(clientId);
         host?.handlers.chat.releaseClient(clientId);
         remoteIpc?.releaseClient(clientId);
-        const next = afterChatClose;
-        afterChatClose = undefined;
-        next?.run();
+        close.closed();
       });
     }
     if (droppedUrl && kind === "chat") {
@@ -649,7 +684,6 @@ app.whenReady().then(async () => {
       // releases every chat it held), before-quit, and the update relaunch below. Created after the
       // host (it needs projectAllowed); a chat released before then has no terminals.
       let terminalTasks: TerminalTasks | undefined;
-      const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
       // The Electron-free host: chats, delegates, live sessions, routines + scheduler, memory (@bean/host).
       const h = host = await createHost({
         dir,
@@ -727,6 +761,13 @@ app.whenReady().then(async () => {
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.
       mkdirSync(userData, { recursive: true });
+      // Mid-reload the old document is gone; the finished reload replays the current list.
+      const jobs = remoteJobs = createRemoteJobs({
+        send: (list) => {
+          keepAwake.setWorking(remoteWorking(list)); // before the avatar check, as the local core's setJobs
+          if (!avatarControls.reloading()) broadcastJobs(list);
+        },
+      });
       const r = remote = createRemoteCore({
         label: coreLabel(remoteTarget),
         spawn: () => spawn("ssh", sshArgs(remoteTarget), { stdio: ["pipe", "pipe", "pipe"] }),
@@ -736,6 +777,8 @@ app.whenReady().then(async () => {
         // The core's safe attach asks how long this machine's user has been away.
         idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
         onPush: (mountId, kind, payload) => {
+          // A chat this shell already released gets no bubble: nothing would ever end it.
+          if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
         // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's
@@ -746,6 +789,7 @@ app.whenReady().then(async () => {
         },
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
+          jobs.onStatus(status);
           if (status.kind === "remote" && status.state === "attached") homePoll.attached();
           else homePoll.detached();
           if (status.kind === "remote" && status.state === "attached") {
@@ -754,7 +798,6 @@ app.whenReady().then(async () => {
             push.broadcast(IPC.cliAvailabilityChanged, undefined);
           }
         },
-        onWorking: (working) => keepAwake.setWorking(working),
       });
       const homePoll = createRemoteHomePoll({
         call: (op, args) => r.call(op, args),
@@ -766,13 +809,17 @@ app.whenReady().then(async () => {
             : Promise.resolve(undefined);
           void named.then((name) => {
             if (homeCount !== n) return; // a newer count landed meanwhile
-            remoteJobs = n > 0 ? [homeJob(n, typeof name === "string" && name ? name : "Bean", remoteJobs[0]?.startedAt)] : [];
-            if (!avatarControls.reloading()) broadcastJobs(remoteJobs);
+            const since = jobs.list().find((j) => j.id === HOME_JOB_ID)?.startedAt;
+            jobs.setHome(n > 0 ? homeJob(n, typeof name === "string" && name ? name : "Bean", since) : undefined);
           });
         },
       });
       remoteIpc = registerRemoteIpc(ipcMain, {
         core: r, mounts: remoteMounts,
+        isChatClient,
+        onChatTurn: jobs.chatTurn,
+        dismissTask: jobs.dismiss,
+        onRelease: jobs.releaseMount,
         onThreadSaved: () => homePoll.check(),
         // As the local save does: a CLI switched off in Settings leaves every picker.
         onConfigSaved: () => push.broadcast(IPC.cliAvailabilityChanged, undefined),
@@ -828,8 +875,10 @@ app.whenReady().then(async () => {
       cleanupStagedUpdate: (stagedUpdatePath: string) => cleanupStagedUpdate(stagedUpdatePath),
       openReleasesPage: () => { void shell.openExternal("https://github.com/ScenK/Bean/releases"); },
       getCurrentTheme, setCurrentTheme,
-      // Opening chat from the avatar always lands on the main conversation (#1001); a drop still opens its chat.
-      openComponent: (kind, payload) => (kind === "chat" && payload === undefined ? openChatHome() : openComponent(kind, payload)),
+      // Opening chat from the avatar lands on the main conversation (#1001) — unless the chat window is
+      // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
+      openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()
+        ? openChatHome() : openComponent(kind, payload)),
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
       getPendingDroppedUrl: droppedUrlStore.get,
@@ -869,11 +918,7 @@ app.whenReady().then(async () => {
         status: coreStatus,
         takeBack: () => remote?.takeBack(),
         takeOver: () => remote?.takeOver(),
-        closeKept: () => {
-          const kept = afterChatClose?.kept;
-          afterChatClose = undefined;
-          kept?.();
-        },
+        closeKept: (senderId, requestId) => chatClose()?.kept(senderId, requestId),
       },
     });
 

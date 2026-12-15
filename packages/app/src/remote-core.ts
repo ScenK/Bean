@@ -46,8 +46,6 @@ export interface RemoteCoreDeps {
   /** A core-wide event (#1330: a bot started/stopped) — not per chat, never replayed. */
   onEvent?: (kind: string, payload: unknown) => void;
   onStatus: (status: CoreStatus) => void;
-  /** Delegates or agent sessions this shell started are running on the core. */
-  onWorking: (working: boolean) => void;
   /** This machine's OS idle time (s), sent with each heartbeat for the core's safe attach. */
   idleSeconds?: () => number | undefined;
   /** Reconnect backoff (tests shorten it). */
@@ -92,8 +90,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   let orphanTimer: ReturnType<typeof setTimeout> | undefined;
   /** Last seq applied per chat: sent with each heartbeat and on resume, so the core replays only the rest. */
   const acks: Record<string, number> = {};
-  /** Work this shell started that the core reports running: `d:<taskId>` / `l:<sessionId>`. */
-  const running = new Set<string>();
 
   const status = (): CoreStatus => ({
     kind: "remote", host: deps.label, state,
@@ -110,11 +106,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     message = msg;
     if (next !== "busy") { busyGeneration = undefined; busyInfo = undefined; }
     deps.onStatus(status());
-  };
-  const setWorking = (key: string, on: boolean): void => {
-    const was = running.size > 0;
-    if (on) running.add(key); else running.delete(key);
-    if (was !== running.size > 0) deps.onWorking(running.size > 0);
   };
   const write = (c: SshChild, m: unknown): boolean => {
     const frame = encodeFrame(m);
@@ -179,8 +170,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     stopped = true;
     clearTimeout(retry);
     drop();
-    // Nothing this shell started is its to watch any more (taken over, or a core it can't talk to).
-    if (running.size > 0) { running.clear(); deps.onWorking(false); }
     failOrphans(`Lost the connection to ${deps.label} before the core confirmed the start.`);
     setState(next, msg);
   };
@@ -240,11 +229,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         if (typeof m.mountId !== "string" || typeof m.seq !== "number" || typeof m.kind !== "string") return;
         acks[m.mountId] = m.seq;
         const p = m.payload as Record<string, unknown> | null;
-        if (m.kind === "delegate" && isObj(p) && typeof p.taskId === "string") {
-          setWorking(`d:${p.taskId}`, p.type === "started" || p.type === "output");
-        } else if (m.kind === "live" && isObj(p) && typeof p.sessionId === "string") {
-          setWorking(`l:${p.sessionId}`, p.type !== "ended");
-        }
         deps.onPush(m.mountId, m.kind as MountPushKind, m.payload);
         const seen: (Start & { id: string }) | undefined = !isObj(p) ? undefined
           : m.kind === "delegate" && p.type === "started" && typeof p.taskId === "string"
@@ -404,6 +388,15 @@ export function createRemoteHomePoll(deps: {
   };
 }
 
+/** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
+ * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
+const CHAT_WINDOW_OPS = new Set([
+  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince",
+  "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
+  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue",
+  "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
+]);
+
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat
  * mounts' windows tracked here so the core's pushes reach the window that holds each chat. Every other
  * core or host-bound channel rejects; the renderer hides host-bound controls (`useCapabilities`, #812). Each call passes the contract
@@ -417,13 +410,32 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onConfigSaved?: () => void;
   /** A transcript save went through: it may have drained Home posts (#961). */
   onThreadSaved?: () => void;
+  /** Whether a client is the chat window: the only one that may make chat ops. */
+  isChatClient: (clientId: number) => boolean;
+  /** A Bean turn went to the core: its bubble, ended with the turn's error (if any) when it settles. */
+  onChatTurn?: (mountId: string) => (error?: string) => void;
+  /** A bubble's dismiss: local only — the core has no job list for this shell. */
+  dismissTask?: (id: unknown) => void;
+  /** A chat this shell held was released (its work stops on the core). */
+  onRelease?: (mountId: string) => void;
 }) {
   const ipc = guardIpc(electronIpc, []);
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
+    if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
+    if (key === "chat" && typeof args[1] === "string" && deps.onChatTurn) {
+      const end = deps.onChatTurn(args[1]);
+      const done = deps.core.call(key, args);
+      done.then((v) => end(isObj(v) && typeof v.error === "string" && v.error ? v.error : undefined),
+        (err: unknown) => end(err instanceof Error ? err.message : String(err)));
+      return done;
+    }
     const mountId = args[0];
     // Recorded before the call: a chat opened while reconnecting is attached again once the core is back.
     if (key === "chatAttach" && typeof mountId === "string") deps.mounts.set(mountId, sender);
-    if (key === "chatRelease" && typeof mountId === "string" && deps.mounts.get(mountId) === sender) deps.mounts.delete(mountId);
+    if (key === "chatRelease" && typeof mountId === "string" && deps.mounts.get(mountId) === sender) {
+      deps.mounts.delete(mountId);
+      deps.onRelease?.(mountId);
+    }
     const done = deps.core.call(key, args);
     const after = key === "saveConfig" ? deps.onConfigSaved : key === "chatThreadSave" ? deps.onThreadSaved : undefined;
     return after ? done.then((v) => { after(); return v; }) : done;
@@ -437,6 +449,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         if (!h) throw new Error("Not connected to the core — reconnecting.");
         return h;
       });
+    } else if (key === "dismissTask") {
+      ipc.on(channel, (_e, id: unknown) => deps.dismissTask?.(id));
     } else if (Object.hasOwn(REMOTE_OPS, key)) {
       ipc.handle(channel, (e, ...args: unknown[]) => call(key, e.sender.id, args));
       ipc.on(channel, (e, ...args: unknown[]) => {
@@ -459,6 +473,7 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       for (const [mountId, s] of deps.mounts) {
         if (s !== sender) continue;
         deps.mounts.delete(mountId);
+        deps.onRelease?.(mountId);
         deps.core.call("chatRelease", [mountId]).catch(() => {});
       }
     },
