@@ -129,6 +129,10 @@ export interface Routine {
    * to `done` sets it to the moment the goal was met. Paused and `ARCHIVE_GRACE_DAYS` past it =
    * archived (`isArchived`). Absent = runs until turned off. */
   until?: string;
+  /** On demand until the owner picks a schedule (#1454): `cron` is a placeholder no one chose, so the
+   * sprout can't be turned on — by the list toggle, `set_sprout_enabled` or chatops `enable` — until a
+   * save drops this flag (the Sprouts editor's "Set a schedule…"). Set by plan graduation. */
+  schedulePending?: true;
   steps: RoutineStep[];
   sinks: RoutineSinks;
 }
@@ -249,7 +253,7 @@ export const MAX_PARALLEL = 4;
 const badName = /[/\\]|\.\.|^$/;
 const str = (v: unknown): v is string => typeof v === "string";
 
-function describeStepError(v: unknown, index: number, cliModels?: CliModels[]): string | null {
+export function describeStepError(v: unknown, index: number, cliModels?: CliModels[]): string | null {
   const at = `step ${index + 1}`;
   if (typeof v !== "object" || v === null) return `${at} is malformed`;
   const s = v as Record<string, unknown>;
@@ -330,6 +334,9 @@ function describeWatchError(v: unknown): string | null {
   return 'watch kind must be "feed" or "command"';
 }
 
+/** Why a schedule-pending sprout (`Routine.schedulePending`) can't be turned on. */
+export const SCHEDULE_PENDING_TEXT = "this sprout has no schedule yet — set one in its Sprouts editor before turning it on";
+
 /** Validates a routine and describes the first problem found, or null if valid. Used both to
  * decide validity (isValidRoutine) and to give the save-time error a specific, actionable
  * reason instead of a bare "invalid routine". */
@@ -353,6 +360,11 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (r.feedBrain !== undefined && typeof r.feedBrain !== "boolean") return "feedBrain must be true or false";
   if (r.finalStepDigest !== undefined && r.finalStepDigest !== true) return "finalStepDigest must be true when set";
   if (r.needsOwnerApproval !== undefined && typeof r.needsOwnerApproval !== "boolean") return "needsOwnerApproval must be true or false";
+  if (r.schedulePending !== undefined) {
+    if (r.schedulePending !== true) return "schedulePending must be true when set";
+    if (r.watch !== undefined) return "a watch sprout has no schedule to pick";
+    if (r.enabled) return SCHEDULE_PENDING_TEXT;
+  }
   if (r.projects !== undefined && (!Array.isArray(r.projects) || r.projects.some((p) => !str(p) || !p))) {
     return "projects must be a list of folder paths";
   }

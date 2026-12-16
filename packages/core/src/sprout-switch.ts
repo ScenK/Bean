@@ -1,5 +1,5 @@
 import type { ActionTool } from "./converse.js";
-import { draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
+import { draftNames, hasEnded, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
 
 /** A live (non-archived) sprout by the name the owner gave: exact, else a unique case-insensitive
  * match (phones capitalize the first letter). Archived reads as gone. */
@@ -11,7 +11,7 @@ export function findLiveSprout(routines: Routine[], name: string, now: Date): Ro
 
 export interface SproutSwitchResult {
   /** `changed` = saved; anything else changed nothing. */
-  outcome: "changed" | "unchanged" | "missing" | "ended";
+  outcome: "changed" | "unchanged" | "missing" | "ended" | "unscheduled";
   /** The canonical name (`missing`: as asked). */
   name: string;
   text: string;
@@ -32,6 +32,7 @@ export async function setSproutEnabled(
   if (enabled && hasEnded(target, now)) {
     return { outcome: "ended", name: n, text: `"${n}" ended ${untilLabel(target.until)} — it needs a later end date before it can run again.` };
   }
+  if (enabled && target.schedulePending) return { outcome: "unscheduled", name: n, text: `"${n}": ${SCHEDULE_PENDING_TEXT}.` };
   if (target.enabled === enabled) return { outcome: "unchanged", name: n, text: `"${n}" is already ${enabled ? "on" : "paused"}.` };
   const next = enabled ? { ...ownerApproved(target), enabled } : { ...target, enabled };
   await save(next);

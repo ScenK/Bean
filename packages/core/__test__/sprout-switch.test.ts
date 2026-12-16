@@ -108,3 +108,13 @@ describe("extending a sprout's end date (#1236)", () => {
     expect(s.saved).toEqual([]); // never a raw save for an extension
   });
 });
+
+describe("schedule-pending sprouts (#1454)", () => {
+  it("refuse to turn on until a schedule is set, and still pause", async () => {
+    const s = store([sprout("graduated", { enabled: false, schedulePending: true })]);
+    const on = await setSproutEnabled(s.list, "graduated", true, s.save, now);
+    expect(on).toMatchObject({ outcome: "unscheduled" });
+    expect(on.text).toMatch(/no schedule yet/);
+    expect(s.saved).toEqual([]);
+  });
+});
