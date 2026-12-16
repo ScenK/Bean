@@ -101,11 +101,19 @@ describe("createLiveTasks", () => {
     expect(h.live.turnsOf("s1")).toBe(3);
   });
 
+  it("a plan's start refuses a project that now resolves elsewhere than its grant's pin (#1455)", async () => {
+    const h = harness();
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, { pin: "/somewhere-else" }))
+      .toEqual({ error: expect.stringMatching(/resolves to another folder/) });
+    expect(h.reqs).toEqual([]);
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, { pin: "/proj" })).toEqual({ sessionId: "s1", handedOver: 0 });
+  });
+
   it("a start whose signal aborts during the project check never spawns (#1455)", async () => {
     let open!: (v: boolean) => void;
     const h = harness({ allowed: () => new Promise((r) => { open = r; }) });
     const ctl = new AbortController();
-    const started = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, ctl.signal);
+    const started = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, { signal: ctl.signal });
     ctl.abort();
     open(true);
     expect(await started).toEqual({ error: "Stopped before it started." });

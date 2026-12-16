@@ -413,8 +413,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** Whether this chat could open an `agent` session now (Bean offers a hand-off only then). */
     canStart: (o: LiveOwner, agent: LiveCli): boolean => refusal(o, agent) === undefined,
 
-    /** `signal` (a plan step's, #1455): aborted while the project check awaits = never spawned. */
-    async start(owner: LiveOwner, raw: unknown, signal?: AbortSignal): Promise<LiveStartResult> {
+    /** A plan step's start (#1455): `signal` aborted while the project check awaits = never spawned; `pin` =
+     * the canonical project its grant was made in — the path resolving anywhere else now is refused. */
+    async start(owner: LiveOwner, raw: unknown, plan?: { signal?: AbortSignal; pin?: string }): Promise<LiveStartResult> {
+      const signal = plan?.signal;
       const req = raw as Partial<LiveStartRequest> | null;
       if (!req || !isLiveCli(req.agent) || typeof req.projectPath !== "string" || typeof req.ask !== "string") {
         return { error: "Invalid live session request." };
@@ -442,6 +444,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if ("error" in handoff) return handoff;
       const projectPath = req.projectPath || deps.scratchPath || "";
       const pin = canonicalPath(projectPath);
+      if (plan?.pin !== undefined && pin !== plan.pin) return { error: "That project now resolves to another folder — the plan won't follow it." };
       const refused = refusal(owner, agent, pin);
       if (refused) return { error: refused };
       // Registered before any await, so a window close during startup finds it and cancels the spawn,

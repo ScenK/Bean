@@ -30,9 +30,9 @@ function setup(opts: {
   const started: { id: string; req: Record<string, unknown> }[] = [];
   const sent: { id: string; text: string; delta: unknown }[] = [];
   const live = {
-    start: vi.fn(async (o: LiveOwner, req: unknown, signal?: AbortSignal) => {
+    start: vi.fn(async (o: LiveOwner, req: unknown, plan?: { signal?: AbortSignal; pin?: string }) => {
       const r = req as { agent: LiveCli };
-      if (signal?.aborted) return { error: "Stopped before it started." };
+      if (plan?.signal?.aborted) return { error: "Stopped before it started." };
       const id = `s${++n}`;
       sessions.set(id, { agent: r.agent, turns: 0, busy: true, mountId: o.mountId });
       started.push({ id, req: req as Record<string, unknown> });
@@ -250,9 +250,9 @@ describe("plan executor (#1455)", () => {
   it("Stop during an agent's startup: it never spawns", async () => {
     let open!: () => void;
     const t = setup();
-    t.live.start.mockImplementationOnce(async (_o, _req, signal) => {
+    t.live.start.mockImplementationOnce(async (_o, _req, plan) => {
       await new Promise<void>((r) => { open = r; });
-      return signal?.aborted ? { error: "Stopped before it started." } : { sessionId: "sX", handedOver: 0 };
+      return plan?.signal?.aborted ? { error: "Stopped before it started." } : { sessionId: "sX", handedOver: 0 };
     });
     await t.plans.start(K, multiHop);
     await flush();
@@ -361,6 +361,34 @@ describe("plan executor (#1455)", () => {
     await flush();
     expect(t.pushes.filter((p) => p.state === "done")).toHaveLength(1);
     expect(t.last()).toMatchObject({ state: "done", note: { slug: "note-1" } });
+  });
+
+  it("a fresh agent start carries the grant's canonical pin", async () => {
+    const t = setup();
+    await t.plans.start(K, multiHop);
+    await flush();
+    expect(t.live.start.mock.calls[0]![2]).toMatchObject({ pin: P });
+  });
+
+  it("Skip that ends the plan: Stop before the finale starts cancels the note", async () => {
+    let release!: () => void;
+    const t = setup();
+    // The paused step's agent start is still pending when the user skips past it.
+    t.live.start.mockImplementationOnce(async () => { await new Promise<void>((r) => { release = r; }); return { error: "Stopped before it started." }; });
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "delegate", id: "a", cli: "claude", instruction: "x" }], noteFinale: { title: "N" } });
+    await flush();
+    t.plans.steer(K);
+    expect(await t.plans.control(K, "plan-1", "skip", t.last().generation, "")).toEqual({ ok: true });
+    expect(t.plans.isWorking(K)).toBe(true);
+    const stopped = t.plans.control(K, "plan-1", "stop", 0, "");
+    release();
+    expect(await stopped).toEqual({ ok: true });
+    await flush();
+    expect(t.summarize).not.toHaveBeenCalled();
+    expect(t.saveNote).not.toHaveBeenCalled();
+    expect(t.pushes.filter((p) => p.state === "done")).toHaveLength(1);
+    expect(t.last()).toMatchObject({ state: "done", cause: "user", reason: expect.stringMatching(/Stopped by you/) });
+    expect(t.last().active).toBeUndefined();
   });
 
   it("re-validates the plan: invalid shapes, disabled agents and unknown projects are refused", async () => {

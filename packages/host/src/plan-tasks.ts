@@ -47,7 +47,7 @@ export type PlanAnswer = { ok: true } | { error: string };
 
 export interface PlanTasksDeps {
   live: {
-    start: (owner: LiveOwner, req: unknown, signal?: AbortSignal) => Promise<LiveStartResult>;
+    start: (owner: LiveOwner, req: unknown, plan?: { signal?: AbortSignal; pin?: string }) => Promise<LiveStartResult>;
     send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown) => LiveSendResult;
     resume: (owner: LiveOwner, cliId: unknown, delta?: unknown) => LiveResumeResult;
     stop: (owner: LiveOwner, sessionId: unknown) => void;
@@ -263,7 +263,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     }
     const gen = e.grant.generation;
     // Aborted by any invalidation: a Stop or steer while the project check awaits means it never spawns.
-    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: fitDelta(missed, ask, buildHandoff) }, e.think.signal);
+    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: fitDelta(missed, ask, buildHandoff) }, { signal: e.think.signal, pin: e.pin });
     if ("error" in started) return e.grant.generation === gen ? { pause: started.error, cause: "system" } : { stale: true };
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
@@ -294,7 +294,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const title = e.grant.plan.noteFinale!.title;
     e.active = { kind: "note" };
     const signal = e.think.signal;
-    const s = await deps.summarize(e.grant, e.outputs.map((o) => ({ stepId: o.stepId, text: o.text })), signal);
+    // Cancelled before it began (a Stop right after a Skip ended the plan): no summary call at all.
+    const s = signal.aborted ? { error: "cancelled" } : await deps.summarize(e.grant, e.outputs.map((o) => ({ stepId: o.stepId, text: o.text })), signal);
     if (entries.get(k) !== e) return;
     e.active = undefined;
     if (signal.aborted) {
@@ -379,9 +380,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (a.grant.state !== "running" && a.grant.state !== "done") emit(k, e);
     }
     if (entries.get(k) === e && e.grant.state === "done") {
-      e.cause = "system";
+      // A finale cancelled before it began keeps the cause of its cancel (the user's Stop isn't news to them).
+      if (e.noteError === undefined) e.cause = "system";
       if (e.grant.plan.noteFinale && !e.note && e.noteError === undefined) await finale(k, e);
-      else emit(k, e);
+      else { e.active = undefined; emit(k, e); }
     }
   };
 
@@ -457,8 +459,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         e.grant = r.grant;
         e.cause = "user";
         if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return { error: PLAN_MOVED }; }
-        // A plan that just ended (Skip past its last step) is pushed `done` once, by the run, after any finale.
+        // A plan that just ended (Skip past its last step) is pushed `done` once, by the run, after any finale;
+        // its finale counts as pending from now, so Stop / a steer / a drop can cancel it before it starts.
         if (r.grant.state !== "done") emit(k, e);
+        else if (r.grant.plan.noteFinale && !e.note) e.active = { kind: "note" };
         drive(k, e);
         return { ok: true };
       };
