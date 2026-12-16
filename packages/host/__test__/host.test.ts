@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { listPendingHomePosts, loadPulseState, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
-import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, startDreamChecks } from "../src/host.js";
+import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
 // the seams the shell relies on: chats refuse non-chat clients, pushes route by mount, quit hooks stop it.
@@ -96,6 +96,54 @@ test("a headless host rebases missed sprouts with a notice", async () => {
   } finally {
     for (const fn of quit) fn();
   }
+});
+
+// #1465: the desktop moves sprouts missed while Bean was closed to their next slot too, and says so
+// once in Home (Bean's own words, not a Pulse post) — nothing when none was missed.
+test("a desktop host moves missed sprouts on and posts one Home notice listing them", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  mkdirSync(join(dir, "routines"));
+  for (const name of ["daily", "inbox", "fresh"]) {
+    writeFileSync(join(dir, "routines", `${name}.json`), JSON.stringify({
+      name, enabled: true, cron: "0 9 * * *", steps: [{ kind: "command", command: "true" }], sinks: {},
+    }));
+  }
+  const lastRun = "2020-01-01T00:00:00.000Z";
+  // "inbox" was flagged by an earlier version; "fresh" has never run (base = start, not missed).
+  writeFileSync(join(dir, "routines", ".state.json"), JSON.stringify({ daily: { lastRun, history: [] }, inbox: { lastRun, missed: true, history: [] } }));
+  const quit: (() => void)[] = [];
+  const send = vi.fn();
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+    notification: { name: "notification", available: () => true, send },
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    expect(host.schedulerLease.held()).toBe(true);
+    await vi.waitFor(() => expect(listPendingHomePosts(join(dir, "bean.db"))).toHaveLength(1));
+    const [post] = listPendingHomePosts(join(dir, "bean.db"));
+    expect(post).toMatchObject({ kind: "reminder", body: expect.stringMatching(/^While I was closed, 2 sprouts missed their time: \*\*daily\*\* \(.+\) and \*\*inbox\*\* \(.+\)\. I didn't run them\./) });
+    const state = JSON.parse(readFileSync(join(dir, "routines", ".state.json"), "utf8")) as Record<string, { lastRun?: string; missed?: boolean }>;
+    for (const name of ["daily", "inbox"]) {
+      expect(state[name]?.missed).toBeUndefined();
+      expect(state[name]?.lastRun).not.toBe(lastRun);
+    }
+    expect(send).not.toHaveBeenCalled(); // Home only, no desktop notification
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+test("missedHomeNotice: one sprout reads singular, an earlier day's slot carries its date", () => {
+  const now = new Date(2026, 11, 16, 9, 0);
+  expect(missedHomeNotice([{ name: "brief", at: new Date(2026, 11, 16, 7, 0).toISOString() }], now))
+    .toBe("While I was closed, 1 sprout missed its time: **brief** (07:00). I didn't run it. It'll run at its next slot. Use **Run now** in the Sprouts window to catch it up.");
+  expect(missedHomeNotice([
+    { name: "a", at: new Date(2026, 11, 15, 7, 0).toISOString() },
+    { name: "b", at: new Date(2026, 11, 16, 8, 5).toISOString() },
+    { name: "c", at: new Date(2026, 11, 16, 8, 30).toISOString() },
+  ], now)).toContain("3 sprouts missed their time: **a** (Dec 15, 07:00), **b** (08:05) and **c** (08:30).");
 });
 
 // #1221: headless, `notification` is an owner DM — a sprout's notify sink never rides it (skipped and

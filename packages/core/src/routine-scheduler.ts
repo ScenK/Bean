@@ -57,9 +57,13 @@ export interface RoutineSchedulerDeps {
   /** Automatic fires gate: false = tick() does nothing (a host standing by for the scheduler
    * lease — a manual run's follow-up tick or Check now must not fire due routines). Absent = always. */
   canSchedule?: () => boolean;
-  /** Fired once at start() with every routine just flagged missed (headless hosts DM the owner). */
-  onMissed?: (names: string[]) => void;
+  /** Fired once at start(), after the move to the next slot landed, with every sprout that missed
+   * a slot while Bean was closed (desktop: a Home post; headless: an owner DM). */
+  onMissed?: (missed: MissedSprout[]) => void;
 }
+
+/** A sprout that missed a slot while Bean was closed: `at` = its first missed slot (ISO). */
+export interface MissedSprout { name: string; at: string }
 
 export interface WatchCheckResult { newItems: number; error?: string }
 
@@ -142,7 +146,7 @@ export const ALARM_AFTER = 3;
 /** Due = the routine's next fire time after its schedule base has passed. The base is
  * lastRun when set, else the scheduler's start time — so a freshly saved routine waits
  * for its first real fire time instead of firing immediately, and schedules missed while
- * Bean was closed are marked missed (never auto-run: no catch-up by design). */
+ * Bean was closed are moved to their next slot at start (never auto-run: no catch-up by design). */
 export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   const now = deps.now ?? (() => new Date());
   const startedAt = now();
@@ -175,11 +179,13 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     set?.delete(ctl);
     if (set?.size === 0) stops.delete(name);
   };
-  // In-memory mirror of which routines markMissed() flagged, checked by tick() instead of a
-  // fresh loadStates() read: nextRun(cron, a stale lastRun) keeps landing on the same past
-  // due time forever, so tick() needs to remember "already handled as missed" itself rather
-  // than re-deriving it — a disk round-trip would also just re-observe the same stale due date.
+  // Sprouts start() found missed, until their move to the next slot lands: nextRun(cron, a stale
+  // lastRun) lands on a past due time, so without this a tick would run the missed slot. A move
+  // that failed to save keeps them here — skipped for this session rather than caught up.
   const missedNames = new Set<string>();
+  // Ticks wait for start()'s missed sweep, so none can fire a missed sprout before its move lands.
+  // Undefined once it's done, so a tick flags its candidates synchronously (isRunning) as before.
+  let sweeping: Promise<void> | undefined;
   // Run-now todos that found every slot busy (#923), per routine, newest last: a freed slot runs the
   // newest, matching the queue (each Run now goes in front of the last). A drain or worker usually takes it first (it's at the queue's front), and then its
   // exact claim just loses. In memory only — after a restart the queue's front order still holds.
@@ -530,6 +536,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   }
 
   async function tick(): Promise<void> {
+    if (sweeping) await sweeping;
     if (!mayFire()) return;
     // Flag candidates right after the routines load (before the states await) so an isRunning()
     // check made while a tick is still in flight sees them.
@@ -591,9 +598,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         if (hasWork) due.push(routine);
         return;
       }
-      // A missed schedule stays missed until someone actually runs it (stamp() clears the
-      // flag) — no catch-up by design, otherwise nextRun(cron, stale lastRun) would keep
-      // returning the same past due time and tick() would auto-run it on its very next pass.
+      // A missed slot whose move didn't save is never caught up (stamp() — a Run now — clears it).
       if (missedNames.has(routine.name)) return;
       let dueAt: Date;
       try {
@@ -631,34 +636,35 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     });
   }
 
-  /** Flag routines whose fire time passed while Bean was closed (base = lastRun, fire < startedAt). */
-  async function markMissed(): Promise<void> {
+  /** Moves every enabled cron sprout whose slot passed while Bean was closed (base = lastRun,
+   * fire < startedAt) — or that an earlier version left flagged `missed` — to its next slot
+   * (lastRun = startedAt, flag cleared). The missed slot is never run: no catch-up by design. */
+  async function sweepMissed(): Promise<void> {
     const routines = await deps.loadRoutines();
-    const flagged: string[] = [];
+    const missed: MissedSprout[] = [];
     const states = await deps.loadStates();
     for (const routine of routines) {
       const state = states[routine.name];
-      if (!routine.enabled || !routine.cron || !state?.lastRun || state.missed) continue;
+      if (!routine.enabled || !routine.cron || !state?.lastRun) continue;
       try {
-        if (nextRun(routine.cron, new Date(state.lastRun)).getTime() < startedAt.getTime()) {
-          // A todo-driven routine's missed fire is only a real problem if there's still
-          // pending work to catch up on — an empty queue means tick()'s own hasPendingTodos
-          // gate would have silently skipped that fire anyway, so flagging it missed here
-          // would be a false alarm the user can't act on (and it'd get stuck: missedNames
-          // makes tick() skip re-checking due-ness until someone manually runs it).
-          if (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name))) continue;
-          flagged.push(routine.name);
-          missedNames.add(routine.name);
-        }
+        const at = nextRun(routine.cron, new Date(state.lastRun));
+        if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
+        // A todo-driven routine with an empty queue would have skipped that fire anyway: no
+        // notice — tick()'s own empty-queue gate consumes the stale slot without a run.
+        if (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name))) continue;
+        missed.push({ name: routine.name, at: at.toISOString() });
+        missedNames.add(routine.name);
       } catch { /* bad cron — ignore */ }
     }
-    if (flagged.length === 0) return;
+    if (missed.length === 0) return;
+    const at = startedAt.toISOString();
     await withStates((all) => {
       const next = { ...all };
-      for (const name of flagged) next[name] = { ...(next[name] ?? { history: [] }), missed: true };
+      for (const { name } of missed) next[name] = { ...(next[name] ?? { history: [] }), lastRun: at, missed: undefined };
       return next;
     });
-    deps.onMissed?.(flagged);
+    for (const { name } of missed) missedNames.delete(name);
+    deps.onMissed?.(missed);
   }
 
   async function check(name: string, routine: Routine | undefined): Promise<WatchCheckResult> {
@@ -672,7 +678,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
 
   return {
     start(): void {
-      void markMissed();
+      const sweep: Promise<void> = sweepMissed()
+        .catch((err: unknown) => console.error("bean: moving missed sprouts to their next slot failed", err))
+        .then(() => { if (sweeping === sweep) sweeping = undefined; });
+      sweeping = sweep;
       timer = setInterval(() => void tick(), TICK_MS);
     },
     /** Stops the routine's live runs (a no-op when idle): each in-flight step is cancelled, its
@@ -690,22 +699,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     /** The sprout's serial lane (#980) for the host's own admission/commit writes (save, restore,
      * todo retry). `fn` must not await anything that takes the lane (fill, enableWatch, a run). */
     withSprout,
-    /** Hosts with no Run-now (headless): drop the missed flag and rebase the schedule to now, so
-     * each routine fires at its next slot — the missed one is still never run. */
     /** A cron sprout restored after it ended (#980): its schedule restarts from now — the next slot
      * fires, a slot that passed while it was ended is not caught up, and a stale missed flag goes. */
     async rebase(name: string): Promise<void> {
       await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined }));
       missedNames.delete(name);
-    },
-    async clearMissed(names: string[]): Promise<void> {
-      const at = startedAt.toISOString();
-      await withStates((all) => {
-        const next = { ...all };
-        for (const name of names) next[name] = { ...(next[name] ?? { history: [] }), lastRun: at, missed: undefined };
-        return next;
-      });
-      for (const name of names) missedNames.delete(name);
     },
     /** Resolves once every queued .state.json write has landed (shutdown: stop(), then await this). */
     settle: (): Promise<void> => stateChain.then(() => {}),

@@ -74,62 +74,100 @@ describe("routine scheduler", () => {
     expect(sched.isRunning("morning")).toBe(false);
   });
 
-  it("start() marks schedules missed while Bean was closed instead of running them", async () => {
+  it("start() moves a slot missed while Bean was closed to the next one: never run, notice once, next day runs (#1465)", async () => {
     vi.useFakeTimers();
-    const { deps, getStates } = makeDeps({
-      loadStates: async () => ({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }),
-      now: () => d(9, 0), // started at 9:00; 6:30 on the 11th and 12th passed while closed
-    });
-    const onMissed = vi.fn();
+    let clock = d(9, 0); // started at 9:00; 6:30 on the 11th and 12th passed while closed
+    const { deps, getStates } = makeDeps({ now: () => clock });
     let first = true; // seed once, then read back what the scheduler saved
+    const onMissed = vi.fn();
     const sched = createRoutineScheduler({
       ...deps, onMissed,
       loadStates: async () => (first ? ((first = false), { morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }) : getStates()),
     });
     sched.start();
-    await vi.runOnlyPendingTimersAsync(); // flush the async missed-marking
-    expect(getStates().morning?.missed).toBe(true);
-    expect(onMissed).toHaveBeenCalledExactlyOnceWith(["morning"]);
-    await sched.settle();
-    // Headless rebase: flag cleared, schedule base = start, so the next 6:30 fires (no catch-up now).
-    await sched.clearMissed(["morning"]);
+    await sched.tick(); // waits for the move: the missed slot doesn't run
     expect(getStates().morning).toMatchObject({ missed: undefined, lastRun: d(9, 0).toISOString() });
+    expect(onMissed).toHaveBeenCalledExactlyOnceWith([{ name: "morning", at: d(6, 30, 11).toISOString() }]);
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    clock = d(6, 31, 13);
     await sched.tick();
-    expect(deps.runRoutine).not.toHaveBeenCalled();
-    expect(deps.runRoutine).not.toHaveBeenCalled();
+    expect(deps.runRoutine).toHaveBeenCalledOnce(); // back on schedule
     sched.stop();
     vi.useRealTimers();
   });
 
-  it("does not mark a todo-driven routine missed when its queue was empty during downtime", async () => {
+  it("start() repairs a sprout an earlier session left flagged missed instead of firing it at a random time", async () => {
     vi.useFakeTimers();
+    const { deps, getStates } = makeDeps({ now: () => d(9, 0) });
+    let first = true;
+    const onMissed = vi.fn();
+    const sched = createRoutineScheduler({
+      ...deps, onMissed,
+      loadStates: async () => (first ? ((first = false), { morning: { lastRun: d(6, 30, 10).toISOString(), missed: true, history: [] } }) : getStates()),
+    });
+    sched.start();
+    await sched.tick();
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    expect(getStates().morning).toMatchObject({ missed: undefined, lastRun: d(9, 0).toISOString() });
+    expect(onMissed).toHaveBeenCalledExactlyOnceWith([{ name: "morning", at: d(6, 30, 11).toISOString() }]);
+    sched.stop();
+    vi.useRealTimers();
+  });
+
+  it("a move that fails to save still never runs the missed slot this session (no notice)", async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onMissed = vi.fn();
+    const { deps } = makeDeps({
+      now: () => d(9, 0),
+      loadStates: async () => ({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }),
+      saveStates: async () => { throw new Error("disk full"); },
+    });
+    const sched = createRoutineScheduler({ ...deps, onMissed });
+    sched.start();
+    await sched.tick();
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    expect(onMissed).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+    sched.stop();
+    vi.useRealTimers();
+  });
+
+  it("does not report a todo-driven routine missed when its queue was empty during downtime", async () => {
+    vi.useFakeTimers();
+    const onMissed = vi.fn();
     const { deps, getStates } = makeDeps({
       loadRoutines: async () => [routine({ todoDriven: true })],
       loadStates: async () => ({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }),
       now: () => d(9, 0),
       hasPendingTodos: async () => false,
+      onMissed,
     });
     const sched = createRoutineScheduler(deps);
     sched.start();
     await vi.runOnlyPendingTimersAsync();
     expect(getStates().morning?.missed).toBeUndefined();
+    expect(onMissed).not.toHaveBeenCalled();
     expect(deps.runRoutine).not.toHaveBeenCalled();
     sched.stop();
     vi.useRealTimers();
   });
 
-  it("still marks a todo-driven routine missed when its queue had pending items during downtime", async () => {
+  it("still reports a todo-driven routine missed when its queue had pending items during downtime", async () => {
     vi.useFakeTimers();
-    const { deps, getStates } = makeDeps({
+    const onMissed = vi.fn();
+    const { deps } = makeDeps({
       loadRoutines: async () => [routine({ todoDriven: true })],
-      loadStates: async () => ({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }),
       now: () => d(9, 0),
       hasPendingTodos: async () => true,
+      onMissed,
     });
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } });
     const sched = createRoutineScheduler(deps);
     sched.start();
     await vi.runOnlyPendingTimersAsync();
-    expect(getStates().morning?.missed).toBe(true);
+    expect(onMissed).toHaveBeenCalledOnce();
     expect(deps.runRoutine).not.toHaveBeenCalled();
     sched.stop();
     vi.useRealTimers();
@@ -183,42 +221,6 @@ describe("routine scheduler", () => {
     const sched = createRoutineScheduler(deps);
     await sched.tick();
     expect(deps.runRoutine).toHaveBeenCalledOnce();
-  });
-
-  it("a failed manual re-run of a previously-missed routine still clears the missed-guard for later ticks", async () => {
-    let currentTime = d(9, 0, 12); // scheduler start
-    let states: Record<string, RoutineState> = { morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } };
-    let runCall = 0;
-    const runRoutine = vi.fn(async () => {
-      runCall++;
-      if (runCall === 1) throw new Error("boom");
-      return runResult();
-    });
-    const deps: RoutineSchedulerDeps = {
-      loadRoutines: async () => [routine()],
-      loadStates: async () => states,
-      saveStates: async (s) => { states = s; },
-      runRoutine,
-      deliverDigest: vi.fn(async () => {}),
-      now: () => currentTime,
-    };
-    const sched = createRoutineScheduler(deps);
-
-    vi.useFakeTimers();
-    sched.start(); // markMissed: lastRun on the 10th → fire on the 11th, before startedAt on the 12th
-    await vi.runOnlyPendingTimersAsync();
-    sched.stop();
-    vi.useRealTimers();
-    expect(states.morning?.missed).toBe(true);
-
-    const res = await sched.runNow("morning"); // runRoutine rejects on this first call
-    expect(res).toEqual({ started: true, status: "failed", runs: [{ status: "failed" }] }); // errors are caught inside execute(), runNow still resolves
-    expect(states.morning?.missed).toBeUndefined(); // disk-cleared regardless of the failure
-
-    currentTime = d(6, 31, 13); // jump past the next fire time so the routine is due again
-    await sched.tick();
-    // second runRoutine call proves the missed-guard didn't stick around after the failure
-    expect(runRoutine).toHaveBeenCalledTimes(2);
   });
 });
 
