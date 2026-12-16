@@ -2103,6 +2103,76 @@ describe("ChatWindow agent mode", () => {
       expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("build it"))).toBe(false);
     });
 
+    it("removing a configured project refuses auto-resume from scratch, keeps the draft, and next send starts fresh in scratch", async () => {
+      bean.listProjects!.mockResolvedValue([{ name: "q", path: "/q" }]); // /p was removed
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s9", agent: "claude", projectPath: "/p" }));
+      await openThread([
+        { kind: "user", id: "a", text: "old work", to: "claude", live: { session: "cl-p", project: "/p" } },
+        { kind: "reply", id: "b", text: "done", agent: "claude" },
+      ]);
+      // Explicitly select scratch and address Claude: must not resume /p.
+      await send("@claude");
+      await act(async () => { (root.querySelector(".bean-agent-seg--project") as HTMLButtonElement).click(); });
+      await flush();
+      await click("No project — scratch workspace");
+      await send("new scratch task");
+      expect(bean.liveResume).not.toHaveBeenCalled();
+      expect(bean.liveStart).not.toHaveBeenCalled();
+      expect(root.textContent).toContain("/p");
+      expect(root.textContent).toContain("Send it again to start a fresh Claude Code session.");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("new scratch task");
+      // Next send starts fresh in scratch.
+      await send("new scratch task");
+      expect(bean.liveResume).not.toHaveBeenCalled();
+      expect(bean.liveStart!.mock.calls.at(-1)![0].projectPath).toBe("");
+    });
+
+    it("a session event never accepts a follow-up whose liveSend is still unresolved: a later refusal removes it and keeps it out of saves and handoffs", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.chatThreadSave = vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: "" }));
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s1", agent: "codex", projectPath: "/scratch" }));
+      let resolveFollowUp!: (r: { caughtUp: number; truncated: boolean } | { error: string }) => void;
+      bean.liveSend = vi.fn()
+        .mockResolvedValueOnce({ caughtUp: 0, truncated: false })
+        .mockImplementationOnce(() => new Promise((r) => { resolveFollowUp = r; }));
+      await openThread([
+        { kind: "user", id: "a", text: "earlier", to: "codex", live: { session: "cx-1", project: "" } },
+        { kind: "reply", id: "b", text: "ok", agent: "codex" },
+      ]);
+      await send("@codex first");
+      await send("refused follow-up");
+      // Session confirmation arrives before the follow-up's liveSend resolves.
+      await ev({ sessionId: "s1", agent: "codex", type: "session", receipt: { sessionId: "cx-1", agent: "codex", label: "l" } });
+      // Follow-up is then refused by the host.
+      await act(async () => { resolveFollowUp({ error: "Queue full." }); });
+      await flush();
+      expect(root.textContent).toContain("Queue full.");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("refused follow-up");
+      expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("refused follow-up"))).toBe(false);
+      // Saved thread and a sibling's fresh handoff must not contain the refused follow-up.
+      const saves = bean.chatThreadSave!.mock.calls.map((c) => JSON.stringify(c[0].items));
+      expect(saves.some((x) => x.includes("refused follow-up"))).toBe(false);
+      await send("@claude take over");
+      const handoff = bean.liveStart!.mock.calls.at(-1)![0].history as Array<{ text: string }>;
+      expect(handoff.some((h) => h.text.includes("refused follow-up"))).toBe(false);
+    });
+
+    it("changing projects while two agent starts await admission removes both rows and restores both drafts", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
+      bean.getModelMemory = vi.fn(async (k: string) => (k.startsWith("desktop:live:project:") ? "/p" : undefined));
+      bean.liveStart!.mockImplementation(() => new Promise(() => {}));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude claude draft");
+      await send("@codex codex draft");
+      await act(async () => { (root.querySelector(".bean-agent-seg--project") as HTMLButtonElement).click(); });
+      await flush();
+      await click("q");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("claude draft\n\ncodex draft");
+      expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("claude draft") || b.textContent?.includes("codex draft"))).toBe(false);
+    });
+
     it("sibling sessions share the chat's pinned project; Stop and End act on the addressed one", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);
       bean.listProjects!.mockResolvedValue([{ name: "a", path: "/a" }, { name: "b", path: "/b" }]);
