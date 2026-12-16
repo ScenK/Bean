@@ -59,12 +59,16 @@ describe("describePlanError — the chat-runnable RoutineStep subset", () => {
   });
 
   it.each([
-    ["bidi override", "echo ok‮#"],
-    ["isolate", "rm -rf build⁦ tmp"],
-    ["zero-width space", "pnpm​test"],
+    ["bidi override", "echo ok\u202E#"],
+    ["isolate", "rm -rf build\u2066 tmp"],
+    ["zero-width space", "pnpm\u200Btest"],
     ["carriage return", "echo safe\rrm -rf ~"],
     ["escape", "echo \u001b[2Kok"],
-    ["BOM", "﻿pnpm test"],
+    ["BOM", "\uFEFFpnpm test"],
+    ["combining grapheme joiner", "rm\u034F -rf"],
+    ["tag character", "pnpm test\u{E0061}"],
+    ["variation selector", "echo\uFE0F ok"],
+    ["line separator", "echo ok\u2028rm -rf ~"],
   ])("rejects a command with a %s", (_k, command) => {
     expect(describePlanError({ projectPath: P, steps: [{ kind: "command", id: "t", command }] })).toMatch(/hidden or direction-changing/);
   });
@@ -121,8 +125,8 @@ describe("PlanGrant", () => {
     g = step(g, "review:fail"); // round 1 failed → back to implement
     expect(g).toMatchObject({ current: "implement", state: "running" });
     g = step(step(g, "implement:next"), "test:pass");
-    expect(g.runs.review).toBe(2);
-    g = step(g, "review:fail"); // review already ran maxRounds (2) times
+    expect(g.settled.review).toBe(1);
+    g = step(g, "review:fail"); // review's second FAIL reaches maxRounds (2)
     expect(g).toMatchObject({ state: "failed", reason: "step review still failed after 2 rounds" });
   });
 
@@ -138,7 +142,7 @@ describe("PlanGrant", () => {
     let g = step(step(grant(), "implement:next"), "test:pass");
     g = step(g, "review:pass");
     expect(g).toMatchObject({ state: "checkpoint", current: "push" });
-    expect(g.runs.push).toBeUndefined();
+    expect(g.settled.push).toBeUndefined();
     expect(allowedTransitions(g)).toEqual([]);
     expect(advancePlan(g, { transitionId: "push:next", generation: g.generation }, T0)).toEqual({ ok: false, reason: "state" });
     expect(approveCheckpoint(g, { stepId: "push", generation: g.generation, actorId: "someone" }, T0)).toEqual({ ok: false, reason: "actor" });
@@ -156,16 +160,19 @@ describe("PlanGrant", () => {
     expect(g.state).toBe("checkpoint");
     const first = approveCheckpoint(g, { stepId: "push", generation: 1, actorId: "owner" }, T0);
     if (!first.ok) throw new Error("refused");
+    expect(approveCheckpoint(first.grant, { stepId: "push", generation: 1, actorId: "owner" }, T0)).toEqual({ ok: false, reason: "state" });
     g = step(first.grant, "push:next");
-    g = step(g, "ci:fail"); // loops back to the push step in the same generation
-    expect(g).toMatchObject({ state: "checkpoint", current: "push" });
-    expect(approveCheckpoint(g, { stepId: "push", generation: g.generation, actorId: "owner" }, T0)).toEqual({ ok: false, reason: "approved" });
-    // Pause + Resume bumps the generation, which asks again.
-    g = invalidatePlan(g, "steering", T0);
-    const resumed = resumePlan(g, { actorId: "owner" }, T0);
-    if (!resumed.ok) throw new Error("refused");
-    expect(resumed.grant).toMatchObject({ state: "checkpoint", generation: g.generation + 1 });
-    expect(approveCheckpoint(resumed.grant, { stepId: "push", generation: resumed.grant.generation, actorId: "owner" }, T0).ok).toBe(true);
+    const ciGen = g.generation;
+    g = step(g, "ci:fail"); // loops back: a new pass, a new generation
+    expect(g).toMatchObject({ state: "checkpoint", current: "push", generation: ciGen + 1 });
+    expect(planOutline(g)).not.toContain("1. push — codex: push");
+    expect(approveCheckpoint(g, { stepId: "push", generation: ciGen, actorId: "owner" }, T0)).toEqual({ ok: false, reason: "stale" });
+    const again = approveCheckpoint(g, { stepId: "push", generation: g.generation, actorId: "owner" }, T0);
+    expect(again.ok && again.grant).toMatchObject({ state: "running", current: "push" });
+    // Pause + Resume bumps the generation too, which asks again.
+    if (!again.ok) throw new Error("refused");
+    const resumed = resumePlan(invalidatePlan(again.grant, "steering", T0), { actorId: "owner" }, T0);
+    expect(resumed.ok && resumed.grant).toMatchObject({ state: "checkpoint", current: "push" });
   });
 
   it("refuses a decision from a stale generation (steering invalidates in-flight work)", () => {
@@ -177,6 +184,40 @@ describe("PlanGrant", () => {
     const r = resumePlan(paused, { actorId: "owner" }, T0 + 6);
     expect(r.ok && r.grant).toMatchObject({ state: "running", generation: 3, dispatches: 2 });
     expect(resumePlan(paused, { actorId: "intruder" }, T0)).toEqual({ ok: false, reason: "actor" });
+  });
+
+  it("treats a step id like constructor as its own counter (no prototype reads)", () => {
+    const q: InteractivePlan = { projectPath: P, steps: [
+      { kind: "command", id: "prep", command: "make" },
+      { kind: "command", id: "constructor", command: "make check", gate: { onFail: { goto: "prep", maxRounds: 2 } } },
+    ] };
+    let h = step(step(grant(q), "prep:pass"), "constructor:fail");
+    expect(h).toMatchObject({ state: "running", current: "prep" });
+    h = step(step(h, "prep:pass"), "constructor:fail");
+    expect(h).toMatchObject({ state: "failed", reason: "step constructor still failed after 2 rounds" });
+  });
+
+  it("a backward gate loop bumps the generation, so a decision from the last pass is stale", () => {
+    let g = step(step(grant(), "implement:next"), "test:pass");
+    const before = g.generation;
+    g = step(g, "review:fail");
+    expect(g.generation).toBe(before + 1);
+    expect(advancePlan(g, { transitionId: "implement:next", generation: before }, T0)).toEqual({ ok: false, reason: "stale" });
+  });
+
+  it("pausing and resuming a gated step spends no gate round", () => {
+    let g = step(step(grant(), "implement:next"), "test:pass"); // at review (maxRounds 2)
+    g = invalidatePlan(g, "steering", T0);
+    const r = resumePlan(g, { actorId: "owner" }, T0);
+    if (!r.ok) throw new Error("refused");
+    g = step(r.grant, "review:fail"); // the first actual FAIL still loops back
+    expect(g).toMatchObject({ state: "running", current: "implement" });
+  });
+
+  it("steering an expired grant interrupts it for good", () => {
+    const late = invalidatePlan(grant(), "steering", T0 + PLAN_IDLE_MS);
+    expect(late).toMatchObject({ state: "interrupted", lastActivity: T0 });
+    expect(resumePlan(late, { actorId: "owner" }, T0 + PLAN_IDLE_MS + 1)).toEqual({ ok: false, reason: "ended" });
   });
 
   it("expires 30 idle minutes after its last activity and never comes back", () => {

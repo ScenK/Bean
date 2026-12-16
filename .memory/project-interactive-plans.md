@@ -12,10 +12,13 @@ Core pieces (#1454); the host executor is #1455, the PlanCard/Save as Sprout UI 
   bidi characters (they're shown verbatim and run verbatim). Don't add a second rule set.
 - **The grant is the authority.** `PlanGrant` is frozen, memory-only, and moves only by transition
   id (`<step>:next|pass|fail`) from `allowedTransitions` — model text never rewrites a step. Any
-  command's fail stops unless it has a gate. `generation` bumps on every pause/resume/invalidation,
-  so a decision computed earlier is `stale`. A push checkpoint approval is consumed once per
-  `(generation, stepId)` and admits exactly one entry (a loop back asks again — via Resume). Unapproved
-  push instructions stay out of `planOutline`. Idle 30 min = expired, never revived.
+  command's fail stops unless it has a gate. `generation` bumps on every pause/resume/invalidation
+  and every backward gate loop (a new pass over the same ids), so a decision computed earlier is
+  `stale`. A push checkpoint approval is consumed once per `(generation, stepId)` and admits exactly
+  one entry; a loop or Resume re-asks. Unapproved push instructions stay out of `planOutline`.
+  `maxRounds` counts settled outcomes (`settled`), not starts — Resume spends no round. Counters are
+  read own-property only (a step id can be `constructor`). Idle 30 min = expired, never revived —
+  steering an expired grant interrupts it. Commands refuse every default-ignorable/format char.
 - **Bean's two plan turns** (`converse.ts`): `evaluatePlanStep` (only `plan_next`/`plan_pause`/
   `plan_done`; anything else = `invalid`, host pauses) and `summarizePlanNote` (zero tools, web search
   off; host writes the note). Both read output only as `quoteFence()`d user data after a constant

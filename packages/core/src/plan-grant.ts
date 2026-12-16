@@ -31,10 +31,11 @@ export const MAX_PLAN_STEPS = 10;
 export const NOTE_FINALE_TITLE_MAX = 120;
 export const PLAN_IDLE_MS = 30 * 60_000;
 
-/** Characters a reviewer can't see on the card: C0/C1 controls (tab and newline aside), DEL, bidi
- * embeddings/overrides/isolates/marks, zero-width and invisible format characters. A command is shown
+/** Characters a reviewer can't see on the card: C0/C1 controls (tab and newline aside), DEL, every
+ * Unicode default-ignorable and format character (bidi controls, zero-width, tags, variation
+ * selectors, combining grapheme joiner…) and the line/paragraph separators. A command is shown
  * verbatim and run verbatim, so what it looks like must be what it is. */
-const DECEPTIVE_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F­؜᠎​-‏‪-‮⁠-⁤⁦-⁯﻿]/;
+const DECEPTIVE_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 export const hasDeceptiveChars = (s: string): boolean => DECEPTIVE_RE.test(s);
 
@@ -123,15 +124,19 @@ export interface PlanGrant {
   readonly current: string | null;
   /** Agent dispatches spent (each delegate step start, retries included). */
   readonly dispatches: number;
-  /** How many times each step has started. */
-  readonly runs: Readonly<Record<string, number>>;
+  /** Settled outcomes per step (accepted transitions out of it) — what a gate's `maxRounds` counts. A
+   * step restarted by Resume settled nothing, so it spends no round. */
+  readonly settled: Readonly<Record<string, number>>;
   /** Checkpoint approvals consumed, as `<generation>:<stepId>`. */
   readonly approved: readonly string[];
   /** Why the plan ended or paused (code-built, fixed wording). */
   readonly reason?: string;
 }
 
-const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, runs: Object.freeze({ ...g.runs }), approved: Object.freeze([...g.approved]) });
+const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, settled: Object.freeze({ ...g.settled }), approved: Object.freeze([...g.approved]) });
+
+/** Own counts only: a step id like `constructor` must not read Object.prototype's. */
+const countOf = (counts: Readonly<Record<string, number>>, id: string): number => (Object.hasOwn(counts, id) ? counts[id]! : 0);
 
 const deepFreeze = <T>(v: T): T => {
   if (typeof v === "object" && v !== null) {
@@ -165,7 +170,6 @@ function enter(g: PlanGrant, id: string | null, now: number, approved = false): 
   return freeze({
     ...g, state: "running", current: id, lastActivity: now,
     dispatches: g.dispatches + (step.kind === "delegate" ? 1 : 0),
-    runs: { ...g.runs, [id]: (g.runs[id] ?? 0) + 1 },
   });
 }
 
@@ -180,7 +184,7 @@ export function createPlanGrant(
   const frozen = deepFreeze(structuredClone(plan));
   const g: PlanGrant = {
     ...f, plan: frozen, generation: 1, createdAt: now, lastActivity: now,
-    state: "running", current: null, dispatches: 0, runs: {}, approved: [],
+    state: "running", current: null, dispatches: 0, settled: {}, approved: [],
   };
   return enter(g, plan.steps[0]!.id, now);
 }
@@ -226,20 +230,24 @@ export function advancePlan(g: PlanGrant, req: { transitionId: string; generatio
   const t = allowedTransitions(g).find((x) => x.id === req.transitionId);
   if (!t) return no("transition");
   const step = stepOf(g.plan, g.current)!;
-  if (t.fail && t.to === null) return { ok: true, grant: freeze({ ...g, state: "failed", lastActivity: now, reason: `step ${step.id} failed` }) };
-  if (t.fail && t.to !== null) {
-    const onFail = effectiveGate(step)!.onFail as { goto: string; maxRounds?: number };
-    const back = g.plan.steps.findIndex((s) => s.id === t.to) < g.plan.steps.findIndex((s) => s.id === step.id);
-    if (back && (g.runs[step.id] ?? 0) >= (onFail.maxRounds ?? DEFAULT_GATE_ROUNDS)) {
-      return { ok: true, grant: freeze({ ...g, state: "failed", lastActivity: now, reason: `step ${step.id} still failed after ${onFail.maxRounds ?? DEFAULT_GATE_ROUNDS} rounds` }) };
+  const rounds = countOf(g.settled, step.id) + 1;
+  const settledG = freeze({ ...g, settled: { ...g.settled, [step.id]: rounds } });
+  if (t.fail && t.to === null) return { ok: true, grant: freeze({ ...settledG, state: "failed", lastActivity: now, reason: `step ${step.id} failed` }) };
+  const back = t.to !== null && g.plan.steps.findIndex((s) => s.id === t.to) < g.plan.steps.findIndex((s) => s.id === step.id);
+  if (back) {
+    const max = (effectiveGate(step)!.onFail as { maxRounds?: number }).maxRounds ?? DEFAULT_GATE_ROUNDS;
+    if (rounds >= max) {
+      return { ok: true, grant: freeze({ ...settledG, state: "failed", lastActivity: now, reason: `step ${step.id} still failed after ${max} rounds` }) };
     }
+    // A loop is a new pass over the same step ids: a decision or approval from the last pass is stale,
+    // and a push step it re-reaches asks again (and is hidden from the outline again).
+    return { ok: true, grant: enter(freeze({ ...settledG, generation: g.generation + 1 }), t.to, now) };
   }
-  return { ok: true, grant: enter(g, t.to, now) };
+  return { ok: true, grant: enter(settledG, t.to, now) };
 }
 
-/** The user approved the waiting push checkpoint: once per `(generation, stepId)` — a replay, a second
- * click or a re-arrival at the same step in the same generation is refused (Resume, which bumps the
- * generation, asks again). */
+/** The user approved the waiting push checkpoint: once per `(generation, stepId)` — a replay or a second
+ * click is refused. A gate loop and Resume bump the generation, so a re-arrival asks again. */
 export function approveCheckpoint(g: PlanGrant, req: { stepId: string; generation: number; actorId: string }, now: number): PlanResult {
   const bad = live(g, req.generation, now);
   if (bad) return no(bad);
@@ -284,11 +292,13 @@ const INVALIDATED: Record<PlanInvalidation, PlanState> = {
 
 export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number, reason?: string): PlanGrant {
   if (isPlanEnded(g)) return g;
-  const state = INVALIDATED[why];
+  // An expired grant can't be paused back to life: steering it interrupts it, and its clock never restarts.
+  const expired = why === "expiry" || isPlanExpired(g, now);
+  const state = expired && INVALIDATED[why] === "paused" ? "interrupted" : INVALIDATED[why];
   // Pausing a paused plan changes nothing (no generation churn from repeated steering).
   if (state === "paused" && g.state === "paused") return g;
   return freeze({
-    ...g, state, generation: g.generation + 1, lastActivity: why === "expiry" ? g.lastActivity : now,
+    ...g, state, generation: g.generation + 1, lastActivity: expired ? g.lastActivity : now,
     ...(reason !== undefined ? { reason } : {}),
   });
 }
