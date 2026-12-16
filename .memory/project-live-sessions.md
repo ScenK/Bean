@@ -262,13 +262,19 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   Discord/multi-user shapes). Registry is keyed by **session id**; "one session **per CLI** per chat"
   (#1451) is only a check in `start()`/`resume()` (`refusal(owner, cli, project)`; owner `LiveOwner` =
   sender `webContents.id` + chat mount id, #517; IPC refuses an unattached mount). **Project pin**: every
-  open (non-stopping) session of a chat runs in one project — the first one's resolved path (scratch
-  included; exact string, as `projectAllowed` matches) — reserved at registration, before the project
-  check's await; a mismatched start/resume is refused until they all stop. At most `LIVE_SESSION_CAP`
+  open (non-stopping) session of a chat runs in one project — compared by `canonicalPath` (realpath,
+  else `resolve`: `/p/` = `/p`, a symlink = its target; spawn still uses the authorized path as given),
+  scratch included — reserved at registration, before the project check's await; a mismatched
+  start/resume is refused until they all stop. At most `LIVE_SESSION_CAP`
   (10) sessions at once, global — they run with permissions bypassed — counting pending starts and
   still-stopping ones; the cap refusal is `LIVE_CAP_REACHED`, shown as the chat's error row, and
   `canStart(owner, cli)` gates the hand-off offer (any enabled live CLI still free in the chat). A
-  Continue in Discord hand-over freezes the chat's admissions (`HANDOVER_FREEZE`) until its `release`. Events carry `mountId` so a hidden chat still gets them; release `stopMount`s, window
+  Continue in Discord hand-over freezes the chat's admissions (`HANDOVER_FREEZE`) until its `release`,
+  and is refused while a sibling is still starting (it would launch past the freeze). A fresh start's
+  renderer binds only the `started` whose `requestId` is its own key (a remote replay of an older
+  same-agent start must not claim it). A synchronous spawn failure (a NUL byte in a turn's argv) ends
+  the session through `onExit` (`turn-live-session` catches it — never a throw out of `send()` or a
+  queued turn's `close`); the host answers that send/start with an error. Events carry `mountId` so a hidden chat still gets them; release `stopMount`s, window
   `closed` `stopOwner`s (by sender). The pending entry is registered **before** awaiting the project
   check, so a window close mid-startup (`stopOwner`) means the child is never spawned.
 - **Stop / Esc Esc (#724)**: banner Stop (shown while the renderer's `live.busy`) and composer Esc

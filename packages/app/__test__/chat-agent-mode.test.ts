@@ -1732,6 +1732,28 @@ describe("ChatWindow agent mode", () => {
     expect(pending()).toEqual([]);
   });
 
+  it("#1451: a fresh start claims only the `started` carrying its own requestId, never an older same-agent one", async () => {
+    let finish!: (v: { sessionId: string; handedOver: number }) => void;
+    bean.liveStart!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("@claude go");
+    const requestId = bean.liveStart!.mock.calls[0]![0].requestId as string;
+    expect(requestId).toEqual(expect.any(String));
+    const ev = async (e: Record<string, unknown>): Promise<void> => {
+      await act(async () => { listeners.onLiveEvent!({ agent: "claude", ...e }); });
+      await flush();
+    };
+    // A remote core's replay of an older claude start: not this one.
+    await ev({ sessionId: "old", seq: 1, type: "started", projectPath: "/p", handedOver: 0, requestId: "stale" });
+    await ev({ sessionId: "old", seq: 2, type: "turn", result: "STALE ANSWER" });
+    expect(root.textContent).not.toContain("STALE ANSWER");
+    await ev({ sessionId: "s1", seq: 1, type: "started", projectPath: "/p", handedOver: 0, requestId });
+    await ev({ sessionId: "s1", seq: 2, type: "turn", result: "FRESH ANSWER" });
+    expect(root.textContent).toContain("FRESH ANSWER");
+    await act(async () => { finish({ sessionId: "s1", handedOver: 0 }); });
+  });
+
   it("#746: a switched-to session's consume clears its row; the old session's late events don't", async () => {
     bean.availableClis!.mockResolvedValue(["claude", "codex"]);
     await act(async () => { render(h(ChatWindow, {}), root); });

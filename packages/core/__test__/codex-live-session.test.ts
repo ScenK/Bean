@@ -143,6 +143,21 @@ describe("startCodexLiveSession", () => {
     expect(h.spawned[2]!.args.at(-1)).toBe(`${big}\n\nc`);
   });
 
+  it("a synchronous spawn failure on a sent or queued turn ends the session with that error — never throws (#1451)", async () => {
+    for (const queued of [false, true]) {
+      const h = harness();
+      const spawnErr = new Error("The argument 'args[3]' must be a string without null bytes.");
+      if (!queued) await h.completeTurn("one"); // idle: the send spawns its turn itself
+      else expect(h.handle.send("queued")).toBe(true);
+      const real = h.spawned.length;
+      // Every later spawn throws, as node's spawn does on a NUL byte in an argument.
+      (h as unknown as { spawned: unknown[] }).spawned.push = () => { throw spawnErr; };
+      if (!queued) expect(() => h.handle.send("next\u0000")).not.toThrow();
+      else await h.completeTurn("one", h.spawned[real - 1]);
+      expect(h.exits).toEqual([spawnErr]);
+    }
+  });
+
   it("onConsumed: 1 for the opening turn, the accepted-send count at a merged turn's spawn", async () => {
     const h = harness();
     expect(h.consumed).toEqual([1]);
@@ -164,12 +179,14 @@ describe("startCodexLiveSession", () => {
     lazy.handle.send("hi");
     expect(lazy.consumed).toEqual([1]);
 
+    const exits: (Error | undefined)[] = [];
     const throwing = startCodexLiveSession(
       { cli: "codex", projectPath: "/p", prompt: "" },
-      { onOutput: () => {}, onTurnComplete: () => {}, onExit: () => {}, onConsumed: () => { throw new Error("must not fire"); } },
+      { onOutput: () => {}, onTurnComplete: () => {}, onExit: (e) => exits.push(e), onConsumed: () => { throw new Error("must not fire"); } },
       () => { throw new Error("spawn failed"); },
     );
-    expect(() => throwing.send("hi")).toThrow("spawn failed");
+    expect(() => throwing.send("hi")).not.toThrow(); // ends the session instead (#1451)
+    expect(exits.map((e) => e?.message)).toEqual(["spawn failed"]);
 
     const h = harness();
     h.handle.send("queued");

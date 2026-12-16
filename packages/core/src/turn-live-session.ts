@@ -108,8 +108,17 @@ export function startTurnLiveSession(
     else finish();
   };
 
-  // A sent turn's text at dispatch (req.frameTurn); the opening prompt is never framed.
-  const frame = (text: string): string => req.frameTurn?.(text) ?? text;
+  // A sent turn — framed at dispatch (req.frameTurn; the opening prompt never is). A synchronous spawn
+  // failure (e.g. a NUL byte in the argv) ends the session visibly rather than throwing out of send()
+  // or a queued turn's close handler. The opening turn still throws to its starter.
+  const dispatch = (text: string, count: number): void => {
+    try {
+      runTurn(req.frameTurn?.(text) ?? text, count);
+    } catch (err) {
+      child = undefined;
+      finish(err instanceof Error ? err : new Error(String(err)));
+    }
+  };
 
   const armIdle = (): void => {
     clearTimeout(idleTimer);
@@ -237,7 +246,7 @@ export function startTurnLiveSession(
         const count = pendingCount;
         pending = "";
         pendingCount = 0;
-        runTurn(frame(next), count);
+        dispatch(next, count);
       } else armIdle();
     });
   };
@@ -251,7 +260,7 @@ export function startTurnLiveSession(
     get pid() { return child?.pid; },
     send: (text) => {
       if (exited || stopping) return true;
-      if (!child) { runTurn(frame(text), 1); return true; }
+      if (!child) { dispatch(text, 1); return true; }
       const merged = pending ? `${pending}\n\n${text}` : text;
       if (merged.length > TURN_QUEUE_LIMIT) return false;
       pending = merged;

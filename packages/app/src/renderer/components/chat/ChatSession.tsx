@@ -1603,7 +1603,10 @@ export function ChatSession({
 
   const onLiveEvent = (e: LiveEvent): void => {
     const l = liveRef.current;
-    if (e.type === "started" && l && !l.sessionId && l.agent === e.agent) {
+    // A fresh start claims only its own `started` (requestId = its key), never an older same-agent one
+    // (a remote core's replay); a Continue live sends no requestId, and its `started` is a lazy one.
+    if (e.type === "started" && l && !l.sessionId && l.agent === e.agent
+      && (l.continuing ? e.waiting === true && e.requestId === undefined : e.requestId === l.key)) {
       knownSessionsRef.current.add(e.sessionId);
       setLive({ ...l, sessionId: e.sessionId });
     }

@@ -854,3 +854,67 @@ describe("live ops on the remote wire (#1451)", () => {
     expect(ok("liveStart", { agent: "codex", projectPath: "", ask: "a", requestId: 1 }, "m")).toBe(false);
   });
 });
+
+describe("review round 1 (#1451)", () => {
+  it("pins by canonical path: a trailing slash is the same project, a symlink is its target", async () => {
+    const { symlinkSync, mkdirSync } = await import("node:fs");
+    const root = realpathSync(tmp());
+    const proj = join(root, "proj");
+    const other = join(root, "other");
+    mkdirSync(proj);
+    mkdirSync(other);
+    const link = join(root, "link");
+    symlinkSync(other, link);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const h = harness({
+      allowed: async (p) => [proj, `${proj}/`, link].includes(p),
+      findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: `${proj}/` } }) as ResumableRun,
+    });
+    await h.live.start(A, { agent: "claude", projectPath: proj, ask: "a" });
+    expect(h.live.resume(A, id)).toMatchObject({ projectPath: `${proj}/` }); // same directory
+    expect(h.reqs[1]).toMatchObject({ projectPath: `${proj}/` }); // spawns in the authorized path as given
+    expect(await h.live.start(A, { agent: "opencode", projectPath: link, ask: "b" })).toEqual({ error: expect.stringMatching(/another project/) });
+  });
+
+  it("refuses a hand-over while a sibling session is still starting", async () => {
+    let allow!: (ok: boolean) => void;
+    let gate = false;
+    const h = harness({ allowed: async () => (gate ? new Promise((r) => { allow = r; }) : true) });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onSessionId!("11111111-1111-4111-8111-111111111111");
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    gate = true;
+    const sibling = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" });
+    expect(await h.live.handover(A, "s1")).toEqual({ error: "Wait for Codex to finish starting first." });
+    expect(h.stops()).toBe(0);
+    allow(true);
+    expect(await sibling).toMatchObject({ sessionId: "s2" });
+    const held = h.live.handover(A, "s1");
+    h.cbs[0]!.onExit();
+    expect(await held).toMatchObject({ agent: "claude" });
+  });
+
+  it("a turn that fails to dispatch ends the session visibly and the send says so", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    // The engine reports a synchronous spawn failure through onExit inside send().
+    const cb = h.cbs[0]!;
+    const origPush = h.sent.push.bind(h.sent);
+    h.sent.push = (...t: string[]) => { cb.onExit(new Error("spawn failed")); return origPush(...t); };
+    expect(h.live.send(A, "s1", "next", [{ role: "user", text: "missed" }])).toEqual({ error: "Codex couldn't run that turn." });
+    expect(h.events.at(-1)!.e).toMatchObject({ type: "ended", reason: "failed", error: "spawn failed" });
+    expect(h.live.hasSession(A, "codex")).toBe(false); // the CLI slot is free again
+    expect(record(h.dir, "s1")).toBeUndefined();
+  });
+
+  it("an opening turn the engine ends synchronously is a failed start", async () => {
+    const dir = tmp();
+    const live = createLiveTasks({
+      dir, enabledClis: () => ["codex"], cliModels: () => [], projectAllowed: async () => true, send: () => {}, newId: () => "s1",
+      engine: (_req, c) => { c.onExit(new Error("spawn failed")); return { pid: undefined, send: () => true, interrupt: () => false, stop: () => {} }; },
+    });
+    expect(await live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" })).toEqual({ error: "Codex couldn't start." });
+    expect(live.hasSession(A)).toBe(false);
+  });
+});

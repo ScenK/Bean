@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import {
   startLiveEngine, isLiveCli, recordRun, releaseRun, updateRunPid, killTree, killPendingGroups,
   spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession,
@@ -61,8 +63,9 @@ export interface LiveStartRequest {
   requestId?: string;
 }
 
-/** A send's outcome. `caughtUp` = chat messages framed ahead of it as the agent's catch-up delta
- * (the resume's staged one included); `truncated` = some were cut or left out. */
+/** A send's outcome. `caughtUp` = chat messages the turn carrying this send frames ahead of it as the
+ * agent's catch-up delta — cumulative over the resume's staged items and every send queued for that
+ * same turn (it is framed once); `truncated` = some were cut or left out. */
 export type LiveSendResult = { caughtUp: number; truncated: boolean } | { error: string };
 
 export type LiveStartResult = { sessionId: string; handedOver: number } | { error: string };
@@ -123,6 +126,16 @@ export function buildCarryTail(raw: unknown, rawSummary?: unknown): { tail: stri
   const summary = typeof rawSummary === "string" ? rawSummary.trim().slice(0, CARRY_SUMMARY_CHARS) : "";
   const lead = picked.length > 0 && summary ? [`Summary of the earlier messages: ${summary}`] : [];
   return { tail: [...lead, ...picked].join("\n\n"), count: picked.length };
+}
+
+/** What the project pin compares: the real directory (symlinks resolved), or the normalized path when
+ * it can't be read — so `/p/` and `/p` are one project, and a retargeted link is another. */
+export function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolvePath(p);
+  }
 }
 
 const sameItem = (a: HandoffItem, b: HandoffItem): boolean =>
@@ -190,8 +203,10 @@ interface Session {
   clientId: ClientId;
   mountId: string;
   agent: LiveCli;
-  /** Set at admission, before any await: the chat's pin while this session is open. */
+  /** The authorized path it spawns in (exactly as projectAllowed matched it). */
   projectPath: string;
+  /** canonicalPath(projectPath), set at admission before any await: the chat's pin while this session is open. */
+  pin: string;
   seq: number;
   /** Catch-up items not yet sent — staged by a resume, merged by sends, framed (core buildDelta) into
    * the next turn the engine dispatches (frameTurn), then cleared. */
@@ -271,12 +286,12 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   const open = (o: LiveOwner): Session[] => [...sessions.values()].filter((s) => owns(s, o) && !s.stopping);
   /** Whether this chat has an open session (of `agent`, when given). */
   const hasSession = (o: LiveOwner, agent?: LiveCli): boolean => open(o).some((s) => agent === undefined || s.agent === agent);
-  // Why this chat can't open an `agent` session (in `projectPath`, when known) now, if it can't.
-  const refusal = (o: LiveOwner, agent: LiveCli, projectPath?: string): string | undefined => {
+  // Why this chat can't open an `agent` session (in canonical project `pin`, when known) now, if it can't.
+  const refusal = (o: LiveOwner, agent: LiveCli, want?: string): string | undefined => {
     if (frozenMounts.has(o.mountId)) return HANDOVER_FREEZE;
     if (hasSession(o, agent)) return `This chat already has a ${LIVE_AGENT_NAMES[agent]} session — end it first.`;
-    const pin = open(o)[0]?.projectPath;
-    if (projectPath !== undefined && pin !== undefined && pin !== projectPath) {
+    const pin = open(o)[0]?.pin;
+    if (want !== undefined && pin !== undefined && pin !== want) {
       return "This chat's agents are working in another project — end them all to switch projects.";
     }
     return sessions.size >= LIVE_SESSION_CAP ? LIVE_CAP_REACHED : undefined;
@@ -369,6 +384,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       ended(sessionId, err instanceof Error ? err : new Error(String(err)));
       return `${LIVE_AGENT_NAMES[agent]} couldn't start.`;
     }
+    // The engine may have ended it already (a synchronous spawn failure reports through onExit).
+    if (sessions.get(sessionId) !== s) return `${LIVE_AGENT_NAMES[agent]} couldn't start.`;
     if (prompt) s.busy = true;
     trackPid(sessionId, s);
     return undefined;
@@ -407,13 +424,14 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const handoff = buildHandoff(parseHistory(req.history), req.ask);
       if ("error" in handoff) return handoff;
       const projectPath = req.projectPath || deps.scratchPath || "";
-      const refused = refusal(owner, agent, projectPath);
+      const pin = canonicalPath(projectPath);
+      const refused = refusal(owner, agent, pin);
       if (refused) return { error: refused };
       // Registered before any await, so a window close during startup finds it and cancels the spawn,
       // and a second start in this chat already sees its CLI slot and project pin taken.
       const sessionId = deps.newId();
       const s: Session = {
-        ...owner, agent, projectPath, seq: 0, delta: [], stopping: false, queued: false, turns: 0,
+        ...owner, agent, projectPath, pin, seq: 0, delta: [], stopping: false, queued: false, turns: 0,
         ask: label || req.ask.trim(),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
@@ -457,12 +475,13 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const id = found.run.sessionId;
       if ([...sessions.values()].some((x) => x.resumeId === id || x.cliId === id)) return { error: "That session is already live." };
       if (handingOver.has(id)) return { error: "That session is moving to Discord." };
-      const refused = refusal(owner, cli, projectPath);
+      const pin = canonicalPath(projectPath);
+      const refused = refusal(owner, cli, pin);
       if (refused) return { error: refused };
       const sessionId = deps.newId();
       const kept = model && deps.modelOffered?.(cli, model) ? { model } : {};
       const s: Session = {
-        ...owner, agent: cli, projectPath, seq: 0, delta: parseHistory(rawDelta), stopping: false, queued: false, turns: 0, resumeId: id, ...kept,
+        ...owner, agent: cli, projectPath, pin, seq: 0, delta: parseHistory(rawDelta), stopping: false, queued: false, turns: 0, resumeId: id, ...kept,
       };
       sessions.set(sessionId, s);
       const err = launch(sessionId, s, projectPath, "", 0);
@@ -489,6 +508,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         s.delta = staged;
         return { error: TURN_QUEUE_FULL };
       }
+      // The turn failed to dispatch and the engine ended the session (its `ended` event says why).
+      if (sessions.get(sessionId as string) !== s) return { error: `${LIVE_AGENT_NAMES[s.agent]} couldn't run that turn.` };
       if (wasBusy && s.agent !== "claude") s.queued = true;
       s.busy = true;
       trackPid(sessionId as string, s);
@@ -505,6 +526,9 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if (s.busy) return { error: `Wait for ${LIVE_AGENT_NAMES[s.agent]} to finish its turn first.` };
       const cliId = s.cliId ?? s.resumeId;
       if (!cliId) return { error: `${LIVE_AGENT_NAMES[s.agent]} hasn't reported its session yet.` };
+      // A sibling still awaiting its project check would launch mid-transfer, past the freeze.
+      const starting = open(owner).find((x) => x !== s && !x.handle);
+      if (starting) return { error: `Wait for ${LIVE_AGENT_NAMES[starting.agent]} to finish starting first.` };
       handingOver.add(cliId);
       frozenMounts.add(s.mountId);
       await new Promise<void>((resolve) => { s.onEnded = resolve; stopSession(s); });
