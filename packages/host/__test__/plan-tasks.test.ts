@@ -45,6 +45,7 @@ function setup(opts: {
     }),
     resume: vi.fn((): { error: string } | { sessionId: string; agent: LiveCli; projectPath: string } => ({ error: "no record" })),
     stop: vi.fn(),
+    interrupt: vi.fn(() => true),
     sessionOf: (o: LiveOwner, agent: LiveCli) => {
       for (const [id, s] of sessions) if (s.agent === agent && s.mountId === o.mountId) return { sessionId: id, busy: s.busy, pin: s.pin ?? P };
       return undefined;
@@ -575,5 +576,45 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     expect(plans.disconnected).toHaveBeenCalledWith(M);
     sessions.release(CLIENT, M);
     expect(plans.release).toHaveBeenCalledWith(M);
+    // Released (a shell's grace ran out): the plan went with it — the card hears `gone`, not an exception.
+    expect(await sessions.planControl(CLIENT, M, "p", "status", 0, "")).toEqual({ error: expect.stringMatching(/reopen/), gone: true });
+  });
+
+  it("Stop interrupts the agent turn the plan dispatched (#1456); a pause lets it finish", async () => {
+    const t = setup();
+    await t.plans.start(K, multiHop);
+    await flush();
+    expect(await t.plans.control(K, "plan-1", "pause", t.last().generation, "")).toEqual({ ok: true });
+    expect(t.live.interrupt).not.toHaveBeenCalled();
+    const u = setup();
+    await u.plans.start(K, multiHop);
+    await flush();
+    await u.plans.control(K, "plan-1", "stop", u.last().generation, "");
+    expect(u.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(u.last()).toMatchObject({ state: "stopped" });
+  });
+
+  it("One more: an exhausted backward gate loops back once more, then pauses again (#1456)", async () => {
+    const t = setup();
+    const p: InteractivePlan = { projectPath: P, steps: [
+      { kind: "command", id: "fix", command: "make fix" },
+      { kind: "command", id: "test", command: "make test", gate: { onFail: { goto: "fix", maxRounds: 2 } } },
+    ] };
+    await t.plans.start(K, p);
+    const settle = async (i: number, exitCode: number): Promise<void> => { await flush(); t.commands[i]!.result.resolve({ exitCode, output: "" }); await flush(); };
+    await settle(0, 0); await settle(1, 1); await settle(2, 0); await settle(3, 1);
+    expect(t.last()).toMatchObject({ state: "paused", stepIndex: 1, reason: expect.stringMatching(/after 2 rounds/) });
+    expect(await t.plans.control(K, "plan-1", "oneMore", t.last().generation, "")).toEqual({ ok: true });
+    await settle(4, 0);
+    expect(t.commands[4]!.command).toBe("make fix");
+    await settle(5, 1);
+    expect(t.last()).toMatchObject({ state: "paused", stepIndex: 1 });
+    // Not offered off an exhausted loop.
+    const q = setup();
+    await q.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }] });
+    await flush();
+    q.commands[0]!.result.resolve({ exitCode: 1, output: "" });
+    await flush();
+    expect(await q.plans.control(K, "plan-1", "oneMore", q.last().generation, "")).toEqual({ error: expect.any(String) });
   });
 });

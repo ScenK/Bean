@@ -9,7 +9,7 @@ export function planNotice(e: PlanStateEvent): { key: string; body: string } | u
   if (e.state === "done") return { key: `${e.planId}:done`, body: `Plan finished · ${n} step${n === 1 ? "" : "s"}` };
   if ((e.state === "paused" || e.state === "checkpoint") && e.stepIndex !== null) {
     // Once per pause: a remote replay of the same state (same generation) never notifies twice.
-    return { key: `${e.planId}:${e.generation}`, body: e.state === "checkpoint" ? `Plan waiting for approval at step ${e.stepIndex + 1}` : `Plan paused at step ${e.stepIndex + 1}` };
+    return { key: `${e.planId}:${e.generation}:${e.stepIndex}`, body: e.state === "checkpoint" ? `Plan waiting for approval at step ${e.stepIndex + 1}` : `Plan paused at step ${e.stepIndex + 1}` };
   }
   if (e.state === "failed") return { key: `${e.planId}:failed`, body: "Plan stopped — a step failed" };
   return undefined;

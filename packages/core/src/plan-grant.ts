@@ -302,6 +302,25 @@ export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: n
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), following(g.plan, g.current), now) };
 }
 
+/** One more round (#1456): the plan paused on a backward gate that ran out of rounds; this loops back to
+ * the gate's target once more, by the one who confirmed it, at the generation they saw. The gate's next
+ * fail pauses again, so each One more is exactly one extra loop; checkpoints and the dispatch budget
+ * apply as on any entry. */
+export function oneMoreRound(g: PlanGrant, req: { actorId: string; generation: number }, now: number): PlanResult {
+  const bad = live(g, req.generation, now);
+  if (bad) return no(bad);
+  if (req.actorId !== g.actorId) return no("actor");
+  if (g.state !== "paused") return no("state");
+  const step = stepOf(g.plan, g.current);
+  const onFail = step?.gate?.onFail;
+  if (!step || typeof onFail !== "object") return no("transition");
+  const at = g.plan.steps.indexOf(step);
+  const to = g.plan.steps.findIndex((s) => s.id === onFail.goto);
+  if (to < 0 || to >= at || countOf(g.settled, step.id) < (onFail.maxRounds ?? DEFAULT_GATE_ROUNDS)) return no("transition");
+  const { reason: _r, ...rest } = g;
+  return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), onFail.goto, now) };
+}
+
 /** Why a running plan stops being trusted to continue on its own:
  * `failure` → failed, `cancel` (Stop) → stopped, `steering` (the user typed, ran a skill, ended an
  * agent, changed project, or the evaluator paused) → paused, `release` (mount released, core quit) and

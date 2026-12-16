@@ -70,3 +70,6 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   sends it on a remote reattach, and `{ error, gone: true }` (no grant for that plan: core restart,
   release) marks the card interrupted. A plan push no card knows is adopted by the card whose Start is in
   flight or lost its reply in a drop. Save as Sprout discloses that push approvals are dropped.
+- **Round-2 review (#1456):** Stop interrupts the agent turn the plan dispatched (`live.interrupt`, exact turn) —
+  a pause/steer still lets it finish. `oneMore` (core `oneMoreRound`) loops an exhausted backward gate back once
+  more; its next fail pauses again. A `planControl` on a mount the host released returns `gone`, not a throw.

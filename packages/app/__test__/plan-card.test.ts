@@ -107,6 +107,15 @@ describe("PlanCard (#1456)", () => {
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", active: undefined, reason: "Paused — you took over in the chat." })) })))
       .toBe("●Step 1 of 3 · Paused — you took over in the chat.ResumeSkipStop");
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null })) }))).toBe("");
+    // The fix loop ran out of rounds: One more (back to the fix step), Skip, End.
+    const out = { id: "test", status: "failed" as const, rounds: 3 };
+    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "step test still failed after 3 rounds",
+      steps: [{ id: "impl", status: "passed", rounds: 3 }, out, { id: "push", status: "pending", rounds: 0 }] })) })))
+      .toBe("●Step 2 of 3 · step test still failed after 3 roundsOne moreSkipEnd");
+    // A check paused mid-run may have finished: Run again says it repeats it.
+    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "Paused by you.",
+      steps: [{ id: "impl", status: "passed", rounds: 1 }, { id: "test", status: "pending", rounds: 0 }, { id: "push", status: "pending", rounds: 0 }] })) })))
+      .toContain("may have finished meanwhile; Run again repeats itRun againSkipStop");
   });
 });
 
@@ -171,10 +180,11 @@ describe("plan notifications", () => {
     const observe = createPlanNotices({ focused: () => focused, show: (_m, body) => shown.push(body) });
     observe(ev({ state: "paused", stepIndex: 1 }));
     observe(ev({ state: "paused", stepIndex: 1 })); // a remote reconnect's replay
+    observe(ev({ state: "checkpoint", stepIndex: 2 })); // another stop in the same generation still notifies
     focused = true;
     observe(ev({ state: "done", stepIndex: null }));
     focused = false;
     observe(ev({ state: "done", stepIndex: null }));
-    expect(shown).toEqual(["Plan paused at step 2"]);
+    expect(shown).toEqual(["Plan paused at step 2", "Plan waiting for approval at step 3"]);
   });
 });

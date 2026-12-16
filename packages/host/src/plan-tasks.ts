@@ -1,5 +1,5 @@
 import {
-  advancePlan, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
+  advancePlan, approveCheckpoint, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
   buildDelta, buildHandoff, type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
@@ -44,8 +44,9 @@ export interface PlanStateEvent {
 }
 
 /** `status` (#1456) moves nothing: it re-pushes the plan's state — a reattached remote shell reconciles. */
-export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote" | "status";
-export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status"];
+/** `oneMore` = one more loop of a backward gate that ran out of rounds (core oneMoreRound). */
+export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote" | "status" | "oneMore";
+export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status", "oneMore"];
 /** `gone` = this chat holds no grant for that plan any more (a core restart, a release): the card is over. */
 export type PlanAnswer = { ok: true } | { error: string; gone?: true };
 
@@ -55,6 +56,8 @@ export interface PlanTasksDeps {
     send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown) => LiveSendResult;
     resume: (owner: LiveOwner, cliId: unknown, delta?: unknown) => LiveResumeResult;
     stop: (owner: LiveOwner, sessionId: unknown) => void;
+    /** Ends turn `turns + 1` of the session (its session stays); false = nothing was interrupted. */
+    interrupt: (owner: LiveOwner, sessionId: unknown, turns: unknown) => boolean;
     /** `pin` = the session's canonical project: a plan only sends to one working in its own. */
     sessionOf: (owner: LiveOwner, agent: LiveCli) => { sessionId: string; busy: boolean; pin: string } | undefined;
     turnsOf: (sessionId: string) => number | undefined;
@@ -176,6 +179,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.grant = invalidatePlan(e.grant, why, now(), reason);
     if (why === "cancel" || why === "release") e.cmd?.abort();
     if (e.grant === before) return;
+    // Stop ends the agent turn the plan dispatched too (#1456) — a stopped plan leaves no agent working
+    // for it. A pause or steer lets the turn finish, as it lets a command finish.
+    const owner = why === "cancel" && e.waiter ? ownerOf(k) : undefined;
+    if (owner && e.waiter) deps.live.interrupt(owner, e.waiter.sessionId, e.waiter.turn - 1);
     e.think.abort();
     e.think = new AbortController();
     e.waiter?.settle({ stale: true });
@@ -458,7 +465,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const gen = typeof generation === "number" ? generation : NaN;
       const at = now();
       // A paused step's command may still be finishing: nothing moves on until its process group is gone.
-      const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve";
+      const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore";
       if (moving && e.cmd) return { error: "The last command is still finishing — try again once it stops." };
       const take = (r: { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal }, mark?: PlanStepStatus): PlanAnswer => {
         if (!r.ok) {
@@ -496,6 +503,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
           return take(resumePlan(e.grant, { actorId: DESKTOP_ACTOR }, at));
         case "skip":
           return take(skipPlanStep(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at), "skipped");
+        case "oneMore":
+          return take(oneMoreRound(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at));
         case "approve":
           return take(approveCheckpoint(e.grant, { stepId: typeof stepId === "string" ? stepId : "", generation: gen, actorId: DESKTOP_ACTOR }, at));
         case "undoNote": {

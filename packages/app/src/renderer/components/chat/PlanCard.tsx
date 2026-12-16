@@ -172,10 +172,24 @@ export function sproutDisclosure(plan: PlanItem["plan"]): string {
   ].filter(Boolean).join(" ");
 }
 
+/** What a paused plan's step needs (#1456): `exhausted` = its backward gate ran out of rounds (One more);
+ * `failed` = it failed (Retry); `command` = a check paused mid-run (it may have finished — Run again repeats it). */
+export function pausedKind(item: PlanItem): "exhausted" | "failed" | "command" | "other" {
+  const run = item.run;
+  const at = run?.stepIndex ?? -1;
+  const step = item.plan.steps[at];
+  const s = run?.steps[at];
+  if (!run || run.state !== "paused" || !step || !s) return "other";
+  const onFail = step.gate?.onFail;
+  if (typeof onFail === "object" && item.plan.steps.findIndex((x) => x.id === onFail.goto) < at && s.rounds >= (onFail.maxRounds ?? GATE_ROUNDS)) return "exhausted";
+  if (s.status === "failed") return "failed";
+  return step.kind === "command" ? "command" : "other";
+}
+
 /** The bar above the composer while a plan is on (#1456): where it is and its controls. */
 export function PlanBar({ item, onControl }: {
   item: PlanItem;
-  onControl: (action: "pause" | "resume" | "skip" | "stop" | "approve") => void;
+  onControl: (action: "pause" | "resume" | "skip" | "stop" | "approve" | "oneMore") => void;
 }) {
   const run = item.run;
   if (!run || item.planId === undefined || ENDED.has(run.state)) return null;
@@ -197,10 +211,16 @@ export function PlanBar({ item, onControl }: {
         <><span>{where} · {who}</span>{btn("Pause", "pause")}{btn("Stop", "stop")}</>
       ) : run.state === "checkpoint" ? (
         <><span>{where} · Waiting for approval</span>{btn("Continue", "approve")}{btn("Stop", "stop")}</>
+      ) : pausedKind(item) === "exhausted" ? (
+        // The fix loop ran out of rounds: One more goes back to the fix step for exactly one more loop.
+        <><span>{where} · {run.reason ?? "Out of rounds"}</span>{btn("One more", "oneMore")}{btn("Skip", "skip")}{btn("End", "stop")}</>
       ) : (
         <>
-          <span>{where} · {run.reason ?? "Paused"}</span>
-          {btn(run.steps[at]?.status === "failed" ? "Retry" : "Resume", "resume")}{btn("Skip", "skip")}{btn("Stop", "stop")}
+          <span>
+            {where} · {run.reason ?? "Paused"}
+            {pausedKind(item) === "command" ? " — the check may have finished meanwhile; Run again repeats it" : ""}
+          </span>
+          {btn(pausedKind(item) === "failed" ? "Retry" : pausedKind(item) === "command" ? "Run again" : "Resume", "resume")}{btn("Skip", "skip")}{btn("Stop", "stop")}
         </>
       )}
     </div>

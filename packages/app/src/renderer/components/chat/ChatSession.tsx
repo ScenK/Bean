@@ -1872,7 +1872,20 @@ export function ChatSession({
     // it, so its turns stream here and an @agent message goes to it (which pauses the plan).
     if (e.type === "started" && !l && e.requestId === undefined && planAgentRef.current === agent) {
       knownSessionsRef.current.add(e.sessionId);
-      setLive(agent, { key: newId(), agent, projectPath: chatProject(e.projectPath), sessionId: e.sessionId, turns: 0, busy: true, queued: [], rows: [] });
+      const project = chatProject(e.projectPath);
+      setLive(agent, { key: newId(), agent, projectPath: project, sessionId: e.sessionId, turns: 0, busy: true, queued: [], rows: [] });
+      rememberProject(project);
+      // A project registered since this chat loaded its list reads as scratch until it's re-read: the host
+      // only runs plans in a configured project or its scratch, so absent from a fresh list = scratch.
+      if (!project) {
+        void window.bean.listProjects().then((list) => {
+          setProjects(list);
+          const cur = livesRef.current[agent];
+          if (!list.some((x) => x.path === e.projectPath) || cur?.sessionId !== e.sessionId) return;
+          setLive(agent, { ...cur, projectPath: e.projectPath });
+          rememberProject(e.projectPath);
+        }, () => {});
+      }
     }
     if (!knownSessionsRef.current.has(e.sessionId)) return;
     // A Continue live opens lazily — nothing runs until the first send (deliver opens the bubble).
@@ -2018,9 +2031,11 @@ export function ChatSession({
     if (!("error" in r)) return;
     // The core holds no grant for it (restarted, or the chat was released there): the card is over.
     if ("gone" in r && r.gone) {
-      patchPlan(id, ({ planId: _p, ...it }) => ({
+      // An ended plan keeps its outcome (only its controls go); one still on reads interrupted.
+      patchPlan(id, ({ planId: _p, ...it }) => (planEnded(it) ? it : {
         ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
       }));
+      if (planEnded(card)) addStatus(r.error, "error");
       return;
     }
     if (action !== "status") addStatus(r.error, "error");
