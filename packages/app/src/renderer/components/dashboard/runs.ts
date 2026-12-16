@@ -63,11 +63,19 @@ export function parseStep(step: { kind: StepKind; ok: boolean; summary: string }
 /** A recorded step's whole output: the run's attempts are kept in the order the steps were
  * recorded, so step `index` is attempt `index` — trusted only when the counts agree and the
  * attempt is the same step (a refused todo records a step with no attempt). */
-export function stepFullOutput(step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string | undefined {
+export function stepAttempt(step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): StepAttemptView | undefined {
   const a = attempts?.length === stepCount ? attempts[step.index] : undefined;
   if (!a || a.kind !== step.kind || (step.id !== undefined && a.stepId !== step.id)) return undefined;
-  return step.round === undefined || a.round === step.round ? a.output : undefined;
+  return step.round === undefined || a.round === step.round ? a : undefined;
 }
+
+export const stepFullOutput = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string | undefined =>
+  stepAttempt(step, stepCount, attempts)?.output;
+
+/** What a card shows for a step: its whole output once the attempts are loaded, else the record's
+ * 200-char cut marked with "…". */
+export const stepText = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string =>
+  stepFullOutput(step, stepCount, attempts) ?? (step.cut ? `${step.summary}…` : step.summary);
 
 /** A gated step can finish `ok` with a FAIL verdict (the gate routed it) — that's not a pass. */
 export const stepPassed = (step: { ok: boolean; verdict?: string }): boolean => step.ok && step.verdict !== "FAIL";
@@ -155,12 +163,12 @@ export function sessionSummary(attempts: readonly (SessionAttempt & { cli?: stri
 
 /** A gate stopped (or exhausted) this run: where it stopped and the verdict it stopped on — the
  * last step that didn't pass (a later todo pass may have succeeded after it). */
-export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: string; verdict?: string; summary: string } | undefined {
+export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: string; verdict?: string; step?: DashStep } | undefined {
   if (run.status !== "needs-attention") return undefined;
   const index = run.steps.findLastIndex((s) => !stepPassed(s));
-  if (index < 0) return { at: "an unknown step", summary: "" };
+  if (index < 0) return { at: "an unknown step" };
   const step = parseStep(run.steps[index]!, index);
-  return { at: pathName(step), summary: step.summary, ...(step.verdict ? { verdict: step.verdict } : {}) };
+  return { at: pathName(step), step, ...(step.verdict ? { verdict: step.verdict } : {}) };
 }
 
 /** What to call a step in the UI. A todo-labelled pass can't honestly claim "step N". */

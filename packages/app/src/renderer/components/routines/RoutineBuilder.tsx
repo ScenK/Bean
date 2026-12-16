@@ -9,15 +9,12 @@ import { FINAL_STEP_HINT, remapStepMissing, stepProblemsText, withStepIds } from
 import { intervalText, WATCH_MINUTES } from "./watch-status.js";
 import { destinations } from "./chat-sinks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
+import { ipcErrorMessage } from "../../shared/ipc-error.js";
 
 // The describe-it builder: 2a (sentence → editable brief), 2b (building, cancellable), 2c
 // (review before enabling). The manual editor stays one link away ("Start from a blank form").
 
-export function ipcErrorMessage(e: unknown): string | undefined {
-  if (!(e instanceof Error)) return undefined;
-  const m = /^Error invoking remote method '[^']*': (?:Error: )?([\s\S]*)$/.exec(e.message);
-  return m ? m[1] : e.message;
-}
+export { ipcErrorMessage };
 
 const TRY = [
   "Ping me when @veritasium posts",

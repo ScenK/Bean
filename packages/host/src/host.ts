@@ -714,6 +714,7 @@ export async function createHost(deps: HostDeps) {
       attempts: (runId) => listStepAttempts(db, runId).map((a) => ({
         stepIndex: a.stepIndex, round: a.round, kind: a.kind, ok: a.ok, output: a.output,
         ...(a.stepId ? { stepId: a.stepId } : {}), ...(a.cli ? { cli: a.cli } : {}), ...(a.verdict ? { verdict: a.verdict } : {}),
+        ...(a.todoId ? { todoId: a.todoId } : {}),
         ...(a.cli && a.sessionId && isValidSessionId(a.sessionId) && CLI_NAMES.includes(a.cli as CliName)
           ? { resume: resumeCommand(a.cli as CliName, a.sessionId) } : {}),
       })),
