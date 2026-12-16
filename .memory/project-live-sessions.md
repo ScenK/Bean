@@ -332,8 +332,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   menu/drag modes). Chatops sessions stay `kind: "delegate"` (`chatops-activity.ts`) → no badge.
   The `.bean-agent-avatar--*` fill mappings live in `orb.css` because the avatar window doesn't
   load `shared.css`.
-- Agent mode in the chat window (#477): `ChatWindow` holds `mode` (who answers) + one `LiveState`;
-  pure pieces in `components/chat/agent-mode.ts`. Load-bearing rules:
+- Agent mode in the chat window (#477): `ChatSession` holds `mode` (who answers) + a CLI-keyed pool
+  of `LiveState`s (#1452); pure pieces in `components/chat/agent-mode.ts`. Load-bearing rules:
   - **Routing by construction**: only `onComposerSend` (typed composer text) reaches
     `liveStart`/`liveSend`; loopbacks, skill prompts and Save to notes call `sendMessage`
     directly, so they stay Bean turns in agent mode. Don't route `sendMessage` by mode.
@@ -341,11 +341,62 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
     `[Claude Code] <result>` (≤4k) for Bean; with `memory: true` typed live steering
     is citable (`typed`; a composed `/skill` prompt is `skill`) and agent finals are ≤1k context.
   - The renderer adopts a session id from the `started` event (or liveStart's result) only for
-    its current start; events for any other id are ignored. A start ended before its id arrived
-    is stopped once the id lands. `start()` ignores a *stopping* session in the one-per-window
-    check, so a switch doesn't wait for the old process to exit.
+    that CLI's current start; events for any other id are ignored. A start ended before its id arrived
+    is stopped once the id lands. `start()` ignores a *stopping* session in the one-per-CLI
+    check, so an End + restart doesn't wait for the old process to exit.
   - Project: `""` = scratch (the host maps it via `scratchPath`); the window's last used project
-    (chip pick, confirmed delegate/terminal run) — never `projects[0]`.
+    (chip pick, confirmed delegate/terminal run) — never `projects[0]`. While any session is open the
+    project is **pinned** (a switch never restores another agent's remembered one; an offer starts in
+    it); the pill's project segment is **locked** while any session is open ("End all to change
+    project", #1453 — `pickProject` refuses too). Model/effort stay per agent, locked only while that
+    agent's own session is open.
+- **Several agents in one chat (#1452)**: `@agent`/the pill only changes the addressee — siblings stay
+  open; an idle timeout or crash never changes it (no "back to Bean"). The pill is the addressed
+  agent's. **Roster (#1453)**: one open session = the compact `.bean-agent-banner` (shown even while
+  Bean is addressed); two or more = `.bean-agent-roster` chips (state, Stop while busy, `×` End, plus
+  End all). Stop / Esc Esc target (`stopWho`): the addressee's running turn, else the sole working
+  agent (the hint names it), else Bean's turn; several working elsewhere = no Esc target (chips stop
+  them). The `@` menu badges each agent working/open/resumable/new (`agentStates`). close/tuck/hidden retention/`tasks().live` (an array) count every session. A send to a
+  CLI with no open session **auto-resumes** the newest session of that CLI the chat records
+  (`resumableReceipt`: an ended one's status-row receipt, a user row's `live: {session, project}` —
+  stamped on every row of a session as soon as its `session` event arrives, so it survives a reload even
+  if no turn completed — or a reply's `cursor.session`; never a delegate card's receipt — that's Continue
+  live only; still `exiting` = "still stopping", draft kept), else starts fresh with the handoff. Stamps
+  and `LiveState.projectPath` are in **chat terms** (a configured path, or "" = scratch — the renderer
+  never learns the host's scratch dir). A recorded project other than the chat's starts fresh in the
+  chat's project with an info row; a receipt with no recorded project in a scratch chat starts fresh too
+  (Continue live on its row still reopens it); otherwise the `liveResume` answer's project is checked
+  against the chat's **before anything is sent** (the resume is lazy) — a mismatch stops it, says so,
+  hands the draft back, and the next send starts fresh. An explicit model/effort pick also starts fresh.
+  **Unaccepted rows** (`unacceptedRef`: a start awaiting admission, a send awaiting its answer, anything
+  sent to a reopen before its `session` event) stay out of every shared read (`shared()`: the saved
+  snapshot, Bean history, Home log, handoffs, deltas, Discord carry); any refusal or abandonment (reply
+  error, `RESUME_REJECTED`, a refused send, End/project change/`ended` with sends still unaccepted)
+  removes them **by id** (a per-turn CLI's `consumed` clears `pending` first) and refills text + quote. A
+  refused reopen marks its receipt rejected — never a silent fallback, never an older receipt. The chat's
+  project, once a session ran or you picked one, no longer follows an agent switch (`projectSetRef`); a
+  restore takes it from the newest stamped row. Sibling starts take
+  the open session's project, never the chip's later value; a delegate confirmed meanwhile doesn't move
+  the chip; an offer's Start resolves its project (pinned if any session is open) before ending anything.
+- **Catch-up cursors (#1452)**: per CLI session, a cursor `{session, anchor, seen}` (session = the CLI
+  receipt id; anchor/seen = item ids) lives on that agent's newest completed reply of that session
+  (`cursorOf(items, agent, session)` — another receipt of the same CLI never reads it) — saved with the
+  thread, remapped in `restoreItems` (a trimmed anchor → `""` = lost). `agentDelta` = completed handoff items past the anchor that aren't its own
+  (message to it / its reply), not `seen`, not in flight; posts, DM rows, summaries, status rows and
+  cards never count. Completion order: the anchor stops at another speaker's **streaming** bubble and
+  later seen ids stay in `seen`, so a bubble finishing above still reaches the agent. Each `deliver`
+  (and a start's handoff) is one in-flight **batch**; `consumed(n)` marks the oldest n batches picked up
+  (every engine reports it per send: claude's replay echo, per-turn CLIs at spawn); **only a successful
+  `turn`** commits the picked-up batches (`commitTurn`), an interrupted/failed one drops them, batches
+  still waiting stay for their own turn, `ended` drops all, a refused send drops its own (cursor
+  unchanged). A lost anchor, or a session with no cursor of its own though it should have one (reopened,
+  or turns completed and the reply trimmed), = a disclosed recap row; the caught-up row shows `buildDelta` lines. `boundLive`
+  keeps rows still `pending` and Home's unacked turns.
+- Continue in Discord with several sessions: disabled until every session is idle and started (and
+  rechecked at submission; a message an agent hasn't picked up yet counts as busy — between a turn's
+  end and the queued one's start `busy` reads idle); the
+  addressed agent's session moves (its `lastExchange` is scoped to that agent — Bean's when Bean is
+  addressed); on a move the siblings `endSession` (Continue live rows), the chat goes read-only.
 - Hand-off offer (#478): desktop passes `liveSessionAvailable` per request **by sender + mount**
   (chat window, a live CLI enabled, `liveTasks.canStart(owner)`) plus `liveSessionHost: "desktop"`,
   which swaps in `proposeDesktopLiveSessionTool` (offer wording, no cli/model, project optional =
@@ -356,7 +407,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `""`. Wording edits: re-run `converse-live-offer.live.test.ts`.
 - Continue live (#479): a desktop `DelegateReceipt` carries `sessionId` + `agent` only when the CLI
   is live-capable with its id shape (`isLiveSessionId`). The card's button (`canContinueLive`:
-  receipt + CLI enabled + no live session in the window) sends **only the id** over
+  receipt + CLI enabled + no open session of that CLI in the chat) sends **only the id** over
   `bean:live-resume`; `liveTasks.resume` reads CLI + project from the newest row via
   `findDelegateRun(…, "desktop")` (desktop rows only; chatops' default still refuses them), opens
   lazily on the first send (no opening turn, no handoff), and refuses an id already live in any window (claim lasts

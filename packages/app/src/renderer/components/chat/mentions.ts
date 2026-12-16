@@ -1,6 +1,7 @@
 import type { LiveCli } from "@bean/core";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import type { AgentId } from "../../shared/chat-types.js";
+import type { AgentState } from "./agent-mode.js";
 import { slashInsert, slashPick } from "./slash-commands.js";
 
 // The composer's `@agent` addressing (#1450) — pure, so it tests without a DOM. Only a leading
@@ -33,16 +34,19 @@ export function mentionToken(value: string, caret: number): string {
   return /(?:^|\s)(@\S*)$/.exec(value.slice(0, caret))?.[1] ?? "";
 }
 
-export interface MentionEntry { agent: AgentId; command: string; caption: string }
+export interface MentionEntry { agent: AgentId; command: string; caption: string; state?: AgentState }
 
 /** The `@` menu for the typed token (`@`, `@co`): Bean plus the enabled live agents whose id or
- * name starts with what's typed, Bean first. */
-export function mentionMenu(token: string, agents: readonly LiveCli[]): MentionEntry[] {
+ * name starts with what's typed, Bean first; each agent with its live `state` badge when known (#1453). */
+export function mentionMenu(token: string, agents: readonly LiveCli[], states: Partial<Record<LiveCli, AgentState>> = {}): MentionEntry[] {
   if (!token.startsWith("@")) return [];
   const q = token.slice(1).toLowerCase();
   return AGENTS.filter((a) => a === "bean" || agents.includes(a))
     .filter((a) => a.startsWith(q) || AGENT_NAMES[a].toLowerCase().startsWith(q))
-    .map((a) => ({ agent: a, command: `@${a}`, caption: AGENT_NAMES[a] }));
+    .map((a) => {
+      const state = a === "bean" ? undefined : states[a];
+      return { agent: a, command: `@${a}`, caption: AGENT_NAMES[a], ...(state ? { state } : {}) };
+    });
 }
 
 /** A leading pick: `@agent` in place of the typed token, the draft behind it kept as the ask. */

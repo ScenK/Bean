@@ -242,8 +242,13 @@ describe("createLiveTasks", () => {
     await r.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a" });
     expect(r.live.resume(A, id)).toEqual({ error: refusal });
     r.live.stop(A, "s1");
-    expect(r.live.resume(A, id)).toMatchObject({ projectPath: "/other" });
+    const other = r.live.resume(A, id);
+    expect(other).toMatchObject({ projectPath: "/other" });
+    expect(other).not.toHaveProperty("scratch");
     expect(r.live.projectOf("m1")).toBe("/other");
+    // Only the host knows its scratch path: a resume there says so (#1452).
+    const s = harness({ findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: "/scratch" } }) as ResumableRun });
+    expect(s.live.resume(A, id)).toMatchObject({ projectPath: "/scratch", scratch: true });
   });
 
   it("one session per chat, several chats in one window at once, at most LIVE_SESSION_CAP across them", async () => {
