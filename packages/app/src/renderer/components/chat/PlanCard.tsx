@@ -180,8 +180,9 @@ export function pausedKind(item: PlanItem): "exhausted" | "failed" | "command" |
   const step = item.plan.steps[at];
   const s = run?.steps[at];
   if (!run || run.state !== "paused" || !step || !s) return "other";
-  const onFail = step.gate?.onFail;
-  if (typeof onFail === "object" && item.plan.steps.findIndex((x) => x.id === onFail.goto) < at && s.rounds >= (onFail.maxRounds ?? GATE_ROUNDS)) return "exhausted";
+  // The host says when the pause *is* the gate running out (not an extra round paused mid-way).
+  if (run.exhausted) return "exhausted";
+  // Cleared at each new attempt (host): "failed" is this attempt's outcome, never an earlier one's.
   if (s.status === "failed") return "failed";
   return step.kind === "command" ? "command" : "other";
 }

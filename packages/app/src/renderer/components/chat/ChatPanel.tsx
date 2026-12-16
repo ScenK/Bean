@@ -424,6 +424,8 @@ export function ChatPanel({
   const liveAgents = clis.filter(isLiveAgent);
   const agentName = agentLabel(mode, beanName);
   const projectName = (path: string): string => projects.find((p) => p.path === path)?.name ?? "scratch";
+  // The open agents' banner: a path not (yet) in the list is shown as itself, not as scratch (#1456).
+  const placeName = (path: string): string => projects.find((p) => p.path === path)?.name ?? (path || "scratch");
   const modelName = (id: string): string => runModels.find((m) => m.id === id)?.label ?? id;
   // The chip names the running session's actual model/effort, else the next start's.
   const chipModel = live ? live.model : agentModel || undefined;
@@ -1367,7 +1369,7 @@ export function ChatPanel({
               {r.continuing ? <span>Continuing</span> : null}
               <AgentAvatar agent={r.agent} size={16} />
               <span>
-                {AGENT_NAMES[r.agent]} · {projectName(r.projectPath)}
+                {AGENT_NAMES[r.agent]} · {placeName(r.projectPath)}
                 {r.model ? ` · ${modelName(r.model)}${r.effort ? ` · ${effortLabel(r.effort)}` : ""}` : ""}
               </span>
               {agentEscHint(r.agent)}
@@ -1399,7 +1401,7 @@ export function ChatPanel({
                   onClick={() => onEndAgent(r.agent)}>×</button>
               </span>
             ))}
-            <span class="bean-agent-banner-hint">{projectName(roster[0]!.projectPath)}</span>
+            <span class="bean-agent-banner-hint">{placeName(roster[0]!.projectPath)}</span>
             {stopTarget?.agent ? agentEscHint(stopTarget.agent) : null}
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>
           </div>

@@ -36,6 +36,8 @@ export interface PlanStateEvent {
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
   budget: { used: number; max: number };
   note?: { slug: string; title: string; version: number };
+  /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
+  exhausted?: true;
   /** A command step that just settled (#1456): pushed once, on the next state push after it — the
    * chat shows its output's tail (collapsed on a pass, open on a fail). */
   command?: { stepId: string; exitCode: number; tail: string };
@@ -114,6 +116,9 @@ interface Entry {
   review?: { stepId: string; text: string };
   active?: PlanStateEvent["active"];
   waiter?: Waiter;
+  /** The last agent turn the plan dispatched — kept past a pause, so Stop still ends it (live-tasks
+   * refuses the interrupt once that turn is over). */
+  lastTurn?: { sessionId: string; turn: number };
   /** The running command: aborted by Stop, a release or a handover — a Pause lets it finish. */
   cmd?: AbortController;
   /** Bean's review / summary turn in flight: aborted by any invalidation. */
@@ -167,6 +172,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       budget: { used: g.dispatches, max: g.plan.maxDispatches ?? DEFAULT_PLAN_DISPATCHES },
       ...(e.note ? { note: e.note } : {}),
       ...(command ? { command } : {}),
+      ...(g.exhausted ? { exhausted: true as const } : {}),
       ...(reason !== undefined ? { reason } : {}),
       cause: e.cause,
     });
@@ -181,8 +187,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (e.grant === before) return;
     // Stop ends the agent turn the plan dispatched too (#1456) — a stopped plan leaves no agent working
     // for it. A pause or steer lets the turn finish, as it lets a command finish.
-    const owner = why === "cancel" && e.waiter ? ownerOf(k) : undefined;
-    if (owner && e.waiter) deps.live.interrupt(owner, e.waiter.sessionId, e.waiter.turn - 1);
+    const owner = why === "cancel" && e.lastTurn ? ownerOf(k) : undefined;
+    if (owner && e.lastTurn) deps.live.interrupt(owner, e.lastTurn.sessionId, e.lastTurn.turn - 1);
     e.think.abort();
     e.think = new AbortController();
     e.waiter?.settle({ stale: true });
@@ -271,9 +277,11 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       }
     }
     if (sessionId !== undefined) {
-      const settled = waitTurn(e, sessionId, (deps.live.turnsOf(sessionId) ?? 0) + 1);
+      const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
+      const settled = waitTurn(e, sessionId, turn);
       const sent = deps.live.send(owner, sessionId, ask, open ? delta : undefined);
       if ("error" in sent) { e.waiter?.settle({ stale: true }); return { pause: sent.error, cause: "system" }; }
+      e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);
       return settled;
     }
@@ -284,6 +292,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
     e.seen.set(step.cli, seenTo);
+    e.lastTurn = { sessionId: started.sessionId, turn: 1 };
     return waitTurn(e, started.sessionId, 1);
   };
 
@@ -350,6 +359,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const step = currentStep(e.grant)!;
       const gen = e.grant.generation;
       e.active = step.kind === "command" ? { kind: "command", command: step.command } : { kind: "delegate", agent: step.cli };
+      // A new attempt: an earlier attempt's "failed" no longer describes the step (a pause mid-run isn't a fail).
+      e.statuses.delete(step.id);
       emit(k, e);
       const r = step.kind === "command" ? await runCommand(e, step) : await runAgent(k, e, step);
       if (entries.get(k) !== e || e.grant.generation !== gen || "stale" in r) return;
@@ -503,8 +514,12 @@ export function createPlanTasks(deps: PlanTasksDeps) {
           return take(resumePlan(e.grant, { actorId: DESKTOP_ACTOR }, at));
         case "skip":
           return take(skipPlanStep(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at), "skipped");
-        case "oneMore":
-          return take(oneMoreRound(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at));
+        case "oneMore": {
+          const r = oneMoreRound(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at);
+          // The exhausted check's review goes to the step that fixes, not back to the check itself.
+          if (r.ok && e.review && r.grant.current !== null) e.review = { stepId: r.grant.current, text: e.review.text };
+          return take(r);
+        }
         case "approve":
           return take(approveCheckpoint(e.grant, { stepId: typeof stepId === "string" ? stepId : "", generation: gen, actorId: DESKTOP_ACTOR }, at));
         case "undoNote": {

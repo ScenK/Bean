@@ -592,6 +592,9 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await u.plans.control(K, "plan-1", "stop", u.last().generation, "");
     expect(u.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
     expect(u.last()).toMatchObject({ state: "stopped" });
+    // Pause, then Stop: the turn the plan dispatched still gets ended.
+    await t.plans.control(K, "plan-1", "stop", t.last().generation, "");
+    expect(t.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
   });
 
   it("One more: an exhausted backward gate loops back once more, then pauses again (#1456)", async () => {
@@ -608,7 +611,15 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await settle(4, 0);
     expect(t.commands[4]!.command).toBe("make fix");
     await settle(5, 1);
-    expect(t.last()).toMatchObject({ state: "paused", stepIndex: 1 });
+    expect(t.last()).toMatchObject({ state: "paused", stepIndex: 1, exhausted: true });
+    // An extra round paused before its check settled again is not a new exhaustion: no One more.
+    expect(await t.plans.control(K, "plan-1", "oneMore", t.last().generation, "")).toEqual({ ok: true });
+    await settle(6, 0);
+    t.plans.steer(K); // the check (7) is running when the user steps in
+    await flush();
+    expect(t.last()).toMatchObject({ state: "paused", stepIndex: 1, steps: [{ id: "fix" }, { id: "test", status: "pending" }] }); // not the last attempt's "failed"
+    expect(t.last().exhausted).toBeUndefined();
+    expect(await t.plans.control(K, "plan-1", "oneMore", t.last().generation, "")).toEqual({ error: expect.any(String) });
     // Not offered off an exhausted loop.
     const q = setup();
     await q.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }] });

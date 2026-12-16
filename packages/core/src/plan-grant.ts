@@ -131,6 +131,9 @@ export interface PlanGrant {
   readonly approved: readonly string[];
   /** Why the plan ended or paused (code-built, fixed wording). */
   readonly reason?: string;
+  /** Paused because a backward gate ran out of rounds just now (#1456) — the only pause One more accepts.
+   * Resume, Skip and One more drop it; a later pause of an extra round never sets it. */
+  readonly exhausted?: true;
 }
 
 const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, settled: Object.freeze({ ...g.settled }), approved: Object.freeze([...g.approved]) });
@@ -234,13 +237,15 @@ export function advancePlan(g: PlanGrant, req: { transitionId: string; generatio
   const rounds = countOf(g.settled, step.id) + 1;
   const settledG = freeze({ ...g, settled: { ...g.settled, [step.id]: rounds } });
   // Paused, not ended: a new generation, so nothing decided before the failure can ride the next move.
-  const failedAt = (reason: string): PlanResult => ({ ok: true, grant: freeze({ ...settledG, state: "paused", generation: g.generation + 1, lastActivity: now, reason }) });
+  const failedAt = (reason: string, exhausted?: true): PlanResult => ({
+    ok: true, grant: freeze({ ...settledG, state: "paused", generation: g.generation + 1, lastActivity: now, reason, ...(exhausted ? { exhausted } : {}) }),
+  });
   if (t.fail && t.to === null) return failedAt(`step ${step.id} failed`);
   const back = t.to !== null && g.plan.steps.findIndex((s) => s.id === t.to) < g.plan.steps.findIndex((s) => s.id === step.id);
   if (back) {
     const max = (effectiveGate(step)!.onFail as { maxRounds?: number }).maxRounds ?? DEFAULT_GATE_ROUNDS;
     if (rounds >= max) {
-      return failedAt(`step ${step.id} still failed after ${max} rounds`);
+      return failedAt(`step ${step.id} still failed after ${max} rounds`, true);
     }
     // A loop is a new pass over the same step ids: a decision or approval from the last pass is stale,
     // and a push step it re-reaches asks again (and is hidden from the outline again).
@@ -278,7 +283,7 @@ export function resumePlan(g: PlanGrant, req: { actorId: string }, now: number):
   if (isPlanExpired(g, now)) return no("expired");
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
-  const { reason: _r, ...rest } = g;
+  const { reason: _r, exhausted: _x, ...rest } = g;
   const next = freeze({ ...rest, generation: g.generation + 1 });
   // The paused step starts over: re-entering re-checks its checkpoint and spends its dispatch again.
   return { ok: true, grant: enter(next, g.current, now) };
@@ -298,7 +303,7 @@ export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: n
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
   if (g.current === null) return no("step");
-  const { reason: _r, ...rest } = g;
+  const { reason: _r, exhausted: _x, ...rest } = g;
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), following(g.plan, g.current), now) };
 }
 
@@ -313,11 +318,9 @@ export function oneMoreRound(g: PlanGrant, req: { actorId: string; generation: n
   if (g.state !== "paused") return no("state");
   const step = stepOf(g.plan, g.current);
   const onFail = step?.gate?.onFail;
-  if (!step || typeof onFail !== "object") return no("transition");
-  const at = g.plan.steps.indexOf(step);
-  const to = g.plan.steps.findIndex((s) => s.id === onFail.goto);
-  if (to < 0 || to >= at || countOf(g.settled, step.id) < (onFail.maxRounds ?? DEFAULT_GATE_ROUNDS)) return no("transition");
-  const { reason: _r, ...rest } = g;
+  // Only right after the gate ran out (not an extra round paused before it settled again).
+  if (!g.exhausted || !step || typeof onFail !== "object") return no("transition");
+  const { reason: _r, exhausted: _x, ...rest } = g;
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), onFail.goto, now) };
 }
 

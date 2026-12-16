@@ -109,9 +109,12 @@ describe("PlanCard (#1456)", () => {
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null })) }))).toBe("");
     // The fix loop ran out of rounds: One more (back to the fix step), Skip, End.
     const out = { id: "test", status: "failed" as const, rounds: 3 };
-    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "step test still failed after 3 rounds",
-      steps: [{ id: "impl", status: "passed", rounds: 3 }, out, { id: "push", status: "pending", rounds: 0 }] })) })))
+    const exhaustedRun = (exhausted: boolean) => runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "step test still failed after 3 rounds",
+      steps: [{ id: "impl", status: "passed", rounds: 3 }, out, { id: "push", status: "pending", rounds: 0 }], ...(exhausted ? { exhausted: true as const } : {}) }));
+    expect(bar(card({ state: "started", planId: "p1", run: exhaustedRun(true) })))
       .toBe("●Step 2 of 3 · step test still failed after 3 roundsOne moreSkipEnd");
+    // Rounds alone don't make it One more: only the host's `exhausted` (this pause is the gate running out).
+    expect(bar(card({ state: "started", planId: "p1", run: exhaustedRun(false) }))).toContain("RetrySkipStop");
     // A check paused mid-run may have finished: Run again says it repeats it.
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "Paused by you.",
       steps: [{ id: "impl", status: "passed", rounds: 1 }, { id: "test", status: "pending", rounds: 0 }, { id: "push", status: "pending", rounds: 0 }] })) })))

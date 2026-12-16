@@ -73,3 +73,8 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
 - **Round-2 review (#1456):** Stop interrupts the agent turn the plan dispatched (`live.interrupt`, exact turn) —
   a pause/steer still lets it finish. `oneMore` (core `oneMoreRound`) loops an exhausted backward gate back once
   more; its next fail pauses again. A `planControl` on a mount the host released returns `gone`, not a throw.
+- **Round-3 review (#1456):** One more is accepted only while the grant is `exhausted` (set by the gate
+  running out, dropped by Resume/Skip/One more) — an extra round paused mid-way is a plain pause. Each new
+  attempt clears the step's old status, so "failed" is always this attempt's. Stop interrupts the plan's
+  `lastTurn` even after a Pause (live-tasks refuses it once that turn is over). An adopted session's
+  unknown project path is kept until a fresh project list confirms it (absent = scratch).
