@@ -131,6 +131,9 @@ export interface PlanGrant {
   readonly approved: readonly string[];
   /** Why the plan ended or paused (code-built, fixed wording). */
   readonly reason?: string;
+  /** Paused because a backward gate ran out of rounds just now (#1456) — the only pause One more accepts.
+   * Resume, Skip and One more drop it; a later pause of an extra round never sets it. */
+  readonly exhausted?: true;
 }
 
 const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, settled: Object.freeze({ ...g.settled }), approved: Object.freeze([...g.approved]) });
@@ -221,8 +224,9 @@ const live = (g: PlanGrant, generation: number, now: number): PlanRefusal | null
 
 /** The current step settled and `transitionId` says where to go (the host picks it from a command's
  * exit code or an ungated step; the evaluator turn picks it for a gated agent step). Refused unless the
- * grant is running at `generation` and the id is one of `allowedTransitions`. A failing gate that loops
- * past its `maxRounds` fails the plan; a fail that stops fails it. */
+ * grant is running at `generation` and the id is one of `allowedTransitions`. A fail that stops, or a
+ * failing gate that loops past its `maxRounds`, pauses the plan on that step (#1456): the user retries
+ * it (Resume — a delegate spends a dispatch again), skips it or stops the plan. */
 export function advancePlan(g: PlanGrant, req: { transitionId: string; generation: number }, now: number): PlanResult {
   const bad = live(g, req.generation, now);
   if (bad) return no(bad);
@@ -232,12 +236,16 @@ export function advancePlan(g: PlanGrant, req: { transitionId: string; generatio
   const step = stepOf(g.plan, g.current)!;
   const rounds = countOf(g.settled, step.id) + 1;
   const settledG = freeze({ ...g, settled: { ...g.settled, [step.id]: rounds } });
-  if (t.fail && t.to === null) return { ok: true, grant: freeze({ ...settledG, state: "failed", lastActivity: now, reason: `step ${step.id} failed` }) };
+  // Paused, not ended: a new generation, so nothing decided before the failure can ride the next move.
+  const failedAt = (reason: string, exhausted?: true): PlanResult => ({
+    ok: true, grant: freeze({ ...settledG, state: "paused", generation: g.generation + 1, lastActivity: now, reason, ...(exhausted ? { exhausted } : {}) }),
+  });
+  if (t.fail && t.to === null) return failedAt(`step ${step.id} failed`);
   const back = t.to !== null && g.plan.steps.findIndex((s) => s.id === t.to) < g.plan.steps.findIndex((s) => s.id === step.id);
   if (back) {
     const max = (effectiveGate(step)!.onFail as { maxRounds?: number }).maxRounds ?? DEFAULT_GATE_ROUNDS;
     if (rounds >= max) {
-      return { ok: true, grant: freeze({ ...settledG, state: "failed", lastActivity: now, reason: `step ${step.id} still failed after ${max} rounds` }) };
+      return failedAt(`step ${step.id} still failed after ${max} rounds`, true);
     }
     // A loop is a new pass over the same step ids: a decision or approval from the last pass is stale,
     // and a push step it re-reaches asks again (and is hidden from the outline again).
@@ -275,10 +283,45 @@ export function resumePlan(g: PlanGrant, req: { actorId: string }, now: number):
   if (isPlanExpired(g, now)) return no("expired");
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
-  const { reason: _r, ...rest } = g;
+  const { reason: _r, exhausted: _x, ...rest } = g;
   const next = freeze({ ...rest, generation: g.generation + 1 });
   // The paused step starts over: re-entering re-checks its checkpoint and spends its dispatch again.
   return { ok: true, grant: enter(next, g.current, now) };
+}
+
+/** A running plan's step is working (an agent turn, a command, a review): that's not idle, so its clock
+ * restarts. Only a running grant — a paused or waiting one keeps aging toward expiry. */
+export const touchPlan = (g: PlanGrant, now: number): PlanGrant =>
+  g.state === "running" ? freeze({ ...g, lastActivity: now }) : g;
+
+/** Skip the step a paused plan stopped on, by the one who confirmed it, at the generation they saw: it
+ * never runs (no dispatch, no round — a gate's fail branch isn't taken) and the plan goes on at the step
+ * after it, re-checking that one's checkpoint. Bumps the generation, like Resume. */
+export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: number }, now: number): PlanResult {
+  const bad = live(g, req.generation, now);
+  if (bad) return no(bad);
+  if (req.actorId !== g.actorId) return no("actor");
+  if (g.state !== "paused") return no("state");
+  if (g.current === null) return no("step");
+  const { reason: _r, exhausted: _x, ...rest } = g;
+  return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), following(g.plan, g.current), now) };
+}
+
+/** One more round (#1456): the plan paused on a backward gate that ran out of rounds; this loops back to
+ * the gate's target once more, by the one who confirmed it, at the generation they saw. The gate's next
+ * fail pauses again, so each One more is exactly one extra loop; checkpoints and the dispatch budget
+ * apply as on any entry. */
+export function oneMoreRound(g: PlanGrant, req: { actorId: string; generation: number }, now: number): PlanResult {
+  const bad = live(g, req.generation, now);
+  if (bad) return no(bad);
+  if (req.actorId !== g.actorId) return no("actor");
+  if (g.state !== "paused") return no("state");
+  const step = stepOf(g.plan, g.current);
+  const onFail = step?.gate?.onFail;
+  // Only right after the gate ran out (not an extra round paused before it settled again).
+  if (!g.exhausted || !step || typeof onFail !== "object") return no("transition");
+  const { reason: _r, exhausted: _x, ...rest } = g;
+  return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), onFail.goto, now) };
 }
 
 /** Why a running plan stops being trusted to continue on its own:

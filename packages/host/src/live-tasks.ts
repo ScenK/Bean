@@ -22,7 +22,7 @@ export interface LiveReceipt { sessionId: string; agent: LiveCli; label: string 
 export type LiveEvent = { sessionId: string; agent: LiveCli; mountId: string; seq: number } & (
   // `waiting` = a lazy resume (no opening turn): the agent waits on the user's first send.
   // `requestId` = the liveStart request's own id, echoed so a reconnecting remote shell pairs it.
-  | { type: "started"; projectPath: string; handedOver: number; waiting?: true; requestId?: string }
+  | { type: "started"; projectPath: string; scratch?: true; handedOver: number; waiting?: true; requestId?: string }
   | { type: "output"; line: string }
   // One completed agent message's prose — shown in the bubble; `output` is only its tool steps.
   | { type: "text"; text: string }
@@ -244,6 +244,9 @@ interface Session {
   queued: boolean;
   /** `turn` events emitted — an interrupt aimed at an earlier turn (the renderer's count) is stale. */
   turns: number;
+  /** claude only: messages written to its stdin it hasn't echoed back yet (`consumed`). Nonzero = a turn
+   * is owed even in the result→init gap where `busy` reads idle, so a plan step never claims it (#1455). */
+  unread?: number;
   /** Settles the hand-over waiting on this session's exit (Continue in Discord). */
   onEnded?: () => void;
 }
@@ -320,8 +323,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     const agent = s.agent;
     recordRun(deps.dir, sessionId, projectPath, process.pid);
     mountProjects.set(s.mountId, projectPath);
+    const scratch = !projectPath || (deps.scratchPath !== undefined && projectPath === deps.scratchPath);
     emit(sessionId, s, {
       type: "started", projectPath, handedOver,
+      ...(scratch ? { scratch: true as const } : {}),
       ...(prompt === "" ? { waiting: true as const } : {}),
       ...(s.requestId ? { requestId: s.requestId } : {}),
     });
@@ -356,7 +361,14 @@ export function createLiveTasks(deps: LiveTasksDeps) {
             s.queued = false; // the queue is this turn
             if (!s.stopping) emit(sessionId, s, { type: "turn-start" });
           },
-          onConsumed: (count) => { if (sessions.get(sessionId) === s && !s.stopping) emit(sessionId, s, { type: "consumed", count }); },
+          onConsumed: (count) => {
+            if (sessions.get(sessionId) !== s) return;
+            if (s.unread) s.unread = Math.max(0, s.unread - count);
+            // A consumed message is owed a reply: busy until the turn carrying it completes (claude can
+            // echo one in the result→init gap, before its turn's first event relights busy).
+            s.busy = true;
+            if (!s.stopping) emit(sessionId, s, { type: "consumed", count });
+          },
           onTurnComplete: (t) => {
             if (sessions.get(sessionId) !== s) return;
             s.busy = s.queued;
@@ -392,6 +404,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     // The engine may have ended it already (a synchronous spawn failure reports through onExit).
     if (sessions.get(sessionId) !== s) return `${LIVE_AGENT_NAMES[agent]} couldn't start.`;
     if (prompt) s.busy = true;
+    if (prompt && agent === "claude") s.unread = (s.unread ?? 0) + 1;
     trackPid(sessionId, s);
     return undefined;
   };
@@ -402,7 +415,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** Whether this chat could open an `agent` session now (Bean offers a hand-off only then). */
     canStart: (o: LiveOwner, agent: LiveCli): boolean => refusal(o, agent) === undefined,
 
-    async start(owner: LiveOwner, raw: unknown): Promise<LiveStartResult> {
+    /** A plan step's start (#1455): `signal` aborted while the project check awaits = never spawned; `pin` =
+     * the canonical project its grant was made in — the path resolving anywhere else now is refused. */
+    async start(owner: LiveOwner, raw: unknown, plan?: { signal?: AbortSignal; pin?: string }): Promise<LiveStartResult> {
+      const signal = plan?.signal;
       const req = raw as Partial<LiveStartRequest> | null;
       if (!req || !isLiveCli(req.agent) || typeof req.projectPath !== "string" || typeof req.ask !== "string") {
         return { error: "Invalid live session request." };
@@ -430,6 +446,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if ("error" in handoff) return handoff;
       const projectPath = req.projectPath || deps.scratchPath || "";
       const pin = canonicalPath(projectPath);
+      if (plan?.pin !== undefined && pin !== plan.pin) return { error: "That project now resolves to another folder — the plan won't follow it." };
       const refused = refusal(owner, agent, pin);
       if (refused) return { error: refused };
       // Registered before any await, so a window close during startup finds it and cancels the spawn,
@@ -449,7 +466,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       } catch {
         // treated as not allowed
       }
-      if (!allowed || s.stopping) {
+      if (!allowed || s.stopping || signal?.aborted) {
         sessions.delete(sessionId);
         return { error: allowed ? "Stopped before it started." : "That project isn't configured in Bean." };
       }
@@ -516,6 +533,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       // The turn failed to dispatch and the engine ended the session (its `ended` event says why).
       if (sessions.get(sessionId as string) !== s) return { error: `${LIVE_AGENT_NAMES[s.agent]} couldn't run that turn.` };
       if (wasBusy && s.agent !== "claude") s.queued = true;
+      if (s.agent === "claude") s.unread = (s.unread ?? 0) + 1;
       s.busy = true;
       trackPid(sessionId as string, s);
       return { caughtUp: preview?.count ?? 0, truncated: preview?.truncated ?? false };
@@ -558,6 +576,18 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** A live session (any chat, a stopping one too) or a Discord hand-over holds this CLI session id. */
     holds: (cliId: string): boolean =>
       handingOver.has(cliId) || [...sessions.values()].some((x) => x.resumeId === cliId || x.cliId === cliId),
+
+    /** This chat's open `agent` session (a plan step's target, #1455): `busy` = a turn is running or queued
+     * (a send now would queue behind it), or it's still starting. */
+    sessionOf(owner: LiveOwner, agent: LiveCli): { sessionId: string; busy: boolean; pin: string } | undefined {
+      for (const [id, s] of sessions) {
+        if (owns(s, owner) && !s.stopping && s.agent === agent) return { sessionId: id, busy: s.busy === true || s.queued || !s.handle || (s.unread ?? 0) > 0, pin: s.pin };
+      }
+      return undefined;
+    },
+
+    /** `turn` events this session has emitted so far (a plan step settles only on the one it dispatched). */
+    turnsOf: (sessionId: string): number | undefined => sessions.get(sessionId)?.turns,
 
     /** The project this chat's live sessions (last) ran in; undefined = none yet. */
     projectOf: (mountId: string): string | undefined => mountProjects.get(mountId) ?? undefined,

@@ -74,7 +74,7 @@ export function AgentPill({
   const agentMode = isLiveAgent(mode);
   const models = agentMode ? agentModels(runModels, mode) : [];
   const shownProjectPath = live?.projectPath ?? agentProject;
-  const projectName = projects.find((p) => p.path === shownProjectPath)?.name ?? "scratch";
+  const projectName = projects.find((p) => p.path === shownProjectPath)?.name ?? (shownProjectPath || "scratch");
   const modelLabel = model ? (runModels.find((m) => m.id === model)?.label ?? model) : undefined;
   const hasModelSegment = agentMode ? models.length > 0 || !!modelLabel : beanEfforts.length > 0;
 

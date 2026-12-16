@@ -13,6 +13,8 @@ import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipien
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
+import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
+import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { DesktopChatHit, DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
 
@@ -44,6 +46,13 @@ declare global {
       /** Continue live from a finished delegate card: only the receipt's session id goes over. */
       liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
       onLiveEvent(cb: (e: LiveEvent) => void): void;
+      /** A confirmed PlanCard (#1455): the host re-validates it (never in Home) and runs it. */
+      planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
+      /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
+      planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
+      /** Save a finished plan as a disabled, schedule-pending Sprout (local core only). */
+      planGraduate(planId: string, name: string, mountId: string): Promise<PlanAnswer>;
+      onPlanState(cb: (e: PlanStateEvent) => void): void;
       /** A login shell in one of this chat's tabs (tabId: a renderer-made UUID; at most 4 per chat):
        * "" = Bean's scratch workspace; a project no longer configured opens there too. */
       terminalStart(projectPath: string, cols: number, rows: number, mountId: string, tabId: string): Promise<TerminalStartResult>;
