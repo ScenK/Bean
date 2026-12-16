@@ -122,14 +122,25 @@ export function canContinueLive(item: ChatItem, enabled: readonly CliName[], ope
   return !!receipt?.sessionId && !!receipt.agent && enabled.includes(receipt.agent) && !open.includes(receipt.agent);
 }
 
-/** The session `@agent` picks up again (#1452): the newest ended live session of that CLI in this
- * chat (its status row's receipt — an End, an idle timeout, a restored thread), unless the host already
- * refused it (`rejected`: the user then gets a fresh start). Delegate receipts never auto-resume.
- * `exiting` = its child is still stopping. Undefined = start fresh. */
+/** Where a live session of `agent` is recorded in the chat: an ended one's status-row receipt, or the
+ * session a completed reply's cursor belongs to (an open session's, saved before a reload). */
+const sessionOf = (it: ChatItem, agent: LiveCli): string | undefined =>
+  it.kind === "status" && it.receipt?.agent === agent ? it.receipt.sessionId
+  : it.kind === "reply" && it.agent === agent ? it.cursor?.session : undefined;
+
+/** Every live session recorded in the chat — what a project change takes out of auto-resume. */
+export const chatSessions = (items: readonly ChatItem[]): string[] =>
+  items.flatMap((it) => LIVE_AGENTS.flatMap((a) => sessionOf(it, a) ?? []));
+
+/** The session `@agent` picks up again (#1452): the newest live session of that CLI recorded in this
+ * chat (an ended one's receipt, or the one its latest completed turn ran in), unless refused
+ * (`rejected`: the user then gets a fresh start — never an older one). Delegate receipts never
+ * auto-resume. `exiting` = its child is still stopping. Undefined = start fresh. */
 export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rejected: ReadonlySet<string>): { sessionId: string; exiting: boolean } | undefined {
-  const row = items.findLast((it): it is Extract<ChatItem, { kind: "status" }> => it.kind === "status" && it.receipt?.agent === agent);
-  const sessionId = row?.receipt?.sessionId;
-  return sessionId && !rejected.has(sessionId) ? { sessionId, exiting: row.exiting !== undefined } : undefined;
+  const at = items.findLastIndex((it) => sessionOf(it, agent) !== undefined);
+  const it = items[at];
+  const sessionId = it && sessionOf(it, agent);
+  return sessionId && !rejected.has(sessionId) ? { sessionId, exiting: it.kind === "status" && it.exiting !== undefined } : undefined;
 }
 
 // Catch-up cursors (#1452). A chat message an agent is caught up on: a completed handoff item that isn't
@@ -139,9 +150,10 @@ const deltaCandidate = (it: ChatItem, agent: LiveCli): boolean =>
 // Another speaker's bubble still streaming: it completes in place later, so a cursor can't pass it.
 const stillComing = (it: ChatItem, agent: LiveCli): boolean => it.kind === "reply" && it.streaming === true && it.agent !== agent;
 
-/** An agent's cursor: the one on its newest reply that carries one. */
-export const cursorOf = (items: readonly ChatItem[], agent: LiveCli): AgentCursor | undefined =>
-  items.findLast((it): it is Extract<ChatItem, { kind: "reply" }> => it.kind === "reply" && it.agent === agent && it.cursor !== undefined)?.cursor;
+/** A session's cursor: the one on its agent's newest reply that belongs to that CLI session — another
+ * session of the same CLI (a different receipt) never stands in for it. */
+export const cursorOf = (items: readonly ChatItem[], agent: LiveCli, session: string | undefined): AgentCursor | undefined =>
+  items.findLast((it): it is Extract<ChatItem, { kind: "reply" }> => it.kind === "reply" && it.agent === agent && it.cursor !== undefined && it.cursor.session === session)?.cursor;
 
 /** What `agent` hasn't been handed yet, oldest first: completed messages past its cursor's anchor not
  * already seen, nor in flight (`skip`: sent with a turn that hasn't completed). `lost` = the anchor was
@@ -157,7 +169,7 @@ export function agentDelta(items: readonly ChatItem[], agent: LiveCli, cursor: A
 /** The cursor once a turn that carried `ids` completed: the anchor moves past every item that is seen
  * or isn't news to this agent, stopping at the first unseen message or a bubble still streaming; seen
  * ids past it stay listed. */
-export function commitCursor(items: readonly ChatItem[], agent: LiveCli, cursor: AgentCursor | undefined, ids: Iterable<string>): AgentCursor {
+export function commitCursor(items: readonly ChatItem[], agent: LiveCli, cursor: AgentCursor | undefined, ids: Iterable<string>, session?: string): AgentCursor {
   const seen = new Set([...(cursor?.seen ?? []), ...ids]);
   // A lost anchor starts over from the oldest kept item (the recap just covered it).
   let at = cursor?.anchor === undefined ? -1 : items.findIndex((it) => it.id === cursor.anchor);
@@ -168,15 +180,16 @@ export function commitCursor(items: readonly ChatItem[], agent: LiveCli, cursor:
   }
   const after = new Set(items.slice(at + 1).map((it) => it.id));
   const rest = [...seen].filter((id) => after.has(id));
-  return { ...(at >= 0 ? { anchor: items[at]!.id } : {}), ...(rest.length ? { seen: rest } : {}) };
+  return { ...(session ? { session } : {}), ...(at >= 0 ? { anchor: items[at]!.id } : {}), ...(rest.length ? { seen: rest } : {}) };
 }
 
-/** A successful `turn` of session `sessionId`: its completed reply carries the agent's cursor with
- * `ids` (what that turn was handed) committed. Interrupted or failed turns never get here. */
-export function commitTurn(items: ChatItem[], sessionId: string, agent: LiveCli, ids: Iterable<string>): ChatItem[] {
+/** A successful `turn` of session `sessionId` (Bean's id; `cli` = its CLI session, the receipt): its
+ * completed reply carries that session's cursor with `ids` (what that turn was handed) committed.
+ * Interrupted or failed turns never get here. */
+export function commitTurn(items: ChatItem[], sessionId: string, agent: LiveCli, ids: Iterable<string>, cli?: string): ChatItem[] {
   const at = items.findLastIndex((it) => it.kind === "reply" && it.session === sessionId && !it.streaming);
   if (at < 0) return items;
-  const cursor = commitCursor(items, agent, cursorOf(items, agent), ids);
+  const cursor = commitCursor(items, agent, cursorOf(items, agent, cli), ids, cli);
   return items.map((it, i) => (i === at && it.kind === "reply" ? { ...it, cursor } : it));
 }
 

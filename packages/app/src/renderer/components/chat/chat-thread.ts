@@ -49,11 +49,12 @@ const ITEM_ID_MAX = 200;
 const isItemId = (x: unknown): x is string => typeof x === "string" && x.length <= ITEM_ID_MAX;
 /** A live agent's reply's catch-up cursor (#1452): ids only, bounded; anything malformed is dropped. */
 const validCursor = (agent: unknown, c: unknown): { cursor?: AgentCursor } => {
-  const o = c as { anchor?: unknown; seen?: unknown } | null | undefined;
+  const o = c as { session?: unknown; anchor?: unknown; seen?: unknown } | null | undefined;
   if (!isLiveCli(agent) || typeof o !== "object" || o === null) return {};
   if (o.anchor !== undefined && !isItemId(o.anchor)) return {};
+  if (o.session !== undefined && !(typeof o.session === "string" && o.session.length > 0 && o.session.length <= ITEM_ID_MAX)) return {};
   if (o.seen !== undefined && !(Array.isArray(o.seen) && o.seen.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK && o.seen.every(isItemId))) return {};
-  return { cursor: { ...(o.anchor !== undefined ? { anchor: o.anchor } : {}), ...(o.seen?.length ? { seen: [...(o.seen as string[])] } : {}) } };
+  return { cursor: { ...(o.session !== undefined ? { session: o.session } : {}), ...(o.anchor !== undefined ? { anchor: o.anchor } : {}), ...(o.seen?.length ? { seen: [...(o.seen as string[])] } : {}) } };
 };
 const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => {
   const o = s as { seedId?: unknown; seedVersion?: unknown } | null | undefined;
@@ -265,7 +266,7 @@ export function restoreItems(saved: unknown): ChatItem[] {
     if (it.kind === "reply") {
       const c = it.cursor;
       const seen = c?.seen?.flatMap((id) => ids.get(id) ?? []);
-      const cursor = c ? { ...(c.anchor !== undefined ? { anchor: ids.get(c.anchor) ?? "" } : {}), ...(seen?.length ? { seen } : {}) } : undefined;
+      const cursor = c ? { ...(c.session ? { session: c.session } : {}), ...(c.anchor !== undefined ? { anchor: ids.get(c.anchor) ?? "" } : {}), ...(seen?.length ? { seen } : {}) } : undefined;
       return { ...ownReplyText(it), id: ids.get(it.id)!, ...(cursor ? { cursor } : {}) };
     }
     if (it.kind !== "user") return { ...it, id: ids.get(it.id)! };

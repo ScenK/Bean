@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
-import { agentDelta, commitTurn, cursorOf, keyedTurns, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
+import { agentDelta, chatSessions, commitTurn, cursorOf, keyedTurns, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
 import { boundLive, normalizeForSave, restoreItems, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
@@ -10,7 +10,7 @@ const u = (id: string, text: string, to?: LiveCli): ChatItem => ({ kind: "user",
 const r = (id: string, text: string, agent?: LiveCli, extra: Partial<Extract<ChatItem, { kind: "reply" }>> = {}): ChatItem =>
   ({ kind: "reply", id, text, ...(agent ? { agent } : {}), ...extra });
 const texts = (items: ChatItem[], agent: LiveCli, skip: string[] = []): string[] =>
-  agentDelta(items, agent, cursorOf(items, agent), new Set(skip)).items.map((h) => h.text);
+  agentDelta(items, agent, cursorOf(items, agent, undefined), new Set(skip)).items.map((h) => h.text);
 
 describe("catch-up cursors (#1452)", () => {
   it("reversed concurrent completions: a bubble finishing above the agent's turn later is still news to it", () => {
@@ -21,7 +21,7 @@ describe("catch-up cursors (#1452)", () => {
       u("5", "fix", "claude"), r("6", "fixed", "claude", { session: "sb" }),
     ];
     items = commitTurn(items, "sb", "claude", ["1", "2", "3"]);
-    expect(cursorOf(items, "claude")).toEqual({ anchor: "3" }); // held at the bubble still streaming
+    expect(cursorOf(items, "claude", undefined)).toEqual({ anchor: "3" }); // held at the bubble still streaming
     // Codex finishes later, in place; then the user talks to Bean.
     items = items.map((it) => (it.id === "4" && it.kind === "reply" ? { ...it, text: "lgtm", streaming: false } : it));
     items = [...items, u("7", "anything else?")];
@@ -36,7 +36,7 @@ describe("catch-up cursors (#1452)", () => {
       u("5", "go", "claude"), r("6", "done", "claude", { session: "sb" }),
     ];
     const next = commitTurn(items, "sb", "claude", ["1", "3", "4"]);
-    expect(cursorOf(next, "claude")).toEqual({ anchor: "1", seen: ["3", "4"] });
+    expect(cursorOf(next, "claude", undefined)).toEqual({ anchor: "1", seen: ["3", "4"] });
     expect(texts(next, "claude")).toEqual([]);
     const late = next.map((it) => (it.id === "2" && it.kind === "reply" ? { ...it, text: "late", streaming: false } : it));
     expect(texts(late, "claude")).toEqual(["late"]);
@@ -58,10 +58,10 @@ describe("catch-up cursors (#1452)", () => {
 
   it("a trimmed anchor is a recap from the oldest kept item, disclosed; committing it starts the cursor over", () => {
     const items: ChatItem[] = [u("8", "kept"), r("9", "kept reply"), u("10", "go", "claude"), r("11", "ok", "claude", { session: "sb", cursor: { anchor: "gone" } })];
-    const d = agentDelta(items, "claude", cursorOf(items, "claude"), new Set());
+    const d = agentDelta(items, "claude", cursorOf(items, "claude", undefined), new Set());
     expect(d).toMatchObject({ lost: true, ids: ["8", "9"] });
     expect(agentDelta(items, "claude", undefined, new Set()).lost).toBe(false);
-    expect(cursorOf(commitTurn(items, "sb", "claude", d.ids), "claude")).toEqual({ anchor: "11" });
+    expect(cursorOf(commitTurn(items, "sb", "claude", d.ids), "claude", undefined)).toEqual({ anchor: "11" });
   });
 
   it("restoreItems remaps a cursor to the restored ids; a trimmed anchor comes back as a recap; malformed ones are dropped", () => {
@@ -74,10 +74,24 @@ describe("catch-up cursors (#1452)", () => {
     expect(texts(back, "claude")).toEqual([]);
 
     const lost = restoreItems([{ kind: "reply", id: "d", text: "ok", agent: "claude", cursor: { anchor: "zz" } }]);
-    expect(cursorOf(lost, "claude")).toEqual({ anchor: "" });
-    expect(agentDelta(lost, "claude", cursorOf(lost, "claude"), new Set()).lost).toBe(true);
+    expect(cursorOf(lost, "claude", undefined)).toEqual({ anchor: "" });
+    expect(agentDelta(lost, "claude", cursorOf(lost, "claude", undefined), new Set()).lost).toBe(true);
     expect(restoreItems([{ kind: "reply", id: "x", text: "t", agent: "claude", cursor: { anchor: 5 } }])[0]).not.toHaveProperty("cursor");
     expect(restoreItems([{ kind: "reply", id: "x", text: "t", cursor: { anchor: "a" } }])[0]).not.toHaveProperty("cursor");
+  });
+
+  it("a cursor belongs to its CLI session: another session of the same CLI never reads it", () => {
+    let items: ChatItem[] = [u("1", "hi"), r("2", "hello"), u("3", "go", "codex"), r("4", "done", "codex", { session: "b1" })];
+    items = commitTurn(items, "b1", "codex", ["1", "2"], "cx-A");
+    expect(cursorOf(items, "codex", "cx-A")).toEqual({ session: "cx-A", anchor: "4" });
+    expect(cursorOf(items, "codex", "cx-B")).toBeUndefined();
+    items = [...items, u("5", "later"), u("6", "go", "codex"), r("7", "B's turn", "codex", { session: "b2" })];
+    items = commitTurn(items, "b2", "codex", ["5"], "cx-B");
+    // Reopening A: B's turn never moved A's cursor, so A still gets what it missed.
+    expect(agentDelta(items, "codex", cursorOf(items, "codex", "cx-A"), new Set()).items.map((h) => h.text)).toEqual(["later"]);
+    // A saved cursor names the session to reopen after a reload, and a project change takes them all out.
+    expect(resumableReceipt(items, "codex", new Set())).toEqual({ sessionId: "cx-B", exiting: false });
+    expect(chatSessions(items)).toEqual(["cx-A", "cx-B"]);
   });
 
   it("the agent to auto-resume: its newest ended session's receipt, never a refused one's older sibling, never another CLI's", () => {

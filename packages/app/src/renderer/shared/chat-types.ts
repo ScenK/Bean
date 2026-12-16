@@ -59,8 +59,9 @@ export interface ChatQuote { id: string; from: AgentId | "user" | "seed"; text: 
 /** A live agent's catch-up cursor (#1452), kept on its latest completed reply: every chat message up
  * to `anchor` (an item id; "" = the anchor was trimmed away) that it should know is handed over, plus
  * `seen` = later ones already handed over (completion order: a bubble finishing above them later is
- * still news). Absent `anchor` = from the start. */
-export interface AgentCursor { anchor?: string; seen?: string[] }
+ * still news). Absent `anchor` = from the start. `session` = the CLI session (receipt id) it belongs to:
+ * only that session reads it, and a saved one is what `@agent` reopens after a reload. */
+export interface AgentCursor { session?: string; anchor?: string; seen?: string[] }
 
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
