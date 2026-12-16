@@ -1908,7 +1908,7 @@ describe("ChatWindow agent mode", () => {
     });
 
     it("@agent after End resumes its last session (no fresh handoff) and catches it up; a send while it's still stopping waits", async () => {
-      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "claude", projectPath: "" }));
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "claude", projectPath: "/scratch", scratch: true as const }));
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
@@ -1929,7 +1929,7 @@ describe("ChatWindow agent mode", () => {
     });
 
     it("RESUME_REJECTED says so, hands the text back and offers a fresh start — the next send starts one, never silently", async () => {
-      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "claude", projectPath: "" }));
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "claude", projectPath: "/scratch", scratch: true as const }));
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
@@ -2055,10 +2055,9 @@ describe("ChatWindow agent mode", () => {
       await flush();
     };
 
-    it("Continue live on a session the chat never recorded, answered in an unconfigured dir, is refused before anything runs", async () => {
+    it("Continue live answered in a removed project's dir is refused before anything runs; the host's scratch reopens", async () => {
       bean.liveResume = vi.fn(async () => ({ sessionId: "s9", agent: "claude", projectPath: "/gone" }));
       await openThread([
-        // An older chat's row: no recorded project, so the renderer can't tell scratch from a removed project.
         { kind: "status", id: "e", text: "Claude Code ended", tone: "info", receipt: { sessionId: "old", agent: "claude", label: "l" } },
       ]);
       await click("Continue live");
@@ -2068,6 +2067,23 @@ describe("ChatWindow agent mode", () => {
       await send("@claude hi");
       expect(bean.liveResume).toHaveBeenCalledTimes(1);
       expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "claude", projectPath: "" });
+    });
+
+    it("Continue live on a scratch delegate (Bean proposes the absolute scratch path) reopens it as scratch", async () => {
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s1", agent: "claude", projectPath: "/bean/workspace", scratch: true }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/bean/workspace", instruction: "audit", composedPrompt: "audit" } });
+      await send("hi bean");
+      await click("Delegate");
+      const receipt = { label: "l", command: "c", sessionId: "sess-1", agent: "claude" as const };
+      await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "ok", receipt } satisfies DelegateEvent); });
+      await flush();
+      await click("Continue live");
+      expect(bean.liveStop).not.toHaveBeenCalled();
+      await send("what changed?");
+      expect(bean.liveSend).toHaveBeenCalledWith("s1", "what changed?", expect.any(String), expect.any(Array));
+      expect(root.textContent).not.toContain("isn't a configured project");
     });
 
     it("a restored chat keeps the project its newest session ran in: an agent's session from the old project never reopens", async () => {
@@ -2158,7 +2174,7 @@ describe("ChatWindow agent mode", () => {
     it("a session event never accepts a follow-up whose liveSend is still unresolved: a later refusal removes it and keeps it out of saves and handoffs", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);
       bean.chatThreadSave = vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: "" }));
-      bean.liveResume = vi.fn(async () => ({ sessionId: "s1", agent: "codex", projectPath: "/scratch" }));
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s1", agent: "codex", projectPath: "/scratch", scratch: true as const }));
       let resolveFollowUp!: (r: { caughtUp: number; truncated: boolean } | { error: string }) => void;
       bean.liveSend = vi.fn()
         .mockResolvedValueOnce({ caughtUp: 0, truncated: false })

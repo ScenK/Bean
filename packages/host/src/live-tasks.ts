@@ -69,8 +69,9 @@ export type LiveSendResult = { caughtUp: number; truncated: boolean } | { error:
 
 export type LiveStartResult = { sessionId: string; handedOver: number } | { error: string };
 /** Continue live: the project comes from the recorded run, so the renderer learns it here. */
-/** `model` = the recorded run's model it resumed with (still offered); absent = the CLI's default. */
-export type LiveResumeResult = { sessionId: string; agent: LiveCli; projectPath: string; model?: string; effort?: string } | { error: string };
+/** `model` = the recorded run's model it resumed with (still offered); absent = the CLI's default.
+ * `scratch`: it ran in Bean's scratch workspace — the renderer can't tell that path from a removed project. */
+export type LiveResumeResult = { sessionId: string; agent: LiveCli; projectPath: string; scratch?: true; model?: string; effort?: string } | { error: string };
 
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
 export const HANDOFF_CHARS = HANDOFF_CAPS.chars;
@@ -489,7 +490,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       };
       sessions.set(sessionId, s);
       const err = launch(sessionId, s, projectPath, "", 0);
-      return err ? { error: err } : { sessionId, agent: cli, projectPath, ...kept };
+      return err ? { error: err } : { sessionId, agent: cli, projectPath, ...(projectPath === deps.scratchPath ? { scratch: true as const } : {}), ...kept };
     },
 
     /** `delta` = chat items the agent missed, oldest first: merged into any staged ones and framed
