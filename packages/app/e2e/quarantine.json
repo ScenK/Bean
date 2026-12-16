@@ -4,5 +4,11 @@
     "file": "home-arrival.e2e.ts",
     "issue": 1021,
     "since": "2026-11-21"
+  },
+  {
+    "title": "agent chip: pick project + model, start, relaunch \u2014 the chip restores both",
+    "file": "agent-chip-model.e2e.ts",
+    "issue": 1474,
+    "since": "2026-12-16"
   }
 ]
