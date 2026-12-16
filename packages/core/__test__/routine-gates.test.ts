@@ -378,9 +378,14 @@ describe("routed runs", () => {
       expect(res.record.steps[0]!.verdict).toBeUndefined();
 
       const without = fakeDelegate({ triage: [said] });
-      const stuck = await runRoutine(routine(threeWay()), deps(without.delegate));
+      const attempts: StepAttempt[] = [];
+      const stuck = await runRoutine(routine(threeWay()), deps(without.delegate, { recordAttempt: (a) => attempts.push(a) }));
       expect(without.ids).toEqual(["triage"]);
       expect(stuck.record.status).toBe("needs-attention");
+      // The stopping route step is named (NO MATCH) but stays ok — it's a choice, not a failure.
+      expect(stuck.record.steps[0]).toMatchObject({ id: "triage", ok: true, verdict: "NO MATCH" });
+      expect(stuck.record.steps[0]).not.toHaveProperty("chose");
+      expect(attempts[0]).toMatchObject({ ok: true, verdict: "NO MATCH" });
       expect(stuck.digest).toContain(`Needs attention: no path matched at triage (said: '${said.split("\n").at(-1)}')`);
     }
   });

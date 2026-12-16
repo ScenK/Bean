@@ -181,6 +181,7 @@ const PRIOR_OUTPUT_CAP = 4000; // chars per prior step folded into LATER STEPS' 
 const DIGEST_OUTPUT_CAP = 100_000; // total chars of step output the digest sees — split across steps
 const SUMMARY_CAP = 200;
 const MAX_RUN_EXECUTIONS = 50; // whole-pass bound on step executions in a gated routine
+const NO_MATCH = "NO MATCH"; // a route step's verdict when no label matched and there's no `otherwise`
 
 const VERDICT_CONTRACT =
   "\n\nBean gates this step on your verdict. End your output with one final line that is exactly " +
@@ -594,10 +595,11 @@ async function runSteps(
     // Parsed from the full output, before any cap; a failed adapter still reports a pinned cli.
     // A gate's verdict is the strict last-line PASS/FAIL that drives the walk.
     // A command's verdict is its exit code, never its output text.
-    // A route's verdict is the label it chose (none when unmatched).
+    // A route's verdict is the label it chose; NO MATCH when none matched and there's no
+    // `otherwise` (the walk stops there — the Dashboard names it as the stopping step).
     said ??= output;
     const chose = step.route && ok ? routeLabel(said, labels) : undefined;
-    const verdict = step.route ? chose : exitCode !== undefined ? (exitCode === 0 ? "PASS" : "FAIL")
+    const verdict = step.route ? chose ?? (ok && step.route.otherwise === undefined ? NO_MATCH : undefined) : exitCode !== undefined ? (exitCode === 0 ? "PASS" : "FAIL")
       : step.gate ? (ok ? gateVerdict(output) : undefined) : parseVerdict(output);
     // The ROUTE line drives the walk, not the report: strip it for the digest/summary;
     // recordAttempt keeps the raw output.

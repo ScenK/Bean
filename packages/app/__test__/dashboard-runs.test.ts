@@ -183,6 +183,16 @@ describe("gated runs", () => {
     expect(attentionOf({ status: "needs-attention", steps: [...steps, passed] })?.at).toBe("test r2");
   });
 
+  test("a route that matched no label (NO MATCH) is where the run stopped, but no NEEDS YOU card", () => {
+    const triage = { kind: "chat" as const, id: "triage", round: 1, verdict: "NO MATCH", ok: true, summary: "hmm" };
+    const run = { routine: "dev", id: "dev@1", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "needs-attention" as const, digest: "", steps: [triage] };
+    expect(attentionOf(run)).toMatchObject({ at: "triage", verdict: "NO MATCH", step: { id: "triage", summary: "hmm" } });
+    expect(executedPath(run)).toBe("triage ✗");
+    expect(splitSteps(run).needs).toEqual([]);
+    // No stopping step at all (e.g. an undeliverable sink) keeps the fallback.
+    expect(attentionOf({ ...run, steps: [{ ...triage, verdict: "bug", chose: "bug" }] })).toEqual({ at: "an unknown step" });
+  });
+
   test("flattenRuns keeps the record's uuid for the attempts lookup", () => {
     const [run] = flattenRuns({ dev: { running: false, history: [{ id: "abc", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "ok", digest: "", steps: [] }] } });
     expect(run).toMatchObject({ id: "dev@2026-10-01T10:00:00Z", recordId: "abc" });
