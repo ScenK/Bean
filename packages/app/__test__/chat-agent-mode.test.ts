@@ -640,6 +640,7 @@ describe("ChatWindow agent mode", () => {
   });
 
   it("Continue live on a finished delegate: one session on a double click, sends only the id, next message continues it", async () => {
+    bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }]);
     bean.liveResume = vi.fn(async () => ({ sessionId: "s1", agent: "claude", projectPath: "/p" }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
@@ -671,6 +672,7 @@ describe("ChatWindow agent mode", () => {
   });
 
   it("a Continue live rejected on its first send hands the typed text back to the composer", async () => {
+    bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }]);
     bean.liveResume = vi.fn(async () => ({ sessionId: "s1", agent: "claude", projectPath: "/p" }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
@@ -1412,6 +1414,16 @@ describe("ChatWindow agent mode", () => {
       expect(liveSets()).toEqual([["live:model:claude", "anthropic/opus"], ["desktop:live:project:claude", "/p"]]);
     });
 
+    it("re-picking the project already shown holds it: an agent switch doesn't swap in that agent's remembered one", async () => {
+      await mount({ "desktop:live:project:codex": "/q" });
+      await pickIn("agent", "Claude Code");
+      await pickIn("project", "No project — scratch workspace");
+      await pickIn("agent", "Codex");
+      expect(chip().textContent?.trim()).toContain("Codex · scratch");
+      await send("go");
+      expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "codex", projectPath: "" });
+    });
+
     it("model + effort popover switches both in one open and remembers per-model effort", async () => {
       const withEfforts = [
         { id: "opus", label: "opus", availableOn: ["claude"], effortsByCli: { claude: { efforts: ["low", "medium", "high", "max"], defaultEffort: "high" } } },
@@ -1777,6 +1789,7 @@ describe("ChatWindow agent mode", () => {
   });
 
   it("#1451: a Continue live binds only from its own liveResume reply, never an older resume's `started`", async () => {
+    bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }]);
     let finish!: (v: { sessionId: string; agent: "claude"; projectPath: string }) => void;
     bean.liveResume = vi.fn(() => new Promise((r) => { finish = r; }));
     await act(async () => { render(h(ChatWindow, {}), root); });
@@ -2041,6 +2054,21 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { (row as HTMLElement).click(); });
       await flush();
     };
+
+    it("Continue live on a session the chat never recorded, answered in an unconfigured dir, is refused before anything runs", async () => {
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s9", agent: "claude", projectPath: "/gone" }));
+      await openThread([
+        // An older chat's row: no recorded project, so the renderer can't tell scratch from a removed project.
+        { kind: "status", id: "e", text: "Claude Code ended", tone: "info", receipt: { sessionId: "old", agent: "claude", label: "l" } },
+      ]);
+      await click("Continue live");
+      expect(bean.liveResume).toHaveBeenCalledWith("old", expect.any(String));
+      expect(bean.liveStop).toHaveBeenCalledWith("s9", expect.any(String));
+      expect(root.textContent).toContain("Claude Code's last session ran in /gone, which isn't a configured project. @claude starts a fresh one.");
+      await send("@claude hi");
+      expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "claude", projectPath: "" });
+    });
 
     it("a restored chat keeps the project its newest session ran in: an agent's session from the old project never reopens", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);

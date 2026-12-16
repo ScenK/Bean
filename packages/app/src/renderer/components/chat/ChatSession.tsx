@@ -1344,9 +1344,10 @@ export function ChatSession({
   const pickProject = (path: string): void => {
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
+    // Even re-picking the shown project is a choice: an agent switch mustn't replace it.
+    projectSetRef.current = true;
     if (path === agentProjectRef.current) return;
     rememberProject(path);
-    projectSetRef.current = true;
     // Every open session runs in the chat's one project: changing it ends them all. Their sessions ran
     // in the old one, so `@agent` starts fresh here (sendToAgent compares the recorded project).
     endAll(projects.find((p) => p.path === path)?.name ?? "scratch");
@@ -1524,10 +1525,13 @@ export function ChatSession({
   // Reopen an ended session of `agent` from its receipt (Continue live, or `@agent` auto-resume #1452).
   // Registered before the await, so sends queue on it; nothing runs until the first one. A refusal
   // says so, hands back what was typed for it, and the next `@agent` starts fresh — never silently.
+  // `known`: the project (chat terms, "" = scratch) this chat recorded the session in, undefined = not
+  // recorded. The renderer can't tell Bean's scratch dir from a removed project, so an unconfigured
+  // answer is scratch only when the chat recorded it as scratch; otherwise it's refused, said so.
   // `expect` (auto-resume): the chat's project (chat terms, "" = scratch) the reopened session must have run
   // in — checked on the host's answer, before anything is sent; a mismatch is refused, said so.
-  const resumeSession = async (receipt: string, agent: LiveCli, projectPath: string, expect?: string): Promise<boolean> => {
-    const l: LiveState = { key: newId(), agent, projectPath, turns: 0, busy: false, queued: [], continuing: true, resumedFrom: receipt, rows: [] };
+  const resumeSession = async (receipt: string, agent: LiveCli, known: string | undefined, expect?: string): Promise<boolean> => {
+    const l: LiveState = { key: newId(), agent, projectPath: known ?? agentProjectRef.current, turns: 0, busy: false, queued: [], continuing: true, resumedFrom: receipt, rows: [] };
     setLive(agent, l);
     const res = await window.bean.liveResume(receipt, mountId).catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));
     const typed = (): boolean => l.rows.some((id) => unacceptedRef.current.get(id)?.text !== undefined);
@@ -1544,13 +1548,16 @@ export function ChatSession({
     const cur = livesRef.current[agent];
     if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return true; } // ended while starting
     // Lazy: nothing has spawned yet, so a session from another project is stopped before it runs anything.
-    const ran = chatProject(res.projectPath);
-    const fits = expect === undefined || (expect === "" ? ran === "" : res.projectPath === expect);
+    const ran = projects.some((x) => x.path === res.projectPath) ? res.projectPath : known === "" ? "" : undefined;
+    const fits = ran !== undefined && (expect === undefined || ran === expect);
     if (!fits) {
       window.bean.liveStop(res.sessionId, mountId);
       setLive(agent, undefined);
       rejectedReceiptsRef.current.add(receipt);
-      addStatus(`${AGENT_NAMES[agent]}'s last session ran in ${projectLabel(res.projectPath)}, not in this chat's ${projectLabel(expect!)}. ${freshStart(agent)}`, "error");
+      const where = ran === undefined
+        ? `${res.projectPath}, which isn't a configured project`
+        : `${projectLabel(ran)}, not in this chat's ${projectLabel(expect!)}`;
+      addStatus(`${AGENT_NAMES[agent]}'s last session ran in ${where}. ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
       handBack(l);
       return false;
     }
@@ -1783,8 +1790,10 @@ export function ChatSession({
     const sessionId = receipt?.sessionId;
     const agent = receipt?.agent;
     if (!sessionId || !agent || livesRef.current[agent] || continuedTo(itemsRef.current)) return; // read-only once continued
-    // A placeholder until main answers with the recorded project.
-    const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : agentProjectRef.current;
+    // Where this chat recorded it: the card's project, or the project stamped on the session's rows.
+    const projectPath = item?.kind === "delegate"
+      ? item.proposal.projectPath
+      : itemsRef.current.find((x): x is Extract<ChatItem, { kind: "user" }> => x.kind === "user" && x.live?.session === sessionId)?.live?.project;
     const prevMode = modeRef.current;
     setMode(agent);
     // A refused button press leaves you with whoever you were talking to.
