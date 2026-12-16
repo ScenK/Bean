@@ -2,7 +2,7 @@
 
 > Sprouts in copy; routines in code — see [convention-sprouts-copy-routines-code.md](convention-sprouts-copy-routines-code.md).
 
-Core pieces (#1454); the host executor is #1455, the PlanCard/Save as Sprout UI #1456.
+Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the PlanCard/Save as Sprout UI #1456.
 
 - **One schema.** A chat plan is `InteractivePlan` — a subset of `RoutineStep` (`plan-grant.ts`):
   live-pool `delegate` (pinned `LiveCli`, optional `continues`) and exact `command` steps, sequential
@@ -31,3 +31,15 @@ Core pieces (#1454); the host executor is #1455, the PlanCard/Save as Sprout UI 
   `enabled` while `schedulePending` is set, so no toggle/`set_sprout_enabled`/`enable` can start the
   placeholder timer; a save that drops the flag (the editor's schedule) is the only way on.
   `chatRoutineProblem` still refuses command steps from chat drafts.
+- **Host executor** (`plan-tasks.ts`, #1455): one memory-only grant per task-chat mount, Home refused at
+  start, every dispatch and every control. Agent steps go over the chat's live pool and settle only on
+  the exact `(sessionId, turn)` they dispatched (`turnsOf`); a busy session = pause, never a queued
+  send. Commands: exit code = pass/fail; timeout/abort/spawn error = pause, no round spent. Any user
+  action in the chat (typed/skill turn, live start/send/stop/interrupt/resume, delegate) = `steer` →
+  paused; a Pause lets a running command finish, Stop/release/handover kill it, and Resume/Skip/approve
+  chain after the old loop (process group gone first). A shell drop (`abortTurn`) pauses. Notices are
+  the mount's `plan` push (`cause` user/system) — never `deps.notification`/owner DMs. Note finale =
+  `summarizePlanNote` then host `saveNote` (always new), Undo = `archiveNote(…, expectedVersion)`.
+  `touchPlan` after each await: a long running step isn't idle. One `planControl` channel carries
+  every control; `planGraduate` is local-only (`createRoutine`, create-only). `PLAN_PROPOSALS` keeps
+  `propose_plan` off until #1456 ships.

@@ -559,6 +559,18 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     holds: (cliId: string): boolean =>
       handingOver.has(cliId) || [...sessions.values()].some((x) => x.resumeId === cliId || x.cliId === cliId),
 
+    /** This chat's open `agent` session (a plan step's target, #1455): `busy` = a turn is running or queued
+     * (a send now would queue behind it), or it's still starting. */
+    sessionOf(owner: LiveOwner, agent: LiveCli): { sessionId: string; busy: boolean } | undefined {
+      for (const [id, s] of sessions) {
+        if (owns(s, owner) && !s.stopping && s.agent === agent) return { sessionId: id, busy: s.busy === true || s.queued || !s.handle };
+      }
+      return undefined;
+    },
+
+    /** `turn` events this session has emitted so far (a plan step settles only on the one it dispatched). */
+    turnsOf: (sessionId: string): number | undefined => sessions.get(sessionId)?.turns,
+
     /** The project this chat's live sessions (last) ran in; undefined = none yet. */
     projectOf: (mountId: string): string | undefined => mountProjects.get(mountId) ?? undefined,
 

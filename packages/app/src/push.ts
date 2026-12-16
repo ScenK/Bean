@@ -14,6 +14,7 @@ export const PUSH_ROUTES = {
   [IPC.delegateEvent]: "mount",
   [IPC.sproutEvent]: "mount",
   [IPC.liveEvent]: "mount",
+  [IPC.planState]: "mount",
   [IPC.terminalEvent]: "mount",
   [IPC.chatImageProgress]: "mount",
   [IPC.chatMainChanged]: "mount",
@@ -56,7 +57,7 @@ export interface Push {
 /** The host's mount pushes (`HostPush`), by kind → channel. */
 export const HOST_PUSH_CHANNELS: Record<MountPushKind, MountPush> = {
   delegate: IPC.delegateEvent, live: IPC.liveEvent, memory: IPC.memoryUpdated, imageProgress: IPC.chatImageProgress, sprout: IPC.sproutEvent,
-  main: IPC.chatMainChanged,
+  main: IPC.chatMainChanged, plan: IPC.planState,
 };
 export const hostPush = (push: Push): HostPush => (mountId, kind, payload) => push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
 

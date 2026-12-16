@@ -281,6 +281,24 @@ export function resumePlan(g: PlanGrant, req: { actorId: string }, now: number):
   return { ok: true, grant: enter(next, g.current, now) };
 }
 
+/** A running plan's step is working (an agent turn, a command, a review): that's not idle, so its clock
+ * restarts. Only a running grant — a paused or waiting one keeps aging toward expiry. */
+export const touchPlan = (g: PlanGrant, now: number): PlanGrant =>
+  g.state === "running" ? freeze({ ...g, lastActivity: now }) : g;
+
+/** Skip the step a paused plan stopped on, by the one who confirmed it, at the generation they saw: it
+ * never runs (no dispatch, no round — a gate's fail branch isn't taken) and the plan goes on at the step
+ * after it, re-checking that one's checkpoint. Bumps the generation, like Resume. */
+export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: number }, now: number): PlanResult {
+  const bad = live(g, req.generation, now);
+  if (bad) return no(bad);
+  if (req.actorId !== g.actorId) return no("actor");
+  if (g.state !== "paused") return no("state");
+  if (g.current === null) return no("step");
+  const { reason: _r, ...rest } = g;
+  return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), following(g.plan, g.current), now) };
+}
+
 /** Why a running plan stops being trusted to continue on its own:
  * `failure` → failed, `cancel` (Stop) → stopped, `steering` (the user typed, ran a skill, ended an
  * agent, changed project, or the evaluator paused) → paused, `release` (mount released, core quit) and

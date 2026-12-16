@@ -19,6 +19,9 @@ export interface DeskContinueDeps {
   /** The host's bots.deskContinue for the Discord bot — rejects when it isn't running or doesn't ack. */
   deskContinue: (body: DeskContinueBody) => Promise<DeskContinueResult>;
   handover: (owner: LiveOwner, sessionId: unknown) => Promise<LiveHandover>;
+  /** The chat's plan (#1455): why it can't move now (running), else undefined — a paused plan is ended
+   * (its command reaped) before this resolves. Nothing of the plan moves to Discord. */
+  planHandover?: (mountId: string) => Promise<string | undefined>;
 }
 
 const failed = (failed: string): DeskContinueReply => ({ failed });
@@ -44,6 +47,9 @@ export function buildDeskContinueHandler(deps: DeskContinueDeps) {
     if (incognito) return failed("Off-the-record chats stay on this Mac.");
     const channel = deps.listDestinations().find((d) => d.surface === "discord" && d.kind === "channel" && d.conversationId === req.channelId);
     if (!channel) return failed("Pick a Discord channel Bean knows.");
+    if (inFlight.has(owner.mountId)) return failed("This chat is already being continued.");
+    const planBlock = await deps.planHandover?.(owner.mountId);
+    if (planBlock) return failed(planBlock);
     if (inFlight.has(owner.mountId)) return failed("This chat is already being continued.");
     inFlight.add(owner.mountId);
     try {

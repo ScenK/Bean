@@ -8,6 +8,7 @@ import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-
 import { argsOk, CONTRACT_VERSION, guard as g, type Guard, type Handshake } from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { ClientId } from "./shell-ops.js";
+import { PLAN_CONTROLS } from "./plan-tasks.js";
 
 // Remote attach (#809): bean-core listens on a unix socket inside the 0700 data directory — never a
 // TCP port — and a shell on another machine reaches it through SSH only, with `bean-core attach`
@@ -189,6 +190,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
+  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home. Saving one as
+  // a Sprout (planGraduate) stays local-only, like every sprout write.
+  planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
+  planControl: op((h, c, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, action, generation, stepId),
+    oneOf(...PLAN_CONTROLS), num, str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.

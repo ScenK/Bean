@@ -14,6 +14,8 @@ import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipien
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
+import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
+import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
 import type { DesktopChatHit, DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
 
@@ -38,6 +40,12 @@ contextBridge.exposeInMainWorld("bean", {
   liveResume: (sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult> => ipcRenderer.invoke(IPC.liveResume, sessionId, mountId, ...(delta ? [delta] : [])),
   onLiveEvent: (cb: (e: LiveEvent) => void) =>
     ipcRenderer.on(IPC.liveEvent, (_e, ev: LiveEvent) => cb(ev)),
+  planStart: (plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }> => ipcRenderer.invoke(IPC.planStart, plan, mountId),
+  // `stepId` = the checkpoint an approve names ("" otherwise); `generation` = the plan-state the user saw.
+  planControl: (action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer> =>
+    ipcRenderer.invoke(IPC.planControl, action, generation, stepId, mountId),
+  planGraduate: (planId: string, name: string, mountId: string): Promise<PlanAnswer> => ipcRenderer.invoke(IPC.planGraduate, planId, name, mountId),
+  onPlanState: (cb: (e: PlanStateEvent) => void) => ipcRenderer.on(IPC.planState, (_e, ev: PlanStateEvent) => cb(ev)),
   terminalStart: (projectPath: string, cols: number, rows: number, mountId: string, tabId: string): Promise<TerminalStartResult> =>
     ipcRenderer.invoke(IPC.terminalStart, projectPath, cols, rows, mountId, tabId),
   terminalWrite: (data: string, mountId: string, tabId: string): void => ipcRenderer.send(IPC.terminalWrite, data, mountId, tabId),

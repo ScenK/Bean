@@ -1,0 +1,379 @@
+import { describe, expect, it, vi } from "vitest";
+import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type Routine } from "@bean/core";
+import { createPlanTasks, HOME_PLAN_REFUSED, type PlanStateEvent } from "../src/plan-tasks.js";
+import type { LiveOwner } from "../src/live-tasks.js";
+import { buildChatThreadHandlers } from "../src/chat.js";
+import { createChatSessions } from "../src/chat-sessions.js";
+
+const K = "mount-1";
+const CLIENT = 7;
+const P = "/dev/bean";
+const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+const deferred = <T>() => {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
+interface FakeSession { agent: LiveCli; turns: number; busy: boolean; mountId: string }
+
+function setup(opts: { home?: () => boolean; decisions?: PlanDecision[]; archive?: () => boolean; refuse?: () => string | undefined } = {}) {
+  const sessions = new Map<string, FakeSession>();
+  let n = 0;
+  const started: { id: string; req: Record<string, unknown> }[] = [];
+  const sent: { id: string; text: string; delta: unknown }[] = [];
+  const live = {
+    start: vi.fn(async (o: LiveOwner, req: unknown) => {
+      const r = req as { agent: LiveCli };
+      const id = `s${++n}`;
+      sessions.set(id, { agent: r.agent, turns: 0, busy: true, mountId: o.mountId });
+      started.push({ id, req: req as Record<string, unknown> });
+      return { sessionId: id, handedOver: 0 };
+    }),
+    send: vi.fn((_o: LiveOwner, id: unknown, text: unknown, delta?: unknown) => {
+      sessions.get(id as string)!.busy = true;
+      sent.push({ id: id as string, text: text as string, delta });
+      return { caughtUp: 0, truncated: false };
+    }),
+    resume: vi.fn(() => ({ error: "no record" })),
+    sessionOf: (o: LiveOwner, agent: LiveCli) => {
+      for (const [id, s] of sessions) if (s.agent === agent && s.mountId === o.mountId) return { sessionId: id, busy: s.busy };
+      return undefined;
+    },
+    turnsOf: (id: string) => sessions.get(id)?.turns,
+  };
+  const commands: { command: string; cwd: string; result: ReturnType<typeof deferred<{ exitCode: number; output: string }>>; signal: AbortSignal }[] = [];
+  const runCommand = vi.fn((command: string, o: { cwd: string; signal: AbortSignal }) => {
+    const result = deferred<{ exitCode: number; output: string }>();
+    o.signal.addEventListener("abort", () => result.reject(new Error("Stopped by you")));
+    commands.push({ command, cwd: o.cwd, result, signal: o.signal });
+    return result.promise;
+  });
+  const decisions = [...(opts.decisions ?? [])];
+  const evaluate = vi.fn(async (): Promise<PlanDecision> => decisions.shift() ?? { decision: "invalid", why: "no decision queued" });
+  const summarize = vi.fn(async () => ({ body: "## What happened\nAll green." }));
+  const saveNote = vi.fn(async () => "note-1");
+  const archiveNote = vi.fn(async () => opts.archive?.() ?? true);
+  const createSprout = vi.fn(async (_r: Routine) => {});
+  const pushes: PlanStateEvent[] = [];
+  let holder: number | undefined = CLIENT;
+  const plans = createPlanTasks({
+    live, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout,
+    holder: () => holder,
+    isHome: opts.home ?? (() => false),
+    ...(opts.refuse ? { refuseStart: opts.refuse } : {}),
+    enabledClis: () => ["claude", "codex"],
+    projectAllowed: async (p) => p === P,
+    push: (_k, e) => pushes.push(e),
+    newId: () => "plan-1",
+  });
+  /** The agent's turn on `id` ends with `result`. */
+  const finish = (id: string, result: string, extra: { failed?: string; interrupted?: true } = {}): void => {
+    const s = sessions.get(id)!;
+    s.turns++;
+    s.busy = false;
+    plans.observe({ type: "turn", sessionId: id, agent: s.agent, mountId: s.mountId, seq: 1, result, ...extra });
+  };
+  return {
+    plans, live, sessions, started, sent, commands, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout, pushes, finish,
+    last: (): PlanStateEvent => pushes.at(-1)!,
+    drop: () => { holder = undefined; },
+  };
+}
+
+const multiHop: InteractivePlan = {
+  projectPath: P,
+  steps: [
+    { kind: "delegate", id: "impl", cli: "claude", instruction: "implement the parser" },
+    { kind: "command", id: "test", command: "pnpm test", gate: { onFail: { goto: "impl", maxRounds: 3 } } },
+    { kind: "delegate", id: "review", cli: "codex", instruction: "review the diff", gate: { onFail: { goto: "impl", maxRounds: 2 } } },
+  ],
+  noteFinale: { title: "Parser run" },
+};
+
+describe("plan executor (#1455)", () => {
+  it("runs a multi-hop plan: agent → command gate loop → gated review loop → note finale", async () => {
+    const t = setup({ decisions: [{ decision: "next", transitionId: "review:fail", note: "rename parseX" }, { decision: "next", transitionId: "review:pass" }] });
+    expect(await t.plans.start(K, multiHop)).toEqual({ planId: "plan-1" });
+    await flush();
+    expect(t.started[0]!.req).toMatchObject({ agent: "claude", projectPath: P, ask: "implement the parser" });
+    t.finish("s1", "implemented v1");
+    await flush();
+    expect(t.commands[0]!.command).toBe("pnpm test");
+    t.commands[0]!.result.resolve({ exitCode: 1, output: "1 failing" }); // exit code decides — fail loops back
+    await flush();
+    expect(t.sent[0]).toMatchObject({ id: "s1", text: "implement the parser" });
+    expect(JSON.stringify(t.sent[0]!.delta)).toContain("1 failing");
+    t.finish("s1", "implemented v2");
+    await flush();
+    t.commands[1]!.result.resolve({ exitCode: 0, output: "VERDICT: FAIL but exit 0" });
+    await flush();
+    expect(t.started[1]!.req).toMatchObject({ agent: "codex", ask: "review the diff" });
+    expect(JSON.stringify(t.started[1]!.req.history)).toContain("implemented v2");
+    t.finish("s2", "naming issue");
+    await flush();
+    // The review's handoff rides the step it routed to.
+    expect(t.sent[1]!.text).toContain("implement the parser");
+    expect(t.sent[1]!.text).toContain("rename parseX");
+    t.finish("s1", "implemented v3");
+    await flush();
+    t.commands[2]!.result.resolve({ exitCode: 0, output: "ok" });
+    await flush();
+    t.finish("s2", "looks good");
+    await flush();
+    await flush();
+    expect(t.saveNote).toHaveBeenCalledWith({ title: "Parser run", body: "## What happened\nAll green.", project: P });
+    expect(t.last()).toMatchObject({ state: "done", note: { slug: "note-1", title: "Parser run", version: 1 }, cause: "system", budget: { used: 5, max: 6 } });
+    expect(t.last().steps.map((s) => [s.id, s.status, s.rounds])).toEqual([["impl", "passed", 3], ["test", "passed", 3], ["review", "passed", 2]]);
+    expect(t.commands.every((c) => c.cwd === P)).toBe(true);
+  });
+
+  it("a command timeout pauses without spending a FAIL round; Resume runs it again", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "build", command: "make", gate: { onFail: "stop" } }] });
+    await flush();
+    t.commands[0]!.result.reject(new Error("command timed out after 15 minutes"));
+    await flush();
+    expect(t.last()).toMatchObject({ state: "paused", cause: "system", steps: [{ id: "build", rounds: 0 }] });
+    expect(t.last().reason).toMatch(/timed out/);
+    expect(await t.plans.control(K, "resume", t.last().generation - 1, "")).toEqual({ error: expect.stringMatching(/moved on/) });
+    expect(await t.plans.control(K, "resume", t.last().generation, "")).toEqual({ ok: true });
+    await flush();
+    t.commands[1]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(t.last()).toMatchObject({ state: "done", steps: [{ id: "build", status: "passed", rounds: 1 }] });
+  });
+
+  it("a failing ungated command stops the plan", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "lint", command: "pnpm lint" }, { kind: "delegate", id: "x", cli: "claude", instruction: "y" }] });
+    await flush();
+    t.commands[0]!.result.resolve({ exitCode: 2, output: "" });
+    await flush();
+    expect(t.last()).toMatchObject({ state: "failed", cause: "system" });
+    expect(t.live.start).not.toHaveBeenCalled();
+  });
+
+  it("settles only on the turn it dispatched: steering pauses and a late turn is ignored", async () => {
+    const t = setup();
+    await t.plans.start(K, multiHop);
+    await flush();
+    t.plans.steer(K); // the user typed in the chat
+    expect(t.last()).toMatchObject({ state: "paused", cause: "user" });
+    t.finish("s1", "late result");
+    await flush();
+    expect(t.runCommand).not.toHaveBeenCalled();
+    expect(t.last().state).toBe("paused");
+  });
+
+  it("an interrupted or failed turn pauses the plan instead of settling it", async () => {
+    const t = setup();
+    await t.plans.start(K, multiHop);
+    await flush();
+    t.finish("s1", "", { interrupted: true });
+    await flush();
+    expect(t.last()).toMatchObject({ state: "paused", cause: "user" });
+    expect(t.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses to dispatch to an agent still on a turn (a queued turn could settle the step)", async () => {
+    const t = setup();
+    t.sessions.set("busy", { agent: "claude", turns: 3, busy: true, mountId: K });
+    await t.plans.start(K, multiHop);
+    await flush();
+    expect(t.last()).toMatchObject({ state: "paused", cause: "system" });
+    expect(t.live.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses Home at grant and at dispatch", async () => {
+    let home = true;
+    const t = setup({ home: () => home });
+    expect(await t.plans.start(K, multiHop)).toEqual({ error: HOME_PLAN_REFUSED });
+    home = false;
+    await t.plans.start(K, multiHop);
+    await flush();
+    home = true;
+    t.finish("s1", "done");
+    await flush();
+    expect(t.last()).toMatchObject({ state: "interrupted", reason: HOME_PLAN_REFUSED });
+    expect(t.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("a core update's latch pauses the plan before the next dispatch", async () => {
+    let updating: string | undefined;
+    const t = setup({ refuse: () => updating });
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }, { kind: "command", id: "b", command: "true" }] });
+    await flush();
+    updating = "Bean is updating.";
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(t.commands).toHaveLength(1);
+    expect(t.last()).toMatchObject({ state: "paused", reason: "Bean is updating.", cause: "system" });
+  });
+
+  it("re-validates the plan: invalid shapes, disabled agents and unknown projects are refused", async () => {
+    const t = setup();
+    expect(await t.plans.start(K, { ...multiHop, projectPath: "/elsewhere" })).toEqual({ error: expect.stringMatching(/isn't configured/) });
+    expect(await t.plans.start(K, { projectPath: P, steps: [{ kind: "delegate", id: "a", cli: "agy", instruction: "x" }] })).toEqual({ error: expect.stringMatching(/turned off/) });
+    expect(await t.plans.start(K, { projectPath: P, steps: [] })).toEqual({ error: expect.stringMatching(/can't run/) });
+  });
+
+  it("a disconnected shell pauses the plan; only an explicit Resume continues it", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }, { kind: "command", id: "b", command: "true" }] });
+    await flush();
+    t.plans.disconnected(K);
+    expect(t.last()).toMatchObject({ state: "paused", cause: "system" });
+    // The in-flight command finishes, but nothing new is dispatched.
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(t.commands).toHaveLength(1);
+    expect(t.plans.isWorking(K)).toBe(false);
+  });
+
+  it("Stop kills the running command and waits for it", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 100" }] });
+    await flush();
+    expect(t.plans.isWorking(K)).toBe(true);
+    expect(await t.plans.control(K, "stop", 0, "")).toEqual({ ok: true });
+    expect(t.commands[0]!.signal.aborted).toBe(true);
+    expect(t.last()).toMatchObject({ state: "stopped", cause: "user" });
+  });
+
+  it("Skip passes over the paused step without running it", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "x" }, { kind: "command", id: "b", command: "y" }] });
+    await flush();
+    t.commands[0]!.result.reject(new Error("spawn sh ENOENT"));
+    await flush();
+    expect(await t.plans.control(K, "skip", t.last().generation, "")).toEqual({ ok: true });
+    await flush();
+    expect(t.commands.map((c) => c.command)).toEqual(["x", "y"]);
+    expect(t.last().steps[0]).toMatchObject({ id: "a", status: "skipped" });
+  });
+
+  it("a push checkpoint waits for one approval at the generation the user saw", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "push", command: "git push", checkpoint: "push" }] });
+    await flush();
+    expect(t.last()).toMatchObject({ state: "checkpoint", steps: [{ status: "waiting" }] });
+    expect(t.runCommand).not.toHaveBeenCalled();
+    const gen = t.last().generation;
+    expect(await t.plans.control(K, "approve", gen, "push")).toEqual({ ok: true });
+    expect(await t.plans.control(K, "approve", gen, "push")).toEqual({ error: expect.any(String) });
+    await flush();
+    expect(t.commands).toHaveLength(1);
+  });
+
+  it("Undo archives the new note only while it's unedited", async () => {
+    let unedited = true;
+    const t = setup({ archive: () => unedited });
+    const plan: InteractivePlan = { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }], noteFinale: { title: "N" } };
+    await t.plans.start(K, plan);
+    await flush();
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    await flush();
+    expect(t.last().note).toEqual({ slug: "note-1", title: "N", version: 1 });
+    unedited = false;
+    expect(await t.plans.control(K, "undoNote", 0, "")).toEqual({ error: expect.stringMatching(/changed since/) });
+    expect(t.archiveNote).toHaveBeenCalledWith("note-1", 1);
+    unedited = true;
+    expect(await t.plans.control(K, "undoNote", 0, "")).toEqual({ ok: true });
+    expect(t.last().note).toBeUndefined();
+  });
+
+  it("graduates only a finished plan, as a disabled schedule-pending Sprout", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }] });
+    expect(await t.plans.graduate(K, "plan-1", "Nightly")).toEqual({ error: expect.stringMatching(/finished/) });
+    await flush();
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(await t.plans.graduate(K, "other", "Nightly")).toEqual({ error: expect.any(String) });
+    expect(await t.plans.graduate(K, "plan-1", " Nightly ")).toEqual({ ok: true });
+    const r = t.createSprout.mock.calls[0]![0];
+    expect(r).toMatchObject({ name: "Nightly", enabled: false, schedulePending: true });
+    // Every enable path saves through describeRoutineError, which refuses the placeholder schedule.
+    expect(describeRoutineError({ ...r, enabled: true })).toMatch(/no schedule yet/);
+    t.createSprout.mockRejectedValueOnce(Object.assign(new Error("exists"), { code: "EEXIST" }));
+    expect(await t.plans.graduate(K, "plan-1", "Nightly")).toEqual({ error: 'A sprout named "Nightly" already exists.' });
+  });
+
+  it("Continue in Discord: refused while running; a paused plan ends after its command is reaped", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }] });
+    await flush();
+    expect(await t.plans.handover(K)).toMatch(/pause or stop/);
+    t.plans.steer(K); // paused; the command runs on
+    expect(t.commands[0]!.signal.aborted).toBe(false);
+    expect(await t.plans.handover(K)).toBeUndefined();
+    expect(t.commands[0]!.signal.aborted).toBe(true);
+    expect(t.last().state).toBe("stopped");
+  });
+
+  it("a release ends the plan and kills its command", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }] });
+    await flush();
+    t.plans.release(K);
+    expect(t.commands[0]!.signal.aborted).toBe(true);
+    expect(await t.plans.control(K, "resume", 9, "")).toEqual({ error: "This chat has no plan." });
+  });
+});
+
+describe("chat sessions drive the plan's lifecycle (#1455)", () => {
+  const M = "a0000000-0000-4000-8000-000000000001";
+  function sessionsWith() {
+    const plans = {
+      start: vi.fn(async () => ({ planId: "p" })), control: vi.fn(async () => ({ ok: true as const })), graduate: vi.fn(async () => ({ ok: true as const })),
+      steer: vi.fn(), disconnected: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), handover: vi.fn(), observe: vi.fn(),
+    };
+    const threads = buildChatThreadHandlers({
+      dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
+      starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
+      renameDesktopChatGroup: () => [], listDesktopChats: () => [],
+    });
+    const sessions = createChatSessions({
+      isChatClient: (c) => c === CLIENT,
+      chat: (async () => ({ reply: "ok" })) as never,
+      memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
+      threads,
+      delegateTasks: { start: vi.fn(async () => "t"), cancelMount: vi.fn(), busy: () => false } as never,
+      liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), stopMount: vi.fn(), holds: () => false } as never,
+      push: vi.fn(),
+      plans: plans as never,
+    });
+    sessions.attach(CLIENT, M);
+    return { sessions, plans };
+  }
+
+  it("the user's own actions steer (pause) the plan; loopbacks don't", async () => {
+    const { sessions, plans } = sessionsWith();
+    await sessions.chat(CLIENT, M, { history: [], message: "x", source: "loopback" });
+    expect(plans.steer).not.toHaveBeenCalled();
+    await sessions.chat(CLIENT, M, { history: [], message: "x", source: "typed" });
+    sessions.liveSend(CLIENT, M, "s", "hi");
+    sessions.liveStop(CLIENT, M, "s");
+    await sessions.liveInterrupt(CLIENT, M, "s", 0);
+    await sessions.liveStart(CLIENT, M, { agent: "claude", projectPath: P, ask: "x" });
+    sessions.liveResume(CLIENT, M, "s");
+    await sessions.delegateStart(CLIENT, M, { projectPath: P, prompt: "x", instruction: "x" });
+    expect(plans.steer).toHaveBeenCalledTimes(7);
+    expect(plans.steer).toHaveBeenCalledWith(M);
+  });
+
+  it("controls are mount-checked; a drop pauses, a release ends the plan", async () => {
+    const { sessions, plans } = sessionsWith();
+    expect(() => sessions.planStart(CLIENT + 1, M, {})).toThrow(/chat window/);
+    await sessions.planControl(CLIENT, M, "pause", 1, "");
+    expect(plans.control).toHaveBeenCalledWith(M, "pause", 1, "");
+    expect(sessions.hasPlanWork(M)).toBe(true);
+    sessions.abortTurn(M);
+    expect(plans.disconnected).toHaveBeenCalledWith(M);
+    sessions.release(CLIENT, M);
+    expect(plans.release).toHaveBeenCalledWith(M);
+  });
+});

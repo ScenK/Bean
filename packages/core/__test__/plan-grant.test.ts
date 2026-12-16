@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   advancePlan, allowedTransitions, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan,
-  invalidatePlan, planOutline, PLAN_IDLE_MS, resumePlan, type InteractivePlan, type PlanGrant,
+  invalidatePlan, planOutline, PLAN_IDLE_MS, resumePlan, skipPlanStep, touchPlan, type InteractivePlan, type PlanGrant,
 } from "../src/plan-grant.js";
 
 const P = "/dev/bean";
@@ -257,5 +257,20 @@ describe("PlanGrant", () => {
     expect(outline).toContain("command: pnpm test");
     expect(outline).not.toContain("git push the branch");
     expect(outline).toContain("4. push — codex: (waits for the user's approval)");
+  });
+
+  it("Skip moves a paused plan past its step without a round or a dispatch (#1455)", () => {
+    const g = invalidatePlan(grant(), "steering", T0 + 1);
+    expect(skipPlanStep(g, { actorId: "owner", generation: g.generation - 1 }, T0 + 2)).toEqual({ ok: false, reason: "stale" });
+    expect(skipPlanStep(grant(), { actorId: "owner", generation: 1 }, T0 + 2)).toEqual({ ok: false, reason: "state" });
+    const r = skipPlanStep(g, { actorId: "owner", generation: g.generation }, T0 + 2);
+    expect(r.ok && r.grant).toMatchObject({ state: "running", current: "test", dispatches: 1, settled: {}, generation: g.generation + 1 });
+  });
+
+  it("touchPlan keeps a running grant from expiring under a long step; a paused one still ages", () => {
+    const g = touchPlan(grant(), T0 + PLAN_IDLE_MS - 1);
+    expect(step(g, "implement:next", T0 + PLAN_IDLE_MS + 5)).toMatchObject({ current: "test" });
+    const paused = invalidatePlan(grant(), "steering", T0);
+    expect(touchPlan(paused, T0 + 5)).toBe(paused);
   });
 });

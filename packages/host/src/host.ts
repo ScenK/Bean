@@ -19,7 +19,7 @@ import {
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
-  type RoutineTriggerAnswer, type Transport,
+  type RoutineTriggerAnswer, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -35,6 +35,7 @@ import {
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
 import { createLiveTasks } from "./live-tasks.js";
+import { createPlanTasks, PLAN_PROPOSALS, type PlanTasks } from "./plan-tasks.js";
 import { buildDeskContinueHandler } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
@@ -123,7 +124,7 @@ export async function createHost(deps: HostDeps) {
     holder: (id) => sessions.holder(id), ofClient: (c) => sessions.ofClient(c), abortTurn: (id) => sessions.abortTurn(id),
     expire: (c) => sessions.expireClient(c), release: (c) => sessions.releaseClient(c),
     // Per client, unlike coreUpdate's busy (sprouts and bots don't count): may another shell take over?
-    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id)),
+    working: (c) => liveTasks.hasWorkingClient(c) || sessions.ofClient(c).some((id) => sessions.hasBeanTurn(id) || delegateTasks.hasMount(id) || sessions.hasPlanWork(id)),
   });
   const push = attachments.push(deps.push);
   const isChatClient = (c: ClientId): boolean => deps.isChatClient(c) || attachments.isClient(c);
@@ -251,8 +252,11 @@ export async function createHost(deps: HostDeps) {
     send: (event) => {
       applyLiveJob(taskStatus, event);
       push(event.mountId, "live", event);
+      plans?.observe(event);
     },
   });
+  // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
+  let plans: PlanTasks | undefined;
   // Every child process tree the host spawned, reaped by a normal quit and by the app's update
   // relaunch (which skips before-quit). Synchronous on purpose (see delegate-tasks.ts's
   // interruptAll): no preventDefault-then-requeue.
@@ -534,6 +538,8 @@ export async function createHost(deps: HostDeps) {
     // An enabled live CLI this chat could open a session of now (#478, cap #517, one per CLI #1451).
     liveSessionAvailable: (clientId, mountId) => isChatClient(clientId)
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
+    // propose_plan (#1454): task chats only, never Home — off until the PlanCard ships (#1456).
+    planAvailable: (mountId) => PLAN_PROPOSALS && threads.pinnedOf(mountId) !== HOME_THREAD_ID,
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
@@ -580,14 +586,39 @@ export async function createHost(deps: HostDeps) {
     plantSeed: async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed)),
     onError: (err) => console.error(`[reactions] desktop reaction failed: ${err instanceof Error ? err.message : String(err)}`),
   });
+  plans = createPlanTasks({
+    live: liveTasks,
+    holder: (k) => sessions.holder(k),
+    isHome: (k) => threads.pinnedOf(k) === HOME_THREAD_ID,
+    enabledClis,
+    projectAllowed,
+    scratchPath: scratchDir(dir),
+    refuseStart,
+    runCommand: (command, o) => runShellCommand(command, { cwd: o.cwd, env: spawnEnv({ PATH: resolvedPath }), timeoutMs: o.timeoutMs, signal: o.signal }),
+    evaluate: (grant, output, signal) => evaluatePlanStep({ deps: { chat: runtime.converse, model: runtime.getModel() }, grant, output, signal }),
+    summarize: (grant, outputs, signal) => summarizePlanNote({ deps: { chat: runtime.converse, model: runtime.getModel() }, grant, outputs, signal }),
+    saveNote: (d) => saveNote(db, { ...d, source: "chat" }),
+    archiveNote: (slug, version) => archiveNote(db, slug, undefined, version),
+    // Create-only, under the same sink policy as every user-facing sprout save.
+    createSprout: async (r) => {
+      const ctx = { ownerIds: (await loadChatopsOwners(dir)).map((o) => o.ownerId), destinations: listDestinations(db) };
+      const problem = sinkSaveProblem(r, undefined, ctx);
+      if (problem) throw new Error(problem);
+      await createRoutine(routinesPath, r, cliModels);
+    },
+    // Mount-scoped pushes to the shell only — never `deps.notification` / owner DMs.
+    push: (k, event) => push(k, "plan", event),
+    newId: () => randomUUID(),
+  });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({
       listDestinations: () => listDestinations(db),
       deskContinue: (body) => bots.deskContinue("discord", body),
       handover: (owner, sessionId) => liveTasks.handover(owner, sessionId),
+      planHandover: (k) => plans?.handover(k) ?? Promise.resolve(undefined),
     }),
     // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
     synced: buildSyncedChatHandlers({
