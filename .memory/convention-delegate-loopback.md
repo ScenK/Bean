@@ -18,7 +18,8 @@ push channel) to the chat's DelegateCard.
 
 Key contracts:
 - **Loopback:** on `done`, `failed` and `cancelled` (#1113) the renderer auto-sends one outcome
-  turn (deduped by settled task id) through the normal chat flow (collapsed display label), built
+  turn (deduped by settled task id) through the normal chat flow (never drawn:
+  the card already shows the state), built
   by core's `delegateOutcomeTurn()` (`prompt.ts`, #1131): `[delegate result|failed|cancelled for
   "…"]: <reason>` + the agent's final message `quoteFence`d as data + a "judge it: done / partly
   done / blocked / waiting on the user; say what was done and what was skipped" ask — never a

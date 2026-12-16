@@ -19,6 +19,7 @@ import type { ReactionEvent } from "../src/chatops/reactions.js";
 import { openDb } from "../src/db.js";
 import { MAX_DESK_TEXT } from "../src/chatops/desk.js";
 import { speakerLine } from "../src/converse.js";
+import { mapSyncedTranscript } from "../src/chatops/transcript.js";
 import { CARD_LEAD } from "../src/card-record.js";
 import { MEMORY_INTENT_PROMPT } from "../src/memory/tools.js";
 import { dbFile } from "../src/config.js";
@@ -1010,7 +1011,10 @@ test("chat-target propose_run runs on Bean's own model and replies in the same c
   expect(systems[1]).toBe(systems[0]);
   expect(systems[1]).toContain("never assume the speaker is your owner");
   expect(secondUserContent.startsWith("[alice]: ")).toBe(true);
-  expect(deps.conversations.history("c1").some((t) => t.content.startsWith("[alice]: ") && t.content.includes("SUM BODY"))).toBe(true);
+  // Stored with who ran it, but never as a line they said: the desktop's synced view leaves it out.
+  const stored = deps.conversations.history("c1").find((t) => t.content.includes("SUM BODY"))!;
+  expect(stored.content.startsWith('[Skill "summarize" run for alice]\n')).toBe(true);
+  expect(mapSyncedTranscript([stored], { kind: "dm" }, "alice")).toEqual([]);
   expect(effects.posted.some((t) => t.includes("Bean desktop app"))).toBe(false);
   expect(effects.cards).toHaveLength(0);
 });

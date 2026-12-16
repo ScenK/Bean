@@ -511,6 +511,9 @@ describe("ChatWindow agent mode", () => {
     await flush();
     expect(chatCalls().at(-1)).toMatchObject({ source: "loopback" });
     expect(root.textContent).toContain("Bean stopped following up on its own: x");
+    // The outcome turn itself isn't drawn: the card already says how the run ended.
+    expect(root.textContent).not.toContain("📦 Delegate finished");
+    expect(root.querySelector(".bean-delegate-state--done")?.textContent).toBe("Finished");
     expect(bean.liveSend).toHaveBeenCalledTimes(1);
 
     await send("/bean");

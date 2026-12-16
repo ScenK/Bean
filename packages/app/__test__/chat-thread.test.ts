@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { IMAGE_PLACEHOLDER, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
+import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
 import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
 import { canContinueLive, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import { newId, type ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -249,6 +249,19 @@ describe("restoreItems", () => {
     const user = restored.find((it) => it.kind === "user") as Extract<ChatItem, { kind: "user" }>;
     expect(user.source).toBeUndefined();
     expect(closeTranscript(restored, true)[0]).toMatchObject({ role: "user", source: undefined });
+  });
+
+  it("a run's outcome turn is still known as one after a restore; what the user sent never is", () => {
+    const card = { kind: "delegate", id: "d", taskId: "t", state: "running", tail: [], proposal: { projectPath: "/p", instruction: "fix it", composedPrompt: "go" } } as ChatItem;
+    const sprout = { kind: "sprout", id: "s", plan: { routine: "r" }, state: "running", jobId: "j" } as ChatItem;
+    const turns = [
+      ...([{ type: "done", result: "ok" }, { type: "failed", message: "x" }, { type: "cancelled" }] as const)
+        .map((e) => applyDelegateEventToItems([card], { taskId: "t", ...e }).loopback!),
+      applySproutEnd([sprout], { jobId: "j", status: "ok", text: "done" }).loopback!,
+    ].map((t, i): ChatItem => ({ kind: "user", id: `o${i}`, text: t.text, display: t.display!, source: "loopback" }));
+    expect(restoreItems(turns).map(isOutcomeTurn)).toEqual([true, true, true, true]);
+    expect(isOutcomeTurn({ kind: "user", id: "u", text: '[delegate failed for "x"] what is this?', source: "typed" })).toBe(false);
+    expect(isOutcomeTurn({ kind: "user", id: "k", text: "skill body", display: "▶ deploy", source: "skill" })).toBe(false);
   });
 
   it("a restored done delegate never loops back", () => {
