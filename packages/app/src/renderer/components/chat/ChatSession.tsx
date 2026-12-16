@@ -9,7 +9,7 @@ import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
-  agentDelta, commitTurn, cursorOf, resumableReceipt,
+  agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
@@ -1341,16 +1341,15 @@ export function ChatSession({
     setAgentEffort(resolved.effort);
   };
 
+  // Every open session runs in the chat's one project (#1453): it is locked until End all.
   const pickProject = (path: string): void => {
+    if (openLives().length > 0) return;
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
     // Even re-picking the shown project is a choice: an agent switch mustn't replace it.
     projectSetRef.current = true;
-    if (path === agentProjectRef.current) return;
+    // Sessions that ran in the old one don't auto-resume here (sendToAgent compares the recorded project).
     rememberProject(path);
-    // Every open session runs in the chat's one project: changing it ends them all. Their sessions ran
-    // in the old one, so `@agent` starts fresh here (sendToAgent compares the recorded project).
-    endAll(projects.find((p) => p.path === path)?.name ?? "scratch");
   };
   // An explicit model/effort pick asks for that model: the agent's last session (its own model) isn't reopened.
   const freshNext = (agent: LiveCli): void => {
@@ -1446,7 +1445,7 @@ export function ChatSession({
     const caught: ChatItem | undefined = framed && {
       kind: "status", id: newId(), tone: "info",
       text: recap ? `${name} doesn't know where it left off here — it got a recap of the ${res.caughtUp} most recent message${res.caughtUp === 1 ? "" : "s"}`
-        : `Caught ${name} up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"}${res.truncated ? " (older ones left out)" : ""}`,
+        : `Caught up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"} → ${name}${res.truncated ? " (trimmed to fit)" : ""}`,
       details: "lines" in framed ? framed.lines : [],
     };
     setItems((prev) => {
@@ -1796,11 +1795,10 @@ export function ChatSession({
     void resumeSession(sessionId, agent, projectPath).then((ok) => { if (!ok && modeRef.current === agent) setMode(prevMode); });
   };
 
-  // Stop / Esc Esc: end the addressed agent's running turn, keep the session. Main drops it if that
+  // Stop / Esc Esc: end that agent's running turn, keep the session. Main drops it if that
   // turn already ended (our `turns` is behind), and a false answer clears Stopping at once.
-  const interruptTurn = async (): Promise<void> => {
-    const agent = modeRef.current;
-    const l = isLiveAgent(agent) ? livesRef.current[agent] : undefined;
+  const interruptTurn = async (agent: LiveCli): Promise<void> => {
+    const l = livesRef.current[agent];
     if (!l?.sessionId || !l.busy || l.stopping) return;
     setLive(l.agent, { ...l, stopping: true });
     const ok = await window.bean.liveInterrupt(l.sessionId, mountId, l.turns).catch(() => false);
@@ -2400,14 +2398,27 @@ export function ChatSession({
   const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items);
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
   const isLive = openNow.length > 0;
-  // What Stop / Esc Esc ends: the live turn first (loopbacks and skill prompts can run a Bean turn
-  // beside it), otherwise Bean's own. A new key = a new turn, so ChatPanel disarms a leftover Esc.
-  const stopTarget: StopTarget | undefined = live?.busy
-    ? { key: `${live.key}:${live.turns}`, kind: "live", stopping: live.stopping === true }
-    : beanTurn ? { key: `bean:${beanTurn.id}`, kind: "bean", stopping: beanTurn.stopping === true } : undefined;
+  // What Stop / Esc Esc ends (stopWho): the addressee's turn, else the one agent working, else Bean's
+  // own. A new key = a new turn, so ChatPanel disarms a leftover Esc.
+  const stopping = stopWho(mode, openNow, beanTurn !== undefined);
+  const stopLive = stopping && stopping !== "bean" ? lives[stopping] : undefined;
+  const stopTarget: StopTarget | undefined = stopLive
+    ? { key: `${stopLive.key}:${stopLive.turns}`, kind: "live", agent: stopLive.agent, stopping: stopLive.stopping === true }
+    : stopping === "bean" && beanTurn ? { key: `bean:${beanTurn.id}`, kind: "bean", stopping: beanTurn.stopping === true } : undefined;
   const onStopTurn = (): void => {
-    if (stopTarget?.kind === "live") void interruptTurn();
+    if (stopTarget?.agent) void interruptTurn(stopTarget.agent);
     else if (stopTarget?.kind === "bean") stopBeanTurn();
+  };
+  // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
+  const endAgent = (agent: LiveCli): void => {
+    const focused = modeRef.current === agent;
+    endSession(agent, focused ? beanNameRef.current : undefined);
+    if (focused) setMode("bean");
+  };
+  const endEvery = (): void => {
+    const focused = isLiveAgent(modeRef.current) && livesRef.current[modeRef.current] !== undefined;
+    endAll(focused ? beanNameRef.current : undefined);
+    if (focused) setMode("bean");
   };
   useEffect(() => onLive(isLive ? threadRef.current?.id : undefined), [isLive]);
   const awaiting = hasPendingCard(items);
@@ -2719,6 +2730,8 @@ export function ChatSession({
         agentEffort={isLiveAgent(mode) ? resolveAgentSelection(runModels, mode, agentModel, agentEffort, picks[mode]?.efforts).effort : beanEffort}
         beanEfforts={beanEfforts(runModels, model)}
         openAgents={openNow.map((l) => l.agent)}
+        roster={openNow.map((l) => ({ agent: l.agent, projectPath: l.projectPath, model: l.model, effort: l.effort, busy: l.busy, continuing: l.continuing, stopping: l.stopping }))}
+        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, rejectedReceiptsRef.current)}
         live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
@@ -2729,9 +2742,11 @@ export function ChatSession({
         onPickProject={pickProject}
         onPickModel={pickModel}
         onPickEffort={pickEffort}
-        onEndAgent={() => { if (live) endSession(live.agent, beanNameRef.current); setMode("bean"); }}
+        onEndAgent={endAgent}
+        onEndAll={endEvery}
         stopTarget={stopTarget}
         onStopTurn={onStopTurn}
+        onStopAgent={(agent) => void interruptTurn(agent)}
         onConfirm={confirmProposal}
         onCancel={cancelProposal}
         onNoteSave={(id, edited, asNew, images) => void saveNote(id, edited, asNew, images)}
@@ -2771,6 +2786,7 @@ export function ChatSession({
             disabled={continueDisabled}
             title={threadRef.current?.title ?? ""}
             agent={live?.sessionId ? live.agent : undefined}
+            siblings={openNow.map((l) => l.agent)}
             count={Math.min(handoffItems(sinceSummary(items)).filter((h) => h.text.trim()).length, CARRY_ITEMS)}
             summary={items.some((it) => it.kind === "summary")}
             onContinue={continueChat}

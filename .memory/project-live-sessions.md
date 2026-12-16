@@ -347,10 +347,16 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   - Project: `""` = scratch (the host maps it via `scratchPath`); the window's last used project
     (chip pick, confirmed delegate/terminal run) — never `projects[0]`. While any session is open the
     project is **pinned** (a switch never restores another agent's remembered one; an offer starts in
-    it); a project pick ends every session. Model/effort stay per agent.
+    it); the pill's project segment is **locked** while any session is open ("End all to change
+    project", #1453 — `pickProject` refuses too). Model/effort stay per agent, locked only while that
+    agent's own session is open.
 - **Several agents in one chat (#1452)**: `@agent`/the pill only changes the addressee — siblings stay
-  open; an idle timeout or crash never changes it (no "back to Bean"). Stop/End/banner/chip are the
-  addressed agent's; close/tuck/hidden retention/`tasks().live` (an array) count every session. A send to a
+  open; an idle timeout or crash never changes it (no "back to Bean"). The pill is the addressed
+  agent's. **Roster (#1453)**: one open session = the compact `.bean-agent-banner` (shown even while
+  Bean is addressed); two or more = `.bean-agent-roster` chips (state, Stop while busy, `×` End, plus
+  End all). Stop / Esc Esc target (`stopWho`): the addressee's running turn, else the sole working
+  agent (the hint names it), else Bean's turn; several working elsewhere = no Esc target (chips stop
+  them). The `@` menu badges each agent working/open/resumable/new (`agentStates`). close/tuck/hidden retention/`tasks().live` (an array) count every session. A send to a
   CLI with no open session **auto-resumes** the newest session of that CLI the chat records
   (`resumableReceipt`: an ended one's status-row receipt, a user row's `live: {session, project}` —
   stamped on every row of a session as soon as its `session` event arrives, so it survives a reload even

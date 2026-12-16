@@ -921,6 +921,29 @@ button, input, textarea, select, a {
 }
 .bean-agent-banner-dot { color: var(--bean-orb-check-ink); }
 .bean-agent-banner-hint { color: var(--bean-text-dim); }
+/* Two or more open agents (#1453): a chip each, the addressed one outlined in the accent ink. */
+.bean-agent-roster { flex-wrap: wrap; }
+.bean-agent-roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 6px;
+  border: 1px solid var(--bean-border);
+  border-radius: 999px;
+}
+.bean-agent-roster-chip--on { border-color: var(--bean-accent-text); }
+.bean-agent-roster-end {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--bean-text-dim);
+  cursor: pointer;
+}
+.bean-agent-roster-end:hover, .bean-agent-roster-end:focus-visible { color: var(--bean-text); }
+/* Who a user message went to (#1453): the bubble's own ink, set small above the text. */
+.bean-bubble-to { display: block; font-size: 11px; font-weight: 600; margin-bottom: 2px; }
 /* Overlays the transcript just above the composer instead of pushing it up. */
 .bean-slash-menu {
   position: absolute;

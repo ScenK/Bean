@@ -48,6 +48,37 @@ export function chatHeader(p: {
   };
 }
 
+/** An agent's open session, as the roster and Stop see it. */
+export interface OpenAgent { agent: LiveCli; busy: boolean }
+
+/** Who Stop / Esc Esc ends (#1453): the addressee while its turn runs (Bean's own turn when Bean is
+ * addressed), else the one agent working, else Bean's turn. Several agents working elsewhere = none of
+ * them — each roster chip has its own Stop. */
+export function stopWho(mode: AgentId, open: readonly OpenAgent[], beanBusy: boolean): AgentId | undefined {
+  const busy = open.filter((l) => l.busy).map((l) => l.agent);
+  if (mode === "bean" ? beanBusy : busy.includes(mode)) return mode;
+  if (busy.length === 1) return busy[0];
+  return beanBusy ? "bean" : undefined;
+}
+
+/** An agent's badge in the `@` menu (#1453): its turn running, its session open, a recorded session
+ * `@agent` would reopen, or a fresh start. */
+export type AgentState = "working" | "open" | "resumable" | "new";
+export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], rejected: ReadonlySet<string>): Partial<Record<LiveCli, AgentState>> {
+  return Object.fromEntries(agents.map((a) => {
+    const l = open.find((o) => o.agent === a);
+    return [a, l ? (l.busy ? "working" : "open") : resumableReceipt(items, a, rejected) ? "resumable" : "new"];
+  }));
+}
+
+/** `<A> is also working in this project` (#1453): the agents other than the addressee whose turn runs
+ * now — every open session shares the chat's one project. */
+export function alsoWorking(mode: AgentId, open: readonly OpenAgent[]): string | undefined {
+  const names = open.filter((l) => l.busy && l.agent !== mode).map((l) => AGENT_NAMES[l.agent]);
+  if (!isLiveAgent(mode) || !names.length) return undefined;
+  return `${names.join(" and ")} ${names.length === 1 ? "is" : "are"} also working in this project.`;
+}
+
 /** The engine a hand-off offer starts: Claude Code when it's enabled, else the first enabled live agent. */
 export function offerAgent(enabled: readonly CliName[]): LiveCli | undefined {
   return enabled.includes("claude") ? "claude" : LIVE_AGENTS.find((a) => enabled.includes(a));
