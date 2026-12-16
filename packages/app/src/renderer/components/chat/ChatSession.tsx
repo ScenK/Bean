@@ -1604,9 +1604,9 @@ export function ChatSession({
   const onLiveEvent = (e: LiveEvent): void => {
     const l = liveRef.current;
     // A fresh start claims only its own `started` (requestId = its key), never an older same-agent one
-    // (a remote core's replay); a Continue live sends no requestId, and its `started` is a lazy one.
-    if (e.type === "started" && l && !l.sessionId && l.agent === e.agent
-      && (l.continuing ? e.waiting === true && e.requestId === undefined : e.requestId === l.key)) {
+    // (a remote core's replay). A Continue live binds only from its own liveResume reply (sends queue
+    // until then): its `started` carries no requestId to tell it from an older resume's.
+    if (e.type === "started" && l && !l.sessionId && !l.continuing && l.agent === e.agent && e.requestId === l.key) {
       knownSessionsRef.current.add(e.sessionId);
       setLive({ ...l, sessionId: e.sessionId });
     }

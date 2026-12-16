@@ -203,9 +203,10 @@ interface Session {
   clientId: ClientId;
   mountId: string;
   agent: LiveCli;
-  /** The authorized path it spawns in (exactly as projectAllowed matched it). */
+  /** The authorized path as projectAllowed matched it — what records, events and receipts carry. */
   projectPath: string;
-  /** canonicalPath(projectPath), set at admission before any await: the chat's pin while this session is open. */
+  /** canonicalPath(projectPath), set at admission before any await: the chat's pin while this session
+   * is open, and the directory every turn spawns in. */
   pin: string;
   seq: number;
   /** Catch-up items not yet sent — staged by a resume, merged by sends, framed (core buildDelta) into
@@ -326,7 +327,9 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     try {
       s.handle = engine(
         {
-          cli: agent, projectPath, prompt,
+          // The directory the pin resolved at admission, not the path again: a symlink retargeted since
+          // can't move a later turn (per-turn CLIs spawn every turn) into another project.
+          cli: agent, projectPath: s.pin, prompt,
           ...(wire.model ? { model: wire.model } : {}),
           ...(wire.effort ? { effort: wire.effort } : {}),
           ...(s.resumeId ? { resume: s.resumeId } : {}),

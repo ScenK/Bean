@@ -356,7 +356,8 @@ describe("createLiveTasks resume (Continue live)", () => {
     const r = resumable();
     const h = harness({ findResumable: r.find });
     expect(h.live.resume(A, "sess-1")).toEqual({ sessionId: "s1", agent: "claude", projectPath: r.proj });
-    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: r.proj, prompt: "", resume: "sess-1", fileLinks: true });
+    // Spawned in the resolved directory (tmpdir is a symlink on macOS); reported as recorded.
+    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: realpathSync(r.proj), prompt: "", resume: "sess-1", fileLinks: true });
     expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: r.proj, handedOver: 0, waiting: true });
   });
 
@@ -367,7 +368,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const find = (id: string) => findDelegateRun(file, id, undefined, "desktop");
     const offered = harness({ findResumable: find, modelOffered: (cli, m) => cli === "claude" && m === "opus" });
     expect(offered.live.resume(A, "sess-m")).toMatchObject({ model: "opus" }); // the chat header names it
-    expect(offered.reqs[0]).toEqual({ cli: "claude", projectPath: proj, prompt: "", model: "opus", resume: "sess-m", fileLinks: true });
+    expect(offered.reqs[0]).toEqual({ cli: "claude", projectPath: realpathSync(proj), prompt: "", model: "opus", resume: "sess-m", fileLinks: true });
     const dropped = harness({ findResumable: find, modelOffered: () => false });
     expect(dropped.live.resume(A, "sess-m")).not.toHaveProperty("model");
     expect(dropped.reqs[0]).not.toHaveProperty("model");
@@ -871,9 +872,25 @@ describe("review round 1 (#1451)", () => {
       findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: `${proj}/` } }) as ResumableRun,
     });
     await h.live.start(A, { agent: "claude", projectPath: proj, ask: "a" });
-    expect(h.live.resume(A, id)).toMatchObject({ projectPath: `${proj}/` }); // same directory
-    expect(h.reqs[1]).toMatchObject({ projectPath: `${proj}/` }); // spawns in the authorized path as given
+    expect(h.live.resume(A, id)).toMatchObject({ projectPath: `${proj}/` }); // same directory, reported as recorded
+    expect(h.reqs[1]).toMatchObject({ projectPath: proj }); // spawns in the resolved directory
     expect(await h.live.start(A, { agent: "opencode", projectPath: link, ask: "b" })).toEqual({ error: expect.stringMatching(/another project/) });
+  });
+
+  it("a symlink retargeted after admission can't move the session's turns into another project", async () => {
+    const { symlinkSync, mkdirSync, unlinkSync } = await import("node:fs");
+    const root = realpathSync(tmp());
+    const [a, b, link] = [join(root, "a"), join(root, "b"), join(root, "link")];
+    mkdirSync(a);
+    mkdirSync(b);
+    symlinkSync(a, link);
+    const h = harness({ allowed: async (p) => p === link });
+    expect(await h.live.start(A, { agent: "codex", projectPath: link, ask: "go" })).toMatchObject({ sessionId: "s1" });
+    unlinkSync(link);
+    symlinkSync(b, link);
+    // Per-turn CLIs spawn each turn in req.projectPath: the directory resolved at admission.
+    expect(h.reqs[0]!.projectPath).toBe(a);
+    expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: link });
   });
 
   it("refuses a hand-over while a sibling session is still starting", async () => {

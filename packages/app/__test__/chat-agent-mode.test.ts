@@ -1754,6 +1754,29 @@ describe("ChatWindow agent mode", () => {
     await act(async () => { finish({ sessionId: "s1", handedOver: 0 }); });
   });
 
+  it("#1451: a Continue live binds only from its own liveResume reply, never an older resume's `started`", async () => {
+    let finish!: (v: { sessionId: string; agent: "claude"; projectPath: string }) => void;
+    bean.liveResume = vi.fn(() => new Promise((r) => { finish = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+    await send("hi bean");
+    await click("Delegate");
+    const receipt = { label: "l", command: "c", sessionId: "sess-1", agent: "claude" as const };
+    await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "ok", receipt } satisfies DelegateEvent); });
+    await flush();
+    await click("Continue live");
+    expect(bean.liveResume).toHaveBeenCalledTimes(1);
+    // An older resume's lazy `started` lands first: it must not claim this one.
+    await act(async () => { listeners.onLiveEvent!({ sessionId: "old", agent: "claude", seq: 1, type: "started", projectPath: "/p", handedOver: 0, waiting: true }); });
+    await flush();
+    await send("what changed?");
+    expect(bean.liveSend).not.toHaveBeenCalled(); // queued until the reply
+    await act(async () => { finish({ sessionId: "s9", agent: "claude", projectPath: "/p" }); });
+    await flush();
+    expect(bean.liveSend).toHaveBeenCalledWith("s9", "what changed?", expect.any(String));
+  });
+
   it("#746: a switched-to session's consume clears its row; the old session's late events don't", async () => {
     bean.availableClis!.mockResolvedValue(["claude", "codex"]);
     await act(async () => { render(h(ChatWindow, {}), root); });
