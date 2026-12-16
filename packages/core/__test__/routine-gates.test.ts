@@ -386,6 +386,8 @@ describe("routed runs", () => {
       expect(stuck.record.steps[0]).toMatchObject({ id: "triage", ok: true, verdict: "NO MATCH" });
       expect(stuck.record.steps[0]).not.toHaveProperty("chose");
       expect(attempts[0]).toMatchObject({ ok: true, verdict: "NO MATCH" });
+      // The line that matched nothing stays in the summary the gate card shows (even when it's all the step said).
+      expect(stuck.record.steps[0]!.summary).toBe(said);
       expect(stuck.digest).toContain(`Needs attention: no path matched at triage (said: '${said.split("\n").at(-1)}')`);
     }
   });

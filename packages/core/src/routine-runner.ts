@@ -602,8 +602,8 @@ async function runSteps(
     const verdict = step.route ? chose ?? (ok && step.route.otherwise === undefined ? NO_MATCH : undefined) : exitCode !== undefined ? (exitCode === 0 ? "PASS" : "FAIL")
       : step.gate ? (ok ? gateVerdict(output) : undefined) : parseVerdict(output);
     // The ROUTE line drives the walk, not the report: strip it for the digest/summary;
-    // recordAttempt keeps the raw output.
-    const reported = !step.route || !ok ? output
+    // recordAttempt keeps the raw output. An unmatched one stays — it's what stopped the run.
+    const reported = !step.route || !ok || verdict === NO_MATCH ? output
       : exitCode !== undefined ? commandOutput(dropRouteLine(said), exitCode) : dropRouteLine(output);
     // Image paths join only the report, after the verdict/route were read from the raw output.
     const shown = ran.images?.length ? appendBlock(reported, imageBlock(ran.images)) : reported;
