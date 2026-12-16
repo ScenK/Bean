@@ -132,7 +132,7 @@ function RemoteCoreUpdate({ status }: { status: Extract<CoreStatus, { kind: "rem
       {p.phase === "gone" && (
         <>
           <div class="bean-about-update-error">Core didn't come back after updating.</div>
-          {status.cli ? <div class="bean-cores-status">Roll it back from a terminal: {command(`${status.cli} bean-core rollback`)}</div> : null}
+          {status.cli ? <div class="bean-cores-status">Roll it back from a terminal: {command(`${status.cli} rollback`)}</div> : null}
         </>
       )}
       {p.phase === "error" && (

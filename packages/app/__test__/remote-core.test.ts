@@ -226,14 +226,14 @@ describe("remote core over the attach bridge (#811)", () => {
         spawned++;
         return { stdin: new PassThrough(), stdout, stderr: new PassThrough(), on: () => {}, kill: () => {} } as unknown as SshChild;
       },
-      shellId: SHELL_A, setupCommand: "x", cli: "ssh me@box", onPush: () => {}, onStatus: () => {}, retryMs: [1],
+      shellId: SHELL_A, setupCommand: "x", cli: "ssh me@box /usr/local/bin/bean-core", onPush: () => {}, onStatus: () => {}, retryMs: [1],
     });
     core.connect();
     stdout.write(encodeFrame({ type: "error", handshake: { contract: 999, core: "9", platform: "linux", capabilities: [] }, message: "mismatch" })!);
     await new Promise((r) => setTimeout(r, 20));
     // The recovery (#838): the box's own update needs no attach.
     expect(core.status()).toMatchObject({
-      state: "mismatch", message: expect.stringContaining("v999"), command: "ssh me@box bean-core update --yes", cli: "ssh me@box",
+      state: "mismatch", message: expect.stringContaining("v999"), command: "ssh me@box /usr/local/bin/bean-core update --yes", cli: "ssh me@box /usr/local/bin/bean-core",
     });
     expect(spawned).toBe(1);
   });

@@ -59,7 +59,7 @@ It checks Node (missing or older than 24: it prints how to install it and change
 - copies the release to `~/.local/share/bean-core/versions/<ver>/` and points `current` at it
   (the version it replaces becomes `previous`);
 - writes `/usr/local/bin/bean-core` (sudo), a wrapper with absolute paths, because a
-  non-interactive SSH session's `PATH` is minimal and `bean-core attach` must still resolve;
+  non-interactive SSH session's `PATH` is minimal: the shell runs this wrapper by its full path;
 - writes `~/.bean/config.json` as `{ "openaiApiKey": "" }` (0600) if there is none, so the
   service boots; paste the key in the shell's Settings;
 - installs and starts the service with the system time zone as `TZ`:
@@ -174,7 +174,7 @@ It opens no TCP port. A desktop app on another machine reaches it through SSH, w
 to that socket:
 
 ```bash
-ssh <user@host> bean-core attach                         # native (bean-core on the remote PATH)
+ssh <user@host> /usr/local/bin/bean-core attach          # native (the installer's wrapper)
 ssh <user@host> docker exec -i bean bean-core attach     # container named bean
 ```
 
@@ -193,7 +193,8 @@ ssh <user@host> docker exec -i bean bean-core attach     # container named bean
 - **Windows:** the built-in OpenSSH client (Settings → System → Optional features → OpenSSH
   Client). In PowerShell, `ssh-keygen -t ed25519`, then
   `type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh <user@host> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"`.
-- Check: `ssh <user@host> command -v bean-core` prints a path with no password prompt. Bean runs
+- Check: `ssh <user@host> /usr/local/bin/bean-core --version` prints the version with no password
+  prompt (by full path: on macOS a non-interactive SSH command's `PATH` has no `/usr/local/bin`). Bean runs
   SSH with `BatchMode=yes` and `StrictHostKeyChecking=yes`, so an unknown host key or a missing
   key fails instead of prompting.
 
