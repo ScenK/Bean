@@ -113,13 +113,20 @@ describe("Continue in Discord", () => {
     expect(button().disabled).toBe(false);
 
     await click(button());
-    await click([...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord"));
+    const go = (): Element | undefined => [...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord");
+    // Claude's queued turn starts while the picker is open: submitting rechecks and refuses.
+    await ev({ sessionId: "s1", agent: "claude", type: "turn-start" });
+    await click(go());
+    expect(bean.deskContinue).not.toHaveBeenCalled();
+    await ev({ sessionId: "s1", agent: "claude", type: "turn", result: "fixed again" });
+    if (!go()) await click(button());
+    await click(go());
     expect(bean.deskContinue!.mock.calls[0]![0]).toMatchObject({ sessionId: "s2", lastAsk: "review it", lastFinal: "lgtm" });
     await act(async () => { ack({ ok: true, threadId: "th-1" }); });
     await flush();
     // The host stopped the moved session; the sibling ends here, cleanly.
     expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s1"]);
-    expect(root.textContent).toContain("Claude Code ended (1 turn)");
+    expect(root.textContent).toContain("Claude Code ended (2 turns)");
   });
 
   it("expirePending leaves finished cards and receipts alone", () => {

@@ -76,7 +76,10 @@ export type ChatItem =
   // items have none. `marker` = the core's gap line this turn went to Bean under, kept so its history
   // turn reads the same once it is history. `quote` = the earlier message this turn replies to.
   // `to` (#1450) = the live agent it was addressed to (absent = Bean): attribution in Bean's history and handoffs.
-  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote; to?: AgentId }
+  // `live` (#1452) = the CLI session (receipt id) it went to and the project that session ran in — set once
+  // the session reported its id, so a reload can reopen it and a project change can tell it apart.
+  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote; to?: AgentId;
+      live?: { session: string; project: string } }
   // Same `display`/`text` split as above, in the other direction: an interrupted-run notice
   // needs its full instruction in `text` so a later "retry" has context (it drives history the
   // same as any other reply), but shows a short `display` instead of dumping that wall of text.

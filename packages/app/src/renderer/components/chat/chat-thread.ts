@@ -73,7 +73,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "working":
       return undefined;
     case "user": {
-      const { images, pdf, pending: _p, at, marker, quote, to, ...rest } = it;
+      const { images, pdf, pending: _p, at, marker, quote, to, live, ...rest } = it;
       const text = withPlaceholder(it.text, !!images?.length);
       const q = validQuote(quote);
       return {
@@ -81,6 +81,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
         ...(it.display !== undefined ? { display: cap(it.display) } : {}),
         ...(typeof marker === "string" && marker.length <= 100 ? { marker } : {}),
         ...(to === "claude" || to === "codex" || to === "opencode" || to === "agy" ? { to } : {}),
+        ...(live && isItemId(live.session) && live.session && typeof live.project === "string" && live.project.length <= 4096
+          ? { live: { session: live.session, project: live.project } } : {}),
       };
     }
     case "reply": {

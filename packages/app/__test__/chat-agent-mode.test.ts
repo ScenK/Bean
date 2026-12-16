@@ -1922,6 +1922,8 @@ describe("ChatWindow agent mode", () => {
       expect(root.textContent).toContain("@claude picks it up again");
       await send("more");
       expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      // A per-turn CLI reports pickup before it finds the id refused: the row still goes.
+      await ev({ sessionId: "s2", type: "consumed", count: 1 });
       await ev({ sessionId: "s2", type: "ended", reason: "failed", error: "Couldn't reopen that session (expired or removed on the host). Nothing was sent." });
       expect(root.textContent).toContain("Nothing was sent. Send it again to start a fresh Claude Code session.");
       expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("more");
@@ -1985,6 +1987,45 @@ describe("ChatWindow agent mode", () => {
       expect(root.textContent).toContain("Claude Code in p");
       await click("Start");
       expect(bean.liveStart!.mock.calls.map((c) => c[0].projectPath)).toEqual(["/p", "/p"]);
+    });
+
+    it("a project pick holds across addressee switches: two agents ended in P both start fresh in Q, said so", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
+      bean.getModelMemory = vi.fn(async (k: string) => (k.startsWith("desktop:live:project:") ? "/p" : undefined));
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s9", agent: "claude", projectPath: "/p" }));
+      bean.liveStart!.mockResolvedValueOnce({ sessionId: "s1", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 })
+        .mockResolvedValueOnce({ sessionId: "s3", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s4", handedOver: 0 });
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await ev({ sessionId: "s1", type: "session", receipt: { sessionId: "cl-p", agent: "claude", label: "l" } });
+      await send("@codex go");
+      await ev({ sessionId: "s2", agent: "codex", type: "session", receipt: { sessionId: "cx-p", agent: "codex", label: "l" } });
+      await act(async () => { (root.querySelector(".bean-agent-seg--project") as HTMLButtonElement).click(); });
+      await flush();
+      await click("q");
+      await ev({ sessionId: "s1", type: "ended", reason: "stopped" });
+      await ev({ sessionId: "s2", agent: "codex", type: "ended", reason: "stopped" });
+      await send("@claude on q");
+      await send("@codex on q too");
+      expect(bean.liveResume).not.toHaveBeenCalled();
+      expect(bean.liveStart!.mock.calls.map((c) => c[0].projectPath)).toEqual(["/p", "/p", "/q", "/q"]);
+      expect(root.textContent).toContain("Codex's last session here ran in p — starting a fresh one in q.");
+    });
+
+    it("a session's id is saved on its messages as soon as it arrives — a failed first turn still reopens after a reload", async () => {
+      bean.chatThreadSave = vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: "" }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await live({ type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+      await picked();
+      await live({ type: "turn", result: "", failed: "boom" });
+      await vi.waitFor(() => {
+        const items = bean.chatThreadSave!.mock.calls.at(-1)?.[0].items as ChatItem[] | undefined;
+        expect(items?.find((it) => it.kind === "user" && it.text === "go")).toMatchObject({ live: { session: "sess-a" } });
+      }, { timeout: 3000 });
     });
 
     it("a start the host refuses (LIVE_CAP_REACHED) keeps the draft and sends nothing", async () => {

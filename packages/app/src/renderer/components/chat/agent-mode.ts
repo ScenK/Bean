@@ -122,25 +122,26 @@ export function canContinueLive(item: ChatItem, enabled: readonly CliName[], ope
   return !!receipt?.sessionId && !!receipt.agent && enabled.includes(receipt.agent) && !open.includes(receipt.agent);
 }
 
-/** Where a live session of `agent` is recorded in the chat: an ended one's status-row receipt, or the
- * session a completed reply's cursor belongs to (an open session's, saved before a reload). */
+/** Where a live session of `agent` is recorded in the chat: an ended one's status-row receipt, a
+ * message the session confirmed (`live`, saved as soon as its id arrived — success or not), or the
+ * session a completed reply's cursor belongs to. */
 const sessionOf = (it: ChatItem, agent: LiveCli): string | undefined =>
   it.kind === "status" && it.receipt?.agent === agent ? it.receipt.sessionId
+  : it.kind === "user" && it.to === agent ? it.live?.session
   : it.kind === "reply" && it.agent === agent ? it.cursor?.session : undefined;
 
-/** Every live session recorded in the chat — what a project change takes out of auto-resume. */
-export const chatSessions = (items: readonly ChatItem[]): string[] =>
-  items.flatMap((it) => LIVE_AGENTS.flatMap((a) => sessionOf(it, a) ?? []));
-
 /** The session `@agent` picks up again (#1452): the newest live session of that CLI recorded in this
- * chat (an ended one's receipt, or the one its latest completed turn ran in), unless refused
- * (`rejected`: the user then gets a fresh start — never an older one). Delegate receipts never
- * auto-resume. `exiting` = its child is still stopping. Undefined = start fresh. */
-export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rejected: ReadonlySet<string>): { sessionId: string; exiting: boolean } | undefined {
+ * chat, unless refused (`rejected`: the user then gets a fresh start — never an older one). Delegate
+ * receipts never auto-resume. `exiting` = its child is still stopping; `project` = where it ran, when
+ * a message it confirmed says (the caller starts fresh if the chat is on another one). Undefined = start fresh. */
+export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rejected: ReadonlySet<string>):
+  { sessionId: string; exiting: boolean; project?: string } | undefined {
   const at = items.findLastIndex((it) => sessionOf(it, agent) !== undefined);
   const it = items[at];
   const sessionId = it && sessionOf(it, agent);
-  return sessionId && !rejected.has(sessionId) ? { sessionId, exiting: it.kind === "status" && it.exiting !== undefined } : undefined;
+  if (!sessionId || rejected.has(sessionId)) return undefined;
+  const project = items.find((x): x is Extract<ChatItem, { kind: "user" }> => x.kind === "user" && x.live?.session === sessionId)?.live?.project;
+  return { sessionId, exiting: it.kind === "status" && it.exiting !== undefined, ...(project !== undefined ? { project } : {}) };
 }
 
 // Catch-up cursors (#1452). A chat message an agent is caught up on: a completed handoff item that isn't

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
-import { agentDelta, chatSessions, commitTurn, cursorOf, keyedTurns, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
+import { agentDelta, commitTurn, cursorOf, keyedTurns, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
 import { boundLive, normalizeForSave, restoreItems, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
@@ -89,9 +89,12 @@ describe("catch-up cursors (#1452)", () => {
     items = commitTurn(items, "b2", "codex", ["5"], "cx-B");
     // Reopening A: B's turn never moved A's cursor, so A still gets what it missed.
     expect(agentDelta(items, "codex", cursorOf(items, "codex", "cx-A"), new Set()).items.map((h) => h.text)).toEqual(["later"]);
-    // A saved cursor names the session to reopen after a reload, and a project change takes them all out.
+    // A saved cursor names the session to reopen after a reload.
     expect(resumableReceipt(items, "codex", new Set())).toEqual({ sessionId: "cx-B", exiting: false });
-    expect(chatSessions(items)).toEqual(["cx-A", "cx-B"]);
+    // A message the session confirmed records it (and its project) even when no turn completed.
+    const confirmed: ChatItem[] = [...items, { kind: "user", id: "8", text: "go", to: "codex", live: { session: "cx-C", project: "/q" } }];
+    expect(resumableReceipt(confirmed, "codex", new Set())).toEqual({ sessionId: "cx-C", exiting: false, project: "/q" });
+    expect(restoreItems(normalizeForSave(confirmed)).at(-1)).toMatchObject({ live: { session: "cx-C", project: "/q" } });
   });
 
   it("the agent to auto-resume: its newest ended session's receipt, never a refused one's older sibling, never another CLI's", () => {

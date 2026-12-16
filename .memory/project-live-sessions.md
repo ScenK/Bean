@@ -352,16 +352,21 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   open; an idle timeout or crash never changes it (no "back to Bean"). Stop/End/banner/chip are the
   addressed agent's; close/tuck/hidden retention/`tasks().live` (an array) count every session. A send to a
   CLI with no open session **auto-resumes** the newest session of that CLI the chat records
-  (`resumableReceipt`: an ended one's status-row receipt, or a completed reply's `cursor.session` — so an
-  open session survives a reload; never a delegate card's receipt — that's Continue live only; still
-  `exiting` = "still stopping", draft kept), else starts fresh with the handoff. A refused resume (reply
-  error, or `RESUME_REJECTED` on the first send's `ended`) says so, removes the unread rows (no handoff may
-  quote them), hands text + quote back, and marks that receipt rejected so the next send starts fresh —
-  never a silent fallback, never an older receipt. A project pick rejects every session the chat
-  records (`chatSessions`): they ran in the old project. A refused start (`LIVE_CAP_REACHED`, pin)
-  drops the row and refills the draft. Sibling starts take the open session's project, never the chip's
-  later value; a delegate confirmed meanwhile doesn't move the chip; an offer's Start resolves its
-  project (pinned if any session is open) before ending anything.
+  (`resumableReceipt`: an ended one's status-row receipt, a user row's `live: {session, project}` —
+  stamped on every row of a session as soon as its `session` event arrives, so it survives a reload even
+  if no turn completed — or a reply's `cursor.session`; never a delegate card's receipt — that's Continue
+  live only; still `exiting` = "still stopping", draft kept), else starts fresh with the handoff. A
+  recorded project other than the chat's (mapped: unconfigured = scratch) starts fresh in the chat's
+  project with an info row — that's how a project pick (even across a reload) keeps old sessions out. An
+  explicit model/effort pick also starts fresh. A refused resume (reply error, or `RESUME_REJECTED` on the
+  first send's `ended`) says so, removes the unread rows **by id** (a per-turn CLI's `consumed` clears
+  `pending` before the refusal), hands text + quote back, and marks that receipt rejected so the next send
+  starts fresh — never a silent fallback, never an older receipt. Until a reopen is confirmed its rows stay
+  out of every shared read (`shared()`: Bean history, Home log, handoffs, deltas, Discord carry). A
+  refused start (`LIVE_CAP_REACHED`, pin) drops the row and refills the draft. The chat's project, once a
+  session ran or you picked one, no longer follows an agent switch (`projectSetRef`). Sibling starts take
+  the open session's project, never the chip's later value; a delegate confirmed meanwhile doesn't move
+  the chip; an offer's Start resolves its project (pinned if any session is open) before ending anything.
 - **Catch-up cursors (#1452)**: per CLI session, a cursor `{session, anchor, seen}` (session = the CLI
   receipt id; anchor/seen = item ids) lives on that agent's newest completed reply of that session
   (`cursorOf(items, agent, session)` — another receipt of the same CLI never reads it) — saved with the
@@ -373,10 +378,11 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (every engine reports it per send: claude's replay echo, per-turn CLIs at spawn); **only a successful
   `turn`** commits the picked-up batches (`commitTurn`), an interrupted/failed one drops them, batches
   still waiting stay for their own turn, `ended` drops all, a refused send drops its own (cursor
-  unchanged). A lost anchor, or a reopened session with no cursor of its own (never caught up here, or
-  its reply trimmed), = a disclosed recap row; the caught-up row shows `buildDelta` lines. `boundLive`
+  unchanged). A lost anchor, or a session with no cursor of its own though it should have one (reopened,
+  or turns completed and the reply trimmed), = a disclosed recap row; the caught-up row shows `buildDelta` lines. `boundLive`
   keeps rows still `pending` and Home's unacked turns.
-- Continue in Discord with several sessions: disabled until every session is idle and started; the
+- Continue in Discord with several sessions: disabled until every session is idle and started (and
+  rechecked at submission — a queued turn can start while the picker is open); the
   addressed agent's session moves (its `lastExchange` is scoped to that agent — Bean's when Bean is
   addressed); on a move the siblings `endSession` (Continue live rows), the chat goes read-only.
 - Hand-off offer (#478): desktop passes `liveSessionAvailable` per request **by sender + mount**
