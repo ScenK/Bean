@@ -11,7 +11,9 @@ unattended steps read untrusted content (#1237)), `outbox.ts`. Core: `routine-sc
 per-routine live-run count — a running cron sprout is skipped, a running watch still polls and may
 fill free maxParallel slots, a watch polls once right after each run; due sprouts start together;
 `appendRunRecord` keeps `lastRun` monotonic and attempt pruning waits for the last live sibling;
-missed-marking, **no catch-up** — deliberate) and `routine-host.ts`
+**no catch-up** — deliberate: at start a slot missed while Bean was closed, or an old `missed` flag, is
+moved to the next slot before any tick fires, then `onMissed` — desktop one Home post (`kind: "reminder"`,
+outside Pulse's cap), headless an owner DM; never flag-and-block, which stalled every later run, #1465) and `routine-host.ts`
 (`createRoutineHost` — the runner-deps/footer/digest-sink glue every host shares; the host
 injects only spawn adapters, recall set, status/notify callbacks). Chatops digests go through
 `~/.bean/outbox/*.json`, drained by the Teams/Discord bot servers at-least-once (claim renames

@@ -13,12 +13,12 @@ import {
   deleteRoutine, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
-  deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
+  deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
-  type CliModels, type CliName, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
+  type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
@@ -94,8 +94,24 @@ export function startDreamChecks(canRun: () => boolean, check: () => Promise<voi
   return () => { clearTimeout(first); clearInterval(every); };
 }
 
-export const missedNotice = (names: string[]): string =>
-  `Missed while Bean was down (not run — no catch-up): ${names.map((n) => `"${n}"`).join(", ")}. They resume at their next slot.`;
+export const missedNotice = (missed: MissedSprout[]): string =>
+  `Missed while Bean was down (not run — no catch-up): ${missed.map((m) => `"${m.name}"`).join(", ")}. They resume at their next slot.`;
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+/** The desktop's Home post for sprouts that missed a slot while Bean was closed (#1465), in Bean's
+ * words. Slot times are local; one on an earlier day than `now` carries its date. */
+export function missedHomeNotice(missed: MissedSprout[], now: Date): string {
+  const slot = (iso: string): string => {
+    const at = new Date(iso);
+    const time = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+    return at.toDateString() === now.toDateString() ? time : `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
+  };
+  const items = missed.map((m) => `**${m.name}** (${slot(m.at)})`);
+  const list = items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0];
+  return missed.length === 1
+    ? `While I was closed, 1 sprout missed its time: ${list}. I didn't run it. It'll run at its next slot. Use **Run now** in the Sprouts window to catch it up.`
+    : `While I was closed, ${missed.length} sprouts missed their time: ${list}. I didn't run them. They'll run at their next slot. Use **Run now** in the Sprouts window to catch one up.`;
+}
 
 /** The Electron-free host: the stateful registries (chat mounts and turns, delegates, live sessions,
  * status bubbles, runtime config, routine builder), the scheduler lease, the reminder loop, the
@@ -324,20 +340,25 @@ export async function createHost(deps: HostDeps) {
         void deps.notification.send({ title: `Sprout: ${routine.name}`, body: `Can't check for new items — ${error}`, meta: { open: "routines" } });
       }
     },
-    // Headless: rebase each to its next slot (still no catch-up), or the scheduler's missed guard
-    // would skip it forever.
     // A dispatch's result goes back where it was asked (#919); a desktop chat's loops back (#921).
     deliverDispatch: async (d) => {
       if (d.surface === "desktop") return deliverDesktopSprout?.(d) ?? false;
       await enqueueDispatchNotice(outboxDir(dir), { ...d, surface: d.surface });
       return true;
     },
-    ...(deps.headless ? {
-      onMissed: (names: string[]) => {
-        void deps.notification.send({ body: missedNotice(names) });
-        void routines.scheduler.clearMissed(names).catch((err: unknown) => console.error("bean: clearing missed routines failed", err));
+    // Sprouts the scheduler just moved past a slot missed while Bean was closed (no catch-up):
+    // headless DMs the owner; the desktop says so once in Home, as Bean's own words (a reminder-kind
+    // post: outside Pulse's daily cap). The scheduler runs under the lease, so only the holder posts.
+    onMissed: deps.headless
+      ? (missed) => { void deps.notification.send({ body: missedNotice(missed) }); }
+      : (missed) => {
+        try {
+          insertHomePost(db, { sprout: loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body: missedHomeNotice(missed, new Date()), kind: "reminder" });
+          homeBubble?.refresh();
+        } catch (err) {
+          console.error("bean: missed sprouts Home post failed", err);
+        }
       },
-    } : {}),
   });
   const routineScheduler = routines.scheduler;
   const SPROUTS_STANDBY = "Sprouts are paused on this Bean — another Bean process runs them for this data directory.";

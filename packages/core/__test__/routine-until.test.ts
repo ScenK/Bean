@@ -365,10 +365,7 @@ describe("expiry (scheduler)", () => {
   it("a restored cron sprout drops a stale missed flag and restarts its schedule from now (no catch-up)", async () => {
     const cron: Routine = { name: "c", enabled: true, cron: "0 9 * * *", until: "2026-12-20", steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
     const t = setup([cron]);
-    await t.deps.saveStates({ c: { lastRun: at(2026, 12, 1, 9, 0).toISOString(), history: [] } });
-    t.sched.start(); // flags it missed
-    t.sched.stop();
-    await vi.waitFor(() => expect(t.states().c?.missed).toBe(true));
+    await t.deps.saveStates({ c: { lastRun: at(2026, 12, 1, 9, 0).toISOString(), missed: true, history: [] } }); // an older version's flag
     t.setClock(at(2026, 12, 21, 9, 0));
     await t.sched.tick();
     expect(t.routine("c").enabled).toBe(false);
