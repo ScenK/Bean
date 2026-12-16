@@ -363,10 +363,10 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown) =>
     chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread));
   ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
-  ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown) => chats.liveSend(e.sender.id, mountId, sessionId, text));
+  ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta));
   ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown) => chats.liveStop(e.sender.id, mountId, sessionId));
   ipcMain.handle(IPC.liveInterrupt, (e, sessionId: unknown, mountId: unknown, turns: unknown) => chats.liveInterrupt(e.sender.id, mountId, sessionId, turns));
-  ipcMain.handle(IPC.liveResume, (e, sessionId: unknown, mountId: unknown) => chats.liveResume(e.sender.id, mountId, sessionId));
+  ipcMain.handle(IPC.liveResume, (e, sessionId: unknown, mountId: unknown, delta: unknown) => chats.liveResume(e.sender.id, mountId, sessionId, delta));
   // A chat's terminals: every call names an attached mount of the chat window, plus the tab;
   // payloads and tab ids are validated in terminal-tasks. Refused fire-and-forget calls are dropped.
   ipcMain.handle(IPC.terminalStart, (e, projectPath: unknown, cols: unknown, rows: unknown, mountId: unknown, tabId: unknown) => {

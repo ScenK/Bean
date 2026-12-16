@@ -25,7 +25,7 @@ describe("close and leave cards", () => {
   it("terminal + delegate, terminal + live: each command counts, generic wording", () => {
     expect(closeCard([{ delegates: 1, terminal: ["pnpm"] }]))
       .toEqual({ title: "Closing stops 2 tasks in 1 chat.", stop: "Stop & close" });
-    expect(closeCard([{ delegates: 0, live: "claude", terminal: ["pnpm"] }]))
+    expect(closeCard([{ delegates: 0, live: ["claude"], terminal: ["pnpm"] }]))
       .toEqual({ title: "Closing stops 2 tasks in 1 chat.", stop: "Stop & close" });
     expect(closeCard([{ delegates: 1, terminal: ["npm", "vim"] }]).title).toBe("Closing stops 3 tasks in 1 chat.");
   });
@@ -33,8 +33,8 @@ describe("close and leave cards", () => {
   it("several chats: every command counts with delegates and live sessions", () => {
     expect(closeCard([{ delegates: 0, terminal: ["pnpm"] }, { delegates: 0, terminal: ["vite"] }]).title).toBe("Closing stops 2 tasks in 2 chats.");
     expect(closeCard([{ delegates: 0, terminal: ["npm", "vim"] }, { delegates: 0, terminal: ["vite"] }]).title).toBe("Closing stops 3 tasks in 2 chats.");
-    expect(closeCard([{ delegates: 0, terminal: ["npm", "vim", "top"] }, { delegates: 0, live: "codex" }]).title).toBe("Closing stops 4 tasks in 2 chats.");
-    expect(closeCard([{ delegates: 2, terminal: ["pnpm"] }, { delegates: 0, live: "codex" }]).title).toBe("Closing stops 4 tasks in 2 chats.");
+    expect(closeCard([{ delegates: 0, terminal: ["npm", "vim", "top"] }, { delegates: 0, live: ["codex"] }]).title).toBe("Closing stops 4 tasks in 2 chats.");
+    expect(closeCard([{ delegates: 2, terminal: ["pnpm"] }, { delegates: 0, live: ["codex"] }]).title).toBe("Closing stops 4 tasks in 2 chats.");
   });
 
   it("queued messages alone (#1435): says they'd be dropped; with other work they count as tasks", () => {
@@ -45,7 +45,7 @@ describe("close and leave cards", () => {
 
   it("without a terminal the existing wording holds", () => {
     expect(closeCard([{ delegates: 1 }]).title).toBe("A delegated task is still running — closing will stop it.");
-    expect(closeCard([{ delegates: 0, live: "claude" }]).stop).toBe("End Claude Code session & close");
+    expect(closeCard([{ delegates: 0, live: ["claude"] }]).stop).toBe("End Claude Code session & close");
   });
 
   it("leave card: one, two, three-plus commands, with and without a task", () => {
@@ -54,7 +54,7 @@ describe("close and leave cards", () => {
     expect(leaveTitle({ delegates: 0, terminal: ["npm", "vim"] })).toBe("Leaving discards this chat and stops npm and vim in its terminals.");
     expect(leaveTitle({ delegates: 0, terminal: ["npm", "vim", "top"] })).toBe("Leaving discards this chat and stops npm, vim + 1 more in its terminals.");
     expect(leaveTitle({ delegates: 1 })).toBe("Leaving discards this chat and stops its task.");
-    expect(leaveTitle({ delegates: 0, live: "claude", terminal: ["pnpm"] })).toBe("Leaving discards this chat and stops its task and pnpm in its terminal.");
+    expect(leaveTitle({ delegates: 0, live: ["claude"], terminal: ["pnpm"] })).toBe("Leaving discards this chat and stops its task and pnpm in its terminal.");
     expect(leaveTitle({ delegates: 1, terminal: ["npm", "vim"] })).toBe("Leaving discards this chat and stops its task and npm and vim in its terminals.");
     expect(leaveTitle({ delegates: 0 })).toBeUndefined();
   });

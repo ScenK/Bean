@@ -4,7 +4,7 @@ import type { HandoffItem, LiveEvent } from "@bean/host";
 import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { agentQuoted, quoteBlock } from "./quote.js";
-import { newId, type AgentId, type ChatItem } from "../../shared/chat-types.js";
+import { newId, type AgentCursor, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
@@ -46,6 +46,40 @@ export function chatHeader(p: {
     ...(live.model ? { model: live.model } : {}),
     ...(live.effort ? { effort: live.effort } : {}),
   };
+}
+
+/** An agent's open session, as the roster and Stop see it. */
+export interface OpenAgent { agent: LiveCli; busy: boolean }
+
+/** Who Stop / Esc Esc ends (#1453): the addressee while its turn runs (Bean's own turn when Bean is
+ * addressed), else the one agent working, else Bean's turn. Several agents working elsewhere = none of
+ * them — each roster chip has its own Stop. */
+export function stopWho(mode: AgentId, open: readonly OpenAgent[], beanBusy: boolean): AgentId | undefined {
+  const busy = open.filter((l) => l.busy).map((l) => l.agent);
+  if (mode === "bean" ? beanBusy : busy.includes(mode)) return mode;
+  if (busy.length === 1) return busy[0];
+  return beanBusy ? "bean" : undefined;
+}
+
+/** An agent's badge in the `@` menu (#1453): its turn running, its session open, a recorded session
+ * `@agent` would reopen, or a fresh start. `here` = the chat's project (chat terms, "" = scratch): a
+ * session recorded elsewhere — or with no project, in a scratch chat — starts fresh (sendToAgent). */
+export type AgentState = "working" | "open" | "resumable" | "new";
+export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], rejected: ReadonlySet<string>, here: string): Partial<Record<LiveCli, AgentState>> {
+  return Object.fromEntries(agents.map((a) => {
+    const l = open.find((o) => o.agent === a);
+    const found = l ? undefined : resumableReceipt(items, a, rejected);
+    const resumes = !!found && (found.project === undefined ? here !== "" : found.project === here);
+    return [a, l ? (l.busy ? "working" : "open") : resumes ? "resumable" : "new"];
+  }));
+}
+
+/** `<A> is also working in this project` (#1453): the agents other than the addressee whose turn runs
+ * now — every open session shares the chat's one project. */
+export function alsoWorking(mode: AgentId, open: readonly OpenAgent[]): string | undefined {
+  const names = open.filter((l) => l.busy && l.agent !== mode).map((l) => AGENT_NAMES[l.agent]);
+  if (!isLiveAgent(mode) || !names.length) return undefined;
+  return `${names.join(" and ")} ${names.length === 1 ? "is" : "are"} also working in this project.`;
 }
 
 /** The engine a hand-off offer starts: Claude Code when it's enabled, else the first enabled live agent. */
@@ -116,10 +150,82 @@ export function offerLaunch(
 
 /** Whether a delegate card or an ended live session's status row offers Continue live: its receipt
  * carries a live session id (main set it only for a live CLI's id shape), that CLI is enabled, and
- * the window has no live session. A row whose child is still `exiting` shows it disabled. */
-export function canContinueLive(item: ChatItem, enabled: readonly CliName[], liveInWindow: boolean): boolean {
+ * the chat has no open session of that CLI (`open`, #1452). A row whose child is still `exiting` shows it disabled. */
+export function canContinueLive(item: ChatItem, enabled: readonly CliName[], open: readonly LiveCli[]): boolean {
   const receipt = item.kind === "delegate" || item.kind === "status" ? item.receipt : undefined;
-  return !liveInWindow && !!receipt?.sessionId && !!receipt.agent && enabled.includes(receipt.agent);
+  return !!receipt?.sessionId && !!receipt.agent && enabled.includes(receipt.agent) && !open.includes(receipt.agent);
+}
+
+/** Where a live session of `agent` is recorded in the chat: an ended one's status-row receipt, a
+ * message the session confirmed (`live`, saved as soon as its id arrived — success or not), or the
+ * session a completed reply's cursor belongs to. */
+const sessionOf = (it: ChatItem, agent: LiveCli): string | undefined =>
+  it.kind === "status" && it.receipt?.agent === agent ? it.receipt.sessionId
+  : it.kind === "user" && it.to === agent ? it.live?.session
+  : it.kind === "reply" && it.agent === agent ? it.cursor?.session : undefined;
+
+/** The session `@agent` picks up again (#1452): the newest live session of that CLI recorded in this
+ * chat, unless refused (`rejected`: the user then gets a fresh start — never an older one). Delegate
+ * receipts never auto-resume. `exiting` = its child is still stopping; `project` = where it ran, when
+ * a message it confirmed says (the caller starts fresh if the chat is on another one). Undefined = start fresh. */
+export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rejected: ReadonlySet<string>):
+  { sessionId: string; exiting: boolean; project?: string } | undefined {
+  const at = items.findLastIndex((it) => sessionOf(it, agent) !== undefined);
+  const it = items[at];
+  const sessionId = it && sessionOf(it, agent);
+  if (!sessionId || rejected.has(sessionId)) return undefined;
+  const project = items.find((x): x is Extract<ChatItem, { kind: "user" }> => x.kind === "user" && x.live?.session === sessionId)?.live?.project;
+  return { sessionId, exiting: it.kind === "status" && it.exiting !== undefined, ...(project !== undefined ? { project } : {}) };
+}
+
+// Catch-up cursors (#1452). A chat message an agent is caught up on: a completed handoff item that isn't
+// its own (a message to it, its reply). Home posts, owner-DM rows, summaries, cards and status rows never are.
+const deltaCandidate = (it: ChatItem, agent: LiveCli): boolean =>
+  it.kind === "user" ? it.to !== agent : it.kind === "reply" && !it.streaming && it.agent !== agent;
+// Another speaker's bubble still streaming: it completes in place later, so a cursor can't pass it.
+const stillComing = (it: ChatItem, agent: LiveCli): boolean => it.kind === "reply" && it.streaming === true && it.agent !== agent;
+
+/** A session's cursor: the one on its agent's newest reply that belongs to that CLI session — another
+ * session of the same CLI (a different receipt) never stands in for it. */
+export const cursorOf = (items: readonly ChatItem[], agent: LiveCli, session: string | undefined): AgentCursor | undefined =>
+  items.findLast((it): it is Extract<ChatItem, { kind: "reply" }> => it.kind === "reply" && it.agent === agent && it.cursor !== undefined && it.cursor.session === session)?.cursor;
+
+/** What `agent` hasn't been handed yet, oldest first: completed messages past its cursor's anchor not
+ * already seen, nor in flight (`skip`: sent with a turn that hasn't completed). `lost` = the anchor was
+ * trimmed or compacted away, so this is a recap from the oldest kept item (buildDelta bounds it). */
+export function agentDelta(items: readonly ChatItem[], agent: LiveCli, cursor: AgentCursor | undefined, skip: ReadonlySet<string>):
+  { ids: string[]; items: HandoffItem[]; lost: boolean } {
+  const at = cursor?.anchor === undefined ? -1 : items.findIndex((it) => it.id === cursor.anchor);
+  const seen = new Set(cursor?.seen);
+  const picked = items.slice(at + 1).filter((it) => deltaCandidate(it, agent) && !seen.has(it.id) && !skip.has(it.id));
+  return { ids: picked.map((it) => it.id), items: handoffItems(picked), lost: cursor?.anchor !== undefined && at < 0 };
+}
+
+/** The cursor once a turn that carried `ids` completed: the anchor moves past every item that is seen
+ * or isn't news to this agent, stopping at the first unseen message or a bubble still streaming; seen
+ * ids past it stay listed. */
+export function commitCursor(items: readonly ChatItem[], agent: LiveCli, cursor: AgentCursor | undefined, ids: Iterable<string>, session?: string): AgentCursor {
+  const seen = new Set([...(cursor?.seen ?? []), ...ids]);
+  // A lost anchor starts over from the oldest kept item (the recap just covered it).
+  let at = cursor?.anchor === undefined ? -1 : items.findIndex((it) => it.id === cursor.anchor);
+  while (at + 1 < items.length) {
+    const it = items[at + 1]!;
+    if (!seen.has(it.id) && (deltaCandidate(it, agent) || stillComing(it, agent))) break;
+    at++;
+  }
+  const after = new Set(items.slice(at + 1).map((it) => it.id));
+  const rest = [...seen].filter((id) => after.has(id));
+  return { ...(session ? { session } : {}), ...(at >= 0 ? { anchor: items[at]!.id } : {}), ...(rest.length ? { seen: rest } : {}) };
+}
+
+/** A successful `turn` of session `sessionId` (Bean's id; `cli` = its CLI session, the receipt): its
+ * completed reply carries that session's cursor with `ids` (what that turn was handed) committed.
+ * Interrupted or failed turns never get here. */
+export function commitTurn(items: ChatItem[], sessionId: string, agent: LiveCli, ids: Iterable<string>, cli?: string): ChatItem[] {
+  const at = items.findLastIndex((it) => it.kind === "reply" && it.session === sessionId && !it.streaming);
+  if (at < 0) return items;
+  const cursor = commitCursor(items, agent, cursorOf(items, agent, cli), ids, cli);
+  return items.map((it, i) => (i === at && it.kind === "reply" ? { ...it, cursor } : it));
 }
 
 /** The one mapper behind Bean's `history` and `closeTranscript`. An agent's final becomes
@@ -288,11 +394,11 @@ export function liveHandoff(items: ChatItem[]): HandoffItem[] {
   return items[0]?.kind === "summary" && h.length > 1 ? [...h.slice(1), h[0]!] : h;
 }
 
-/** Continue in Discord's excerpt (#1189): the owner's last ask and the last finished reply —
- * `agent`'s in agent mode, Bean's otherwise. */
+/** Continue in Discord's excerpt (#1189): the owner's last ask to `agent` and its last finished reply
+ * (Bean's when no agent) — another agent's exchange never stands in for it (#1452). */
 export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
   const handed = handoffItems(items);
-  const ask = handed.findLast((h) => h.role === "user");
+  const ask = handed.findLast((h) => h.role === "user" && h.to === agent);
   const final = handed.findLast((h) => h.role === "reply" && h.agent === agent);
   return { ...(ask ? { lastAsk: ask.text } : {}), ...(final ? { lastFinal: final.text } : {}) };
 }

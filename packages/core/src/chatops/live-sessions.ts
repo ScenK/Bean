@@ -397,6 +397,8 @@ export class LiveSessionRegistry {
     const s = this.byChannel.get(channelId);
     if (!s) return true;
     if (!s.handle.send(text)) return false;
+    // A turn that failed to dispatch ended the session inside send() (onExit → teardown): no typing for it.
+    if (this.byChannel.get(channelId) !== s) return true;
     this.trackPid(s);
     this.startTyping(s);
     return true;

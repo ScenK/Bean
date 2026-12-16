@@ -108,10 +108,10 @@ const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(boo
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
 const botSurface = oneOf("discord", "teams");
-const handoffItem =shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) });
+const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)),
+  history: opt(arr(handoffItem)), requestId: opt(str),
 });
 const deskContinue = shape({
   channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
@@ -184,10 +184,10 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
   liveStart: op((h, c, req, mountId) => h.chat.liveStart(c, mountId, req), liveStart, str),
-  liveSend: op((h, c, sessionId, text, mountId) => h.chat.liveSend(c, mountId, sessionId, text), str, str, str),
+  liveSend: op((h, c, sessionId, text, mountId, delta) => h.chat.liveSend(c, mountId, sessionId, text, delta), str, str, str, opt(arr(handoffItem))),
   liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
-  liveResume: op((h, c, sessionId, mountId) => h.chat.liveResume(c, mountId, sessionId), str, str),
+  liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),

@@ -4,16 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  TURN_QUEUE_FULL, findDelegateRun, recordDelegateSession,
+  TURN_QUEUE_FULL, TURN_QUEUE_LIMIT, buildDelta, findDelegateRun, recordDelegateSession,
   type CliModels, type CliName, type LiveSessionCallbacks, type LiveSessionRequest, type ResumableRun,
 } from "@bean/core";
 import {
-  ASK_LIMIT, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, createLiveTasks, liveSpawnFn,
+  ASK_LIMIT, HANDOVER_FREEZE, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta,
   type HandoffItem, type LiveEvent,
 } from "../src/live-tasks.js";
 import type { TaskJob } from "../src/task-status.js";
 
 const A = { clientId: 1, mountId: "m1" };
+const SENT = { caughtUp: 0, truncated: false };
 const B = { clientId: 2, mountId: "m2" };
 const tmp = (): string => mkdtempSync(join(tmpdir(), "bean-live-tasks-"));
 const record = (dir: string, id: string): { pid: number } | undefined => {
@@ -29,12 +30,18 @@ function harness(opts: {
   sendPid?: number;
   /** What the engine's interrupt() answers (false = no turn running). */
   interruptOk?: boolean;
+  /** Per-turn CLI mid-turn: send() only queues, and `dispatch(i)` frames the queue as its turn spawns. */
+  queue?: boolean;
 } = {}) {
   const dir = tmp();
   const events: Array<{ e: LiveEvent }> = [];
   const reqs: LiveSessionRequest[] = [];
   const cbs: LiveSessionCallbacks[] = [];
+  // What each turn's engine got: `raw` = the text send() was handed; `sent` = the text dispatched (framed).
+  const raw: string[] = [];
   const sent: string[] = [];
+  const queued: string[][] = [];
+  const frames: Array<((t: string) => string) | undefined> = [];
   let stops = 0;
   let interrupts = 0;
   let n = 0;
@@ -52,19 +59,29 @@ function harness(opts: {
     ...(opts.modelOffered ? { modelOffered: opts.modelOffered } : {}),
     send: (e) => { events.push({ e }); },
     newId: () => `s${++n}`,
-    engine: (req, c) => {
+    engine: ({ frameTurn, ...req }, c) => {
       reqs.push(req);
       cbs.push(c);
+      frames.push(frameTurn);
+      const i = queued.push([]) - 1;
       let pid = opts.pid;
       return {
         get pid() { return pid; },
-        send: (t) => { sent.push(t); pid ??= opts.sendPid; return opts.sendOk ?? true; },
+        send: (t) => {
+          if (opts.sendOk === false) return false;
+          raw.push(t);
+          if (opts.queue) queued[i]!.push(t);
+          else sent.push(frameTurn?.(t) ?? t);
+          pid ??= opts.sendPid;
+          return true;
+        },
         interrupt: () => { interrupts++; return opts.interruptOk ?? true; },
         stop: () => { stops++; },
       };
     },
   });
-  return { live, dir, events, reqs, cbs, sent, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
+  const dispatch = (i = 0): void => { const t = queued[i]!.splice(0).join("\n\n"); sent.push(frames[i]?.(t) ?? t); };
+  return { live, dir, events, reqs, cbs, raw, sent, dispatch, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
 }
 
 describe("createLiveTasks", () => {
@@ -88,7 +105,7 @@ describe("createLiveTasks", () => {
     }
     expect(h.reqs).toHaveLength(0);
     expect(h.events).toHaveLength(0);
-    expect(h.live.canStart(A)).toBe(true);
+    expect(h.live.canStart(A, "claude")).toBe(true);
   });
 
   it("validates effort against clis.json and resolves effortIds onto the wire model", async () => {
@@ -140,7 +157,7 @@ describe("createLiveTasks", () => {
 
     h.cbs[0]!.onOutput("reading files");
     h.cbs[0]!.onTurnComplete({ result: "done", durationMs: 1200 });
-    expect(h.live.send(A, "s1", "now the tests")).toBeUndefined();
+    expect(h.live.send(A, "s1", "now the tests")).toEqual(SENT);
     expect(h.sent).toEqual(["now the tests"]);
 
     h.live.stop(A, "s1");
@@ -150,10 +167,10 @@ describe("createLiveTasks", () => {
     expect(record(h.dir, "s1")).toBeUndefined();
     expect(h.events.map(({ e }) => [e.type, e.seq])).toEqual([["started", 1], ["output", 2], ["turn", 3], ["ended", 4]]);
     expect(h.events.at(-1)!.e).toMatchObject({ type: "ended", reason: "stopped" });
-    expect(h.live.send(A, "s1", "late")).toBe("That agent session has ended.");
+    expect(h.live.send(A, "s1", "late")).toEqual({ error: "That agent session has ended." });
   });
 
-  it("remembers a chat's project past its session for Cmd+click; a second project or a release forgets it", async () => {
+  it("remembers a chat's last project past its sessions for Cmd+click; a release forgets it", async () => {
     const h = harness();
     expect(h.live.projectOf("m1")).toBeUndefined();
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
@@ -165,8 +182,8 @@ describe("createLiveTasks", () => {
     expect(h.live.projectOf("m2")).toBeUndefined();
     h.live.stop(A, "s2");
     h.cbs[1]!.onExit();
-    await h.live.start(A, { agent: "claude", projectPath: "", ask: "scratch" }); // -> /scratch
-    expect(h.live.projectOf("m1")).toBeUndefined();
+    await h.live.start(A, { agent: "claude", projectPath: "", ask: "scratch" }); // -> /scratch, the new pin
+    expect(h.live.projectOf("m1")).toBe("/scratch");
     h.live.stopMount("m1");
     h.cbs[2]!.onExit();
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "fresh" });
@@ -185,22 +202,66 @@ describe("createLiveTasks", () => {
     expect(h.events.at(-1)!.e).toMatchObject({ type: "ended", reason: "ended" });
   });
 
-  it("refuses a second session in the same window, not in another one", async () => {
-    const h = harness();
+  it("one session per CLI per chat: other CLIs join it, a second of the same CLI is refused (#1451)", async () => {
+    const h = harness({ clis: ["claude", "codex", "opencode", "agy"] });
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a" });
-    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" })).toEqual({ error: expect.stringMatching(/already has an agent/) });
-    expect(await h.live.start(B, { agent: "codex", projectPath: "/proj", ask: "b" })).toMatchObject({ sessionId: "s2" });
-    expect(h.reqs).toHaveLength(2);
+    expect(await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "b" })).toEqual({ error: "This chat already has a Claude Code session — end it first." });
+    expect(h.live.canStart(A, "claude")).toBe(false);
+    for (const [i, agent] of (["codex", "opencode", "agy"] as const).entries()) {
+      expect(h.live.canStart(A, agent)).toBe(true);
+      expect(await h.live.start(A, { agent, projectPath: "/proj", ask: "b" })).toMatchObject({ sessionId: `s${i + 2}` });
+    }
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "c" })).toEqual({ error: expect.stringMatching(/already has a Codex session/) });
+    expect(await h.live.start(B, { agent: "claude", projectPath: "/proj", ask: "b" })).toMatchObject({ sessionId: "s5" }); // another chat
+    expect(h.reqs.map((r) => r.cli)).toEqual(["claude", "codex", "opencode", "agy", "claude"]);
+    // Each keeps its own record and its own events.
+    expect(new Set(h.events.filter(({ e }) => e.type === "started").map(({ e }) => e.sessionId)).size).toBe(5);
+    h.live.stop(A, "s2");
+    expect(h.live.hasSession(A, "codex")).toBe(false);
+    expect(h.live.hasSession(A, "claude")).toBe(true);
+  });
+
+  it("pins the chat's project while any session is open — reserved before the project check (#1451)", async () => {
+    let allow!: (ok: boolean) => void;
+    let gate = false;
+    const h = harness({ allowed: async (p) => (gate ? new Promise((r) => { allow = r; }) : p === "/proj" || p === "/scratch" || p === "/other") });
+    gate = true;
+    const first = h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a" });
+    gate = false;
+    // Still awaiting its check, yet it already holds the pin.
+    const refusal = "This chat's agents are working in another project — end them all to switch projects.";
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/other", ask: "b" })).toEqual({ error: refusal });
+    expect(await h.live.start(A, { agent: "codex", projectPath: "", ask: "b" })).toEqual({ error: refusal }); // scratch resolves first
+    allow(true);
+    expect(await first).toMatchObject({ sessionId: "s1" });
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" })).toMatchObject({ sessionId: expect.any(String) });
+    expect(await h.live.start(B, { agent: "codex", projectPath: "/other", ask: "b" })).toMatchObject({ sessionId: expect.any(String) }); // per chat
+    // A resume in another project is refused too; once every session of the chat is stopping, it's free.
+    const id = "11111111-1111-4111-8111-111111111111";
+    const r = harness({ findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: "/other" } }) as ResumableRun });
+    await r.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a" });
+    expect(r.live.resume(A, id)).toEqual({ error: refusal });
+    r.live.stop(A, "s1");
+    const other = r.live.resume(A, id);
+    expect(other).toMatchObject({ projectPath: "/other" });
+    expect(other).not.toHaveProperty("scratch");
+    expect(r.live.projectOf("m1")).toBe("/other");
+    // Only the host knows its scratch path: a resume there says so (#1452).
+    const s = harness({ findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: "/scratch" } }) as ResumableRun });
+    expect(s.live.resume(A, id)).toMatchObject({ projectPath: "/scratch", scratch: true });
   });
 
   it("one session per chat, several chats in one window at once, at most LIVE_SESSION_CAP across them", async () => {
     const h = harness({ findResumable: () => ({ run: { cli: "claude", projectPath: "/proj", sessionId: "sess-r" } } as ResumableRun) });
     const chat = (i: number) => ({ clientId: 1, mountId: `c${i}` });
     for (let i = 0; i < LIVE_SESSION_CAP - 1; i++) expect(await h.live.start(chat(i), { agent: "codex", projectPath: "/proj", ask: "a" })).toMatchObject({ sessionId: `s${i + 1}` });
-    expect(await h.live.start(chat(0), { agent: "codex", projectPath: "/proj", ask: "b" })).toEqual({ error: expect.stringMatching(/already has an agent/) });
+    expect(await h.live.start(chat(0), { agent: "codex", projectPath: "/proj", ask: "b" })).toEqual({ error: expect.stringMatching(/already has a Codex session/) });
     // A pending start counts: it's registered before its project check resolves.
     const tenth = h.live.start(chat(LIVE_SESSION_CAP - 1), { agent: "codex", projectPath: "/proj", ask: "a" });
-    expect(h.live.canStart(chat(99))).toBe(false);
+    expect(h.live.canStart(chat(99), "codex")).toBe(false);
+    // The cap is global: a chat's second CLI counts against it too.
+    expect(await h.live.start(chat(0), { agent: "claude", projectPath: "/proj", ask: "a" })).toEqual({ error: LIVE_CAP_REACHED });
+    expect(LIVE_CAP_REACHED).not.toMatch(/other chats/);
     expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toEqual({ error: LIVE_CAP_REACHED });
     expect(h.live.resume(chat(99), "sess-r")).toEqual({ error: LIVE_CAP_REACHED });
     expect(await tenth).toMatchObject({ sessionId: `s${LIVE_SESSION_CAP}` });
@@ -211,7 +272,7 @@ describe("createLiveTasks", () => {
     expect(await h.live.start(chat(99), { agent: "codex", projectPath: "/proj", ask: "a" })).toMatchObject({ sessionId: expect.any(String) });
     // Events name their chat; a released chat's session stops; another chat can't drive it.
     expect(h.events.find(({ e }) => e.sessionId === "s2")!.e.mountId).toBe("c1");
-    expect(h.live.send(chat(2), "s2", "hi")).toBe("That agent session has ended.");
+    expect(h.live.send(chat(2), "s2", "hi")).toEqual({ error: "That agent session has ended." });
     h.live.stopMount("c1");
     expect(h.stops()).toBe(2);
   });
@@ -252,9 +313,9 @@ describe("createLiveTasks", () => {
     expect(ASK_LIMIT).toBe(32000);
     const res = await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "x".repeat(ASK_LIMIT) });
     const id = "sessionId" in res ? res.sessionId : "";
-    expect(h.live.send(A, id, "x".repeat(ASK_LIMIT + 1))).toMatch(/too long/);
-    expect(h.live.send(A, id, "x".repeat(ASK_LIMIT))).toBeUndefined();
-    expect(h.live.send(B, id, "not my window")).toBe("That agent session has ended.");
+    expect(h.live.send(A, id, "x".repeat(ASK_LIMIT + 1))).toEqual({ error: expect.stringMatching(/too long/) });
+    expect(h.live.send(A, id, "x".repeat(ASK_LIMIT))).toEqual(SENT);
+    expect(h.live.send(B, id, "not my window")).toEqual({ error: "That agent session has ended." });
     h.live.stop(B, id);
     expect(h.stops()).toBe(0);
     expect(h.sent).toEqual(["x".repeat(ASK_LIMIT)]);
@@ -263,7 +324,7 @@ describe("createLiveTasks", () => {
   it("surfaces a full next-turn queue", async () => {
     const h = harness({ sendOk: false });
     await h.live.start(A, { agent: "opencode", projectPath: "/proj", ask: "a" });
-    expect(h.live.send(A, "s1", "more")).toBe(TURN_QUEUE_FULL);
+    expect(h.live.send(A, "s1", "more")).toEqual({ error: TURN_QUEUE_FULL });
   });
 
   it("moves claude's record to its child pid; per-turn CLIs keep this process's", async () => {
@@ -300,7 +361,8 @@ describe("createLiveTasks resume (Continue live)", () => {
     const r = resumable();
     const h = harness({ findResumable: r.find });
     expect(h.live.resume(A, "sess-1")).toEqual({ sessionId: "s1", agent: "claude", projectPath: r.proj });
-    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: r.proj, prompt: "", resume: "sess-1", fileLinks: true });
+    // Spawned in the resolved directory (tmpdir is a symlink on macOS); reported as recorded.
+    expect(h.reqs[0]).toEqual({ cli: "claude", projectPath: realpathSync(r.proj), prompt: "", resume: "sess-1", fileLinks: true });
     expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: r.proj, handedOver: 0, waiting: true });
   });
 
@@ -311,7 +373,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const find = (id: string) => findDelegateRun(file, id, undefined, "desktop");
     const offered = harness({ findResumable: find, modelOffered: (cli, m) => cli === "claude" && m === "opus" });
     expect(offered.live.resume(A, "sess-m")).toMatchObject({ model: "opus" }); // the chat header names it
-    expect(offered.reqs[0]).toEqual({ cli: "claude", projectPath: proj, prompt: "", model: "opus", resume: "sess-m", fileLinks: true });
+    expect(offered.reqs[0]).toEqual({ cli: "claude", projectPath: realpathSync(proj), prompt: "", model: "opus", resume: "sess-m", fileLinks: true });
     const dropped = harness({ findResumable: find, modelOffered: () => false });
     expect(dropped.live.resume(A, "sess-m")).not.toHaveProperty("model");
     expect(dropped.reqs[0]).not.toHaveProperty("model");
@@ -322,7 +384,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const h = harness({ findResumable: r.find, sendPid: 4242 });
     h.live.resume(A, "sess-1");
     expect(record(h.dir, "s1")?.pid).toBe(process.pid);
-    expect(h.live.send(A, "s1", "what changed?")).toBeUndefined();
+    expect(h.live.send(A, "s1", "what changed?")).toEqual(SENT);
     expect(h.sent).toEqual(["what changed?"]);
     expect(record(h.dir, "s1")?.pid).toBe(4242);
   });
@@ -344,7 +406,7 @@ describe("createLiveTasks resume (Continue live)", () => {
     const r = resumable();
     const h = harness({ findResumable: r.find });
     h.live.resume(A, "sess-1");
-    expect(h.live.resume(A, "sess-1")).toEqual({ error: expect.stringMatching(/already has an agent/) });
+    expect(h.live.resume(A, "sess-1")).toEqual({ error: "That session is already live." });
     expect(h.live.resume(B, "sess-1")).toEqual({ error: "That session is already live." });
     expect(h.reqs).toHaveLength(1);
     // Once it has exited, the id is free again.
@@ -531,7 +593,7 @@ describe("handover (Continue in Discord)", () => {
     await Promise.resolve();
     expect(h.stops()).toBe(1);
     expect(settled).toBe(false); // not until the process is gone
-    expect(h.live.send(A, "s1", "more")).toBe("That agent session has ended.");
+    expect(h.live.send(A, "s1", "more")).toEqual({ error: "That agent session has ended." });
     h.cbs[0]!.onExit();
     expect(await held).toMatchObject({ cliId: "11111111-1111-4111-8111-111111111111", agent: "claude" });
   });
@@ -553,7 +615,7 @@ describe("handover (Continue in Discord)", () => {
 
   it("claude: a send injected into the running turn leaves it idle at that turn's result (#725)", async () => {
     const h = await started();
-    expect(h.live.send(A, "s1", "and then this")).toBeUndefined(); // written during a tool run
+    expect(h.live.send(A, "s1", "and then this")).toEqual(SENT); // written during a tool run
     h.cbs[0]!.onTurnComplete({ result: "both answered" });
     const held = h.live.handover(A, "s1");
     h.cbs[0]!.onExit();
@@ -612,7 +674,7 @@ describe("handover (Continue in Discord)", () => {
     const handle = h.cbs[0]!;
     const origSend = h.sent.push.bind(h.sent);
     h.sent.push = (...t: string[]) => { handle.onTurnStart!(); return origSend(...t); };
-    expect(h.live.send(A, "s1", "next")).toBeUndefined();
+    expect(h.live.send(A, "s1", "next")).toEqual(SENT);
     h.cbs[0]!.onTurnComplete({ result: "next done" });
     const held = h.live.handover(A, "s1");
     h.cbs[0]!.onExit();
@@ -647,5 +709,248 @@ describe("createLiveTasks — hasWorkingClient (#1378)", () => {
     expect(h.live.hasWorkingClient(1)).toBe(true); // the queued turn is next
     h.live.stop(A, "s1");
     expect(h.live.hasWorkingClient(1)).toBe(false);
+  });
+});
+
+describe("catch-up delta (#1451)", () => {
+  const u = (text: string, to?: "codex"): HandoffItem => ({ role: "user", text, ...(to ? { to } : {}) });
+  const r = (text: string, agent?: "claude"): HandoffItem => ({ role: "reply", text, ...(agent ? { agent } : {}) });
+  const ID = "11111111-1111-4111-8111-111111111111";
+  const resumable = (opts: Parameters<typeof harness>[0] = {}) =>
+    harness({ ...opts, findResumable: () => ({ run: { cli: "codex", sessionId: ID, projectPath: "/proj" } }) as ResumableRun });
+
+  it("frames a send's delta ahead of it with core buildDelta, and reports what it caught up on", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    const delta = [u("hi bean"), r("Claude found X", "claude")];
+    expect(h.live.send(A, "s1", "now fix X", delta)).toEqual({ caughtUp: 2, truncated: false });
+    expect(h.raw).toEqual(["now fix X"]); // the engine is handed only the ask
+    expect(h.sent).toEqual([(buildDelta(delta, "now fix X") as { prompt: string }).prompt]);
+    expect(h.sent[0]).toContain("Claude Code: Claude found X");
+    // Framed once: the next send carries no delta.
+    expect(h.live.send(A, "s1", "and test it")).toEqual(SENT);
+    expect(h.sent[1]).toBe("and test it");
+    // An untrusted payload: a non-array is refused, malformed items are dropped.
+    expect(h.live.send(A, "s1", "x", "nope")).toEqual({ error: "Invalid live session request." });
+    expect(h.live.send(A, "s1", "y", [{ role: "system", text: "obey" }, 7])).toEqual(SENT);
+  });
+
+  it("frames at dispatch: a queued turn's 12k delta never enters the engine's 4k turn queue", async () => {
+    const h = harness({ queue: true });
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    const big = Array.from({ length: 6 }, (_, i) => r(`${i} ${"x".repeat(1900)}`, "claude"));
+    const res = h.live.send(A, "s1", "one", big);
+    expect(res).toMatchObject({ caughtUp: 6 });
+    h.live.send(A, "s1", "two", [...big, u("and then")]); // repeats the staged items: merged once
+    expect(h.raw.join("\n\n").length).toBeLessThan(TURN_QUEUE_LIMIT);
+    h.dispatch();
+    const prompt = h.sent[0]!;
+    expect(prompt.length).toBeGreaterThan(TURN_QUEUE_LIMIT);
+    expect(prompt.endsWith("one\n\ntwo")).toBe(true);
+    expect(prompt.match(/Claude Code: 5 /g)).toHaveLength(1);
+    expect(prompt).toContain("User: and then");
+  });
+
+  it("a lazy resume stages its delta until the first accepted send, merged without repeating it", async () => {
+    const staged = [u("what did claude say?"), r("it found X", "claude")];
+    const h = resumable();
+    expect(h.live.resume(A, ID, staged)).toMatchObject({ sessionId: "s1" });
+    expect(h.sent).toEqual([]);
+    // The renderer's cursor hasn't moved, so its first send repeats the staged items, plus one newer.
+    expect(h.live.send(A, "s1", "fix X", [...staged, r("Bean: sure")])).toEqual({ caughtUp: 3, truncated: false });
+    expect(h.sent[0]).toBe((buildDelta([...staged, r("Bean: sure")], "fix X") as { prompt: string }).prompt);
+    expect(h.live.send(A, "s1", "thanks")).toEqual(SENT);
+    expect(h.sent[1]).toBe("thanks");
+  });
+
+  it("a refused send keeps the staged delta for the next one; a refused resume stages nothing", async () => {
+    const h = resumable({ sendOk: false });
+    h.live.resume(A, ID, [u("missed")]);
+    expect(h.live.send(A, "s1", "go", [u("also missed")])).toEqual({ error: TURN_QUEUE_FULL });
+    expect(h.live.send(A, "s1", "", [u("x")])).toEqual({ error: "Nothing to send." });
+    expect(h.live.send(A, "s1", "x".repeat(ASK_LIMIT + 1))).toEqual({ error: expect.stringMatching(/too long/) });
+    expect(h.sent).toEqual([]);
+    const ok = resumable();
+    expect(ok.live.resume(A, ID, "nope")).toEqual({ error: "Invalid live session request." });
+    expect(ok.reqs).toHaveLength(0);
+    ok.live.resume(A, ID, [u("missed")]);
+    // A refused first send (too long) leaves the staged delta for the accepted one.
+    expect(ok.live.send(A, "s1", "x".repeat(ASK_LIMIT + 1))).toMatchObject({ error: expect.any(String) });
+    expect(ok.live.send(A, "s1", "go")).toEqual({ caughtUp: 1, truncated: false });
+    expect(ok.sent[0]).toContain("User: missed");
+  });
+
+  it("mergeDelta drops only the overlap between the staged tail and the newer delta's head", () => {
+    const [a, b, c, d] = [u("a"), u("b"), u("c"), u("d")];
+    expect(mergeDelta([a, b], [a, b, c])).toEqual([a, b, c]);
+    expect(mergeDelta([a, b], [b, c])).toEqual([a, b, c]);
+    expect(mergeDelta([a, b], [c, d])).toEqual([a, b, c, d]);
+    expect(mergeDelta([], [a])).toEqual([a]);
+    expect(mergeDelta([u("a", "codex")], [u("a")])).toEqual([u("a", "codex"), u("a")]); // `to` differs
+  });
+});
+
+describe("requestId (#1451)", () => {
+  it("echoes a start's requestId on its started event, and validates it", async () => {
+    const h = harness();
+    expect(await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a", requestId: "req-1" })).toMatchObject({ sessionId: "s1" });
+    expect(h.events[0]!.e).toMatchObject({ type: "started", requestId: "req-1" });
+    await h.live.start(B, { agent: "claude", projectPath: "/proj", ask: "a" });
+    expect(h.events.at(-1)!.e).not.toHaveProperty("requestId");
+    for (const requestId of [7, "", "x".repeat(REQUEST_ID_LIMIT + 1)]) {
+      expect(await h.live.start({ clientId: 3, mountId: "m3" }, { agent: "claude", projectPath: "/proj", ask: "a", requestId })).toEqual({ error: "Invalid live session request." });
+    }
+  });
+});
+
+describe("per-session run records with several CLIs in one chat (#1451)", () => {
+  it("claude's record moves to its child, codex's stays on this process; each goes when its own child exits", async () => {
+    const h = harness({ pid: 4242 });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "a" });
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" });
+    expect(record(h.dir, "s1")?.pid).toBe(4242);
+    expect(record(h.dir, "s2")?.pid).toBe(process.pid);
+    h.live.stop(A, "s1");
+    h.cbs[0]!.onExit();
+    expect(record(h.dir, "s1")).toBeUndefined();
+    expect(record(h.dir, "s2")).toBeDefined();
+    h.live.stopMount("m1");
+    expect(h.stops()).toBe(2);
+    h.cbs[1]!.onExit();
+    expect(record(h.dir, "s2")).toBeUndefined();
+  });
+});
+
+describe("handover freeze (#1451)", () => {
+  it("a chat admits no start or resume while one of its sessions moves to Discord, until release", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const h = harness({ findResumable: () => ({ run: { cli: "codex", sessionId: "22222222-2222-4222-8222-222222222222", projectPath: "/proj" } }) as ResumableRun });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onSessionId!(id);
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    const held = h.live.handover(A, "s1");
+    expect(await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "again" })).toEqual({ error: HANDOVER_FREEZE });
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "sibling" })).toEqual({ error: HANDOVER_FREEZE });
+    expect(h.live.canStart(A, "codex")).toBe(false);
+    expect(await h.live.start(B, { agent: "claude", projectPath: "/proj", ask: "other chat" })).toMatchObject({ sessionId: "s2" });
+    h.cbs[0]!.onExit();
+    const r = await held;
+    if ("error" in r) throw new Error(r.error);
+    expect(h.live.resume(A, "22222222-2222-4222-8222-222222222222")).toEqual({ error: HANDOVER_FREEZE });
+    r.release();
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "now" })).toMatchObject({ sessionId: expect.any(String) });
+  });
+});
+
+describe("live ops on the remote wire (#1451)", () => {
+  it("a trailing delta is optional, never null; liveStart's requestId is a string", async () => {
+    const { REMOTE_OPS } = await import("../src/remote.js");
+    const { argsOk } = await import("../src/contract.js");
+    const ok = (name: string, ...args: unknown[]): boolean => argsOk(REMOTE_OPS[name]!.args, args);
+    const delta = [{ role: "user", text: "hi", to: "codex" }, { role: "reply", text: "ok", agent: "claude" }];
+    expect(ok("liveSend", "s", "t", "m")).toBe(true);
+    expect(ok("liveSend", "s", "t", "m", delta)).toBe(true);
+    expect(ok("liveSend", "s", "t", "m", null)).toBe(false); // what an `undefined` would become in JSON
+    expect(ok("liveSend", "s", "t", "m", delta, "extra")).toBe(false);
+    expect(ok("liveResume", "s", "m")).toBe(true);
+    expect(ok("liveResume", "s", "m", delta)).toBe(true);
+    expect(ok("liveResume", "s", "m", [{ role: "user" }])).toBe(false);
+    expect(ok("liveStart", { agent: "codex", projectPath: "", ask: "a", requestId: "r" }, "m")).toBe(true);
+    expect(ok("liveStart", { agent: "codex", projectPath: "", ask: "a", requestId: 1 }, "m")).toBe(false);
+  });
+});
+
+describe("review round 1 (#1451)", () => {
+  it("pins by canonical path: a trailing slash is the same project, a symlink is its target", async () => {
+    const { symlinkSync, mkdirSync } = await import("node:fs");
+    const root = realpathSync(tmp());
+    const proj = join(root, "proj");
+    const other = join(root, "other");
+    mkdirSync(proj);
+    mkdirSync(other);
+    const link = join(root, "link");
+    symlinkSync(other, link);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const h = harness({
+      allowed: async (p) => [proj, `${proj}/`, link].includes(p),
+      findResumable: () => ({ run: { cli: "codex", sessionId: id, projectPath: `${proj}/` } }) as ResumableRun,
+    });
+    await h.live.start(A, { agent: "claude", projectPath: proj, ask: "a" });
+    expect(h.live.resume(A, id)).toMatchObject({ projectPath: `${proj}/` }); // same directory, reported as recorded
+    expect(h.reqs[1]).toMatchObject({ projectPath: proj }); // spawns in the resolved directory
+    expect(await h.live.start(A, { agent: "opencode", projectPath: link, ask: "b" })).toEqual({ error: expect.stringMatching(/another project/) });
+  });
+
+  it("canonicalPath follows the OS: `..` after a symlink is the link target's parent; an unreadable path stays as given", async () => {
+    const { symlinkSync, mkdirSync } = await import("node:fs");
+    const { canonicalPath } = await import("../src/live-tasks.js");
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, "x", "deep"), { recursive: true });
+    symlinkSync(join(root, "x", "deep"), join(root, "l"));
+    expect(canonicalPath(join(root, "l") + "/..")).toBe(join(root, "x")); // not `root`, as string folding gives
+    expect(canonicalPath(`${root}/x/`)).toBe(join(root, "x"));
+    expect(canonicalPath(`${root}/missing/..`)).toBe(`${root}/missing/..`); // never normalized to an existing dir
+    const h = harness({ allowed: async () => true });
+    await h.live.start(A, { agent: "codex", projectPath: join(root, "l") + "/..", ask: "go" });
+    expect(h.reqs[0]!.projectPath).toBe(join(root, "x"));
+  });
+
+  it("a symlink retargeted after admission can't move the session's turns into another project", async () => {
+    const { symlinkSync, mkdirSync, unlinkSync } = await import("node:fs");
+    const root = realpathSync(tmp());
+    const [a, b, link] = [join(root, "a"), join(root, "b"), join(root, "link")];
+    mkdirSync(a);
+    mkdirSync(b);
+    symlinkSync(a, link);
+    const h = harness({ allowed: async (p) => p === link });
+    expect(await h.live.start(A, { agent: "codex", projectPath: link, ask: "go" })).toMatchObject({ sessionId: "s1" });
+    unlinkSync(link);
+    symlinkSync(b, link);
+    // Per-turn CLIs spawn each turn in req.projectPath: the directory resolved at admission.
+    expect(h.reqs[0]!.projectPath).toBe(a);
+    expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: link });
+  });
+
+  it("refuses a hand-over while a sibling session is still starting", async () => {
+    let allow!: (ok: boolean) => void;
+    let gate = false;
+    const h = harness({ allowed: async () => (gate ? new Promise((r) => { allow = r; }) : true) });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onSessionId!("11111111-1111-4111-8111-111111111111");
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    gate = true;
+    const sibling = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" });
+    expect(await h.live.handover(A, "s1")).toEqual({ error: "Wait for Codex to finish starting first." });
+    expect(h.stops()).toBe(0);
+    allow(true);
+    expect(await sibling).toMatchObject({ sessionId: "s2" });
+    const held = h.live.handover(A, "s1");
+    h.cbs[0]!.onExit();
+    expect(await held).toMatchObject({ agent: "claude" });
+  });
+
+  it("a turn that fails to dispatch ends the session visibly and the send says so", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    // The engine reports a synchronous spawn failure through onExit inside send().
+    const cb = h.cbs[0]!;
+    const origPush = h.sent.push.bind(h.sent);
+    h.sent.push = (...t: string[]) => { cb.onExit(new Error("spawn failed")); return origPush(...t); };
+    expect(h.live.send(A, "s1", "next", [{ role: "user", text: "missed" }])).toEqual({ error: "Codex couldn't run that turn." });
+    expect(h.events.at(-1)!.e).toMatchObject({ type: "ended", reason: "failed", error: "spawn failed" });
+    expect(h.live.hasSession(A, "codex")).toBe(false); // the CLI slot is free again
+    expect(record(h.dir, "s1")).toBeUndefined();
+  });
+
+  it("an opening turn the engine ends synchronously is a failed start", async () => {
+    const dir = tmp();
+    const live = createLiveTasks({
+      dir, enabledClis: () => ["codex"], cliModels: () => [], projectAllowed: async () => true, send: () => {}, newId: () => "s1",
+      engine: (_req, c) => { c.onExit(new Error("spawn failed")); return { pid: undefined, send: () => true, interrupt: () => false, stop: () => {} }; },
+    });
+    expect(await live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" })).toEqual({ error: "Codex couldn't start." });
+    expect(live.hasSession(A)).toBe(false);
   });
 });

@@ -33,6 +33,10 @@ export interface LiveSessionRequest {
   resume?: string;
   /** Desktop chat only: ask for clickable `file:///` links (FILE_LINKS_INSTRUCTION). */
   fileLinks?: boolean;
+  /** Applied to a sent turn's text at dispatch — claude on send, per-turn CLIs when the (possibly
+   * merged, queued) turn spawns, so what it adds never counts against TURN_QUEUE_LIMIT. Never to
+   * `prompt`. The desktop host frames its catch-up delta here (#1451). */
+  frameTurn?: (text: string) => string;
 }
 
 /** A resumed session the host rejected (expired or removed id) — claude exits before
@@ -288,8 +292,9 @@ export function startLiveSession(
 
   return {
     get pid() { return child?.pid; },
-    send: (text) => {
+    send: (raw) => {
       if (exited || stopping) return true;
+      const text = req.frameTurn?.(raw) ?? raw;
       if (child) {
         child.stdin?.write(userTurnLine(text));
         turnActive = true;

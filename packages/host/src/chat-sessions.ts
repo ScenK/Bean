@@ -490,9 +490,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const started = deps.liveTasks.start(o, req);
       return deps.track ? deps.track(started) : started;
     },
-    liveSend: (client: ClientId, mountId: unknown, sessionId: unknown, text: unknown) => {
+    liveSend: (client: ClientId, mountId: unknown, sessionId: unknown, text: unknown, delta?: unknown) => {
       const o = liveOwner(client, mountId);
-      return o ? deps.liveTasks.send(o, sessionId, text) : NOT_LIVE;
+      return o ? deps.liveTasks.send(o, sessionId, text, delta) : { error: NOT_LIVE };
     },
     liveStop: (client: ClientId, mountId: unknown, sessionId: unknown): void => {
       const o = liveOwner(client, mountId);
@@ -502,13 +502,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       return o ? deps.liveTasks.interrupt(o, sessionId, turns) : false;
     },
-    liveResume: (client: ClientId, mountId: unknown, sessionId: unknown) => {
+    liveResume: (client: ClientId, mountId: unknown, sessionId: unknown, delta?: unknown) => {
       const o = liveOwner(client, mountId);
       const refused = deps.refuseStart?.();
       if (refused) return { error: refused };
       // Never two writers on one session: a delegate (a continuation, even still starting) holds it.
       if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
-      return o ? deps.liveTasks.resume(o, sessionId) : { error: NOT_LIVE };
+      return o ? deps.liveTasks.resume(o, sessionId, delta) : { error: NOT_LIVE };
     },
     /** Continue in Discord (#697, #1330): one chat (client + attached mount), never Home; the chat's
      * incognito latch is read here, not sent — same guards for a local window and a remote shell. */

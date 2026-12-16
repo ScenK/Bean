@@ -75,9 +75,12 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   let takeover: number | undefined;
   /** The current connection was a Take over (its `busy` = the other machine changed meanwhile). */
   let tookOver = false;
-  // A delegate or chat sprout start, as its `started` push will name it.
+  // A delegate, chat sprout or live session start, as its `started` push will name it. A live start
+  // is paired only by its own requestId (#1451) — never by agent or project, which a newer start of
+  // the same agent in that chat would share; one without a requestId isn't recovered.
   type Start = { kind: "delegate"; mountId: string; projectPath: string; instruction: string }
-    | { kind: "sprout"; mountId: string; name: string };
+    | { kind: "sprout"; mountId: string; name: string }
+    | { kind: "live"; mountId: string; requestId: string; handedOver?: number };
   type Settle = { resolve: (v: unknown) => void; reject: (e: Error) => void };
   const pending = new Map<number, Settle & { start?: Start }>();
   // The renderer learns a delegate's task id (a sprout run's job id) only from its start's reply. A drop
@@ -118,6 +121,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   const sameStart = (seen: Start, asked: Start): boolean => {
     if (seen.mountId !== asked.mountId) return false;
     if (seen.kind === "sprout" || asked.kind === "sprout") return seen.kind === "sprout" && asked.kind === "sprout" && seen.name === asked.name;
+    if (seen.kind === "live" || asked.kind === "live") return seen.kind === "live" && asked.kind === "live" && seen.requestId === asked.requestId;
     return seen.instruction === asked.instruction && (asked.projectPath === "" || seen.projectPath === asked.projectPath);
   };
   const startOf = (op: string, args: unknown[]): Start | undefined => {
@@ -126,12 +130,15 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       return typeof name === "string" && typeof mountId === "string" ? { kind: "sprout", mountId, name } : undefined;
     }
     const [req, mountId] = args;
+    if (op === "liveStart") {
+      return isObj(req) && typeof req.requestId === "string" && typeof mountId === "string" ? { kind: "live", mountId, requestId: req.requestId } : undefined;
+    }
     if (op !== "delegateStart" || !isObj(req) || typeof mountId !== "string") return undefined;
     const { projectPath, instruction } = req;
     return typeof projectPath === "string" && typeof instruction === "string" ? { kind: "delegate", mountId, projectPath, instruction } : undefined;
   };
-  /** The id a start's reply carries: a delegate's task id, a sprout run's `{ jobId }`. */
-  const replyId = (v: unknown): unknown => (isObj(v) ? v.jobId : v);
+  /** The id a start's reply carries: a delegate's task id, a sprout run's `{ jobId }`, a live session's `{ sessionId }`. */
+  const replyId = (v: unknown): unknown => (isObj(v) ? v.jobId ?? v.sessionId : v);
   /** Pairs orphans with `started` events seen for them, oldest first. */
   const matchOrphans = (): void => {
     for (let i = 0; i < orphans.length;) {
@@ -140,7 +147,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       if (j < 0) { i++; continue; }
       const [u] = unclaimed.splice(j, 1);
       orphans.splice(i, 1);
-      o.resolve(u!.kind === "sprout" ? { jobId: u!.id } : u!.id);
+      o.resolve(u!.kind === "sprout" ? { jobId: u!.id } : u!.kind === "live" ? { sessionId: u!.id, handedOver: u!.handedOver ?? 0 } : u!.id);
     }
   };
   const failOrphans = (why: string): void => {
@@ -236,6 +243,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
             ? { kind: "delegate", mountId: m.mountId, id: p.taskId, projectPath: p.projectPath, instruction: p.instruction }
           : m.kind === "sprout" && p.status === undefined && typeof p.jobId === "string" && typeof p.name === "string"
             ? { kind: "sprout", mountId: m.mountId, id: p.jobId, name: p.name }
+          : m.kind === "live" && p.type === "started" && typeof p.sessionId === "string" && typeof p.requestId === "string"
+            ? { kind: "live", mountId: m.mountId, id: p.sessionId, requestId: p.requestId, ...(typeof p.handedOver === "number" ? { handedOver: p.handedOver } : {}) }
           : undefined;
         if (seen) {
           unclaimed.push(seen);
