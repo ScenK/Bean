@@ -1,4 +1,4 @@
-import type { RoutineStep, RunRecord, StepKind } from "@bean/core";
+import type { RoutineStep, RunRecord, StepKind, TodoItem } from "@bean/core";
 import { stepGroups } from "@bean/core/routine-graph";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 
@@ -68,6 +68,11 @@ export function stepFullOutput(step: DashStep, stepCount: number, attempts: read
   if (!a || a.kind !== step.kind || (step.id !== undefined && a.stepId !== step.id)) return undefined;
   return step.round === undefined || a.round === step.round ? a.output : undefined;
 }
+
+/** What a card shows for a step: its whole output once the attempts are loaded, else the record's
+ * 200-char cut marked with "…". */
+export const stepText = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string =>
+  stepFullOutput(step, stepCount, attempts) ?? (step.cut ? `${step.summary}…` : step.summary);
 
 /** A gated step can finish `ok` with a FAIL verdict (the gate routed it) — that's not a pass. */
 export const stepPassed = (step: { ok: boolean; verdict?: string }): boolean => step.ok && step.verdict !== "FAIL";
@@ -155,12 +160,19 @@ export function sessionSummary(attempts: readonly (SessionAttempt & { cli?: stri
 
 /** A gate stopped (or exhausted) this run: where it stopped and the verdict it stopped on — the
  * last step that didn't pass (a later todo pass may have succeeded after it). */
-export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: string; verdict?: string; summary: string } | undefined {
+export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: string; verdict?: string; step?: DashStep } | undefined {
   if (run.status !== "needs-attention") return undefined;
   const index = run.steps.findLastIndex((s) => !stepPassed(s));
-  if (index < 0) return { at: "an unknown step", summary: "" };
+  if (index < 0) return { at: "an unknown step" };
   const step = parseStep(run.steps[index]!, index);
-  return { at: pathName(step), summary: step.summary, ...(step.verdict ? { verdict: step.verdict } : {}) };
+  return { at: pathName(step), step, ...(step.verdict ? { verdict: step.verdict } : {}) };
+}
+
+/** The failed todo a step's `[todo: …]` pass ran for — what Retry re-queues. The label may be cut
+ * (a `]` in the text, or the 200-char record cap), so it's a prefix; ambiguous = none. */
+export function failedTodoFor(todos: readonly TodoItem[], routine: string, label: string): TodoItem | undefined {
+  const hits = todos.filter((t) => t.routine === routine && t.status === "failed" && t.text.startsWith(label));
+  return hits.length === 1 ? hits[0] : undefined;
 }
 
 /** What to call a step in the UI. A todo-labelled pass can't honestly claim "step N". */

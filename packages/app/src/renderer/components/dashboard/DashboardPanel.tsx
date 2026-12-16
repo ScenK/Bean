@@ -8,8 +8,8 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import {
-  attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, pathName, reviewRuns, sessionSummary,
-  splitSteps, stepLabel, stepPassed, unreadRuns,
+  attemptSessions, attentionOf, bucketKeyFor, failedTodoFor, executedPath, flattenRuns, groupRuns, pathName, reviewRuns, sessionSummary,
+  splitSteps, stepLabel, stepPassed, stepText, unreadRuns,
   type DashRun, type DashStep, type RunBucket, stepFullOutput,
 } from "./runs.js";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
@@ -104,6 +104,8 @@ export function DashboardPanel() {
   const [flipped, setFlipped] = useState<string[]>(() => readList(FLIPPED_KEY));
   const [rerunning, setRerunning] = useState(false);
   const [notice, setNotice] = useState("");
+  // The card whose Retry/Run again set `notice` — the only one that shows it.
+  const [noticeAt, setNoticeAt] = useState("");
   // Full step outputs live in bean.db, not the run record — fetched when a run's steps are opened.
   // Keyed by recordId; `openOutputs` is which show.
   const [attempts, setAttempts] = useState<Record<string, StepAttemptView[]>>({});
@@ -221,6 +223,13 @@ export function DashboardPanel() {
     () => (bucket?.runs ?? []).map((run) => ({ run, ...splitSteps(run) })),
     [bucket],
   );
+  // Gate and NEEDS YOU cards show a step's text, which the record cuts at 200 characters; the
+  // full output lives with the attempts.
+  useEffect(() => {
+    for (const { run, needs } of runViews) {
+      if (run.recordId && [attentionOf(run)?.step, ...needs].some((s) => s?.cut)) void loadAttempts(run.recordId);
+    }
+  }, [runViews]);
   const unreadHere = (bucket?.runs ?? []).filter((r) => unreadIds.has(r.id)).length;
   const needsTotal = runViews.reduce((n, v) => n + v.needs.length, 0);
   const attentionTotal = runViews.filter((v) => v.run.status === "needs-attention").length;
@@ -248,9 +257,10 @@ export function DashboardPanel() {
   };
 
   const askBean = (run: DashRun, step: DashStep): void => {
+    const loaded = run.recordId ? attempts[run.recordId] : undefined;
     window.bean.runInChat(
       `${stepTitle(step)} in my sprout "${run.routine}" on its ${clock(run.startedAt)} run:\n\n` +
-        `${step.summary}\n\nWhat happened, and what should I do about it?`,
+        `${stepText(step, run.steps.length, loaded)}\n\nWhat happened, and what should I do about it?`,
       `Sprout: ${run.routine}`,
     );
   };
@@ -272,16 +282,34 @@ export function DashboardPanel() {
     navigator.clipboard.writeText(command).then(() => setCopied(command), () => {});
   };
 
-  const rerun = async (): Promise<void> => {
+  const rerun = async (at: string): Promise<void> => {
     if (!bucket) return;
     setRerunning(true);
     setNotice("");
+    setNoticeAt(at);
     try {
-      const { started, reason } = await window.bean.routinesRunNow(bucket.routine);
-      setNotice(started ? "" : (reason ?? "couldn't start the run"));
+      const { started, reason, status, stopped } = await window.bean.routinesRunNow(bucket.routine);
+      // Started with no run = a todo-driven sprout whose queue was empty: it drained nothing.
+      setNotice(!started ? (reason ?? "couldn't start the run") : !status && !stopped ? "Nothing ran — the queue is empty." : "");
       await refresh();
     } finally {
       setRerunning(false);
+    }
+  };
+
+  // A todo-driven sprout's run failed on a todo that's now `failed`, so running the sprout again
+  // drains nothing: Retry re-queues that todo, like the Sprouts panel's Retry.
+  const retry = async (at: string, run: DashRun, step: DashStep | undefined): Promise<void> => {
+    if (step?.todo === undefined) return rerun(at);
+    setNotice("");
+    setNoticeAt(at);
+    try {
+      const todo = failedTodoFor(await window.bean.todosList(run.routine), run.routine, step.todo);
+      if (!todo) return await rerun(at);
+      await window.bean.todosRetry(todo.id);
+      setNotice("Queued again — it runs on the sprout's next pass.");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -422,12 +450,16 @@ export function DashboardPanel() {
                 <span class="bean-dash-meta">{run.routine} · run {ordinal}</span>
               </div>
               <div class="bean-dash-card-title">Stopped at {attention.at}{attention.verdict ? ` · VERDICT: ${attention.verdict}` : ""}</div>
-              {attention.summary ? <div class="bean-dash-card-text">{attention.summary}</div> : null}
+              {attention.step?.summary ? (
+                <div class="bean-dash-card-text bean-dash-resolved-out">
+                  {stepText(attention.step, run.steps.length, loaded)}
+                </div>
+              ) : null}
               <div class="bean-dash-card-actions">
-                <button type="button" class="bean-btn" disabled={rerunning} onClick={() => void rerun()}>
+                <button type="button" class="bean-btn" disabled={rerunning} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
                   {rerunning ? "Starting…" : "Retry"}
                 </button>
-                {notice ? <span class="bean-dash-notice">{notice}</span> : null}
+                {notice && noticeAt === `${run.id}-attention` ? <span class="bean-dash-notice">{notice}</span> : null}
               </div>
             </div>
           ))]
@@ -460,7 +492,7 @@ export function DashboardPanel() {
                         {s.verdict ? ` · ${stepPassed(s) ? "✓" : "✗"} ${s.verdict}` : ""}
                       </span>
                       <span class="bean-dash-resolved-out">
-                        {stepFullOutput(s, run.steps.length, loaded) ?? (s.cut ? `${s.summary}…` : s.summary)}
+                        {stepText(s, run.steps.length, loaded)}
                       </span>
                     </div>
                   ))}
@@ -478,18 +510,18 @@ export function DashboardPanel() {
               <span class="bean-dash-meta">{run.routine} · {s.kind} step · run {ordinal}</span>
             </div>
             <div class="bean-dash-card-title">{stepTitle(s)}</div>
-            <div class="bean-dash-card-text">{s.summary}</div>
+            <div class="bean-dash-card-text bean-dash-resolved-out">{stepText(s, run.steps.length, loaded)}</div>
             <div class="bean-dash-card-actions">
               <button type="button" class="bean-btn" onClick={() => askBean(run, s)}>Ask {beanName}</button>
               <button
                 type="button"
                 class="bean-btn bean-btn--ghost"
                 disabled={rerunning}
-                onClick={() => void rerun()}
+                onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
               >
-                {rerunning ? "Starting…" : "Run sprout again"}
+                {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run sprout again"}
               </button>
-              {notice ? <span class="bean-dash-notice">{notice}</span> : null}
+              {notice && noticeAt === `${run.id}-need-${s.index}` ? <span class="bean-dash-notice">{notice}</span> : null}
             </div>
           </div>
         )),
