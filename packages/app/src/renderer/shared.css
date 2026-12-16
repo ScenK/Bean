@@ -1074,12 +1074,11 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   font-size: 11.5px;
 }
 .bean-chat-divider::before, .bean-chat-divider::after { content: ""; flex: 1; border-top: 1px solid var(--bean-border); }
+/* An expanded handoff/catch-up line is the exact text sent (#1453): wrapped in full, markers included. */
 .bean-status-detail {
-  max-width: 420px;
   margin-top: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* Screen-reader-only text (the bubble's speaker name). */
 .bean-sr-only {

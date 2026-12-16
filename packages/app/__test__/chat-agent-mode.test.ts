@@ -70,9 +70,14 @@ describe("agent-mode helpers", () => {
     expect(stopWho("claude", open(["claude", false], ["codex", true], ["agy", true]), true)).toBe("bean");
     expect(stopWho("bean", [], false)).toBeUndefined();
     const items: ChatItem[] = [{ kind: "user", id: "u", text: "hi", to: "agy", live: { session: "ag-1", project: "" } }];
-    expect(agentStates(["claude", "codex", "agy", "opencode"], open(["claude", true], ["codex", false]), items, new Set()))
+    expect(agentStates(["claude", "codex", "agy", "opencode"], open(["claude", true], ["codex", false]), items, new Set(), ""))
       .toEqual({ claude: "working", codex: "open", agy: "resumable", opencode: "new" });
-    expect(agentStates(["agy"], [], items, new Set(["ag-1"]))).toEqual({ agy: "new" });
+    expect(agentStates(["agy"], [], items, new Set(["ag-1"]), "")).toEqual({ agy: "new" });
+    // Recorded in another project than the chat's: the next send starts fresh, so the badge says new.
+    expect(agentStates(["agy"], [], items, new Set(), "/p")).toEqual({ agy: "new" });
+    const unpinned: ChatItem[] = [{ kind: "status", id: "s", text: "ended", tone: "info", receipt: { sessionId: "ag-2", agent: "agy", label: "l" } }];
+    expect(agentStates(["agy"], [], unpinned, new Set(), "")).toEqual({ agy: "new" });
+    expect(agentStates(["agy"], [], unpinned, new Set(), "/p")).toEqual({ agy: "resumable" });
     expect(mentionMenu("@", ["claude"], { claude: "working" })).toEqual([
       { agent: "bean", command: "@bean", caption: "Bean" }, { agent: "claude", command: "@claude", caption: "Claude Code", state: "working" },
     ]);
@@ -2316,6 +2321,16 @@ describe("ChatWindow agent mode", () => {
         expect(composer().value).toBe("@codex ");
         expect(rows()).toEqual([]);
         expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        // `@claude` typed in front of a draft: Enter completes it (a space goes in) and sends nothing.
+        const ta = composer();
+        ta.value = "@claudereview draft";
+        ta.selectionStart = ta.selectionEnd = "@claude".length;
+        await act(async () => { ta.dispatchEvent(new Event("input", { bubbles: true })); });
+        await flush();
+        await key("Enter");
+        expect(composer().value).toBe("@claude review draft");
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        expect(bean.liveSend).not.toHaveBeenCalled();
       });
 
       it("a habitual /claude shows the @ hint while typed and on Enter, and the draft stays", async () => {

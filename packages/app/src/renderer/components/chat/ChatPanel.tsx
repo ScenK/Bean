@@ -1565,7 +1565,10 @@ export function ChatPanel({
                 if (e.repeat) return;
                 // A habitual `/bean` no skill owns is a hint (submit), not a pick of a fuzzy-matched skill;
                 // an `@agent` already typed in full sends (a bare one switches), a partial one completes.
-                const typedInFull = !!activeEntry && "agent" in activeEntry && activeEntry.command === slashText.toLowerCase();
+                // In full = the name ends there: `@claude` typed in front of a draft completes (a space goes in), never sends.
+                const el = e.currentTarget;
+                const typedInFull = !!activeEntry && "agent" in activeEntry && activeEntry.command === slashText.toLowerCase()
+                  && /^(\s|$)/.test(el.value.slice(el.selectionStart));
                 if (live && activeEntry && !typedInFull && (slashMid || "agent" in activeEntry || !legacyAgentSlash(e.currentTarget.value, mode, { skills }))) pickEntry(activeEntry);
                 else submit();
               }

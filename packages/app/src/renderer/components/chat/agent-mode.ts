@@ -62,12 +62,15 @@ export function stopWho(mode: AgentId, open: readonly OpenAgent[], beanBusy: boo
 }
 
 /** An agent's badge in the `@` menu (#1453): its turn running, its session open, a recorded session
- * `@agent` would reopen, or a fresh start. */
+ * `@agent` would reopen, or a fresh start. `here` = the chat's project (chat terms, "" = scratch): a
+ * session recorded elsewhere — or with no project, in a scratch chat — starts fresh (sendToAgent). */
 export type AgentState = "working" | "open" | "resumable" | "new";
-export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], rejected: ReadonlySet<string>): Partial<Record<LiveCli, AgentState>> {
+export function agentStates(agents: readonly LiveCli[], open: readonly OpenAgent[], items: readonly ChatItem[], rejected: ReadonlySet<string>, here: string): Partial<Record<LiveCli, AgentState>> {
   return Object.fromEntries(agents.map((a) => {
     const l = open.find((o) => o.agent === a);
-    return [a, l ? (l.busy ? "working" : "open") : resumableReceipt(items, a, rejected) ? "resumable" : "new"];
+    const found = l ? undefined : resumableReceipt(items, a, rejected);
+    const resumes = !!found && (found.project === undefined ? here !== "" : found.project === here);
+    return [a, l ? (l.busy ? "working" : "open") : resumes ? "resumable" : "new"];
   }));
 }
 

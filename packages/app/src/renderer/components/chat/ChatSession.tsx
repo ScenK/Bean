@@ -2731,7 +2731,7 @@ export function ChatSession({
         beanEfforts={beanEfforts(runModels, model)}
         openAgents={openNow.map((l) => l.agent)}
         roster={openNow.map((l) => ({ agent: l.agent, projectPath: l.projectPath, model: l.model, effort: l.effort, busy: l.busy, continuing: l.continuing, stopping: l.stopping }))}
-        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, rejectedReceiptsRef.current)}
+        agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, rejectedReceiptsRef.current, chatProject(openNow[0]?.projectPath ?? agentProject))}
         live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
