@@ -126,7 +126,8 @@ export function searchExcerpt(text: string, q: string): string {
 /** Saved threads (Home included) whose shown text contains `query` as a literal, case-insensitive
  * substring, newest thread first, each with an excerpt of its newest matching message. A scan, no
  * index: only what the chat renders as message text is searched — a user turn's or reply's
- * `display ?? text`, a Home post, a DM line — never cards, task results or a skill run's prompt.
+ * `display ?? text`, a Home post, a DM line — never cards, task results, a skill run's prompt
+ * or a run's outcome turn (the renderer's `isOutcomeTurn`).
  * A non-JSON row matches nothing. Case folding is SQLite's `lower()` (ASCII only). */
 export function searchDesktopChats(file: string, query: string): DesktopChatHit[] {
   const q = query.trim().slice(0, SEARCH_QUERY_MAX);
@@ -139,7 +140,9 @@ export function searchDesktopChats(file: string, query: string): DesktopChatHit[
               THEN coalesce(json_extract(j.value, '$.display'), json_extract(j.value, '$.text'))
               ELSE json_extract(j.value, '$.text') END AS s
             FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
-            WHERE json_extract(j.value, '$.kind') IN ('user', 'reply', 'post', 'dm'))
+            WHERE json_extract(j.value, '$.kind') IN ('user', 'reply', 'post', 'dm')
+              AND NOT (json_extract(j.value, '$.kind') = 'user' AND (coalesce(json_extract(j.value, '$.display'), '') GLOB '📦 Delegate *'
+                OR coalesce(json_extract(j.value, '$.display'), '') GLOB '🌱 Sprout "*')))
           WHERE typeof(s) = 'text' AND instr(lower(s), lower(?)) > 0 ORDER BY k DESC LIMIT 1) AS hit
        FROM desktop_chats)
        WHERE hit IS NOT NULL ORDER BY updated_at DESC, id`,

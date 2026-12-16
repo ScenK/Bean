@@ -311,6 +311,12 @@ export function sproutLoopback(routine: string, end: SproutEnd): { text: string;
   };
 }
 
+/** A run's outcome turn (a delegate's or a sprout's), sent by Bean rather than the user. Read from its
+ * code-built label: `restoreItems` drops `source`, typed messages have no `display`, and a skill run's
+ * starts with ▶. `searchDesktopChats` skips the same labels. */
+export const isOutcomeTurn = (it: ChatItem): boolean =>
+  it.kind === "user" && it.display !== undefined && /^(📦 Delegate |🌱 Sprout ")/u.test(it.display);
+
 /** A run's end on its card: the running card with that job settles and its result loops back. Once
  * per job — a settled card (or one this chat doesn't hold) takes nothing, so a repeat is a no-op. */
 export function applySproutEnd(items: ChatItem[], end: SproutEnd): { items: ChatItem[]; loopback?: ReturnType<typeof sproutLoopback> } {

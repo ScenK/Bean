@@ -267,6 +267,8 @@ test("message search matches shown text only — user, reply, Home posts and DM 
     { kind: "user", id: "3", text: "Run the long hidden prompt about zebras", display: "Summarize" },
     { kind: "delegate", id: "4", state: "done", result: "the secret giraffe" },
     { kind: "note", id: "5", note: { title: "giraffe", body: "giraffe" }, state: "saved" },
+    { kind: "user", id: "6", text: "[delegate result]", display: "📦 Delegate finished" },
+    { kind: "user", id: "7", text: "[sprout result]", display: '🌱 Sprout "digest" — finished' },
   ], 1);
   save(HOME_THREAD_ID, [
     { kind: "post", id: "p", postId: "x", sprout: "s", at: "2026-10-02T00:00:00Z", text: "Filter stock is low" },
@@ -280,6 +282,7 @@ test("message search matches shown text only — user, reply, Home posts and DM 
   expect(searchDesktopChats(file, "summarize").map((h) => h.id)).toEqual([A]); // display, not the prompt
   expect(searchDesktopChats(file, "zebras")).toEqual([]);
   expect(searchDesktopChats(file, "giraffe")).toEqual([]); // cards and task results aren't searched
+  expect(searchDesktopChats(file, "finished")).toEqual([]); // nor outcome turns, which aren't drawn
   expect(searchDesktopChats(file, "raw")).toEqual([]); // a reply's display wins over its text
   expect(searchDesktopChats(file, "过滤").map((h) => h.id)).toEqual([HOME_THREAD_ID]);
   expect(searchDesktopChats(file, "100%_").map((h) => h.id)).toEqual([HOME_THREAD_ID]);

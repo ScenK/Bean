@@ -21,7 +21,7 @@ import { quoteOf, seedQuote } from "./quote.js";
 import {
   HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, sproutOutcome, type ImageLabels,
 } from "./agent-mode.js";
-import { dividerLabel, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
+import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { SECTION_TITLES, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
@@ -927,6 +927,9 @@ export function ChatPanel({
           </PanelEmptyState>
         ) : null}
         {withDividers(items.map((it, i) => {
+          // A run's outcome turn isn't the user's and its card already shows the state: nothing to draw.
+          // Empty, not null, so a time divider due here still shows above Bean's answer.
+          if (isOutcomeTurn(it)) return <></>;
           if (it.kind === "user") {
             const bubble = (
               <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>

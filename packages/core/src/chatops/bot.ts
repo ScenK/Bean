@@ -32,7 +32,7 @@ import { cancelReminder, describeRepeat } from "../reminders.js";
 import { availableModels } from "../models.js";
 import type { Skill, Project, Proactivity } from "../types.js";
 import type { Persona } from "../persona.js";
-import { OWNER_SUBJECT, type Memory } from "../memory/memory.js";
+import { speakerLabel, OWNER_SUBJECT, type Memory } from "../memory/memory.js";
 import type { RecallScope } from "../memory/store.js";
 import type { CliName } from "../launcher.js";
 import { cliOffersModel, resolveWireModel, type CliModels } from "../cli-models.js";
@@ -3169,7 +3169,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
               history: [...deps.conversations.history(hid), ...repliedHint],
               latestUserText: run.composedPrompt,
             });
-            appendHistory(msg.conversationId, { role: "user", content: speakerLine(msg.fromName, run.composedPrompt) }, hid);
+            // Not a speaker line: the user never typed this, so the desktop's transcript leaves it out.
+            appendHistory(msg.conversationId, { role: "user", content: `[Skill "${speakerLabel(run.skillName)}" run for ${speakerLabel(msg.fromName)}]\n${run.composedPrompt}` }, hid);
             // Nested proposals from the skill prompt are deliberately ignored — one hop only —
             // except a send card, under the same owner-DM gate as the first hop.
             const sendCard = sendHere ? followup.proposedSend : undefined;
