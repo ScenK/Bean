@@ -178,6 +178,13 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     });
   };
 
+  /** Interrupt the plan's last dispatched agent turn (live-tasks refuses it once that turn is over). */
+  const interruptLast = (k: string, e: Entry): void => {
+    const owner = e.lastTurn ? ownerOf(k) : undefined;
+    if (owner && e.lastTurn) deps.live.interrupt(owner, e.lastTurn.sessionId, e.lastTurn.turn - 1);
+    e.lastTurn = undefined;
+  };
+
   /** The grant stops being trusted to go on: any in-flight decision is dropped, the waiting turn is
    * released, and (Stop / release) the command is killed. */
   const invalidate = (k: string, e: Entry, why: PlanInvalidation, cause: "user" | "system", reason?: string): void => {
@@ -187,8 +194,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (e.grant === before) return;
     // Stop ends the agent turn the plan dispatched too (#1456) — a stopped plan leaves no agent working
     // for it. A pause or steer lets the turn finish, as it lets a command finish.
-    const owner = why === "cancel" && e.lastTurn ? ownerOf(k) : undefined;
-    if (owner && e.lastTurn) deps.live.interrupt(owner, e.lastTurn.sessionId, e.lastTurn.turn - 1);
+    if (why === "cancel") interruptLast(k, e);
     e.think.abort();
     e.think = new AbortController();
     e.waiter?.settle({ stale: true });
@@ -512,8 +518,13 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         case "retry":
           if (e.grant.generation !== gen) return { error: REFUSAL_TEXT.stale };
           return take(resumePlan(e.grant, { actorId: DESKTOP_ACTOR }, at));
-        case "skip":
-          return take(skipPlanStep(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at), "skipped");
+        case "skip": {
+          const r = skipPlanStep(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at);
+          // Skipping a paused agent step interrupts its still-running turn before moving on, so
+          // Pause → Skip → Stop leaves no skipped agent working behind the plan (#1456).
+          if (r.ok) interruptLast(k, e);
+          return take(r, "skipped");
+        }
         case "oneMore": {
           const r = oneMoreRound(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at);
           // The exhausted check's review goes to the step that fixes, not back to the check itself.

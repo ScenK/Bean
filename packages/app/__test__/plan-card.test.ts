@@ -5,6 +5,7 @@ import { act } from "preact/test-utils";
 import type { InteractivePlan } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
 import { failLine, PlanBar, PlanCard, sproutDisclosure } from "../src/renderer/components/chat/PlanCard.js";
+import { AgentPill } from "../src/renderer/components/chat/AgentPill.js";
 import { activePlan, planRows } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
@@ -189,5 +190,19 @@ describe("plan notifications", () => {
     focused = false;
     observe(ev({ state: "done", stepIndex: null }));
     expect(shown).toEqual(["Plan paused at step 2", "Plan waiting for approval at step 3"]);
+  });
+
+  it("AgentPill preserves an unrecognized project path instead of labeling it scratch", () => {
+    const show = (projectPath: string): string => {
+      const root = document.createElement("div");
+      act(() => render(h(AgentPill, {
+        mode: "claude", liveAgents: ["claude"], projects: [], agentProject: projectPath,
+        runModels: [], live: { projectPath }, projectLocked: true,
+        onPickAgent: noop, onPickProject: noop, onPickModel: noop, onPickEffort: noop,
+      }), root));
+      return root.querySelector(".bean-agent-seg--project .bean-agent-seg-text")?.textContent ?? "";
+    };
+    expect(show("/dev/new-repo")).toBe("/dev/new-repo");
+    expect(show("")).toBe("scratch");
   });
 });

@@ -1872,14 +1872,13 @@ export function ChatSession({
     // it, so its turns stream here and an @agent message goes to it (which pauses the plan).
     if (e.type === "started" && !l && e.requestId === undefined && planAgentRef.current === agent) {
       knownSessionsRef.current.add(e.sessionId);
-      const known = projects.some((x) => x.path === e.projectPath);
-      // An unknown path is kept (and shown) as the host gave it until a fresh list says what it is —
-      // never assumed to be scratch (a project registered since this chat loaded its list).
-      setLive(agent, { key: newId(), agent, projectPath: e.projectPath, sessionId: e.sessionId, turns: 0, busy: true, queued: [], rows: [] });
-      if (known) rememberProject(e.projectPath);
-      else {
-        unconfirmedRef.current.add(e.sessionId);
-        void window.bean.listProjects().then(confirmProjects, () => {}); // a drop: the reattach's re-read confirms it
+      // Only host-confirmed scratch becomes ""; any real project path stays intact even before the
+      // renderer's project list catches up (or if refreshing the list fails).
+      const path = e.scratch ? "" : e.projectPath;
+      setLive(agent, { key: newId(), agent, projectPath: path, sessionId: e.sessionId, turns: 0, busy: true, queued: [], rows: [] });
+      rememberProject(path);
+      if (path && !projects.some((x) => x.path === path)) {
+        void window.bean.listProjects().then((list) => { if (list.length > 0) setProjects(list); }, () => {});
       }
     }
     if (!knownSessionsRef.current.has(e.sessionId)) return;
@@ -1970,19 +1969,6 @@ export function ChatSession({
   // One plan per chat, and only this chat starts one: a push for a plan no card knows yet is the start in
   // flight (it beats planStart's reply) or one whose reply a remote reconnect lost (`lostStartsRef`).
   const lostStartsRef = useRef(new Set<string>());
-  // Adopted plan sessions whose project wasn't in this chat's list: confirmed by the next fresh list.
-  const unconfirmedRef = useRef(new Set<string>());
-  /** A fresh project list: an adopted session's path in it is that project; absent = the host's scratch
-   * (plans run only in a configured project or scratch). */
-  const confirmProjects = (list: Project[]): void => {
-    setProjects(list);
-    for (const l of openLives()) {
-      if (!l.sessionId || !unconfirmedRef.current.delete(l.sessionId)) continue;
-      const path = list.some((x) => x.path === l.projectPath) ? l.projectPath : "";
-      setLive(l.agent, { ...l, projectPath: path });
-      rememberProject(path);
-    }
-  };
   // The agent the plan is dispatching to now: its fresh session's `started` is adopted (onLiveEvent).
   const planAgentRef = useRef<LiveCli | undefined>(undefined);
   const planKeysRef = useRef(new Map<string, string>());
@@ -2726,7 +2712,7 @@ export function ChatSession({
       const p = activePlan(itemsRef.current);
       if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
-      window.bean.listProjects().then(confirmProjects, () => {});
+      window.bean.listProjects().then(setProjects, () => {});
       if (!retryRestore()) pullPosts(pullMain);
     },
     runPrompt,

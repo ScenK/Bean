@@ -988,4 +988,10 @@ describe("review round 1 (#1451)", () => {
     expect(await live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" })).toEqual({ error: "Codex couldn't start." });
     expect(live.hasSession(A)).toBe(false);
   });
+
+  it("marks started events in the scratch workspace with scratch: true", async () => {
+    const h = harness({ scratchPath: "/scratch" });
+    await h.live.start(A, { agent: "claude", projectPath: "", ask: "go" });
+    expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: "/scratch", scratch: true });
+  });
 });

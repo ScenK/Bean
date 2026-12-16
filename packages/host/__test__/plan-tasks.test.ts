@@ -595,6 +595,21 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     // Pause, then Stop: the turn the plan dispatched still gets ended.
     await t.plans.control(K, "plan-1", "stop", t.last().generation, "");
     expect(t.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    // Pause → Skip → Stop across two agents: Skip ends the skipped step's turn, Stop ends the next.
+    const v = setup();
+    const twoAgents: InteractivePlan = { projectPath: P, steps: [
+      { kind: "delegate", id: "a", cli: "claude", instruction: "step 1" },
+      { kind: "delegate", id: "b", cli: "codex", instruction: "step 2" },
+    ] };
+    await v.plans.start(K, twoAgents);
+    await flush();
+    expect(await v.plans.control(K, "plan-1", "pause", v.last().generation, "")).toEqual({ ok: true });
+    expect(v.live.interrupt).not.toHaveBeenCalled();
+    expect(await v.plans.control(K, "plan-1", "skip", v.last().generation, "")).toEqual({ ok: true });
+    await flush();
+    expect(v.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s1", 0);
+    expect(await v.plans.control(K, "plan-1", "stop", v.last().generation, "")).toEqual({ ok: true });
+    expect(v.live.interrupt).toHaveBeenCalledWith({ clientId: CLIENT, mountId: K }, "s2", 0);
   });
 
   it("One more: an exhausted backward gate loops back once more, then pauses again (#1456)", async () => {

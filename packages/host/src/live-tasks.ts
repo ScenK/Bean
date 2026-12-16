@@ -22,7 +22,7 @@ export interface LiveReceipt { sessionId: string; agent: LiveCli; label: string 
 export type LiveEvent = { sessionId: string; agent: LiveCli; mountId: string; seq: number } & (
   // `waiting` = a lazy resume (no opening turn): the agent waits on the user's first send.
   // `requestId` = the liveStart request's own id, echoed so a reconnecting remote shell pairs it.
-  | { type: "started"; projectPath: string; handedOver: number; waiting?: true; requestId?: string }
+  | { type: "started"; projectPath: string; scratch?: true; handedOver: number; waiting?: true; requestId?: string }
   | { type: "output"; line: string }
   // One completed agent message's prose — shown in the bubble; `output` is only its tool steps.
   | { type: "text"; text: string }
@@ -323,8 +323,10 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     const agent = s.agent;
     recordRun(deps.dir, sessionId, projectPath, process.pid);
     mountProjects.set(s.mountId, projectPath);
+    const scratch = !projectPath || (deps.scratchPath !== undefined && projectPath === deps.scratchPath);
     emit(sessionId, s, {
       type: "started", projectPath, handedOver,
+      ...(scratch ? { scratch: true as const } : {}),
       ...(prompt === "" ? { waiting: true as const } : {}),
       ...(s.requestId ? { requestId: s.requestId } : {}),
     });
