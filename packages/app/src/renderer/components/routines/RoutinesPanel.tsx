@@ -676,7 +676,13 @@ export function RoutinesPanel() {
         class={`bean-skills-pill${r.enabled ? " bean-skills-pill--on" : ""}`}
         title={r.enabled ? "Runs automatically — click to pause" : r.watch ? "Paused — click to enable" : "On demand — click to run on its schedule"}
         // A needs-review watch enables from its review card (re-check + seed), not a bare flip.
-        onClick={(e) => { e.stopPropagation(); if (needsReview(r, states[r.name])) select(r.name); else void toggleEnabled(r); }}
+        // A graduated plan's placeholder schedule (#1456) never turns on: its toggle opens the editor to pick one.
+        onClick={(e) => {
+          e.stopPropagation();
+          if (r.schedulePending && !r.enabled) { select(r.name); setEditorFor(r.name); }
+          else if (needsReview(r, states[r.name])) select(r.name);
+          else void toggleEnabled(r);
+        }}
       >
         <span class="bean-skills-pill-knob" />
       </button>

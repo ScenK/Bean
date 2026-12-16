@@ -178,6 +178,8 @@ export function ChatPanel({
   home,
   continueButton,
   continued,
+  planBar,
+  renderPlan,
   onOpenContinued,
   onOpenAsTask,
   initialQuote,
@@ -311,6 +313,10 @@ export function ChatPanel({
   home?: boolean;
   /** Continue in Discord's header button (ContinueDiscord), when this chat may offer it. */
   continueButton?: ComponentChildren;
+  /** The running plan's bar above the composer (#1456, PlanBar). */
+  planBar?: ComponentChildren;
+  /** A propose_plan card (#1456, PlanCard) — ChatSession owns its actions. */
+  renderPlan: (it: Extract<ChatItem, { kind: "plan" }>) => ComponentChildren;
   /** The thread this chat moved to: read-only, Open thread instead of a composer. */
   continued?: { title: string };
   onOpenContinued?: () => void;
@@ -1076,7 +1082,7 @@ export function ChatPanel({
             }
             if (!it.details?.length) return <div key={it.id} class={`bean-status bean-status--${it.tone}`}>{it.text === TRIM_NOTICE ? trimNoticeText(beanName) : it.text}</div>;
             return (
-              <details key={it.id} class={`bean-status bean-status--${it.tone} bean-status--details`}>
+              <details key={it.id} class={`bean-status bean-status--${it.tone} bean-status--details`} open={it.open}>
                 <summary>{it.text} ▸</summary>
                 {it.details.map((d) => <div class="bean-status-detail">{d}</div>)}
               </details>
@@ -1282,6 +1288,7 @@ export function ChatPanel({
               </CardRow>
             );
           }
+          if (it.kind === "plan") return <CardRow key={it.id}>{renderPlan(it)}</CardRow>;
           if (it.kind === "offer") {
             const launch = offerLaunch(it.offer.projectPath);
             return (
@@ -1397,6 +1404,7 @@ export function ChatPanel({
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>
           </div>
         ) : null}
+        {planBar}
         {alsoWorking(mode, roster) ? <div class="bean-status bean-status--info">{alsoWorking(mode, roster)}</div> : null}
         {agentMode && incognito ? (
           <div class="bean-status bean-status--info">Off the record covers {beanName} only — {agentName} keeps its own transcript.</div>

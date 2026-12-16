@@ -157,9 +157,13 @@ describe("plan executor (#1455)", () => {
     const t = setup();
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "lint", command: "pnpm lint" }, { kind: "delegate", id: "x", cli: "claude", instruction: "y" }] });
     await flush();
-    t.commands[0]!.result.resolve({ exitCode: 2, output: "" });
+    t.commands[0]!.result.resolve({ exitCode: 2, output: "x".repeat(5000) + "lint: 3 errors" });
     await flush();
-    expect(t.last()).toMatchObject({ state: "failed", cause: "system" });
+    expect(t.last()).toMatchObject({ state: "failed", cause: "system", command: { stepId: "lint", exitCode: 2 } });
+    // Only the tail rides the push (#1456), and only once.
+    expect(t.last().command!.tail.length).toBe(4000);
+    expect(t.last().command!.tail.endsWith("lint: 3 errors")).toBe(true);
+    expect(t.pushes.filter((p) => p.command)).toHaveLength(1);
     expect(t.live.start).not.toHaveBeenCalled();
   });
 
@@ -403,7 +407,8 @@ describe("plan executor (#1455)", () => {
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "true" }, { kind: "command", id: "b", command: "true" }] });
     await flush();
     t.plans.disconnected(K);
-    expect(t.last()).toMatchObject({ state: "paused", cause: "system" });
+    // Not a desktop notice (#1456): the dropped shell sees it in the replay.
+    expect(t.last()).toMatchObject({ state: "paused", cause: "user" });
     // The in-flight command finishes, but nothing new is dispatched.
     t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
     await flush();

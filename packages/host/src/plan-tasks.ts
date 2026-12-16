@@ -14,13 +14,12 @@ import type { ClientId } from "./shell-ops.js";
 // await is followed by a generation check: a pause, Stop or release in between makes the result stale.
 // Its notices ride the mount's `plan` push only — never `deps.notification` / owner DMs.
 
-/** propose_plan stays off until the PlanCard ships (#1456): flip this then. */
-export const PLAN_PROPOSALS = false;
-
 export const HOME_PLAN_REFUSED = "Plans run in a task chat, not in Home — start a task chat for this.";
 export const PLAN_UNSAVED = "Plans run in a saved task chat — this one isn't saved (or is off the record).";
 const PLAN_MOVED = "The chat this plan ran in changed — it stopped.";
 const DESKTOP_ACTOR = "owner";
+/** How much of a settled command's output the chat gets (its end — where a failure says why). */
+const COMMAND_TAIL = 4000;
 
 export type PlanStepStatus = "pending" | "running" | "waiting" | "passed" | "failed" | "skipped";
 /** The `plan` push (mount-tagged). `cause` = who moved it last: the shell notifies only on `done` or a
@@ -37,6 +36,9 @@ export interface PlanStateEvent {
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
   budget: { used: number; max: number };
   note?: { slug: string; title: string; version: number };
+  /** A command step that just settled (#1456): pushed once, on the next state push after it — the
+   * chat shows its output's tail (collapsed on a pass, open on a fail). */
+  command?: { stepId: string; exitCode: number; tail: string };
   reason?: string;
   cause: "user" | "system";
 }
@@ -115,6 +117,8 @@ interface Entry {
    * has exited (process group gone) before the next dispatch. */
   loop: Promise<void>;
   note?: { slug: string; title: string; version: number };
+  /** The command step that settled since the last push (PlanStateEvent.command). */
+  settledCommand?: PlanStateEvent["command"];
   noteError?: string;
   cause: "user" | "system";
 }
@@ -148,6 +152,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       return e.statuses.get(s.id) ?? "pending";
     };
     const reason = g.reason ?? e.noteError;
+    const command = e.settledCommand;
+    e.settledCommand = undefined;
     deps.push(k, {
       mountId: k, planId: g.id, generation: g.generation, state: g.state,
       stepIndex: ended || index < 0 ? null : index,
@@ -155,6 +161,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       ...(e.active ? { active: e.active } : {}),
       budget: { used: g.dispatches, max: g.plan.maxDispatches ?? DEFAULT_PLAN_DISPATCHES },
       ...(e.note ? { note: e.note } : {}),
+      ...(command ? { command } : {}),
       ...(reason !== undefined ? { reason } : {}),
       cause: e.cause,
     });
@@ -342,6 +349,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       e.active = undefined;
       if ("pause" in r) { invalidate(k, e, "steering", r.cause, r.pause); return; }
       e.outputs.push({ stepId: step.id, ...(step.kind === "delegate" ? { agent: step.cli } : {}), text: r.output });
+      if (step.kind === "command") e.settledCommand = { stepId: step.id, exitCode: r.exitCode ?? -1, tail: r.output.slice(-COMMAND_TAIL) };
       if (e.review?.stepId === step.id) e.review = undefined;
       let transition: string;
       let review: string | undefined;
@@ -547,8 +555,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     disconnected(k: string): void {
       cancelAdmission(k);
       const e = entries.get(k);
-      if (!e || cancelFinale(e, "system", "The note wasn't written — the connection to this chat dropped.")) return;
-      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "system", "Paused — the connection to this chat dropped.");
+      // Cause "user": no desktop notice (#1456) — the shell that would raise it is the one that left; it
+      // sees the pause in the replay when it's back.
+      if (!e || cancelFinale(e, "user", "The note wasn't written — the connection to this chat dropped.")) return;
+      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — the connection to this chat dropped.");
     },
 
     /** Continue in Discord is in flight for this chat: no plan starts (a pending one is cancelled) until

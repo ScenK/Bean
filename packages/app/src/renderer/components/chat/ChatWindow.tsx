@@ -55,7 +55,9 @@ const mountOf = (target: string): string | undefined => (target.startsWith(MOUNT
 /** The window-close card for the chats with running tasks (one entry per chat). */
 export function closeCard(busy: ChatTasks[]): { title: string; stop: string } {
   const queued = busy.reduce((n, t) => n + (t.queued ?? 0), 0);
-  const count = busy.reduce((n, t) => n + t.delegates + (t.live?.length ?? 0) + (t.terminal?.length ?? 0), 0) + queued;
+  const plans = busy.filter((t) => t.plan).length;
+  const count = busy.reduce((n, t) => n + t.delegates + (t.live?.length ?? 0) + (t.terminal?.length ?? 0), 0) + queued + plans;
+  if (plans === 1 && count === 1) return { title: "A plan is still running in this chat — closing stops it.", stop: "Stop & close" };
   if (queued === count) return { title: queued === 1 ? "A message you queued hasn't been sent yet — closing drops it." : `${queued} messages you queued haven't been sent yet — closing drops them.`, stop: "Close anyway" };
   const only = busy.length === 1 ? busy[0] : undefined;
   const cmds = only?.terminal ?? [];
@@ -305,6 +307,7 @@ export function ChatWindow() {
     // A sprout's result goes only to the chat that holds its thread — never the shown one instead.
     window.bean.onSproutEvent((e) => sessions.get(e.mountId)?.sproutEvent(e));
     window.bean.onLiveEvent((e) => route(e.mountId)?.liveEvent(e));
+    window.bean.onPlanState((e) => route(e.mountId)?.planState(e));
     window.bean.onMemoryUpdated((saved, from) => onMemoryUpdated(saved, from));
     // Progress for a chat that's gone is dropped, never shown in another one.
     window.bean.onChatImageProgress((from) => sessions.get(from)?.imageProgress());
@@ -391,7 +394,7 @@ export function ChatWindow() {
   const review = async (requestId: number): Promise<void> => {
     const all = await Promise.all([...sessions.values()].map((s) => s.tasks()));
     if (!current(requestId)) return;
-    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued);
+    const busy = all.filter((t) => t.delegates > 0 || t.live || t.terminal || t.queued || t.plan);
     if (busy.length === 0) { void closeAll(); return; }
     window.bean.showChatForReview(requestId);
     setClosing(closeCard(busy));

@@ -41,8 +41,7 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   the mount's `plan` push (`cause` user/system) — never `deps.notification`/owner DMs. Note finale =
   `summarizePlanNote` then host `saveNote` (always new), Undo = `archiveNote(…, expectedVersion)`.
   `touchPlan` after each await: a long running step isn't idle. One `planControl` channel carries
-  every control; `planGraduate` is local-only (`createRoutine`, create-only). `PLAN_PROPOSALS` keeps
-  `propose_plan` off until #1456 ships.
+  every control; `planGraduate` is local-only (`createRoutine`, create-only).
 - **Round-1 fixes** (#1455): a grant binds the saved task thread it was made in (`threadOf`; unsaved/off-
   the-record and Home refused) and stops if the chat is re-pinned. A start awaiting its project check is
   cancelled by a steer, drop, release or Continue in Discord (`freeze` for the whole handover). A live
@@ -58,3 +57,11 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
 - **Round-3 fixes:** a fresh plan agent start passes the grant's canonical `pin` to `liveTasks.start`,
   which refuses a path that now resolves elsewhere; a Skip that ends the plan marks its note finale
   pending at once (`active: note`), so Stop / a steer / a drop cancel it before any summary call.
+- **Desktop UI (#1456):** `propose_plan` is on for task chats (`planAvailable`, never Home). `PlanCard.tsx` is the
+  card + `PlanBar` (above the composer); the card's `planId` is dropped on restore, so a reloaded chat never
+  controls a plan (an unfinished one reads `interrupted`). The renderer adopts a plan agent's fresh live
+  session by its `started` with no `requestId` while the plan push says that agent is active — so an
+  `@agent` message goes to it (and steers). A settled command rides the next push once as `command`
+  (4000-char tail). Desktop notifications are the shell's (`plan-notices.ts`, main.ts, local + remote
+  pushes): fixed wording, deduped by plan/generation, only `cause: "system"` — so `disconnected()` pauses
+  with `cause: "user"` (the dropped shell sees it in the replay, no notice).

@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import type { InteractivePlan } from "@bean/core";
+import type { PlanStateEvent } from "@bean/host";
+import { PlanBar, PlanCard } from "../src/renderer/components/chat/PlanCard.js";
+import { activePlan, planRows } from "../src/renderer/components/chat/ChatSession.js";
+import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
+import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
+import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
+import type { ChatItem } from "../src/renderer/shared/chat-types.js";
+import { planNotice, createPlanNotices } from "../src/plan-notices.js";
+
+type PlanItem = Extract<ChatItem, { kind: "plan" }>;
+
+const plan: InteractivePlan = {
+  projectPath: "/dev/bean",
+  steps: [
+    { kind: "delegate", id: "impl", cli: "claude", instruction: "implement the parser" },
+    { kind: "command", id: "test", command: "pnpm test &&\n  pnpm typecheck", gate: { onFail: { goto: "impl", maxRounds: 3 } } },
+    { kind: "delegate", id: "push", cli: "codex", instruction: "push the branch", checkpoint: "push" },
+  ],
+  noteFinale: { title: "Parser run" },
+};
+const ev = (over: Partial<PlanStateEvent> = {}): PlanStateEvent => ({
+  mountId: "m", planId: "p1", generation: 1, state: "running", stepIndex: 0,
+  steps: [{ id: "impl", status: "running", rounds: 0 }, { id: "test", status: "pending", rounds: 0 }, { id: "push", status: "pending", rounds: 0 }],
+  active: { kind: "delegate", agent: "claude" }, budget: { used: 1, max: 6 }, cause: "system", ...over,
+});
+const runOf = ({ mountId: _m, planId: _p, command: _c, ...run }: PlanStateEvent): PlanItem["run"] => run;
+const card = (over: Partial<PlanItem> = {}): PlanItem => ({ kind: "plan", id: "c1", plan, state: "pending", ...over });
+const noop = (): void => {};
+const mount = (item: PlanItem, local = true): HTMLElement => {
+  const root = document.createElement("div");
+  act(() => render(h(PlanCard, {
+    item, projectName: "bean", local, onStart: noop, onCancel: noop, onUndoNote: noop, onOpenNote: noop,
+    onGraduate: async () => undefined, onSetSchedule: noop,
+  }), root));
+  return root;
+};
+const buttons = (root: HTMLElement): string[] => [...root.querySelectorAll("button")].map((b) => b.textContent ?? "");
+
+describe("PlanCard (#1456)", () => {
+  it("a pending card: numbered steps, full multiline command, loop bound, checkpoint, note finale, disclosure", () => {
+    const root = mount(card());
+    expect(root.querySelectorAll("li")).toHaveLength(4);
+    expect(root.querySelector("code")?.textContent).toBe("pnpm test &&\n  pnpm typecheck");
+    expect(root.textContent).toContain("if it fails, back to 1 · max 3");
+    expect(root.textContent).toContain("asks before it runs");
+    expect(root.textContent).toContain('Save new note "Parser run"');
+    expect(root.textContent).toContain("permissions bypassed");
+    expect(buttons(root)).toEqual(["Start", "Cancel"]);
+    expect(root.querySelector("[role=status]")).toBeNull();
+  });
+
+  it("running: the rows update in place; a re-run shows its round", () => {
+    const root = mount(card({ state: "started", planId: "p1", run: runOf(ev({
+      stepIndex: 1, steps: [{ id: "impl", status: "passed", rounds: 2 }, { id: "test", status: "running", rounds: 1 }, { id: "push", status: "pending", rounds: 0 }],
+      active: { kind: "command", command: "pnpm test" },
+    })) }));
+    expect(root.querySelector("[role=status]")?.firstChild?.textContent).toBe("Running");
+    expect(root.textContent).toContain("done");
+    expect(root.textContent).toContain("round 2/3");
+    expect(buttons(root)).toEqual([]);
+  });
+
+  it("finished: the note receipt, and Save as Sprout on a local core only", () => {
+    const done = card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null, note: { slug: "n", title: "Parser run", version: 1 } })) });
+    const local = mount(done);
+    expect(local.textContent).toContain("Note saved");
+    expect(buttons(local)).toEqual(["Open", "Undo", "Save as Sprout"]);
+    expect(buttons(mount(done, false))).toEqual(["Undo"]);
+    // A restored card (no grant) controls nothing.
+    expect(buttons(mount({ ...done, planId: undefined }))).toEqual(["Open"]);
+  });
+
+  it("the bar: progress and controls by state; gone once the plan ends", () => {
+    const bar = (item: PlanItem): string => {
+      const root = document.createElement("div");
+      act(() => render(h(PlanBar, { item, onControl: noop }), root));
+      return root.textContent ?? "";
+    };
+    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev()) }))).toBe("●Step 1 of 3 · Claude Code workingPauseStop");
+    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "checkpoint", stepIndex: 2, active: undefined })) })))
+      .toBe("●Step 3 of 3 · Waiting for approvalContinueStop");
+    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", active: undefined, reason: "Paused — you took over in the chat." })) })))
+      .toBe("●Step 1 of 3 · Paused — you took over in the chat.ResumeSkipStop");
+    expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null })) }))).toBe("");
+  });
+});
+
+describe("plan rows and work", () => {
+  it("one collapsed Bean → Agent row per dispatch; a check's output open only on a fail", () => {
+    const c = card({ state: "started", planId: "p1" });
+    const first = planRows(c, ev(), undefined, "Bean");
+    expect(first.rows).toEqual([expect.objectContaining({ kind: "status", text: "Bean → Claude Code", details: ["implement the parser"] })]);
+    expect(planRows(c, ev(), first.key, "Bean").rows).toEqual([]); // the same dispatch pushed again
+    expect(planRows(c, ev({ generation: 2 }), first.key, "Bean").rows).toHaveLength(1); // a Resume re-sends
+    const failed = planRows(c, ev({ state: "paused", active: undefined, command: { stepId: "test", exitCode: 1, tail: "2 failing\n" } }), first.key, "Bean");
+    expect(failed.rows).toEqual([{ kind: "status", id: expect.any(String), tone: "error", text: "Check failed (exit 1) — pnpm test && …", details: ["2 failing"], open: true }]);
+    const passed = planRows(c, ev({ state: "running", stepIndex: 2, active: { kind: "delegate", agent: "codex" }, command: { stepId: "test", exitCode: 0, tail: "ok" } }), first.key, "Bean");
+    expect(passed.rows.map((r) => r.kind === "status" && [r.text, r.open])).toEqual([["Check passed — pnpm test && …", undefined], ["Bean → Codex", undefined]]);
+  });
+
+  it("a starting or unended plan is work; an ended one isn't", () => {
+    expect(activePlan([card()])).toBeUndefined();
+    expect(activePlan([card({ state: "starting" })])).toBeDefined();
+    expect(activePlan([card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused" })) })])).toBeDefined();
+    expect(activePlan([card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null })) })])).toBeUndefined();
+    expect(closeCard([{ delegates: 0, plan: true }])).toEqual({ title: "A plan is still running in this chat — closing stops it.", stop: "Stop & close" });
+  });
+
+  it("the history record names no step, command or path", () => {
+    expect(cardItemRecord(card())).toBe("[card: plan — pending]");
+    expect(cardItemRecord(card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null })) }))).toBe("[card: plan — finished]");
+    expect(cardItemRecord(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused" })) }))).toBe("[card: plan — running]");
+  });
+
+  it("a restored plan is read-only: an unfinished one reads interrupted, a malformed one is dropped", () => {
+    const [pending, running, done] = restoreItems([
+      card(),
+      card({ id: "c2", state: "started", planId: "p1", run: runOf(ev()) }),
+      card({ id: "c3", state: "started", planId: "p2", run: runOf(ev({ state: "done", stepIndex: null })) }),
+      { kind: "plan", id: "c4", plan: { steps: "x" }, state: "pending" },
+    ]) as PlanItem[];
+    expect(pending).toMatchObject({ state: "expired" });
+    expect(running).toMatchObject({ state: "started", run: { state: "interrupted" } });
+    expect(running!.planId).toBeUndefined();
+    expect(running!.run!.active).toBeUndefined();
+    expect(done).toMatchObject({ run: { state: "done" } });
+    expect(done!.planId).toBeUndefined();
+  });
+});
+
+describe("plan notifications", () => {
+  it("fixed wording; the finish and an unasked pause only — never the user's own moves", () => {
+    expect(planNotice(ev({ state: "done", stepIndex: null }))?.body).toBe("Plan finished · 3 steps");
+    expect(planNotice(ev({ state: "paused", stepIndex: 1, reason: "secret command output" }))?.body).toBe("Plan paused at step 2");
+    expect(planNotice(ev({ state: "checkpoint", stepIndex: 2 }))?.body).toBe("Plan waiting for approval at step 3");
+    expect(planNotice(ev({ state: "paused", cause: "user" }))).toBeUndefined();
+    expect(planNotice(ev({ state: "stopped", stepIndex: null, cause: "user" }))).toBeUndefined();
+    expect(planNotice(ev({ state: "running" }))).toBeUndefined();
+  });
+
+  it("deduped by plan across a replay; silent while the chat is focused", () => {
+    const shown: string[] = [];
+    let focused = false;
+    const observe = createPlanNotices({ focused: () => focused, show: (_m, body) => shown.push(body) });
+    observe(ev({ state: "paused", stepIndex: 1 }));
+    observe(ev({ state: "paused", stepIndex: 1 })); // a remote reconnect's replay
+    focused = true;
+    observe(ev({ state: "done", stepIndex: null }));
+    focused = false;
+    observe(ev({ state: "done", stepIndex: null }));
+    expect(shown).toEqual(["Plan paused at step 2"]);
+  });
+});

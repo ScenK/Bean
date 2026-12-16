@@ -30,6 +30,7 @@ import {
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
 import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
+import { createPlanNotices } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake, type KeepAwakeState } from "./keep-awake.js";
@@ -663,6 +664,22 @@ app.whenReady().then(async () => {
       n.show();
     },
   };
+  // A chat plan's finish / unasked pause (#1456): raised here from its mount's `plan` push (local or
+  // remote), fixed wording, only while the chat window isn't focused; a click shows that chat.
+  // shortcut: "focused" = the chat window, not the chat shown in it; ask the renderer if a hidden chat ever needs it.
+  const planNotices = createPlanNotices({
+    focused: () => componentWindows.get("chat")?.isFocused() === true,
+    show: (mountId, body) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title: personaTitle(), body });
+      const release = (): void => { shownNotifications.delete(n); };
+      n.on("click", () => { release(); openComponent("chat"); push.send(mountId, IPC.showChatMount, mountId); });
+      n.on("close", release);
+      shownNotifications.add(n);
+      if (shownNotifications.size > 20) shownNotifications.delete(shownNotifications.values().next().value!);
+      n.show();
+    },
+  });
   // Request macOS's notification permission on first launch instead of waiting for it to
   // fire implicitly on the first reminder. Electron has no Notification.requestPermission() —
   // the OS prompt only appears the first time a Notification is actually constructed/shown —
@@ -688,7 +705,10 @@ app.whenReady().then(async () => {
       const h = host = await createHost({
         dir,
         builtinDir: projectDir,
-        push: hostPush(push),
+        push: (mountId, kind, payload) => {
+          if (kind === "plan") planNotices(payload);
+          hostPush(push)(mountId, kind, payload);
+        },
         onJobs: (jobs) => {
           keepAwake.setJobs(jobs); // before the avatar check: the hold must track work even without a window
           // Mid-reload the old document is gone; the finished reload replays the current list.
@@ -779,6 +799,7 @@ app.whenReady().then(async () => {
         onPush: (mountId, kind, payload) => {
           // A chat this shell already released gets no bubble: nothing would ever end it.
           if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
+          if (remoteMounts.has(mountId) && kind === "plan") planNotices(payload);
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
         // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's

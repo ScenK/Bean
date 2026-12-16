@@ -35,7 +35,7 @@ import {
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
 import { createLiveTasks } from "./live-tasks.js";
-import { createPlanTasks, PLAN_PROPOSALS, type PlanTasks } from "./plan-tasks.js";
+import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
 import { buildDeskContinueHandler } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
@@ -538,8 +538,8 @@ export async function createHost(deps: HostDeps) {
     // An enabled live CLI this chat could open a session of now (#478, cap #517, one per CLI #1451).
     liveSessionAvailable: (clientId, mountId) => isChatClient(clientId)
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
-    // propose_plan (#1454): task chats only, never Home — off until the PlanCard ships (#1456).
-    planAvailable: (mountId) => PLAN_PROPOSALS && threads.pinnedOf(mountId) !== HOME_THREAD_ID,
+    // propose_plan (#1454, the PlanCard #1456): task chats only, never Home.
+    planAvailable: (mountId) => threads.pinnedOf(mountId) !== HOME_THREAD_ID,
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
