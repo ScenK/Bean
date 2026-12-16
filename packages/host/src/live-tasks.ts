@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
 import {
   startLiveEngine, isLiveCli, recordRun, releaseRun, updateRunPid, killTree, killPendingGroups,
   spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession,
@@ -128,13 +127,15 @@ export function buildCarryTail(raw: unknown, rawSummary?: unknown): { tail: stri
   return { tail: [...lead, ...picked].join("\n\n"), count: picked.length };
 }
 
-/** What the project pin compares: the real directory (symlinks resolved), or the normalized path when
- * it can't be read — so `/p/` and `/p` are one project, and a retargeted link is another. */
+/** What the project pin compares and turns spawn in: the real directory as the OS resolves it — so
+ * `/p/` and `/p` are one project and a retargeted link is another. `.native`: JS realpathSync folds
+ * `..` before following links (`/tmp/..` → `/`, not `/private`). Unresolvable = the path as given,
+ * never normalized (`/missing/..` must not become `/`): its spawn then fails visibly. */
 export function canonicalPath(p: string): string {
   try {
-    return realpathSync(p);
+    return realpathSync.native(p);
   } catch {
-    return resolvePath(p);
+    return p;
   }
 }
 

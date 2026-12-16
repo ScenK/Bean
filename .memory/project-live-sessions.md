@@ -262,8 +262,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   Discord/multi-user shapes). Registry is keyed by **session id**; "one session **per CLI** per chat"
   (#1451) is only a check in `start()`/`resume()` (`refusal(owner, cli, project)`; owner `LiveOwner` =
   sender `webContents.id` + chat mount id, #517; IPC refuses an unattached mount). **Project pin**: every
-  open (non-stopping) session of a chat runs in one project — compared by `canonicalPath` (realpath,
-  else `resolve`: `/p/` = `/p`, a symlink = its target), and every turn spawns in that resolved
+  open (non-stopping) session of a chat runs in one project — compared by `canonicalPath`
+  (`realpathSync.native`: `/p/` = `/p`, a symlink = its target; never JS `realpathSync`, which folds
+  `..` before following links, or `resolve` — unresolvable stays as given), and every turn spawns in that resolved
   directory (a link retargeted later can't move per-turn CLIs elsewhere; records/events keep the path as given),
   scratch included — reserved at registration, before the project check's await; a mismatched
   start/resume is refused until they all stop. At most `LIVE_SESSION_CAP`

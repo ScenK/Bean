@@ -877,6 +877,20 @@ describe("review round 1 (#1451)", () => {
     expect(await h.live.start(A, { agent: "opencode", projectPath: link, ask: "b" })).toEqual({ error: expect.stringMatching(/another project/) });
   });
 
+  it("canonicalPath follows the OS: `..` after a symlink is the link target's parent; an unreadable path stays as given", async () => {
+    const { symlinkSync, mkdirSync } = await import("node:fs");
+    const { canonicalPath } = await import("../src/live-tasks.js");
+    const root = realpathSync(tmp());
+    mkdirSync(join(root, "x", "deep"), { recursive: true });
+    symlinkSync(join(root, "x", "deep"), join(root, "l"));
+    expect(canonicalPath(join(root, "l") + "/..")).toBe(join(root, "x")); // not `root`, as string folding gives
+    expect(canonicalPath(`${root}/x/`)).toBe(join(root, "x"));
+    expect(canonicalPath(`${root}/missing/..`)).toBe(`${root}/missing/..`); // never normalized to an existing dir
+    const h = harness({ allowed: async () => true });
+    await h.live.start(A, { agent: "codex", projectPath: join(root, "l") + "/..", ask: "go" });
+    expect(h.reqs[0]!.projectPath).toBe(join(root, "x"));
+  });
+
   it("a symlink retargeted after admission can't move the session's turns into another project", async () => {
     const { symlinkSync, mkdirSync, unlinkSync } = await import("node:fs");
     const root = realpathSync(tmp());
