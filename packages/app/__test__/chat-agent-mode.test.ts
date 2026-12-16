@@ -500,6 +500,7 @@ describe("ChatWindow agent mode", () => {
   });
 
   it("@claude streams the agent, a delegate loopback still goes to Bean, @bean returns with the agent's result in history, and close memory skips live turns", async () => {
+    bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }]);
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
 
@@ -2084,6 +2085,25 @@ describe("ChatWindow agent mode", () => {
       await send("what changed?");
       expect(bean.liveSend).toHaveBeenCalledWith("s1", "what changed?", expect.any(String), expect.any(Array));
       expect(root.textContent).not.toContain("isn't a configured project");
+    });
+
+    it("an agent started after a scratch delegate runs in scratch (\"\"), and @agent after it ended reopens it", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "codex", projectPath: "/bean/workspace", scratch: true as const }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/bean/workspace", instruction: "audit", composedPrompt: "audit" } });
+      await send("hi bean");
+      await click("Delegate");
+      await send("@codex go");
+      expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "codex", projectPath: "" });
+      await act(async () => { listeners.onLiveEvent!({ sessionId: "s1", agent: "codex", seq: 1, type: "session", receipt: { sessionId: "cx-1", agent: "codex", label: "l" } }); });
+      await flush();
+      await act(async () => { listeners.onLiveEvent!({ sessionId: "s1", agent: "codex", seq: 2, type: "ended", reason: "ended" }); });
+      await flush();
+      await send("@codex more");
+      expect(bean.liveResume).toHaveBeenCalledWith("cx-1", expect.any(String));
+      expect(root.textContent).not.toContain("isn't configured anymore");
     });
 
     it("a restored chat keeps the project its newest session ran in: an agent's session from the old project never reopens", async () => {

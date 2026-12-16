@@ -1918,7 +1918,8 @@ export function ChatSession({
   const startDelegate = async (id: string, projectPath: string, prompt: string, instruction: string, model?: string, skillName?: string, cli?: CliName, effort?: string): Promise<void> => {
     if (pendingDelegateStartsRef.current.has(id)) return;
     const start = window.bean.delegateStart({ projectPath, prompt, instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId);
-    if (openLives().length === 0) rememberProject(projectPath); // open sessions keep the chat's pinned project
+    // Open sessions keep the chat's pinned project; core's absolute scratch path is "" in chat terms.
+    if (openLives().length === 0) rememberProject(chatProject(projectPath));
     pendingDelegateStartsRef.current.set(id, start);
     setItems((prev) => markDelegateStarting(prev, id));
     try {
