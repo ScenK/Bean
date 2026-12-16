@@ -11,13 +11,26 @@ const TITLE_MAX = 100;
 export const continueChannels = (rows: readonly DestinationView[]): DestinationView[] =>
   rows.filter((r) => r.surface === "discord" && r.kind === "channel" && r.label);
 
+/** What the dialog says moves (#1453): the addressed agent's session, or the chat's recent messages;
+ * then every other open session, which ends here. */
+export function continueCopy(agent: LiveCli | undefined, siblings: readonly LiveCli[], count: number, summary?: boolean): string {
+  const moves = agent
+    ? `Your ${AGENT_NAMES[agent]} session moves to the thread and ends here.`
+    : `Up to ${count} recent message${count === 1 ? "" : "s"}${summary ? " and a summary of the earlier chat" : ""} go along as context.`;
+  const names = siblings.filter((s) => s !== agent).map((s) => AGENT_NAMES[s]);
+  const ends = names.length ? ` ${names.join(" and ")} ${names.length === 1 ? "doesn't move — its session ends" : "don't move — their sessions end"}.` : "";
+  return `${moves}${ends}`;
+}
+
 /** Continue in Discord (#697): the chat header's button and its picker. `disabled` = why it can't
- * run now (shown as the button's tooltip). `agent` = this chat's open agent session moves too.
- * `onContinue` resolves to an error to show, or undefined once the chat moved. */
-export function ContinueDiscord({ disabled, title, agent, count, summary, onContinue }: {
+ * run now (shown as the button's tooltip). `agent` = the addressed agent's open session, which moves;
+ * `siblings` = the chat's other open sessions, which end. `onContinue` resolves to an error to show,
+ * or undefined once the chat moved. */
+export function ContinueDiscord({ disabled, title, agent, siblings = [], count, summary, onContinue }: {
   disabled?: string;
   title: string;
   agent?: LiveCli;
+  siblings?: readonly LiveCli[];
   /** Recent messages the plain chat carries over (agent mode carries the session instead). */
   count: number;
   /** The chat has a summary of its older messages, which goes along too. */
@@ -99,9 +112,7 @@ export function ContinueDiscord({ disabled, title, agent, count, summary, onCont
                   />
                 </label>
                 <div class="bean-offer-ask">
-                  {agent
-                    ? `Your ${AGENT_NAMES[agent]} session moves to the thread and ends here.`
-                    : `Up to ${count} recent message${count === 1 ? "" : "s"}${summary ? " and a summary of the earlier chat" : ""} go along as context.`}
+                  {continueCopy(agent, siblings, count, summary)}
                   {" "}This chat becomes read-only.
                 </div>
                 <div class="bean-offer-ask" role="note">Bean opens a public thread — anyone in the channel can read it.</div>
