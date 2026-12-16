@@ -97,6 +97,9 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
           { kind: "chat", ok: false, summary: "dependency scan could not reach the registry" },
         ],
   });
+  // lastRun is now, not the seeded runs' January dates: a cron slot since lastRun counts as missed
+  // while Bean was closed, and boot would post a "missed" Home message into every test (#1469).
+  const lastRun = new Date().toISOString();
   await writeFile(
     join(routinesPath, ".state.json"),
     JSON.stringify({
@@ -104,7 +107,7 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
       // Dashboard buckets by local date, and a fixture that split them would never render the
       // multi-run spine this is here to cover.
       nightly: {
-        lastRun: "2026-01-02T20:00:00.000Z",
+        lastRun,
         history: [
           run("2026-01-02T20:00:00.000Z", "2026-01-02T20:45:00.000Z", false),
           run("2026-01-02T14:00:00.000Z", "2026-01-02T14:30:00.000Z", true),
@@ -114,7 +117,7 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
         ],
       },
       weekly: {
-        lastRun: "2026-01-01T15:00:00.000Z",
+        lastRun,
         history: [
           // Newest of all, so the Dashboard opens on it: a gated run a loop exhausted — the
           // needs-attention card, executed path and amber tone render under the contrast guard.
