@@ -1516,12 +1516,20 @@ describe("ChatWindow agent mode", () => {
     });
 
     it("@claude <ask> carries pending Bean images as labels, and the hand-off marks earlier Bean image turns", async () => {
+      bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review", target: "chat" }]);
       await mount();
       await drop(png());
       await send("what is this");
       expect(bean.chat).toHaveBeenCalledTimes(1);
       await drop(png());
       await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+      // `@claude /skill` can't carry Bean's image chips: refused, draft and chip kept.
+      await send("@claude /review it");
+      expect(root.textContent).toContain("Send @claude /skill without images");
+      expect(composer().value).toBe("@claude /review it");
+      expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull();
+      expect(bean.liveStart).not.toHaveBeenCalled();
+      composer().value = "";
       await send("@claude fix it");
       await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalled());
       const req = bean.liveStart!.mock.calls[0]![0];

@@ -691,6 +691,11 @@ export function ChatPanel({
     if (legacy) { setImageError(`Use @${legacy} — / is for skills now.`); return; }
     const mention = resolveMention(el.value);
     if (mention?.kind === "error") { setImageError(mention.error); return; }
+    // `@agent /skill` runs a composed prompt; Bean's image chips can't ride it — keep the draft and chips.
+    if (mention?.kind === "agent" && isLiveAgent(mention.agent) && pendingImages.length > 0 && resolveSlash(mention.rest, mention.agent, { skills })) {
+      setImageError(`Send @${mention.agent} /skill without images — attach them in the next message.`);
+      return;
+    }
     if (busy && (mention || resolveSlash(el.value, mode, { skills }))) { setBusyHintFor(stopTarget?.key ?? ""); return; }
     // An agent's image labels mean nothing to Bean: refuse a Bean-bound send that holds them.
     const slashTo = mention?.agent;
@@ -1484,7 +1489,8 @@ export function ChatPanel({
                 e.preventDefault();
                 // A held Enter that just completed a name mid-text must not also send.
                 if (e.repeat) return;
-                if (live && activeEntry) pickEntry(activeEntry);
+                // A habitual `/bean` no skill owns is a hint (submit), not a pick of a fuzzy-matched skill.
+                if (live && activeEntry && (slashMid || !legacyAgentSlash(e.currentTarget.value, mode, { skills }))) pickEntry(activeEntry);
                 else submit();
               }
             }}

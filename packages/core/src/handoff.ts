@@ -56,7 +56,8 @@ function frame(history: readonly HandoffItem[], ask: string, header: string, cap
   if (!trimmedAsk) return { error: "Nothing to send." };
   if (trimmedAsk.length > ASK_LIMIT) return { error: `That message is too long to hand over (${trimmedAsk.length} of ${ASK_LIMIT} characters).` };
   const items = history.filter((h) => h.text.trim());
-  const fixed = header.length + OPEN.length + CLOSE.length;
+  // The block's header, fences and the blank line before the ask: all inside `chars`.
+  const fixed = header.length + OPEN.length + CLOSE.length + SEP.length;
   const picked: string[] = [];
   let used = 0;
   let cut = false;

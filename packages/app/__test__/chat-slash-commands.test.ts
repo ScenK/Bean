@@ -442,6 +442,17 @@ describe("ChatWindow slash commands", () => {
     expect(bean.chat).not.toHaveBeenCalled();
   });
 
+  it("Enter on an open menu for a habitual /bean hints instead of running a fuzzy-matched skill", async () => {
+    bean.listSkills!.mockResolvedValue([...catalogs.skills, skill("reader", { description: "read a page for bean" })]);
+    await mount();
+    await type("/bean");
+    expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("/reader"); // the description match
+    await key("Enter");
+    expect(root.textContent).toContain("Use @bean — / is for skills now.");
+    expect(composer().value).toBe("/bean");
+    expect(bean.chat).not.toHaveBeenCalled();
+  });
+
   it("menu: mid-text it lists skills only and a pick completes the name without sending", async () => {
     await mount();
     const ta = composer();

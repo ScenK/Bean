@@ -3,7 +3,8 @@ import type { LinkedNote } from "./converse.js";
 import { stripFrontmatter } from "./frontmatter.js";
 
 /** Neutralizes `<<<`/`>>>` so quoted data can't close (or open) the fence it's shown in. */
-export const quoteFence = (s: string): string => s.replaceAll("<<<", "< < <").replaceAll(">>>", "> > >");
+// Whole runs, so `>>>>>` can't leave a `>>>` behind (#1450): every bracket of a 3+ run gets spaced out.
+export const quoteFence = (s: string): string => s.replace(/<{3,}|>{3,}/g, (run) => run.split("").join(" "));
 
 export function composePrompt(skill: Skill, instruction: string, url?: string): string {
   // Frontmatter is Bean metadata (target/enabled/description) — never part of the prompt.
