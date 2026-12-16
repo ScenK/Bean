@@ -31,6 +31,21 @@ function harness(opts: { handover?: () => Promise<LiveHandover>; ack?: () => Pro
 const history = [{ role: "user", text: "plan my week" }, { role: "reply", text: "Sure" }];
 
 describe("desk-continue handler", () => {
+  it("asks the chat's plan first (#1455): a running plan blocks the move before anything is held", async () => {
+    const planHandover = vi.fn(async () => "A plan is running in this chat — pause or stop it first.");
+    const sent: DeskContinueBody[] = [];
+    const handover = vi.fn();
+    const handler = buildDeskContinueHandler({
+      listDestinations: () => [dest({})], deskContinue: async (b) => { sent.push(b); return { ok: true, threadId: "t" }; }, handover, planHandover,
+    });
+    expect(await handler(A, false, { channelId: "c1", title: "x", sessionId: "s1" })).toEqual({ failed: "A plan is running in this chat — pause or stop it first." });
+    expect(planHandover).toHaveBeenCalledWith("m1");
+    expect(handover).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    planHandover.mockResolvedValueOnce(undefined as never); // paused: ended by the guard, then the move goes on
+    expect(await handler(A, false, { channelId: "c1", title: "x", history })).toEqual({ ok: true, threadId: "t" });
+  });
+
   it("carries a plain chat's recent messages to a known Discord channel", async () => {
     const h = harness();
     expect(await h.handler(A, false, { channelId: "c1", title: "  Week plan ", history })).toEqual({ ok: true, threadId: "th-1" });

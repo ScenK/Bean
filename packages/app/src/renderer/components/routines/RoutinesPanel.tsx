@@ -615,13 +615,18 @@ export function RoutinesPanel() {
   }, [timeValue]);
   const nrv = nextRunView(draft.cron ?? "");
 
+  // Picking a schedule is the owner choosing one: a graduated plan's placeholder (#1455) stops pending.
+  const setCron = (cron: string): void => {
+    const { schedulePending: _pending, ...rest } = draft;
+    setDraft({ ...rest, cron });
+  };
   const setDay = (v: string): void => {
     if (v === "custom") { setCustomCron(true); return; }
-    setDraft({ ...draft, cron: buildCron(v as DaySel, sentence?.hour ?? 8, sentence?.minute ?? 0) });
+    setCron(buildCron(v as DaySel, sentence?.hour ?? 8, sentence?.minute ?? 0));
   };
   const setTime = (v: string): void => {
     const [h, m] = v.split(":").map(Number) as [number, number];
-    setDraft({ ...draft, cron: buildCron(day, h, m) });
+    setCron(buildCron(day, h, m));
   };
 
   const sinkTargets: string[] = [];
@@ -671,7 +676,13 @@ export function RoutinesPanel() {
         class={`bean-skills-pill${r.enabled ? " bean-skills-pill--on" : ""}`}
         title={r.enabled ? "Runs automatically — click to pause" : r.watch ? "Paused — click to enable" : "On demand — click to run on its schedule"}
         // A needs-review watch enables from its review card (re-check + seed), not a bare flip.
-        onClick={(e) => { e.stopPropagation(); if (needsReview(r, states[r.name])) select(r.name); else void toggleEnabled(r); }}
+        // A graduated plan's placeholder schedule (#1456) never turns on: its toggle opens the editor to pick one.
+        onClick={(e) => {
+          e.stopPropagation();
+          if (r.schedulePending && !r.enabled) { select(r.name); setEditorFor(r.name); }
+          else if (needsReview(r, states[r.name])) select(r.name);
+          else void toggleEnabled(r);
+        }}
       >
         <span class="bean-skills-pill-knob" />
       </button>
@@ -1080,7 +1091,7 @@ export function RoutinesPanel() {
                   type="text"
                   placeholder="cron (5 fields)"
                   value={draft.cron}
-                  onInput={(e) => setDraft({ ...draft, cron: (e.target as HTMLInputElement).value })}
+                  onInput={(e) => setCron((e.target as HTMLInputElement).value)}
                 />
                 {sentence ? (
                   <button type="button" class="bean-routines-custom-link" onClick={() => setCustomCron(false)}>use the simple picker</button>

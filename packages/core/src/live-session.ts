@@ -93,12 +93,17 @@ export interface TurnSummary {
 }
 
 export function claudeTurnSummary(event: unknown): TurnSummary | undefined {
-  const e = event as { type?: unknown; result?: unknown; duration_ms?: unknown; total_cost_usd?: unknown } | null;
+  const e = event as { type?: unknown; subtype?: unknown; is_error?: unknown; result?: unknown; duration_ms?: unknown; total_cost_usd?: unknown } | null;
   if (e?.type !== "result") return undefined;
+  const result = typeof e.result === "string" ? e.result : "";
+  // An error result (`is_error`, or an `error_*` subtype) is a failed turn, not an answer (#1455: a plan
+  // must never advance on it). The engine turns an interrupt's error_during_execution into `interrupted`.
+  const errored = e.is_error === true || (typeof e.subtype === "string" && e.subtype.startsWith("error"));
   return {
-    result: typeof e.result === "string" ? e.result : "",
+    result,
     durationMs: typeof e.duration_ms === "number" ? e.duration_ms : undefined,
     costUsd: typeof e.total_cost_usd === "number" ? e.total_cost_usd : undefined,
+    ...(errored ? { failed: result.trim() || (typeof e.subtype === "string" ? e.subtype : "the turn errored") } : {}),
   };
 }
 
@@ -233,7 +238,7 @@ export function startLiveSession(
     if (summary) {
       afterResult = true;
       turnActive = false;
-      if (interruptSent && e?.subtype === "error_during_execution") summary.interrupted = true;
+      if (interruptSent && e?.subtype === "error_during_execution") { summary.interrupted = true; delete summary.failed; }
       interruptSent = false;
       cbs.onTurnComplete(summary);
       resetIdle();

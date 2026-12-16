@@ -1,4 +1,5 @@
-import type { CliName, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
+import type { PlanStateEvent } from "@bean/host";
+import type { CliName, InteractivePlan, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Renderer copies of core's SUPPORTED_IMAGE_MIMES / MAX_IMAGES_PER_MESSAGE (converse.ts) —
@@ -138,7 +139,13 @@ export type ChatItem =
   // while its child is still stopping (the button waits for its `ended` event).
   // `retry` (#1422): a failed Bean turn's error row — `turn` = the failed user item; `edit` = offer
   // Edit & resend (an action already ran, or the outcome is unknown), else Try again. Never saved.
-  | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[];
+  // A propose_plan card (#1456): Start hands the plan to the host, which runs it (plan-tasks.ts). `planId` =
+  // the grant it got — dropped on restore: a reloaded chat never controls a plan again. `run` = its latest
+  // state push; `error` = a refused Start or control; `sprout` = the name it was saved as (Save as Sprout).
+  | { kind: "plan"; id: string; plan: InteractivePlan; state: "pending" | "starting" | "started" | "cancelled" | "expired"; planId?: string;
+      run?: Omit<PlanStateEvent, "mountId" | "planId" | "command">; error?: string; sprout?: string }
+  // `open` = its details start expanded (a failed plan check's output tail).
+  | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[]; open?: true;
       receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true } }
   // An automatic memory receipt: "Remembered: … · Undo". Legacy (#1214): a current core saves
   // silently (Persona's "Just remembered · Undo"); only an older core's `memoryUpdated` push still adds

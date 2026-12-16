@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   advancePlan, allowedTransitions, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan,
-  invalidatePlan, planOutline, PLAN_IDLE_MS, resumePlan, type InteractivePlan, type PlanGrant,
+  invalidatePlan, planOutline, PLAN_IDLE_MS, resumePlan, skipPlanStep, touchPlan, type InteractivePlan, type PlanGrant,
 } from "../src/plan-grant.js";
 
 const P = "/dev/bean";
@@ -102,14 +102,17 @@ describe("PlanGrant", () => {
     expect(() => createPlanGrant({ projectPath: P, steps: [] }, { id: "g", projectPath: P, actorId: "o", scopeKey: "m" }, T0)).toThrow(/invalid plan/);
   });
 
-  it("walks the steps by transition id; a command's fail stops", () => {
+  it("walks the steps by transition id; a command's fail pauses on it (retry, skip or stop)", () => {
     let g = grant();
     expect(g).toMatchObject({ state: "running", current: "implement", dispatches: 1 });
     expect(allowedTransitions(g).map((t) => t.id)).toEqual(["implement:next"]);
     g = step(g, "implement:next");
     expect(allowedTransitions(g).map((t) => t.id)).toEqual(["test:pass", "test:fail"]);
     const failed = step(g, "test:fail");
-    expect(failed).toMatchObject({ state: "failed", reason: "step test failed" });
+    expect(failed).toMatchObject({ state: "paused", current: "test", generation: g.generation + 1, reason: "step test failed" });
+    // Resume retries the failed step itself.
+    const retried = resumePlan(failed, { actorId: "owner" }, T0);
+    expect(retried.ok && retried.grant).toMatchObject({ state: "running", current: "test" });
   });
 
   it("refuses an unknown, another step's, or stray transition id", () => {
@@ -127,7 +130,7 @@ describe("PlanGrant", () => {
     g = step(step(g, "implement:next"), "test:pass");
     expect(g.settled.review).toBe(1);
     g = step(g, "review:fail"); // review's second FAIL reaches maxRounds (2)
-    expect(g).toMatchObject({ state: "failed", reason: "step review still failed after 2 rounds" });
+    expect(g).toMatchObject({ state: "paused", current: "review", reason: "step review still failed after 2 rounds" });
   });
 
   it("fails when the total dispatch budget runs out", () => {
@@ -194,7 +197,7 @@ describe("PlanGrant", () => {
     let h = step(step(grant(q), "prep:pass"), "constructor:fail");
     expect(h).toMatchObject({ state: "running", current: "prep" });
     h = step(step(h, "prep:pass"), "constructor:fail");
-    expect(h).toMatchObject({ state: "failed", reason: "step constructor still failed after 2 rounds" });
+    expect(h).toMatchObject({ state: "paused", current: "constructor", reason: "step constructor still failed after 2 rounds" });
   });
 
   it("a backward gate loop bumps the generation, so a decision from the last pass is stale", () => {
@@ -257,5 +260,20 @@ describe("PlanGrant", () => {
     expect(outline).toContain("command: pnpm test");
     expect(outline).not.toContain("git push the branch");
     expect(outline).toContain("4. push — codex: (waits for the user's approval)");
+  });
+
+  it("Skip moves a paused plan past its step without a round or a dispatch (#1455)", () => {
+    const g = invalidatePlan(grant(), "steering", T0 + 1);
+    expect(skipPlanStep(g, { actorId: "owner", generation: g.generation - 1 }, T0 + 2)).toEqual({ ok: false, reason: "stale" });
+    expect(skipPlanStep(grant(), { actorId: "owner", generation: 1 }, T0 + 2)).toEqual({ ok: false, reason: "state" });
+    const r = skipPlanStep(g, { actorId: "owner", generation: g.generation }, T0 + 2);
+    expect(r.ok && r.grant).toMatchObject({ state: "running", current: "test", dispatches: 1, settled: {}, generation: g.generation + 1 });
+  });
+
+  it("touchPlan keeps a running grant from expiring under a long step; a paused one still ages", () => {
+    const g = touchPlan(grant(), T0 + PLAN_IDLE_MS - 1);
+    expect(step(g, "implement:next", T0 + PLAN_IDLE_MS + 5)).toMatchObject({ current: "test" });
+    const paused = invalidatePlan(grant(), "steering", T0);
+    expect(touchPlan(paused, T0 + 5)).toBe(paused);
   });
 });

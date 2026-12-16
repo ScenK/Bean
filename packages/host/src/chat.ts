@@ -38,6 +38,8 @@ export interface ChatHandlerDeps {
   delegateAvailable?: () => boolean;
   /** Offer propose_live_session (the hand-off card) to this chat — per request, by sender + mount. */
   liveSessionAvailable?: (clientId: ClientId, mountId: string) => boolean;
+  /** Offer propose_plan in this chat (#1454/#1455): a task chat, never Home. Absent = off. */
+  planAvailable?: (mountId: string) => boolean;
   /** Config `webSearch`, read per chat request so a Settings toggle applies without restart. */
   webSearch?: () => boolean;
   /** Its scratch workspace hosts delegates that aren't about a project (main.ts creates it). */
@@ -296,6 +298,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       delegateAvailable: deps.delegateAvailable?.() ?? false,
       scratchPath: deps.beanDirPath ? scratchDir(deps.beanDirPath) : undefined,
       liveSessionAvailable: clientId !== undefined && mountId !== undefined && (deps.liveSessionAvailable?.(clientId, mountId) ?? false),
+      planAvailable: mountId !== undefined && (deps.planAvailable?.(mountId) ?? false),
       liveSessionHost: "desktop",
       todoRoutines,
       sproutCatalog: deps.sproutFacts ? routines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],

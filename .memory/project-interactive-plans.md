@@ -2,7 +2,7 @@
 
 > Sprouts in copy; routines in code — see [convention-sprouts-copy-routines-code.md](convention-sprouts-copy-routines-code.md).
 
-Core pieces (#1454); the host executor is #1455, the PlanCard/Save as Sprout UI #1456.
+Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the PlanCard/Save as Sprout UI #1456.
 
 - **One schema.** A chat plan is `InteractivePlan` — a subset of `RoutineStep` (`plan-grant.ts`):
   live-pool `delegate` (pinned `LiveCli`, optional `continues`) and exact `command` steps, sequential
@@ -11,8 +11,9 @@ Core pieces (#1454); the host executor is #1455, the PlanCard/Save as Sprout UI 
   `alongside`, `next`, `mode: "plan"`, `freshContext`, `skill`/`model`, and commands with hidden or
   bidi characters (they're shown verbatim and run verbatim). Don't add a second rule set.
 - **The grant is the authority.** `PlanGrant` is frozen, memory-only, and moves only by transition
-  id (`<step>:next|pass|fail`) from `allowedTransitions` — model text never rewrites a step. Any
-  command's fail stops unless it has a gate. `generation` bumps on every pause/resume/invalidation
+  id (`<step>:next|pass|fail`) from `allowedTransitions` — model text never rewrites a step. A fail that
+  stops (any ungated command) or a gate past its `maxRounds` **pauses on that step** (#1456, new
+  generation): Resume retries it, Skip passes it, Stop ends — only a spent dispatch budget fails. `generation` bumps on every pause/resume/invalidation
   and every backward gate loop (a new pass over the same ids), so a decision computed earlier is
   `stale`. A push checkpoint approval is consumed once per `(generation, stepId)` and admits exactly
   one entry; a loop or Resume re-asks. Unapproved push instructions stay out of `planOutline`.
@@ -31,3 +32,49 @@ Core pieces (#1454); the host executor is #1455, the PlanCard/Save as Sprout UI 
   `enabled` while `schedulePending` is set, so no toggle/`set_sprout_enabled`/`enable` can start the
   placeholder timer; a save that drops the flag (the editor's schedule) is the only way on.
   `chatRoutineProblem` still refuses command steps from chat drafts.
+- **Host executor** (`plan-tasks.ts`, #1455): one memory-only grant per task-chat mount, Home refused at
+  start, every dispatch and every control. Agent steps go over the chat's live pool and settle only on
+  the exact `(sessionId, turn)` they dispatched (`turnsOf`); a busy session = pause, never a queued
+  send. Commands: exit code = pass/fail; timeout/abort/spawn error = pause, no round spent. Any user
+  action in the chat (typed/skill turn, live start/send/stop/interrupt/resume, delegate) = `steer` →
+  paused; a Pause lets a running command finish, Stop/release/handover kill it, and Resume/Skip/approve
+  chain after the old loop (process group gone first). A shell drop (`abortTurn`) pauses. Notices are
+  the mount's `plan` push (`cause` user/system) — never `deps.notification`/owner DMs. Note finale =
+  `summarizePlanNote` then host `saveNote` (always new), Undo = `archiveNote(…, expectedVersion)`.
+  `touchPlan` after each await: a long running step isn't idle. One `planControl` channel carries
+  every control; `planGraduate` is local-only (`createRoutine`, create-only).
+- **Round-1 fixes** (#1455): a grant binds the saved task thread it was made in (`threadOf`; unsaved/off-
+  the-record and Home refused) and stops if the chat is re-pinned. A start awaiting its project check is
+  cancelled by a steer, drop, release or Continue in Discord (`freeze` for the whole handover). A live
+  start takes the step's abort signal (never spawns after Stop). claude's error `result` (`is_error` /
+  `error_*`) is `failed`, and its un-echoed stdin sends (`unread`, cleared by `consumed`) read busy, so
+  the result→init gap can't hand a manual turn to a plan step. The note finale stays cancellable until
+  the save and pushes `done` once.
+- **Round-2 fixes:** every control carries the `planId` it was pressed on; a session whose canonical pin
+  isn't the plan's is never sent to (a resumed one in another project is stopped); a `consumed` message
+  keeps the session busy until its turn completes; Resume/Skip/approve wait for a paused step's command
+  to exit; an off-the-record chat has no `threadOf` (no grant, a running plan stops); the delta is
+  budgeted with the real `buildHandoff`/`buildDelta` framing.
+- **Round-3 fixes:** a fresh plan agent start passes the grant's canonical `pin` to `liveTasks.start`,
+  which refuses a path that now resolves elsewhere; a Skip that ends the plan marks its note finale
+  pending at once (`active: note`), so Stop / a steer / a drop cancel it before any summary call.
+- **Desktop UI (#1456):** `propose_plan` is on for task chats (`planAvailable`, never Home). `PlanCard.tsx` is the
+  card + `PlanBar` (above the composer); the card's `planId` is dropped on restore, so a reloaded chat never
+  controls a plan (an unfinished one reads `interrupted`). The renderer adopts a plan agent's fresh live
+  session by its `started` with no `requestId` while the plan push says that agent is active — so an
+  `@agent` message goes to it (and steers). A settled command rides the next push once as `command`
+  (4000-char tail). Desktop notifications are the shell's (`plan-notices.ts`, main.ts, local + remote
+  pushes): fixed wording, deduped by plan/generation, only `cause: "system"` — so `disconnected()` pauses
+  with `cause: "user"` (the dropped shell sees it in the replay, no notice).
+- **Round-1 review (#1456):** `planControl("status")` moves nothing — it re-pushes the state; the renderer
+  sends it on a remote reattach, and `{ error, gone: true }` (no grant for that plan: core restart,
+  release) marks the card interrupted. A plan push no card knows is adopted by the card whose Start is in
+  flight or lost its reply in a drop. Save as Sprout discloses that push approvals are dropped.
+- **Round-2 review (#1456):** Stop interrupts the agent turn the plan dispatched (`live.interrupt`, exact turn) —
+  a pause/steer still lets it finish. `oneMore` (core `oneMoreRound`) loops an exhausted backward gate back once
+  more; its next fail pauses again. A `planControl` on a mount the host released returns `gone`, not a throw.
+- **Round-3 review (#1456):** One more is accepted only while the grant is `exhausted` (set by the gate
+  running out, dropped by Resume/Skip/One more) — an extra round paused mid-way is a plain pause. Each new
+  attempt clears the step's old status, so "failed" is always this attempt's. Stop interrupts the plan's
+  `lastTurn` even after a Pause (live-tasks refuses it once that turn is over). An adopted session's
+  unknown project path is kept until a fresh project list confirms it (absent = scratch).

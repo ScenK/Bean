@@ -85,6 +85,11 @@ export const IPC = {
   liveInterrupt: "bean:live-interrupt",
   liveResume: "bean:live-resume",
   liveEvent: "bean:live-event",
+  // chat window ⇄ main: an interactive plan (#1455, plan-tasks.ts) — host-run, mount-tagged state pushes.
+  planStart: "bean:plan-start",
+  planControl: "bean:plan-control",
+  planGraduate: "bean:plan-graduate",
+  planState: "bean:plan-state",
   // chat window ⇄ main: the chat's own terminal (terminal-tasks.ts), mount-tagged both ways.
   terminalStart: "bean:terminal-start",
   terminalWrite: "bean:terminal-write",

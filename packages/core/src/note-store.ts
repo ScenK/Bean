@@ -157,8 +157,13 @@ export async function starNote(file: string, slug: string, starred: boolean): Pr
 
 /** Archives a live note — hidden from loadNotes/searchNotes, version/history/star untouched.
  * Returns whether a row changed (false = missing or already archived). */
-export async function archiveNote(file: string, slug: string, now: () => Date = () => new Date()): Promise<boolean> {
+export async function archiveNote(file: string, slug: string, now: () => Date = () => new Date(), expectedVersion?: number): Promise<boolean> {
   if (traversal.test(slug)) throw new Error(`invalid note slug: ${slug}`);
+  // `expectedVersion`: only while the note is still that version (a plan's Undo, #1455) — an edit since wins.
+  if (expectedVersion !== undefined) {
+    return Number(openDb(file).prepare("UPDATE notes SET archived_at = ? WHERE slug = ? AND archived_at IS NULL AND version = ?")
+      .run(now().toISOString(), slug, expectedVersion).changes) > 0;
+  }
   return Number(openDb(file).prepare("UPDATE notes SET archived_at = ? WHERE slug = ? AND archived_at IS NULL")
     .run(now().toISOString(), slug).changes) > 0;
 }

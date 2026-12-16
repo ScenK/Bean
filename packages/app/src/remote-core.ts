@@ -402,7 +402,7 @@ export function createRemoteHomePoll(deps: {
 const CHAT_WINDOW_OPS = new Set([
   "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince",
   "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
-  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue",
+  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue", "planStart", "planControl",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
 ]);
 
