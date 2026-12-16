@@ -2331,6 +2331,15 @@ describe("ChatWindow agent mode", () => {
         expect(composer().value).toBe("@claude review draft");
         expect(bean.liveStart).toHaveBeenCalledTimes(1);
         expect(bean.liveSend).not.toHaveBeenCalled();
+        // The Send button takes the same path.
+        ta.value = "@claudefix that";
+        ta.selectionStart = ta.selectionEnd = "@claude".length;
+        await act(async () => { ta.dispatchEvent(new Event("input", { bubbles: true })); });
+        await flush();
+        await act(async () => { (root.querySelector("button.bean-send") as HTMLButtonElement).click(); });
+        await flush();
+        expect(composer().value).toBe("@claude fix that");
+        expect(bean.liveSend).not.toHaveBeenCalled();
       });
 
       it("a habitual /claude shows the @ hint while typed and on Enter, and the draft stays", async () => {

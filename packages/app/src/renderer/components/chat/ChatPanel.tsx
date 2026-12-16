@@ -712,6 +712,12 @@ export function ChatPanel({
     // While Bean answers (#1435): a message queues; a command (or agent mode's case, Bean busy beside
     // a live session) keeps the draft and its images — return before clearing.
     if (busy && !canQueue) return;
+    // An `@name` the menu is completing, glued to the text after it (`@claude` typed in front of a draft):
+    // Enter and Send both complete it — a space goes in — and send nothing.
+    if (agentMenu?.length && activeEntry && "agent" in activeEntry && menuToken(el) === slashText && !/^(\s|$)/.test(el.value.slice(el.selectionStart))) {
+      pickEntry(activeEntry);
+      return;
+    }
     // `/claude …` by habit (#1450): never runs, the draft stays for an `@claude` edit.
     const legacy = legacyAgentSlash(el.value, mode, { skills });
     setLegacyHint(legacy);
