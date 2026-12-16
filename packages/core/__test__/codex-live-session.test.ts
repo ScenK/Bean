@@ -15,7 +15,7 @@ const TID = "019a6b1e-7c3d-7f00-9a1b-2c3d4e5f6a7b";
 
 interface Fake { child: ChildProcess; stdout: PassThrough; stderr: PassThrough; args: string[]; pid: number }
 
-function harness(opts: { resume?: string; idleMs?: number; prompt?: string; fileLinks?: boolean } = {}) {
+function harness(opts: { resume?: string; idleMs?: number; prompt?: string; fileLinks?: boolean; frameTurn?: (t: string) => string } = {}) {
   const spawned: Fake[] = [];
   let pid = 100;
   const spawnFn = (command: string, args: string[]): ChildProcess => {
@@ -36,7 +36,7 @@ function harness(opts: { resume?: string; idleMs?: number; prompt?: string; file
   const hooks: { onTurn?: (s: TurnSummary) => void; turnStarts: number } = { turnStarts: 0 };
   let clock = 0;
   const handle = startCodexLiveSession(
-    { cli: "codex", projectPath: "/p", prompt: opts.prompt ?? "go", ...(opts.resume ? { resume: opts.resume } : {}), ...(opts.fileLinks ? { fileLinks: true } : {}) },
+    { cli: "codex", projectPath: "/p", prompt: opts.prompt ?? "go", ...(opts.resume ? { resume: opts.resume } : {}), ...(opts.fileLinks ? { fileLinks: true } : {}), ...(opts.frameTurn ? { frameTurn: opts.frameTurn } : {}) },
     {
       onOutput: (l) => outputs.push(l), onText: (t) => texts.push(t), onExit: (e) => exits.push(e), onSessionId: (id) => ids.push(id),
       onTurnStart: () => { hooks.turnStarts++; },
@@ -124,6 +124,23 @@ describe("startCodexLiveSession", () => {
     expect(h.spawned).toHaveLength(3);
     expect(h.spawned[2]!.args.at(-1)).toBe("b");
     expect(h.hooks.turnStarts).toBe(3);
+  });
+
+  it("frameTurn runs at each sent turn's spawn — a merged queue framed once, past TURN_QUEUE_LIMIT — never on the opening prompt (#1451)", async () => {
+    const framed: string[] = [];
+    const big = "d".repeat(TURN_QUEUE_LIMIT * 3);
+    const h = harness({ frameTurn: (t) => { framed.push(t); return `${big}\n\n${t}`; } });
+    expect(h.spawned[0]!.args.at(-1)).toBe(withCliRules("go", "live"));
+    expect(h.handle.send("a")).toBe(true);
+    expect(h.handle.send("b")).toBe(true);
+    expect(framed).toEqual([]); // queued, not yet dispatched
+    await h.completeTurn("one");
+    expect(framed).toEqual(["a\n\nb"]);
+    expect(h.spawned[1]!.args.at(-1)).toBe(`${big}\n\na\n\nb`);
+    await h.completeTurn("two");
+    h.handle.send("c"); // idle: dispatched inside send
+    expect(framed).toEqual(["a\n\nb", "c"]);
+    expect(h.spawned[2]!.args.at(-1)).toBe(`${big}\n\nc`);
   });
 
   it("onConsumed: 1 for the opening turn, the accepted-send count at a merged turn's spawn", async () => {

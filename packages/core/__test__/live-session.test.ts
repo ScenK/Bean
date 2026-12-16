@@ -130,6 +130,18 @@ describe("startLiveSession", () => {
     expect(JSON.parse(lines[lines.length - 1]!).message.content[0].text).toBe("next hint");
   });
 
+  it("frameTurn wraps each sent turn as it's written, never the opening prompt (#1451)", () => {
+    const f = fakeChild();
+    const written: string[] = [];
+    f.stdin.on("data", (c: Buffer) => written.push(c.toString("utf8")));
+    const handle = startLiveSession({ projectPath: "/p", prompt: "go", frameTurn: (t) => `[delta]\n\n${t}` },
+      { onOutput: () => {}, onTurnComplete: () => {}, onExit: () => {} }, () => f.child);
+    handle.send("next");
+    const texts = written.join("").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l).message.content[0].text as string);
+    expect(texts[0]).not.toContain("[delta]");
+    expect(texts.at(-1)).toBe("[delta]\n\nnext");
+  });
+
   it("onText carries an assistant message's prose without tool lines, and is silent while stopping", () => {
     const f = fakeChild();
     const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);

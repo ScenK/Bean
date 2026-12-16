@@ -1341,8 +1341,9 @@ export function ChatSession({
   // The Working bubble opens here only while the row still waits: a `consumed` that beat this IPC
   // reply already opened it (and its turn may have ended since), so a late reply mustn't reopen one.
   const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string): Promise<void> => {
-    // Undefined = sent; otherwise why not (TURN_QUEUE_FULL, an ended session) — shown inline.
-    const err = await window.bean.liveSend(sessionId, text, mountId).catch(() => "Couldn't reach the agent session.");
+    // `error` = why it wasn't sent (TURN_QUEUE_FULL, an ended session) — shown inline.
+    const res = await window.bean.liveSend(sessionId, text, mountId).catch(() => ({ error: "Couldn't reach the agent session." }));
+    const err = "error" in res ? res.error : undefined;
     if (err) { clearPending((it) => it.id === rowId); addStatus(err, "error"); return; }
     setItems((prev) => (prev.some((it) => it.id === rowId && it.kind === "user" && it.pending) ? ensureStreaming(prev, sessionId, agent, newId()) : prev));
     const l = liveRef.current;
@@ -1369,7 +1370,8 @@ export function ChatSession({
     const userId = newId();
     setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, to: agent, at: new Date().toISOString() }]);
     const res: LiveStartResult = await window.bean.liveStart(
-      { agent, projectPath: l.projectPath, ask, history, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
+      // requestId = this start's key: a remote shell that loses the reply in a reconnect pairs the start by it.
+      { agent, projectPath: l.projectPath, ask, history, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
       mountId,
     )
       .catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));

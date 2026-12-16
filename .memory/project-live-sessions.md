@@ -259,12 +259,16 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 
 - `host/src/live-tasks.ts` `createLiveTasks` hosts desktop sessions over core's `startLiveEngine`
   — not `LiveSessionRegistry` (its 1900-char rollover, 1.5s throttle and co-drivers are
-  Discord/multi-user shapes). Registry is keyed by **session id**; "one session per chat" is only a
-  check in `start()`/`resume()` (owner `LiveOwner` = sender `webContents.id` + chat mount id, #517;
-  IPC refuses an unattached mount). At most `LIVE_SESSION_CAP` (10) sessions at once across all chats
-  — they run with permissions bypassed — counting pending starts and still-stopping ones; the cap
-  refusal is `LIVE_CAP_REACHED`, shown as the chat's error row, and `canStart` gates the hand-off
-  offer. Events carry `mountId` so a hidden chat still gets them; release `stopMount`s, window
+  Discord/multi-user shapes). Registry is keyed by **session id**; "one session **per CLI** per chat"
+  (#1451) is only a check in `start()`/`resume()` (`refusal(owner, cli, project)`; owner `LiveOwner` =
+  sender `webContents.id` + chat mount id, #517; IPC refuses an unattached mount). **Project pin**: every
+  open (non-stopping) session of a chat runs in one project — the first one's resolved path (scratch
+  included; exact string, as `projectAllowed` matches) — reserved at registration, before the project
+  check's await; a mismatched start/resume is refused until they all stop. At most `LIVE_SESSION_CAP`
+  (10) sessions at once, global — they run with permissions bypassed — counting pending starts and
+  still-stopping ones; the cap refusal is `LIVE_CAP_REACHED`, shown as the chat's error row, and
+  `canStart(owner, cli)` gates the hand-off offer (any enabled live CLI still free in the chat). A
+  Continue in Discord hand-over freezes the chat's admissions (`HANDOVER_FREEZE`) until its `release`. Events carry `mountId` so a hidden chat still gets them; release `stopMount`s, window
   `closed` `stopOwner`s (by sender). The pending entry is registered **before** awaiting the project
   check, so a window close mid-startup (`stopOwner`) means the child is never spawned.
 - **Stop / Esc Esc (#724)**: banner Stop (shown while the renderer's `live.busy`) and composer Esc
@@ -293,12 +297,22 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   the CLI is enabled, the project is configured or `scratchDir`, and sizes (`ASK_LIMIT` 32000 —
   fits a renderer-composed `/skill` prompt; optional `label` ≤2000 is the run-log instruction).
 - Handoff (core `handoff.ts`, node-free `@bean/core/handoff`, #1450): `buildHandoff` (≤20 items /
-  8k / 2k per item) and `buildDelta` (≤20 / 12k / 4k, what an agent missed — host wiring is #1451)
+  8k / 2k per item) and `buildDelta` (≤20 / 12k / 4k, what an agent missed)
   fence the items with `quoteFence` as data, then the ask. The char cap covers the whole block
   (header, fences, separators, `… [truncated]` and `[earlier messages omitted]` markers); the ask
   is bounded separately (`ASK_LIMIT`, rejected, never cut). The renderer's "Handed over N" row runs
   the same function on the same items and shows its `lines` — never re-derive the preview. A user
   item's `to` labels it `User → Codex`. Memories/persona never go in.
+- **Catch-up delta wire (#1451)**: `liveSend(…, delta?)` / `liveResume(…, delta?)` take the items the
+  agent missed. Host-framed **at dispatch**, never at send: the engine calls `req.frameTurn` when a
+  sent turn goes out (claude on write; per-turn CLIs when the possibly merged queued turn spawns), so a
+  12k delta never counts against the 4k `TURN_QUEUE_LIMIT` (only the raw ask does). A resume stages its
+  delta on the session until the first accepted send; each send `mergeDelta`s into the staged items
+  (the overlap the renderer repeats — its cursor moves only on a completed turn — goes in once), and a
+  refused send restores them. `liveSend` answers `{ caughtUp, truncated } | { error }`. Optional trailing
+  args are omitted (preload), never sent as `undefined` — JSON makes that `null`, which the guards refuse.
+- `liveStart`'s optional `requestId` is echoed on `started`; a remote shell recovers a start whose
+  reply a drop lost only by it (convention-remote-core-shell).
 - Lifecycle: chat window `closed` → `stopOwner`; the host's quit hook (`before-quit` on desktop) →
   `forceKillAll()` (SIGKILL trees + `killPendingGroups`) beside `killAllDelegates()`, and the update
   install's `relaunch` too via `main.ts`'s `stopCore` (`app.exit()` skips before-quit; source tests in

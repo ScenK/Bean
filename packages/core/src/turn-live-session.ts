@@ -108,6 +108,9 @@ export function startTurnLiveSession(
     else finish();
   };
 
+  // A sent turn's text at dispatch (req.frameTurn); the opening prompt is never framed.
+  const frame = (text: string): string => req.frameTurn?.(text) ?? text;
+
   const armIdle = (): void => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(beginStop, idleTimeoutMs);
@@ -234,7 +237,7 @@ export function startTurnLiveSession(
         const count = pendingCount;
         pending = "";
         pendingCount = 0;
-        runTurn(next, count);
+        runTurn(frame(next), count);
       } else armIdle();
     });
   };
@@ -248,7 +251,7 @@ export function startTurnLiveSession(
     get pid() { return child?.pid; },
     send: (text) => {
       if (exited || stopping) return true;
-      if (!child) { runTurn(text, 1); return true; }
+      if (!child) { runTurn(frame(text), 1); return true; }
       const merged = pending ? `${pending}\n\n${text}` : text;
       if (merged.length > TURN_QUEUE_LIMIT) return false;
       pending = merged;

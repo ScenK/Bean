@@ -46,10 +46,10 @@ const memory = shape({
   sourceId: opt(str), sourceTitle: opt(str),
 });
 const delegateStart = shape({ projectPath: str, prompt: str, instruction: str, model: opt(str), effort: opt(str), cli: opt(str), skillName: opt(str) });
-const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str) });
+const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(str), to: opt(str) });
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
-  history: opt(arr(handoffItem)),
+  history: opt(arr(handoffItem)), requestId: opt(str),
 });
 const launch = shape({ mode: str, projectPath: str, prompt: opt(str), model: opt(str), effort: opt(str) });
 const threadSave = shape({ id: str, title: str, items: list, noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
@@ -94,10 +94,10 @@ export const CHANNEL_CONTRACT = {
   chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str),
   sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
-  liveSend: core(str, str, str),
+  liveSend: core(str, str, str, opt(arr(handoffItem))),
   liveStop: core(str, str),
   liveInterrupt: core(str, str, num),
-  liveResume: core(str, str),
+  liveResume: core(str, str, opt(arr(handoffItem))),
   liveEvent: core(liveEvent),
   terminalStart: bound("pty", str, num, num, str, str),
   terminalWrite: bound("pty", str, str, str),

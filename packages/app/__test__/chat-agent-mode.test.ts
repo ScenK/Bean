@@ -399,7 +399,7 @@ describe("ChatWindow agent mode", () => {
       availableModels: vi.fn(async () => []),
       chat: vi.fn(async () => ({ reply: "ok", model: "m" })),
       liveStart: vi.fn(async () => ({ sessionId: "s1", handedOver: 2 })),
-      liveSend: vi.fn(async () => undefined),
+      liveSend: vi.fn(async (): Promise<{ caughtUp: number; truncated: boolean } | { error: string }> => ({ caughtUp: 0, truncated: false })),
       liveStop: vi.fn(),
       delegateStart: vi.fn(async () => "task1"),
       rememberOnClose: vi.fn(),
@@ -1720,7 +1720,7 @@ describe("ChatWindow agent mode", () => {
     expect(root.querySelectorAll(".bean-agent-footer")).toHaveLength(1); // only the newest bubble
 
     // A refused send clears its own row.
-    bean.liveSend!.mockResolvedValueOnce("The agent's queue is full.");
+    bean.liveSend!.mockResolvedValueOnce({ error: "The agent's queue is full." });
     await send("one more");
     expect(pending()).toEqual([]);
     expect(root.textContent).toContain("The agent's queue is full.");

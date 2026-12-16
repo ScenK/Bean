@@ -5,7 +5,7 @@ import type {
   TaskAnchor, TaskContext,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, LiveEvent, LiveResumeResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -36,13 +36,13 @@ declare global {
       /** Start an agent session in this chat (mount); history is handed over as quoted context. */
       liveStart(req: LiveStartRequest, mountId: string): Promise<LiveStartResult>;
       /** Undefined = sent; otherwise why it wasn't (e.g. the next-turn queue is full). */
-      liveSend(sessionId: string, text: string, mountId: string): Promise<string | undefined>;
+      liveSend(sessionId: string, text: string, mountId: string, delta?: HandoffItem[]): Promise<LiveSendResult>;
       liveStop(sessionId: string, mountId: string): void;
       /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
        * press that lands after that turn already ended is dropped. False = nothing was stopped. */
       liveInterrupt(sessionId: string, mountId: string, turns: number): Promise<boolean>;
       /** Continue live from a finished delegate card: only the receipt's session id goes over. */
-      liveResume(sessionId: string, mountId: string): Promise<LiveResumeResult>;
+      liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
       onLiveEvent(cb: (e: LiveEvent) => void): void;
       /** A login shell in one of this chat's tabs (tabId: a renderer-made UUID; at most 4 per chat):
        * "" = Bean's scratch workspace; a project no longer configured opens there too. */
