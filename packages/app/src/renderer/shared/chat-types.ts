@@ -56,6 +56,12 @@ export type ReactionName = Exclude<ReactionEmoji, "shush">;
  * `from: "seed"` (#1327) = a Home Seed the user picked: `id` is always "", `excerpt` its evidence. */
 export interface ChatQuote { id: string; from: AgentId | "user" | "seed"; text: string; excerpt?: string }
 
+/** A live agent's catch-up cursor (#1452), kept on its latest completed reply: every chat message up
+ * to `anchor` (an item id; "" = the anchor was trimmed away) that it should know is handed over, plus
+ * `seen` = later ones already handed over (completion order: a bubble finishing above them later is
+ * still news). Absent `anchor` = from the start. */
+export interface AgentCursor { anchor?: string; seen?: string[] }
+
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
   // `text` (what the model gets) still drives the history.
@@ -78,10 +84,12 @@ export type ChatItem =
   // in `text`, then `footer` ("— turn done (12.3s, $0.04)").
   // `target` (#1287) = Bean's reply's main-log turn key (`desktop:<turn id>:reply`), what a reaction
   // names it by; `reactions` = the owner's kept picks (👍❤️👎 toggles, 🌱✅ that took).
+  // `cursor` (#1452) = on a live agent's reply: what that agent had been handed once this turn completed.
   // `agentImages` (#1407) = paths of images a live agent generated this turn, set when the turn lands;
   // `images` fills in as each loads (agent-images.ts). Saved as paths plus link lines in the saved text; unloaded ones show as file links.
   | { kind: "reply"; id: string; text: string; display?: string; images?: Array<{ path: string; dataUrl: string }>; agent?: AgentId; at?: string;
-      agentImages?: string[]; session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[] }
+      agentImages?: string[]; session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[];
+      cursor?: AgentCursor }
   | { kind: "working"; id: string; text: string; agent?: AgentId }
   | { kind: "proposal"; id: string; run: ProposedRun; state: "pending" | "confirmed" | "cancelled" | "expired" }
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;

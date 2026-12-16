@@ -90,6 +90,38 @@ describe("Continue in Discord", () => {
     await act(async () => { listeners.onCoreStatus?.({ kind: "local" }); });
   });
 
+  it("with two agent sessions: waits for both to be idle, moves the addressed one with its own exchange, stops the sibling (#1452)", async () => {
+    bean.availableClis = vi.fn(async () => ["claude", "codex"]);
+    bean.chat = vi.fn(async () => ({ reply: "sure", model: "m" }));
+    bean.liveStart = vi.fn().mockResolvedValueOnce({ sessionId: "s1", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 });
+    bean.liveStop = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const ev = async (e: Record<string, unknown>): Promise<void> => {
+      await act(async () => { listeners.onLiveEvent!({ seq: 1, ...e }); });
+      await flush();
+    };
+    await send("plan the fix");
+    await send("@claude fix it");
+    await ev({ sessionId: "s1", agent: "claude", type: "turn", result: "fixed" });
+    await send("@codex review it");
+    await ev({ sessionId: "s2", agent: "codex", type: "session", receipt: { sessionId: "cx-1", agent: "codex", label: "l" } });
+    const button = (): HTMLButtonElement => shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    expect(button().title).toBe("Wait for the current turn to finish.");
+    await ev({ sessionId: "s2", agent: "codex", type: "turn", result: "lgtm" });
+    expect(button().disabled).toBe(false);
+
+    await click(button());
+    await click([...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord"));
+    expect(bean.deskContinue!.mock.calls[0]![0]).toMatchObject({ sessionId: "s2", lastAsk: "review it", lastFinal: "lgtm" });
+    await act(async () => { ack({ ok: true, threadId: "th-1" }); });
+    await flush();
+    // The host stopped the moved session; the sibling ends here, cleanly.
+    expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s1"]);
+    expect(root.textContent).toContain("Claude Code ended (1 turn)");
+  });
+
   it("expirePending leaves finished cards and receipts alone", () => {
     const items = [
       { kind: "todo", id: "a", todo: { routine: "r", text: "t" }, state: "pending" },

@@ -9,12 +9,13 @@ import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
+  agentDelta, commitTurn, cursorOf, resumableReceipt,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import { resolveMention } from "./mentions.js";
-import { buildHandoff } from "@bean/core/handoff";
+import { buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
@@ -51,7 +52,7 @@ export const closeTranscript = (items: ChatItem[], typedSinceLoad: boolean): Clo
 /** Desktop chat history: a change is written at most this long after it lands. */
 export const THREAD_SAVE_MS = 1000;
 
-/** The window's agent session. `key` tells a start apart from a later one; `sessionId` arrives with
+/** One of the chat's agent sessions — at most one per CLI (#1452). `key` tells a start apart from a later one; `sessionId` arrives with
  * the `started` event (or liveStart's result); texts typed before it are `queued`. `continuing` =
  * resumed from a receipt (Continue live). `receipt` = the CLI's own session, from the `session` event.
  * `unopened` = texts sent to a continued session before its resume was accepted (it opens lazily, on
@@ -63,7 +64,10 @@ interface LiveState {
   key: string; agent: LiveCli; projectPath: string; model?: string; effort?: string; sessionId?: string; turns: number; busy: boolean;
   queued: { text: string; rowId: string }[];
   continuing?: boolean; receipt?: LiveReceipt; unopened?: string[]; stopping?: boolean;
+  /** The ended session (its receipt id) this one resumes — refused, it isn't offered again. */
+  resumedFrom?: string;
 }
+type LivePool = Partial<Record<LiveCli, LiveState>>;
 
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
@@ -280,7 +284,7 @@ export function attachDelegateTaskId(
 
 /** Running tasks in one chat, for the window-close card. `terminal` is the command running in each
  * busy tab's foreground (main's fresh check), set only while one runs — idle shells close silently. */
-export interface ChatTasks { delegates: number; live?: LiveCli; terminal?: string[]; queued?: number }
+export interface ChatTasks { delegates: number; live?: LiveCli[]; terminal?: string[]; queued?: number }
 
 /** Running commands for a card: "npm", "npm and vim", "npm, vim + 1 more". */
 export function commandList(cmds: string[]): string {
@@ -290,7 +294,7 @@ export function commandList(cmds: string[]): string {
 
 /** The leave card for a chat that's discarded on leaving (off the record, or empty), if it has work. */
 export function leaveTitle(t: ChatTasks): string | undefined {
-  const task = t.delegates > 0 || t.live !== undefined;
+  const task = t.delegates > 0 || (t.live?.length ?? 0) > 0;
   const cmds = t.terminal ?? [];
   if (cmds.length > 0) {
     return `Leaving discards this chat and stops ${task ? "its task and " : ""}${commandList(cmds)} in its terminal${cmds.length > 1 ? "s" : ""}.`;
@@ -631,7 +635,8 @@ export function ChatSession({
     };
     setPicksState(picksRef.current);
   };
-  const [live, setLiveState] = useState<LiveState | undefined>(undefined);
+  // The chat's agent sessions, one per CLI (#1452): switching who you talk to never ends one.
+  const [lives, setLivesState] = useState<LivePool>({});
   // Agent-mode images (#628): `[Image #N]` → the file it stands for. Chat-scoped and never cleared on
   // send, so a handed-back `typed` text still resolves; only the agent's text ever gets the paths.
   const imageLabelsRef = useRef(new Map<number, LabeledImage>());
@@ -647,8 +652,23 @@ export function ChatSession({
   const stageImage = (img: ImageAttachment): Promise<string> => window.bean.chatStageImage(img.data, img.mimeType, mountId);
   // Text handed back to the composer (a rejected Continue live); a fresh object per hand-back.
   const [refill, setRefill] = useState<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
-  const liveRef = useRef<LiveState | undefined>(undefined);
-  const setLive = (l: LiveState | undefined): void => { liveRef.current = l; setLiveState(l); };
+  const livesRef = useRef<LivePool>({});
+  const setLive = (agent: LiveCli, l: LiveState | undefined): void => {
+    const { [agent]: _, ...rest } = livesRef.current;
+    livesRef.current = l ? { ...rest, [agent]: l } : rest;
+    setLivesState(livesRef.current);
+  };
+  const openLives = (): LiveState[] => Object.values(livesRef.current);
+  // Catch-up (#1452): per agent, the chat items handed over with turns that haven't completed yet —
+  // committed to its cursor only by a successful `turn`, dropped by any other end.
+  const inflightRef = useRef(new Map<LiveCli, Set<string>>());
+  const inflight = (agent: LiveCli): Set<string> => {
+    let set = inflightRef.current.get(agent);
+    if (!set) inflightRef.current.set(agent, set = new Set());
+    return set;
+  };
+  // Ended sessions the host refused to reopen: the next `@agent` starts that CLI fresh.
+  const rejectedReceiptsRef = useRef(new Set<string>());
   // Sessions this window adopted — events from any other (a start abandoned mid-startup) are ignored.
   const knownSessionsRef = useRef(new Set<string>());
   // Hand-off offers already started (startOffer's claim-once guard).
@@ -748,8 +768,10 @@ export function ChatSession({
   useEffect(() => {
     // A chat that never ends (Home) stays bounded on screen too (#976): one trim, then this effect
     // again. Functional: an update queued since this render (a reply landing) must not be lost.
-    if (boundLive(itemsRef.current, undrainedRef.current) !== itemsRef.current) {
-      setItems((prev) => boundLive(prev, undrainedRef.current));
+    // Home's turns not yet on the main log stay until acked (#1452).
+    const unacked = (): Set<string> => new Set(logRef.current ? pendingTurns().map((t) => t.key.split(":")[0]!) : []);
+    if (boundLive(itemsRef.current, undrainedRef.current, unacked) !== itemsRef.current) {
+      setItems((prev) => boundLive(prev, undrainedRef.current, unacked));
       return;
     }
     if (!threadRef.current || unsavableRef.current) return;
@@ -1244,13 +1266,14 @@ export function ChatSession({
   const addStatus = (text: string, tone: "info" | "done" | "error", details?: string[], id = newId()): void => {
     setItems((prev) => [...prev, { kind: "status", id, text, tone, ...(details?.length ? { details } : {}) }]);
   };
-  // End the window's session (End, a switch, a project change, a close) and say where the chat goes
-  // next. A session still starting is stopped once its id arrives (startSession). The row offers
-  // Continue live, disabled until the child's `ended` event clears `exiting`.
-  const endSession = (next?: string): void => {
-    const l = liveRef.current;
+  // End one agent's session (End, a project change, a close) and say where the chat goes next. A
+  // session still starting is stopped once its id arrives (startSession). The row offers Continue live
+  // (and `@agent` resumes it), disabled until the child's `ended` event clears `exiting`.
+  const endSession = (agent: LiveCli, next?: string): void => {
+    const l = livesRef.current[agent];
     if (!l) return;
-    setLive(undefined);
+    setLive(agent, undefined);
+    inflightRef.current.delete(agent);
     endGrant(); // End closes the task: follow-ups get a card again
     clearPending((it) => it.pending === l.key);
     if (l.sessionId) window.bean.liveStop(l.sessionId, mountId);
@@ -1262,17 +1285,19 @@ export function ChatSession({
     itemsRef.current = [...itemsRef.current, row]; // a close reads the transcript before the next render
     setItems((prev) => [...prev, row]);
   };
+  const endAll = (next?: string): void => { for (const l of openLives()) endSession(l.agent, next); };
 
+  // Who you talk to (#1452): a switch never ends a sibling session. The chat's project stays pinned
+  // while any session is open; otherwise it is the agent's remembered one. Model/effort are per agent.
   const switchMode = (next: AgentId): void => {
     if (next === modeRef.current) return;
-    endSession(agentLabel(next, beanNameRef.current));
     setMode(next);
     if (!isLiveAgent(next)) return;
     const pdfPath = takePendingPdf();
     if (pdfPath) setRefill({ text: pdfPath });
     // The agent's remembered picks, checked against what's configured now.
     const pick = picksRef.current[next];
-    const project = validProject(projects, pick?.project);
+    const project = openLives().length === 0 ? validProject(projects, pick?.project) : undefined;
     if (project !== undefined) rememberProject(project);
     const resolved = resolveAgentSelection(runModels, next, pick?.model, undefined, pick?.efforts);
     setAgentModel(resolved.model ?? "");
@@ -1284,15 +1309,14 @@ export function ChatSession({
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
     if (path === agentProjectRef.current) return;
     rememberProject(path);
-    // A session is bound to its project: changing it means end + a fresh start on the next send.
-    const l = liveRef.current;
-    if (l) endSession(`${AGENT_NAMES[l.agent]} · ${projects.find((p) => p.path === path)?.name ?? "scratch"}`);
+    // Every open session runs in the chat's one project: changing it ends them all, fresh starts follow.
+    endAll(projects.find((p) => p.path === path)?.name ?? "scratch");
   };
 
   // A session runs on the model/effort it started with: the chip's model/effort controls are disabled meanwhile.
   const pickModel = (model: string): void => {
     const agent = modeRef.current;
-    if (!isLiveAgent(agent) || liveRef.current) return;
+    if (!isLiveAgent(agent) || livesRef.current[agent]) return;
     const same = model === agentModelRef.current;
     const resolved = resolveAgentSelection(
       runModels,
@@ -1309,7 +1333,7 @@ export function ChatSession({
   const pickEffort = (effort: string | undefined): void => {
     const agent = modeRef.current;
     if (agent === "bean") { setBeanEffort(effort); return; }
-    if (!effort || !isLiveAgent(agent) || liveRef.current) return;
+    if (!effort || !isLiveAgent(agent) || livesRef.current[agent]) return;
     const resolved = resolveAgentSelection(runModels, agent, agentModelRef.current, effort, picksRef.current[agent]?.efforts);
     setAgentEffort(resolved.effort);
     if (resolved.model && resolved.effort) {
@@ -1340,22 +1364,43 @@ export function ChatSession({
 
   // The Working bubble opens here only while the row still waits: a `consumed` that beat this IPC
   // reply already opened it (and its turn may have ended since), so a late reply mustn't reopen one.
+  // The send carries what the agent missed (#1452): the host frames it ahead of the text when the turn
+  // dispatches. Its ids are in flight until a turn completes; a refused send takes them back.
   const deliver = async (sessionId: string, agent: LiveCli, text: string, rowId: string): Promise<void> => {
-    // `error` = why it wasn't sent (TURN_QUEUE_FULL, an ended session) — shown inline.
-    const res = await window.bean.liveSend(sessionId, text, mountId).catch(() => ({ error: "Couldn't reach the agent session." }));
-    const err = "error" in res ? res.error : undefined;
-    if (err) { clearPending((it) => it.id === rowId); addStatus(err, "error"); return; }
-    setItems((prev) => (prev.some((it) => it.id === rowId && it.kind === "user" && it.pending) ? ensureStreaming(prev, sessionId, agent, newId()) : prev));
-    const l = liveRef.current;
-    if (l?.sessionId === sessionId) setLive({ ...l, busy: true });
+    const flying = inflight(agent);
+    const d = agentDelta(itemsRef.current, agent, cursorOf(itemsRef.current, agent), flying);
+    for (const id of d.ids) flying.add(id);
+    const res = await window.bean.liveSend(sessionId, text, mountId, ...(d.items.length ? [d.items] : []))
+      .catch(() => ({ error: "Couldn't reach the agent session." }));
+    if ("error" in res) {
+      for (const id of d.ids) flying.delete(id);
+      clearPending((it) => it.id === rowId);
+      addStatus(res.error, "error");
+      return;
+    }
+    const name = AGENT_NAMES[agent];
+    const framed = res.caughtUp > 0 ? buildDelta(d.items, text) : undefined;
+    const caught: ChatItem | undefined = framed && {
+      kind: "status", id: newId(), tone: "info",
+      text: d.lost ? `Older messages were trimmed — ${name} got a recap of the ${res.caughtUp} most recent`
+        : `Caught ${name} up on ${res.caughtUp} message${res.caughtUp === 1 ? "" : "s"}${res.truncated ? " (older ones left out)" : ""}`,
+      details: "lines" in framed ? framed.lines : [],
+    };
+    setItems((prev) => {
+      const next = caught ? [...prev, caught] : prev;
+      return prev.some((it) => it.id === rowId && it.kind === "user" && it.pending) ? ensureStreaming(next, sessionId, agent, newId()) : next;
+    });
+    const l = livesRef.current[agent];
+    if (l?.sessionId === sessionId) setLive(agent, { ...l, busy: true });
   };
 
   // The opening turn: the transcript so far is handed over (main quotes the tail), then the text.
   // `display` = the transcript's short label for a composed skill prompt (also main's run-log label).
   // `persist` = the user chose this start (chip/slash), so its picks are remembered once it starts.
   // `typed` = the text is the user's own composer text; a hand-off offer's instruction is Bean's
-  // wording, so its row is `skill` (never citable for memory).
-  const startSession = async (agent: LiveCli, text: string, display?: string, persist = false, typed = false, quote?: ChatQuote): Promise<void> => {
+  // wording, so its row is `skill` (never citable for memory). `refill` = what goes back to the
+  // composer if the host refuses the start (LIVE_CAP_REACHED, a pinned project): the draft is kept.
+  const startSession = async (agent: LiveCli, text: string, display?: string, persist = false, typed = false, quote?: ChatQuote, refill?: string): Promise<void> => {
     const { model, effort } = resolveAgentSelection(runModels, agent, agentModelRef.current, agentEffortRef.current, picksRef.current[agent]?.efforts);
     // The ask carries the image paths (and a quote); the transcript and the run-log label stay label-only.
     const ask = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
@@ -1365,8 +1410,10 @@ export function ChatSession({
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       turns: 0, busy: true, queued: [],
     };
-    setLive(l);
+    setLive(agent, l);
     const history = liveHandoff(itemsRef.current);
+    // The opening handoff hands over the whole chat: its first completed turn moves the cursor past it.
+    inflightRef.current.set(agent, new Set(agentDelta(itemsRef.current, agent, undefined, new Set()).ids));
     const userId = newId();
     setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, to: agent, at: new Date().toISOString() }]);
     const res: LiveStartResult = await window.bean.liveStart(
@@ -1378,14 +1425,23 @@ export function ChatSession({
     if ("error" in res) {
       // A crash during startup already reported itself through the ended event.
       clearPending((it) => it.pending === l.key);
-      if (liveRef.current?.key === l.key) { setLive(undefined); addStatus(res.error, "error"); }
+      if (livesRef.current[agent]?.key === l.key) {
+        setLive(agent, undefined);
+        inflightRef.current.delete(agent);
+        if (refill !== undefined) {
+          // Nothing was sent: the message goes back to the composer rather than sit in the transcript.
+          setItems((prev) => prev.filter((it) => it.id !== userId));
+          setRefill({ text: refill, ...(quote ? { quote } : {}) });
+        }
+        addStatus(res.error, "error");
+      }
       return;
     }
     knownSessionsRef.current.add(res.sessionId);
     if (persist) void persistPicks(agent, l.projectPath, model, effort);
-    const cur = liveRef.current;
+    const cur = livesRef.current[agent];
     if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return; } // ended while starting
-    setLive({ ...cur, sessionId: res.sessionId, queued: [] });
+    setLive(agent, { ...cur, sessionId: res.sessionId, queued: [] });
     if (res.handedOver > 0) {
       // The same pure formatter the host framed the opening turn with: the exact lines it sent.
       const sent = buildHandoff(history, ask);
@@ -1402,13 +1458,50 @@ export function ChatSession({
     for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
   };
 
+  // Reopen an ended session of `agent` from its receipt (Continue live, or `@agent` auto-resume #1452).
+  // Registered before the await, so sends queue on it; nothing runs until the first one. A refusal
+  // says so, hands back what was typed for it, and the next `@agent` starts fresh — never silently.
+  const resumeSession = async (receipt: string, agent: LiveCli, projectPath: string): Promise<boolean> => {
+    const l: LiveState = { key: newId(), agent, projectPath, turns: 0, busy: false, queued: [], continuing: true, unopened: [], resumedFrom: receipt };
+    setLive(agent, l);
+    const res = await window.bean.liveResume(receipt, mountId).catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));
+    if ("error" in res) {
+      clearPending((it) => it.pending === l.key);
+      if (livesRef.current[agent]?.key === l.key) {
+        setLive(agent, undefined);
+        rejectedReceiptsRef.current.add(receipt);
+        addStatus(`${res.error} ${l.unopened?.length ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
+        if (l.unopened?.length) setRefill({ text: l.unopened.join("\n\n") });
+      }
+      return false;
+    }
+    knownSessionsRef.current.add(res.sessionId);
+    const cur = livesRef.current[agent];
+    if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return true; } // ended while starting
+    setLive(agent, { ...cur, sessionId: res.sessionId, projectPath: res.projectPath, ...(res.model ? { model: res.model } : {}), queued: [] });
+    if (projects.some((p) => p.path === res.projectPath)) rememberProject(res.projectPath);
+    for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
+    return true;
+  };
+  const freshStart = (agent: LiveCli): string => `Send it again to start a fresh ${AGENT_NAMES[agent]} session.`;
+
   // Typed composer text in agent mode (or a `/skill` composed from it: `display` is its label,
-  // `typed` the command as typed, which a failed Continue live hands back). Only this path reaches
+  // `typed` the command as typed, which a refused start or resume hands back). Only this path reaches
   // an agent — loopbacks, Bean-mode skill prompts and Save to notes call sendMessage directly, so
-  // they always stay Bean turns.
+  // they always stay Bean turns. No open session of that CLI: its latest ended one resumes (#1452),
+  // else a fresh one starts with the chat handed over.
   const sendToAgent = (agent: LiveCli, text: string, display?: string, typed = text, quote?: ChatQuote): void => {
-    const l = liveRef.current;
-    if (!l || l.agent !== agent) { void startSession(agent, text, display, true, true, quote); return; }
+    if (!livesRef.current[agent]) {
+      const found = resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current);
+      if (found?.exiting) {
+        addStatus(`${AGENT_NAMES[agent]} is still stopping — send that again in a moment.`, "info");
+        setRefill({ text: typed, ...(quote ? { quote } : {}) });
+        return;
+      }
+      if (!found) { void startSession(agent, text, display, true, true, quote, typed); return; }
+      void resumeSession(found.sessionId, agent, agentProjectRef.current);
+    }
+    const l = livesRef.current[agent]!;
     const rowId = newId();
     setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: l.key, to: agent, at: new Date().toISOString() }]);
     if (!l.receipt) l.unopened?.push(typed);
@@ -1534,12 +1627,12 @@ export function ChatSession({
     if (!item || item.state !== "pending" || !agent || offersClaimedRef.current.has(id)) return;
     offersClaimedRef.current.add(id);
     setItems((prev) => prev.map((it) => (it.id === id && it.kind === "offer" ? { ...it, state: "started" as const } : it)));
-    endSession(AGENT_NAMES[agent]); // an older offer's Start replaces whatever session is running
+    endSession(agent, AGENT_NAMES[agent]); // an older offer's Start replaces that agent's session; siblings stay
     setMode(agent);
     // Scratch is "" in the window's project state (main maps it back); core sends its real path.
-    // The card showed this same launch; an offer start isn't remembered.
+    // The card showed this same launch; an offer start isn't remembered. Siblings open = their pinned project.
     const launch = offerLaunch(item.offer.projectPath, agent, picksRef.current, projects, runModels);
-    rememberProject(launch.projectPath);
+    if (openLives().length === 0) rememberProject(launch.projectPath);
     setAgentModel(launch.model ?? "");
     setAgentEffort(launch.effort);
     void startSession(agent, item.offer.instruction);
@@ -1547,45 +1640,32 @@ export function ChatSession({
 
   // Continue live on a finished delegate card or an ended live session's row: only the receipt's
   // session id goes to main, which reads the CLI and project from the recorded run. No handoff — the
-  // agent has its context. The button is hidden while a session is live, and liveRef is set before
-  // the await, so a double click starts one session.
-  const hasLive = (): boolean => liveRef.current !== undefined; // a function, so TS keeps liveRef unnarrowed
-  const continueLive = async (id: string): Promise<void> => {
+  // agent has its context, and its first send carries what it missed. The button is hidden while that
+  // CLI has a session, which resumeSession registers before its await, so a double click starts one.
+  const continueLive = (id: string): void => {
     const item = itemsRef.current.find((it) => it.id === id);
     const receipt = item?.kind === "delegate" ? item.receipt : item?.kind === "status" && !item.exiting ? item.receipt : undefined;
     const sessionId = receipt?.sessionId;
     const agent = receipt?.agent;
-    if (!sessionId || !agent || hasLive() || continuedTo(itemsRef.current)) return; // read-only once continued
+    if (!sessionId || !agent || livesRef.current[agent] || continuedTo(itemsRef.current)) return; // read-only once continued
     // A placeholder until main answers with the recorded project.
     const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : agentProjectRef.current;
-    // Not busy: no opening turn — it opens on the first send.
-    const l: LiveState = { key: newId(), agent, projectPath, turns: 0, busy: false, queued: [], continuing: true, unopened: [] };
     const prevMode = modeRef.current;
-    setLive(l);
     setMode(agent);
-    const res = await window.bean.liveResume(sessionId, mountId).catch(() => ({ error: `${AGENT_NAMES[agent]} couldn't start.` }));
-    if ("error" in res) {
-      clearPending((it) => it.pending === l.key);
-      if (liveRef.current?.key === l.key) { setLive(undefined); setMode(prevMode); addStatus(res.error, "error"); }
-      return;
-    }
-    knownSessionsRef.current.add(res.sessionId);
-    const cur = liveRef.current;
-    if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return; } // ended while starting
-    setLive({ ...cur, sessionId: res.sessionId, projectPath: res.projectPath, ...(res.model ? { model: res.model } : {}), queued: [] });
-    if (projects.some((p) => p.path === res.projectPath)) rememberProject(res.projectPath);
-    for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
+    // A refused button press leaves you with whoever you were talking to.
+    void resumeSession(sessionId, agent, projectPath).then((ok) => { if (!ok && modeRef.current === agent) setMode(prevMode); });
   };
 
-  // Stop / Esc Esc: end the running turn, keep the session. Main drops it if that turn already ended
-  // (our `turns` is behind), and a false answer clears Stopping at once.
+  // Stop / Esc Esc: end the addressed agent's running turn, keep the session. Main drops it if that
+  // turn already ended (our `turns` is behind), and a false answer clears Stopping at once.
   const interruptTurn = async (): Promise<void> => {
-    const l = liveRef.current;
+    const agent = modeRef.current;
+    const l = isLiveAgent(agent) ? livesRef.current[agent] : undefined;
     if (!l?.sessionId || !l.busy || l.stopping) return;
-    setLive({ ...l, stopping: true });
+    setLive(l.agent, { ...l, stopping: true });
     const ok = await window.bean.liveInterrupt(l.sessionId, mountId, l.turns).catch(() => false);
-    const cur = liveRef.current;
-    if (!ok && cur?.key === l.key && cur.stopping) setLive({ ...cur, stopping: false });
+    const cur = livesRef.current[l.agent];
+    if (!ok && cur?.key === l.key && cur.stopping) setLive(l.agent, { ...cur, stopping: false });
   };
 
   // Stop / Esc Esc for Bean's own turn: main aborts it only if this turn is still the one running;
@@ -1602,26 +1682,36 @@ export function ChatSession({
   };
 
   const onLiveEvent = (e: LiveEvent): void => {
-    const l = liveRef.current;
+    const agent = e.agent;
+    const l = livesRef.current[agent];
     // A fresh start claims only its own `started` (requestId = its key), never an older same-agent one
     // (a remote core's replay). A Continue live binds only from its own liveResume reply (sends queue
     // until then): its `started` carries no requestId to tell it from an older resume's.
-    if (e.type === "started" && l && !l.sessionId && !l.continuing && l.agent === e.agent && e.requestId === l.key) {
+    if (e.type === "started" && l && !l.sessionId && !l.continuing && e.requestId === l.key) {
       knownSessionsRef.current.add(e.sessionId);
-      setLive({ ...l, sessionId: e.sessionId });
+      setLive(agent, { ...l, sessionId: e.sessionId });
     }
     if (!knownSessionsRef.current.has(e.sessionId)) return;
     // A Continue live opens lazily — nothing runs until the first send (deliver opens the bubble).
-    if (e.type === "started" && liveRef.current?.continuing) return;
+    if (e.type === "started" && livesRef.current[agent]?.continuing) return;
+    // This CLI's current session, if the event is its own (a late one from an ended session only closes bubbles).
+    const cur = livesRef.current[agent]?.sessionId === e.sessionId ? livesRef.current[agent] : undefined;
     // Pickup: only the current session's rows clear (a late event from an ended one has no rows left).
     if (e.type === "consumed") {
-      const cur = liveRef.current;
-      if (cur?.sessionId === e.sessionId) setItems((prev) => consumeLive(prev, e.sessionId, cur.key, e.agent, e.count, newId()));
+      if (cur) setItems((prev) => consumeLive(prev, e.sessionId, cur.key, agent, e.count, newId()));
       return;
     }
     if (e.type === "turn" || e.type === "ended") flushRef.current = true;
     if (e.type === "turn" && hiddenRef.current) onUnread();
-    setItems((prev) => applyLiveEvent(prev, e, newId));
+    // Only a completed turn moves the agent's cursor (#1452): an interrupted or failed one, or the
+    // session's end, drops what was in flight — it goes again with the next send.
+    const handed = cur && (e.type === "turn" || e.type === "ended") ? [...inflight(agent)] : [];
+    if (cur && (e.type === "turn" || e.type === "ended")) inflightRef.current.delete(agent);
+    const ok = e.type === "turn" && !e.failed && !e.interrupted && cur !== undefined;
+    setItems((prev) => {
+      const next = applyLiveEvent(prev, e, newId);
+      return ok ? commitTurn(next, e.sessionId, agent, handed) : next;
+    });
     // The paths are on the reply already (a save keeps them as links); thumbnails fill in as each
     // loads, matched by that same array so a later turn's reply never gets them.
     const paths = e.type === "turn" ? e.images : undefined;
@@ -1629,26 +1719,27 @@ export function ChatSession({
       void loadAgentImages(paths, mountId, (img) => setItems((prev) => prev.map((it) =>
         it.kind === "reply" && it.agentImages === paths ? { ...it, images: [...(it.images ?? []), img] } : it)));
     }
-    // Rows and mode changes only for the current session; a late event from an ended one just
-    // closes its bubbles.
-    const cur = liveRef.current;
-    if (!cur || cur.sessionId !== e.sessionId) return;
-    if (e.type === "turn") setLive({ ...cur, turns: cur.turns + 1, busy: false, stopping: false });
+    if (!cur) return;
+    if (e.type === "turn") setLive(agent, { ...cur, turns: cur.turns + 1, busy: false, stopping: false });
     // A queued follow-up starts right after the last turn's end: turn-start (or its first output) says so.
-    if ((e.type === "turn-start" || e.type === "output" || e.type === "text") && !cur.busy) setLive({ ...cur, busy: true });
-    if (e.type === "session") setLive({ ...cur, receipt: e.receipt });
+    if ((e.type === "turn-start" || e.type === "output" || e.type === "text") && !cur.busy) setLive(agent, { ...cur, busy: true });
+    if (e.type === "session") setLive(agent, { ...cur, receipt: e.receipt });
     if (e.type !== "ended") return;
-    setLive(undefined);
+    // An idle timeout or a crash never changes who you're talking to (#1452).
+    setLive(agent, undefined);
     clearPending((it) => it.pending === cur.key);
-    setMode("bean");
-    const name = AGENT_NAMES[e.agent];
+    const name = AGENT_NAMES[agent];
     // The child has exited: the receipt's Continue live is ready at once.
     const receipt = cur.receipt ? { receipt: cur.receipt } : {};
     const row = (text: string, tone: "info" | "error"): void => setItems((prev) => [...prev, { kind: "status", id: newId(), text, tone, ...receipt }]);
-    if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}. Back to ${beanNameRef.current}.`, "error");
-    // The resume never opened (rejected id): what was typed for it got no answer — hand it back.
+    // A resume that never opened (the host refused its id, RESUME_REJECTED): what was typed for it got
+    // no answer — say so, hand it back, and the next send starts fresh.
+    const neverOpened = e.reason === "failed" && cur.continuing && !cur.receipt;
+    if (neverOpened && cur.resumedFrom) rejectedReceiptsRef.current.add(cur.resumedFrom);
+    if (neverOpened) row(`${e.error ?? `${name} couldn't reopen that session.`} ${freshStart(agent)}`, "error");
+    else if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}.`, "error");
     if (e.reason === "failed" && !cur.receipt && cur.unopened?.length) setRefill({ text: cur.unopened.join("\n\n") });
-    else if (e.reason === "ended") row(`${name} session ended (idle for 30 min, or it exited). /${e.agent} starts a fresh one with this chat.`, "info");
+    else if (e.reason === "ended") row(`${name} session ended (idle for 30 min, or it exited). @${agent} ${cur.receipt ? "picks it up again" : "starts a fresh one with this chat"}.`, "info");
   };
 
   // Only a `target: chat` run confirms; ProposalCard keeps any other (restored) one inert.
@@ -2127,7 +2218,7 @@ export function ChatSession({
   // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
   const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
-    || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || liveRef.current !== undefined
+    || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || openLives().length > 0
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
     || hasRunningSprouts(itemsRef.current);
@@ -2136,16 +2227,19 @@ export function ChatSession({
     return {
       delegates: Math.max(pendingDelegateStartsRef.current.size,
         itemsRef.current.filter((it) => it.kind === "delegate" && (it.state === "starting" || it.state === "running")).length),
-      ...(liveRef.current ? { live: liveRef.current.agent } : {}),
+      ...(openLives().length > 0 ? { live: openLives().map((l) => l.agent) } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
       ...(typedQueueRef.current.length > 0 ? { queued: typedQueueRef.current.length } : {}),
     };
   };
   // The sidebar spinner follows the same work, from state — a live session only while its turn runs
   // (the green bar says it's open; bar without spinner = waiting for you).
-  const working = busy || live?.busy === true || hasActiveDelegates(items, 0) || hasRunningSprouts(items);
+  const openNow = Object.values(lives);
+  // The addressed agent's session — the banner, chip and Stop are about it.
+  const live = isLiveAgent(mode) ? lives[mode] : undefined;
+  const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items);
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
-  const isLive = live !== undefined;
+  const isLive = openNow.length > 0;
   // What Stop / Esc Esc ends: the live turn first (loopbacks and skill prompts can run a Bean turn
   // beside it), otherwise Bean's own. A new key = a new turn, so ChatPanel disarms a leftover Esc.
   const stopTarget: StopTarget | undefined = live?.busy
@@ -2279,7 +2373,7 @@ export function ChatSession({
     }
     // The session dies with its chat anyway (main's stopMount/stopOwner); stopping now is just
     // sooner, and leaves its Continue live row in the transcript.
-    endSession();
+    endAll();
     // Likewise every tab's shell (release stops them): resolves once they and their jobs are gone.
     if (shellRef.current > 0) await window.bean.terminalStop(mountId).catch(() => undefined);
   };
@@ -2348,16 +2442,18 @@ export function ChatSession({
   const continued = continuedTo(items);
   const continueDisabled = outdatedCore !== undefined ? `Update the core on ${outdatedCore} to continue in Discord.`
     : !discordBot ? "Start the Discord bot in Settings first."
-    : busy || evicting || live?.busy ? "Wait for the current turn to finish."
+    : busy || evicting || openNow.some((l) => l.busy) ? "Wait for the current turn to finish."
     : incognito ? "Off-the-record chats stay on this Mac."
     : continued ? "Already continued in Discord."
     : logRef.current ? "This conversation already follows you to your DMs — start a task chat to continue in a channel."
-    : live && !live.sessionId ? "The agent session is still starting."
+    : openNow.some((l) => !l.sessionId) ? "The agent session is still starting."
     : !threadRef.current || !items.some((it) => it.kind === "user" || it.kind === "reply") ? "Nothing to continue yet."
     : undefined;
   const continueChat = async (channelId: string, title: string): Promise<string | undefined> => {
     if (continuingRef.current) return "Already continuing.";
-    const l = liveRef.current;
+    // The addressed agent's session moves (all must be idle); Bean addressed = the chat itself moves.
+    const agent = modeRef.current;
+    const l = isLiveAgent(agent) ? livesRef.current[agent] : undefined;
     const request = window.bean.deskContinue(
       l?.sessionId ? { channelId, title, sessionId: l.sessionId, ...lastExchange(itemsRef.current, l.agent) }
         : { channelId, title, history: handoffItems(sinceSummary(itemsRef.current)), summary: modelHistory(itemsRef.current).summary, ...lastExchange(itemsRef.current) },
@@ -2370,7 +2466,7 @@ export function ChatSession({
       const r = res;
       const moved = !("failed" in r) && !("refused" in r);
       // The session was stopped for a move that didn't happen: Continue live picks it up here.
-      const stranded = !moved && l?.receipt && liveRef.current === undefined ? l.receipt : undefined;
+      const stranded = !moved && l?.receipt && livesRef.current[l.agent] === undefined ? l.receipt : undefined;
       const note: ChatItem | undefined = l && moved ? { kind: "status", id: newId(), text: `${AGENT_NAMES[l.agent]} moved to Discord.`, tone: "info" }
         : l && stranded ? { kind: "status", id: newId(), text: `${AGENT_NAMES[l.agent]} stopped — it didn't move to Discord.`, tone: "info", receipt: stranded }
         : undefined;
@@ -2379,6 +2475,8 @@ export function ChatSession({
       // The ref first: a close waiting on this request saves what it reads there.
       itemsRef.current = apply(itemsRef.current);
       setItems(apply);
+      // The chat is read-only from here: sibling sessions end cleanly, each with its Continue live row.
+      if (moved) for (const s of openLives()) if (s.agent !== l?.agent) endSession(s.agent);
     } finally {
       continuingRef.current = undefined;
     }
@@ -2455,16 +2553,18 @@ export function ChatSession({
         agentModel={isLiveAgent(mode) ? resolveAgentSelection(runModels, mode, agentModel, agentEffort, picks[mode]?.efforts).model ?? "" : ""}
         agentEffort={isLiveAgent(mode) ? resolveAgentSelection(runModels, mode, agentModel, agentEffort, picks[mode]?.efforts).effort : beanEffort}
         beanEfforts={beanEfforts(runModels, model)}
+        openAgents={openNow.map((l) => l.agent)}
         live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
-          return agent ? offerLaunch(offerPath, agent, picks, projects, runModels) : { projectPath: offerPath };
+          // Sessions already open pin the chat's project: the offer starts there (startOffer).
+          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(openNow.length ? { projectPath: agentProject } : {}) } : { projectPath: offerPath };
         }}
         onPickAgent={switchMode}
         onPickProject={pickProject}
         onPickModel={pickModel}
         onPickEffort={pickEffort}
-        onEndAgent={() => { endSession(beanNameRef.current); setMode("bean"); }}
+        onEndAgent={() => { if (live) endSession(live.agent, beanNameRef.current); setMode("bean"); }}
         stopTarget={stopTarget}
         onStopTurn={onStopTurn}
         onConfirm={confirmProposal}

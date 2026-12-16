@@ -265,19 +265,21 @@ describe("canContinueLive", () => {
     kind: "delegate", id: "d", proposal: { projectPath: "/p", instruction: "i", composedPrompt: "i" }, state: "done", tail: [],
     ...(receipt ? { receipt } : {}),
   });
-  it("needs a live receipt, an enabled CLI and no live session in the window", () => {
+  it("needs a live receipt, an enabled CLI and no open session of that CLI in the chat (#1452)", () => {
     const live = { label: "l", command: "c", sessionId: "s", agent: "claude" as const };
-    expect(canContinueLive(card(live), ["claude"], false)).toBe(true);
-    expect(canContinueLive(card(live), ["claude"], true)).toBe(false);
-    expect(canContinueLive(card(live), ["codex"], false)).toBe(false);
-    expect(canContinueLive(card({ label: "l", command: "c" }), ["claude"], false)).toBe(false);
-    expect(canContinueLive(card(), ["claude"], false)).toBe(false);
+    expect(canContinueLive(card(live), ["claude"], [])).toBe(true);
+    expect(canContinueLive(card(live), ["claude"], ["claude"])).toBe(false);
+    // A sibling agent's open session doesn't hide it.
+    expect(canContinueLive(card(live), ["claude", "codex"], ["codex"])).toBe(true);
+    expect(canContinueLive(card(live), ["codex"], [])).toBe(false);
+    expect(canContinueLive(card({ label: "l", command: "c" }), ["claude"], [])).toBe(false);
+    expect(canContinueLive(card(), ["claude"], [])).toBe(false);
   });
 
   it("also offers it on an ended live session's status row; its child's ended event clears `exiting`", () => {
     const row: ChatItem = { kind: "status", id: "r", text: "ended", tone: "info", receipt: { sessionId: "sess-a", agent: "codex", label: "l" }, exiting: "s1" };
-    expect(canContinueLive(row, ["codex"], false)).toBe(true);
-    expect(canContinueLive({ kind: "status", id: "x", text: "t", tone: "info" }, ["codex"], false)).toBe(false);
+    expect(canContinueLive(row, ["codex"], [])).toBe(true);
+    expect(canContinueLive({ kind: "status", id: "x", text: "t", tone: "info" }, ["codex"], [])).toBe(false);
     const ev = (type: "session" | "ended"): LiveEvent => (type === "session"
       ? { sessionId: "s1", agent: "codex", seq: 2, type, receipt: { sessionId: "sess-a", agent: "codex", label: "l" } }
       : { sessionId: "s1", agent: "codex", seq: 3, type, reason: "stopped" });
@@ -345,16 +347,19 @@ describe("agent-mode image labels", () => {
       .toEqual([{ role: "user", text: `what is this\n${IMAGE_NOT_HANDED}` }]);
   });
 
-  it("lastExchange takes the last ask and the last finished reply of the mode's speaker (#1189)", () => {
+  it("lastExchange takes the target speaker's last ask and last finished reply, never a sibling's (#1189, #1452)", () => {
     const items: ChatItem[] = [
       { kind: "user", id: "1", text: "plan" },
       { kind: "reply", id: "2", text: "Bean's plan" },
-      { kind: "user", id: "3", text: "fix it" },
+      { kind: "user", id: "3", text: "fix it", to: "claude" },
       { kind: "reply", id: "4", text: "fixed", agent: "claude" },
+      { kind: "user", id: "6", text: "review it", to: "codex" },
+      { kind: "reply", id: "7", text: "lgtm", agent: "codex" },
       { kind: "reply", id: "5", text: "still typ", agent: "claude", streaming: true },
     ];
     expect(lastExchange(items, "claude")).toEqual({ lastAsk: "fix it", lastFinal: "fixed" });
-    expect(lastExchange(items)).toEqual({ lastAsk: "fix it", lastFinal: "Bean's plan" });
+    expect(lastExchange(items, "codex")).toEqual({ lastAsk: "review it", lastFinal: "lgtm" });
+    expect(lastExchange(items)).toEqual({ lastAsk: "plan", lastFinal: "Bean's plan" });
     expect(lastExchange([])).toEqual({});
   });
 
@@ -534,15 +539,26 @@ describe("ChatWindow agent mode", () => {
     expect(root.querySelector(".bean-delegate-state--done")?.textContent).toBe("Finished");
     expect(bean.liveSend).toHaveBeenCalledTimes(1);
 
+    // Switching to Bean keeps Claude's session open (#1452).
     await send("@bean");
-    expect(bean.liveStop).toHaveBeenCalledWith("s1", expect.any(String));
-    expect(root.textContent).toContain("Claude Code ended (1 turn) → Bean");
+    expect(bean.liveStop).not.toHaveBeenCalled();
     await send("what did claude do?");
     const last = chatCalls().at(-1)!;
     expect(last).toMatchObject({ message: "what did claude do?", source: "typed" });
     expect(last.history.some((t) => t.role === "assistant" && t.content === "[Claude Code] Fixed X in x.ts")).toBe(true);
     // What the user sent the agent reads as addressed to it in Bean's history (#1450).
     expect(last.history.some((t) => t.role === "user" && t.content === "[to Claude Code] fix X")).toBe(true);
+
+    // Back to Claude: the same session, its send carrying only what it missed since its last turn.
+    await send("@claude and now?");
+    expect(bean.liveStart).toHaveBeenCalledTimes(1);
+    const call = bean.liveSend!.mock.calls.at(-1)!;
+    expect(call.slice(0, 2)).toEqual(["s1", "and now?"]);
+    const delta = call[3] as Array<{ role: string; text: string }>;
+    expect(delta.map((d) => d.text).slice(-2)).toEqual(["what did claude do?", "ok"]);
+    expect(delta.some((d) => d.text === "fix X" || d.text === "hi bean")).toBe(false);
+    await click("End");
+    await live({ type: "ended", reason: "stopped" });
 
     await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
@@ -649,7 +665,9 @@ describe("ChatWindow agent mode", () => {
 
     await send("now fix what you found");
     expect(root.querySelector(".bean-bubble--working")).not.toBeNull();
-    expect(bean.liveSend).toHaveBeenCalledWith("s1", "now fix what you found", expect.any(String));
+    // Its first send catches it up on the chat it hasn't seen (no cursor yet: everything kept, bounded).
+    expect(bean.liveSend).toHaveBeenCalledWith("s1", "now fix what you found", expect.any(String), expect.any(Array));
+    expect((bean.liveSend!.mock.calls.at(-1)![3] as Array<{ text: string }>).map((d) => d.text).slice(0, 2)).toEqual(["hi bean", "on it"]);
   });
 
   it("a Continue live rejected on its first send hands the typed text back to the composer", async () => {
@@ -963,7 +981,7 @@ describe("ChatWindow agent mode", () => {
     expect(btn().disabled).toBe(false);
   });
 
-  it("reports a crash and returns to Bean; an alias for a missing CLI never starts", async () => {
+  it("reports a crash and keeps the addressee (#1452); an alias for a missing CLI never starts", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("@codex hi");
@@ -973,8 +991,12 @@ describe("ChatWindow agent mode", () => {
     await send("@claude go");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     await live({ type: "ended", reason: "failed", error: "boom (stderr tail)" });
-    expect(root.textContent).toContain("Claude Code stopped unexpectedly: boom (stderr tail). Back to Bean.");
-    await send("back to you");
+    expect(root.textContent).toContain("Claude Code stopped unexpectedly: boom (stderr tail).");
+    expect(root.textContent).not.toContain("Back to Bean");
+    // The next message still goes to Claude: with no receipt to reopen, a fresh session.
+    await send("try again");
+    expect(bean.liveStart).toHaveBeenCalledTimes(2);
+    await send("@bean back to you");
     expect(chatCalls().at(-1)).toMatchObject({ message: "back to you", source: "typed" });
   });
 
@@ -1569,7 +1591,7 @@ describe("ChatWindow agent mode", () => {
       // Bean's history, the saved thread and the next agent's handoff keep the label only — no bytes,
       // no attachment marker.
       await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
-      await send("@bean");
+      await click("End"); // a fresh start next time: a new handoff
       await send("hi");
       const history = chatCalls().at(-1)!.history;
       expect(history.some((t) => t.content.includes("[image attached]"))).toBe(false);
@@ -1728,7 +1750,7 @@ describe("ChatWindow agent mode", () => {
     // Ending the session clears what it never picked up; a late consume from it touches nothing.
     await send("and another");
     expect(pending()).toHaveLength(1);
-    await send("@bean");
+    await click("End");
     expect(pending()).toEqual([]);
   });
 
@@ -1774,10 +1796,10 @@ describe("ChatWindow agent mode", () => {
     expect(bean.liveSend).not.toHaveBeenCalled(); // queued until the reply
     await act(async () => { finish({ sessionId: "s9", agent: "claude", projectPath: "/p" }); });
     await flush();
-    expect(bean.liveSend).toHaveBeenCalledWith("s9", "what changed?", expect.any(String));
+    expect(bean.liveSend).toHaveBeenCalledWith("s9", "what changed?", expect.any(String), expect.any(Array));
   });
 
-  it("#746: a switched-to session's consume clears its row; the old session's late events don't", async () => {
+  it("#746/#1452: sibling sessions stay open; each one's consume and end clear only its own rows", async () => {
     bean.availableClis!.mockResolvedValue(["claude", "codex"]);
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
@@ -1788,16 +1810,122 @@ describe("ChatWindow agent mode", () => {
     expect(pending()).toHaveLength(2);
     bean.liveStart!.mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 });
     await send("@codex second");
-    expect(pending()).toEqual(["You: second (not read yet)"]);
+    expect(bean.liveStop).not.toHaveBeenCalled();
+    expect(pending()).toEqual(["You: first (not read yet)", "You: queued in claude (not read yet)", "You: second (not read yet)"]);
     const ev = async (e: Record<string, unknown>): Promise<void> => {
       await act(async () => { listeners.onLiveEvent!({ seq: 1, ...e }); });
       await flush();
     };
     await ev({ sessionId: "s2", agent: "codex", type: "started", projectPath: "/scratch", handedOver: 0 });
     await ev({ sessionId: "s1", agent: "claude", type: "consumed", count: 1 });
+    expect(pending()).toEqual(["You: queued in claude (not read yet)", "You: second (not read yet)"]);
     await ev({ sessionId: "s1", agent: "claude", type: "ended", reason: "stopped" });
     expect(pending()).toEqual(["You: second (not read yet)"]);
     await ev({ sessionId: "s2", agent: "codex", type: "consumed", count: 1 });
     expect(pending()).toEqual([]);
+  });
+
+  describe("several agents, cursors and auto-resume (#1452)", () => {
+    const ev = async (e: Record<string, unknown>): Promise<void> => {
+      await act(async () => { listeners.onLiveEvent!({ seq: 1, agent: "claude", ...e }); });
+      await flush();
+    };
+    const lastDelta = (): string[] | undefined => (bean.liveSend!.mock.calls.at(-1)![3] as Array<{ text: string }> | undefined)?.map((d) => d.text);
+
+    it("an interrupted or failed turn leaves the cursor where it was: the next send carries the same catch-up", async () => {
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await live({ type: "turn", result: "went" });
+      await send("@bean what now?");
+      await send("@claude next");
+      expect(lastDelta()).toEqual(["what now?", "ok"]);
+      await live({ type: "turn", result: "", interrupted: true });
+      await send("again");
+      expect(lastDelta()).toEqual(["what now?", "ok"]);
+      await live({ type: "turn", result: "", failed: "boom" });
+      await send("once more");
+      expect(lastDelta()).toEqual(["what now?", "ok"]);
+      await live({ type: "turn", result: "done" });
+      await send("and then");
+      expect(lastDelta()).toBeUndefined(); // caught up: no delta at all
+    });
+
+    it("a refused send keeps the cursor and its ids: the next send carries them again", async () => {
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await live({ type: "turn", result: "went" });
+      await send("@bean q");
+      bean.liveSend!.mockResolvedValueOnce({ error: "The agent's queue is full." });
+      await send("@claude next");
+      expect(root.textContent).toContain("The agent's queue is full.");
+      await send("retry");
+      expect(lastDelta()).toEqual(["q", "ok"]);
+    });
+
+    it("@agent after End resumes its last session (no fresh handoff) and catches it up; a send while it's still stopping waits", async () => {
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "claude", projectPath: "" }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await live({ type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+      await live({ type: "turn", result: "went" });
+      await click("End");
+      await send("@claude too soon");
+      expect(root.textContent).toContain("Claude Code is still stopping");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("too soon");
+      await live({ type: "ended", reason: "stopped" });
+      await send("@bean bean q");
+      await send("@claude more");
+      expect(bean.liveStart).toHaveBeenCalledTimes(1);
+      expect(bean.liveResume).toHaveBeenCalledWith("sess-a", expect.any(String));
+      expect(bean.liveSend).toHaveBeenLastCalledWith("s2", "more", expect.any(String), expect.any(Array));
+      expect(lastDelta()).toEqual(["bean q", "ok"]);
+    });
+
+    it("RESUME_REJECTED says so, hands the text back and offers a fresh start — the next send starts one, never silently", async () => {
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s2", agent: "claude", projectPath: "" }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await live({ type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+      await live({ type: "ended", reason: "ended" });
+      expect(root.textContent).toContain("@claude picks it up again");
+      await send("more");
+      expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      await ev({ sessionId: "s2", type: "ended", reason: "failed", error: "Couldn't reopen that session (expired or removed on the host). Nothing was sent." });
+      expect(root.textContent).toContain("Nothing was sent. Send it again to start a fresh Claude Code session.");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("more");
+      await send("more");
+      expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      expect(bean.liveStart).toHaveBeenCalledTimes(2);
+    });
+
+    it("a start the host refuses (LIVE_CAP_REACHED) keeps the draft and sends nothing", async () => {
+      const cap = "10 live agent sessions are already running — end one to start another.";
+      bean.liveStart!.mockResolvedValueOnce({ error: cap });
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude build it");
+      expect(root.textContent).toContain(cap);
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("build it");
+      expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("build it"))).toBe(false);
+    });
+
+    it("sibling sessions share the chat's pinned project; Stop and End act on the addressed one", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.listProjects!.mockResolvedValue([{ name: "a", path: "/a" }, { name: "b", path: "/b" }]);
+      bean.getModelMemory = vi.fn(async (k: string) => (k === "desktop:live:project:claude" ? "/a" : k === "desktop:live:project:codex" ? "/b" : undefined));
+      bean.liveStart!.mockResolvedValueOnce({ sessionId: "s1", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 });
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("@claude go");
+      await send("@codex review");
+      expect(bean.liveStart!.mock.calls.map((c) => c[0].projectPath)).toEqual(["/a", "/a"]);
+      expect(root.querySelector(".bean-agent-banner")?.textContent).toContain("Codex");
+      await click("End");
+      expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s2"]);
+    });
   });
 });

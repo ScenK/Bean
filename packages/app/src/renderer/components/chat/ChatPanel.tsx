@@ -186,6 +186,7 @@ export function ChatPanel({
   agentModel,
   agentEffort,
   live,
+  openAgents = [],
   offerLaunch,
   onPickAgent,
   onPickProject,
@@ -324,6 +325,8 @@ export function ChatPanel({
   agentEffort?: string;
   /** `model`/`effort` = what the running session launched with. */
   live?: { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean };
+  /** Every CLI with an open session in this chat (#1452) — Continue live is offered only for the others. */
+  openAgents?: readonly LiveCli[];
   /** What a hand-off offer's Start launches (the same function startOffer uses). */
   offerLaunch: (offerPath: string) => { projectPath: string; model?: string; effort?: string };
   onPickAgent: (agent: AgentId) => void;
@@ -1027,7 +1030,7 @@ export function ChatPanel({
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
                   {it.text}
-                  {!continued && canContinueLive(it, clis, !!live) ? (
+                  {!continued && canContinueLive(it, clis, openAgents) ? (
                     <>
                       {" · "}
                       <button type="button" class="bean-status-action" disabled={!!it.exiting}
@@ -1289,7 +1292,7 @@ export function ChatPanel({
                 onPreview={setPreview}
                 granted={it.id === grantCardId}
                 onRunAgain={it.id === runAgainCardId ? () => onDelegateRunAgain(it.id) : undefined}
-                onContinueLive={!continued && canContinueLive(it, clis, !!live) ? () => onContinueLive(it.id) : undefined}
+                onContinueLive={!continued && canContinueLive(it, clis, openAgents) ? () => onContinueLive(it.id) : undefined}
               />
             );
           }
