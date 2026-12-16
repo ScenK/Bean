@@ -8,6 +8,9 @@ import { startStubOpenAI } from "./fixtures/stub-openai.js";
 // #612: the composer's agent chip picks a live agent's project and model; a chosen start reaches
 // the real spawn with --model, and a relaunched app's chip opens on the same picks.
 test("agent chip: pick project + model, start, relaunch — the chip restores both", async () => {
+  // Two app launches plus a real child process: under CPU load the fake claude alone took 15–25 s to
+  // spawn and write its argv (#1474), so the default 30 s can't hold the whole flow.
+  test.setTimeout(90_000);
   const home = await makeBeanHome({ disabledClis: ["opencode", "codex", "agy"], autoMemory: false });
   const bin = join(home.homeDir, "fake-bin");
   await mkdir(bin, { recursive: true });
@@ -57,7 +60,7 @@ test("agent chip: pick project + model, start, relaunch — the chip restores bo
     await composer.fill("fix X");
     await composer.press("Enter");
 
-    await expect.poll(() => readFile(join(home.homeDir, "argv-claude.txt"), "utf8").catch(() => ""), { timeout: 15_000 })
+    await expect.poll(() => readFile(join(home.homeDir, "argv-claude.txt"), "utf8").catch(() => ""), { timeout: 40_000 })
       .not.toBe("");
     const argv = (await readFile(join(home.homeDir, "argv-claude.txt"), "utf8")).trim().split("\n");
     expect(argv[argv.indexOf("--model") + 1]).toBe("opus");
