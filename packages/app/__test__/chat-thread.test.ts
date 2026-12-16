@@ -38,6 +38,15 @@ describe("normalizeForSave", () => {
     expect(normalizeForSave([{ kind: "user", id: "u", text: "hi", source: "live", pending: "k" }])).toEqual([{ kind: "user", id: "u", text: "hi", source: "live" }]);
   });
 
+  it("a user row's addressee survives save and restore; anything but a live agent is dropped (#1450)", () => {
+    const back = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([
+      { kind: "user", id: "a", text: "fix it", source: "live", to: "codex" },
+      { kind: "user", id: "b", text: "hi", to: "bean" },
+      { kind: "user", id: "c", text: "x", to: "rm -rf" as never },
+    ]))));
+    expect(back.map((it) => (it.kind === "user" ? it.to : "?"))).toEqual(["codex", undefined, undefined]);
+  });
+
   it("a started card's saved prompt, CLI, model and effort survive the restore, for Run again (#1376)", () => {
     const ran = { projectPath: "/p", instruction: "check it", composedPrompt: "edited", cli: "codex" as const, model: "gpt" };
     const [back] = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([

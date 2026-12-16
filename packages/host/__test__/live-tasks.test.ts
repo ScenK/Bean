@@ -8,7 +8,7 @@ import {
   type CliModels, type CliName, type LiveSessionCallbacks, type LiveSessionRequest, type ResumableRun,
 } from "@bean/core";
 import {
-  ASK_LIMIT, LABEL_LIMIT, HANDOFF_CHARS, HANDOFF_ITEMS, LIVE_CAP_REACHED, LIVE_SESSION_CAP, buildHandoff, createLiveTasks, liveSpawnFn,
+  ASK_LIMIT, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, createLiveTasks, liveSpawnFn,
   type HandoffItem, type LiveEvent,
 } from "../src/live-tasks.js";
 import type { TaskJob } from "../src/task-status.js";
@@ -276,10 +276,11 @@ describe("createLiveTasks", () => {
 
   it("hands the recent chat over as quoted context", async () => {
     const h = harness();
-    const history: HandoffItem[] = [{ role: "user", text: "hi" }, { role: "reply", text: "hello" }];
+    // `to` survives the untrusted-shape parse (a user message addressed to an agent).
+    const history: HandoffItem[] = [{ role: "user", text: "hi", to: "codex" }, { role: "reply", text: "hello" }];
     const res = await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go", history });
     expect(res).toMatchObject({ handedOver: 2 });
-    expect(h.reqs[0]!.prompt).toContain("> User: hi\n>\n> Bean: hello\n\ngo");
+    expect(h.reqs[0]!.prompt).toContain("<<<\nUser → Codex: hi\n\nBean: hello\n>>>\n\ngo");
   });
 });
 
@@ -495,35 +496,6 @@ describe("liveSpawnFn", () => {
       expect(r.path).toBe("/opt/bean-test/bin:/usr/bin:/bin");
       expect(r.pwd).toBe(r.cwd);
     }
-  });
-});
-
-describe("buildHandoff", () => {
-  it("keeps the newest items in chronological order, capped by count", () => {
-    const history: HandoffItem[] = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? "reply" : "user", text: `m${i}` }));
-    const r = buildHandoff(history, "ask");
-    if ("error" in r) throw new Error(r.error);
-    expect(r.count).toBe(HANDOFF_ITEMS);
-    expect(r.prompt.indexOf("m10")).toBeGreaterThan(0);
-    expect(r.prompt).not.toContain("m9\n");
-    expect(r.prompt.indexOf("m10")).toBeLessThan(r.prompt.indexOf("m29"));
-    expect(r.prompt.endsWith("\n\nask")).toBe(true);
-  });
-
-  it("caps the quoted context at HANDOFF_CHARS and reports the exact count", () => {
-    const history: HandoffItem[] = Array.from({ length: 10 }, (_, i) => ({ role: "reply", text: `${i}`.repeat(1500), agent: "codex" }));
-    const r = buildHandoff(history, "ask");
-    if ("error" in r) throw new Error(r.error);
-    const quoted = r.prompt.split("\n").filter((l) => l.startsWith("> Codex:"));
-    expect(quoted).toHaveLength(r.count);
-    expect(r.count).toBe(Math.floor(HANDOFF_CHARS / "> Codex: ".concat("x".repeat(1500)).length));
-    expect(quoted.at(-1)).toContain("9999");
-  });
-
-  it("rejects an oversized ask instead of truncating it, and sends a bare ask with no history", () => {
-    expect(buildHandoff([], "x".repeat(ASK_LIMIT + 1))).toEqual({ error: expect.stringMatching(/too long/) });
-    expect(buildHandoff([], "  ")).toEqual({ error: "Nothing to send." });
-    expect(buildHandoff([], "just this")).toEqual({ prompt: "just this", count: 0 });
   });
 });
 

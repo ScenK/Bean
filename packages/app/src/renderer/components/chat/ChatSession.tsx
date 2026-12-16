@@ -8,11 +8,13 @@ import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
 import {
-  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, handoffLines, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
+  CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
+import { resolveMention } from "./mentions.js";
+import { buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
@@ -616,7 +618,7 @@ export function ChatSession({
   const beanEffortRef = useRef<string | undefined>(undefined);
   const setBeanEffort = (e: string | undefined): void => { beanEffortRef.current = e; setBeanEffortState(e); };
   // Each agent's last project + model + per-model effort (#612): seeded at mount from model memory,
-  // updated by chip picks, restored on a switch to that agent. Read synchronously — `/claude <ask>`
+  // updated by chip picks, restored on a switch to that agent. Read synchronously — `@claude <ask>`
   // restores and starts in one tick.
   const [picks, setPicksState] = useState<AgentPicks>({});
   const picksRef = useRef<AgentPicks>({});
@@ -1365,7 +1367,7 @@ export function ChatSession({
     setLive(l);
     const history = liveHandoff(itemsRef.current);
     const userId = newId();
-    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, at: new Date().toISOString() }]);
+    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, to: agent, at: new Date().toISOString() }]);
     const res: LiveStartResult = await window.bean.liveStart(
       { agent, projectPath: l.projectPath, ask, history, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
       mountId,
@@ -1383,10 +1385,12 @@ export function ChatSession({
     if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return; } // ended while starting
     setLive({ ...cur, sessionId: res.sessionId, queued: [] });
     if (res.handedOver > 0) {
+      // The same pure formatter the host framed the opening turn with: the exact lines it sent.
+      const sent = buildHandoff(history, ask);
       const row: ChatItem = {
         kind: "status", id: newId(), tone: "info",
         text: `Handed over ${res.handedOver} message${res.handedOver === 1 ? "" : "s"} → ${AGENT_NAMES[agent]}`,
-        details: handoffLines(history, res.handedOver),
+        details: "lines" in sent ? sent.lines : [],
       };
       setItems((prev) => {
         const at = prev.findIndex((it) => it.id === userId);
@@ -1404,7 +1408,7 @@ export function ChatSession({
     const l = liveRef.current;
     if (!l || l.agent !== agent) { void startSession(agent, text, display, true, true, quote); return; }
     const rowId = newId();
-    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: l.key, at: new Date().toISOString() }]);
+    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: l.key, to: agent, at: new Date().toISOString() }]);
     if (!l.receipt) l.unopened?.push(typed);
     const toAgent = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
     if (l.sessionId) void deliver(l.sessionId, agent, toAgent, rowId);
@@ -1421,8 +1425,31 @@ export function ChatSession({
       threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
       onActive(threadRef.current.id);
     }
-    let text = raw;
-    const slash = resolveSlash(raw, modeRef.current, { agents: clis.filter(isLiveAgent), skills });
+    // A leading `@agent` (#1450) switches the addressee first; what follows may be a `/skill`.
+    const mention = resolveMention(raw);
+    if (mention?.kind === "error") { addStatus(mention.error, "error"); return; }
+    if (mention) {
+      const agent = mention.agent;
+      if (agent !== "bean" && !clis.includes(agent)) {
+        addStatus(`${AGENT_NAMES[agent]} isn't installed or is turned off in Settings.`, "error");
+        return;
+      }
+      // `@claude <ask>` carries a pending PDF in the ask (a bare `@claude` or `@claude /skill`: switchMode refills it).
+      const pdfPath = isLiveAgent(agent) && mention.rest && !mention.rest.startsWith("/") ? takePendingPdf() : undefined;
+      const rest = pdfPath ? `${pdfPath} ${mention.rest}` : mention.rest;
+      switchMode(agent);
+      // `@claude <ask>` with Bean image chips: stage them into labels instead of dropping them.
+      if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images, quote); return; }
+      if (!rest) return;
+      sendTyped(rest, images, quote);
+      return;
+    }
+    sendTyped(raw, images, quote);
+  };
+
+  // A composer submission for the current addressee: a `/skill`, else plain text.
+  const sendTyped = (text: string, images?: ImageAttachment[], quote?: ChatQuote): void => {
+    const slash = resolveSlash(text, modeRef.current, { skills });
     if (slash?.kind === "ambiguous" || slash?.kind === "unknown") {
       addStatus(slash.kind === "unknown"
         ? `No skill "${slash.slug}" — check the / menu.`
@@ -1437,7 +1464,7 @@ export function ChatSession({
         // Agent mode: any skill (chat or terminal target) runs in the live session — no card. Its
         // images are `[Image #N]` labels in the text (the composer stages them).
         if (skill.browser && live === "opencode") { addStatus(`"${skill.name}" needs the browser; opencode can't — switch to Claude Code or Codex.`, "error"); return; }
-        sendToAgent(live, composePrompt(skill, slash.rest), label, raw, quote);
+        sendToAgent(live, composePrompt(skill, slash.rest), label, text, quote);
         return;
       }
       if (skill.target !== "chat") {
@@ -1447,21 +1474,6 @@ export function ChatSession({
       }
       void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill", undefined, quote);
       return;
-    }
-    if (slash?.kind === "agent") {
-      const agent = slash.name as AgentId;
-      if (agent !== "bean" && !clis.includes(agent)) {
-        addStatus(`${AGENT_NAMES[agent]} isn't installed or is turned off in Settings.`, "error");
-        return;
-      }
-      // `/claude <ask>` carries a pending PDF in the ask (a bare `/claude`: switchMode refills it).
-      const pdfPath = isLiveAgent(agent) && slash.rest ? takePendingPdf() : undefined;
-      const rest = pdfPath ? `${pdfPath} ${slash.rest}` : slash.rest;
-      switchMode(agent);
-      // `/claude <ask>` with Bean image chips: stage them into labels instead of dropping them.
-      if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images, quote); return; }
-      if (!rest) return;
-      text = rest;
     }
     const agent = modeRef.current;
     if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
@@ -1492,7 +1504,7 @@ export function ChatSession({
   };
 
   // Bean's pending image chips, carried into an agent: each is staged and appended as a label. No
-  // ask yet (a bare `/claude`) = the labels go back to the composer for one.
+  // ask yet (a bare `@claude`) = the labels go back to the composer for one.
   const sendWithImages = async (agent: LiveCli, rest: string, images: ImageAttachment[], quote?: ChatQuote): Promise<void> => {
     let paths: string[];
     try {
@@ -1512,7 +1524,7 @@ export function ChatSession({
     sendToAgent(agent, typed, undefined, typed, quote);
   };
 
-  // Start on Bean's hand-off offer: the same handoff as `/claude <ask>` (startSession), with the
+  // Start on Bean's hand-off offer: the same handoff as `@claude <ask>` (startSession), with the
   // model's instruction as the ask line. Claimed once — a double click can't start two sessions.
   const startOffer = (id: string): void => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "offer" }> => it.kind === "offer" && it.id === id);

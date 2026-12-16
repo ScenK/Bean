@@ -61,13 +61,14 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "working":
       return undefined;
     case "user": {
-      const { images, pdf, pending: _p, at, marker, quote, ...rest } = it;
+      const { images, pdf, pending: _p, at, marker, quote, to, ...rest } = it;
       const text = withPlaceholder(it.text, !!images?.length);
       const q = validQuote(quote);
       return {
         ...rest, ...validAt(at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
         ...(it.display !== undefined ? { display: cap(it.display) } : {}),
         ...(typeof marker === "string" && marker.length <= 100 ? { marker } : {}),
+        ...(to === "claude" || to === "codex" || to === "opencode" || to === "agy" ? { to } : {}),
       };
     }
     case "reply": {

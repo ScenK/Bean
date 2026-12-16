@@ -222,7 +222,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   in a ref seeded at mount from model memory: `live:model:<cli>` is **shared with chatops** (a pick
   on either surface is the other's next default), `desktop:live:project:<cli>` is desktop-only —
   never touch chatops' global `live:project`. Restored synchronously in `switchMode` (after its
-  same-agent guard) because `/claude <ask>` switches and starts in one tick; stale model → default,
+  same-agent guard) because `@claude <ask>` switches and starts in one tick; stale model → default,
   removed project → scratch. Offers use `offerLaunch()` (registered offer project wins, else the
   agent's remembered one) for both the card and Start. Only chip/slash fresh starts persist (model
   then project, awaited in order; a failed write doesn't fail the session) — not offers, not resumes.
@@ -292,9 +292,13 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   each with `sessionId`, `agent`, per-session `seq`). Main checks the sender is the chat window,
   the CLI is enabled, the project is configured or `scratchDir`, and sizes (`ASK_LIMIT` 32000 —
   fits a renderer-composed `/skill` prompt; optional `label` ≤2000 is the run-log instruction).
-- Handoff (`buildHandoff`, pure): last ≤20 user/reply items, ≤8k chars (≤2k per item), as `> `
-  quoted context labeled non-instructions, then the ask; an oversized ask is rejected, never
-  truncated; `count` is exactly what was sent. Memories/persona never go in.
+- Handoff (core `handoff.ts`, node-free `@bean/core/handoff`, #1450): `buildHandoff` (≤20 items /
+  8k / 2k per item) and `buildDelta` (≤20 / 12k / 4k, what an agent missed — host wiring is #1451)
+  fence the items with `quoteFence` as data, then the ask. The char cap covers the whole block
+  (header, fences, separators, `… [truncated]` and `[earlier messages omitted]` markers); the ask
+  is bounded separately (`ASK_LIMIT`, rejected, never cut). The renderer's "Handed over N" row runs
+  the same function on the same items and shows its `lines` — never re-derive the preview. A user
+  item's `to` labels it `User → Codex`. Memories/persona never go in.
 - Lifecycle: chat window `closed` → `stopOwner`; the host's quit hook (`before-quit` on desktop) →
   `forceKillAll()` (SIGKILL trees + `killPendingGroups`) beside `killAllDelegates()`, and the update
   install's `relaunch` too via `main.ts`'s `stopCore` (`app.exit()` skips before-quit; source tests in
@@ -324,7 +328,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   which swaps in `proposeDesktopLiveSessionTool` (offer wording, no cli/model, project optional =
   `scratchPath`). The chatops channel tool and its tests are untouched. The renderer shows an
   `offer` item (`LiveOfferCard`); Start = `startOffer` → the same `startSession` handoff as
-  `/claude <ask>` with the model's instruction as the ask, engine = `offerAgent(clis)` (claude
+  `@claude <ask>` with the model's instruction as the ask, engine = `offerAgent(clis)` (claude
   first), claimed once via `offersClaimedRef`; an unknown project path (core's scratch) maps to
   `""`. Wording edits: re-run `converse-live-offer.live.test.ts`.
 - Continue live (#479): a desktop `DelegateReceipt` carries `sessionId` + `agent` only when the CLI

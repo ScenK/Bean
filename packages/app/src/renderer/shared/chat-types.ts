@@ -68,7 +68,8 @@ export type ChatItem =
   // `at` (ISO, user and reply items, #977) = when it was made — drives the chat's time dividers; older
   // items have none. `marker` = the core's gap line this turn went to Bean under, kept so its history
   // turn reads the same once it is history. `quote` = the earlier message this turn replies to.
-  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote }
+  // `to` (#1450) = the live agent it was addressed to (absent = Bean): attribution in Bean's history and handoffs.
+  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote; to?: AgentId }
   // Same `display`/`text` split as above, in the other direction: an interrupted-run notice
   // needs its full instruction in `text` so a later "retry" has context (it drives history the
   // same as any other reply), but shows a short `display` instead of dumping that wall of text.

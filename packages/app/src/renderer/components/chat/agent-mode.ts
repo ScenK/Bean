@@ -7,17 +7,18 @@ import { agentQuoted, quoteBlock } from "./quote.js";
 import { newId, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { postTurn } from "@bean/core/prompt";
+import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { pdfPlaceholder, SPROUT_UNKNOWN } from "./chat-thread.js";
 
-// Agent mode's pure pieces — slash parsing, the shared history mapper and the live-event reducer —
+// Agent mode's pure pieces — the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
 
 // Renderer copy of core's LIVE_CLIS (node-free bundle rule: types only from the barrel).
 export const LIVE_AGENTS: readonly LiveCli[] = ["claude", "codex", "opencode", "agy"];
 export const isLiveAgent = (a: unknown): a is LiveCli => LIVE_AGENTS.includes(a as LiveCli);
 
-/** Renderer copy of live-tasks' HANDOFF_ITEMS (that module is main-only) — for the placeholder's count. */
-export const HANDOFF_ITEMS = 20;
+/** The opening handoff's item cap — for the placeholder's count. */
+export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
 /** Renderer copy of live-tasks' CARRY_ITEMS — Continue in Discord's count (an upper bound: the char cap may carry fewer). */
 export const CARRY_ITEMS = 60;
 /** An agent's final, as Bean's history sees it. */
@@ -121,18 +122,13 @@ export function canContinueLive(item: ChatItem, enabled: readonly CliName[], liv
   return !liveInWindow && !!receipt?.sessionId && !!receipt.agent && enabled.includes(receipt.agent);
 }
 
-/** `/claude fix X` → { agent: "claude", rest: "fix X" }; a bare alias has rest "". Only the five
- * aliases parse — any other `/text` stays a normal message. Installed-ness is the caller's check. */
-export function parseSlash(text: string): { agent: AgentId; rest: string } | undefined {
-  const m = /^\/(claude|codex|opencode|agy|bean)(?:\s+([\s\S]*))?$/.exec(text.trim());
-  return m ? { agent: m[1] as AgentId, rest: (m[2] ?? "").trim() } : undefined;
-}
-
 /** The one mapper behind Bean's `history` and `closeTranscript`. An agent's final becomes
  * `[Claude Code] <result>` (capped) so Bean can refer to what the agent did. `memory: true` is the
  * close-time transcript: what the user typed to an agent is citable like any typed turn (a composed
  * `/skill` prompt is not — `display` marks it), agent finals ride as short non-citable context, and
- * user turns keep their id (main skips turns per-turn capture already handled). */
+ * user turns keep their id (main skips turns per-turn capture already handled). A message the user
+ * addressed to an agent (`to`) reads `[to Codex] …` in Bean's history, so Bean knows it wasn't asked;
+ * the memory transcript keeps the words as typed. */
 export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): CloseTurn[] {
   return items.flatMap((it): CloseTurn[] => {
     if (it.kind === "user") {
@@ -143,7 +139,8 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
       // Image bytes ride only on the current turn; older turns keep a text placeholder.
       // The gap marker (#977) leads the turn as it did when sent (core converse's spokenText).
       const typed = it.quote ? `${quoteBlock(it.quote)}\n\n${it.text}` : it.text;
-      const said = it.marker ? `${it.marker}\n${typed}` : typed;
+      const addressed = isLiveAgent(it.to) ? `[to ${AGENT_NAMES[it.to]}] ${typed}` : typed;
+      const said = it.marker ? `${it.marker}\n${addressed}` : addressed;
       const text = it.images?.length ? `${said}\n[image attached]` : said;
       return [{ role: "user", content: it.pdf ? `${text}\n${pdfPlaceholder(it.pdf.name)}` : text, source: it.source }];
     }
@@ -277,7 +274,7 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
     if (it.kind === "user") {
       const marks = [...(it.images?.length ? [IMAGE_NOT_HANDED] : []), ...(it.pdf ? [pdfNotHanded(it.pdf.name)] : [])];
       // A quoted turn keeps its referent: the handoff tail may not reach the quoted message.
-      return [{ role: "user", text: [it.quote ? agentQuoted(it.quote, it.text) : it.text, ...marks].join("\n") }];
+      return [{ role: "user", text: [it.quote ? agentQuoted(it.quote, it.text) : it.text, ...marks].join("\n"), ...(isLiveAgent(it.to) ? { to: it.to } : {}) }];
     }
     if (it.kind !== "reply" || it.streaming) return [];
     return [{ role: "reply", text: it.text, ...(isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];
@@ -349,14 +346,6 @@ export function nextImageNumber(items: readonly ChatItem[], composer: string, la
 export function withImagePaths(text: string, labels: ImageLabels): string {
   const lines = mappedImageLabels(text, labels).map((n) => `${imageLabel(n)}: ${labels.get(n)!.path}`);
   return lines.length ? `${text}\n\n${lines.join("\n")}` : text;
-}
-
-/** The newest `count` handed-over items, as the expandable lines under "Handed over N messages".
- * Mirrors buildHandoff's pick: the tail of the non-empty items. */
-export function handoffLines(history: HandoffItem[], count: number): string[] {
-  if (count <= 0) return [];
-  return history.filter((h) => h.text.trim()).slice(-count).map((h) =>
-    `${h.role === "user" ? "You" : AGENT_NAMES[h.agent ?? "bean"]}: ${h.text.trim()}`);
 }
 
 export function turnFooter(t: { durationMs?: number; costUsd?: number; failed?: string; interrupted?: true }): string {

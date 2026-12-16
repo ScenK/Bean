@@ -19,11 +19,12 @@ import { effortLabel } from "@bean/core/models";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote } from "./quote.js";
 import {
-  HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, parseSlash, removeImageLabel, sproutOutcome, type ImageLabels,
+  HANDOFF_ITEMS, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type ImageLabels,
 } from "./agent-mode.js";
 import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { SECTION_TITLES, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
+import { resolveMention } from "./mentions.js";
+import { SECTION_TITLES, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
@@ -411,8 +412,7 @@ export function ChatPanel({
   const [slashIndex, setSlashIndex] = useState(0);
   // Hidden while Bean answers, like the chip — switching mid-turn isn't allowed.
   const menu = slashText && !busy
-    ? slashMenu(slashText, mode, { agents: liveAgents, skills, delegate: { projects, clis, models: runModels, delegateCli, lastUsedModels } })
-      .filter((e) => !slashMid || e.kind === "skill")
+    ? slashMenu(slashText, mode, { skills, delegate: { projects, clis, models: runModels, delegateCli, lastUsedModels } })
     : undefined;
   const pickable = menu ?? [];
   const activeEntry = pickable.length ? pickable[((slashIndex % pickable.length) + pickable.length) % pickable.length] : undefined;
@@ -686,9 +686,14 @@ export function ChatPanel({
     // While Bean answers (#1435): a message queues; a command (or agent mode's case, Bean busy beside
     // a live session) keeps the draft and its images — return before clearing.
     if (busy && !canQueue) return;
-    if (busy && resolveSlash(el.value, mode, { agents: liveAgents, skills })) { setBusyHintFor(stopTarget?.key ?? ""); return; }
+    // `/claude …` by habit (#1450): never runs, the draft stays for an `@claude` edit.
+    const legacy = legacyAgentSlash(el.value, mode, { skills });
+    if (legacy) { setImageError(`Use @${legacy} — / is for skills now.`); return; }
+    const mention = resolveMention(el.value);
+    if (mention?.kind === "error") { setImageError(mention.error); return; }
+    if (busy && (mention || resolveSlash(el.value, mode, { skills }))) { setBusyHintFor(stopTarget?.key ?? ""); return; }
     // An agent's image labels mean nothing to Bean: refuse a Bean-bound send that holds them.
-    const slashTo = parseSlash(el.value)?.agent;
+    const slashTo = mention?.agent;
     const stray = (slashTo ? slashTo !== "bean" : isLiveAgent(mode)) ? [] : mappedImageLabels(el.value, imageLabels);
     if (stray.length > 0) {
       const one = stray.length === 1;
@@ -712,7 +717,7 @@ export function ChatPanel({
     onSend(text, images.length > 0 ? images : undefined, quote);
   };
 
-  // A menu pick runs its command as if typed: an agent switches, a skill runs with no instruction.
+  // A menu pick runs its command as if typed: a skill runs with no instruction.
   // Mid-text it only completes the skill name and keeps composing.
   const pickEntry = (entry: SlashEntry): void => {
     if (!inputRef.current) return;
@@ -1347,7 +1352,7 @@ export function ChatPanel({
                   onClick={() => pickEntry(e)}
                 >
                   <span class="bean-chip-menu-row-title">
-                    {e.kind === "agent" ? <AgentAvatar agent={e.name as AgentId} size={16} /> : null} {e.command}{" "}
+                    {e.command}{" "}
                     <span class="bean-chip-menu-caption">{e.caption}</span>
                   </span>
                 </button>

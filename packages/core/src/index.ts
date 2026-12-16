@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./prompt.js";
+export * from "./handoff.js";
 export * from "./skill-library.js";
 export * from "./project-registry.js";
 export * from "./project-select.js";
