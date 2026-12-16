@@ -221,8 +221,9 @@ const live = (g: PlanGrant, generation: number, now: number): PlanRefusal | null
 
 /** The current step settled and `transitionId` says where to go (the host picks it from a command's
  * exit code or an ungated step; the evaluator turn picks it for a gated agent step). Refused unless the
- * grant is running at `generation` and the id is one of `allowedTransitions`. A failing gate that loops
- * past its `maxRounds` fails the plan; a fail that stops fails it. */
+ * grant is running at `generation` and the id is one of `allowedTransitions`. A fail that stops, or a
+ * failing gate that loops past its `maxRounds`, pauses the plan on that step (#1456): the user retries
+ * it (Resume — a delegate spends a dispatch again), skips it or stops the plan. */
 export function advancePlan(g: PlanGrant, req: { transitionId: string; generation: number }, now: number): PlanResult {
   const bad = live(g, req.generation, now);
   if (bad) return no(bad);
@@ -232,12 +233,14 @@ export function advancePlan(g: PlanGrant, req: { transitionId: string; generatio
   const step = stepOf(g.plan, g.current)!;
   const rounds = countOf(g.settled, step.id) + 1;
   const settledG = freeze({ ...g, settled: { ...g.settled, [step.id]: rounds } });
-  if (t.fail && t.to === null) return { ok: true, grant: freeze({ ...settledG, state: "failed", lastActivity: now, reason: `step ${step.id} failed` }) };
+  // Paused, not ended: a new generation, so nothing decided before the failure can ride the next move.
+  const failedAt = (reason: string): PlanResult => ({ ok: true, grant: freeze({ ...settledG, state: "paused", generation: g.generation + 1, lastActivity: now, reason }) });
+  if (t.fail && t.to === null) return failedAt(`step ${step.id} failed`);
   const back = t.to !== null && g.plan.steps.findIndex((s) => s.id === t.to) < g.plan.steps.findIndex((s) => s.id === step.id);
   if (back) {
     const max = (effectiveGate(step)!.onFail as { maxRounds?: number }).maxRounds ?? DEFAULT_GATE_ROUNDS;
     if (rounds >= max) {
-      return { ok: true, grant: freeze({ ...settledG, state: "failed", lastActivity: now, reason: `step ${step.id} still failed after ${max} rounds` }) };
+      return failedAt(`step ${step.id} still failed after ${max} rounds`);
     }
     // A loop is a new pass over the same step ids: a decision or approval from the last pass is stale,
     // and a push step it re-reaches asks again (and is hidden from the outline again).

@@ -25,7 +25,8 @@ export function planCardState(it: PlanItem): [string, CardTone] | null {
     case "running": return ["Running", "running"];
     case "paused": return ["Paused", "idle"];
     case "checkpoint": return ["Waiting for you", "idle"];
-    case "done": return ["Finished", "done"];
+    // A note finale that wasn't written: the steps finished, the plan didn't fully succeed.
+    case "done": return it.run?.reason ? ["Finished — no note", "idle"] : ["Finished", "done"];
     case "failed": return ["Failed", "failed"];
     case "stopped": return ["Stopped", "idle"];
     case "interrupted": return ["Interrupted", "idle"];
@@ -37,8 +38,9 @@ export function failLine(step: PlanStep, steps: readonly PlanStep[]): string | u
   const onFail = step.gate?.onFail;
   if (onFail === undefined) return step.kind === "command" ? "if it fails, the plan stops" : undefined;
   if (onFail === "stop") return "if it fails, the plan stops";
-  const back = steps.findIndex((s) => s.id === onFail.goto);
-  return `if it fails, back to ${back + 1} · max ${onFail.maxRounds ?? GATE_ROUNDS}`;
+  const to = steps.findIndex((s) => s.id === onFail.goto);
+  // Only a backward gate loops (and is bounded); a forward one just jumps ahead.
+  return to < steps.indexOf(step) ? `if it fails, back to ${to + 1} · max ${onFail.maxRounds ?? GATE_ROUNDS}` : `if it fails, skip to ${to + 1}`;
 }
 
 const STATUS_WORD: Record<PlanStepStatus, string> = {
@@ -50,7 +52,7 @@ export function stepWord(step: PlanStep, s: { status: PlanStepStatus; rounds: nu
   if (!s) return "";
   const onFail = step.gate?.onFail;
   const max = typeof onFail === "object" ? onFail.maxRounds ?? GATE_ROUNDS : undefined;
-  if (s.status === "running" && max !== undefined && s.rounds > 0) return `round ${s.rounds + 1}/${max}`;
+  if (s.status === "running" && max !== undefined && s.rounds > 0 && s.rounds < max) return `round ${s.rounds + 1}/${max}`;
   return STATUS_WORD[s.status];
 }
 
@@ -124,6 +126,7 @@ export function PlanCard({ item, projectName, local, onStart, onCancel, onUndoNo
           {item.planId ? <>{" · "}<button type="button" class="bean-status-action" onClick={onUndoNote}>Undo</button></> : null}
         </div>
       ) : null}
+      {run?.reason && planEnded(item) ? <div class="bean-status bean-status--info">{run.reason}</div> : null}
       {item.error ? <div class="bean-status bean-status--error">{item.error}</div> : null}
       {item.state === "pending" ? (
         <div class="bean-card-actions">
@@ -143,7 +146,7 @@ export function PlanCard({ item, projectName, local, onStart, onCancel, onUndoNo
       ) : done && local ? (
         <div class="bean-plan-graduate">
           <div class="bean-offer-ask">
-            Runs in the background; saves to one living note; notifies you on failures too. It's saved on demand — pick a schedule in Sprouts.
+            {sproutDisclosure(plan)}
           </div>
           <input class="bean-input" aria-label="Sprout name" value={name} disabled={saving === "busy"} placeholder="Sprout name"
             onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
@@ -156,6 +159,17 @@ export function PlanCard({ item, projectName, local, onStart, onCancel, onUndoNo
       ) : null}
     </div>
   );
+}
+
+/** What Save as Sprout changes, said before it saves (#1456). */
+export function sproutDisclosure(plan: PlanItem["plan"]): string {
+  const pushes = plan.steps.filter((s) => s.checkpoint === "push").length;
+  return [
+    "Runs in the background, on demand until you pick a schedule in Sprouts.",
+    plan.noteFinale ? "Each run updates one living note." : "",
+    "It notifies you when a run fails too.",
+    pushes ? `It won't ask before ${pushes === 1 ? "the step that asks for approval here" : `the ${pushes} steps that ask for approval here`} — a sprout runs them unattended.` : "",
+  ].filter(Boolean).join(" ");
 }
 
 /** The bar above the composer while a plan is on (#1456): where it is and its controls. */

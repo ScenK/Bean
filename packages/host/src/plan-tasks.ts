@@ -43,9 +43,11 @@ export interface PlanStateEvent {
   cause: "user" | "system";
 }
 
-export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote";
-export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote"];
-export type PlanAnswer = { ok: true } | { error: string };
+/** `status` (#1456) moves nothing: it re-pushes the plan's state — a reattached remote shell reconciles. */
+export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote" | "status";
+export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status"];
+/** `gone` = this chat holds no grant for that plan any more (a core restart, a release): the card is over. */
+export type PlanAnswer = { ok: true } | { error: string; gone?: true };
 
 export interface PlanTasksDeps {
   live: {
@@ -449,9 +451,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     /** The plan's controls, by the chat that holds it. `generation` = the one the user saw. */
     async control(k: string, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> {
       const e = entries.get(k);
-      if (!e) return { error: "This chat has no plan." };
+      if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
       // Every control names the plan it was pressed on: a card of an earlier plan in this chat moves nothing.
-      if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat." };
+      if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (!PLAN_CONTROLS.includes(action as PlanControl)) return { error: "Unknown plan control." };
       const gen = typeof generation === "number" ? generation : NaN;
       const at = now();
@@ -475,6 +477,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         return { ok: true };
       };
       switch (action as PlanControl) {
+        case "status":
+          emit(k, e);
+          return { ok: true };
         case "pause":
           if (e.grant.state !== "running" && e.grant.state !== "checkpoint") return { error: REFUSAL_TEXT.state };
           invalidate(k, e, "steering", "user", "Paused by you.");

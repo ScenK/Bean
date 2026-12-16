@@ -11,8 +11,9 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   `alongside`, `next`, `mode: "plan"`, `freshContext`, `skill`/`model`, and commands with hidden or
   bidi characters (they're shown verbatim and run verbatim). Don't add a second rule set.
 - **The grant is the authority.** `PlanGrant` is frozen, memory-only, and moves only by transition
-  id (`<step>:next|pass|fail`) from `allowedTransitions` — model text never rewrites a step. Any
-  command's fail stops unless it has a gate. `generation` bumps on every pause/resume/invalidation
+  id (`<step>:next|pass|fail`) from `allowedTransitions` — model text never rewrites a step. A fail that
+  stops (any ungated command) or a gate past its `maxRounds` **pauses on that step** (#1456, new
+  generation): Resume retries it, Skip passes it, Stop ends — only a spent dispatch budget fails. `generation` bumps on every pause/resume/invalidation
   and every backward gate loop (a new pass over the same ids), so a decision computed earlier is
   `stale`. A push checkpoint approval is consumed once per `(generation, stepId)` and admits exactly
   one entry; a loop or Resume re-asks. Unapproved push instructions stay out of `planOutline`.
@@ -65,3 +66,7 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   (4000-char tail). Desktop notifications are the shell's (`plan-notices.ts`, main.ts, local + remote
   pushes): fixed wording, deduped by plan/generation, only `cause: "system"` — so `disconnected()` pauses
   with `cause: "user"` (the dropped shell sees it in the replay, no notice).
+- **Round-1 review (#1456):** `planControl("status")` moves nothing — it re-pushes the state; the renderer
+  sends it on a remote reattach, and `{ error, gone: true }` (no grant for that plan: core restart,
+  release) marks the card interrupted. A plan push no card knows is adopted by the card whose Start is in
+  flight or lost its reply in a drop. Save as Sprout discloses that push approvals are dropped.

@@ -1244,7 +1244,11 @@ export function ChatSession({
         // An automatic follow-up the host refused (#1132): a needs-you line, no card.
         else if (res.delegateNotice) next.push({ kind: "status", id: newId(), text: res.delegateNotice, tone: "info" });
         if (res.proposedLiveSession) next.push({ kind: "offer", id: newId(), offer: res.proposedLiveSession, state: "pending" });
-        if (res.proposedPlan) next.push({ kind: "plan", id: newId(), plan: res.proposedPlan.plan, state: "pending" });
+        if (res.proposedPlan) {
+          // A revised plan replaces the last one: only the newest card can start.
+          next.splice(0, next.length, ...next.map((it) => (it.kind === "plan" && it.state === "pending" ? { ...it, state: "expired" as const } : it)));
+          next.push({ kind: "plan", id: newId(), plan: res.proposedPlan.plan, state: "pending" });
+        }
         for (const m of res.remembered ?? []) next.push({ kind: "status", id: newId(), text: `🧠 Remembered — ${m.text}${m.category ? ` (${m.category})` : ""}`, tone: "done" });
         for (const m of res.forgotten ?? []) next.push({ kind: "forgot", id: newId(), text: m.text, row: m, state: "saved" });
         if (res.stopped) {
@@ -1955,8 +1959,9 @@ export function ChatSession({
   };
 
   // Interactive plans (#1456): the host runs a confirmed plan; its state pushes update the card in place.
-  // A push can beat planStart's reply: held by plan id until the card knows its grant.
-  const earlyPlanRef = useRef(new Map<string, PlanStateEvent[]>());
+  // One plan per chat, and only this chat starts one: a push for a plan no card knows yet is the start in
+  // flight (it beats planStart's reply) or one whose reply a remote reconnect lost (`lostStartsRef`).
+  const lostStartsRef = useRef(new Set<string>());
   // The agent the plan is dispatching to now: its fresh session's `started` is adopted (onLiveEvent).
   const planAgentRef = useRef<LiveCli | undefined>(undefined);
   const planKeysRef = useRef(new Map<string, string>());
@@ -1968,11 +1973,14 @@ export function ChatSession({
     setItems(patch);
   };
   function applyPlanState(e: PlanStateEvent): void {
-    const card = planCard((it) => it.planId === e.planId);
+    let card = planCard((it) => it.planId === e.planId);
     if (!card) {
-      const early = earlyPlanRef.current.get(e.planId) ?? [];
-      earlyPlanRef.current.set(e.planId, [...early.slice(-20), e]);
-      return;
+      const starting = itemsRef.current.findLast((it): it is PlanItem => it.kind === "plan" && it.planId === undefined
+        && (it.state === "starting" || lostStartsRef.current.has(it.id)));
+      if (!starting) return;
+      lostStartsRef.current.delete(starting.id);
+      patchPlan(starting.id, ({ error: _e, ...it }) => ({ ...it, state: "started", planId: e.planId }));
+      card = planCard((it) => it.planId === e.planId)!;
     }
     const { mountId: _m, planId: _p, command: _c, ...run } = e;
     const { rows, key } = planRows(card, e, planKeysRef.current.get(e.planId), beanNameRef.current);
@@ -1987,12 +1995,17 @@ export function ChatSession({
     const card = planCard((it) => it.id === id);
     if (!card || card.state !== "pending" || continuedTo(itemsRef.current)) return;
     patchPlan(id, ({ error: _e, ...it }) => ({ ...it, state: "starting" }));
-    const r = await window.bean.planStart(card.plan, mountId).catch((err: unknown) => ({ error: ipcError(err) }));
-    if ("error" in r) { patchPlan(id, (it) => ({ ...it, state: "pending", error: r.error })); return; }
-    patchPlan(id, (it) => ({ ...it, state: "started", planId: r.planId }));
-    const early = earlyPlanRef.current.get(r.planId) ?? [];
-    earlyPlanRef.current.delete(r.planId);
-    for (const e of early) applyPlanState(e);
+    let lost = false;
+    const r = await window.bean.planStart(card.plan, mountId).catch((err: unknown) => { lost = true; return { error: ipcError(err) }; });
+    // Already adopted from its first push: nothing more to do.
+    if (planCard((it) => it.id === id)?.planId !== undefined) return;
+    if ("error" in r) {
+      // No answer (a remote drop) may still have started it: its replayed push claims this card.
+      if (lost) lostStartsRef.current.add(id);
+      patchPlan(id, (it) => ({ ...it, state: "pending", error: lost ? `${r.error} — if it started, this card picks it up when the core is back.` : r.error }));
+      return;
+    }
+    patchPlan(id, ({ error: _e, ...it }) => ({ ...it, state: "started", planId: r.planId }));
   };
   const cancelPlan = (id: string): void => patchPlan(id, (it) => (it.state === "pending" ? { ...it, state: "cancelled" } : it));
   const controlPlan = async (id: string, action: PlanControl): Promise<void> => {
@@ -2002,7 +2015,15 @@ export function ChatSession({
     // An approval names the checkpoint it was pressed on; every control the state the user saw.
     const stepId = action === "approve" && at != null ? card.plan.steps[at]?.id ?? "" : "";
     const r = await window.bean.planControl(card.planId, action, card.run?.generation ?? 0, stepId, mountId).catch((err: unknown) => ({ error: ipcError(err) }));
-    if ("error" in r) addStatus(r.error, "error");
+    if (!("error" in r)) return;
+    // The core holds no grant for it (restarted, or the chat was released there): the card is over.
+    if ("gone" in r && r.gone) {
+      patchPlan(id, ({ planId: _p, ...it }) => ({
+        ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
+      }));
+      return;
+    }
+    if (action !== "status") addStatus(r.error, "error");
   };
   const graduatePlan = async (id: string, name: string): Promise<string | undefined> => {
     const card = planCard((it) => it.id === id);
@@ -2678,6 +2699,9 @@ export function ChatSession({
     // Mount-time pulls that failed while connecting (#1095) run again: the `/` catalogs, the projects
     // and a failed restore (which pulls Home's DM rows itself); otherwise Home re-opens and pulls.
     reattached: () => {
+      // A restarted core lost the plan's grant: `status` re-pushes its state, or says it's gone.
+      const p = activePlan(itemsRef.current);
+      if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       window.bean.listProjects().then(setProjects, () => {});
       if (!retryRestore()) pullPosts(pullMain);
@@ -2877,7 +2901,7 @@ export function ChatSession({
         renderPlan={(it) => (
           <PlanCard
             item={it}
-            projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? "Bean's workspace"}
+            projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? it.plan.projectPath}
             local={local}
             onStart={() => void startPlan(it.id)}
             onCancel={() => cancelPlan(it.id)}

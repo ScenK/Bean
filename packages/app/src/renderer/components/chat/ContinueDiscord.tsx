@@ -117,7 +117,7 @@ export function ContinueDiscord({ disabled, title, agent, siblings = [], count, 
                   {continueCopy(agent, siblings, count, summary)}
                   {" "}This chat becomes read-only.
                 </div>
-                {planPaused ? <div class="bean-offer-ask" role="note">The paused plan ends here — none of it moves to Discord.</div> : null}
+                {planPaused ? <div class="bean-offer-ask" role="note">The paused plan ends here and its remaining steps don't run. Its agents' sessions and replies count as this chat's — they move as described above.</div> : null}
                 <div class="bean-offer-ask" role="note">Bean opens a public thread — anyone in the channel can read it.</div>
               </>
             )}

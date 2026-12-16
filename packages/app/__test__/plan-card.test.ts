@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { InteractivePlan } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
-import { PlanBar, PlanCard } from "../src/renderer/components/chat/PlanCard.js";
+import { failLine, PlanBar, PlanCard, sproutDisclosure } from "../src/renderer/components/chat/PlanCard.js";
 import { activePlan, planRows } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
@@ -75,6 +75,26 @@ describe("PlanCard (#1456)", () => {
     expect(buttons(mount({ ...done, planId: undefined }))).toEqual(["Open"]);
   });
 
+  it("a forward gate jumps ahead, unbounded; only a backward one loops with a max", () => {
+    const steps = plan.steps;
+    expect(failLine({ kind: "delegate", id: "a", cli: "claude", instruction: "x", gate: { onFail: { goto: "push" } } }, [steps[0]!, { kind: "delegate", id: "a", cli: "claude", instruction: "x" }, steps[2]!]))
+      .toBe("if it fails, skip to 3");
+  });
+
+  it("Save as Sprout says what changes: no approvals, and a note only when the plan writes one", () => {
+    expect(sproutDisclosure(plan)).toContain("won't ask before the step that asks for approval");
+    expect(sproutDisclosure(plan)).toContain("living note");
+    const bare = { projectPath: "/p", steps: [plan.steps[0]!] };
+    expect(sproutDisclosure(bare)).not.toMatch(/note|approval/);
+  });
+
+  it("a note that wasn't written: not a green Finished, and the reason shows", () => {
+    const root = mount(card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null, reason: "The note wasn't written: quota" })) }));
+    expect(root.querySelector("[role=status]")?.className).toContain("--idle");
+    expect(root.querySelector("[role=status]")?.firstChild?.textContent).toBe("Finished — no note");
+    expect(root.textContent).toContain("The note wasn't written: quota");
+  });
+
   it("the bar: progress and controls by state; gone once the plan ends", () => {
     const bar = (item: PlanItem): string => {
       const root = document.createElement("div");
@@ -109,6 +129,8 @@ describe("plan rows and work", () => {
     expect(activePlan([card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused" })) })])).toBeDefined();
     expect(activePlan([card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null })) })])).toBeUndefined();
     expect(closeCard([{ delegates: 0, plan: true }])).toEqual({ title: "A plan is still running in this chat — closing stops it.", stop: "Stop & close" });
+    // A plan with its agent's session isn't described as the session alone.
+    expect(closeCard([{ delegates: 0, plan: true, live: ["claude"] }]).title).toBe("Closing stops 2 tasks in 1 chat.");
   });
 
   it("the history record names no step, command or path", () => {
