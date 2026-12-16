@@ -36,6 +36,8 @@ test("agent chip: pick project + model, start, relaunch — the chip restores bo
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
     ]);
     await chat.waitForLoadState("domcontentloaded");
+    // The window mounts a blank chat, then switches to Home and evicts it; a pick before that is lost (#1043).
+    await expect(chat.locator(".bean-chat-sidebar-home--active")).toBeVisible();
     return chat;
   };
   const pick = async (chat: Page, seg: "agent" | "project" | "model", row: string): Promise<void> => {
