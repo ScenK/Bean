@@ -544,6 +544,58 @@ describe("a chat sprout start whose reply a drop lost (#922)", () => {
   });
 });
 
+describe("a live session start whose reply a drop lost (#1451)", () => {
+  const make = (spawn: () => SshChild) => createRemoteCore({
+    label: "me@box", spawn, shellId: SHELL_A, setupCommand: "x", onPush: () => {}, onStatus: () => {}, retryMs: [1],
+  });
+  const REQ = { agent: "codex", projectPath: "/p", ask: "go", requestId: "req-a" };
+  const liveStarted = (seq: number, sessionId: string, requestId?: string) => ({
+    type: "push", mountId: MOUNT, seq, kind: "live",
+    payload: { sessionId, agent: "codex", mountId: MOUNT, seq, type: "started", projectPath: "/p", handedOver: 2, ...(requestId ? { requestId } : {}) },
+  });
+
+  it("resolves from the replayed `started` carrying its requestId, never re-sending the start", async () => {
+    const { kids, spawn, attached } = scripted();
+    const core = make(spawn);
+    core.connect();
+    kids[0]!.send(attached);
+    await tick();
+    const start = core.call("liveStart", [REQ, MOUNT]);
+    await tick();
+    kids[0]!.exit();
+    await new Promise((r) => setTimeout(r, 20));
+    kids[1]!.send(attached);
+    kids[1]!.send(liveStarted(1, "s-other", "req-b")); // a newer same-agent start: not this one
+    kids[1]!.send(liveStarted(2, "s-a", "req-a"));
+    await expect(start).resolves.toEqual({ sessionId: "s-a", handedOver: 2 });
+    expect(kids[1]!.frames.some((f) => f.type === "call")).toBe(false);
+    core.detach();
+  });
+
+  it("a start with no requestId, or a `started` without one, isn't recovered: it fails at once or after the grace", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      const { kids, spawn, attached } = scripted();
+      const core = make(spawn);
+      core.connect();
+      kids[0]!.send(attached);
+      await vi.advanceTimersByTimeAsync(5);
+      const bare = core.call("liveStart", [{ ...REQ, requestId: undefined }, MOUNT]);
+      const start = core.call("liveStart", [REQ, MOUNT]);
+      bare.catch(() => {});
+      start.catch(() => {});
+      kids[0]!.exit();
+      await expect(bare).rejects.toThrow(/Lost the connection/);
+      await vi.advanceTimersByTimeAsync(5);
+      kids[1]!.send(attached);
+      kids[1]!.send(liveStarted(1, "s-a")); // same agent and project, no requestId
+      await vi.advanceTimersByTimeAsync(ORPHAN_START_MS + 5);
+      await expect(start).rejects.toThrow(/never confirmed/);
+      core.detach();
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe("remote Home count (#961)", () => {
   it("only the latest read counts: an older reply that lands after a newer one is dropped", async () => {
     const replies: Array<(n: unknown) => void> = [];

@@ -476,7 +476,7 @@ describe("ChatWindow switches chats in place", () => {
     await flush();
     const first = mounts("chatAttach")[0]!;
     await send("hello there");
-    await send("/claude fix X");
+    await send("@claude fix X");
     const row = (): Element => rowOf("hello there")!;
     expect(row().classList.contains("bean-chat-sidebar-row--live")).toBe(true);
     expect(row().querySelector(".bean-chat-sidebar-spinner")).not.toBeNull(); // the opening turn runs

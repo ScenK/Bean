@@ -18,8 +18,12 @@
  * v7 (#1388): delegate sprout steps may carry `mode: "plan"` (read-only) and `freshContext: true`; a
  * v6 core drops both on save and would run a read-only verifier step unrestricted.
  * v8 (#1421/#1422): a failed `chat` result says `actionsRan`; a v7 core never does, so its shell would
- * offer Try again on a turn that already ran an action and repeat the side effect. */
-export const CONTRACT_VERSION = 8;
+ * offer Try again on a turn that already ran an action and repeat the side effect.
+ * v9 (#1451): `liveSend` answers `{ caughtUp, truncated } | { error }` (was the error string or
+ * nothing) and takes a trailing `delta`, as `liveResume` does; `liveStart` takes a `requestId` it
+ * echoes on `started`. A v8 core would refuse every delta-carrying send; a v8 shell would read every
+ * accepted send as failed. */
+export const CONTRACT_VERSION = 9;
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
  * terminals, and opening/picking paths on its desktop. Host-bound channels each need one. */

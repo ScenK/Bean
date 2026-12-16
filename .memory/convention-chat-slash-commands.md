@@ -5,14 +5,19 @@ are easy to break:
 
 - **Parse only in `ChatWindow.onComposerSend`.** Loopbacks, pushed chat prompts, skill prompts
   and Save to notes call `sendMessage` directly — a `/skill` in their text must never run.
+- **`/` is skills-only (#1450).** Agents are addressed by a leading `@claude`/`@codex`/`@opencode`/`@agy`/`@bean`
+  (`mentions.ts` `resolveMention`): parsed before any `/skill` in the rest, mid-sentence mentions stay plain
+  text to the current addressee, `@a @b …` is refused inline. A leading `/claude` etc. that no skill owns
+  is a non-executing `Use @claude` hint that keeps the draft (`legacyAgentSlash`, checked in ChatPanel's
+  `submit` before the composer clears).
 - **Match by slug** (`slugify`, letters/digits of any script — a CJK name keeps its slug): skill names are file basenames with spaces. Bare `/name`
-  resolves agents > skills; `/skill:` picks a skill. **No sprouts** (#635) — ask Bean to run one
+  and `/skill:name` both pick a skill. **No sprouts** (#635) — ask Bean to run one
   (`propose_sprout_run` card); `/sprout:x` is plain text. Two entries of one
   kind sharing a slug are an error row, never a silent pick — a menu pick runs the row's
   `command` text, so it hits the same check.
 - Unknown bare `/foo` is plain text to Bean; unknown `/skill:` / ambiguous are error rows and no
   model work runs.
-- **Agent mode (#597)** resolves agents and skills (unknown `/foo` goes to the CLI as text, so a Bean skill shadows a same-slug CLI command). Any skill, chat or
+- **Agent mode (#597)** resolves skills (unknown `/foo` goes to the CLI as text, so a Bean skill shadows a same-slug CLI command). Any skill, chat or
   terminal target, is composed in the renderer and sent into the live session (`sendToAgent` with
   a `▶` `display` label, which the host's `live-tasks.ts` records as the run's instruction) — no card. Images and a
   `browser: true` skill on opencode are refused inline.
@@ -38,5 +43,5 @@ are easy to break:
 - **Avatar petal drops and the Skills panel's Open in new chat (#1178)** don't run anything: they
   send `openComponent("chat", { kind: "skill", skill, param? })` and the chat's `takeDrop` puts
   `/skill:<slug> <param> ` in a task chat's composer (`skillPrefill`) — always the qualified form,
-  since `parseSlash` takes a bare agent alias even for an uninstalled CLI. On a remote core only a
+  so a same-named legacy agent alias can never shadow it. On a remote core only a
   local-path `param` is left out (`isLocalPath`, with `localPathHint`); the command stays.

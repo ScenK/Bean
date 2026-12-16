@@ -106,6 +106,21 @@ describe("LiveSessionRegistry", () => {
     expect(record()).toBe(4242);
   });
 
+  it("a send whose turn failed to dispatch (the engine ended it inside send) leaves no typing behind (#1451)", async () => {
+    let cbs!: LiveSessionCallbacks;
+    const startFn = (_req: LiveSessionRequest, c: LiveSessionCallbacks): LiveSessionHandle => {
+      cbs = c;
+      return { pid: process.pid, send: () => { cbs.onExit(new Error("spawn failed")); return true; }, interrupt: () => false, stop: () => {} };
+    };
+    const reg = new LiveSessionRegistry(startFn as never, { dir: tmp() });
+    const s = fakeSink();
+    reg.start({ channelId: "c", projectPath: "/p", instruction: "", resume: "s1", sink: s.sink });
+    expect(reg.send("c", "hi")).toBe(true);
+    expect(reg.has("c")).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(s.typingCount()).toBe(0);
+  });
+
   it("start binds the channel; a second start on the same channel is refused", () => {
     const f = fakeStart();
     const reg = new LiveSessionRegistry(f.startFn as never, { dir: tmp() });

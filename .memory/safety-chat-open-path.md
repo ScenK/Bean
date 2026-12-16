@@ -8,8 +8,8 @@ to `terminalOpenLink`, paths to `chatOpenPath`. The printed text is untrusted mo
   sender must own the mount, length cap, no control chars, local `file:///` / `file://localhost/` only (non-local `file://host/...`
   and all other URI schemes refused), `~/` only, `:line[:col]`, `:start-end` and `#Lstart[-Lend]` parsed/stripped, missing = no-op.
   The renderer never supplies a working directory — a relative path resolves only against
-  the host's `liveProjectOf(mount)` (`host/src/live-tasks.ts` `projectOf`) (kept past the session, cleared on release,
-  disabled once one chat ran sessions in two projects).
+  the host's `liveProjectOf(mount)` (`host/src/live-tasks.ts` `projectOf`) (kept past the session, cleared on release;
+  the chat's sessions share one pinned project, so it's the last one used, #1451).
 - **In-chat preview (`chatPreviewFile`, core channel + `REMOTE_OPS`):** plain click on a local `file:///` `<a href>`
   opens `FilePreview` (native `<dialog>`); Cmd+click still routes to `chatOpenPath`. The host refuses Bean's secret
   config files (`config.json`, `discord.json`, `teams.json`, checked after `realpath`), caps text reads at 512 KB and

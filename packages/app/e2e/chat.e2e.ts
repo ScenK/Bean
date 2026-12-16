@@ -35,7 +35,7 @@ test("chat: sending a message renders the stubbed reply", { tag: "@ci" }, async 
   }
 });
 
-test("chat: the / menu lists every skill, skills first, in a bounded box that scrolls", async () => {
+test("chat: the / menu lists every skill (skills only), in a bounded box that scrolls", async () => {
   const home = await makeBeanHome();
   for (let i = 1; i <= 20; i++) {
     const n = String(i).padStart(2, "0");
@@ -59,13 +59,12 @@ test("chat: the / menu lists every skill, skills first, in a bounded box that sc
     const box = await menu.evaluate((el) => ({ height: el.getBoundingClientRect().height, scrolls: el.scrollHeight > el.clientHeight }));
     expect(box.height).toBeLessThanOrEqual(320 + 2 * 6 + 2 * 1); // .bean-slash-menu max-height + padding + border
     expect(box.scrolls).toBe(true);
-    await expect(menu.locator(".bean-chip-menu-hint")).toHaveText(["Skills", "Switch to"]); // no Sprouts section (#635)
-    // ↓ reaches the last skill (the row before the Switch to heading) and keeps it in view.
+    // Skills only: no Sprouts section (#635), no agents (#1450 — they're `@agent`).
+    await expect(menu.locator(".bean-chip-menu-hint")).toHaveText(["Skills"]);
+    // ↓ reaches the last skill and keeps it in view.
     const lastSkill = await menu.evaluate((el) => {
       const rows = [...el.querySelectorAll(".bean-chip-menu-row")];
-      const agents = [...el.querySelectorAll(".bean-chip-menu-hint")].find((h) => h.textContent === "Switch to");
-      const before = rows.filter((r) => agents && r.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING);
-      return { index: before.length - 1, text: before.at(-1)?.textContent ?? "" };
+      return { index: rows.length - 1, text: rows.at(-1)?.textContent ?? "" };
     });
     for (let i = 0; i < lastSkill.index; i++) await composer.press("ArrowDown");
     const active = menu.locator(".bean-chip-menu-row--on");

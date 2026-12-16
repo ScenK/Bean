@@ -4,14 +4,13 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { availableModels, resolveDelegateSelection, type CliModels, type CliName, type Project, type Skill } from "@bean/core";
 import {
-  isLocalPath, resolveSlash, skillPrefill, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
+  isLocalPath, legacyAgentSlash, resolveSlash, skillPrefill, slashEntries, slashInsert, slashMenu, slashPick, slashToken, slugify, terminalDestination, type SlashCatalogs, type SlashDelegate,
 } from "../src/renderer/components/chat/slash-commands.js";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 
 const skill = (name: string, extra: Partial<Skill> = {}): Skill => ({ name, description: `${name} desc`, body: `# ${name}\nDo it.`, target: "chat", ...extra });
 
 const catalogs: SlashCatalogs = {
-  agents: ["claude"],
   skills: [
     skill("Review Code", { description: "Look over a diff" }),
     skill("deploy", { target: "terminal" }),
@@ -19,20 +18,33 @@ const catalogs: SlashCatalogs = {
     skill("off", { enabled: false }),
     skill("quiet", { quickLaunch: false }),
     skill("Nightly"),
-    skill("claude"), // shadowed by the agent alias
+    skill("claude"), // a skill named like an agent: `/` is skills-only, so it owns /claude
   ],
 };
 
 describe("slash commands", () => {
-  it("slugs any script's letters and digits, ASCII unchanged; qualified /skill: beats an agent alias", () => {
+  it("slugs any script's letters and digits, ASCII unchanged; /name and /skill:name both pick a skill", () => {
     expect(slugify("代码 审查")).toBe("代码-审查");
     expect(slugify("Café Notes 2")).toBe("café-notes-2");
     expect(slugify("!!")).toBe("");
-    const c: SlashCatalogs = { agents: [], skills: [skill("代码 审查"), skill("claude"), skill("codex")] };
+    const c: SlashCatalogs = { skills: [skill("代码 审查"), skill("codex")] };
     expect(resolveSlash("/skill:代码-审查 hi", "bean", c)).toEqual({ kind: "skill", name: "代码 审查", rest: "hi" });
-    // An alias whose CLI isn't installed still parses as the agent bare — never qualified.
-    expect(resolveSlash("/codex", "bean", c)).toEqual({ kind: "agent", name: "codex", rest: "" });
+    expect(resolveSlash("/codex", "bean", c)).toEqual({ kind: "skill", name: "codex", rest: "" });
     expect(resolveSlash("/skill:codex x", "bean", c)).toEqual({ kind: "skill", name: "codex", rest: "x" });
+  });
+
+  it("/ is skills-only (#1450): a leading /agent no skill claims is a legacy hint, never a command", () => {
+    const c: SlashCatalogs = { skills: [skill("codex")] };
+    expect(resolveSlash("/claude fix it", "bean", c)).toBeUndefined();
+    expect(legacyAgentSlash("/claude fix it", "bean", c)).toBe("claude");
+    expect(legacyAgentSlash("/Bean", "claude", c)).toBe("bean");
+    expect(legacyAgentSlash("/agy", "bean", c)).toBe("agy");
+    expect(legacyAgentSlash("/codex", "bean", c)).toBeUndefined(); // the skill owns it
+    expect(legacyAgentSlash("/claudex", "bean", c)).toBeUndefined();
+    expect(legacyAgentSlash("see /claude", "bean", c)).toBeUndefined();
+    expect(legacyAgentSlash("@claude", "bean", c)).toBeUndefined();
+    expect(slashMenu("/", "bean", c).map((e) => e.kind)).toEqual(["skill"]);
+    expect(slashMenu("/cl", "bean", c)).toEqual([]);
   });
 
   it("a skill drop's prefill: qualified command, param as-is, trailing space; a remote core leaves out local paths", () => {
@@ -56,19 +68,18 @@ describe("slash commands", () => {
     expect(resolveSlash("/Review-Code", "bean", catalogs)).toEqual({ kind: "skill", name: "Review Code", rest: "" });
   });
 
-  it("resolves agents > skills on a bare name; /skill: picks a skill; sprouts aren't commands", () => {
-    expect(resolveSlash("/claude go", "bean", catalogs)).toEqual({ kind: "agent", name: "claude", rest: "go" });
+  it("a bare name and /skill: pick the same skill; sprouts aren't commands", () => {
+    expect(resolveSlash("/claude go", "bean", catalogs)).toEqual({ kind: "skill", name: "claude", rest: "go" });
     expect(resolveSlash("/skill:claude go", "bean", catalogs)).toEqual({ kind: "skill", name: "claude", rest: "go" });
     expect(resolveSlash("/nightly", "bean", catalogs)).toEqual({ kind: "skill", name: "Nightly", rest: "" });
     expect(resolveSlash("/sprout:nightly", "bean", catalogs)).toBeUndefined(); // plain text to Bean
     expect(resolveSlash("/sprout:pings", "bean", catalogs)).toBeUndefined();
   });
 
-  it("menu commands are qualified where a higher kind shadows the slug", () => {
+  it("menu commands are the bare slug", () => {
     const cmd = (name: string): string | undefined => slashEntries("bean", catalogs).find((e) => e.name === name)?.command;
     expect(cmd("Review Code")).toBe("/review-code");
     expect(cmd("claude")).toBe("/claude");
-    expect(slashEntries("bean", catalogs).filter((e) => e.kind === "skill" && e.name === "claude")[0]?.command).toBe("/skill:claude");
     expect(cmd("Nightly")).toBe("/nightly");
   });
 
@@ -81,7 +92,7 @@ describe("slash commands", () => {
     for (const e of slashMenu("/foo", "bean", clash)) expect(resolveSlash(e.command, "bean", clash)).toEqual(res);
   });
 
-  it("unknown bare stays text; unknown /skill: is an error; agent mode knows agents and skills", () => {
+  it("unknown bare stays text; unknown /skill: is an error; agent mode knows skills", () => {
     expect(resolveSlash("/nope hi", "bean", catalogs)).toBeUndefined();
     expect(resolveSlash("/skill:nope", "bean", catalogs)).toEqual({ kind: "unknown", of: "skill", slug: "nope" });
     expect(resolveSlash("see /review-code", "bean", catalogs)).toBeUndefined();
@@ -91,10 +102,9 @@ describe("slash commands", () => {
     expect(resolveSlash("/sprout:nightly", "claude", catalogs)).toBeUndefined();
     expect(resolveSlash("/compact", "claude", catalogs)).toBeUndefined();
     expect(resolveSlash("/skill:nope", "claude", catalogs)).toEqual({ kind: "unknown", of: "skill", slug: "nope" });
-    expect(resolveSlash("/bean", "claude", catalogs)).toEqual({ kind: "agent", name: "bean", rest: "" });
+    expect(resolveSlash("/bean", "claude", catalogs)).toBeUndefined();
     const menu = slashMenu("/", "claude", catalogs);
     expect(menu.find((e) => e.name === "deploy")).toMatchObject({ kind: "skill", caption: "→ Claude Code", command: "/deploy" });
-    expect(menu.find((e) => e.kind === "skill" && e.name === "claude")?.command).toBe("/skill:claude");
     expect(slashMenu("/skill:", "claude", catalogs).map((e) => e.name)).toContain("Review Code");
     expect(slashMenu("/sprout:", "claude", catalogs)).toEqual([]);
   });
@@ -138,18 +148,13 @@ describe("slash commands", () => {
     }
   });
 
-  it("menu: skills and agents only, Skills > Switch to, prefix before description matches, captions", () => {
-    const all = slashMenu("/", "bean", catalogs);
-    expect(all).toEqual([...slashEntries("bean", catalogs)].sort((a, b) =>
-      ["skill", "agent"].indexOf(a.kind) - ["skill", "agent"].indexOf(b.kind)));
-    expect(new Set(all.map((e) => e.kind))).toEqual(new Set(["skill", "agent"]));
-    // No cap: 20 skills all listed, skills first.
+  it("menu: skills only, prefix before description matches, captions", () => {
+    expect(slashMenu("/", "bean", catalogs)).toEqual(slashEntries("bean", catalogs));
+    // No cap: 20 skills all listed.
     const many = { ...catalogs, skills: Array.from({ length: 20 }, (_, i) => skill(`s${i}`)) };
-    const big = slashMenu("/", "bean", many);
-    expect(big.filter((e) => e.kind === "skill")).toHaveLength(20);
-    expect(big.slice(0, 20).every((e) => e.kind === "skill")).toBe(true);
+    expect(slashMenu("/", "bean", many)).toHaveLength(20);
     expect(slashMenu("/sprout:", "bean", catalogs)).toEqual([]);
-    const ranked = slashMenu("/beta", "bean", { agents: [], skills: [skill("alpha", { description: "beta things" }), skill("Beta")] });
+    const ranked = slashMenu("/beta", "bean", { skills: [skill("alpha", { description: "beta things" }), skill("Beta")] });
     expect(ranked.map((e) => e.name)).toEqual(["Beta", "alpha"]); // prefix, then description
     expect(slashEntries("bean", catalogs).find((e) => e.name === "Review Code")?.caption).toBe("→ chat");
   });
@@ -166,11 +171,9 @@ describe("slash commands", () => {
 
   it("menu: the row a typed command resolves to leads, so Enter on the first row matches resolveSlash", () => {
     const c = { ...catalogs, skills: [...catalogs.skills, skill("claude-review"), skill("night-owl")] };
-    // /claude: the agent alias wins resolution, so it (and its section) lead over the claude-review skill.
-    expect(slashMenu("/claude", "bean", c).map((e) => e.command)).toEqual(["/claude", "/skill:claude", "/claude-review"]);
-    expect(slashMenu("/c", "bean", c)[0]?.kind).toBe("skill"); // no exact match: plain section order
+    expect(slashMenu("/claude", "bean", c).map((e) => e.command)).toEqual(["/claude", "/claude-review"]);
     expect(slashMenu("/nightly", "bean", c)[0]?.name).toBe("Nightly");
-    for (const t of ["/claude", "/nightly", "/review-code", "/deploy", "/bean"]) {
+    for (const t of ["/claude", "/nightly", "/review-code", "/deploy"]) {
       const first = slashMenu(t, "bean", c)[0]!;
       const res = resolveSlash(t, "bean", c);
       expect(res && "name" in res ? res.name : undefined).toBe(first.name);
@@ -359,7 +362,8 @@ describe("ChatWindow slash commands", () => {
     const before = bean.listSkills!.mock.calls.length;
     await type("/");
     expect(bean.listSkills!.mock.calls.length).toBe(before + 1);
-    expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("Switch to");
+    expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("Skills");
+    expect(root.querySelector(".bean-slash-menu")?.textContent).not.toContain("Switch to");
     expect(composer().placeholder).toBe("Message Bean · type / for skills");
 
     await type("/skill:");
@@ -415,7 +419,7 @@ describe("ChatWindow slash commands", () => {
       await flush();
     };
     await typeAt("/1234", 1);
-    expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("Switch to");
+    expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("Skills");
     composer().selectionStart = composer().selectionEnd = 5;
     await key("Enter");
     expect(bean.chat!.mock.calls.map((c) => c[0].message)).toEqual(["/1234"]);
@@ -425,6 +429,28 @@ describe("ChatWindow slash commands", () => {
     await key("Enter");
     expect(bean.chat!.mock.calls[1]![0].message).toContain("1234");
     expect(bean.chat!.mock.calls[1]![0].message).toContain("# quiet");
+  });
+
+  it("a habitual /codex and a two-agent @mention never send: an inline hint, the draft kept (#1450)", async () => {
+    await mount();
+    await send("/codex fix it"); // (the mounted catalog's "claude" skill owns /claude)
+    expect(root.textContent).toContain("Use @codex — / is for skills now.");
+    expect(composer().value).toBe("/codex fix it");
+    await send("@claude @codex fix it");
+    expect(root.textContent).toContain("Message one agent at a time");
+    expect(composer().value).toBe("@claude @codex fix it");
+    expect(bean.chat).not.toHaveBeenCalled();
+  });
+
+  it("Enter on an open menu for a habitual /bean hints instead of running a fuzzy-matched skill", async () => {
+    bean.listSkills!.mockResolvedValue([...catalogs.skills, skill("reader", { description: "read a page for bean" })]);
+    await mount();
+    await type("/bean");
+    expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("/reader"); // the description match
+    await key("Enter");
+    expect(root.textContent).toContain("Use @bean — / is for skills now.");
+    expect(composer().value).toBe("/bean");
+    expect(bean.chat).not.toHaveBeenCalled();
   });
 
   it("menu: mid-text it lists skills only and a pick completes the name without sending", async () => {

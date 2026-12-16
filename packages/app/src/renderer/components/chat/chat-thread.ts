@@ -1,6 +1,6 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
-import { newId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
+import { newId, type AgentCursor, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
 import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-images.js";
@@ -44,6 +44,18 @@ const validReactionFields = (target: unknown, reactions: unknown): { target?: st
     ...(r ? { reactions: r } : {}),
   };
 };
+const isLiveCli = (a: unknown): a is LiveCli => a === "claude" || a === "codex" || a === "opencode" || a === "agy";
+const ITEM_ID_MAX = 200;
+const isItemId = (x: unknown): x is string => typeof x === "string" && x.length <= ITEM_ID_MAX;
+/** A live agent's reply's catch-up cursor (#1452): ids only, bounded; anything malformed is dropped. */
+const validCursor = (agent: unknown, c: unknown): { cursor?: AgentCursor } => {
+  const o = c as { session?: unknown; anchor?: unknown; seen?: unknown } | null | undefined;
+  if (!isLiveCli(agent) || typeof o !== "object" || o === null) return {};
+  if (o.anchor !== undefined && !isItemId(o.anchor)) return {};
+  if (o.session !== undefined && !(typeof o.session === "string" && o.session.length > 0 && o.session.length <= ITEM_ID_MAX)) return {};
+  if (o.seen !== undefined && !(Array.isArray(o.seen) && o.seen.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK && o.seen.every(isItemId))) return {};
+  return { cursor: { ...(o.session !== undefined ? { session: o.session } : {}), ...(o.anchor !== undefined ? { anchor: o.anchor } : {}), ...(o.seen?.length ? { seen: [...(o.seen as string[])] } : {}) } };
+};
 const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => {
   const o = s as { seedId?: unknown; seedVersion?: unknown } | null | undefined;
   return typeof o === "object" && o !== null && typeof o.seedId === "string" && o.seedId.length > 0 && o.seedId.length <= 100
@@ -61,22 +73,25 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "working":
       return undefined;
     case "user": {
-      const { images, pdf, pending: _p, at, marker, quote, ...rest } = it;
+      const { images, pdf, pending: _p, at, marker, quote, to, live, ...rest } = it;
       const text = withPlaceholder(it.text, !!images?.length);
       const q = validQuote(quote);
       return {
         ...rest, ...validAt(at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
         ...(it.display !== undefined ? { display: cap(it.display) } : {}),
         ...(typeof marker === "string" && marker.length <= 100 ? { marker } : {}),
+        ...(to === "claude" || to === "codex" || to === "opencode" || to === "agy" ? { to } : {}),
+        ...(live && isItemId(live.session) && live.session && typeof live.project === "string" && live.project.length <= 4096
+          ? { live: { session: live.session, project: live.project } } : {}),
       };
     }
     case "reply": {
-      const { images, agentImages, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, ...rest } = it;
+      const { images, agentImages, session: _s, tail: _t, stepCount: _sc, streaming, at, target, reactions, cursor, ...rest } = it;
       // An agent's images: their paths, plus their links appended after the caps (agent-image-links).
       // `it` is the in-memory form — its text is the agent's own (restoreItems takes saved links off).
       const paths = validAgentImages(agentImages).agentImages;
       return {
-        ...rest, ...validAt(at), ...validReactionFields(target, reactions), ...(paths ? { agentImages: paths } : {}),
+        ...rest, ...validAt(at), ...validReactionFields(target, reactions), ...(paths ? { agentImages: paths } : {}), ...validCursor(it.agent, cursor),
         text: withImageLinks(cap(withPlaceholder(it.text, !!images?.length && !paths)), paths),
         ...(it.display !== undefined ? { display: withImageLinks(capEnd(it.display), paths) } : {}),
         ...(streaming ? { footer: "— turn interrupted" } : {}),
@@ -205,11 +220,14 @@ const unsettled = (it: ChatItem): boolean => it.kind === "working" || (it.kind =
   || (it.kind === "status" && it.exiting !== undefined) || ("state" in it && UNSETTLED.has(it.state));
 
 /** The mounted transcript, bounded like the save (#976): past THREAD_ITEMS_MAX + THREAD_LIVE_SLACK
- * items, the oldest go down to THREAD_ITEMS_MAX — never an unsettled card or a post in `pending` (not
- * yet drained). The same array when under. */
-export function boundLive(items: ChatItem[], pending: ReadonlySet<string>): ChatItem[] {
-  return items.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK ? items
-    : trimOldest(items, THREAD_ITEMS_MAX, (it) => unsettled(it) || (it.kind === "post" && pending.has(it.postId)));
+ * items, the oldest go down to THREAD_ITEMS_MAX — never an unsettled card, a post in `pending` (not
+ * yet drained), a message an agent hasn't picked up yet (`pending` on a user row, #1452) or an item
+ * `unacked` holds (Home's turns not yet on the main log; read only when trimming). The same array when under. */
+export function boundLive(items: ChatItem[], pending: ReadonlySet<string>, unacked?: () => ReadonlySet<string>): ChatItem[] {
+  if (items.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK) return items;
+  const held = unacked?.() ?? new Set<string>();
+  return trimOldest(items, THREAD_ITEMS_MAX, (it) => unsettled(it) || held.has(it.id)
+    || (it.kind === "user" && it.pending !== undefined) || (it.kind === "post" && pending.has(it.postId)));
 }
 
 /** The conversation in a saved transcript: messages the owner sent and finished replies (Bean's or an
@@ -245,8 +263,14 @@ export function restoreItems(saved: unknown): ChatItem[] {
   const kept = normalizeForSave(wellFormed.map(ownReplyText));
   const ids = new Map(kept.map((it) => [it.id, newId()]));
   return kept.map((it): ChatItem => {
-    // normalizeForSave appended the links again; in memory they render from `agentImages`.
-    if (it.kind === "reply") return { ...ownReplyText(it), id: ids.get(it.id)! };
+    // normalizeForSave appended the links again; in memory they render from `agentImages`. A cursor
+    // follows its items' new ids (#1452); a trimmed anchor becomes "" (a recap on the next send).
+    if (it.kind === "reply") {
+      const c = it.cursor;
+      const seen = c?.seen?.flatMap((id) => ids.get(id) ?? []);
+      const cursor = c ? { ...(c.session ? { session: c.session } : {}), ...(c.anchor !== undefined ? { anchor: ids.get(c.anchor) ?? "" } : {}), ...(seen?.length ? { seen } : {}) } : undefined;
+      return { ...ownReplyText(it), id: ids.get(it.id)!, ...(cursor ? { cursor } : {}) };
+    }
     if (it.kind !== "user") return { ...it, id: ids.get(it.id)! };
     const { source: _s, ...rest } = it;
     // A quote follows its message's new id; one whose message is gone keeps only its snapshot.

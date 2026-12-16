@@ -53,6 +53,10 @@
       "types": "./dist/agent-image-links.d.ts",
       "default": "./dist/agent-image-links.js"
     },
+    "./handoff": {
+      "types": "./dist/handoff.d.ts",
+      "default": "./dist/handoff.js"
+    },
     "./card-record": {
       "types": "./dist/card-record.d.ts",
       "default": "./dist/card-record.js"
