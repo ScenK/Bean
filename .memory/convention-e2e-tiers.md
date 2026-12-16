@@ -34,6 +34,8 @@ file + exact title — never a substring):
   Seen (#1043): a bare `openComponent("chat")` opens Home — the window first mounts a blank chat,
   then switches to Home when `getPendingChatHome` answers, evicting that mount. A drop/fill before
   the switch is lost. Wait for `.bean-chat-sidebar-home--active` before the first composer action.
+  Seen (#1474): a fake CLI's argv file polled with 15 s — under load the spawned child took 15–25 s
+  to write it. A wait on a real child process needs a budget that holds under load; size the test to fit.
 - No `retries` in `playwright.config.ts`: the avatar startup race
   ([project-e2e-ipc-ready-race.md](project-e2e-ipc-ready-race.md)) looked like a flake and was a
   real bug — quarantine keeps that signal as an issue instead of hiding it.
