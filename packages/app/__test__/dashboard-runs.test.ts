@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { attemptSessions, attentionOf, bucketKeyFor, failedTodoFor, executedPath, flattenRuns, groupRuns, reviewRuns, sessionSummary, splitSteps, stepFullOutput, stepLabel, stepText, unreadRuns } from "../src/renderer/components/dashboard/runs.js";
-import type { RoutineStep, RunRecord, TodoItem } from "@bean/core";
+import { attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, reviewRuns, sessionSummary, splitSteps, stepAttempt, stepFullOutput, stepLabel, stepText, unreadRuns } from "../src/renderer/components/dashboard/runs.js";
+import type { RoutineStep, RunRecord } from "@bean/core";
 import { stepFlow } from "@bean/core/routine-graph";
 import type { RoutineStateView } from "@bean/host";
 
@@ -183,15 +183,6 @@ describe("gated runs", () => {
     expect(attentionOf({ status: "needs-attention", steps: [...steps, passed] })?.at).toBe("test r2");
   });
 
-  test("failedTodoFor finds the one failed todo a (possibly cut) label names", () => {
-    const todo = (id: string, text: string, status: TodoItem["status"] = "failed", routine = "dev"): TodoItem =>
-      ({ id, routine, text, status, createdAt: "", order: 0 });
-    const todos = [todo("a", "fix #12 [p1] crash"), todo("b", "fix #13", "pending"), todo("c", "fix #12 [p1] crash", "failed", "other")];
-    expect(failedTodoFor(todos, "dev", "fix #12 [p1")?.id).toBe("a");
-    expect(failedTodoFor(todos, "dev", "fix #13")).toBeUndefined(); // not failed
-    expect(failedTodoFor([...todos, todo("d", "fix #14")], "dev", "")).toBeUndefined(); // ambiguous
-  });
-
   test("flattenRuns keeps the record's uuid for the attempts lookup", () => {
     const [run] = flattenRuns({ dev: { running: false, history: [{ id: "abc", startedAt: "2026-10-01T10:00:00Z", finishedAt: "2026-10-01T10:05:00Z", status: "ok", digest: "", steps: [] }] } });
     expect(run).toMatchObject({ id: "dev@2026-10-01T10:00:00Z", recordId: "abc" });
@@ -288,6 +279,8 @@ describe("stepFullOutput", () => {
     const attempts = [attempt(0, "x".repeat(300)), attempt(1, "short")];
     expect(stepFullOutput(resolved[0]!, 2, attempts)).toBe("x".repeat(300));
     expect(stepFullOutput(resolved[1]!, 2, attempts)).toBe("short");
+    // Retry re-queues the todo id the matched attempt recorded.
+    expect(stepAttempt(resolved[0]!, 2, [attempt(0, "x", { todoId: "t1" }), attempt(1, "short")])?.todoId).toBe("t1");
     // stepText: the whole output once loaded, else the cut marked with "…".
     expect(stepText(resolved[0]!, 2, attempts)).toBe("x".repeat(300));
     expect(stepText(resolved[0]!, 2, undefined)).toBe(`${"x".repeat(184)}…`);

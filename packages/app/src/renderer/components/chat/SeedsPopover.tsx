@@ -2,10 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { DismissReason, MindItem } from "@bean/core";
 import { SEEDS_SHOWN, activeSeeds, isQuietHours, markSeen, readSeen, refreshSeeds, replyCrossed, type SeedsView } from "./seeds.js";
 
-/** The host's message without Electron's "Error invoking remote method" wrapper (as RoutineBuilder's
- * ipcErrorMessage — not imported, so the chat bundle doesn't pull in the Sprout builder). */
-const hostMessage = (e: unknown): string | undefined =>
-  e instanceof Error ? (/^Error invoking remote method '[^']*': (?:Error: )?([\s\S]*)$/.exec(e.message)?.[1] ?? e.message) : undefined;
+import { ipcErrorMessage as hostMessage } from "../../shared/ipc-error.js";
 
 /** How long a seed just crossed off stays struck through before it fades out. */
 export const SEED_FADE_MS = 2000;

@@ -37,6 +37,8 @@ export interface RoutineStateView {
  * resume command for a delegate session (never model-written). */
 export interface StepAttemptView {
   stepIndex: number; stepId?: string; round: number; kind: StepKind; cli?: string;
+  /** The todo this attempt ran for — what the Dashboard's Retry re-queues. */
+  todoId?: string;
   ok: boolean; verdict?: string; output: string; resume?: string;
 }
 

@@ -8,13 +8,14 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import {
-  attemptSessions, attentionOf, bucketKeyFor, failedTodoFor, executedPath, flattenRuns, groupRuns, pathName, reviewRuns, sessionSummary,
+  attemptSessions, attentionOf, bucketKeyFor, executedPath, flattenRuns, groupRuns, pathName, reviewRuns, sessionSummary,
   splitSteps, stepLabel, stepPassed, stepText, unreadRuns,
-  type DashRun, type DashStep, type RunBucket, stepFullOutput,
+  type DashRun, type DashStep, type RunBucket, stepAttempt,
 } from "./runs.js";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 import type { DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
+import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
 
 // Renderer-only view prefs (see .memory/convention-renderer-view-prefs-in-localstorage.md):
@@ -288,9 +289,8 @@ export function DashboardPanel() {
     setNotice("");
     setNoticeAt(at);
     try {
-      const { started, reason, status, stopped } = await window.bean.routinesRunNow(bucket.routine);
-      // Started with no run = a todo-driven sprout whose queue was empty: it drained nothing.
-      setNotice(!started ? (reason ?? "couldn't start the run") : !status && !stopped ? "Nothing ran — the queue is empty." : "");
+      const { started, reason } = await window.bean.routinesRunNow(bucket.routine);
+      setNotice(started ? "" : (reason ?? "couldn't start the run"));
       await refresh();
     } finally {
       setRerunning(false);
@@ -298,18 +298,23 @@ export function DashboardPanel() {
   };
 
   // A todo-driven sprout's run failed on a todo that's now `failed`, so running the sprout again
-  // drains nothing: Retry re-queues that todo, like the Sprouts panel's Retry.
+  // drains nothing: Retry re-queues that todo — by the id its attempt recorded, never a text match,
+  // and never by running the sprout (that would drain other todos instead).
   const retry = async (at: string, run: DashRun, step: DashStep | undefined): Promise<void> => {
     if (step?.todo === undefined) return rerun(at);
     setNotice("");
     setNoticeAt(at);
     try {
-      const todo = failedTodoFor(await window.bean.todosList(run.routine), run.routine, step.todo);
-      if (!todo) return await rerun(at);
-      await window.bean.todosRetry(todo.id);
+      const list = run.recordId ? attempts[run.recordId] ?? await window.bean.routinesAttempts(run.recordId) : undefined;
+      const todoId = stepAttempt(step, run.steps.length, list)?.todoId;
+      if (!todoId) {
+        setNotice("Can't tell which todo this was — retry it in the Sprouts panel.");
+        return;
+      }
+      await window.bean.todosRetry(todoId);
       setNotice("Queued again — it runs on the sprout's next pass.");
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
+      setNotice(ipcErrorMessage(err) ?? "couldn't retry the todo");
     }
   };
 
@@ -450,7 +455,7 @@ export function DashboardPanel() {
                 <span class="bean-dash-meta">{run.routine} · run {ordinal}</span>
               </div>
               <div class="bean-dash-card-title">Stopped at {attention.at}{attention.verdict ? ` · VERDICT: ${attention.verdict}` : ""}</div>
-              {attention.step?.summary ? (
+              {attention.step && stepText(attention.step, run.steps.length, loaded) ? (
                 <div class="bean-dash-card-text bean-dash-resolved-out">
                   {stepText(attention.step, run.steps.length, loaded)}
                 </div>

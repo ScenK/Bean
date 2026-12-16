@@ -1,4 +1,4 @@
-import type { RoutineStep, RunRecord, StepKind, TodoItem } from "@bean/core";
+import type { RoutineStep, RunRecord, StepKind } from "@bean/core";
 import { stepGroups } from "@bean/core/routine-graph";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 
@@ -63,11 +63,14 @@ export function parseStep(step: { kind: StepKind; ok: boolean; summary: string }
 /** A recorded step's whole output: the run's attempts are kept in the order the steps were
  * recorded, so step `index` is attempt `index` — trusted only when the counts agree and the
  * attempt is the same step (a refused todo records a step with no attempt). */
-export function stepFullOutput(step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string | undefined {
+export function stepAttempt(step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): StepAttemptView | undefined {
   const a = attempts?.length === stepCount ? attempts[step.index] : undefined;
   if (!a || a.kind !== step.kind || (step.id !== undefined && a.stepId !== step.id)) return undefined;
-  return step.round === undefined || a.round === step.round ? a.output : undefined;
+  return step.round === undefined || a.round === step.round ? a : undefined;
 }
+
+export const stepFullOutput = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string | undefined =>
+  stepAttempt(step, stepCount, attempts)?.output;
 
 /** What a card shows for a step: its whole output once the attempts are loaded, else the record's
  * 200-char cut marked with "…". */
@@ -166,13 +169,6 @@ export function attentionOf(run: Pick<RunRecord, "status" | "steps">): { at: str
   if (index < 0) return { at: "an unknown step" };
   const step = parseStep(run.steps[index]!, index);
   return { at: pathName(step), step, ...(step.verdict ? { verdict: step.verdict } : {}) };
-}
-
-/** The failed todo a step's `[todo: …]` pass ran for — what Retry re-queues. The label may be cut
- * (a `]` in the text, or the 200-char record cap), so it's a prefix; ambiguous = none. */
-export function failedTodoFor(todos: readonly TodoItem[], routine: string, label: string): TodoItem | undefined {
-  const hits = todos.filter((t) => t.routine === routine && t.status === "failed" && t.text.startsWith(label));
-  return hits.length === 1 ? hits[0] : undefined;
 }
 
 /** What to call a step in the UI. A todo-labelled pass can't honestly claim "step N". */
