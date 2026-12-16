@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, guard as g, type Capability, type Guard } from "@bean/host";
+import { argsOk, guard as g, PLAN_CONTROLS, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -77,6 +77,7 @@ const brief = shape({
 const sproutEvent = shape({ mountId: str, jobId: str, name: opt(str), status: opt(str), text: opt(str) });
 const delegateEvent = shape({ taskId: str, type: oneOf("started", "output", "done", "failed", "cancelled"), mountId: opt(str) });
 const liveEvent = shape({ sessionId: str, agent: str, mountId: str, seq: num, type: str });
+const planState = shape({ mountId: str, planId: str, generation: num, state: str, steps: arr(obj), cause: oneOf("user", "system") });
 const terminalEvent = shape({ mountId: str, tabId: str, type: oneOf("data", "busy", "exit") });
 const memoryUpdated = shape({ saved: arr(shape({ id: str, text: str, category: opt(nullable(str)) })), mountId: str });
 const taskJob = shape({ id: str, kind: str, name: str, state: oneOf("running", "done", "failed") });
@@ -99,6 +100,11 @@ export const CHANNEL_CONTRACT = {
   liveInterrupt: core(str, str, num),
   liveResume: core(str, str, opt(arr(handoffItem))),
   liveEvent: core(liveEvent),
+  planStart: core(obj, str),
+  planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
+  // Local core only: not a remote op — a remote shell has no Sprouts panel to save into.
+  planGraduate: core(str, str, str),
+  planState: core(planState),
   terminalStart: bound("pty", str, num, num, str, str),
   terminalWrite: bound("pty", str, str, str),
   terminalResize: bound("pty", num, num, str, str),

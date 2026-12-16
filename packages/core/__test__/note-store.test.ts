@@ -374,3 +374,11 @@ test("retrieveNoteTool adds a reference for the top match only when converse pas
   // No match → no reference issued.
   expect(await tool.run({ query: "nonexistent" }, { noteRef: () => { throw new Error("issued"); } })).toContain("no saved notes matched");
 });
+
+test("archiveNote with an expected version archives only that version (a plan's Undo, #1455)", async () => {
+  const slug = await saveNote(file, { title: "Run", body: "v1" }, t0);
+  await saveNote(file, { title: "Run", body: "edited", slug }, t1);
+  expect(await archiveNote(file, slug, t1, 1)).toBe(false);
+  expect((await loadNotes(file)).map((n) => n.slug)).toContain(slug);
+  expect(await archiveNote(file, slug, t1, 2)).toBe(true);
+});

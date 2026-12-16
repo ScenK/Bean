@@ -342,6 +342,9 @@ export function sproutOutcome(it: Extract<ChatItem, { kind: "sprout" | "todo" }>
     : doneState(it.result, it.jobId !== undefined);
 }
 
+const planRecordState = (s: NonNullable<Extract<ChatItem, { kind: "plan" }>["run"]>["state"] | undefined): CardRecordState =>
+  s === "done" ? "finished" : s === "failed" ? "failed" : s === "stopped" || s === "interrupted" ? "interrupted" : "running";
+
 /** A confirm card as its one-line history record (#941), from the item's current state; any other
  * item → undefined. Only catalog names ride (sprout, skill) — never note/todo/send text, a delegate
  * instruction, a path or a result. */
@@ -357,6 +360,9 @@ export function cardItemRecord(it: ChatItem): string | undefined {
       return cardRecord("skill", it.state, it.skill.name);
     case "offer":
       return cardRecord("live session", it.state);
+    case "plan":
+      // Never a step's instruction, command or the project path — only how far the plan got.
+      return cardRecord("plan", it.state !== "started" ? it.state : planRecordState(it.run?.state));
     case "send":
       return cardRecord("send", it.state);
     case "routine":

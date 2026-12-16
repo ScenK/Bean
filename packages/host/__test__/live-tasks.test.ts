@@ -85,6 +85,41 @@ function harness(opts: {
 }
 
 describe("createLiveTasks", () => {
+  it("a claude send it hasn't echoed yet reads busy to a plan, even between result and the next init (#1455)", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onConsumed?.(1);
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false, pin: "/proj" });
+    h.live.send(A, "s1", "manual one");
+    h.cbs[0]!.onTurnComplete({ result: "the turn the manual send rode in on" }); // result→init gap
+    expect(h.live.sessionOf(A, "claude")?.busy).toBe(true);
+    h.cbs[0]!.onConsumed?.(1); // echoed in the gap: owed a turn until that turn completes
+    expect(h.live.sessionOf(A, "claude")?.busy).toBe(true);
+    h.cbs[0]!.onTurnComplete({ result: "answer" });
+    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false, pin: "/proj" });
+    expect(h.live.turnsOf("s1")).toBe(3);
+  });
+
+  it("a plan's start refuses a project that now resolves elsewhere than its grant's pin (#1455)", async () => {
+    const h = harness();
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, { pin: "/somewhere-else" }))
+      .toEqual({ error: expect.stringMatching(/resolves to another folder/) });
+    expect(h.reqs).toEqual([]);
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, { pin: "/proj" })).toEqual({ sessionId: "s1", handedOver: 0 });
+  });
+
+  it("a start whose signal aborts during the project check never spawns (#1455)", async () => {
+    let open!: (v: boolean) => void;
+    const h = harness({ allowed: () => new Promise((r) => { open = r; }) });
+    const ctl = new AbortController();
+    const started = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, { signal: ctl.signal });
+    ctl.abort();
+    open(true);
+    expect(await started).toEqual({ error: "Stopped before it started." });
+    expect(h.reqs).toEqual([]);
+  });
+
   it("passes an allowlisted model to the engine for each CLI; none when omitted", async () => {
     const h = harness();
     const picks = [["claude", "opus"], ["codex", "gpt-5.5"], ["opencode", "anthropic/claude-sonnet-4-5"]] as const;
@@ -952,5 +987,11 @@ describe("review round 1 (#1451)", () => {
     });
     expect(await live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" })).toEqual({ error: "Codex couldn't start." });
     expect(live.hasSession(A)).toBe(false);
+  });
+
+  it("marks started events in the scratch workspace with scratch: true", async () => {
+    const h = harness({ scratchPath: "/scratch" });
+    await h.live.start(A, { agent: "claude", projectPath: "", ask: "go" });
+    expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: "/scratch", scratch: true });
   });
 });

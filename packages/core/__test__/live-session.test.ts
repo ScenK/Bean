@@ -64,6 +64,12 @@ describe("userTurnLine", () => {
 });
 
 describe("claudeTurnSummary", () => {
+  it("an error result is a failed turn, never an answer (#1455)", () => {
+    expect(claudeTurnSummary({ type: "result", subtype: "error_during_execution", is_error: true, result: "" })?.failed).toBe("error_during_execution");
+    expect(claudeTurnSummary({ type: "result", is_error: true, result: "API Error: 500" })?.failed).toBe("API Error: 500");
+    expect(claudeTurnSummary({ type: "result", subtype: "success", result: "ok" })?.failed).toBeUndefined();
+  });
+
   it("extracts result, duration, and cost from a result event", () => {
     expect(claudeTurnSummary({ type: "result", result: "done", duration_ms: 1200, total_cost_usd: 0.004 }))
       .toEqual({ result: "done", durationMs: 1200, costUsd: 0.004 });
