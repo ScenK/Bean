@@ -3170,7 +3170,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
               latestUserText: run.composedPrompt,
             });
             // Not a speaker line: the user never typed this, so the desktop's transcript leaves it out.
-            appendHistory(msg.conversationId, { role: "user", content: `[Skill "${run.skillName}" run for ${speakerLabel(msg.fromName)}]\n${run.composedPrompt}` }, hid);
+            appendHistory(msg.conversationId, { role: "user", content: `[Skill "${speakerLabel(run.skillName)}" run for ${speakerLabel(msg.fromName)}]\n${run.composedPrompt}` }, hid);
             // Nested proposals from the skill prompt are deliberately ignored — one hop only —
             // except a send card, under the same owner-DM gate as the first hop.
             const sendCard = sendHere ? followup.proposedSend : undefined;

@@ -261,7 +261,7 @@ describe("restoreItems", () => {
     ].map((t, i): ChatItem => ({ kind: "user", id: `o${i}`, text: t.text, display: t.display!, source: "loopback" }));
     expect(restoreItems(turns).map(isOutcomeTurn)).toEqual([true, true, true, true]);
     expect(isOutcomeTurn({ kind: "user", id: "u", text: '[delegate failed for "x"] what is this?', source: "typed" })).toBe(false);
-    expect(isOutcomeTurn({ kind: "user", id: "k", text: "skill body", display: "▶ deploy", source: "skill" })).toBe(false);
+    expect(isOutcomeTurn({ kind: "user", id: "k", text: '[delegate failed for "x"] skill body', display: "▶ deploy", source: "skill" })).toBe(false);
   });
 
   it("a restored done delegate never loops back", () => {

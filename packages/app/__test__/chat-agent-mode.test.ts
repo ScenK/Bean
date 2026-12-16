@@ -1611,6 +1611,20 @@ describe("ChatWindow agent mode", () => {
         expect(bean.chat).not.toHaveBeenCalled();
       });
 
+      it("a pending PDF waits for the user's message: a delegate ending meanwhile doesn't send it", async () => {
+        await mount();
+        bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+        await send("hi bean");
+        await click("Delegate");
+        await pinned("/Users/me/r.pdf");
+        await act(async () => { listeners.onDelegateEvent!({ taskId: "task1", type: "done", result: "ok" } satisfies DelegateEvent); });
+        await flush();
+        expect(bean.chat!.mock.calls.at(-1)![0]).toMatchObject({ source: "loopback", documents: undefined });
+        await send("sum it up");
+        expect(bean.chat!.mock.calls.at(-1)![0]).toMatchObject({ source: "typed", documents: [{ filename: "r.pdf" }] });
+        expect(root.querySelector(".bean-bubble--user .bean-chat-file")?.textContent).toContain("r.pdf");
+      });
+
       it("/claude <ask> with a pathless pending PDF sends the ask alone, with the notice", async () => {
         await mount();
         await pinned("");

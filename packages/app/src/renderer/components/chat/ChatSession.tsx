@@ -1045,7 +1045,8 @@ export function ChatSession({
     const turnId = id ?? newId();
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
-    const doc = pdfRef.current;
+    // One still staged waits for the user's own message: an outcome turn isn't drawn, so its chip would be lost.
+    const doc = source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
     const attaching = doc !== undefined && !doc.sent;
     if (attaching) setPdf({ ...doc, sent: true });
     // The divider rule (#977) over what's already here: a gap means Bean gets the core's marker line.
