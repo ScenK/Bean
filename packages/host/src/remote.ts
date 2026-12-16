@@ -193,8 +193,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home. Saving one as
   // a Sprout (planGraduate) stays local-only, like every sprout write.
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
-  planControl: op((h, c, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, action, generation, stepId),
-    oneOf(...PLAN_CONTROLS), num, str, str),
+  planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
+    str, oneOf(...PLAN_CONTROLS), num, str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.

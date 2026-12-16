@@ -371,6 +371,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = tryKey(client, mountId);
       if (k === undefined) return;
       deps.memory.setIncognito(k, on === true);
+      // Off the record: a plan here stops at its next step and its note isn't written (#1455).
+      if (on === true) steer(k);
       try { deps.threads.setIncognito(k, on === true); } catch (err) { console.error("chat history delete failed:", err); }
     },
     threadSave: (client: ClientId, mountId: unknown, req: unknown, opts?: { keepNote?: boolean }) => deps.threads.save(key(client, mountId), req, opts),
@@ -550,12 +552,12 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return deps.plans.start(k, plan);
     },
     /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note on this chat's plan. */
-    planControl: (client: ClientId, mountId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
+    planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
       const k = key(client, mountId);
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
       const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" ? deps.refuseStart?.() : undefined;
       if (refused) return Promise.resolve({ error: refused });
-      return deps.plans.control(k, action, generation, stepId);
+      return deps.plans.control(k, planId, action, generation, stepId);
     },
     /** Save a finished plan as a Sprout — local windows only (not a remote op). */
     planGraduate: (client: ClientId, mountId: unknown, grantId: unknown, name: unknown): Promise<PlanAnswer> => {

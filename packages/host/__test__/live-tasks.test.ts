@@ -90,13 +90,14 @@ describe("createLiveTasks", () => {
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
     h.cbs[0]!.onConsumed?.(1);
     h.cbs[0]!.onTurnComplete({ result: "done" });
-    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false });
+    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false, pin: "/proj" });
     h.live.send(A, "s1", "manual one");
     h.cbs[0]!.onTurnComplete({ result: "the turn the manual send rode in on" }); // result→init gap
     expect(h.live.sessionOf(A, "claude")?.busy).toBe(true);
-    h.cbs[0]!.onConsumed?.(1);
+    h.cbs[0]!.onConsumed?.(1); // echoed in the gap: owed a turn until that turn completes
+    expect(h.live.sessionOf(A, "claude")?.busy).toBe(true);
     h.cbs[0]!.onTurnComplete({ result: "answer" });
-    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false });
+    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false, pin: "/proj" });
     expect(h.live.turnsOf("s1")).toBe(3);
   });
 

@@ -1,7 +1,7 @@
 import {
   advancePlan, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
-  type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
+  buildDelta, buildHandoff, type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
 } from "@bean/core";
 import { canonicalPath, type LiveEvent, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
@@ -50,7 +50,9 @@ export interface PlanTasksDeps {
     start: (owner: LiveOwner, req: unknown, signal?: AbortSignal) => Promise<LiveStartResult>;
     send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown) => LiveSendResult;
     resume: (owner: LiveOwner, cliId: unknown, delta?: unknown) => LiveResumeResult;
-    sessionOf: (owner: LiveOwner, agent: LiveCli) => { sessionId: string; busy: boolean } | undefined;
+    stop: (owner: LiveOwner, sessionId: unknown) => void;
+    /** `pin` = the session's canonical project: a plan only sends to one working in its own. */
+    sessionOf: (owner: LiveOwner, agent: LiveCli) => { sessionId: string; busy: boolean; pin: string } | undefined;
     turnsOf: (sessionId: string) => number | undefined;
   };
   /** The client holding the chat now (undefined = released or its shell is gone). */
@@ -201,14 +203,14 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     return room <= 0 ? step.instruction : `${head}${quoteFence(review).slice(0, room)}\n>>>`;
   };
 
-  /** The newest delta items whose text still fits beside `ask` under ASK_LIMIT (the oldest go first). */
-  const fitDelta = (items: HandoffItem[], ask: string): HandoffItem[] => {
-    let room = ASK_LIMIT - ask.length;
-    const out: HandoffItem[] = [];
-    for (let i = items.length - 1; i >= 0; i--) {
-      room -= items[i]!.text.length;
-      if (room < 0) break;
-      out.unshift(items[i]!);
+  /** The newest delta items whose framed prompt (the live helpers' own framing: `frame` = buildHandoff for a
+   * fresh session, buildDelta for a returning one) stays within ASK_LIMIT — the oldest go first. */
+  const fitDelta = (items: HandoffItem[], ask: string, frame: typeof buildDelta): HandoffItem[] => {
+    const out = [...items];
+    while (out.length > 0) {
+      const framed = frame(out, ask);
+      if (!("error" in framed) && framed.prompt.length <= ASK_LIMIT) break;
+      out.shift();
     }
     return out;
   };
@@ -231,11 +233,14 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (!owner) return { pause: "The chat isn't open — resume when you're back.", cause: "system" };
     const ask = askFor(e, step);
     if (ask.length > ASK_LIMIT) return { pause: `Step ${step.id}'s instruction is too long to send.`, cause: "system" };
-    const delta = fitDelta(deltaFor(e, step.cli), ask);
+    const missed = deltaFor(e, step.cli);
+    const delta = fitDelta(missed, ask, buildDelta);
     const seenTo = e.outputs.length;
     const open = deps.live.sessionOf(owner, step.cli);
+    const elsewhere = `${name} is working in another project — end its session (or resume when it's in this plan's project).`;
     let sessionId: string | undefined;
     if (open) {
+      if (open.pin !== e.pin) return { pause: elsewhere, cause: "system" };
       // Queued behind another turn, a manual or replayed one could settle first: never dispatch then.
       if (open.busy) return { pause: `${name} is still working on a turn — resume once it's done.`, cause: "system" };
       sessionId = open.sessionId;
@@ -244,6 +249,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (cliId !== undefined) {
         const r = deps.live.resume(owner, cliId, delta);
         if ("error" in r) return { pause: r.error, cause: "system" };
+        if (canonicalPath(r.projectPath) !== e.pin) { deps.live.stop(owner, r.sessionId); return { pause: elsewhere, cause: "system" }; }
         sessionId = r.sessionId;
         e.sessions.add(sessionId);
       }
@@ -257,7 +263,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     }
     const gen = e.grant.generation;
     // Aborted by any invalidation: a Stop or steer while the project check awaits means it never spawns.
-    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: delta }, e.think.signal);
+    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: fitDelta(missed, ask, buildHandoff) }, e.think.signal);
     if ("error" in started) return e.grant.generation === gen ? { pause: started.error, cause: "system" } : { stale: true };
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
@@ -431,12 +437,17 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     },
 
     /** The plan's controls, by the chat that holds it. `generation` = the one the user saw. */
-    async control(k: string, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> {
+    async control(k: string, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> {
       const e = entries.get(k);
       if (!e) return { error: "This chat has no plan." };
+      // Every control names the plan it was pressed on: a card of an earlier plan in this chat moves nothing.
+      if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat." };
       if (!PLAN_CONTROLS.includes(action as PlanControl)) return { error: "Unknown plan control." };
       const gen = typeof generation === "number" ? generation : NaN;
       const at = now();
+      // A paused step's command may still be finishing: nothing moves on until its process group is gone.
+      const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve";
+      if (moving && e.cmd) return { error: "The last command is still finishing — try again once it stops." };
       const take = (r: { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal }, mark?: PlanStepStatus): PlanAnswer => {
         if (!r.ok) {
           if (r.reason === "expired") invalidate(k, e, "expiry", "system", REFUSAL_TEXT.expired);
@@ -446,7 +457,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         e.grant = r.grant;
         e.cause = "user";
         if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return { error: PLAN_MOVED }; }
-        emit(k, e);
+        // A plan that just ended (Skip past its last step) is pushed `done` once, by the run, after any finale.
+        if (r.grant.state !== "done") emit(k, e);
         drive(k, e);
         return { ok: true };
       };

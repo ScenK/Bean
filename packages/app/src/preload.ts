@@ -42,8 +42,8 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.on(IPC.liveEvent, (_e, ev: LiveEvent) => cb(ev)),
   planStart: (plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }> => ipcRenderer.invoke(IPC.planStart, plan, mountId),
   // `stepId` = the checkpoint an approve names ("" otherwise); `generation` = the plan-state the user saw.
-  planControl: (action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer> =>
-    ipcRenderer.invoke(IPC.planControl, action, generation, stepId, mountId),
+  planControl: (planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer> =>
+    ipcRenderer.invoke(IPC.planControl, planId, action, generation, stepId, mountId),
   planGraduate: (planId: string, name: string, mountId: string): Promise<PlanAnswer> => ipcRenderer.invoke(IPC.planGraduate, planId, name, mountId),
   onPlanState: (cb: (e: PlanStateEvent) => void) => ipcRenderer.on(IPC.planState, (_e, ev: PlanStateEvent) => cb(ev)),
   terminalStart: (projectPath: string, cols: number, rows: number, mountId: string, tabId: string): Promise<TerminalStartResult> =>

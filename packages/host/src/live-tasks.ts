@@ -362,6 +362,9 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           onConsumed: (count) => {
             if (sessions.get(sessionId) !== s) return;
             if (s.unread) s.unread = Math.max(0, s.unread - count);
+            // A consumed message is owed a reply: busy until the turn carrying it completes (claude can
+            // echo one in the result→init gap, before its turn's first event relights busy).
+            s.busy = true;
             if (!s.stopping) emit(sessionId, s, { type: "consumed", count });
           },
           onTurnComplete: (t) => {
@@ -571,9 +574,9 @@ export function createLiveTasks(deps: LiveTasksDeps) {
 
     /** This chat's open `agent` session (a plan step's target, #1455): `busy` = a turn is running or queued
      * (a send now would queue behind it), or it's still starting. */
-    sessionOf(owner: LiveOwner, agent: LiveCli): { sessionId: string; busy: boolean } | undefined {
+    sessionOf(owner: LiveOwner, agent: LiveCli): { sessionId: string; busy: boolean; pin: string } | undefined {
       for (const [id, s] of sessions) {
-        if (owns(s, owner) && !s.stopping && s.agent === agent) return { sessionId: id, busy: s.busy === true || s.queued || !s.handle || (s.unread ?? 0) > 0 };
+        if (owns(s, owner) && !s.stopping && s.agent === agent) return { sessionId: id, busy: s.busy === true || s.queued || !s.handle || (s.unread ?? 0) > 0, pin: s.pin };
       }
       return undefined;
     },

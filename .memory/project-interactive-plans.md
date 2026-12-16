@@ -50,3 +50,8 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   `error_*`) is `failed`, and its un-echoed stdin sends (`unread`, cleared by `consumed`) read busy, so
   the result→init gap can't hand a manual turn to a plan step. The note finale stays cancellable until
   the save and pushes `done` once.
+- **Round-2 fixes:** every control carries the `planId` it was pressed on; a session whose canonical pin
+  isn't the plan's is never sent to (a resumed one in another project is stopped); a `consumed` message
+  keeps the session busy until its turn completes; Resume/Skip/approve wait for a paused step's command
+  to exit; an off-the-record chat has no `threadOf` (no grant, a running plan stops); the delta is
+  budgeted with the real `buildHandoff`/`buildDelta` framing.

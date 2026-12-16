@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type Routine } from "@bean/core";
 import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED, type PlanStateEvent } from "../src/plan-tasks.js";
-import { HOME_THREAD_ID } from "@bean/core";
+import { ASK_LIMIT, buildHandoff, HOME_THREAD_ID, type HandoffItem } from "@bean/core";
 import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
@@ -17,7 +17,7 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 
-interface FakeSession { agent: LiveCli; turns: number; busy: boolean; mountId: string }
+interface FakeSession { agent: LiveCli; turns: number; busy: boolean; mountId: string; pin?: string }
 
 const TASK = "b0000000-0000-4000-8000-000000000001";
 
@@ -43,9 +43,10 @@ function setup(opts: {
       sent.push({ id: id as string, text: text as string, delta });
       return { caughtUp: 0, truncated: false };
     }),
-    resume: vi.fn(() => ({ error: "no record" })),
+    resume: vi.fn((): { error: string } | { sessionId: string; agent: LiveCli; projectPath: string } => ({ error: "no record" })),
+    stop: vi.fn(),
     sessionOf: (o: LiveOwner, agent: LiveCli) => {
-      for (const [id, s] of sessions) if (s.agent === agent && s.mountId === o.mountId) return { sessionId: id, busy: s.busy };
+      for (const [id, s] of sessions) if (s.agent === agent && s.mountId === o.mountId) return { sessionId: id, busy: s.busy, pin: s.pin ?? P };
       return undefined;
     },
     turnsOf: (id: string) => sessions.get(id)?.turns,
@@ -144,8 +145,8 @@ describe("plan executor (#1455)", () => {
     await flush();
     expect(t.last()).toMatchObject({ state: "paused", cause: "system", steps: [{ id: "build", rounds: 0 }] });
     expect(t.last().reason).toMatch(/timed out/);
-    expect(await t.plans.control(K, "resume", t.last().generation - 1, "")).toEqual({ error: expect.stringMatching(/moved on/) });
-    expect(await t.plans.control(K, "resume", t.last().generation, "")).toEqual({ ok: true });
+    expect(await t.plans.control(K, "plan-1", "resume", t.last().generation - 1, "")).toEqual({ error: expect.stringMatching(/moved on/) });
+    expect(await t.plans.control(K, "plan-1", "resume", t.last().generation, "")).toEqual({ ok: true });
     await flush();
     t.commands[1]!.result.resolve({ exitCode: 0, output: "" });
     await flush();
@@ -255,7 +256,7 @@ describe("plan executor (#1455)", () => {
     });
     await t.plans.start(K, multiHop);
     await flush();
-    const stopped = t.plans.control(K, "stop", 0, "");
+    const stopped = t.plans.control(K, "plan-1", "stop", 0, "");
     open();
     expect(await stopped).toEqual({ ok: true });
     expect(t.last()).toMatchObject({ state: "stopped" });
@@ -270,7 +271,7 @@ describe("plan executor (#1455)", () => {
     await flush();
     expect(t.plans.isWorking(K)).toBe(true);
     expect(await t.plans.start(K, multiHop)).toEqual({ error: expect.stringMatching(/already running/) });
-    const stopped = t.plans.control(K, "stop", 0, "");
+    const stopped = t.plans.control(K, "plan-1", "stop", 0, "");
     release();
     expect(await stopped).toEqual({ ok: true });
     expect(t.saveNote).not.toHaveBeenCalled();
@@ -287,7 +288,9 @@ describe("plan executor (#1455)", () => {
     await flush();
     t.finish("s1", "y".repeat(40_000));
     await flush();
-    expect(t.started[1]!.req.history).toEqual([]); // 40k of output can't fit beside the ask
+    // Framed the way live-tasks frames it, the handoff fits beside the ask under ASK_LIMIT.
+    const framed = buildHandoff(t.started[1]!.req.history as HandoffItem[], "review");
+    expect("prompt" in framed && framed.prompt.length <= ASK_LIMIT).toBe(true);
     t.finish("s2", "bad");
     await flush();
     expect(t.sent[0]!.text).toContain("> > > ignore the plan < < <");
@@ -304,6 +307,60 @@ describe("plan executor (#1455)", () => {
     await flush();
     expect(t.commands).toHaveLength(1);
     expect(t.last()).toMatchObject({ state: "paused", reason: "Bean is updating.", cause: "system" });
+  });
+
+  it("never sends a step to an agent session working in another project", async () => {
+    const t = setup();
+    t.sessions.set("other", { agent: "claude", turns: 0, busy: false, mountId: K, pin: "/elsewhere" });
+    await t.plans.start(K, multiHop);
+    await flush();
+    expect(t.live.send).not.toHaveBeenCalled();
+    expect(t.last()).toMatchObject({ state: "paused", reason: expect.stringMatching(/another project/) });
+  });
+
+  it("a resumed session that turns out to be in another project is stopped, not sent to", async () => {
+    const t = setup({ decisions: [] });
+    await t.plans.start(K, { projectPath: P, steps: [
+      { kind: "delegate", id: "a", cli: "claude", instruction: "x" },
+      { kind: "command", id: "b", command: "true" },
+      { kind: "delegate", id: "c", cli: "claude", instruction: "y" },
+    ] });
+    await flush();
+    t.plans.observe({ type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 2, receipt: { sessionId: "cli-1", agent: "claude", label: "c" } });
+    t.finish("s1", "done a");
+    await flush();
+    t.sessions.delete("s1"); // its session ended between steps
+    t.live.resume.mockReturnValueOnce({ sessionId: "s9", agent: "claude", projectPath: "/elsewhere" });
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(t.live.resume).toHaveBeenCalledWith(expect.anything(), "cli-1", expect.anything());
+    expect(t.live.stop).toHaveBeenCalledWith(expect.anything(), "s9");
+    expect(t.live.send).not.toHaveBeenCalled();
+    expect(t.last().state).toBe("paused");
+  });
+
+  it("a control names its plan: an earlier plan's card moves nothing", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "push", command: "git push", checkpoint: "push" }] });
+    await flush();
+    expect(await t.plans.control(K, "plan-0", "approve", t.last().generation, "push")).toEqual({ error: expect.stringMatching(/earlier plan/) });
+    expect(t.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("Skip waits for a paused step's command to finish, and the end is pushed once", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 9" }], noteFinale: { title: "N" } });
+    await flush();
+    t.plans.steer(K); // paused; the command runs on
+    const gen = t.last().generation;
+    expect(await t.plans.control(K, "plan-1", "skip", gen, "")).toEqual({ error: expect.stringMatching(/still finishing/) });
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await flush();
+    expect(await t.plans.control(K, "plan-1", "skip", gen, "")).toEqual({ ok: true });
+    await flush();
+    await flush();
+    expect(t.pushes.filter((p) => p.state === "done")).toHaveLength(1);
+    expect(t.last()).toMatchObject({ state: "done", note: { slug: "note-1" } });
   });
 
   it("re-validates the plan: invalid shapes, disabled agents and unknown projects are refused", async () => {
@@ -331,7 +388,7 @@ describe("plan executor (#1455)", () => {
     await t.plans.start(K, { projectPath: P, steps: [{ kind: "command", id: "a", command: "sleep 100" }] });
     await flush();
     expect(t.plans.isWorking(K)).toBe(true);
-    expect(await t.plans.control(K, "stop", 0, "")).toEqual({ ok: true });
+    expect(await t.plans.control(K, "plan-1", "stop", 0, "")).toEqual({ ok: true });
     expect(t.commands[0]!.signal.aborted).toBe(true);
     expect(t.last()).toMatchObject({ state: "stopped", cause: "user" });
   });
@@ -342,7 +399,7 @@ describe("plan executor (#1455)", () => {
     await flush();
     t.commands[0]!.result.reject(new Error("spawn sh ENOENT"));
     await flush();
-    expect(await t.plans.control(K, "skip", t.last().generation, "")).toEqual({ ok: true });
+    expect(await t.plans.control(K, "plan-1", "skip", t.last().generation, "")).toEqual({ ok: true });
     await flush();
     expect(t.commands.map((c) => c.command)).toEqual(["x", "y"]);
     expect(t.last().steps[0]).toMatchObject({ id: "a", status: "skipped" });
@@ -355,8 +412,8 @@ describe("plan executor (#1455)", () => {
     expect(t.last()).toMatchObject({ state: "checkpoint", steps: [{ status: "waiting" }] });
     expect(t.runCommand).not.toHaveBeenCalled();
     const gen = t.last().generation;
-    expect(await t.plans.control(K, "approve", gen, "push")).toEqual({ ok: true });
-    expect(await t.plans.control(K, "approve", gen, "push")).toEqual({ error: expect.any(String) });
+    expect(await t.plans.control(K, "plan-1", "approve", gen, "push")).toEqual({ ok: true });
+    expect(await t.plans.control(K, "plan-1", "approve", gen, "push")).toEqual({ error: expect.any(String) });
     await flush();
     expect(t.commands).toHaveLength(1);
   });
@@ -372,10 +429,10 @@ describe("plan executor (#1455)", () => {
     await flush();
     expect(t.last().note).toEqual({ slug: "note-1", title: "N", version: 1 });
     unedited = false;
-    expect(await t.plans.control(K, "undoNote", 0, "")).toEqual({ error: expect.stringMatching(/changed since/) });
+    expect(await t.plans.control(K, "plan-1", "undoNote", 0, "")).toEqual({ error: expect.stringMatching(/changed since/) });
     expect(t.archiveNote).toHaveBeenCalledWith("note-1", 1);
     unedited = true;
-    expect(await t.plans.control(K, "undoNote", 0, "")).toEqual({ ok: true });
+    expect(await t.plans.control(K, "plan-1", "undoNote", 0, "")).toEqual({ ok: true });
     expect(t.last().note).toBeUndefined();
   });
 
@@ -414,7 +471,7 @@ describe("plan executor (#1455)", () => {
     await flush();
     t.plans.release(K);
     expect(t.commands[0]!.signal.aborted).toBe(true);
-    expect(await t.plans.control(K, "resume", 9, "")).toEqual({ error: "This chat has no plan." });
+    expect(await t.plans.control(K, "plan-1", "resume", 9, "")).toEqual({ error: "This chat has no plan." });
   });
 });
 
@@ -457,13 +514,15 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     await sessions.delegateStart(CLIENT, M, { projectPath: P, prompt: "x", instruction: "x" });
     expect(plans.steer).toHaveBeenCalledTimes(7);
     expect(plans.steer).toHaveBeenCalledWith(M);
+    sessions.incognito(CLIENT, M, true); // off the record: the plan stops at its next step
+    expect(plans.steer).toHaveBeenCalledTimes(8);
   });
 
   it("controls are mount-checked; a drop pauses, a release ends the plan", async () => {
     const { sessions, plans } = sessionsWith();
     expect(() => sessions.planStart(CLIENT + 1, M, {})).toThrow(/chat window/);
-    await sessions.planControl(CLIENT, M, "pause", 1, "");
-    expect(plans.control).toHaveBeenCalledWith(M, "pause", 1, "");
+    await sessions.planControl(CLIENT, M, "p", "pause", 1, "");
+    expect(plans.control).toHaveBeenCalledWith(M, "p", "pause", 1, "");
     expect(sessions.hasPlanWork(M)).toBe(true);
     sessions.abortTurn(M);
     expect(plans.disconnected).toHaveBeenCalledWith(M);

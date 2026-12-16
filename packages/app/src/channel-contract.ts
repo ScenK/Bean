@@ -101,7 +101,7 @@ export const CHANNEL_CONTRACT = {
   liveResume: core(str, str, opt(arr(handoffItem))),
   liveEvent: core(liveEvent),
   planStart: core(obj, str),
-  planControl: core(oneOf(...PLAN_CONTROLS), num, str, str),
+  planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
   // Local core only: not a remote op — a remote shell has no Sprouts panel to save into.
   planGraduate: core(str, str, str),
   planState: core(planState),

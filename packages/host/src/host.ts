@@ -589,7 +589,8 @@ export async function createHost(deps: HostDeps) {
   plans = createPlanTasks({
     live: liveTasks,
     holder: (k) => sessions.holder(k),
-    threadOf: (k) => threads.pinnedOf(k),
+    // Off the record = no task thread to bind: a plan isn't granted, and one running stops.
+    threadOf: (k) => (memory.isIncognito(k) ? undefined : threads.pinnedOf(k)),
     enabledClis,
     projectAllowed,
     scratchPath: scratchDir(dir),

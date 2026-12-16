@@ -48,8 +48,8 @@ declare global {
       onLiveEvent(cb: (e: LiveEvent) => void): void;
       /** A confirmed PlanCard (#1455): the host re-validates it (never in Home) and runs it. */
       planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
-      /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note. */
-      planControl(action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
+      /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
+      planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
       /** Save a finished plan as a disabled, schedule-pending Sprout (local core only). */
       planGraduate(planId: string, name: string, mountId: string): Promise<PlanAnswer>;
       onPlanState(cb: (e: PlanStateEvent) => void): void;
