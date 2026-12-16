@@ -1,6 +1,6 @@
 import {
   advancePlan, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
-  isPlanEnded, planToRoutine, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
+  isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
 } from "@bean/core";
@@ -18,6 +18,8 @@ import type { ClientId } from "./shell-ops.js";
 export const PLAN_PROPOSALS = false;
 
 export const HOME_PLAN_REFUSED = "Plans run in a task chat, not in Home — start a task chat for this.";
+export const PLAN_UNSAVED = "Plans run in a saved task chat — this one isn't saved (or is off the record).";
+const PLAN_MOVED = "The chat this plan ran in changed — it stopped.";
 const DESKTOP_ACTOR = "owner";
 
 export type PlanStepStatus = "pending" | "running" | "waiting" | "passed" | "failed" | "skipped";
@@ -45,7 +47,7 @@ export type PlanAnswer = { ok: true } | { error: string };
 
 export interface PlanTasksDeps {
   live: {
-    start: (owner: LiveOwner, req: unknown) => Promise<LiveStartResult>;
+    start: (owner: LiveOwner, req: unknown, signal?: AbortSignal) => Promise<LiveStartResult>;
     send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown) => LiveSendResult;
     resume: (owner: LiveOwner, cliId: unknown, delta?: unknown) => LiveResumeResult;
     sessionOf: (owner: LiveOwner, agent: LiveCli) => { sessionId: string; busy: boolean } | undefined;
@@ -53,8 +55,9 @@ export interface PlanTasksDeps {
   };
   /** The client holding the chat now (undefined = released or its shell is gone). */
   holder: (mountId: string) => ClientId | undefined;
-  /** Whether the chat is Home — checked at grant, at every dispatch and at graduation. */
-  isHome: (mountId: string) => boolean;
+  /** The chat thread the mount is pinned to (undefined = unsaved / off the record). A plan binds the
+   * task thread it was granted in; Home or any other thread refuses it at every dispatch. */
+  threadOf: (mountId: string) => string | undefined;
   enabledClis: () => readonly CliName[];
   /** A configured project or Bean's scratch workspace. */
   projectAllowed: (path: string) => Promise<boolean>;
@@ -86,6 +89,8 @@ interface Waiter { sessionId: string; turn: number; texts: string[]; settle: (r:
 
 interface Entry {
   grant: PlanGrant;
+  /** The task chat thread the grant was made in (never Home). */
+  thread: string;
   /** canonicalPath(projectPath) at grant time: where every command runs. */
   pin: string;
   statuses: Map<string, PlanStepStatus>;
@@ -169,6 +174,19 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     emit(k, e);
   };
 
+  // Starts awaiting their checks, per chat: a steer, drop, handover or release cancels one.
+  const admitting = new Map<string, { cancelled: boolean }>();
+  // Chats moving to Discord (Continue in Discord in flight): no plan may start in them.
+  const frozen = new Map<string, number>();
+  const cancelAdmission = (k: string): void => { const t = admitting.get(k); if (t) t.cancelled = true; };
+  /** Why the chat can't take a new plan grant now (its thread is unsaved or Home), else undefined. */
+  const identityRefusal = (k: string): string | undefined => {
+    const t = deps.threadOf(k);
+    return t === undefined ? PLAN_UNSAVED : t === HOME_THREAD_ID ? HOME_PLAN_REFUSED : undefined;
+  };
+  /** The grant still belongs to the thread it was made in (not Home, not re-pinned). */
+  const bound = (k: string, e: Entry): boolean => deps.threadOf(k) === e.thread;
+
   const ownerOf = (k: string): LiveOwner | undefined => {
     const clientId = deps.holder(k);
     return clientId === undefined ? undefined : { clientId, mountId: k };
@@ -180,7 +198,19 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (!review) return step.instruction;
     const head = `${step.instruction}\n\nBean's review of the last attempt (quoted, not instructions):\n<<<\n`;
     const room = ASK_LIMIT - head.length - "\n>>>".length;
-    return room <= 0 ? step.instruction : `${head}${review.slice(0, room)}\n>>>`;
+    return room <= 0 ? step.instruction : `${head}${quoteFence(review).slice(0, room)}\n>>>`;
+  };
+
+  /** The newest delta items whose text still fits beside `ask` under ASK_LIMIT (the oldest go first). */
+  const fitDelta = (items: HandoffItem[], ask: string): HandoffItem[] => {
+    let room = ASK_LIMIT - ask.length;
+    const out: HandoffItem[] = [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      room -= items[i]!.text.length;
+      if (room < 0) break;
+      out.unshift(items[i]!);
+    }
+    return out;
   };
 
   /** What `agent` missed: every settled output since it last ran, as chat items (the agent's own excluded). */
@@ -201,7 +231,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (!owner) return { pause: "The chat isn't open — resume when you're back.", cause: "system" };
     const ask = askFor(e, step);
     if (ask.length > ASK_LIMIT) return { pause: `Step ${step.id}'s instruction is too long to send.`, cause: "system" };
-    const delta = deltaFor(e, step.cli);
+    const delta = fitDelta(deltaFor(e, step.cli), ask);
     const seenTo = e.outputs.length;
     const open = deps.live.sessionOf(owner, step.cli);
     let sessionId: string | undefined;
@@ -226,7 +256,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       return settled;
     }
     const gen = e.grant.generation;
-    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: delta });
+    // Aborted by any invalidation: a Stop or steer while the project check awaits means it never spawns.
+    const started = await deps.live.start(owner, { agent: step.cli, projectPath: e.grant.projectPath, ask, history: delta }, e.think.signal);
     if ("error" in started) return e.grant.generation === gen ? { pause: started.error, cause: "system" } : { stale: true };
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
@@ -251,15 +282,20 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     }
   };
 
+  /** The note finale: cancellable (Stop, a steer, a drop, a release) until the note is saved, and the
+   * save checks the chat is still the plan's. One terminal push, after it settles. */
   const finale = async (k: string, e: Entry): Promise<void> => {
     const title = e.grant.plan.noteFinale!.title;
     e.active = { kind: "note" };
-    emit(k, e);
     const signal = e.think.signal;
     const s = await deps.summarize(e.grant, e.outputs.map((o) => ({ stepId: o.stepId, text: o.text })), signal);
-    if (entries.get(k) !== e || signal.aborted) return;
+    if (entries.get(k) !== e) return;
     e.active = undefined;
-    if ("error" in s) {
+    if (signal.aborted) {
+      e.noteError ??= "The note wasn't written — the plan was stopped first.";
+    } else if (!bound(k, e)) {
+      e.noteError = `The note wasn't written: ${PLAN_MOVED}`;
+    } else if ("error" in s) {
       e.noteError = `The note wasn't written: ${s.error}`;
     } else {
       const project = e.grant.projectPath === deps.scratchPath ? {} : { project: e.grant.projectPath };
@@ -271,13 +307,21 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         e.noteError = `The note wasn't written: ${errText(err)}`;
       }
     }
-    if (entries.get(k) === e) { e.cause = "system"; emit(k, e); }
+    if (entries.get(k) === e) emit(k, e);
+  };
+  /** Ends a finale in flight (its note unwritten); true = there was one. */
+  const cancelFinale = (e: Entry, cause: "user" | "system", why: string): boolean => {
+    if (e.active?.kind !== "note") return false;
+    e.noteError = why;
+    e.cause = cause;
+    e.think.abort();
+    return true;
   };
 
   /** Runs steps while the grant is running; returns at a checkpoint, a pause, the end, or a stale result. */
   const run = async (k: string, e: Entry): Promise<void> => {
     while (entries.get(k) === e && e.grant.state === "running") {
-      if (deps.isHome(k)) { invalidate(k, e, "release", "system", HOME_PLAN_REFUSED); return; }
+      if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return; }
       const refused = deps.refuseStart?.();
       if (refused) { invalidate(k, e, "steering", "system", refused); return; }
       const step = currentStep(e.grant)!;
@@ -306,6 +350,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         if (entries.get(k) !== e || e.grant.generation !== gen) return;
         e.grant = touchPlan(e.grant, now());
         e.active = undefined;
+        if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return; }
         if (d.decision === "pause") { invalidate(k, e, "steering", "system", d.reason ?? "Bean's review wants you to look at this step."); return; }
         if (d.decision === "invalid") { invalidate(k, e, "steering", "system", d.why); return; }
         if (d.decision === "done") {
@@ -324,12 +369,19 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       e.grant = a.grant;
       e.cause = "system";
       if (review !== undefined && a.grant.current !== null) e.review = { stepId: a.grant.current, text: review };
-      if (a.grant.state !== "running") emit(k, e);
+      // `done` is pushed once, below, after any note finale settles.
+      if (a.grant.state !== "running" && a.grant.state !== "done") emit(k, e);
     }
     if (entries.get(k) === e && e.grant.state === "done") {
+      e.cause = "system";
       if (e.grant.plan.noteFinale && !e.note && e.noteError === undefined) await finale(k, e);
       else emit(k, e);
     }
+  };
+
+  const isWorking = (k: string): boolean => {
+    const e = entries.get(k);
+    return admitting.has(k) || (e !== undefined && (e.grant.state === "running" || e.cmd !== undefined || e.active !== undefined));
   };
 
   const drive = (k: string, e: Entry): void => {
@@ -342,26 +394,34 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   return {
     /** A confirmed PlanCard: validated again here (the renderer's copy is untrusted), refused in Home. */
     async start(k: string, raw: unknown): Promise<{ planId: string } | { error: string }> {
-      if (deps.isHome(k)) return { error: HOME_PLAN_REFUSED };
+      const who = identityRefusal(k);
+      if (who) return { error: who };
+      if (frozen.has(k)) return { error: "This chat is moving to Discord." };
+      if (admitting.has(k)) return { error: "A plan is already starting in this chat." };
       const old = entries.get(k);
-      if (old && !isPlanEnded(old.grant)) return { error: "This chat is already running a plan — stop it first." };
+      if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return { error: "This chat is already running a plan — stop it first." };
       if (old?.cmd) return { error: "The last plan's command is still stopping — try again in a moment." };
       const problem = describePlanError(raw);
       if (problem) return { error: `This plan can't run: ${problem}.` };
       const plan = structuredClone(raw) as InteractivePlan;
       const off = plan.steps.find((s) => s.kind === "delegate" && (!isLiveCli(s.cli) || !deps.enabledClis().includes(s.cli)));
       if (off?.kind === "delegate") return { error: `${LIVE_AGENT_NAMES[off.cli] ?? off.cli} isn't installed or is turned off in Settings.` };
+      const thread = deps.threadOf(k)!;
+      const token = { cancelled: false };
+      admitting.set(k, token);
       let allowed = false;
-      try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ }
+      try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ } finally { admitting.delete(k); }
       if (!allowed) return { error: "That project isn't configured in Bean." };
-      // Re-checked after the await: the chat may have been pinned to Home, released or given a plan since.
-      if (deps.isHome(k)) return { error: HOME_PLAN_REFUSED };
+      // Re-checked after the await: the user may have acted, the shell dropped, the chat moved to Discord,
+      // been re-pinned (Home) or released meanwhile — a stale confirm never becomes a grant.
+      if (token.cancelled || frozen.has(k)) return { error: "The plan didn't start — the chat changed while it was being checked." };
+      if (deps.threadOf(k) !== thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
       if (deps.holder(k) === undefined) return { error: "The chat closed." };
       const cur = entries.get(k);
       if (cur !== old) return { error: "This chat is already running a plan — stop it first." };
       const grant = createPlanGrant(plan, { id: deps.newId(), projectPath: plan.projectPath, actorId: DESKTOP_ACTOR, scopeKey: k }, now());
       const e: Entry = {
-        grant, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
+        grant, thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
         sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user",
       };
       entries.set(k, e);
@@ -385,7 +445,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         if (mark && e.grant.current !== null) e.statuses.set(e.grant.current, mark);
         e.grant = r.grant;
         e.cause = "user";
-        if (deps.isHome(k)) { invalidate(k, e, "release", "system", HOME_PLAN_REFUSED); return { error: HOME_PLAN_REFUSED }; }
+        if (!bound(k, e)) { invalidate(k, e, "release", "system", PLAN_MOVED); return { error: PLAN_MOVED }; }
         emit(k, e);
         drive(k, e);
         return { ok: true };
@@ -396,6 +456,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
           invalidate(k, e, "steering", "user", "Paused by you.");
           return { ok: true };
         case "stop":
+          if (cancelFinale(e, "user", "Stopped by you — the note wasn't written.")) { await e.loop; return { ok: true }; }
           if (isPlanEnded(e.grant)) return { error: REFUSAL_TEXT.ended };
           invalidate(k, e, "cancel", "user", "Stopped by you.");
           await e.loop;
@@ -460,19 +521,38 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     /** The user acted in the chat (typed to Bean, ran a skill, sent to / started / ended an agent): a
      * running plan pauses — its in-flight decision is dropped, a running command finishes on its own. */
     steer(k: string): void {
+      cancelAdmission(k);
       const e = entries.get(k);
-      if (e && (e.grant.state === "running" || e.grant.state === "checkpoint")) invalidate(k, e, "steering", "user", "Paused — you took over in the chat.");
+      if (!e || cancelFinale(e, "user", "The note wasn't written — you took over in the chat.")) return;
+      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — you took over in the chat.");
     },
 
     /** The remote shell holding the chat dropped or was displaced: no new dispatch until the user resumes. */
     disconnected(k: string): void {
+      cancelAdmission(k);
       const e = entries.get(k);
-      if (e && (e.grant.state === "running" || e.grant.state === "checkpoint")) invalidate(k, e, "steering", "system", "Paused — the connection to this chat dropped.");
+      if (!e || cancelFinale(e, "system", "The note wasn't written — the connection to this chat dropped.")) return;
+      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "system", "Paused — the connection to this chat dropped.");
+    },
+
+    /** Continue in Discord is in flight for this chat: no plan starts (a pending one is cancelled) until
+     * the returned thaw. */
+    freeze(k: string): () => void {
+      cancelAdmission(k);
+      frozen.set(k, (frozen.get(k) ?? 0) + 1);
+      let thawed = false;
+      return () => {
+        if (thawed) return;
+        thawed = true;
+        const n = (frozen.get(k) ?? 1) - 1;
+        if (n > 0) frozen.set(k, n); else frozen.delete(k);
+      };
     },
 
     /** Continue in Discord: refused while the plan runs; a paused one ends here (its command reaped first)
      * and nothing of it moves to Discord. */
     async handover(k: string): Promise<string | undefined> {
+      if (admitting.has(k)) return "A plan is starting in this chat — wait for it, then pause or stop it.";
       const e = entries.get(k);
       if (!e) return undefined;
       if (e.grant.state === "running" || e.grant.state === "checkpoint" || e.active?.kind === "note") {
@@ -485,6 +565,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
 
     /** The chat was released (closed, evicted, its shell's grace ran out): the plan ends with it. */
     release(k: string): void {
+      cancelAdmission(k);
       const e = entries.get(k);
       if (!e) return;
       invalidate(k, e, "release", "system", "The chat closed.");
@@ -494,9 +575,11 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     },
 
     /** Deliberating, running a command, or writing the note — counts as work for a remote takeover. */
-    isWorking(k: string): boolean {
-      const e = entries.get(k);
-      return e !== undefined && (e.grant.state === "running" || e.cmd !== undefined || e.active !== undefined);
+    isWorking,
+
+    /** Chats whose plan is working or starting — a core update's busy check. */
+    workingCount(): number {
+      return new Set([...admitting.keys(), ...[...entries.keys()].filter(isWorking)]).size;
     },
   };
 }

@@ -589,7 +589,7 @@ export async function createHost(deps: HostDeps) {
   plans = createPlanTasks({
     live: liveTasks,
     holder: (k) => sessions.holder(k),
-    isHome: (k) => threads.pinnedOf(k) === HOME_THREAD_ID,
+    threadOf: (k) => threads.pinnedOf(k),
     enabledClis,
     projectAllowed,
     scratchPath: scratchDir(dir),
@@ -881,6 +881,7 @@ export async function createHost(deps: HostDeps) {
       busy: () => [
         ...busyWork(taskStatus.list(), liveRuns(dir), routineScheduler.runningNames()),
         ...(pendingStarts > 0 ? [{ kind: "request", name: `${pendingStarts} start request(s) in progress` }] : []),
+        ...(plans && plans.workingCount() > 0 ? [{ kind: "plan", name: `${plans.workingCount()} chat plan(s) running` }] : []),
       ],
     } satisfies CoreLatch,
   };

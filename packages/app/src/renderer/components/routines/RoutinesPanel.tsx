@@ -615,13 +615,18 @@ export function RoutinesPanel() {
   }, [timeValue]);
   const nrv = nextRunView(draft.cron ?? "");
 
+  // Picking a schedule is the owner choosing one: a graduated plan's placeholder (#1455) stops pending.
+  const setCron = (cron: string): void => {
+    const { schedulePending: _pending, ...rest } = draft;
+    setDraft({ ...rest, cron });
+  };
   const setDay = (v: string): void => {
     if (v === "custom") { setCustomCron(true); return; }
-    setDraft({ ...draft, cron: buildCron(v as DaySel, sentence?.hour ?? 8, sentence?.minute ?? 0) });
+    setCron(buildCron(v as DaySel, sentence?.hour ?? 8, sentence?.minute ?? 0));
   };
   const setTime = (v: string): void => {
     const [h, m] = v.split(":").map(Number) as [number, number];
-    setDraft({ ...draft, cron: buildCron(day, h, m) });
+    setCron(buildCron(day, h, m));
   };
 
   const sinkTargets: string[] = [];
@@ -1080,7 +1085,7 @@ export function RoutinesPanel() {
                   type="text"
                   placeholder="cron (5 fields)"
                   value={draft.cron}
-                  onInput={(e) => setDraft({ ...draft, cron: (e.target as HTMLInputElement).value })}
+                  onInput={(e) => setCron((e.target as HTMLInputElement).value)}
                 />
                 {sentence ? (
                   <button type="button" class="bean-routines-custom-link" onClick={() => setCustomCron(false)}>use the simple picker</button>

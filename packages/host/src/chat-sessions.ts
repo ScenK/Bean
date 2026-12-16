@@ -533,7 +533,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = key(client, mountId);
       if (!deps.deskContinue) return { failed: "Continue in Discord isn't available." };
       if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
-      return deps.deskContinue({ clientId: client, mountId: k }, deps.memory.isIncognito(k), req);
+      // No plan may start in this chat while it moves (#1455); the handler ends a paused one first.
+      const thaw = deps.plans?.freeze(k);
+      try {
+        return await deps.deskContinue({ clientId: client, mountId: k }, deps.memory.isIncognito(k), req);
+      } finally {
+        thaw?.();
+      }
     },
     /** A confirmed PlanCard (#1455): the host validates the plan again and holds its grant; never Home. */
     planStart: (client: ClientId, mountId: unknown, plan: unknown): Promise<{ planId: string } | { error: string }> => {

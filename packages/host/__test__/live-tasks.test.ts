@@ -85,6 +85,32 @@ function harness(opts: {
 }
 
 describe("createLiveTasks", () => {
+  it("a claude send it hasn't echoed yet reads busy to a plan, even between result and the next init (#1455)", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onConsumed?.(1);
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false });
+    h.live.send(A, "s1", "manual one");
+    h.cbs[0]!.onTurnComplete({ result: "the turn the manual send rode in on" }); // result→init gap
+    expect(h.live.sessionOf(A, "claude")?.busy).toBe(true);
+    h.cbs[0]!.onConsumed?.(1);
+    h.cbs[0]!.onTurnComplete({ result: "answer" });
+    expect(h.live.sessionOf(A, "claude")).toEqual({ sessionId: "s1", busy: false });
+    expect(h.live.turnsOf("s1")).toBe(3);
+  });
+
+  it("a start whose signal aborts during the project check never spawns (#1455)", async () => {
+    let open!: (v: boolean) => void;
+    const h = harness({ allowed: () => new Promise((r) => { open = r; }) });
+    const ctl = new AbortController();
+    const started = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" }, ctl.signal);
+    ctl.abort();
+    open(true);
+    expect(await started).toEqual({ error: "Stopped before it started." });
+    expect(h.reqs).toEqual([]);
+  });
+
   it("passes an allowlisted model to the engine for each CLI; none when omitted", async () => {
     const h = harness();
     const picks = [["claude", "opus"], ["codex", "gpt-5.5"], ["opencode", "anthropic/claude-sonnet-4-5"]] as const;

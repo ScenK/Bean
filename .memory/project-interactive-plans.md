@@ -43,3 +43,10 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   `touchPlan` after each await: a long running step isn't idle. One `planControl` channel carries
   every control; `planGraduate` is local-only (`createRoutine`, create-only). `PLAN_PROPOSALS` keeps
   `propose_plan` off until #1456 ships.
+- **Round-1 fixes** (#1455): a grant binds the saved task thread it was made in (`threadOf`; unsaved/off-
+  the-record and Home refused) and stops if the chat is re-pinned. A start awaiting its project check is
+  cancelled by a steer, drop, release or Continue in Discord (`freeze` for the whole handover). A live
+  start takes the step's abort signal (never spawns after Stop). claude's error `result` (`is_error` /
+  `error_*`) is `failed`, and its un-echoed stdin sends (`unread`, cleared by `consumed`) read busy, so
+  the result→init gap can't hand a manual turn to a plan step. The note finale stays cancellable until
+  the save and pushes `done` once.
