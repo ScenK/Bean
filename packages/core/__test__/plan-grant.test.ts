@@ -102,14 +102,17 @@ describe("PlanGrant", () => {
     expect(() => createPlanGrant({ projectPath: P, steps: [] }, { id: "g", projectPath: P, actorId: "o", scopeKey: "m" }, T0)).toThrow(/invalid plan/);
   });
 
-  it("walks the steps by transition id; a command's fail stops", () => {
+  it("walks the steps by transition id; a command's fail pauses on it (retry, skip or stop)", () => {
     let g = grant();
     expect(g).toMatchObject({ state: "running", current: "implement", dispatches: 1 });
     expect(allowedTransitions(g).map((t) => t.id)).toEqual(["implement:next"]);
     g = step(g, "implement:next");
     expect(allowedTransitions(g).map((t) => t.id)).toEqual(["test:pass", "test:fail"]);
     const failed = step(g, "test:fail");
-    expect(failed).toMatchObject({ state: "failed", reason: "step test failed" });
+    expect(failed).toMatchObject({ state: "paused", current: "test", generation: g.generation + 1, reason: "step test failed" });
+    // Resume retries the failed step itself.
+    const retried = resumePlan(failed, { actorId: "owner" }, T0);
+    expect(retried.ok && retried.grant).toMatchObject({ state: "running", current: "test" });
   });
 
   it("refuses an unknown, another step's, or stray transition id", () => {
@@ -127,7 +130,7 @@ describe("PlanGrant", () => {
     g = step(step(g, "implement:next"), "test:pass");
     expect(g.settled.review).toBe(1);
     g = step(g, "review:fail"); // review's second FAIL reaches maxRounds (2)
-    expect(g).toMatchObject({ state: "failed", reason: "step review still failed after 2 rounds" });
+    expect(g).toMatchObject({ state: "paused", current: "review", reason: "step review still failed after 2 rounds" });
   });
 
   it("fails when the total dispatch budget runs out", () => {
@@ -194,7 +197,7 @@ describe("PlanGrant", () => {
     let h = step(step(grant(q), "prep:pass"), "constructor:fail");
     expect(h).toMatchObject({ state: "running", current: "prep" });
     h = step(step(h, "prep:pass"), "constructor:fail");
-    expect(h).toMatchObject({ state: "failed", reason: "step constructor still failed after 2 rounds" });
+    expect(h).toMatchObject({ state: "paused", current: "constructor", reason: "step constructor still failed after 2 rounds" });
   });
 
   it("a backward gate loop bumps the generation, so a decision from the last pass is stale", () => {

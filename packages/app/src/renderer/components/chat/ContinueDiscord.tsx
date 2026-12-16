@@ -26,7 +26,7 @@ export function continueCopy(agent: LiveCli | undefined, siblings: readonly Live
  * run now (shown as the button's tooltip). `agent` = the addressed agent's open session, which moves;
  * `siblings` = the chat's other open sessions, which end. `onContinue` resolves to an error to show,
  * or undefined once the chat moved. */
-export function ContinueDiscord({ disabled, title, agent, siblings = [], count, summary, onContinue }: {
+export function ContinueDiscord({ disabled, title, agent, siblings = [], count, summary, planPaused, onContinue }: {
   disabled?: string;
   title: string;
   agent?: LiveCli;
@@ -35,6 +35,8 @@ export function ContinueDiscord({ disabled, title, agent, siblings = [], count, 
   count: number;
   /** The chat has a summary of its older messages, which goes along too. */
   summary?: boolean;
+  /** The chat's plan is paused (#1456): continuing ends it — nothing of it moves. */
+  planPaused?: boolean;
   onContinue: (channelId: string, title: string) => Promise<string | undefined>;
 }) {
   const [open, setOpen] = useState(false);
@@ -115,6 +117,7 @@ export function ContinueDiscord({ disabled, title, agent, siblings = [], count, 
                   {continueCopy(agent, siblings, count, summary)}
                   {" "}This chat becomes read-only.
                 </div>
+                {planPaused ? <div class="bean-offer-ask" role="note">The paused plan ends here and its remaining steps don't run. Its agents' sessions and replies count as this chat's — they move as described above.</div> : null}
                 <div class="bean-offer-ask" role="note">Bean opens a public thread — anyone in the channel can read it.</div>
               </>
             )}

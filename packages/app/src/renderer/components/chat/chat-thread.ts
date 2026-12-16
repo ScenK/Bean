@@ -120,6 +120,15 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "skill":
     case "offer":
       return it.state === "pending" ? { ...it, state: "expired" } : it;
+    case "plan": {
+      // The host's grant died with the old mount: read-only now, and a plan that hadn't ended reads interrupted.
+      if (!Array.isArray(it.plan?.steps) || (it.run !== undefined && !Array.isArray(it.run?.steps))) return undefined; // malformed: dropped, never half-drawn
+      const { planId: _p, error: _e, ...rest } = it;
+      if (it.state === "pending" || it.state === "starting") return { ...rest, state: "expired" };
+      if (!it.run || ["done", "stopped", "failed", "interrupted"].includes(it.run.state)) return rest;
+      const { active: _a, ...run } = it.run;
+      return { ...rest, run: { ...run, state: "interrupted" } };
+    }
     case "send": // main's pending proposal is gone after a reload
     case "routine":
       return it.state === "pending" || it.state === "sending" ? { ...it, state: "expired" } : it;
@@ -240,7 +249,7 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
     : []));
 }
 
-const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
+const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —

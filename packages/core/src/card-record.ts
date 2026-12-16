@@ -13,7 +13,7 @@ export const CARD_LEAD = "Here's what I'd do:";
 export const CARD_RECORD_PREFIX = "[card: ";
 
 export type CardRecordKind =
-  | "run" | "delegate" | "note" | "note archive" | "skill" | "todo" | "sprout" | "send" | "sprout draft" | "live session";
+  | "run" | "delegate" | "note" | "note archive" | "skill" | "todo" | "sprout" | "send" | "sprout draft" | "live session" | "plan";
 
 export type CardRecordState =
   | "pending" | "starting" | "running" | "queued" | "sending" | "started" | "saved" | "sent" | "archived"

@@ -1,5 +1,5 @@
 import {
-  advancePlan, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
+  advancePlan, approveCheckpoint, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
   buildDelta, buildHandoff, type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
@@ -14,13 +14,12 @@ import type { ClientId } from "./shell-ops.js";
 // await is followed by a generation check: a pause, Stop or release in between makes the result stale.
 // Its notices ride the mount's `plan` push only — never `deps.notification` / owner DMs.
 
-/** propose_plan stays off until the PlanCard ships (#1456): flip this then. */
-export const PLAN_PROPOSALS = false;
-
 export const HOME_PLAN_REFUSED = "Plans run in a task chat, not in Home — start a task chat for this.";
 export const PLAN_UNSAVED = "Plans run in a saved task chat — this one isn't saved (or is off the record).";
 const PLAN_MOVED = "The chat this plan ran in changed — it stopped.";
 const DESKTOP_ACTOR = "owner";
+/** How much of a settled command's output the chat gets (its end — where a failure says why). */
+const COMMAND_TAIL = 4000;
 
 export type PlanStepStatus = "pending" | "running" | "waiting" | "passed" | "failed" | "skipped";
 /** The `plan` push (mount-tagged). `cause` = who moved it last: the shell notifies only on `done` or a
@@ -37,13 +36,21 @@ export interface PlanStateEvent {
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
   budget: { used: number; max: number };
   note?: { slug: string; title: string; version: number };
+  /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
+  exhausted?: true;
+  /** A command step that just settled (#1456): pushed once, on the next state push after it — the
+   * chat shows its output's tail (collapsed on a pass, open on a fail). */
+  command?: { stepId: string; exitCode: number; tail: string };
   reason?: string;
   cause: "user" | "system";
 }
 
-export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote";
-export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote"];
-export type PlanAnswer = { ok: true } | { error: string };
+/** `status` (#1456) moves nothing: it re-pushes the plan's state — a reattached remote shell reconciles. */
+/** `oneMore` = one more loop of a backward gate that ran out of rounds (core oneMoreRound). */
+export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote" | "status" | "oneMore";
+export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status", "oneMore"];
+/** `gone` = this chat holds no grant for that plan any more (a core restart, a release): the card is over. */
+export type PlanAnswer = { ok: true } | { error: string; gone?: true };
 
 export interface PlanTasksDeps {
   live: {
@@ -51,6 +58,8 @@ export interface PlanTasksDeps {
     send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown) => LiveSendResult;
     resume: (owner: LiveOwner, cliId: unknown, delta?: unknown) => LiveResumeResult;
     stop: (owner: LiveOwner, sessionId: unknown) => void;
+    /** Ends turn `turns + 1` of the session (its session stays); false = nothing was interrupted. */
+    interrupt: (owner: LiveOwner, sessionId: unknown, turns: unknown) => boolean;
     /** `pin` = the session's canonical project: a plan only sends to one working in its own. */
     sessionOf: (owner: LiveOwner, agent: LiveCli) => { sessionId: string; busy: boolean; pin: string } | undefined;
     turnsOf: (sessionId: string) => number | undefined;
@@ -107,6 +116,9 @@ interface Entry {
   review?: { stepId: string; text: string };
   active?: PlanStateEvent["active"];
   waiter?: Waiter;
+  /** The last agent turn the plan dispatched — kept past a pause, so Stop still ends it (live-tasks
+   * refuses the interrupt once that turn is over). */
+  lastTurn?: { sessionId: string; turn: number };
   /** The running command: aborted by Stop, a release or a handover — a Pause lets it finish. */
   cmd?: AbortController;
   /** Bean's review / summary turn in flight: aborted by any invalidation. */
@@ -115,6 +127,8 @@ interface Entry {
    * has exited (process group gone) before the next dispatch. */
   loop: Promise<void>;
   note?: { slug: string; title: string; version: number };
+  /** The command step that settled since the last push (PlanStateEvent.command). */
+  settledCommand?: PlanStateEvent["command"];
   noteError?: string;
   cause: "user" | "system";
 }
@@ -148,6 +162,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       return e.statuses.get(s.id) ?? "pending";
     };
     const reason = g.reason ?? e.noteError;
+    const command = e.settledCommand;
+    e.settledCommand = undefined;
     deps.push(k, {
       mountId: k, planId: g.id, generation: g.generation, state: g.state,
       stepIndex: ended || index < 0 ? null : index,
@@ -155,9 +171,18 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       ...(e.active ? { active: e.active } : {}),
       budget: { used: g.dispatches, max: g.plan.maxDispatches ?? DEFAULT_PLAN_DISPATCHES },
       ...(e.note ? { note: e.note } : {}),
+      ...(command ? { command } : {}),
+      ...(g.exhausted ? { exhausted: true as const } : {}),
       ...(reason !== undefined ? { reason } : {}),
       cause: e.cause,
     });
+  };
+
+  /** Interrupt the plan's last dispatched agent turn (live-tasks refuses it once that turn is over). */
+  const interruptLast = (k: string, e: Entry): void => {
+    const owner = e.lastTurn ? ownerOf(k) : undefined;
+    if (owner && e.lastTurn) deps.live.interrupt(owner, e.lastTurn.sessionId, e.lastTurn.turn - 1);
+    e.lastTurn = undefined;
   };
 
   /** The grant stops being trusted to go on: any in-flight decision is dropped, the waiting turn is
@@ -167,6 +192,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.grant = invalidatePlan(e.grant, why, now(), reason);
     if (why === "cancel" || why === "release") e.cmd?.abort();
     if (e.grant === before) return;
+    // Stop ends the agent turn the plan dispatched too (#1456) — a stopped plan leaves no agent working
+    // for it. A pause or steer lets the turn finish, as it lets a command finish.
+    if (why === "cancel") interruptLast(k, e);
     e.think.abort();
     e.think = new AbortController();
     e.waiter?.settle({ stale: true });
@@ -255,9 +283,11 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       }
     }
     if (sessionId !== undefined) {
-      const settled = waitTurn(e, sessionId, (deps.live.turnsOf(sessionId) ?? 0) + 1);
+      const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
+      const settled = waitTurn(e, sessionId, turn);
       const sent = deps.live.send(owner, sessionId, ask, open ? delta : undefined);
       if ("error" in sent) { e.waiter?.settle({ stale: true }); return { pause: sent.error, cause: "system" }; }
+      e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);
       return settled;
     }
@@ -268,6 +298,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.sessions.add(started.sessionId);
     if (e.grant.generation !== gen) return { stale: true };
     e.seen.set(step.cli, seenTo);
+    e.lastTurn = { sessionId: started.sessionId, turn: 1 };
     return waitTurn(e, started.sessionId, 1);
   };
 
@@ -334,6 +365,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const step = currentStep(e.grant)!;
       const gen = e.grant.generation;
       e.active = step.kind === "command" ? { kind: "command", command: step.command } : { kind: "delegate", agent: step.cli };
+      // A new attempt: an earlier attempt's "failed" no longer describes the step (a pause mid-run isn't a fail).
+      e.statuses.delete(step.id);
       emit(k, e);
       const r = step.kind === "command" ? await runCommand(e, step) : await runAgent(k, e, step);
       if (entries.get(k) !== e || e.grant.generation !== gen || "stale" in r) return;
@@ -342,6 +375,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       e.active = undefined;
       if ("pause" in r) { invalidate(k, e, "steering", r.cause, r.pause); return; }
       e.outputs.push({ stepId: step.id, ...(step.kind === "delegate" ? { agent: step.cli } : {}), text: r.output });
+      if (step.kind === "command") e.settledCommand = { stepId: step.id, exitCode: r.exitCode ?? -1, tail: r.output.slice(-COMMAND_TAIL) };
       if (e.review?.stepId === step.id) e.review = undefined;
       let transition: string;
       let review: string | undefined;
@@ -441,14 +475,14 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     /** The plan's controls, by the chat that holds it. `generation` = the one the user saw. */
     async control(k: string, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> {
       const e = entries.get(k);
-      if (!e) return { error: "This chat has no plan." };
+      if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
       // Every control names the plan it was pressed on: a card of an earlier plan in this chat moves nothing.
-      if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat." };
+      if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (!PLAN_CONTROLS.includes(action as PlanControl)) return { error: "Unknown plan control." };
       const gen = typeof generation === "number" ? generation : NaN;
       const at = now();
       // A paused step's command may still be finishing: nothing moves on until its process group is gone.
-      const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve";
+      const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore";
       if (moving && e.cmd) return { error: "The last command is still finishing — try again once it stops." };
       const take = (r: { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal }, mark?: PlanStepStatus): PlanAnswer => {
         if (!r.ok) {
@@ -467,6 +501,9 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         return { ok: true };
       };
       switch (action as PlanControl) {
+        case "status":
+          emit(k, e);
+          return { ok: true };
         case "pause":
           if (e.grant.state !== "running" && e.grant.state !== "checkpoint") return { error: REFUSAL_TEXT.state };
           invalidate(k, e, "steering", "user", "Paused by you.");
@@ -481,8 +518,19 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         case "retry":
           if (e.grant.generation !== gen) return { error: REFUSAL_TEXT.stale };
           return take(resumePlan(e.grant, { actorId: DESKTOP_ACTOR }, at));
-        case "skip":
-          return take(skipPlanStep(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at), "skipped");
+        case "skip": {
+          const r = skipPlanStep(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at);
+          // Skipping a paused agent step interrupts its still-running turn before moving on, so
+          // Pause → Skip → Stop leaves no skipped agent working behind the plan (#1456).
+          if (r.ok) interruptLast(k, e);
+          return take(r, "skipped");
+        }
+        case "oneMore": {
+          const r = oneMoreRound(e.grant, { actorId: DESKTOP_ACTOR, generation: gen }, at);
+          // The exhausted check's review goes to the step that fixes, not back to the check itself.
+          if (r.ok && e.review && r.grant.current !== null) e.review = { stepId: r.grant.current, text: e.review.text };
+          return take(r);
+        }
         case "approve":
           return take(approveCheckpoint(e.grant, { stepId: typeof stepId === "string" ? stepId : "", generation: gen, actorId: DESKTOP_ACTOR }, at));
         case "undoNote": {
@@ -547,8 +595,10 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     disconnected(k: string): void {
       cancelAdmission(k);
       const e = entries.get(k);
-      if (!e || cancelFinale(e, "system", "The note wasn't written — the connection to this chat dropped.")) return;
-      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "system", "Paused — the connection to this chat dropped.");
+      // Cause "user": no desktop notice (#1456) — the shell that would raise it is the one that left; it
+      // sees the pause in the replay when it's back.
+      if (!e || cancelFinale(e, "user", "The note wasn't written — the connection to this chat dropped.")) return;
+      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — the connection to this chat dropped.");
     },
 
     /** Continue in Discord is in flight for this chat: no plan starts (a pending one is cancelled) until
