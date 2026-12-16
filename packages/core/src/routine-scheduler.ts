@@ -641,30 +641,39 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
    * (lastRun = startedAt, flag cleared). The missed slot is never run: no catch-up by design. */
   async function sweepMissed(): Promise<void> {
     const routines = await deps.loadRoutines();
+    const moved: string[] = [];
     const missed: MissedSprout[] = [];
     const states = await deps.loadStates();
     for (const routine of routines) {
       const state = states[routine.name];
-      if (!routine.enabled || !routine.cron || !state?.lastRun) continue;
+      // Ended: never fired again (tick() expires it); a restore rebases it.
+      if (!routine.enabled || !routine.cron || !state?.lastRun || ended(routine)) continue;
+      let at: Date;
       try {
-        const at = nextRun(routine.cron, new Date(state.lastRun));
-        if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
-        // A todo-driven routine with an empty queue would have skipped that fire anyway: no
-        // notice — tick()'s own empty-queue gate consumes the stale slot without a run.
-        if (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name))) continue;
-        missed.push({ name: routine.name, at: at.toISOString() });
-        missedNames.add(routine.name);
-      } catch { /* bad cron — ignore */ }
+        at = nextRun(routine.cron, new Date(state.lastRun));
+      } catch { continue; } // bad cron — ignore
+      if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
+      // Every missed slot moves (a todo landing before the first tick mustn't catch it up); only
+      // the notice skips a todo-driven sprout whose queue was empty — it'd have skipped that fire.
+      moved.push(routine.name);
+      missedNames.add(routine.name);
+      const idle = !state.missed && routine.todoDriven && deps.hasPendingTodos
+        && !(await deps.hasPendingTodos(routine.name).catch(() => true));
+      if (!idle) missed.push({ name: routine.name, at: at.toISOString() });
     }
-    if (missed.length === 0) return;
+    if (moved.length === 0) return;
     const at = startedAt.toISOString();
+    let saved = false;
     await withStates((all) => {
+      if (!mayFire()) return undefined; // lost the lease: the new holder sweeps
       const next = { ...all };
-      for (const { name } of missed) next[name] = { ...(next[name] ?? { history: [] }), lastRun: at, missed: undefined };
+      for (const name of moved) next[name] = { ...(next[name] ?? { history: [] }), lastRun: at, missed: undefined };
+      saved = true;
       return next;
     });
-    for (const { name } of missed) missedNames.delete(name);
-    deps.onMissed?.(missed);
+    if (!saved) return;
+    for (const name of moved) missedNames.delete(name);
+    if (missed.length > 0 && mayFire()) deps.onMissed?.(missed);
   }
 
   async function check(name: string, routine: Routine | undefined): Promise<WatchCheckResult> {

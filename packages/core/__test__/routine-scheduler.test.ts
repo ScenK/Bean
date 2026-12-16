@@ -134,22 +134,39 @@ describe("routine scheduler", () => {
     vi.useRealTimers();
   });
 
-  it("does not report a todo-driven routine missed when its queue was empty during downtime", async () => {
+  it("an empty-queue todo-driven sprout moves silently: a todo landing before the first tick doesn't catch up", async () => {
     vi.useFakeTimers();
     const onMissed = vi.fn();
+    let pending = false;
     const { deps, getStates } = makeDeps({
       loadRoutines: async () => [routine({ todoDriven: true })],
-      loadStates: async () => ({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }),
       now: () => d(9, 0),
-      hasPendingTodos: async () => false,
+      // Empty when the sweep reads it; a todo lands right after.
+      hasPendingTodos: async () => { const p = pending; pending = true; return p; },
       onMissed,
     });
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } });
+    const sched = createRoutineScheduler(deps);
+    sched.start();
+    await sched.tick();
+    expect(getStates().morning).toMatchObject({ missed: undefined, lastRun: d(9, 0).toISOString() });
+    expect(onMissed).not.toHaveBeenCalled();
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    sched.stop();
+    vi.useRealTimers();
+  });
+
+  it("a host without the scheduler lease neither moves missed sprouts nor posts the notice", async () => {
+    vi.useFakeTimers();
+    const onMissed = vi.fn();
+    const { deps, getStates } = makeDeps({ now: () => d(9, 0), canSchedule: () => false, onMissed });
+    const lastRun = d(6, 30, 10).toISOString();
+    await deps.saveStates({ morning: { lastRun, history: [] } });
     const sched = createRoutineScheduler(deps);
     sched.start();
     await vi.runOnlyPendingTimersAsync();
-    expect(getStates().morning?.missed).toBeUndefined();
+    expect(getStates().morning?.lastRun).toBe(lastRun);
     expect(onMissed).not.toHaveBeenCalled();
-    expect(deps.runRoutine).not.toHaveBeenCalled();
     sched.stop();
     vi.useRealTimers();
   });
