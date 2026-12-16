@@ -355,16 +355,21 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (`resumableReceipt`: an ended one's status-row receipt, a user row's `live: {session, project}` —
   stamped on every row of a session as soon as its `session` event arrives, so it survives a reload even
   if no turn completed — or a reply's `cursor.session`; never a delegate card's receipt — that's Continue
-  live only; still `exiting` = "still stopping", draft kept), else starts fresh with the handoff. A
-  recorded project other than the chat's (mapped: unconfigured = scratch) starts fresh in the chat's
-  project with an info row — that's how a project pick (even across a reload) keeps old sessions out. An
-  explicit model/effort pick also starts fresh. A refused resume (reply error, or `RESUME_REJECTED` on the
-  first send's `ended`) says so, removes the unread rows **by id** (a per-turn CLI's `consumed` clears
-  `pending` before the refusal), hands text + quote back, and marks that receipt rejected so the next send
-  starts fresh — never a silent fallback, never an older receipt. Until a reopen is confirmed its rows stay
-  out of every shared read (`shared()`: Bean history, Home log, handoffs, deltas, Discord carry). A
-  refused start (`LIVE_CAP_REACHED`, pin) drops the row and refills the draft. The chat's project, once a
-  session ran or you picked one, no longer follows an agent switch (`projectSetRef`). Sibling starts take
+  live only; still `exiting` = "still stopping", draft kept), else starts fresh with the handoff. Stamps
+  and `LiveState.projectPath` are in **chat terms** (a configured path, or "" = scratch — the renderer
+  never learns the host's scratch dir). A recorded project other than the chat's starts fresh in the
+  chat's project with an info row; a receipt with no recorded project in a scratch chat starts fresh too
+  (Continue live on its row still reopens it); otherwise the `liveResume` answer's project is checked
+  against the chat's **before anything is sent** (the resume is lazy) — a mismatch stops it, says so,
+  hands the draft back, and the next send starts fresh. An explicit model/effort pick also starts fresh.
+  **Unaccepted rows** (`unacceptedRef`: a start awaiting admission, a send awaiting its answer, anything
+  sent to a reopen before its `session` event) stay out of every shared read (`shared()`: the saved
+  snapshot, Bean history, Home log, handoffs, deltas, Discord carry); any refusal or abandonment (reply
+  error, `RESUME_REJECTED`, a refused send, End/project change/`ended` with sends still unaccepted)
+  removes them **by id** (a per-turn CLI's `consumed` clears `pending` first) and refills text + quote. A
+  refused reopen marks its receipt rejected — never a silent fallback, never an older receipt. The chat's
+  project, once a session ran or you picked one, no longer follows an agent switch (`projectSetRef`); a
+  restore takes it from the newest stamped row. Sibling starts take
   the open session's project, never the chip's later value; a delegate confirmed meanwhile doesn't move
   the chip; an offer's Start resolves its project (pinned if any session is open) before ending anything.
 - **Catch-up cursors (#1452)**: per CLI session, a cursor `{session, anchor, seen}` (session = the CLI
@@ -382,7 +387,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   or turns completed and the reply trimmed), = a disclosed recap row; the caught-up row shows `buildDelta` lines. `boundLive`
   keeps rows still `pending` and Home's unacked turns.
 - Continue in Discord with several sessions: disabled until every session is idle and started (and
-  rechecked at submission — a queued turn can start while the picker is open); the
+  rechecked at submission; a message an agent hasn't picked up yet counts as busy — between a turn's
+  end and the queued one's start `busy` reads idle); the
   addressed agent's session moves (its `lastExchange` is scoped to that agent — Bean's when Bean is
   addressed); on a move the siblings `endSession` (Continue live rows), the chat goes read-only.
 - Hand-off offer (#478): desktop passes `liveSessionAvailable` per request **by sender + mount**

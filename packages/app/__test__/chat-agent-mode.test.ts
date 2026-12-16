@@ -1887,6 +1887,9 @@ describe("ChatWindow agent mode", () => {
       bean.liveSend!.mockResolvedValueOnce({ error: "The agent's queue is full." });
       await send("@claude next");
       expect(root.textContent).toContain("The agent's queue is full.");
+      // Refused: it never reached Claude — out of the transcript (no handoff quotes it), back in the composer.
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("next");
+      expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("next"))).toBe(false);
       await send("retry");
       expect(lastDelta()).toEqual(["q", "ok"]);
     });
@@ -2026,6 +2029,67 @@ describe("ChatWindow agent mode", () => {
         const items = bean.chatThreadSave!.mock.calls.at(-1)?.[0].items as ChatItem[] | undefined;
         expect(items?.find((it) => it.kind === "user" && it.text === "go")).toMatchObject({ live: { session: "sess-a" } });
       }, { timeout: 3000 });
+    });
+
+    const T = "11111111-1111-4111-8111-111111111111";
+    const openThread = async (items: unknown[]): Promise<void> => {
+      bean.chatThreadList = vi.fn(async () => [{ id: T, title: "work", updatedAt: new Date().toISOString(), agents: [], starred: false }]);
+      bean.chatThreadGet = vi.fn(async () => ({ id: T, title: "work", noteSlug: null, items }));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      const row = [...root.querySelectorAll(".bean-chat-sidebar-row")].find((b) => b.textContent?.includes("work"))?.querySelector(".bean-chat-sidebar-open");
+      await act(async () => { (row as HTMLElement).click(); });
+      await flush();
+    };
+
+    it("a restored chat keeps the project its newest session ran in: an agent's session from the old project never reopens", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
+      bean.getModelMemory = vi.fn(async (k: string) => (k.startsWith("desktop:live:project:") ? "/p" : undefined));
+      bean.liveResume = vi.fn();
+      await openThread([
+        { kind: "user", id: "a", text: "review", to: "codex", live: { session: "cx-p", project: "/p" } },
+        { kind: "reply", id: "b", text: "ok", agent: "codex" },
+        { kind: "user", id: "c", text: "fix", to: "claude", live: { session: "cl-q", project: "/q" } },
+        { kind: "reply", id: "d", text: "done", agent: "claude" },
+      ]);
+      await send("@codex again");
+      expect(bean.liveResume).not.toHaveBeenCalled();
+      expect(bean.liveStart!.mock.calls.at(-1)![0].projectPath).toBe("/q");
+      expect(root.textContent).toContain("Codex's last session here ran in p — starting a fresh one in q.");
+    });
+
+    it("a reopened session from another project is stopped before it runs anything: refused, said so, draft kept", async () => {
+      bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
+      bean.liveResume = vi.fn(async () => ({ sessionId: "s9", agent: "claude", projectPath: "/p" }));
+      await openThread([
+        // An older chat's row: no recorded project.
+        { kind: "status", id: "e", text: "Claude Code ended", tone: "info", receipt: { sessionId: "old", agent: "claude", label: "l" } },
+        { kind: "user", id: "c", text: "fix", to: "codex", live: { session: "cx-q", project: "/q" } },
+      ]);
+      await send("@claude hi");
+      expect(bean.liveResume).toHaveBeenCalledWith("old", expect.any(String));
+      expect(bean.liveStop).toHaveBeenCalledWith("s9", expect.any(String));
+      expect(bean.liveSend).not.toHaveBeenCalled();
+      expect(root.textContent).toContain("Claude Code's last session ran in p, not in this chat's q.");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("hi");
+      await send("hi");
+      expect(bean.liveResume).toHaveBeenCalledTimes(1);
+      expect(bean.liveStart!.mock.calls.at(-1)![0].projectPath).toBe("/q");
+    });
+
+    it("a message no agent has accepted yet is never saved with the thread", async () => {
+      bean.chatThreadSave = vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: "" }));
+      bean.liveStart!.mockImplementationOnce(() => new Promise(() => {}));
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await send("hello bean");
+      await send("@claude secret plan");
+      await new Promise((r) => setTimeout(r, 1100));
+      await flush();
+      const saves = bean.chatThreadSave!.mock.calls.map((c) => JSON.stringify(c[0].items));
+      expect(saves.length).toBeGreaterThan(0);
+      expect(saves.some((x) => x.includes("secret plan"))).toBe(false);
     });
 
     it("a start the host refuses (LIVE_CAP_REACHED) keeps the draft and sends nothing", async () => {

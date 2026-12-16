@@ -103,8 +103,10 @@ describe("Continue in Discord", () => {
     };
     await send("plan the fix");
     await send("@claude fix it");
+    await ev({ sessionId: "s1", agent: "claude", type: "consumed", count: 1 });
     await ev({ sessionId: "s1", agent: "claude", type: "turn", result: "fixed" });
     await send("@codex review it");
+    await ev({ sessionId: "s2", agent: "codex", type: "consumed", count: 1 });
     await ev({ sessionId: "s2", agent: "codex", type: "session", receipt: { sessionId: "cx-1", agent: "codex", label: "l" } });
     const button = (): HTMLButtonElement => shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement;
     expect(button().disabled).toBe(true);
@@ -114,9 +116,17 @@ describe("Continue in Discord", () => {
 
     await click(button());
     const go = (): Element | undefined => [...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord");
-    // Claude's queued turn starts while the picker is open: submitting rechecks and refuses.
+    // A message to Claude lands while the picker is open — not picked up yet, so it isn't busy: submitting
+    // rechecks and refuses; so does its turn starting.
+    bean.liveSend = vi.fn(async () => ({ caughtUp: 0, truncated: false }));
+    await send("@claude one more");
+    await send("@codex");
+    await click(go() ?? button());
+    if (go()) await click(go());
+    expect(bean.deskContinue).not.toHaveBeenCalled();
+    await ev({ sessionId: "s1", agent: "claude", type: "consumed", count: 1 });
     await ev({ sessionId: "s1", agent: "claude", type: "turn-start" });
-    await click(go());
+    if (go()) await click(go());
     expect(bean.deskContinue).not.toHaveBeenCalled();
     await ev({ sessionId: "s1", agent: "claude", type: "turn", result: "fixed again" });
     if (!go()) await click(button());
