@@ -1,6 +1,6 @@
 // packages/core/__test__/routine-runner.test.ts
 import { describe, expect, it, vi } from "vitest";
-import { runRoutine, type RoutineRunnerDeps } from "../src/routine-runner.js";
+import { runRoutine, seedsSection, type RoutineRunnerDeps } from "../src/routine-runner.js";
 import { availableModels, pinnedStepSelection } from "../src/models.js";
 import type { Routine } from "../src/routine-store.js";
 import type { ActionTool, ConvoMsg, ToolSpec } from "../src/converse.js";
@@ -763,5 +763,20 @@ describe("chat steps: the FAILED: contract and tool-round exhaustion (#1107)", (
     const res = await runRoutine(watch(), baseDeps(fn, { tools: [tool] }));
     expect(res.record.status).toBe("failed");
     expect(res.results[0]).toMatchObject({ ok: false, output: "step 1 ran out of tool rounds before a final report" });
+  });
+});
+
+describe("seedsSection", () => {
+  it("takes the SEEDS header and its lines up to a blank line, before any ROUTE line", () => {
+    expect(seedsSection("report\n  SEEDS :\n- [a] matched\n- [b] unclear\n\nafter\nROUTE: quiet")).toBe("SEEDS :\n- [a] matched\n- [b] unclear");
+    expect(seedsSection("SEEDS\n\n- [a] later\nSEEDS:\n- [b] x")).toBe("SEEDS:\n- [b] x");
+    expect(seedsSection("SEEDS:\n\nnothing")).toBe("");
+    expect(seedsSection("SEEDSX\n- [a] no")).toBe("");
+  });
+
+  it("stays linear on a SEEDS line followed by long tab runs", () => {
+    const t = performance.now();
+    expect(seedsSection("SEEDS" + "\t".repeat(200_000) + "x")).toBe("");
+    expect(performance.now() - t).toBeLessThan(500);
   });
 });

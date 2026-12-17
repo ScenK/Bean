@@ -178,6 +178,7 @@ contextBridge.exposeInMainWorld("bean", {
   routinesState: (): Promise<Record<string, RoutineStateView>> => ipcRenderer.invoke(IPC.routinesState),
   routinesAttempts: (runId: string): Promise<StepAttemptView[]> => ipcRenderer.invoke(IPC.routinesAttempts, runId),
   routinesRunNow: (name: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => ipcRenderer.invoke(IPC.routinesRunNow, name),
+  routinesRetryLast: (name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => ipcRenderer.invoke(IPC.routinesRetryLast, name, runId),
   routineStop: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routineStop, name),
   routinesCheckNow: (name: string): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name),
   routinesPreviewWatch: (watch: RoutineWatch): Promise<WatchItem[]> => ipcRenderer.invoke(IPC.routinesPreviewWatch, watch),

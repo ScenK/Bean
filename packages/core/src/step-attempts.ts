@@ -20,6 +20,8 @@ export interface StepAttempt {
   /** Capped at STEP_OUTPUT_CAP on write (the tail is kept — the verdict/report lands last). */
   output: string;
   skillHash?: string;
+  /** Paths of images the step's agent generated (#1499), so a retry can reuse them. */
+  images?: string[];
   startedAt: string;
   finishedAt: string;
 }
@@ -66,12 +68,12 @@ export function recordStepAttempt(file: string, a: StepAttempt): void {
   try {
     openDb(file).prepare(
       `INSERT INTO routine_step_attempts (run_id, routine, todo_id, step_id, step_index, round, kind, cli, model,
-         session_id, ok, verdict, output, skill_hash, started_at, finished_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         session_id, ok, verdict, output, skill_hash, images, started_at, finished_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       a.runId, a.routine, a.todoId ?? null, a.stepId ?? null, a.stepIndex, a.round, a.kind, a.cli ?? null, a.model ?? null,
       a.sessionId ?? null, a.ok ? 1 : 0, a.verdict ?? null, a.output.slice(-STEP_OUTPUT_CAP), a.skillHash ?? null,
-      a.startedAt, a.finishedAt,
+      a.images?.length ? JSON.stringify(a.images) : null, a.startedAt, a.finishedAt,
     );
   } catch (err) {
     console.warn("bean: couldn't record a routine step attempt:", err instanceof Error ? err.name : "error");
@@ -81,7 +83,7 @@ export function recordStepAttempt(file: string, a: StepAttempt): void {
 interface Row {
   run_id: string; routine: string; todo_id: string | null; step_id: string | null; step_index: number; round: number;
   kind: StepKind; cli: string | null; model: string | null; session_id: string | null; ok: number;
-  verdict: string | null; output: string; skill_hash: string | null; started_at: string; finished_at: string;
+  verdict: string | null; output: string; skill_hash: string | null; images: string | null; started_at: string; finished_at: string;
 }
 
 /** A run's attempts in the order they ran. */
@@ -99,6 +101,7 @@ export function listStepAttempts(file: string, runId: string): StepAttempt[] {
     ...(r.session_id ? { sessionId: r.session_id } : {}),
     ...(r.verdict ? { verdict: r.verdict } : {}),
     ...(r.skill_hash ? { skillHash: r.skill_hash } : {}),
+    ...(r.images ? { images: JSON.parse(r.images) as string[] } : {}),
   }));
 }
 

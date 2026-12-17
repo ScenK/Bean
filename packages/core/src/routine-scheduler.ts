@@ -5,6 +5,8 @@ import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "
 import { takesAnswers } from "./sprout-answers.js";
 import { DONE_FOOTER, type RoutineRunResult } from "./routine-runner.js";
 import type { TodoItem } from "./todo-store.js";
+import { retryLastEligible, type RetrySeed } from "./retry-last.js";
+import type { StepAttempt } from "./step-attempts.js";
 import { watchDigest, watchSourceKey, watchTodoText } from "./watch.js";
 import type { WatchItem } from "./watch.js";
 import { inWatchWindow } from "./watch-window.js";
@@ -25,8 +27,8 @@ export interface RoutineSchedulerDeps {
   saveStates: (states: Record<string, RoutineState>) => Promise<void>;
   /** `todo` set = a maxParallel worker's run of that one (already claimed) todo. `signal` =
    * the run's Stop (`stopRuns`). `claim` = how a draining run claims each todo (admitted in the
-   * sprout's lane); absent = the host claims directly. */
-  runRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>) => Promise<RoutineRunResult>;
+   * sprout's lane); absent = the host claims directly. `retry` = start from a failed run's reused steps (#1499). */
+  runRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed) => Promise<RoutineRunResult>;
   /** `brief` = the trigger asked for the run's brief: resolve with the chat sinks' body even when
    * the sprout has no chat sink. `origin` = the chat conversation that started this run, which
    * gets the result itself (#920). */
@@ -36,6 +38,8 @@ export interface RoutineSchedulerDeps {
   sinkProblems?: (routine: Routine) => string[] | Promise<string[]>;
   /** Drops the routine's step attempts whose run isn't in `keepRunIds` (evicted or interrupted). */
   pruneAttempts?: (routine: string, keepRunIds: string[]) => void;
+  /** A run's step attempts (bean.db), oldest first — what a retry reuses. Absent = no retries. */
+  stepAttempts?: (runId: string) => StepAttempt[];
   now?: () => Date;
   /** Todo-driven gate: false = skip this fire (advance lastRun, record nothing). Absent = never skip. */
   hasPendingTodos?: (routine: string) => Promise<boolean>;
@@ -72,7 +76,7 @@ export interface RunOrigin { transport: "discord" | "teams"; channel?: string }
 
 /** A triggered run's asks: `brief` = each outcome carries its run's brief; `origin` = where the
  * result goes back to, so a chat sink resolving there is skipped (#920). */
-export interface RunOpts { brief?: boolean; origin?: RunOrigin }
+export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed }
 
 /** One admitted run. `id` = its RunRecord id (absent when it threw before a record existed).
  * `brief` = the chat sinks' body for this run alone, capped at RUN_BRIEF_MAX — only when the
@@ -288,7 +292,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     let stoppedRun = false;
     try {
       await stamp(routine.name);
-      const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace) : undefined));
+      const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace) : undefined, opts.retry));
       run = outcomeOf(result);
       stoppedRun = result.stopped === true;
       const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record);
@@ -737,6 +741,31 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       });
       if (!admitted.run) return { started: false, reason: admitted.reason };
       const ran = await admitted.run; // outside the lane: the run's own commit takes it
+      return {
+        started: true,
+        ...(ran.runs.length ? { status: triggerOutcome(ran.runs).status, runs: ran.runs } : {}),
+        ...(ran.stopped ? { stopped: true as const } : {}),
+      };
+    },
+    /** Run now from a failed run's last step (#1499): the sprout's newest run, re-checked here
+     * against the current definition and saved attempts (`retryLastEligible`). A normal run otherwise —
+     * new record, usual sinks. */
+    async retryLast(name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
+      const admitted = await withSprout(name, async () => {
+        const routine = await find(name);
+        if (!routine) return { reason: noSuch(name) };
+        const newest = (await deps.loadStates())[name]?.history?.[0];
+        if (!newest?.id || newest.id !== runId) return { reason: "only the sprout's latest run can retry its last step" };
+        if (!deps.stepAttempts) return { reason: "retries aren't available here" };
+        const check = retryLastEligible(routine, newest, deps.stepAttempts(runId));
+        if (!check.ok) return { reason: check.reason };
+        const reason = refuseRun(routine); // after the awaits: nothing may take the slot before fill
+        if (reason) return { reason };
+        checking.delete(name);
+        return { run: fill(routine, { retry: check.seed }) }; // no await between the checks above and fill's slot grab
+      });
+      if (!admitted.run) return { started: false, reason: admitted.reason };
+      const ran = await admitted.run;
       return {
         started: true,
         ...(ran.runs.length ? { status: triggerOutcome(ran.runs).status, runs: ran.runs } : {}),

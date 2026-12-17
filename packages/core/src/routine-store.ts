@@ -231,13 +231,18 @@ export interface RunRecord {
   status: RunStatus;
   digest: string;
   /** `chose`: a route step's picked label — set only on route steps, so the Dashboard can mark the
-   * decision without mistaking a free-text `VERDICT:` line for one. */
-  steps: { kind: StepKind; id?: string; cli?: CliName; round?: number; verdict?: string; chose?: string; ok: boolean; summary: string }[];
+   * decision without mistaking a free-text `VERDICT:` line for one.
+   * `reusedFrom`: a retry's reused step (#1499) — the `startedAt` of the run that produced it. */
+  steps: { kind: StepKind; id?: string; cli?: CliName; round?: number; verdict?: string; chose?: string; ok: boolean; summary: string; reusedFrom?: string }[];
   /** A route chose "quiet" (on every todo of a drain): the run is recorded but no sink gets it.
    * The deciding step's one-line reason. */
   quiet?: string;
   /** A route reached `done` (#980): the goal was met, so the sprout ended after delivering this run. */
   done?: true;
+  /** The user stopped it mid-run. */
+  stopped?: true;
+  /** `stepsHash(routine.steps)` at run start (#1499); absent on older records — never retried. */
+  stepsHash?: string;
 }
 
 export interface RoutineState {

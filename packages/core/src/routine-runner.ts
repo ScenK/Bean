@@ -15,6 +15,7 @@ import { dropRouteLine, gateVerdict, lastLine, parseVerdict, routeLabel, type St
 import { RETRO_SKILL, retroSession, type RetroDeps } from "./retro.js";
 import { isDoneEnd, isQuietEnd, stepGroups, stepLanes } from "./routine-graph.js";
 import { MAX_ANSWERS, answerReceipt, answerStepIndex, answersBlock, isAnswerStep } from "./sprout-answers.js";
+import { stepsHash, type RetrySeed } from "./retry-last.js";
 
 /** The mark on an answer a run handed back once without reaching its step (#1135). */
 const ANSWER_RETURNED = "returned: the run ended before it reached the answer step";
@@ -160,6 +161,9 @@ export interface StepResult {
   todoId?: string;
   /** Paths of images the step's agent generated; `output` ends with their `🖼 <path>` lines. */
   images?: string[];
+  /** A retry's reused step (#1499): the prior run's `startedAt`, and its record summary kept as it was. */
+  reusedFrom?: string;
+  summary?: string;
 }
 /** `stopped`: the user stopped it mid-run — status failed, a fixed digest, and no sink gets it.
  * `footer`: code-owned text already appended to `digest` (the retro proposal line), so a chat
@@ -194,6 +198,10 @@ const routeContract = (labels: string[]): string =>
   "A missing or unknown label picks none of them.";
 
 const commandOutput = (text: string, exitCode: number): string => `${text.trimEnd()}\n(exit ${exitCode})`.trimStart();
+/** A command attempt's saved output: stdout as it was, then the exit line. */
+const rawCommandOutput = (text: string, exitCode: number): string => (text ? `${text}\n(exit ${exitCode})` : `(exit ${exitCode})`);
+/** rawCommandOutput's stdout back, for an ok (exit 0) attempt. */
+const commandStdout = (saved: string): string => (saved === "(exit 0)" ? "" : saved.slice(0, -"\n(exit 0)".length));
 
 /** The newest FAIL output of the gate that fired, handed to its goto target as quoted data. */
 const feedbackBlock = (gate: string, output: string): string =>
@@ -288,8 +296,18 @@ async function stepSeeds(deps: RoutineRunnerDeps): Promise<string> {
 }
 
 /** A step report's SEEDS section (the `SEEDS` line up to the next blank line), or "". */
-const seedsSection = (output: string): string =>
-  dropRouteLine(output).match(/^[ \t]*SEEDS[ \t]*:?[ \t]*\n(?:.*\S.*(?:\n|$))+/m)?.[0].trim() ?? "";
+/** Linear line scan — no regex backtracking on untrusted step output (CodeQL js/polynomial-redos). */
+export function seedsSection(output: string): string {
+  const lines = dropRouteLine(output).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const head = lines[i]!.trim();
+    if (!head.startsWith("SEEDS") || !["", ":"].includes(head.slice("SEEDS".length).trim())) continue;
+    let end = i + 1;
+    while (end < lines.length && /\S/.test(lines[end]!)) end++;
+    if (end > i + 1) return lines.slice(i, end).join("\n").trim();
+  }
+  return "";
+}
 
 /** True when `digest` contains a `SEEDS` header line followed by at least one non-blank line.
  * Linear line scan — no regex backtracking on untrusted digest text (CodeQL js/polynomial-redos). */
@@ -464,6 +482,9 @@ async function runSteps(
   /** A plain run's answers (#1135): given to the first answer step this pass actually starts (a
    * route may skip earlier ones), and again on that step's later rounds; `at` records which. */
   answers?: { block: string; at?: number },
+  /** A retry (#1499): these earlier steps count as already committed — no attempts written, never
+   * re-run — and the pass starts after them. Plain sequences only (`retryLastEligible`). */
+  seed?: RetrySeed,
 ): Promise<PassOutcome> {
   const now = deps.now ?? (() => new Date());
   const steps = routine.steps;
@@ -597,6 +618,9 @@ async function runSteps(
     // A command's verdict is its exit code, never its output text.
     // A route's verdict is the label it chose; NO MATCH when none matched and there's no
     // `otherwise` (the walk stops there — the Dashboard names it as the stopping step).
+    // A command's attempt keeps its stdout untrimmed (only the exit line added), so a retry can hand
+    // it to the next command byte for byte; `output` is the trimmed display form.
+    const kept = exitCode !== undefined && said !== undefined ? rawCommandOutput(said, exitCode) : undefined;
     said ??= output;
     const chose = step.route && ok ? routeLabel(said, labels) : undefined;
     const verdict = step.route ? chose ?? (ok && step.route.otherwise === undefined ? NO_MATCH : undefined) : exitCode !== undefined ? (exitCode === 0 ? "PASS" : "FAIL")
@@ -621,11 +645,12 @@ async function runSteps(
         ...(ran.images?.length ? { images: ran.images } : {}),
       },
       attempt: {
-        runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok, output, startedAt,
+        runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok, output: kept ?? output, startedAt,
         finishedAt: now().toISOString(),
         ...(todo ? { todoId: todo.id } : {}), ...(step.id ? { stepId: step.id } : {}), ...(cli ? { cli } : {}),
         ...(model ? { model } : {}), ...(ran.sessionId ? { sessionId: ran.sessionId } : {}),
         ...(verdict ? { verdict } : {}), ...(skillHash ? { skillHash } : {}),
+        ...(ran.images?.length ? { images: ran.images } : {}),
       },
     };
   };
@@ -664,6 +689,19 @@ async function runSteps(
   };
 
   const stopped = (at: number): PassOutcome => ({ status: "failed", stoppedAt: at });
+
+  for (const r of seed?.steps ?? []) {
+    // Rebuilt as the full run committed it: a command's raw stdout is its output minus the exit line.
+    const said = r.kind === "command" ? commandStdout(r.output) : r.output;
+    const output = r.kind === "command" ? commandOutput(said, 0) : r.output;
+    results.push({
+      index: r.index, kind: r.kind, ok: true, output: r.images?.length ? appendBlock(output, imageBlock(r.images)) : output,
+      ...(r.stepId ? { stepId: r.stepId } : {}), ...(r.cli ? { cli: r.cli } : {}), ...(r.verdict ? { verdict: r.verdict } : {}),
+      ...(r.images?.length ? { images: r.images } : {}), reusedFrom: seed!.from, summary: r.summary,
+    });
+    lastRaw = said;
+    pc = r.index + 1;
+  }
 
   while (pc < steps.length) {
     const index = pc;
@@ -756,11 +794,12 @@ async function runSteps(
  * pending — a todo queued mid-drain is picked up; a failed step aborts that todo and moves to
  * the next. An empty queue is a successful no-op. `todo` (already claimed by the caller — a
  * maxParallel worker) runs just that one todo instead of draining. */
-export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo?: TodoItem): Promise<RoutineRunResult> {
+export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo?: TodoItem, retry?: RetrySeed): Promise<RoutineRunResult> {
   const now = deps.now ?? (() => new Date());
   const timeoutMs = deps.stepTimeoutMs ?? ROUTINE_STEP_TIMEOUT_MS;
   const id = (deps.newId ?? randomUUID)();
   const startedAt = now().toISOString();
+  const hash = stepsHash(routine.steps);
   const results: StepResult[] = [];
   let status: RunStatus = "ok";
   const worst = (next: RunStatus): void => { if (RANK[next] > RANK[status]) status = next; };
@@ -856,7 +895,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
         // Scheduler already skips empty queues; this is the race backstop (and covers runNow).
         const digest = `Sprout "${routine.name}" finished.\n\nNo pending todos.`;
         return {
-          record: { id, startedAt, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
+          record: { id, startedAt, finishedAt: now().toISOString(), status: "ok", digest, steps: [], stepsHash: hash },
           digest,
           results: [],
         };
@@ -870,13 +909,14 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     // The owner's answers to earlier posts (#1135): a bounded snapshot claimed at start, for the
     // first chat/delegate step only. One arriving mid-run stays pending for the next run.
     const take = deps.todos?.claimAnswers;
-    const claimed = answerStepIndex(routine) >= 0 && take && !deps.signal?.aborted ? await take(routine.name, MAX_ANSWERS) : [];
+    // A retry claims none: its answer step, if any, is a reused one.
+    const claimed = answerStepIndex(routine) >= 0 && take && !retry && !deps.signal?.aborted ? await take(routine.name, MAX_ANSWERS) : [];
     // A member's todo left from when this sprout was todo-driven never passes as an owner's answer.
     const answers = await refuseMemberAnswers(claimed);
     const given = answers.length ? { block: answersBlock(answers.map((a) => a.text)) } as { block: string; at?: number } : undefined;
     let outcome: PassOutcome;
     try {
-      outcome = await runSteps(routine, deps, timeoutMs, results, "", "", id, undefined, given);
+      outcome = await runSteps(routine, deps, timeoutMs, results, "", "", id, undefined, given, retry);
     } catch (err) {
       await settleAnswers(answers, { status: "failed" }, false);
       throw err;
@@ -891,13 +931,14 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const stepsOf = (): RunRecord["steps"] => results.map((r) => ({
     kind: r.kind, ...(r.stepId ? { id: r.stepId } : {}), ...(r.cli ? { cli: r.cli } : {}),
     ...(r.round ? { round: r.round } : {}), ...(r.verdict ? { verdict: r.verdict } : {}),
-    ...(r.chose ? { chose: r.chose } : {}), ok: r.ok, summary: r.output.slice(0, SUMMARY_CAP),
+    ...(r.chose ? { chose: r.chose } : {}), ok: r.ok, summary: r.summary ?? r.output.slice(0, SUMMARY_CAP),
+    ...(r.reusedFrom ? { reusedFrom: r.reusedFrom } : {}),
   }));
   if (stoppedAt !== undefined) {
     // A fixed line, not a model digest: nothing to summarize for a run the user cut short.
     const digest = `${STOPPED_BY_YOU} at ${stepLabel(routine.steps, stoppedAt)}`;
     return {
-      record: { id, startedAt, finishedAt: now().toISOString(), status: "failed", digest, steps: stepsOf() },
+      record: { id, startedAt, finishedAt: now().toISOString(), status: "failed", digest, steps: stepsOf(), stopped: true, stepsHash: hash },
       digest, results, stopped: true, ...(todoIds.length ? { todoIds } : {}),
     };
   }
@@ -911,7 +952,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     const digest = [...quietLines.map((q) => `${q.label}Checked · nothing new — ${q.reason}`), ...seeds].join("\n");
     const quiet = quietLines.length === 1 ? quietLines[0]!.reason : `${quietLines.length} todos, each nothing new`;
     return {
-      record: { id, startedAt, finishedAt: now().toISOString(), status, digest, steps: stepsOf(), quiet },
+      record: { id, startedAt, finishedAt: now().toISOString(), status, digest, steps: stepsOf(), quiet, stepsHash: hash },
       digest, results: [], ...(todoIds.length ? { todoIds } : {}),
     };
   }
@@ -941,6 +982,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     digest,
     steps: stepsOf(),
     ...(done ? { done: true as const } : {}),
+    stepsHash: hash,
   };
   // Only the todos the digest covers: a quiet todo's origin chat mustn't decide where it goes.
   const covered = todoIds.filter((t) => !quietTodos.has(t));

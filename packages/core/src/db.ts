@@ -586,6 +586,8 @@ export function openDb(file: string): DatabaseSync {
     ["chatops_chunks", "sprout", "TEXT"],
     // Who wrote a Home post (#1156): 'sprout' (sinks.home) or 'pulse' (Bean's own check-in).
     ["home_posts", "kind", "TEXT NOT NULL DEFAULT 'sprout'"],
+    // A step attempt's generated-image paths (#1499), a JSON array; NULL = none.
+    ["routine_step_attempts", "images", "TEXT"],
   ];
   if (columns.some(([t, c]) => missing(t, c))) {
     db.exec("BEGIN IMMEDIATE");

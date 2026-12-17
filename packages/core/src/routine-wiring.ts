@@ -16,7 +16,7 @@ import { createRoutineScheduler, type RoutineSchedulerDeps } from "./routine-sch
 import { makeRoutineSteps } from "./routine-steps.js";
 import { loadRoutines, loadRoutineStates, saveRoutine, saveRoutineStates, type RoutineWatch } from "./routine-store.js";
 import { loadLayeredSkills } from "./skill-library.js";
-import { pruneStepAttempts } from "./step-attempts.js";
+import { listStepAttempts, pruneStepAttempts } from "./step-attempts.js";
 import { addTodo, claimTodo, claimTodoById, dropPendingTodos, listTodos, recoverInterruptedTodos } from "./todo-store.js";
 import { pollWatch, type WatchItem } from "./watch.js";
 import { execWatchCommand, fetchText } from "./watch-io.js";
@@ -125,6 +125,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     },
     sinkProblems: host.sinkProblems,
     pruneAttempts: (r, keep) => pruneStepAttempts(db, r, keep),
+    stepAttempts: (runId) => listStepAttempts(db, runId),
     hasPendingTodos: async (r) => (await listTodos(db, r)).some((t) => t.status === "pending"),
     claimTodo: (r) => claimTodo(db, r),
     claimTodoById: (id) => claimTodoById(db, id),

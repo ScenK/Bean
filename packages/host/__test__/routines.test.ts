@@ -151,3 +151,24 @@ test("turning an ended watch back on with a later until goes through enableWatch
   await h.save({ ...open, enabled: true });
   expect(enableWatch).toHaveBeenLastCalledWith("w", false, null); // the end date cleared
 });
+
+test("routine state flags a newest failed run whose last step can be retried; retryLast passes its refusal through (#1499)", async () => {
+  const failed = { id: "run-1", startedAt: "a", finishedAt: "b", status: "failed" as const, digest: "d", steps: [] };
+  const retryLast = vi.fn(async () => ({ started: false, reason: "that run was stopped" }));
+  const canRetryLast = vi.fn((r: Routine) => r.name === "r");
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [routine, { ...routine, name: "other" }, { ...routine, name: "fine" }, { ...routine, name: "constructor" }],
+    saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({ r: { history: [failed] }, other: { history: [failed] }, fine: { history: [{ ...failed, status: "ok" as const }] } }),
+    isRunning: () => false, runningCount: () => 0, runNow: async () => ({ started: true }),
+    retryLast, canRetryLast,
+  });
+  const state = await h.state();
+  expect(state.r?.retryLast).toBe("run-1");
+  expect(state.other).not.toHaveProperty("retryLast");
+  expect(state.fine).not.toHaveProperty("retryLast");
+  expect(canRetryLast).toHaveBeenCalledTimes(2); // never for an ok newest run
+  expect(await h.retryLast("r", "run-1")).toEqual({ started: false, reason: "that run was stopped" });
+  expect(await h.retryLast("r", 7)).toMatchObject({ started: false });
+  expect(retryLast).toHaveBeenCalledOnce();
+});

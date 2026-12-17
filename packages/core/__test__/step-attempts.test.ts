@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { listStepAttempts, parseVerdict, pinStepAttempts, pruneStepAttempts, recordStepAttempt, STEP_OUTPUT_CAP, type StepAttempt } from "../src/step-attempts.js";
 
@@ -43,4 +44,20 @@ test("prune drops evicted/orphaned runs of that routine only, and keeps pinned r
   pinStepAttempts(file, "pinned", false);
   pruneStepAttempts(file, "r", ["kept"]);
   expect(listStepAttempts(file, "pinned")).toHaveLength(0);
+});
+
+test("image paths round-trip, and a bean.db from before the images column migrates on open", () => {
+  const file = tmpDb();
+  // The table as it shipped before #1499 — no `images` column.
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE routine_step_attempts (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, routine TEXT NOT NULL,
+    todo_id TEXT, step_id TEXT, step_index INTEGER NOT NULL, round INTEGER NOT NULL, kind TEXT NOT NULL, cli TEXT, model TEXT,
+    session_id TEXT, ok INTEGER NOT NULL, verdict TEXT, output TEXT NOT NULL, skill_hash TEXT, started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)`);
+  old.prepare(`INSERT INTO routine_step_attempts (run_id, routine, step_index, round, kind, ok, output, started_at, finished_at)
+    VALUES ('old', 'r', 0, 1, 'delegate', 1, 'out', 'a', 'b')`).run();
+  old.close();
+  recordStepAttempt(file, attempt("run-1", { images: ["/tmp/a.png", "/tmp/b.png"] }));
+  expect(listStepAttempts(file, "run-1")[0]!.images).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+  expect(listStepAttempts(file, "old")[0]).not.toHaveProperty("images");
 });

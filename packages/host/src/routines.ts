@@ -28,6 +28,8 @@ export interface RoutineStateView {
   seeded?: boolean;
   /** Ended (off, past its `until`), in core time (#983): `archived` = the panel's Archived section. */
   ended?: { archived: boolean; text: string };
+  /** The id of the newest run when its last step alone can be retried (#1499, `retryLastEligible`). */
+  retryLast?: string;
   /** Sinks that won't deliver (#1221: a retired owner-DM or Home sink, a DM or unknown destination,
    * notify with no desktop) — the sprout is listed under Needs fixing. Absent = none. */
   sinkProblems?: string[];
@@ -75,6 +77,10 @@ export interface RoutineHandlerDeps {
   runningCount: (name: string) => number;
   queueCounts?: (name: string) => Promise<{ pending: number; running: number }>;
   runNow: (name: string) => Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
+  /** Runs `runId` again from its last step (the scheduler's `retryLast`, which re-checks eligibility). */
+  retryLast?: (name: string, runId: string) => Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
+  /** Whether `run`'s last step can be retried now (`retryLastEligible` against its saved attempts). */
+  canRetryLast?: (routine: Routine, run: RunRecord) => boolean;
   /** Stops the sprout's live runs (the scheduler's `stopRuns`); only called for a running name. */
   stopRuns?: (name: string) => void;
   onRoutineDeleted?: (name: string) => Promise<void>;
@@ -181,7 +187,11 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         const s = states[r.name];
         const ended = endedView(r, s, now);
         const sinkProblems = (await deps.sinkProblems?.(r)) ?? [];
+        const newest = s?.history?.[0];
+        // Only a failed newest run is worth the attempts read.
+        const retryLast = newest?.id && newest.status === "failed" && deps.canRetryLast?.(r, newest) ? newest.id : undefined;
         out[r.name] = {
+          ...(retryLast ? { retryLast } : {}),
           ...(ended ? { ended } : {}),
           ...(sinkProblems.length > 0 ? { sinkProblems } : {}),
           lastRun: s?.lastRun, missed: s?.missed, history: s?.history ?? [],
@@ -198,6 +208,10 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       return out;
     },
     runNow: (name: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => deps.runNow(name),
+    retryLast: async (name: unknown, runId: unknown): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => {
+      if (typeof name !== "string" || typeof runId !== "string" || !runId) return { started: false, reason: "no such run" };
+      return deps.retryLast ? deps.retryLast(name, runId) : { started: false, reason: "retries aren't available here" };
+    },
     /** A renderer payload: anything but a running sprout's name is ignored. */
     stop: (name: unknown): void => {
       if (typeof name === "string" && deps.isRunning(name)) deps.stopRuns?.(name);

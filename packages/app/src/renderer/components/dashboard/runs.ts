@@ -30,6 +30,8 @@ export interface DashStep {
   round?: number;
   cli?: string;
   verdict?: string;
+  /** A retry reused this step (#1500): the `startedAt` of the run that produced it. */
+  reusedFrom?: string;
 }
 
 type RecordedStep = RunRecord["steps"][number];
@@ -51,6 +53,7 @@ export function parseStep(step: { kind: StepKind; ok: boolean; summary: string }
     ...(step.summary.length >= SUMMARY_CAP ? { cut: true as const } : {}),
     ...(step.id ? { id: step.id } : {}), ...(step.round ? { round: step.round } : {}),
     ...(step.cli ? { cli: step.cli } : {}), ...(step.verdict ? { verdict: step.verdict } : {}),
+    ...(step.reusedFrom ? { reusedFrom: step.reusedFrom } : {}),
   };
   const m = TODO_LABEL.exec(step.summary);
   if (m) return { index, kind: step.kind, ok: step.ok, summary: step.summary.slice(m[0].length), todo: m[1], ...extra };

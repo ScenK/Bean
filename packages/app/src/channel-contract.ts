@@ -247,6 +247,8 @@ export const CHANNEL_CONTRACT = {
   routinesSave: core(routine),
   routinesDelete: core(str),
   routinesRunNow: core(str),
+  // Local core only (#1499): sprout writes stay out of REMOTE_OPS.
+  routinesRetryLast: core(str, str),
   routineStop: core(str),
   routinesState: core(),
   routinesAttempts: core(str),
