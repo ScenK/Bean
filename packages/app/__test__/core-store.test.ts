@@ -60,14 +60,15 @@ describe("remote core entries", () => {
     expect(args).toContain("BatchMode=yes");
     expect(args).toContain("StrictHostKeyChecking=yes");
     expect(args.slice(args.indexOf("--"))).toEqual(["--", "me@box", "docker", "exec", "-i", "bean", "bean-core", "attach"]);
-    expect(sshArgs({ host: "box" }).slice(-3)).toEqual(["box", "bean-core", "attach"]);
+    // Native: the wrapper by full path — macOS ssh commands get no /usr/local/bin on PATH.
+    expect(sshArgs({ host: "box" }).slice(-3)).toEqual(["box", "/usr/local/bin/bean-core", "attach"]);
   });
 });
 
 describe("coreCli (#838)", () => {
   it("runs bean-core on the core's machine, or in its container", () => {
-    expect(coreCli({ host: "me@box" })).toBe("ssh me@box");
-    expect(coreCli({ host: "me@box", container: "bean" })).toBe("ssh me@box docker exec -i bean");
+    expect(coreCli({ host: "me@box" })).toBe("ssh me@box /usr/local/bin/bean-core");
+    expect(coreCli({ host: "me@box", container: "bean" })).toBe("ssh me@box docker exec -i bean bean-core");
   });
 });
 
