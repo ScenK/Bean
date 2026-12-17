@@ -187,7 +187,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         const s = states[r.name];
         const ended = endedView(r, s, now);
         const sinkProblems = (await deps.sinkProblems?.(r)) ?? [];
-        const newest = s?.history[0];
+        const newest = s?.history?.[0];
         // Only a failed newest run is worth the attempts read.
         const retryLast = newest?.id && newest.status === "failed" && deps.canRetryLast?.(r, newest) ? newest.id : undefined;
         out[r.name] = {

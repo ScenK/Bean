@@ -198,6 +198,10 @@ const routeContract = (labels: string[]): string =>
   "A missing or unknown label picks none of them.";
 
 const commandOutput = (text: string, exitCode: number): string => `${text.trimEnd()}\n(exit ${exitCode})`.trimStart();
+/** A command attempt's saved output: stdout as it was, then the exit line. */
+const rawCommandOutput = (text: string, exitCode: number): string => (text ? `${text}\n(exit ${exitCode})` : `(exit ${exitCode})`);
+/** rawCommandOutput's stdout back, for an ok (exit 0) attempt. */
+const commandStdout = (saved: string): string => (saved === "(exit 0)" ? "" : saved.slice(0, -"\n(exit 0)".length));
 
 /** The newest FAIL output of the gate that fired, handed to its goto target as quoted data. */
 const feedbackBlock = (gate: string, output: string): string =>
@@ -604,6 +608,9 @@ async function runSteps(
     // A command's verdict is its exit code, never its output text.
     // A route's verdict is the label it chose; NO MATCH when none matched and there's no
     // `otherwise` (the walk stops there — the Dashboard names it as the stopping step).
+    // A command's attempt keeps its stdout untrimmed (only the exit line added), so a retry can hand
+    // it to the next command byte for byte; `output` is the trimmed display form.
+    const kept = exitCode !== undefined && said !== undefined ? rawCommandOutput(said, exitCode) : undefined;
     said ??= output;
     const chose = step.route && ok ? routeLabel(said, labels) : undefined;
     const verdict = step.route ? chose ?? (ok && step.route.otherwise === undefined ? NO_MATCH : undefined) : exitCode !== undefined ? (exitCode === 0 ? "PASS" : "FAIL")
@@ -628,7 +635,7 @@ async function runSteps(
         ...(ran.images?.length ? { images: ran.images } : {}),
       },
       attempt: {
-        runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok, output, startedAt,
+        runId, routine: routine.name, stepIndex: index, round, kind: step.kind, ok, output: kept ?? output, startedAt,
         finishedAt: now().toISOString(),
         ...(todo ? { todoId: todo.id } : {}), ...(step.id ? { stepId: step.id } : {}), ...(cli ? { cli } : {}),
         ...(model ? { model } : {}), ...(ran.sessionId ? { sessionId: ran.sessionId } : {}),
@@ -675,9 +682,10 @@ async function runSteps(
 
   for (const r of seed?.steps ?? []) {
     // Rebuilt as the full run committed it: a command's raw stdout is its output minus the exit line.
-    const said = r.kind === "command" ? r.output.replace(/\n?\(exit 0\)$/, "") : r.output;
+    const said = r.kind === "command" ? commandStdout(r.output) : r.output;
+    const output = r.kind === "command" ? commandOutput(said, 0) : r.output;
     results.push({
-      index: r.index, kind: r.kind, ok: true, output: r.images?.length ? appendBlock(r.output, imageBlock(r.images)) : r.output,
+      index: r.index, kind: r.kind, ok: true, output: r.images?.length ? appendBlock(output, imageBlock(r.images)) : output,
       ...(r.stepId ? { stepId: r.stepId } : {}), ...(r.cli ? { cli: r.cli } : {}), ...(r.verdict ? { verdict: r.verdict } : {}),
       ...(r.images?.length ? { images: r.images } : {}), reusedFrom: seed!.from, summary: r.summary,
     });

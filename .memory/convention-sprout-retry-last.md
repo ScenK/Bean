@@ -6,7 +6,7 @@ sequence qualifies (no gate/route/next/alongside, not todo-driven, last step doe
 sprout's **newest** run, only when its last step alone failed, it wasn't stopped (`RunRecord.stopped`), its
 `stepsHash` equals the current steps' hash (older records have none — never eligible), and every earlier step
 has an ok attempt. A command last step also needs the previous saved output under `STEP_OUTPUT_CAP`
-(it reads it uncapped, and the saved copy is the tail).
+(it reads it uncapped, and the saved copy is the tail). A command attempt saves its stdout untrimmed + `\n(exit N)` (`rawCommandOutput`) so the retry hands the next command the same bytes; attempts carrying a `todoId` are refused.
 
 The retry is a normal run (new id, usual sinks); reused steps keep their record summary, carry
 `reusedFrom: <prior startedAt>`, and write **no** attempts — so a retry that fails again is not itself

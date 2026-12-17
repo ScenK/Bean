@@ -157,7 +157,7 @@ test("routine state flags a newest failed run whose last step can be retried; re
   const retryLast = vi.fn(async () => ({ started: false, reason: "that run was stopped" }));
   const canRetryLast = vi.fn((r: Routine) => r.name === "r");
   const h = buildRoutineHandlers({
-    loadRoutines: async () => [routine, { ...routine, name: "other" }, { ...routine, name: "fine" }],
+    loadRoutines: async () => [routine, { ...routine, name: "other" }, { ...routine, name: "fine" }, { ...routine, name: "constructor" }],
     saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
     loadStates: async () => ({ r: { history: [failed] }, other: { history: [failed] }, fine: { history: [{ ...failed, status: "ok" as const }] } }),
     isRunning: () => false, runningCount: () => 0, runNow: async () => ({ started: true }),

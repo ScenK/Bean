@@ -41,6 +41,8 @@ export function retryLastEligible(
   for (let i = 0; i < n - 1; i++) {
     const a = attempts.find((x) => x.stepIndex === i && x.ok);
     if (!a) return no(`step ${i + 1}'s saved result is gone`);
+    // A todo run's step had the task folded in; a plain retry can't give it back.
+    if (a.todoId !== undefined) return no("that run worked on a queued task");
     const step = steps[i]!;
     reused.push({
       index: i, kind: step.kind, output: a.output, summary: run.steps[i]!.summary,

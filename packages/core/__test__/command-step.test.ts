@@ -89,7 +89,7 @@ describe("command steps in a run", () => {
     expect(memoriesLoaded).toBe(false);
     expect(res.record.status).toBe("ok");
     expect(res.record.steps[0]).toMatchObject({ kind: "command", id: "test", verdict: "PASS", ok: true });
-    expect(attempts[0]).toMatchObject({ kind: "command", verdict: "PASS", ok: true, output: "all green\n(exit 0)" });
+    expect(attempts[0]).toMatchObject({ kind: "command", verdict: "PASS", ok: true, output: "all green\n\n(exit 0)" }); // stdout kept untrimmed (#1499)
     expect(attempts[0]?.model).toBeUndefined();
   });
 

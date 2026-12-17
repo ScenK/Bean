@@ -47,6 +47,7 @@ describe("retryLastEligible", () => {
     ["a last step that continues", () => { const s = three.map((x, i) => (i === 2 ? { ...x, continues: "fetch" } : x)); return [routine(s), record(s), attempts(3)]; }],
     ["a changed steps hash", () => [routine(three.map((x, i) => (i === 2 ? { ...x, instruction: "post it" } : x))), record(three), attempts(3)]],
     ["a record without a hash", () => { const { stepsHash: _, ...r } = record(three); return [routine(three), r, attempts(3)]; }],
+    ["a todo run (attempts carry a todo id)", () => [routine(three), record(three), attempts(3).map((a) => ({ ...a, todoId: "t1" }))]],
     ["a missing earlier attempt", () => [routine(three), record(three), attempts(3).filter((a) => a.stepIndex !== 1)]],
     ["a command last step whose prior saved output hit the cap", () => {
       const s: RoutineStep[] = [three[0]!, three[1]!, { kind: "command", command: "echo hi" }];
@@ -104,7 +105,7 @@ describe("a seeded retry run", () => {
     expect(retry.digest).toContain("🖼 /tmp/chart.png");
   });
 
-  it("hands a command last step the previous step's raw output", async () => {
+  it("hands a command last step the previous step's raw output, whitespace and all", async () => {
     const priors: (string | undefined)[] = [];
     const steps: RoutineStep[] = [{ kind: "command", command: "a" }, { kind: "command", command: "b" }, { kind: "command", command: "c" }];
     const recorded: StepAttempt[] = [];
@@ -114,16 +115,18 @@ describe("a seeded retry run", () => {
       delegate: async () => "", recordAttempt: (a) => recorded.push(a),
       command: async (req) => {
         priors.push(req.priorOutput);
-        return req.command === "c" ? { exitCode: fail ? 1 : 0, output: "c out" } : { exitCode: 0, output: `${req.command} out` };
+        return req.command === "c" ? { exitCode: fail ? 1 : 0, output: "c out" } : { exitCode: 0, output: `  ${req.command} out\nline2\n` };
       },
     };
     const first = await runRoutine(routine(steps), deps);
+    const fullRun = priors.at(-1);
     const check = retryLastEligible(routine(steps), first.record, recorded);
     if (!check.ok) throw new Error(check.reason);
     priors.length = 0;
     fail = false;
     await runRoutine(routine(steps), deps, undefined, check.seed);
-    expect(priors).toEqual(["b out"]);
+    expect(priors).toEqual(["  b out\nline2\n"]);
+    expect(priors[0]).toBe(fullRun);
   });
 });
 
@@ -144,6 +147,14 @@ describe("scheduler retryLast", () => {
     expect(await sched.retryLast("r", "run-1")).toMatchObject({ started: true, status: "ok" });
     const call = runRoutineFn.mock.calls[0] as unknown as Parameters<RoutineSchedulerDeps["runRoutine"]>;
     expect(call[4]?.steps.map((s) => s.index)).toEqual([0, 1]);
+  });
+
+  it("refuses a sprout with no history, even one named like an Object member", async () => {
+    const sched = createRoutineScheduler({
+      loadRoutines: async () => [{ ...r, name: "constructor" }], loadStates: async () => ({}), saveStates: async () => {},
+      runRoutine: vi.fn(), deliverDigest: async () => {}, stepAttempts: () => [],
+    });
+    expect(await sched.retryLast("constructor", "run-1")).toMatchObject({ started: false });
   });
 
   it("refuses an ineligible or older run with a reason and starts nothing", async () => {

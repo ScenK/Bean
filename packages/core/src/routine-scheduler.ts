@@ -754,7 +754,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const admitted = await withSprout(name, async () => {
         const routine = await find(name);
         if (!routine) return { reason: noSuch(name) };
-        const newest = (await deps.loadStates())[name]?.history[0];
+        const newest = (await deps.loadStates())[name]?.history?.[0];
         if (!newest?.id || newest.id !== runId) return { reason: "only the sprout's latest run can retry its last step" };
         if (!deps.stepAttempts) return { reason: "retries aren't available here" };
         const check = retryLastEligible(routine, newest, deps.stepAttempts(runId));
