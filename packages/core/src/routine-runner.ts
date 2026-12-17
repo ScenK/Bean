@@ -296,8 +296,18 @@ async function stepSeeds(deps: RoutineRunnerDeps): Promise<string> {
 }
 
 /** A step report's SEEDS section (the `SEEDS` line up to the next blank line), or "". */
-const seedsSection = (output: string): string =>
-  dropRouteLine(output).match(/^[ \t]*SEEDS[ \t]*:?[ \t]*\n(?:.*\S.*(?:\n|$))+/m)?.[0].trim() ?? "";
+/** Linear line scan — no regex backtracking on untrusted step output (CodeQL js/polynomial-redos). */
+export function seedsSection(output: string): string {
+  const lines = dropRouteLine(output).split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const head = lines[i]!.trim();
+    if (!head.startsWith("SEEDS") || !["", ":"].includes(head.slice("SEEDS".length).trim())) continue;
+    let end = i + 1;
+    while (end < lines.length && /\S/.test(lines[end]!)) end++;
+    if (end > i + 1) return lines.slice(i, end).join("\n").trim();
+  }
+  return "";
+}
 
 /** True when `digest` contains a `SEEDS` header line followed by at least one non-blank line.
  * Linear line scan — no regex backtracking on untrusted digest text (CodeQL js/polynomial-redos). */
