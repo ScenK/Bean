@@ -70,10 +70,19 @@ export function addCore(choice: CoreChoice, core: Omit<RemoteCore, "id">): { cho
   return { choice: { ...choice, cores: [...choice.cores, added] }, core: added };
 }
 
+/** Where install.sh writes the native wrapper (macOS and Linux). Called by its full path: a
+ * non-interactive ssh command on macOS gets PATH=/usr/bin:/bin:/usr/sbin:/sbin, without /usr/local/bin.
+ * In a container `bean-core` resolves on the image's own PATH. */
+export const REMOTE_BEAN_CORE = "/usr/local/bin/bean-core";
+
+/** The remote command that runs `bean-core`: the native wrapper, or `bean-core` in the container. */
+const beanCoreCommand = (core: Pick<RemoteCore, "container">): string[] =>
+  core.container ? ["docker", "exec", "-i", core.container, "bean-core"] : [REMOTE_BEAN_CORE];
+
 /** The ssh argv for a core: fixed (no shell on this side), key auth only, host keys checked. `sub` is the
  * `bean-core` subcommand (fixed strings only — the remote shell joins it). */
 export function sshArgs(core: Pick<RemoteCore, "host" | "container">, sub = "attach"): string[] {
-  const remote = core.container ? ["docker", "exec", "-i", core.container, "bean-core", sub] : ["bean-core", sub];
+  const remote = [...beanCoreCommand(core), sub];
   return [
     "-T",
     "-o", "BatchMode=yes",
@@ -85,10 +94,10 @@ export function sshArgs(core: Pick<RemoteCore, "host" | "container">, sub = "att
   ];
 }
 
-/** How a person runs a `bean-core` subcommand on the core's machine from a terminal here (#838):
- * `ssh me@box`, or into its container. */
+/** How a person runs `bean-core` on the core's machine from a terminal here (#838): append the
+ * subcommand (`<cli> update --yes`). */
 export const coreCli = (core: Pick<RemoteCore, "host" | "container">): string =>
-  `ssh ${core.host}${core.container ? ` docker exec -i ${core.container}` : ""}`;
+  ["ssh", core.host, ...beanCoreCommand(core)].join(" ");
 
 /** The one-time command to run in a terminal when ssh can't attach unattended: it asks to accept the
  * host key and installs this machine's SSH key on the core host. Windows' OpenSSH has no ssh-copy-id,

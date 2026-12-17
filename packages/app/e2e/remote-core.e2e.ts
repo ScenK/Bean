@@ -249,7 +249,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     // Fixed argv: key auth only, host keys checked, the host after `--`.
     const argv = JSON.parse(spawns[0]!) as string[];
     expect(argv).toEqual(expect.arrayContaining(["BatchMode=yes", "StrictHostKeyChecking=yes"]));
-    expect(argv.slice(argv.indexOf("--"))).toEqual(["--", "me@box", "bean-core", "attach"]);
+    expect(argv.slice(argv.indexOf("--"))).toEqual(["--", "me@box", "/usr/local/bin/bean-core", "attach"]);
     expect(errors).toEqual([]);
     expect(existsSync(join(homeDir, ".bean"))).toBe(false);
   } finally {
@@ -495,7 +495,7 @@ test("remote core: update the core from About", async () => {
       await about.clock.fastForward(2 * 60_000 + 1_000);
       await expect(section).toContainText("Core didn't come back after updating.", { timeout: 500 });
     }).toPass({ timeout: 10_000 });
-    await expect(section.locator(".bean-cores-command")).toHaveText("ssh me@box bean-core rollback");
+    await expect(section.locator(".bean-cores-command")).toHaveText("ssh me@box /usr/local/bin/bean-core rollback");
   } finally {
     await app.close().catch(() => {});
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));

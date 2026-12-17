@@ -97,8 +97,8 @@ export async function makeBeanHome(options: BeanHomeOptions = {}): Promise<BeanH
           { kind: "chat", ok: false, summary: "dependency scan could not reach the registry" },
         ],
   });
-  // lastRun is now, not the seeded runs' January: an older one is a slot missed while Bean was
-  // closed, and that posts a Home message (#1469) into every spec that expects an empty Home.
+  // lastRun is now, not the seeded runs' January dates: a cron slot since lastRun counts as missed
+  // while Bean was closed, and boot would post a "missed" Home message into every test (#1469).
   const lastRun = new Date().toISOString();
   await writeFile(
     join(routinesPath, ".state.json"),
