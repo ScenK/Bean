@@ -77,8 +77,10 @@ export const stepFullOutput = (step: DashStep, stepCount: number, attempts: read
 export const stepText = (step: DashStep, stepCount: number, attempts: readonly StepAttemptView[] | undefined): string =>
   stepFullOutput(step, stepCount, attempts) ?? (step.cut ? `${step.summary}…` : step.summary);
 
-/** A gated step can finish `ok` with a FAIL verdict (the gate routed it) — that's not a pass. */
-export const stepPassed = (step: { ok: boolean; verdict?: string }): boolean => step.ok && step.verdict !== "FAIL";
+/** A gated step can finish `ok` with a FAIL verdict (the gate routed it), and a route that stopped
+ * the run `ok` with NO MATCH — neither is a pass. */
+export const stepPassed = (step: { ok: boolean; verdict?: string }): boolean =>
+  step.ok && step.verdict !== "FAIL" && step.verdict !== "NO MATCH";
 
 /** Name of an executed step: its id, plus the round when it ran more than once. */
 export const pathName = (step: { kind: StepKind; id?: string; round?: number }): string =>
