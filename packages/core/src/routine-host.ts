@@ -13,6 +13,7 @@ import { enqueueOutbox } from "./outbox.js";
 import { saveNote } from "./note-store.js";
 import { listSkillProposals, RETRO_SKILL, saveSkillProposals, withProposalFooter } from "./retro.js";
 import { recordStepAttempt } from "./step-attempts.js";
+import type { RetrySeed } from "./retry-last.js";
 import { sproutHistory } from "./sprout-read-tools.js";
 import { claimAnswers, claimTodo, listTodos, releaseTodo, updateTodoStatus, type TodoItem, type TodoStatus } from "./todo-store.js";
 import {
@@ -81,7 +82,7 @@ export interface RoutineHostDeps {
 export interface RoutineHost {
   /** `todo` (already claimed): run just that todo, as its own bubble/record/digest. `signal` =
    * the run's Stop (see RoutineRunnerDeps.signal). */
-  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>) => Promise<RoutineRunResult>;
+  runOneRoutine: (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed) => Promise<RoutineRunResult>;
   /** Resolves with the chat sinks' body when `brief` is set (computed even with no chat sink). */
   deliverDigest: (routine: Routine, result: RoutineRunResult, brief?: boolean, origin?: RunOrigin) => Promise<string | undefined>;
   /** Sinks that won't be delivered (sinkPolicyProblems: unknown/wrong-platform/DM destination, a
@@ -130,7 +131,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
     },
   };
 
-  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>): Promise<RoutineRunResult> => {
+  const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed): Promise<RoutineRunResult> => {
     const id = todo ? `routine:${routine.name}:${todo.id}` : `routine:${routine.name}`;
     const steps = routine.steps.map((st) => {
       const text = st.kind === "command" ? st.command : st.instruction;
@@ -204,7 +205,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
           release: (id, note) => releaseTodo(dbFile(dir), id, note),
         },
         ...(signal ? { signal } : {}),
-      }, todo);
+      }, todo, retry);
       // Before the scheduler saves the record and delivers it to sinks.
       if (routine.steps.some((st) => st.kind === "chat" && st.skill === RETRO_SKILL)) {
         result = withProposalFooter(result, listSkillProposals(dbFile(dir)).length);

@@ -40,6 +40,7 @@ describe("service contract (#807)", () => {
     const reads = ["routinesList", "routinesState", "routinesBuilds"];
     expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op))).toEqual(["chatSproutRun", "chatTodoDispatch", ...reads]);
     for (const key of Object.keys(IPC).filter((k) => k.startsWith("routines") && !reads.includes(k))) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(false);
+    expect(Object.hasOwn(REMOTE_OPS, "routinesRetryLast")).toBe(false); // retry from the last step is local-only (#1499)
   });
 
   it("Seeds reach a remote shell (#1235) and the dial only takes its four levels", () => {

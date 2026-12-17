@@ -189,6 +189,7 @@ declare global {
       routinesState(): Promise<Record<string, RoutineStateView>>;
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
       routinesRunNow(name: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
+      routinesRetryLast(name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
       routineStop(name: string): Promise<void>;
       routinesCheckNow(name: string): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;
