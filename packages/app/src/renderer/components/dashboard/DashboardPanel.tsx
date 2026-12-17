@@ -16,6 +16,7 @@ import type { RoutineStateView, StepAttemptView } from "@bean/host";
 import type { DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
+import { useCapabilities } from "../../shared/capabilities.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
 
 // Renderer-only view prefs (see .memory/convention-renderer-view-prefs-in-localstorage.md):
@@ -44,6 +45,12 @@ const pad2 = (n: number): string => String(n).padStart(2, "0");
 const clock = (iso: string): string => {
   const d = new Date(iso);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+// A time, with its date when it isn't today.
+const whenText = (iso: string, now: Date): string => {
+  const d = new Date(iso);
+  return d.toDateString() === now.toDateString()
+    ? clock(iso) : `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${clock(iso)}`;
 };
 
 // `date` is a local `YYYY-MM-DD` out of groupRuns; the Date(y, m, d) form keeps it local
@@ -92,6 +99,8 @@ function nextRunText(routine: Routine | undefined, state: RoutineStateView | und
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
 export function DashboardPanel() {
   const beanName = usePersonaName();
+  // Retry last step is a local-core channel (#1500): a remote shell never offers it.
+  const localCore = useCapabilities().host === undefined;
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.dashboard.listFolded");
   const [states, setStates] = useState<Record<string, RoutineStateView>>({});
@@ -283,13 +292,16 @@ export function DashboardPanel() {
     navigator.clipboard.writeText(command).then(() => setCopied(command), () => {});
   };
 
-  const rerun = async (at: string): Promise<void> => {
+  // `recordId` set = retry that failed run from its last step (#1500); the core re-checks it.
+  const rerun = async (at: string, recordId?: string): Promise<void> => {
     if (!bucket) return;
     setRerunning(true);
     setNotice("");
     setNoticeAt(at);
     try {
-      const { started, reason } = await window.bean.routinesRunNow(bucket.routine);
+      const { started, reason } = recordId
+        ? await window.bean.routinesRetryLast(bucket.routine, recordId)
+        : await window.bean.routinesRunNow(bucket.routine);
       setNotice(started ? "" : (reason ?? "couldn't start the run"));
       await refresh();
     } finally {
@@ -495,6 +507,7 @@ export function DashboardPanel() {
                       <span class="bean-dash-meta">
                         {s.id ? pathName(s) : stepLabel(s)} · {s.kind}{s.cli ? ` · ${s.cli}` : ""}
                         {s.verdict ? ` · ${stepPassed(s) ? "✓" : "✗"} ${s.verdict}` : ""}
+                        {s.reusedFrom ? ` · Reused from ${whenText(s.reusedFrom, now)}` : ""}
                       </span>
                       <span class="bean-dash-resolved-out">
                         {stepText(s, run.steps.length, loaded)}
@@ -507,8 +520,11 @@ export function DashboardPanel() {
           ))]
         : []),
 
-      ...needs.map((s, i) =>
-        spineRow(`${run.id}-need-${s.index}`, stepLabel(s), "call", (
+      ...needs.map((s, i) => {
+        // The core flags the newest run whose last step alone failed (`retryLast` = its record id).
+        const retryLast = localCore && s.todo === undefined && run.recordId !== undefined
+          && states[run.routine]?.retryLast === run.recordId;
+        return spineRow(`${run.id}-need-${s.index}`, stepLabel(s), "call", (
           <div class="bean-dash-card">
             <div class="bean-dash-card-tags">
               <span class="bean-dash-tag">NEEDS YOU · {firstNeed + i + 1} OF {needsTotal}</span>
@@ -518,19 +534,30 @@ export function DashboardPanel() {
             <div class="bean-dash-card-text bean-dash-resolved-out">{stepText(s, run.steps.length, loaded)}</div>
             <div class="bean-dash-card-actions">
               <button type="button" class="bean-btn" onClick={() => askBean(run, s)}>Ask {beanName}</button>
+              {retryLast ? (
+                <button
+                  type="button"
+                  class="bean-btn bean-btn--ghost"
+                  disabled={rerunning}
+                  onClick={() => void rerun(`${run.id}-need-${s.index}`, run.recordId)}
+                >
+                  {rerunning ? "Starting…" : "Retry last step"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 class="bean-btn bean-btn--ghost"
                 disabled={rerunning}
                 onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
               >
-                {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run sprout again"}
+                {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
               </button>
               {notice && noticeAt === `${run.id}-need-${s.index}` ? <span class="bean-dash-notice">{notice}</span> : null}
             </div>
+            {retryLast ? <div class="bean-dash-meta">The last step may already have done some of its work.</div> : null}
           </div>
-        )),
-      ),
+        ));
+      }),
 
       ...(run.recordId
         ? [spineRow(`${run.id}-steps`, "", "plain", (
