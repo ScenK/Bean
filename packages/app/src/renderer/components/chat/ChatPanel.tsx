@@ -19,11 +19,11 @@ import { effortLabel } from "@bean/core/models";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, hasPending, userTargets, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote } from "./quote.js";
 import {
-  HANDOFF_ITEMS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
+  HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
 } from "./agent-mode.js";
 import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { mentionInsert, mentionMenu, mentionToken, resolveMention, routeOf, type MentionEntry } from "./mentions.js";
+import { mentionInsert, mentionMenu, mentionTokenAnywhere, routeOf, type MentionEntry } from "./mentions.js";
 import { SECTION_TITLES, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
@@ -170,6 +170,7 @@ export function ChatPanel({
   onDelegateRunAgain,
   retryRowId,
   onRetryTurn,
+  onRetryDelivery,
   onContinueLive,
   onSaveToNotes,
   onUnlink,
@@ -308,6 +309,8 @@ export function ChatPanel({
   /** The failed turn's error row offering Try again / Edit & resend (#1422), if any. */
   retryRowId?: string;
   onRetryTurn: (id: string) => void;
+  /** A fan-out leg's Retry (#1512): resend that row to that agent (status row id). */
+  onRetryDelivery: (id: string) => void;
   onContinueLive: (id: string) => void;
   onSaveToNotes: () => void;
   onUnlink: () => void;
@@ -449,12 +452,12 @@ export function ChatPanel({
   const [slashIndex, setSlashIndex] = useState(0);
   // A habitual `/claude` (#1453): the hint shows while it's typed, and the draft stays.
   const [legacyHint, setLegacyHint] = useState<AgentId | undefined>(undefined);
-  // Hidden while Bean answers, like the chip — switching mid-turn isn't allowed.
-  const mentioning = slashText.startsWith("@");
+  // The `/` menu hides while Bean answers; the `@` menu doesn't — a message to agents goes at once (#1512).
+  const mentioning = /^[@＠]/.test(slashText);
   const menu = slashText && !busy && !mentioning
     ? slashMenu(slashText, mode, { skills, delegate: { projects, clis, models: runModels, delegateCli, lastUsedModels } })
     : undefined;
-  const agentMenu = mentioning && !busy ? mentionMenu(slashText, liveAgents, agentStates) : undefined;
+  const agentMenu = mentioning ? mentionMenu(slashText, liveAgents, agentStates) : undefined;
   const pickable: Array<SlashEntry | MentionEntry> = menu ?? agentMenu ?? [];
   const activeEntry = pickable.length ? pickable[((slashIndex % pickable.length) + pickable.length) % pickable.length] : undefined;
   // Esc Esc stops the running turn: the first press arms (and still reaches an overlay's Escape),
@@ -471,13 +474,18 @@ export function ChatPanel({
   // The agent Esc Esc would stop is named — it may not be the one you're addressing.
   const agentEscHint = (agent: LiveCli) =>
     escArmed && stopTarget?.agent === agent ? <span class="bean-agent-banner-hint">Esc again to stop {AGENT_NAMES[agent]}</span> : null;
-  const menuToken = (el: HTMLTextAreaElement): string => slashToken(el.value, el.selectionStart) || mentionToken(el.value, el.selectionStart);
+  const menuToken = (el: HTMLTextAreaElement): string => slashToken(el.value, el.selectionStart) || mentionTokenAnywhere(el.value, el.selectionStart);
   useEffect(() => () => clearTimeout(escTimer.current), []);
   // The draft as typed, for the destination strip: who it reaches if sent now — routeOf, the send's own routing.
   const [draft, setDraft] = useState("");
   const route = routeOf(draft, mode);
-  // Only an enabled agent: a disabled one is refused at send (held), so the strip never names it.
-  const routeAgent = route && isLiveAgent(route.to) && clis.includes(route.to) ? route.to : undefined;
+  // Only enabled agents: a draft naming Bean beside them or a disabled one is refused at send (held),
+  // so the strip never names it.
+  const routeAgents = route.to.every((a) => isLiveAgent(a) && clis.includes(a)) ? route.to.filter(isLiveAgent) : [];
+  const routeAgent = routeAgents[0];
+  // Reaches only live agents with a message (and no /skill): it goes even while Bean answers (#1512).
+  const liveOnly = (r: ReturnType<typeof routeOf>): boolean =>
+    !r.bare && r.to.every(isLiveAgent) && !resolveSlash(r.ask, r.to[0]!, { skills });
   const pickerId = `bean-projects-${mountId}`;
   const onComposerInput = (el: HTMLTextAreaElement): void => {
     setDraft(el.value);
@@ -747,7 +755,8 @@ export function ChatPanel({
     if (!el || offline || imageReadsInFlight > 0) return;
     // While Bean answers (#1435): a message queues; a command (or agent mode's case, Bean busy beside
     // a live session) keeps the draft and its images — return before clearing.
-    if (busy && !canQueue) return;
+    const sending = routeOf(el.value, mode);
+    if (busy && !canQueue && !liveOnly(sending)) return;
     // An `@name` the menu is completing, glued to the text after it (`@claude` typed in front of a draft):
     // Enter and Send both complete it — a space goes in — and send nothing.
     if (agentMenu?.length && activeEntry && "agent" in activeEntry && menuToken(el) === slashText && !/^(\s|$)/.test(el.value.slice(el.selectionStart))) {
@@ -758,17 +767,16 @@ export function ChatPanel({
     const legacy = legacyAgentSlash(el.value, mode, { skills });
     setLegacyHint(legacy);
     if (legacy) return;
-    const mention = resolveMention(el.value);
-    if (mention?.kind === "error") { setImageError(mention.error); return; }
     // `@agent /skill` runs a composed prompt; Bean's image chips can't ride it — keep the draft and chips.
-    if (mention?.kind === "agent" && isLiveAgent(mention.agent) && pendingImages.length > 0 && resolveSlash(mention.rest, mention.agent, { skills })) {
-      setImageError(`Send @${mention.agent} /skill without images — attach them in the next message.`);
+    const one = sending.mentioned && sending.to.length === 1 ? sending.to[0]! : undefined;
+    if (one && isLiveAgent(one) && pendingImages.length > 0 && resolveSlash(sending.ask, one, { skills })) {
+      setImageError(`Send @${one} /skill without images — attach them in the next message.`);
       return;
     }
-    if (busy && (mention || resolveSlash(el.value, mode, { skills }))) { setBusyHintFor(stopTarget?.key ?? ""); return; }
+    // While Bean answers only a message to agents goes; a switch or a /skill waits.
+    if (busy && !liveOnly(sending) && (sending.mentioned || resolveSlash(el.value, mode, { skills }))) { setBusyHintFor(stopTarget?.key ?? ""); return; }
     // An agent's image labels mean nothing to Bean: refuse a Bean-bound send that holds them.
-    const slashTo = mention?.agent;
-    const stray = (slashTo ? slashTo !== "bean" : isLiveAgent(mode)) ? [] : mappedImageLabels(el.value, imageLabels);
+    const stray = !sending.to.includes("bean") ? [] : mappedImageLabels(el.value, imageLabels);
     if (stray.length > 0) {
       const one = stray.length === 1;
       const agent = imageLabels.get(stray[0]!)?.agent;
@@ -782,6 +790,7 @@ export function ChatPanel({
     // Held (the project gate, a refusal): the draft, images, PDF and quote all stay.
     const verdict = onSend(text, images.length > 0 ? images : undefined, quote);
     if (verdict.kind === "held") {
+      if (verdict.hint) setImageError(verdict.hint);
       if (verdict.reason === "gate") {
         setDraft(el.value);
         setPicker({ send: true, at: 0, draft: el.value });
@@ -812,8 +821,8 @@ export function ChatPanel({
   const setPicker = (p: Picker | null): void => { pickerRef.current = p; setPickerS(p); };
   const pickerOpts = picker ? projectPickerOptions(projectsStatus, projects, projectState) : [];
   // Who the held draft would start — named from the text the picker was opened on.
-  const pickerTo = picker ? routeOf(picker.draft, mode)?.to : undefined;
-  const pickerFor = pickerTo && isLiveAgent(pickerTo) ? pickerTo : routeAgent;
+  const pickerTo = picker ? routeOf(picker.draft, mode).to.filter(isLiveAgent) : [];
+  const pickerFor = pickerTo.length ? pickerTo : routeAgents;
   const pickerAt = pickerOpts.length ? (((picker?.at ?? 0) % pickerOpts.length) + pickerOpts.length) % pickerOpts.length : -1;
   const choosePicker = (o: PickerOption): void => {
     const open = pickerRef.current;
@@ -1054,13 +1063,28 @@ export function ChatPanel({
           // Empty, not null, so a time divider due here still shows above Bean's answer.
           if (isOutcomeTurn(it)) return <></>;
           if (it.kind === "user") {
+            // Its recipients plus a Retry still on the way to one it lost.
+            const named = [...new Set([...userTargets(it).filter(isLiveAgent), ...LIVE_AGENTS.filter((a) => it.pending?.[a] !== undefined)])];
+            const multi = named.length > 1 ? named : undefined;
             const bubble = (
               <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                 {it.quote ? quotedInBubble(it.quote) : null}
                 <span class="bean-sr-only">You: </span>
-                {userTargets(it).some(isLiveAgent) ? <span class="bean-bubble-to"><span aria-hidden="true">→ </span><span class="bean-sr-only">to </span>{userTargets(it).map((a) => AGENT_NAMES[a]).join(", ")}</span> : null}
+                {multi ? (
+                  // Several recipients (#1512): each name with its own read mark, no caption to overflow.
+                  <span class="bean-bubble-to"><span aria-hidden="true">→ </span><span class="bean-sr-only">to </span>
+                    {multi.map((a, n) => (
+                      <Fragment key={a}>
+                        {n ? <span aria-hidden="true"> · </span> : null}
+                        {AGENT_NAMES[a]}
+                        <span aria-hidden="true">{it.pending?.[a] !== undefined ? " ◌" : " ✓"}</span>
+                        {it.pending?.[a] !== undefined ? <span class="bean-sr-only">: not read yet</span> : null}
+                      </Fragment>
+                    ))}
+                  </span>
+                ) : userTargets(it).some(isLiveAgent) ? <span class="bean-bubble-to"><span aria-hidden="true">→ </span><span class="bean-sr-only">to </span>{userTargets(it).map((a) => AGENT_NAMES[a]).join(", ")}</span> : null}
                 {it.display ?? it.text}
-                {hasPending(it) || it.beanQueued ? <span class="bean-sr-only"> (not read yet)</span> : null}
+                {!multi && (hasPending(it) || it.beanQueued) ? <span class="bean-sr-only"> (not read yet)</span> : null}
                 {reactions(it)}
                 {it.pdf ? <span class="bean-chat-file">📄 {it.pdf.name} · {formatSize(it.pdf.size)}</span> : null}
                 {it.images?.map((src) => (
@@ -1079,7 +1103,7 @@ export function ChatPanel({
             // page surface, outside the accent fill.
             return (
               <Fragment key={it.id}>
-                {hasPending(it) || it.beanQueued ? (
+                {!multi && (hasPending(it) || it.beanQueued) ? (
                   <div class="bean-pending">
                     {bubble}
                     <div class="bean-pending-caption" aria-hidden="true">Not read yet</div>
@@ -1126,6 +1150,15 @@ export function ChatPanel({
             ));
           }
           if (it.kind === "status") {
+            if (it.deliveryRetry) {
+              return (
+                <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
+                  {it.text}
+                  {" · "}
+                  <button type="button" class="bean-status-action" disabled={offline} onClick={() => onRetryDelivery(it.id)}>Retry</button>
+                </div>
+              );
+            }
             if (it.retry && it.id === retryRowId) {
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
@@ -1582,7 +1615,7 @@ export function ChatPanel({
             <div class="bean-dest-strip bean-project-picker">
               <span class="bean-agent-banner-hint" aria-live="polite">{pickerOpts.length === 0
                 ? `Loading projects from ${coreName}…`
-                : projectsStatus === "error" ? `Couldn't load projects from ${coreName} ·` : `Pick a project for ${pickerFor ? AGENT_NAMES[pickerFor] : "the agent"}:`}</span>
+                : projectsStatus === "error" ? `Couldn't load projects from ${coreName} ·` : `Pick a project for ${pickerFor.length ? pickerFor.map((a) => AGENT_NAMES[a]).join(" · ") : "the agent"}:`}</span>
               <span role="listbox" id={`${pickerId}-list`} aria-label="Projects">
                 {pickerOpts.map((o, i) => (
                   <button type="button" role="option" id={`${pickerId}-${i}`} aria-selected={i === pickerAt}
@@ -1593,7 +1626,8 @@ export function ChatPanel({
             </div>
           ) : routeAgent ? (
             <div class="bean-dest-strip">
-              <span>→ {AGENT_NAMES[routeAgent]}{route?.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""} in </span>
+              <span>→ {routeAgents.length > 1 ? `${routeAgents.map((a) => AGENT_NAMES[a]).join(" · ")} · this message only`
+                : `${AGENT_NAMES[routeAgent]}${route.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""}`} in </span>
               {roster.length > 0 ? <span title={PROJECT_LOCKED}>{placeName(roster[0]!.projectPath)}</span>
                 : projectsStatus === "loaded" && projects.length === 0
                   ? <span title="No projects configured — agents run in Bean's scratch folder (add projects in Projects)">Scratch</span>
@@ -1736,7 +1770,7 @@ export function ChatPanel({
               disabled={busy || !items.some((it) => it.kind === "reply")}
               onClick={onSaveToNotes}
             >Save to notes</button>
-            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue) || offline || imageReadsInFlight > 0} onClick={submit}>
+            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue && !liveOnly(route)) || offline || imageReadsInFlight > 0} onClick={submit}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
             </button>
           </div>

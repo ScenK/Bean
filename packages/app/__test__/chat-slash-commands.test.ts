@@ -437,7 +437,7 @@ describe("ChatWindow slash commands", () => {
     expect(root.textContent).toContain("Use @codex — / is for skills now.");
     expect(composer().value).toBe("/codex fix it");
     await send("@claude @codex fix it");
-    expect(root.textContent).toContain("Message one agent at a time");
+    expect(root.textContent).toContain("Codex isn't installed or is turned off in Settings."); // all-or-nothing (#1512)
     expect(composer().value).toBe("@claude @codex fix it");
     expect(bean.chat).not.toHaveBeenCalled();
   });

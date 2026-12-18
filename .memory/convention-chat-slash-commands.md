@@ -5,9 +5,10 @@ are easy to break:
 
 - **Parse only in `ChatWindow.onComposerSend`.** Loopbacks, pushed chat prompts, skill prompts
   and Save to notes call `sendMessage` directly — a `/skill` in their text must never run.
-- **`/` is skills-only (#1450).** Agents are addressed by a leading `@claude`/`@codex`/`@opencode`/`@agy`/`@bean`
-  (`mentions.ts` `resolveMention`): parsed before any `/skill` in the rest, mid-sentence mentions stay plain
-  text to the current addressee, `@a @b …` is refused inline. A leading `/claude` etc. that no skill owns
+- **`/` is skills-only (#1450).** Agents are addressed by `@claude`/`@codex`/`@opencode`/`@agy`/`@bean` anywhere
+  outside code and quotes (#1512, `mentions.ts` `routeOf` over `parseMentions`): one mention switches the
+  addressee (what's left may be a `/skill`), two or more fan the message out once (see
+  `project-live-sessions.md`; a `/skill`, images or Bean beside agents are held inline for now). A leading `/claude` etc. that no skill owns
   is a non-executing `Use @claude` hint that keeps the draft (`legacyAgentSlash`, checked in ChatPanel's
   `submit` before the composer clears).
 - **Match by slug** (`slugify`, letters/digits of any script — a CJK name keeps its slug): skill names are file basenames with spaces. Bare `/name`

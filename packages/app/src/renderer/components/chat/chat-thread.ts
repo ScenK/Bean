@@ -179,8 +179,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       return it.state === "pending" ? { ...it, state: "expired" }
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
-      // The child is long gone; a restored turn has lost its images, so it offers no retry.
-      const { exiting: _e, retry: _r, ...rest } = it;
+      // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).
+      const { exiting: _e, retry: _r, deliveryRetry: _d, ...rest } = it;
       return { ...rest, text: cap(it.text) };
     }
     case "memory":
