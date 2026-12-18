@@ -1774,8 +1774,8 @@ describe("ChatWindow agent mode", () => {
       expect(bean.liveSend).toHaveBeenCalledWith(expect.anything(), expect.not.stringContaining("/Users/me/finder.png"), expect.anything());
     });
 
-    it("a recipient's [Image #N] label expands for every leg; another agent's never does (#1513)", async () => {
-      bean.availableClis!.mockResolvedValue(["claude", "codex", "agy"]);
+    it("an agent's [Image #N] label expands only for that agent, never a sibling (#1513)", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex", "agy", "opencode"]);
       await mount();
       await send("@claude");
       bean.getPathForFile!.mockReturnValueOnce("/Users/me/finder.png");
@@ -1783,13 +1783,13 @@ describe("ChatWindow agent mode", () => {
       await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
       await send("compare [Image #1] @claude @codex");
       expect(composer().value).toBe("");
-      const codex = bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === "codex")!;
-      expect(codex.ask).toContain("[Image #1]: /Users/me/finder.png");
-      // Claude's label means nothing to agy: sent to Codex and agy, it stays plain text.
-      await send("again [Image #1] @codex @agy");
-      const agy = bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === "agy")!;
-      expect(agy.ask).toMatch(/^again \[Image #1\]/);
-      expect(agy.ask).not.toContain("/Users/me/finder.png");
+      const ask = (agent: string): string => bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === agent)!.ask;
+      expect(ask("claude")).toContain("[Image #1]: /Users/me/finder.png");
+      expect(ask("codex")).toMatch(/^compare \[Image #1\]/);
+      expect(ask("codex")).not.toContain("/Users/me/finder.png");
+      // Neither recipient owns it: plain text for both.
+      await send("again [Image #1] @agy @opencode");
+      expect(ask("agy")).not.toContain("/Users/me/finder.png");
     });
 
     it("@claude <ask> carries pending Bean images as labels, and the hand-off marks earlier Bean image turns", async () => {
@@ -1934,7 +1934,26 @@ describe("ChatWindow agent mode", () => {
         expect(root.querySelectorAll(".bean-bubble--user")).toHaveLength(1);
       });
 
-      it("a failed staging sends nothing to anyone and gives the draft back (#1513)", async () => {
+      it("the draft stays, read-only, until the images are staged; only then is it sent and cleared (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        await mount();
+        let staged!: (p: string) => void;
+        bean.chatStageImage = vi.fn(() => new Promise<string>((r) => { staged = r; }));
+        await drop(png());
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+        await send("@bean @claude look");
+        expect(composer().value).toBe("@bean @claude look");
+        expect(composer().readOnly).toBe(true);
+        expect(bean.chat).not.toHaveBeenCalled();
+        await act(async () => { staged("/tmp/bean-images-x/staged.png"); });
+        await flush();
+        expect(composer().value).toBe("");
+        expect(composer().readOnly).toBe(false);
+        expect(bean.chat).toHaveBeenCalledTimes(1);
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+      });
+
+      it("a failed staging sends nothing to anyone and keeps the draft (#1513)", async () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await mount();
         bean.chatStageImage = vi.fn(async () => { throw new Error("disk"); });
@@ -3090,6 +3109,48 @@ describe("ChatWindow agent mode", () => {
         expect(starts()).toHaveLength(2);
         expect(beanCalls().at(-1)).toMatchObject({ message: "what did @claude say" });
         expect(beanCalls().at(-1)!.coRecipients).toBeUndefined();
+      });
+
+      it("two mixed rows queued behind Bean: the first one's turn never reads the second, still-queued row", async () => {
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        await send("think hard");
+        await send("@bean @claude first zebra");
+        await send("@bean @codex second llama");
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        expect(beanCalls()[1]).toMatchObject({ message: "first zebra" });
+        expect(beanCalls()[1]!.history.some((t) => t.content.includes("llama"))).toBe(false);
+        await flush();
+        expect(beanCalls()[2]).toMatchObject({ message: "second llama" });
+        expect(beanCalls()[2]!.history.filter((t) => t.content.includes("zebra"))).toHaveLength(1);
+      });
+
+      it("Edit & resend keeps a quoted mention quoted: the refilled draft routes to Bean only", async () => {
+        bean.chat!.mockRejectedValueOnce(new Error("offline"));
+        await mount();
+        await send("@bean @claude\n> @codex suggest a fix\nIs this correct?");
+        await click("Edit & resend");
+        expect(composer().value).toBe("@bean\n> @codex suggest a fix\nIs this correct?");
+        const starts0 = starts().length;
+        await send(composer().value);
+        expect(starts()).toHaveLength(starts0);
+        expect(beanCalls().at(-1)!.coRecipients).toBeUndefined();
+      });
+
+      it("a multi-@ /skill carries a pending PDF's path into each agent's skill; Bean gets the file (#1513)", async () => {
+        bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review\nCheck the work.", target: "chat" }]);
+        bean.getPathForFile = vi.fn(() => "/Users/me/r.pdf");
+        await mount();
+        const ev = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "dataTransfer", { value: { files: [new File(["%PDF-1.4\n%%EOF\n"], "r.pdf", { type: "application/pdf" })] } });
+        await act(async () => { composer().dispatchEvent(ev); });
+        await flush();
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-file")).not.toBeNull());
+        await send("@bean @claude /review it");
+        expect(starts()[0]!.ask).toContain("/Users/me/r.pdf it");
+        expect(beanCalls()[0]).toMatchObject({ source: "skill", documents: [{ filename: "r.pdf" }] });
       });
 
       it("a multi-@ /skill composes once and fans out as one ▶ row; Bean runs its chat skill on it", async () => {

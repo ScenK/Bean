@@ -262,7 +262,8 @@ export function ChatPanel({
   delegateCli: string;
   onSlashOpen: () => void;
   /** Clears the draft, images and quote only on `sent`; `held` keeps them (`gate` opens the project picker). */
-  onSend: (text: string, images?: ImageAttachment[], quote?: ChatQuote) => SendVerdict;
+  /** A promise = the send prepares first (a multi-`@` staging its images, #1513): the composer clears only once it is `sent`. */
+  onSend: (text: string, images?: ImageAttachment[], quote?: ChatQuote) => SendVerdict | Promise<SendVerdict>;
   /** The chat's pinned PDF (Bean mode only): `sent` once a turn carried it. */
   pdf?: { filename: string; size: number; sent: boolean };
   onAttachPdf: (pdf: PinnedPdf) => void;
@@ -408,6 +409,8 @@ export function ChatPanel({
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
   const [imageReadsInFlight, setImageReadsInFlight] = useState(0);
+  // A send still preparing (#1513): another can't start, and its draft stays until it is sent.
+  const [preparing, setPreparing] = useState(false);
   if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
   // Clicked transcript image, shown full-size in the overlay. Generated images carry a `path`
   // (so they also offer "Show in Finder"); pasted/dropped ones only exist as a data URL.
@@ -754,7 +757,7 @@ export function ChatPanel({
   const recalledRef = useRef(false);
   const submit = (): void => {
     const el = inputRef.current;
-    if (!el || offline || imageReadsInFlight > 0) return;
+    if (!el || offline || imageReadsInFlight > 0 || preparing) return;
     // While Bean answers (#1435): a message queues; a command (or agent mode's case, Bean busy beside
     // a live session) keeps the draft and its images — return before clearing.
     const sending = routeOf(el.value, mode);
@@ -790,7 +793,18 @@ export function ChatPanel({
     if (!text) return;
     const images = pendingImages.map((p) => p.attachment);
     // Held (the project gate, a refusal): the draft, images, PDF and quote all stay.
-    const verdict = onSend(text, images.length > 0 ? images : undefined, quote);
+    const pending = onSend(text, images.length > 0 ? images : undefined, quote);
+    if (pending instanceof Promise) {
+      // The composer is read-only meanwhile, so what settles is still the draft that was sent.
+      setPreparing(true);
+      void pending.then((v) => { setPreparing(false); settle(v); });
+      return;
+    }
+    settle(pending);
+  };
+  const settle = (verdict: SendVerdict): void => {
+    const el = inputRef.current;
+    if (!el) return;
     if (verdict.kind === "held") {
       if (verdict.hint) setImageError(verdict.hint);
       if (verdict.reason === "gate") {
@@ -1649,7 +1663,7 @@ export function ChatPanel({
             ref={inputRef}
             class="bean-input bean-input--composer"
             rows={1}
-            readOnly={offline}
+            readOnly={offline || preparing}
             aria-controls={picker ? `${pickerId}-list` : undefined}
             aria-activedescendant={picker && pickerAt >= 0 ? `${pickerId}-${pickerAt}` : undefined}
             placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : !agentMode ? `Message ${beanName} · type / for skills` : live
@@ -1775,7 +1789,7 @@ export function ChatPanel({
               disabled={busy || !items.some((it) => it.kind === "reply")}
               onClick={onSaveToNotes}
             >Save to notes</button>
-            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue && !liveOnly(route)) || offline || imageReadsInFlight > 0} onClick={submit}>
+            <button type="button" class="bean-send" aria-label="Send" disabled={(busy && !canQueue && !liveOnly(route)) || offline || imageReadsInFlight > 0 || preparing} onClick={submit}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
             </button>
           </div>

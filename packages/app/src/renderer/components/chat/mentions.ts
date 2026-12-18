@@ -174,11 +174,13 @@ export function parseMentions(text: string): ParsedMentions {
   return { recipients, ask: ask.trim(), sticky: recipients.length === 1, spans };
 }
 
-/** `text` with every recognized `@agent` escaped (`\@agent`), so sending it again routes nowhere
- * (#1513's Edit & resend: interior mentions of a fan-out ask stay words). */
-export function escapeMentions(text: string): string {
-  let out = text;
-  for (const s of scan(text).spans.reverse()) out = `${out.slice(0, s.start)}\\${out.slice(s.start)}`;
+/** A draft that resends `text` to Bean only (#1513's Edit & resend): `@bean`, then `text` with every
+ * mention escaped in that final context (`\@agent`) — a line that only starts with `>` or a fence keeps
+ * its own line, so its protection survives the prefix. */
+export function beanOnlyDraft(text: string): string {
+  const head = /^\s*(>|```|~~~)/.test(text) ? "@bean\n" : "@bean ";
+  let out = `${head}${text}`;
+  for (const s of scan(out).spans.reverse()) if (s.start >= head.length) out = `${out.slice(0, s.start)}\\${out.slice(s.start)}`;
   return out;
 }
 

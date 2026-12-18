@@ -325,15 +325,18 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 - **`@bean` beside agents (#1513)**: the shared row is also Bean's turn — `sendMessage(…, id = rowId,
   sharedRow)` pushes no second bubble and sends `coRecipients`. `reservedRef` holds the row from
   enqueue/dispatch until Bean's turn settles (or its queue entry is given up / dropped on close): Bean's
-  `modelHistory` and Home's `pendingTurns()` skip it, so `desktop:<rowId>` reaches the main log once, as
+  `modelHistory` (every reserved row, any turn) and Home's `pendingTurns()` skip it, so `desktop:<rowId>` reaches the main log once, as
   Bean's own turn. Bean busy = the agents go at once, Bean's leg waits on `typedQueueRef` with
   `coRecipients` (no queued bubble; `beanQueued` = `Bean ⏳` on the row); a failed/stopped turn before it
   strands it (`strandBeanLeg`: inline Try again, never back to the composer). A shared row's Try again
-  retries only Bean on that row; Edit & resend prefills `@bean ` + `escapeMentions`. `fan.bean` keeps the row
+  retries only Bean on that row; Edit & resend prefills `beanOnlyDraft` (mentions escaped in the final
+  context, so the result routes to Bean only). `fan.bean` keeps the row
   when every agent refuses. `/skill` composes once (Bean: chat skills only; opencode: no `browser`); Bean
-  chips stage once (Bean keeps bytes, agents get labels — `legText` expands only the user's own labels
-  attached for the row's recipients); a pending PDF: Bean gets the file, agents its path (live-only: taken
-  once); the final text is rechecked against `ASK_LIMIT` after staging, before anything goes.
+  chips stage once (Bean keeps bytes, agents get labels — `legText` expands, per receiving agent, only the
+  user's own labels that agent owns or that this send staged); a pending PDF: Bean gets the file, agents
+  its path (a skill's as its parameter; live-only: taken once). `fanOut` returns a promised `SendVerdict`:
+  ChatPanel keeps the draft read-only until staging and the post-staging `ASK_LIMIT` check settle — held =
+  the draft stays, sent = cleared.
 - Two spawns (`liveSpawnFn`): claude stdin `pipe` (stream-json turns), codex/opencode stdin
   `ignore`; both get the login-shell PATH, `PWD=cwd`, `spawnEnv`. Don't reuse delegate-tasks'
   `resolvedPathSpawnFn` for claude — its stdin is `ignore`.

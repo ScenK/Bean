@@ -118,15 +118,18 @@ describe("fan-out legs (#1512)", () => {
     expect(fanFrame("go", "claude", ["bean", "claude", "codex"])).toBe(`go\n\n(Also sent to ${AGENT_NAMES.bean}, Codex — each replies separately.)`);
   });
 
-  it("legText expands only the user's own labels attached for the row's recipients (#1513)", () => {
+  it("legText expands only the user's own labels the receiving agent may read: its own or this send's staged (#1513)", () => {
     const labels = new Map([
       [1, { path: "/a.png", agent: "claude" as const }],
       [2, { path: "/b.png", agent: "agy" as const }],
       [3, { path: "/c.png", agent: "codex" as const }],
+      [4, { path: "/d.png", agent: "claude" as const }],
     ]);
-    // #2 is agy's (not a recipient); #3 only appears in the quote/skill text, not in the user's words.
-    expect(legText("Replying to X:\n> [Image #3]\n\nsee [Image #1] [Image #2]", "see [Image #1] [Image #2]", labels, ["claude", "codex"]))
-      .toBe("Replying to X:\n> [Image #3]\n\nsee [Image #1] [Image #2]\n\n[Image #1]: /a.png");
-    expect(legText("plain", "plain", labels, ["claude"])).toBe("plain");
+    const own = "see [Image #1] [Image #2] [Image #4]";
+    const composed = `Replying to X:\n> [Image #3]\n\n${own}`;
+    // #1 is Claude's: never Codex's. #3 is only quoted. #4 was staged for this send: everyone's.
+    expect(legText(composed, own, labels, "claude", [4])).toBe(`${composed}\n\n[Image #1]: /a.png\n[Image #4]: /d.png`);
+    expect(legText(composed, own, labels, "codex", [4])).toBe(`${composed}\n\n[Image #4]: /d.png`);
+    expect(legText("plain", "plain", labels, "claude")).toBe("plain");
   });
 });
