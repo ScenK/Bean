@@ -7,6 +7,7 @@ import { GROUP_COLORS } from "../src/renderer/components/chat/ChatSidebar.js";
 // DOM (packages/app/e2e/contrast.e2e.ts) but only in the states a fresh window renders;
 // this covers the tokens themselves, including the ones only hover/selected states use.
 const css = readFileSync(fileURLToPath(new URL("../src/renderer/theme.css", import.meta.url)), "utf8");
+const sharedCss = readFileSync(fileURLToPath(new URL("../src/renderer/shared.css", import.meta.url)), "utf8");
 
 function oklchToRgb(L: number, C: number, H: number): [number, number, number] {
   const h = (H * Math.PI) / 180;
@@ -112,6 +113,34 @@ describe.each(["hearth", "graphite"])("%s theme contrast", (theme) => {
   test("toggle knob (accent ink) is distinguishable from both track colors >= 3:1", () => {
     for (const track of ["--bean-accent", "--bean-control-border"]) {
       expect(contrast(t["--bean-accent-ink"]!, t[track]!), `knob on ${track}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+// Group-chat states (#1514): the destination strip, the inline project picker, recipient marks (the
+// `→ to` line), a roster chip's model tag and a delegate's Unconfirmed badge paint only with the tokens
+// checked above — text in a 4.5:1 text token, outlines and dots in one that clears 3:1 — so both themes
+// pass by construction. No literal or translucent color, and never hidden by visibility.
+describe("group-chat states use checked tokens", () => {
+  const rule = (selector: string): string => {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const bodies = [...sharedCss.matchAll(new RegExp(`(?:^|\\n)${esc}(?:::before)?\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]!);
+    expect(bodies.length, `${selector} has no rule in shared.css`).toBeGreaterThan(0);
+    return bodies.join(";");
+  };
+  const decls = (body: string): Array<[string, string]> =>
+    body.split(";").map((d) => d.split(/:(.*)/s)).filter((d) => d.length > 1).map(([p, v]) => [p!.trim(), v!.trim()]);
+  test.each([
+    ".bean-dest-strip", ".bean-dest-project", ".bean-project-option", ".bean-project-option--on",
+    ".bean-bubble-to", ".bean-agent-roster-model", ".bean-delegate-state--unconfirmed",
+  ])("%s", (selector) => {
+    const body = rule(selector);
+    for (const [prop, value] of decls(body)) {
+      if (prop === "visibility") expect(value, `${selector} ${prop}`).not.toBe("hidden");
+      if (!/^(color|background(-color)?|border(-[a-z]+)?(-color)?|outline(-color)?)$/.test(prop)) continue;
+      expect(value, `${selector} ${prop}: a literal or translucent color`).not.toMatch(/#[0-9a-f]{3}|rgba?\(|oklch\(|color-mix\(|hsla?\(/i);
+      const allowed = prop === "color" ? TEXT_ON_SURFACE : [...TEXT_ON_SURFACE, ...GRAPHIC_ON_SURFACE];
+      for (const [, t] of value.matchAll(/var\((--bean-[\w-]+)\)/g)) expect(allowed, `${selector} ${prop} ${t}`).toContain(t);
     }
   });
 });

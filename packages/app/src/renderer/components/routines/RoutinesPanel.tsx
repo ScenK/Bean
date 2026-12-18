@@ -292,7 +292,7 @@ export function RoutinesPanel() {
   useEffect(() => {
     // Re-read on focus: a skill switched off in the Skills window must show here before a resume.
     const load = (): void => {
-      void Promise.all([window.bean.listSkills(), window.bean.listProjects()])
+      void Promise.all([window.bean.listSkills(), window.bean.listProjects().catch(() => [])])
         .then(([sk, pr]) => { setSkills(sk); setProjects(pr); });
       // Also re-read on focus: a dial or bot set up meanwhile shows here straight away.
       void window.bean.getConfig().then((c) => setProactivity(c.proactivity ?? "medium"), () => {});

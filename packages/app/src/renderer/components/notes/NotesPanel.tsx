@@ -64,7 +64,7 @@ export function NotesPanel() {
   const refresh = async (): Promise<Note[]> => {
     const [nextNotes, nextProjects] = await Promise.all([
       window.bean.listNotes({ includeArchived: true }),
-      window.bean.listProjects(),
+      window.bean.listProjects().catch(() => []), // a broken registry still lists notes
     ]);
     setNotes(nextNotes);
     setProjects(nextProjects);
