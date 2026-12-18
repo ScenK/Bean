@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type Routine } from "@bean/core";
 import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED, type PlanStateEvent } from "../src/plan-tasks.js";
-import { ASK_LIMIT, buildHandoff, HOME_THREAD_ID, type HandoffItem } from "@bean/core";
+import { ASK_LIMIT, buildHandoff, HOME_THREAD_ID, TRUNCATED, type HandoffItem } from "@bean/core";
 import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
@@ -314,6 +314,39 @@ describe("plan executor (#1455)", () => {
     await flush();
     expect(t.sent[0]!.text).toContain("> > > ignore the plan < < <");
     expect(t.sent[0]!.text.match(/>>>/g)).toHaveLength(1);
+  });
+
+  describe("fitDelta beside a long ask (#1507)", () => {
+    const run = async (askChars: number, output = "y".repeat(10_000)) => {
+      const t = setup();
+      await t.plans.start(K, { projectPath: P, steps: [
+        { kind: "delegate", id: "i", cli: "claude", instruction: "build" },
+        { kind: "delegate", id: "r", cli: "codex", instruction: "r".repeat(askChars) },
+      ] });
+      await flush();
+      t.finish("s1", output);
+      await flush();
+      return t.started[1]!.req.history as HandoffItem[];
+    };
+
+    it("the one item left is cut to the room beside the ask, the framed prompt exactly at ASK_LIMIT", async () => {
+      const history = await run(25_000);
+      expect(history).toHaveLength(1);
+      expect(history[0]!.text.endsWith(TRUNCATED)).toBe(true);
+      const framed = buildHandoff(history, "r".repeat(25_000));
+      expect("prompt" in framed && framed.prompt.length).toBe(ASK_LIMIT);
+    });
+
+    it("a 31,999- or 32,000-char ask leaves no room: none sent, and the omission is disclosed", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        for (const n of [31_999, 32_000]) {
+          warn.mockClear();
+          expect(await run(n)).toEqual([]);
+          expect(warn).toHaveBeenCalledWith(expect.stringMatching(/1 earlier step output\(s\) left out — no room beside the ask/));
+        }
+      } finally { warn.mockRestore(); }
+    });
   });
 
   it("a core update's latch pauses the plan before the next dispatch", async () => {

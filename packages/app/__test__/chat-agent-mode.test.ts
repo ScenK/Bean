@@ -9,7 +9,8 @@ import {
 } from "../src/renderer/components/chat/agent-mode.js";
 import { continueCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
 import { ONE_AGENT_AT_A_TIME, mentionInsert, mentionMenu, mentionPick, mentionToken, resolveMention } from "../src/renderer/components/chat/mentions.js";
-import { buildHandoff } from "@bean/core/handoff";
+import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
+import { MEMORY_LOOPBACK_CHARS } from "@bean/core/prompt";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { PDF_NO_PATH, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import type { LiveEvent } from "@bean/host";
@@ -102,14 +103,20 @@ describe("agent-mode helpers", () => {
       { kind: "user", id: "u1", text: "hi", source: "typed" },
       { kind: "reply", id: "r1", text: "hello" },
       { kind: "user", id: "u2", text: "fix X", source: "live" },
-      { kind: "reply", id: "r2", text: "x".repeat(AGENT_FINAL_CHARS + 50), agent: "claude", session: "s1" },
+      { kind: "reply", id: "r2", text: `${"h".repeat(AGENT_FINAL_CHARS)}${"t".repeat(8000)}`, agent: "claude", session: "s1" },
       { kind: "reply", id: "r3", text: "", agent: "claude", session: "s1", streaming: true, tail: ["Read a.ts"] },
     ];
     const turns = chatTurns(items);
     expect(turns.map((t) => t.role)).toEqual(["user", "assistant", "user", "assistant"]);
     expect(turns[2]).toMatchObject({ content: "fix X", source: "live" });
-    expect(turns[3]!.content.startsWith("[Claude Code] xxx")).toBe(true);
-    expect(turns[3]!.content.length).toBe("[Claude Code] ".length + AGENT_FINAL_CHARS + 1);
+    // Past AGENT_FINAL_CHARS: 60/40 head+tail inside the cap, the exact omitted count between.
+    const final = turns[3]!.content.slice("[Claude Code] ".length);
+    expect(final.length).toBeLessThanOrEqual(AGENT_FINAL_CHARS);
+    const [head, marker, tail] = final.split("\n");
+    const kept = head!.length + tail!.length;
+    expect(marker).toBe(`…[${AGENT_FINAL_CHARS + 8000 - kept} chars omitted]`);
+    expect(head).toBe("h".repeat(Math.floor(kept * 0.6)));
+    expect(tail).toBe("t".repeat(kept - head!.length));
     // Close-time transcript: typed steering is citable, a composed skill prompt is not, and an
     // agent final is short context; user turns keep their id.
     const memory = chatTurns([...items, { kind: "user", id: "u3", text: "composed", display: "/review", source: "live" }], { memory: true });
@@ -120,6 +127,15 @@ describe("agent-mode helpers", () => {
     ]);
     expect(memory[3]!.content.length).toBe("[Claude Code] ".length + 1000 + 1);
     expect(memory[4]).toEqual({ role: "user", content: "composed", source: "skill", id: "u3" });
+  });
+
+  it("caps a loopback turn at MEMORY_LOOPBACK_CHARS in the memory transcript only (#1507)", () => {
+    const text = "d".repeat(MEMORY_LOOPBACK_CHARS + 500);
+    const items: ChatItem[] = [{ kind: "user", id: "l1", text, display: "📦 Delegate finished", source: "loopback" }];
+    expect(chatTurns(items)[0]!.content).toBe(text);
+    const [memory] = chatTurns(items, { memory: true });
+    expect(memory!.content.length).toBe(MEMORY_LOOPBACK_CHARS);
+    expect(memory).toMatchObject({ source: "loopback", id: "l1" });
   });
 
   it("maps every card to one record line from its state (#941); none in the memory transcript or a handoff", () => {
@@ -236,11 +252,11 @@ describe("agent-mode helpers", () => {
   it("the handoff row's lines are the exact bounded text the agent got, truncation marked", () => {
     const items: ChatItem[] = [
       { kind: "user", id: "u1", text: "a", to: "codex" },
-      { kind: "reply", id: "r1", text: "b".repeat(2500), agent: "codex", session: "s" },
+      { kind: "reply", id: "r1", text: "b".repeat(HANDOFF_CAPS.itemChars + 500), agent: "codex", session: "s" },
     ];
     const r = buildHandoff(handoffItems(items), "go");
     if ("error" in r) throw new Error(r.error);
-    expect(r.lines).toEqual(["User → Codex: a", `Codex: ${"b".repeat(2000 - "… [truncated]".length)}… [truncated]`]);
+    expect(r.lines).toEqual(["User → Codex: a", `Codex: ${"b".repeat(HANDOFF_CAPS.itemChars - "… [truncated]".length)}… [truncated]`]);
     expect(r.prompt).toContain(r.lines.join("\n\n"));
   });
 });

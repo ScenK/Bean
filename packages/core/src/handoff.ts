@@ -16,8 +16,8 @@ export const LIVE_AGENT_NAMES: Record<LiveCli, string> = { claude: "Claude Code"
 export interface HandoffCaps { items: number; chars: number; itemChars: number }
 /** `chars` bounds the whole quoted block (header, fences, separators and markers included);
  * `itemChars` bounds one message's text, so one long reply can't push out everything before it. */
-export const HANDOFF_CAPS: HandoffCaps = { items: 20, chars: 8000, itemChars: 2000 };
-export const DELTA_CAPS: HandoffCaps = { items: 20, chars: 12000, itemChars: 4000 };
+export const HANDOFF_CAPS: HandoffCaps = { items: 20, chars: 24_000, itemChars: 12_000 };
+export const DELTA_CAPS: HandoffCaps = { items: 20, chars: 24_000, itemChars: 16_000 };
 /** Fits a composed `/skill` prompt (#597) — the largest local skills run ~17k characters. The ask is
  * never cut: past this it is refused, and the quoted context is bounded on its own. */
 export const ASK_LIMIT = 32000;

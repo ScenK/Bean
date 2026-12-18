@@ -1,6 +1,6 @@
 import {
   createGrant, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
-  matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
+  matchGrant, memoryLoopback, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
   type ChatRequest, type ChatTurn, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { mkdtemp } from "node:fs/promises";
@@ -323,7 +323,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         // hand it to the next episode.
         if (!result.error && mounts.holder(k) !== undefined && !req.incognito && !deps.memory.isIncognito(k)) {
           const t = transcripts.get(k) ?? { turns: [], typed: false };
-          t.turns.push({ role: "user", content: req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
+          t.turns.push({ role: "user", content: req.source === "loopback" ? memoryLoopback(req.message) : req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
           t.turns.push({ role: "assistant", content: result.reply }, ...tracked.map((content): CloseTurn => ({ role: "assistant", content })));
           t.turns.splice(0, t.turns.length - TRANSCRIPT_TURNS);
           t.typed ||= req.source === "typed";

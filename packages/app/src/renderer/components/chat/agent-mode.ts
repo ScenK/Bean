@@ -6,7 +6,7 @@ import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { agentQuoted, quoteBlock } from "./quote.js";
 import { newId, type AgentCursor, type AgentId, type ChatItem } from "../../shared/chat-types.js";
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
-import { postTurn } from "@bean/core/prompt";
+import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { pdfPlaceholder, SPROUT_UNKNOWN } from "./chat-thread.js";
 
@@ -21,8 +21,8 @@ export const isLiveAgent = (a: unknown): a is LiveCli => LIVE_AGENTS.includes(a 
 export const HANDOFF_ITEMS = HANDOFF_CAPS.items;
 /** Renderer copy of live-tasks' CARRY_ITEMS — Continue in Discord's count (an upper bound: the char cap may carry fewer). */
 export const CARRY_ITEMS = 60;
-/** An agent's final, as Bean's history sees it. */
-export const AGENT_FINAL_CHARS = 4000;
+/** An agent's final, as Bean's history sees it (head+tail past it). */
+export const AGENT_FINAL_CHARS = 16_000;
 /** An agent's final as memory extraction's (non-citable) context. */
 const MEMORY_FINAL_CHARS = 1000;
 export const TAIL_LINES = 30;
@@ -240,7 +240,7 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
     if (it.kind === "user") {
       if (opts.memory) {
         const source = it.source === "live" ? (it.display ? "skill" : "typed") : it.source;
-        return [{ role: "user", content: it.text, source, id: it.id }];
+        return [{ role: "user", content: source === "loopback" ? memoryLoopback(it.text) : it.text, source, id: it.id }];
       }
       // Image bytes ride only on the current turn; older turns keep a text placeholder.
       // The gap marker (#977) leads the turn as it did when sent (core converse's spokenText).
@@ -264,8 +264,9 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
     if (!isLiveAgent(it.agent)) return [{ role: "assistant", content: it.text }];
     const text = it.text.trim();
     if (it.streaming || !text) return [];
-    const max = opts.memory ? MEMORY_FINAL_CHARS : AGENT_FINAL_CHARS;
-    const capped = text.length > max ? `${text.slice(0, max)}…` : text;
+    const capped = opts.memory
+      ? (text.length > MEMORY_FINAL_CHARS ? `${text.slice(0, MEMORY_FINAL_CHARS)}…` : text)
+      : headTail(text, AGENT_FINAL_CHARS, (n) => `…[${n} chars omitted]`);
     return [{ role: "assistant", content: `[${AGENT_NAMES[it.agent]}] ${capped}` }];
   });
 }

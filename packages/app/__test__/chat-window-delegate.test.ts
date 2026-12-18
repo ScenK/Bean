@@ -129,6 +129,19 @@ describe("desktop cardless continuation (#1113)", () => {
     expect(stopped.loopback?.text).toContain("<<<\nhalf way\n>>>");
   });
 
+  it("the desktop loopback carries up to 16k of the final, counting from the host's originalLength (#1507)", () => {
+    const report = "r".repeat(12_000);
+    const done = applyDelegateEventToItems([delegate], { taskId: "t1", type: "done", result: report });
+    expect(done.loopback?.text).toContain(`<<<\n${report}\n>>>`);
+    const clipped = "f".repeat(20_000);
+    const failed = applyDelegateEventToItems([delegate], { taskId: "t1", type: "failed", message: "m", final: clipped, originalLength: 24_000 });
+    expect(failed.items[0]).toMatchObject({ final: clipped }); // the card keeps all the host sent
+    const marker = failed.loopback!.text.match(/…\[(\d+) chars omitted/)!;
+    const body = failed.loopback!.text.match(/<<<\n([^]*)\n>>>/)![1]!;
+    expect(body.length).toBeLessThanOrEqual(16_000);
+    expect(Number(marker[1])).toBe(24_000 - body.replace(/\n…\[.*\]\n/, "").length);
+  });
+
   it("a continuation that finished before the reply came settles from its buffered events", () => {
     const c = { taskId: "t2", proposal: { projectPath: "/p", instruction: "add a test", composedPrompt: "add a test", cli: "claude" as const } };
     const { items, loopbacks } = continuedDelegateItems(c, "d2", [

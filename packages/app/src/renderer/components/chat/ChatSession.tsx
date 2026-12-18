@@ -25,7 +25,7 @@ import { ContinueDiscord } from "./ContinueDiscord.js";
 import { PlanBar, PlanCard, planEnded } from "./PlanCard.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { withSaveAck } from "./ChatSidebar.js";
-import { composePrompt, delegateOutcomeTurn, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
+import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
 import { sproutCheckText } from "@bean/core/sprout-trigger";
 import { CARD_LEAD } from "@bean/core/card-record";
 import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
@@ -259,10 +259,10 @@ export function commitDelegateStart(
 /** A settled run's outcome turn, so Bean judges how the task stands from the agent's own report before
  * it continues it — done, failed or cancelled (#1113, #1131). Undefined for any other event. */
 function delegateLoopback(instruction: string, e: DelegateEvent): QueuedSend | undefined {
-  const turn = (o: DelegateOutcome, display: string): QueuedSend => ({ text: delegateOutcomeTurn(instruction, o), display, source: "loopback", settledTask: e.taskId });
+  const turn = (o: DelegateOutcome, display: string): QueuedSend => ({ text: delegateOutcomeTurn(instruction, o, DESKTOP_DELEGATE_FINAL_MAX), display, source: "loopback", settledTask: e.taskId });
   if (e.type === "done") return turn({ type: "done", result: e.result }, "📦 Delegate finished");
-  if (e.type === "failed") return turn({ type: "failed", message: e.message, final: e.final }, "📦 Delegate failed");
-  if (e.type === "cancelled") return turn({ type: "cancelled", final: e.final }, "📦 Delegate stopped");
+  if (e.type === "failed") return turn({ type: "failed", message: e.message, final: e.final, originalLength: e.originalLength }, "📦 Delegate failed");
+  if (e.type === "cancelled") return turn({ type: "cancelled", final: e.final, originalLength: e.originalLength }, "📦 Delegate stopped");
   return undefined;
 }
 

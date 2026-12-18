@@ -306,7 +306,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   the CLI is enabled, the project is configured or `scratchDir`, and sizes (`ASK_LIMIT` 32000 —
   fits a renderer-composed `/skill` prompt; optional `label` ≤2000 is the run-log instruction).
 - Handoff (core `handoff.ts`, node-free `@bean/core/handoff`, #1450): `buildHandoff` (≤20 items /
-  8k / 2k per item) and `buildDelta` (≤20 / 12k / 4k, what an agent missed)
+  24k / 12k per item) and `buildDelta` (≤20 / 24k / 16k, what an agent missed; #1507)
   fence the items with `quoteFence` as data, then the ask. The char cap covers the whole block
   (header, fences, separators, `… [truncated]` and `[earlier messages omitted]` markers); the ask
   is bounded separately (`ASK_LIMIT`, rejected, never cut). The renderer's "Handed over N" row runs
@@ -315,7 +315,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 - **Catch-up delta wire (#1451)**: `liveSend(…, delta?)` / `liveResume(…, delta?)` take the items the
   agent missed. Host-framed **at dispatch**, never at send: the engine calls `req.frameTurn` when a
   sent turn goes out (claude on write; per-turn CLIs when the possibly merged queued turn spawns), so a
-  12k delta never counts against the 4k `TURN_QUEUE_LIMIT` (only the raw ask does). A resume stages its
+  24k delta never counts against the 4k `TURN_QUEUE_LIMIT` (only the raw ask does). A resume stages its
   delta on the session until the first accepted send; each send `mergeDelta`s into the staged items
   (the overlap the renderer repeats — its cursor moves only on a completed turn — goes in once), and a
   refused send restores them. `liveSend` answers `{ caughtUp, truncated } | { error }`. Optional trailing
@@ -338,8 +338,12 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
     `liveStart`/`liveSend`; loopbacks, skill prompts and Save to notes call `sendMessage`
     directly, so they stay Bean turns in agent mode. Don't route `sendMessage` by mode.
   - `chatTurns` is the one mapper for Bean's `history` and `closeTranscript`: agent finals are
-    `[Claude Code] <result>` (≤4k) for Bean; with `memory: true` typed live steering
-    is citable (`typed`; a composed `/skill` prompt is `skill`) and agent finals are ≤1k context.
+    `[Claude Code] <result>` (≤16k, 60/40 head+tail past it — core `headTail`) for Bean; with
+    `memory: true` typed live steering is citable (`typed`; a composed `/skill` prompt is `skill`), agent
+    finals are ≤1k context and delegate loopbacks ≤4k (`memoryLoopback`; the host's idle transcript too).
+  - Delegate finals (#1507): the host sends a failed/cancelled `final` raw, clipped at 20k with
+    `originalLength`; the renderer's loopback trims once to 16k (`DESKTOP_DELEGATE_FINAL_MAX`) so the
+    omitted count is exact and markers never nest. ChatOps keeps the 4k head-only default.
   - The renderer adopts a session id from the `started` event (or liveStart's result) only for
     that CLI's current start; events for any other id are ignored. A start ended before its id arrived
     is stopped once the id lands. `start()` ignores a *stopping* session in the one-per-CLI
