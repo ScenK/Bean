@@ -134,6 +134,16 @@ describe("remote core over the attach bridge (#811)", () => {
     a.core.detach();
   });
 
+  it("a burst past the core's in-flight cap queues instead of failing 'Too many calls in flight'", async () => {
+    const { path } = await serve();
+    const a = shell(path, SHELL_A);
+    a.core.connect();
+    await until(() => a.state() === "attached");
+    const texts = Array.from({ length: 80 }, (_, i) => `t${i}`);
+    expect(await Promise.all(texts.map((t) => a.core.call("translate", [t])))).toEqual(texts.map((t) => `译: ${t}`));
+    a.core.detach();
+  });
+
   it("a killed tunnel shows reconnecting, fails calls at once, and resumes with the missed events", async () => {
     const { path, push } = await serve();
     const a = shell(path, SHELL_A);
