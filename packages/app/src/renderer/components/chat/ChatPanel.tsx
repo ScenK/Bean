@@ -1687,9 +1687,10 @@ export function ChatPanel({
             readOnly={offline || preparing}
             aria-controls={picker ? `${pickerId}-list` : undefined}
             aria-activedescendant={picker && pickerAt >= 0 ? `${pickerId}-${pickerAt}` : undefined}
-            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : !agentMode ? `Message ${beanName} · type / for skills${liveAgents.length ? " · @ for agents" : ""}` : live
+            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : (!agentMode ? `Message ${beanName} · type / for skills` : live
               ? `Message ${agentName}…`
-              : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`}
+              : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`)
+              + (liveAgents.length ? " · @ for agents" : "")}
             onInput={(e) => {
               recallRef.current = null; resizeInput(); onComposerInput(e.target as HTMLTextAreaElement);
               if (pickerRef.current) setPicker(null);
@@ -1749,7 +1750,8 @@ export function ChatPanel({
                   return;
                 }
               }
-              if (e.key === "Escape" && quote && !canStop) { e.preventDefault(); setQuote(undefined); return; }
+              // A staged quote goes before Esc Esc arms a Stop (#1514): picker > menu > quote > Stop.
+              if (e.key === "Escape" && quote) { e.preventDefault(); if (escArmed) disarmEsc(); setQuote(undefined); return; }
               if (e.key === "Escape" && multiBusy) { showMultiBusyHint(); return; }
               if (e.key === "Escape" && canStop) {
                 if (e.repeat) return;

@@ -117,25 +117,30 @@ describe.each(["hearth", "graphite"])("%s theme contrast", (theme) => {
   });
 });
 
-// Group-chat states (#1514): the destination strip, the inline project picker, a roster chip's model
-// tag and a delegate's Unconfirmed badge paint only with the tokens checked above — text in a 4.5:1
-// text token, outlines and dots in one that clears 3:1 — so both themes pass by construction. (The
-// recipient marks ✓/◌/⏳ carry no color of their own: they inherit the bubble's ink.)
+// Group-chat states (#1514): the destination strip, the inline project picker, recipient marks (the
+// `→ to` line), a roster chip's model tag and a delegate's Unconfirmed badge paint only with the tokens
+// checked above — text in a 4.5:1 text token, outlines and dots in one that clears 3:1 — so both themes
+// pass by construction. No literal or translucent color, and never hidden by visibility.
 describe("group-chat states use checked tokens", () => {
   const rule = (selector: string): string => {
-    const body = sharedCss.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:::before)?\\s*\\{([^}]*)\\}`, "g"));
-    expect(body, `${selector} has no rule in shared.css`).toBeTruthy();
-    return body!.join("\n");
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const bodies = [...sharedCss.matchAll(new RegExp(`(?:^|\\n)${esc}(?:::before)?\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]!);
+    expect(bodies.length, `${selector} has no rule in shared.css`).toBeGreaterThan(0);
+    return bodies.join(";");
   };
-  const used = (body: string, prop: RegExp): string[] =>
-    [...body.matchAll(new RegExp(`(?:^|[;{\\s])(${prop.source})\\s*:[^;]*?var\\((--bean-[\\w-]+)\\)`, "g"))].map((m) => m[2]!);
+  const decls = (body: string): Array<[string, string]> =>
+    body.split(";").map((d) => d.split(/:(.*)/s)).filter((d) => d.length > 1).map(([p, v]) => [p!.trim(), v!.trim()]);
   test.each([
     ".bean-dest-strip", ".bean-dest-project", ".bean-project-option", ".bean-project-option--on",
-    ".bean-agent-roster-model", ".bean-delegate-state--unconfirmed",
+    ".bean-bubble-to", ".bean-agent-roster-model", ".bean-delegate-state--unconfirmed",
   ])("%s", (selector) => {
     const body = rule(selector);
-    for (const t of used(body, /color/)) expect(TEXT_ON_SURFACE, `${selector} text ${t}`).toContain(t);
-    for (const t of used(body, /border-color|background/)) expect([...TEXT_ON_SURFACE, ...GRAPHIC_ON_SURFACE], `${selector} line ${t}`).toContain(t);
-    expect(body).not.toMatch(/visibility:\s*hidden/);
+    for (const [prop, value] of decls(body)) {
+      if (prop === "visibility") expect(value, `${selector} ${prop}`).not.toBe("hidden");
+      if (!/^(color|background(-color)?|border(-[a-z]+)?(-color)?|outline(-color)?)$/.test(prop)) continue;
+      expect(value, `${selector} ${prop}: a literal or translucent color`).not.toMatch(/#[0-9a-f]{3}|rgba?\(|oklch\(|color-mix\(|hsla?\(/i);
+      const allowed = prop === "color" ? TEXT_ON_SURFACE : [...TEXT_ON_SURFACE, ...GRAPHIC_ON_SURFACE];
+      for (const [, t] of value.matchAll(/var\((--bean-[\w-]+)\)/g)) expect(allowed, `${selector} ${prop} ${t}`).toContain(t);
+    }
   });
 });

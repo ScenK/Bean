@@ -2643,7 +2643,7 @@ describe("ChatWindow agent mode", () => {
         expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
       });
 
-      it("keyboard priority (#1514): the picker, then the @ menu, take ↑ and Esc before recall, the quote and Esc Esc", async () => {
+      it("keyboard priority (#1514): picker > @ menu > quote > Esc Esc — ↑ and Esc go to the first one open", async () => {
         const key = async (k: string): Promise<void> => {
           await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
           await flush();
@@ -2678,10 +2678,12 @@ describe("ChatWindow agent mode", () => {
         expect(root.querySelector('.bean-slash-menu[aria-label="Agents"]')).toBeNull();
         expect(quoted()).toBe(true);
         expect(root.textContent).not.toContain("Esc again to stop");
-        // Nothing open: Esc arms Bean's Stop (a running turn outranks the quote), a second stops it.
+        // Nothing open: Esc cancels the quote first; only then does Esc arm Bean's Stop.
+        await key("Escape");
+        expect(quoted()).toBe(false);
+        expect(root.textContent).not.toContain("Esc again to stop");
         await key("Escape");
         expect(root.textContent).toContain("Esc again to stop");
-        expect(quoted()).toBe(true);
       });
 
       it("a click and an Enter together (or a held Enter) launch once; editing the draft closes the picker, keeping it", async () => {
@@ -2969,7 +2971,11 @@ describe("ChatWindow agent mode", () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await act(async () => { render(h(ChatWindow, {}), root); });
         await flush();
+        await send("@codex");
+        // An agent addressed, not yet started, then a live one: the @ hint stays in every online mode (#1514).
+        expect(composer().placeholder).toMatch(/^Message Codex… \(Bean will hand over up to \d+ messages\) · @ for agents$/);
         await send("@claude go");
+        expect(composer().placeholder).toBe("Message Claude Code… · @ for agents");
         await type("@");
         const rows = (): string[] => [...root.querySelectorAll('.bean-slash-menu[aria-label="Agents"] .bean-chip-menu-row')].map((r) => r.textContent ?? "");
         expect(rows()).toEqual(["Bean @bean", "Claude Code @claude · working", "Codex @codex · new"]);

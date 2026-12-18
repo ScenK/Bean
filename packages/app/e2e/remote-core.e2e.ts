@@ -210,6 +210,12 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
       .filter((c) => c.op === "liveStart").map((c) => c.args[0]!);
     expect(starts.map((s) => s.agent).sort()).toEqual(["claude", "codex"]);
     expect(new Set(starts.map((s) => s.requestId)).size).toBe(2);
+    // Both starts resolved (not just the replayed pushes): the shared row is saved with both as accepted targets.
+    const savedRow = async (): Promise<unknown> => (await readFile(`${log}.calls`, "utf8")).trim().split("\n")
+      .map((l) => JSON.parse(l) as { op: string; args: Array<{ items?: Array<{ kind: string; text?: string; targets?: string[] }> }> })
+      .filter((c) => c.op === "chatThreadSave").flatMap((c) => c.args[0]?.items ?? [])
+      .findLast((it) => it.kind === "user" && it.text?.startsWith("orphan check"))?.targets;
+    await expect.poll(savedRow, { timeout: 10_000 }).toEqual(["claude", "codex"]);
     await shownChat.getByRole("button", { name: "End all" }).click();
     await expect(shownChat.locator(".bean-agent-roster")).toHaveCount(0);
 

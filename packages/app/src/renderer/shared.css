@@ -1406,7 +1406,7 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   font: inherit;
   color: var(--bean-text);
   background: none;
-  border: 1px solid color-mix(in oklch, var(--bean-control-border) 60%, transparent);
+  border: 1px solid var(--bean-control-border);
   border-radius: 999px;
   padding: 1px 8px;
   margin-right: 4px;
