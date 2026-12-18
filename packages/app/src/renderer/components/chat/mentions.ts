@@ -30,6 +30,17 @@ export function resolveMention(text: string): MentionResolution | undefined {
 
 /** The `@word` the caret sits right after ("" = none) — what the `@` menu filters on. At the
  * composer's start a pick addresses; mid-text it only completes the name (`mentionInsert`). */
+/** Who a draft reaches if sent now — the composer's destination strip and the send path both use
+ * this, so the strip never names a recipient the send won't reach. `switches` = a leading `@agent`
+ * other than the current addressee (it stays the addressee afterwards); `bare` = nothing after it
+ * (a switch, no message). A malformed mention reaches no one. */
+export function routeOf(draft: string, mode: AgentId): { to: AgentId; switches: boolean; bare: boolean } | undefined {
+  const m = resolveMention(draft);
+  if (m?.kind === "error") return undefined;
+  if (!m) return { to: mode, switches: false, bare: !draft.trim() };
+  return { to: m.agent, switches: m.agent !== mode, bare: !m.rest };
+}
+
 export function mentionToken(value: string, caret: number): string {
   return /(?:^|\s)(@\S*)$/.exec(value.slice(0, caret))?.[1] ?? "";
 }

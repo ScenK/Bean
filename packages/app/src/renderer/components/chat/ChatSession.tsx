@@ -11,10 +11,11 @@ import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
+  projectGate, projectPathOf, SENT, type ProjectState, type ProjectsStatus, type SendVerdict,
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
-import { resolveMention } from "./mentions.js";
+import { resolveMention, routeOf } from "./mentions.js";
 import { buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
@@ -633,10 +634,38 @@ export function ChatSession({
   const [mode, setModeState] = useState<AgentId>("bean");
   const modeRef = useRef<AgentId>("bean");
   const setMode = (m: AgentId): void => { modeRef.current = m; setModeState(m); };
-  // The last project used in this window ("" = Bean's scratch workspace) — never projects[0].
-  const [agentProject, setAgentProjectState] = useState("");
-  const agentProjectRef = useRef("");
-  const rememberProject = (path: string): void => { agentProjectRef.current = path; setAgentProjectState(path); };
+  // The chat's live destination (#1511, .memory/convention-project-gate.md): `established` once a
+  // session was admitted there or you picked it ("" = Bean's scratch workspace); `unset` (maybe with a
+  // last-used suggestion) holds a first launch on the inline picker. Open sessions pin it separately.
+  const [projectState, setProjectStateS] = useState<ProjectState>({ status: "unset" });
+  const projectStateRef = useRef<ProjectState>({ status: "unset" });
+  const setProjectState = (st: ProjectState): void => { projectStateRef.current = st; setProjectStateS(st); };
+  const establishProject = (path: string): void => setProjectState({ status: "established", path });
+  // A suggestion only fills an unset chat: it never overwrites an established destination.
+  const suggestProject = (path: string | undefined): void => {
+    if (projectStateRef.current.status === "unset") setProjectState({ status: "unset", ...(path !== undefined ? { suggestion: path } : {}) });
+  };
+  // What the pill and terminal show: the established project, else the suggestion.
+  const agentProject = projectState.status === "established" ? projectState.path : projectState.suggestion ?? "";
+  // The project catalog's load (#1511): a failed or broken registry is not "no projects".
+  const [projectsStatus, setProjectsStatusS] = useState<ProjectsStatus>("loading");
+  const projectsStatusRef = useRef<ProjectsStatus>("loading");
+  const catalogRevRef = useRef(0);
+  // Use Scratch on the error picker: launches go to scratch though the catalog didn't load.
+  const scratchOverrideRef = useRef(false);
+  const loadProjectsCatalog = (): void => {
+    const rev = ++catalogRevRef.current;
+    projectsStatusRef.current = "loading";
+    setProjectsStatusS("loading");
+    // Only the newest request lands: a slow, stale answer never overwrites a later one.
+    const land = (st: ProjectsStatus, list?: Project[]): void => {
+      if (rev !== catalogRevRef.current) return;
+      if (list) setProjects(list);
+      projectsStatusRef.current = st;
+      setProjectsStatusS(st);
+    };
+    window.bean.listProjects().then((list) => land("loaded", list), () => land("error"));
+  };
   // This chat's terminal pane (TerminalPane): folded by default, never persisted.
   const [terminalOpen, setTerminalOpen] = useState(false);
   const toggleTerminal = (): void => setTerminalOpen((o) => !o);
@@ -718,8 +747,6 @@ export function ChatSession({
   const cliSession = (l: LiveState): string | undefined => l.receipt?.sessionId ?? l.resumedFrom;
   // Ended sessions the host refused to reopen: the next `@agent` starts that CLI fresh.
   const rejectedReceiptsRef = useRef(new Set<string>());
-  // The chat's project was set (a session ran, or you picked one): switches no longer restore an agent's own.
-  const projectSetRef = useRef(false);
   // Messages typed for a reopen the host hasn't confirmed yet: no one else's history or handoff reads
   // them until it does (a refusal takes them out of the transcript).
   // Every message to an agent the host hasn't accepted yet (a start awaiting admission, a send awaiting
@@ -734,6 +761,14 @@ export function ChatSession({
   };
   // A project path as the chat's project state holds it: a configured one, else "" (scratch).
   const chatProject = (p: string): string => (projects.some((x) => x.path === p) ? p : "");
+  // A restored destination that's no longer configured drops back to unset, said so — never a silent
+  // fall to scratch. Open sessions keep their pin.
+  useEffect(() => {
+    const st = projectStateRef.current;
+    if (projectsStatus !== "loaded" || st.status !== "established" || st.path === "" || chatProject(st.path) || openLives().length > 0) return;
+    setProjectState({ status: "unset" });
+    addStatus(`${st.path} isn't configured anymore — pick another`, "info");
+  }, [projectsStatus, projects, projectState]);
   // Sessions this window adopted — events from any other (a start abandoned mid-startup) are ignored.
   const knownSessionsRef = useRef(new Set<string>());
   // Hand-off offers already started (startOffer's claim-once guard).
@@ -912,7 +947,7 @@ export function ChatSession({
     // A remote core may be reconnecting when a chat mounts: keep the defaults (a turn's reply still
     // carries the model) rather than throw an unhandled rejection.
     window.bean.getModel().then(setModel, () => {});
-    window.bean.listProjects().then(setProjects, () => {});
+    loadProjectsCatalog();
     refreshCatalogs();
     // An absent key stays absent (project: keep the window's; model: resolved to first configured).
     // A pick made before the read lands wins over it.
@@ -973,7 +1008,8 @@ export function ChatSession({
       // The chat's project is the one its newest confirmed session ran in (#1452): it holds over agent defaults.
       const stampOf = (it: ChatItem): LiveStamp | undefined => (it.kind === "user" ? LIVE_AGENTS.map((c) => userLiveFor(it, c)).find(Boolean) : undefined);
       const stamp = saved.map(stampOf).findLast(Boolean);
-      if (stamp) { rememberProject(stamp.project); projectSetRef.current = true; }
+      // Home starts every load unset, offering it as the suggestion (5A); a task chat keeps it.
+      if (stamp) { if (t.home) suggestProject(stamp.project); else establishProject(stamp.project); }
       if (t.home?.log) {
         logRef.current = true;
         mainCursorRef.current = t.home.cursor ?? 0;
@@ -1347,6 +1383,12 @@ export function ChatSession({
     const l = livesRef.current[agent];
     if (!l) return;
     setLive(agent, undefined);
+    // Home's destination lasts while sessions are open (5A): once the last ends, the next launch asks
+    // again, offering this one.
+    if (homeRef.current && openLives().length === 0) {
+      scratchOverrideRef.current = false;
+      setProjectState({ status: "unset", suggestion: l.projectPath });
+    }
     inflightRef.current.delete(agent);
     endGrant(); // End closes the task: follow-ups get a card again
     if (handBackSelf) handBack(l); // what it never accepted goes back to the composer
@@ -1379,8 +1421,8 @@ export function ChatSession({
     const pick = picksRef.current[next];
     // The chat's project, once a session ran or you picked one, stays put (#1452): a switch restores an
     // agent's remembered project only in a chat that has none yet.
-    const project = openLives().length === 0 && !projectSetRef.current ? validProject(projects, pick?.project) : undefined;
-    if (project !== undefined) rememberProject(project);
+    const project = openLives().length === 0 ? validProject(projects, pick?.project) : undefined;
+    if (project !== undefined) suggestProject(project);
     const resolved = resolveAgentSelection(runModels, next, pick?.model, undefined, pick?.efforts);
     setAgentModel(resolved.model ?? "");
     setAgentEffort(resolved.effort);
@@ -1391,10 +1433,9 @@ export function ChatSession({
     if (openLives().length > 0) return;
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
-    // Even re-picking the shown project is a choice: an agent switch mustn't replace it.
-    projectSetRef.current = true;
-    // Sessions that ran in the old one don't auto-resume here (sendToAgent compares the recorded project).
-    rememberProject(path);
+    // Even re-picking the shown project is a choice: an agent switch mustn't replace it. Sessions that
+    // ran in the old one don't auto-resume here (sendToAgent compares the recorded project).
+    establishProject(path);
   };
   // An explicit model/effort pick asks for that model: the agent's last session (its own model) isn't reopened.
   const freshNext = (agent: LiveCli): void => {
@@ -1518,12 +1559,11 @@ export function ChatSession({
     const label = display ?? (ask !== text ? text.slice(0, LABEL_LIMIT) : undefined);
     const l: LiveState = {
       // A sibling's open session pins the project (#1452): its own, never the chip's later picks.
-      key: newId(), agent, projectPath: openLives()[0]?.projectPath ?? agentProjectRef.current,
+      key: newId(), agent, projectPath: openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current),
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       turns: 0, busy: true, queued: [], rows: [],
     };
     setLive(agent, l);
-    projectSetRef.current = true;
     const history = liveHandoff(shared());
     // The opening handoff hands over the whole chat: its first completed turn moves the cursor past it.
     inflightRef.current.set(agent, [{ ids: agentDelta(shared(), agent, undefined, new Set()).ids, consumed: false }]);
@@ -1550,6 +1590,8 @@ export function ChatSession({
     }
     unacceptedRef.current.delete(userId);
     knownSessionsRef.current.add(res.sessionId);
+    // Admitted: only now is this the chat's destination (a refused start leaves it as it was).
+    if (projectStateRef.current.status === "unset") establishProject(l.projectPath);
     if (persist) void persistPicks(agent, l.projectPath, model, effort);
     const cur = livesRef.current[agent];
     if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return; } // ended while starting
@@ -1609,8 +1651,7 @@ export function ChatSession({
     }
     setLive(agent, { ...cur, sessionId: res.sessionId, projectPath: ran, ...(res.model ? { model: res.model } : {}), queued: [] });
     // The chip follows the project it reopened in; one Bean doesn't know is its scratch.
-    rememberProject(ran);
-    projectSetRef.current = true;
+    establishProject(ran);
     for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);
     return true;
   };
@@ -1657,10 +1698,9 @@ export function ChatSession({
     if (!livesRef.current[agent]) {
       const found = resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current);
       // Its last session ran in another project than the chat is on now: a fresh one here, said so.
-      const here = chatProject(openLives()[0]?.projectPath ?? agentProjectRef.current);
+      const here = chatProject(openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current));
       // A session recorded in a project that's no longer configured never matches scratch ("").
       if (found?.project && !chatProject(found.project) && here === "") {
-        rememberProject("");
         rejectedReceiptsRef.current.add(found.sessionId);
         addStatus(`${AGENT_NAMES[agent]}'s last session ran in ${found.project}, which isn't configured anymore. ${freshStart(agent)}`, "error");
         setRefill({ text: typed, ...(quote ? { quote } : {}) });
@@ -1699,8 +1739,22 @@ export function ChatSession({
   // Commands parse here only — replies, streamed agent text, loopbacks and skill prompts never
   // pass through this path.
   // `quote` rides with a plain send or a chat skill; commands that start no turn drop it.
-  const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): void => {
-    if (continuedTo(itemsRef.current)) return; // read-only: it lives in Discord now
+  const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict => {
+    if (continuedTo(itemsRef.current)) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
+    // The project gate (#1511): a send that would launch an agent waits for a seen destination. Same
+    // routing the composer's destination strip shows; a bare `@agent` only switches.
+    const route = routeOf(raw, modeRef.current);
+    const starting = route && !route.bare && isLiveAgent(route.to) && clis.includes(route.to) ? [route.to] : [];
+    const gate = projectGate({
+      liveTargets: starting, openCount: openLives().length, reusingExistingOnly: starting.every((a) => livesRef.current[a] !== undefined),
+      state: projectStateRef.current, projectsStatus: projectsStatusRef.current, projects, explicitScratchOverride: scratchOverrideRef.current,
+    });
+    if (gate !== "ready") {
+      // The picker offers the agent's remembered project first, unless the chat already suggests one.
+      const st = projectStateRef.current;
+      if (st.status === "unset" && st.suggestion === undefined) suggestProject(validProject(projects, picksRef.current[starting[0]!]?.project));
+      return { kind: "held", reason: "gate" };
+    }
     typedSinceLoadRef.current = true;
     if (!threadRef.current && !unsavableRef.current) {
       threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
@@ -1708,24 +1762,31 @@ export function ChatSession({
     }
     // A leading `@agent` (#1450) switches the addressee first; what follows may be a `/skill`.
     const mention = resolveMention(raw);
-    if (mention?.kind === "error") { addStatus(mention.error, "error"); return; }
+    if (mention?.kind === "error") { addStatus(mention.error, "error"); return SENT; }
     if (mention) {
       const agent = mention.agent;
       if (agent !== "bean" && !clis.includes(agent)) {
         addStatus(`${AGENT_NAMES[agent]} isn't installed or is turned off in Settings.`, "error");
-        return;
+        return SENT;
       }
       // `@claude <ask>` carries a pending PDF in the ask (a bare `@claude` or `@claude /skill`: switchMode refills it).
       const pdfPath = isLiveAgent(agent) && mention.rest && !mention.rest.startsWith("/") ? takePendingPdf() : undefined;
       const rest = pdfPath ? `${pdfPath} ${mention.rest}` : mention.rest;
       switchMode(agent);
       // `@claude <ask>` with Bean image chips: stage them into labels instead of dropping them.
-      if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images, quote); return; }
-      if (!rest) return;
+      if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images, quote); return SENT; }
+      if (!rest) return SENT;
       sendTyped(rest, images, quote);
-      return;
+      return SENT;
     }
     sendTyped(raw, images, quote);
+    return SENT;
+  };
+  // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
+  const useScratch = (): void => {
+    if (openLives().length > 0) return;
+    scratchOverrideRef.current = true;
+    establishProject("");
   };
 
   // A composer submission for the current addressee: a `/skill`, else plain text.
@@ -1817,10 +1878,11 @@ export function ChatSession({
     // The card showed this same launch, resolved before anything ends: open sessions = their pinned
     // project. An offer start isn't remembered.
     const launch = offerLaunch(item.offer.projectPath, agent, picksRef.current, projects, runModels);
-    const projectPath = openLives().length > 0 ? agentProjectRef.current : launch.projectPath;
+    const projectPath = openLives()[0]?.projectPath ?? launch.projectPath;
     endSession(agent, AGENT_NAMES[agent]); // an older offer's Start replaces that agent's session; siblings stay
     setMode(agent);
-    rememberProject(projectPath);
+    // The card showed this project and you confirmed it: an explicit pick.
+    establishProject(projectPath);
     setAgentModel(launch.model ?? "");
     setAgentEffort(launch.effort);
     void startSession(agent, item.offer.instruction);
@@ -1837,7 +1899,7 @@ export function ChatSession({
     const agent = receipt?.agent;
     if (!sessionId || !agent || livesRef.current[agent] || continuedTo(itemsRef.current)) return; // read-only once continued
     // A placeholder until main answers with the recorded project.
-    const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : agentProjectRef.current;
+    const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : projectPathOf(projectStateRef.current);
     const prevMode = modeRef.current;
     setMode(agent);
     // A refused button press leaves you with whoever you were talking to.
@@ -1886,7 +1948,7 @@ export function ChatSession({
       // renderer's project list catches up (or if refreshing the list fails).
       const path = e.scratch ? "" : e.projectPath;
       setLive(agent, { key: newId(), agent, projectPath: path, sessionId: e.sessionId, turns: 0, busy: true, queued: [], rows: [] });
-      rememberProject(path);
+      establishProject(path);
       if (path && !projects.some((x) => x.path === path)) {
         void window.bean.listProjects().then((list) => { if (list.length > 0) setProjects(list); }, () => {});
       }
@@ -2057,8 +2119,9 @@ export function ChatSession({
   const startDelegate = async (id: string, projectPath: string, prompt: string, instruction: string, model?: string, skillName?: string, cli?: CliName, effort?: string): Promise<void> => {
     if (pendingDelegateStartsRef.current.has(id)) return;
     const start = window.bean.delegateStart({ projectPath, prompt, instruction, model, ...(effort ? { effort } : {}), skillName, cli }, mountId);
-    // Open sessions keep the chat's pinned project; core's absolute scratch path is "" in chat terms.
-    if (openLives().length === 0) rememberProject(chatProject(projectPath));
+    // A delegate never moves the chat's live destination: at most it suggests its project to an unset chat
+    // (core's absolute scratch path is "" in chat terms).
+    if (openLives().length === 0) suggestProject(chatProject(projectPath));
     pendingDelegateStartsRef.current.set(id, start);
     setItems((prev) => markDelegateStarting(prev, id));
     try {
@@ -2724,7 +2787,7 @@ export function ChatSession({
       const p = activePlan(itemsRef.current);
       if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
-      window.bean.listProjects().then(setProjects, () => {});
+      loadProjectsCatalog();
       if (!retryRestore()) pullPosts(pullMain);
     },
     runPrompt,
@@ -2890,10 +2953,14 @@ export function ChatSession({
         offerLaunch={(offerPath) => {
           const agent = offerAgent(clis);
           // Sessions already open pin the chat's project: the offer starts there (startOffer).
-          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(openNow.length ? { projectPath: agentProject } : {}) } : { projectPath: offerPath };
+          return agent ? { ...offerLaunch(offerPath, agent, picks, projects, runModels), ...(openNow[0] ? { projectPath: openNow[0].projectPath } : {}) } : { projectPath: offerPath };
         }}
         onPickAgent={switchMode}
         onPickProject={pickProject}
+        projectState={projectState}
+        projectsStatus={projectsStatus}
+        onRetryProjects={loadProjectsCatalog}
+        onUseScratch={useScratch}
         onPickModel={pickModel}
         onPickEffort={pickEffort}
         onEndAgent={endAgent}

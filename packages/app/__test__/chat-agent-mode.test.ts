@@ -5,10 +5,10 @@ import { act } from "preact/test-utils";
 import type { ChatTurn, LiveCli } from "@bean/core";
 import {
   AGENT_FINAL_CHARS, TAIL_LINES, agentStates, alsoWorking, stopWho, applyLiveEvent, consumeLive, canContinueLive, chatHeader, chatTurns, liveModelKey, liveProjectKey, offerAgent, offerLaunch,
-  turnFooter, validModel, validProject, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
+  turnFooter, validModel, validProject, projectGate, projectPickerOptions, projectPathOf, type ProjectState, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
 } from "../src/renderer/components/chat/agent-mode.js";
 import { continueCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
-import { ONE_AGENT_AT_A_TIME, mentionInsert, mentionMenu, mentionPick, mentionToken, mentionTokenAnywhere, parseMentions, resolveMention } from "../src/renderer/components/chat/mentions.js";
+import { ONE_AGENT_AT_A_TIME, routeOf, mentionInsert, mentionMenu, mentionPick, mentionToken, mentionTokenAnywhere, parseMentions, resolveMention } from "../src/renderer/components/chat/mentions.js";
 import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
 import { MEMORY_LOOPBACK_CHARS } from "@bean/core/prompt";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
@@ -506,6 +506,51 @@ describe("agent-mode image labels", () => {
     expect(lastExchange([])).toEqual({});
   });
 
+  it("projectGate (#1511): its six precedence steps, in order", () => {
+    const P = [{ name: "p", path: "/p" }, { name: "q", path: "/q" }];
+    const unset: ProjectState = { status: "unset", suggestion: "/p" };
+    const base = { liveTargets: ["claude"] as LiveCli[], openCount: 0, reusingExistingOnly: false, state: unset, projectsStatus: "loaded" as const, projects: P };
+    // 1. no launch, an open session's pin, or reusing what's open
+    expect(projectGate({ ...base, liveTargets: [] })).toBe("ready");
+    expect(projectGate({ ...base, openCount: 1, projectsStatus: "error" })).toBe("ready");
+    expect(projectGate({ ...base, reusingExistingOnly: true, projectsStatus: "loading" })).toBe("ready");
+    // 2. Use Scratch on the error picker beats the failed catalog
+    expect(projectGate({ ...base, projectsStatus: "error", explicitScratchOverride: true })).toBe("ready");
+    // 3. the catalog must be in — even an established project waits (it may have been removed)
+    expect(projectGate({ ...base, projectsStatus: "loading", state: { status: "established", path: "/p" } })).toBe("loading");
+    expect(projectGate({ ...base, projectsStatus: "error", state: { status: "established", path: "/p" } })).toBe("error");
+    // 4. established and still configured, or scratch
+    expect(projectGate({ ...base, state: { status: "established", path: "/q" } })).toBe("ready");
+    expect(projectGate({ ...base, state: { status: "established", path: "" } })).toBe("ready");
+    // a restored project that was removed since is not ready
+    expect(projectGate({ ...base, state: { status: "established", path: "/gone" } })).toBe("pick");
+    // 5. no projects at all: scratch, no question
+    expect(projectGate({ ...base, projects: [] })).toBe("ready");
+    expect(projectGate({ ...base, projects: [], state: { status: "established", path: "/gone" } })).toBe("ready");
+    // 6. otherwise pick — a suggestion is never launched into
+    expect(projectGate(base)).toBe("pick");
+    expect(projectPathOf(unset)).toBe("");
+    expect(projectPathOf({ status: "established", path: "/q" })).toBe("/q");
+  });
+
+  it("the picker's choices: last used first, the rest, Scratch; Retry + Use Scratch on error; none while loading", () => {
+    const P = [{ name: "p", path: "/p" }, { name: "q", path: "/q" }];
+    const labels = (o: ReturnType<typeof projectPickerOptions>): string[] => o.map((x) => x.label);
+    expect(labels(projectPickerOptions("loaded", P, { status: "unset", suggestion: "/q" }))).toEqual(["q · last used ↵", "p", "Scratch"]);
+    expect(labels(projectPickerOptions("loaded", P, { status: "unset", suggestion: "/gone" }))).toEqual(["p", "q", "Scratch"]);
+    expect(projectPickerOptions("loaded", [], { status: "unset" })).toEqual([{ label: "Scratch", action: { kind: "project", path: "" } }]);
+    expect(labels(projectPickerOptions("error", P, { status: "unset" }))).toEqual(["Retry", "Use Scratch"]);
+    expect(projectPickerOptions("loading", P, { status: "unset" })).toEqual([]);
+  });
+
+  it("routeOf: who a draft reaches — the leading @agent (sticky), else the addressee; malformed reaches no one", () => {
+    expect(routeOf("@claude fix", "bean")).toEqual({ to: "claude", switches: true, bare: false });
+    expect(routeOf("@claude", "bean")).toEqual({ to: "claude", switches: true, bare: true });
+    expect(routeOf("fix it", "codex")).toEqual({ to: "codex", switches: false, bare: false });
+    expect(routeOf("have @claude look", "bean")).toEqual({ to: "bean", switches: false, bare: false });
+    expect(routeOf("@claude @codex go", "bean")).toBeUndefined();
+  });
+
   it("hand-off marks earlier Bean-mode PDF turns by name only", () => {
     expect(handoffItems([{ kind: "user", id: "u", text: "sum up", pdf: { name: "r.pdf", size: 9 } }]))
       .toEqual([{ role: "user", text: "sum up\n[PDF attached: r.pdf — not handed over]" }]);
@@ -522,6 +567,12 @@ describe("ChatWindow agent mode", () => {
   const send = async (text: string): Promise<void> => {
     const ta = root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
     ta.value = text;
+    await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await flush();
+  };
+  // Enter on the composer as it is (no new text): the project picker's highlighted choice (#1511).
+  const enter = async (): Promise<void> => {
+    const ta = root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
     await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await flush();
   };
@@ -654,7 +705,10 @@ describe("ChatWindow agent mode", () => {
     expect(bean.delegateStart).toHaveBeenCalledTimes(1);
 
     await send("@claude fix X");
-    // The confirmed delegate's project is this window's last used one.
+    // Cold start (#1511): held on the picker, which offers the confirmed delegate's project first.
+    expect(bean.liveStart).not.toHaveBeenCalled();
+    expect(root.querySelector(".bean-project-picker")?.textContent).toContain("Pick a project for Claude Code:p · last used ↵Scratch");
+    await enter();
     expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", projectPath: "/p", ask: "fix X" }), expect.any(String));
     expect(bean.liveStart!.mock.calls[0]![0].history.map((h: { text: string }) => h.text)).toEqual(["hi bean", "on it"]);
     await live({ type: "started", projectPath: "/scratch", handedOver: 2 });
@@ -1513,6 +1567,7 @@ describe("ChatWindow agent mode", () => {
     it("first use picks the CLI's first configured model (no Agent default) and remembers model + project", async () => {
       await mount({});
       await send("@claude go");
+      await click("Scratch");
       expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ agent: "claude", projectPath: "", model: "sonnet" });
       expect(chip().textContent?.trim()).toBe("Claude Code · scratch · sonnet ▾");
       expect(liveSets()).toEqual([["live:model:claude", "sonnet"], ["desktop:live:project:claude", ""]]);
@@ -1521,6 +1576,7 @@ describe("ChatWindow agent mode", () => {
     it("@claude <ask> in a new chat launches with Claude's remembered project and model; the chip and banner show them", async () => {
       await mount({ "live:model:claude": "anthropic/opus", "desktop:live:project:claude": "/q" });
       await send("@claude fix it");
+      await enter(); // the picker's first choice: Claude's remembered project
       expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", projectPath: "/q", model: "anthropic/opus", ask: "fix it" }), expect.any(String));
       expect(chip().textContent?.trim()).toBe("Claude Code · Q · opus ▾");
       expect(root.querySelector(".bean-agent-banner")?.textContent).toContain("Claude Code · Q · opus");
@@ -1534,6 +1590,8 @@ describe("ChatWindow agent mode", () => {
     it("a stale model falls back to the first configured model and a removed project is scratch", async () => {
       await mount({ "live:model:claude": "opus-old", "desktop:live:project:claude": "/gone" });
       await send("@claude go");
+      expect(root.querySelector(".bean-project-picker")?.textContent).not.toContain("last used");
+      await click("Scratch");
       expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "", model: "sonnet" });
     });
 
@@ -1609,6 +1667,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { haikuRow3.click(); });
       await flush();
       await send("go");
+      await click("Scratch");
       expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", model: "haiku", effort: "low" }), expect.any(String));
       expect(liveSets()).toEqual([
         ["live:model:claude", "haiku"],
@@ -1641,6 +1700,7 @@ describe("ChatWindow agent mode", () => {
       bean.setModelMemory = vi.fn(async () => { throw new Error("disk full"); });
       const err = vi.spyOn(console, "error").mockImplementation(() => {});
       await send("@claude go");
+      await click("Scratch");
       await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
       expect(root.querySelector(".bean-agent-banner")).not.toBeNull();
       expect(bean.setModelMemory).toHaveBeenCalledTimes(1); // model failed → project not attempted
@@ -2123,6 +2183,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter(); // first launch: the picker's last-used /p
       await live({ type: "session", receipt: { sessionId: "sess-p", agent: "claude", label: "l" } });
       await picked();
       await live({ type: "turn", result: "went" });
@@ -2150,6 +2211,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter();
       bean.chat!.mockResolvedValueOnce({ reply: "Hand it over?", model: "m", proposedLiveSession: { projectPath: "/q", instruction: "do it" } });
       await send("@bean bigger job");
       expect(root.textContent).toContain("Claude Code in p");
@@ -2167,6 +2229,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter();
       await ev({ sessionId: "s1", type: "session", receipt: { sessionId: "cl-p", agent: "claude", label: "l" } });
       await send("@codex go");
       await ev({ sessionId: "s2", agent: "codex", type: "session", receipt: { sessionId: "cx-p", agent: "codex", label: "l" } });
@@ -2344,6 +2407,178 @@ describe("ChatWindow agent mode", () => {
       expect(bean.liveStart!.mock.calls.at(-1)![0].projectPath).toBe("");
     });
 
+    describe("project gate (#1511)", () => {
+      const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+      const picker = (): string | undefined => root.querySelector(".bean-project-picker")?.textContent ?? undefined;
+      const strip = (): string | undefined => root.querySelector(".bean-dest-strip")?.textContent ?? undefined;
+      const type = async (text: string): Promise<void> => {
+        composer().value = text;
+        await act(async () => { composer().dispatchEvent(new Event("input", { bubbles: true })); });
+        await flush();
+      };
+      const mount = async (): Promise<void> => {
+        await act(async () => { render(h(ChatWindow, {}), root); });
+        await flush();
+      };
+      beforeEach(() => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
+      });
+
+      it("cold @claude from Bean mode holds the draft on the picker; a pick launches there and clears it", async () => {
+        await mount();
+        await send("@claude fix it");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(composer().value).toBe("@claude fix it");
+        expect(picker()).toBe("Pick a project for Claude Code:pqScratch");
+        expect(composer().getAttribute("aria-activedescendant")).toMatch(/-0$/);
+        await click("q");
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ agent: "claude", projectPath: "/q", ask: "fix it" });
+        expect(composer().value).toBe("");
+        expect(picker()).toBeUndefined();
+        // Established: the next cold start of another agent asks nothing.
+        await live({ type: "ended", reason: "stopped" });
+      });
+
+      it("the Send button holds too, keeping the draft and its image chips; Esc closes the picker, keeping them", async () => {
+        await mount();
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", { value: { files: [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" })] } });
+        await act(async () => { composer().dispatchEvent(drop); });
+        await flush();
+        expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+        composer().value = "@claude look";
+        await act(async () => { (root.querySelector("button.bean-send") as HTMLButtonElement).click(); });
+        await flush();
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+        await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        await flush();
+        expect(picker()).toBeUndefined();
+        expect(composer().value).toBe("@claude look");
+        expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+      });
+
+      it("a click and an Enter together (or a held Enter) launch once; editing the draft closes the picker, keeping it", async () => {
+        await mount();
+        await send("@claude go");
+        await act(async () => {
+          composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, repeat: true }));
+        });
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        const opt = [...root.querySelectorAll<HTMLButtonElement>(".bean-project-option")].find((b) => b.textContent === "p")!;
+        await act(async () => {
+          opt.click();
+          composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        });
+        await flush();
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        await click("End");
+        await live({ type: "ended", reason: "stopped" });
+        // The strip names the established project; an edit closes a strip-opened picker.
+        await type("@claude more");
+        expect(strip()).toBe("→ Claude Code — you'll keep talking to Claude Code in p ▾");
+        await click("p ▾");
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        await type("@claude more!");
+        expect(picker()).toBeUndefined();
+        expect(composer().value).toBe("@claude more!");
+      });
+
+      it("the strip's project control sets the destination without sending; 0 projects reads plain Scratch", async () => {
+        await mount();
+        await type("@claude fix");
+        expect(strip()).toBe("→ Claude Code — you'll keep talking to Claude Code in Choose project ▾");
+        await click("Choose project ▾");
+        await click("q");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(strip()).toContain("in q ▾");
+        await enter();
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "/q", ask: "fix" });
+        // Mid-sentence @ isn't routed (#1512 swaps in anywhere-routing): no strip claims it.
+        await type("ask @codex later");
+        expect(strip()).toContain("→ Claude Code in");
+      });
+
+      it("no projects configured: no picker, scratch, and the strip says so", async () => {
+        bean.listProjects!.mockResolvedValue([]);
+        await mount();
+        await type("@claude go");
+        expect(strip()).toBe("→ Claude Code — you'll keep talking to Claude Code in Scratch");
+        await enter();
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "" });
+      });
+
+      it("a registry that fails to load is not \"no projects\": error picker, Retry reloads, Use Scratch launches in scratch", async () => {
+        bean.listProjects!.mockRejectedValue(new Error("projects.json isn't a list of projects"));
+        await mount();
+        await send("@claude go");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toBe("Couldn't load projects from this Mac ·RetryUse Scratch");
+        bean.listProjects!.mockImplementationOnce(() => new Promise(() => {}));
+        await click("Retry");
+        expect(picker()).toBe("Loading projects from this Mac…");
+        await enter(); // nothing to pick while loading — never auto-sends
+        expect(bean.liveStart).not.toHaveBeenCalled();
+      });
+
+      it("Use Scratch on the error picker launches in scratch and doesn't reopen it", async () => {
+        bean.listProjects!.mockRejectedValue(new Error("EACCES"));
+        await mount();
+        await send("@claude go");
+        await click("Use Scratch");
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "", ask: "go" });
+        expect(picker()).toBeUndefined();
+      });
+
+      it("a delegate never moves an established destination", async () => {
+        await mount();
+        await send("@claude go");
+        await click("q");
+        await click("End");
+        await live({ type: "ended", reason: "stopped" });
+        bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+        await send("@bean audit p");
+        await click("Delegate");
+        await send("@codex go");
+        expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "codex", projectPath: "/q" });
+      });
+
+      it("Home starts unset on load, offering its last project; ending its last session resets it to unset", async () => {
+        bean.chatThreadList = vi.fn(async () => [{ id: T, title: "home", updatedAt: new Date().toISOString(), agents: [], starred: false }]);
+        bean.chatThreadGet = vi.fn(async () => ({ id: T, title: "home", noteSlug: null, home: { posts: [] }, items: [
+          { kind: "user", id: "a", text: "fix", to: "claude", live: { session: "cl-p", project: "/p" } },
+          { kind: "reply", id: "b", text: "done", agent: "claude" },
+        ] }));
+        await act(async () => { render(h(ChatWindow, {}), root); });
+        await flush();
+        const row = [...root.querySelectorAll(".bean-chat-sidebar-row")].find((b) => b.textContent?.includes("home"))?.querySelector(".bean-chat-sidebar-open");
+        await act(async () => { (row as HTMLElement).click(); });
+        await flush();
+        await send("@codex go");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toBe("Pick a project for Codex:p · last used ↵qScratch");
+        await click("q");
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ agent: "codex", projectPath: "/q" });
+        await click("End"); // the last open session: Home asks again next time
+        await send("@codex again");
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        expect(picker()).toBe("Pick a project for Codex:q · last used ↵pScratch");
+      });
+
+      it("a task chat restored on a project that's been removed drops to unset, said so, and asks", async () => {
+        await openThread([
+          { kind: "user", id: "a", text: "fix", to: "claude", live: { session: "cl-gone", project: "/gone" } },
+          { kind: "reply", id: "b", text: "done", agent: "claude" },
+        ]);
+        expect(root.textContent).toContain("/gone isn't configured anymore — pick another");
+        await send("@codex go");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toContain("Pick a project for Codex:");
+      });
+    });
+
     it("a session event never accepts a follow-up whose liveSend is still unresolved: a later refusal removes it and keeps it out of saves and handoffs", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);
       bean.chatThreadSave = vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: "" }));
@@ -2382,6 +2617,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude claude draft");
+      await enter();
       await send("@codex codex draft");
       await click("End all");
       expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("claude draft\n\ncodex draft");
@@ -2396,6 +2632,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter();
       await send("@codex review");
       expect(bean.liveStart!.mock.calls.map((c) => c[0].projectPath)).toEqual(["/a", "/a"]);
       // Two open: the roster strip, a chip each with its own End (#1453).

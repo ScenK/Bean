@@ -14,16 +14,16 @@ import { LiveOfferCard } from "./LiveOfferCard.js";
 import { DelegateCard } from "./DelegateCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
-import { AgentPill } from "./AgentPill.js";
+import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
 import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, hasPending, userTargets, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote } from "./quote.js";
 import {
-  HANDOFF_ITEMS, alsoWorking, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
+  HANDOFF_ITEMS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
 } from "./agent-mode.js";
 import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
-import { mentionInsert, mentionMenu, mentionToken, resolveMention, type MentionEntry } from "./mentions.js";
+import { mentionInsert, mentionMenu, mentionToken, resolveMention, routeOf, type MentionEntry } from "./mentions.js";
 import { SECTION_TITLES, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
@@ -197,6 +197,10 @@ export function ChatPanel({
   offerLaunch,
   onPickAgent,
   onPickProject,
+  projectState,
+  projectsStatus,
+  onRetryProjects,
+  onUseScratch,
   onPickModel,
   onPickEffort,
   beanEfforts,
@@ -255,7 +259,8 @@ export function ChatPanel({
   /** Settings' delegate CLI preference — a terminal skill's `/` caption names the CLI main picks. */
   delegateCli: string;
   onSlashOpen: () => void;
-  onSend: (text: string, images?: ImageAttachment[], quote?: ChatQuote) => void;
+  /** Clears the draft, images and quote only on `sent`; `held` keeps them (`gate` opens the project picker). */
+  onSend: (text: string, images?: ImageAttachment[], quote?: ChatQuote) => SendVerdict;
   /** The chat's pinned PDF (Bean mode only): `sent` once a turn carried it. */
   pdf?: { filename: string; size: number; sent: boolean };
   onAttachPdf: (pdf: PinnedPdf) => void;
@@ -348,6 +353,12 @@ export function ChatPanel({
   offerLaunch: (offerPath: string) => { projectPath: string; model?: string; effort?: string };
   onPickAgent: (agent: AgentId) => void;
   onPickProject: (path: string) => void;
+  /** The chat's live destination and its catalog's load (#1511): the strip and the inline picker. */
+  projectState: ProjectState;
+  projectsStatus: ProjectsStatus;
+  onRetryProjects: () => void;
+  /** The error picker's Use Scratch: launches go to scratch though the catalog didn't load. */
+  onUseScratch: () => void;
   onPickModel: (model: string) => void;
   /** Bean mode: `undefined` = the model's default. */
   onPickEffort: (effort: string | undefined) => void;
@@ -461,7 +472,13 @@ export function ChatPanel({
     escArmed && stopTarget?.agent === agent ? <span class="bean-agent-banner-hint">Esc again to stop {AGENT_NAMES[agent]}</span> : null;
   const menuToken = (el: HTMLTextAreaElement): string => slashToken(el.value, el.selectionStart) || mentionToken(el.value, el.selectionStart);
   useEffect(() => () => clearTimeout(escTimer.current), []);
+  // The draft as typed, for the destination strip: who it reaches if sent now — routeOf, the send's own routing.
+  const [draft, setDraft] = useState("");
+  const route = routeOf(draft, mode);
+  const routeAgent = route && isLiveAgent(route.to) ? route.to : undefined;
+  const pickerId = `bean-projects-${mountId}`;
   const onComposerInput = (el: HTMLTextAreaElement): void => {
+    setDraft(el.value);
     const next = menuToken(el);
     if (next.startsWith("/") && !slashText) onSlashOpen();
     setLegacyHint(legacyAgentSlash(el.value, mode, { skills }));
@@ -673,6 +690,7 @@ export function ChatPanel({
     }
     // Prepend so a drop never clobbers whatever the user was already typing.
     el.value = `${text}${el.value}`;
+    setDraft(el.value);
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
     resizeInput();
@@ -691,6 +709,7 @@ export function ChatPanel({
     const el = inputRef.current;
     if (!refill || !el) return;
     el.value = el.value ? `${refill.text}\n${el.value}` : refill.text;
+    setDraft(el.value);
     const back = (refill.images ?? []).map((a) => ({ attachment: a, dataUrl: `data:${a.mimeType};base64,${a.data}` }));
     if (back.length) setPendingImages((prev) => [...prev, ...back].slice(0, MAX_IMAGES_PER_MESSAGE));
     if (refill.quote) setQuote(refill.quote);
@@ -711,6 +730,7 @@ export function ChatPanel({
   // A remote core (#811): its host on the header; while it's unreachable the composer is read-only.
   const core = useCoreStatus();
   const offline = coreOffline(core);
+  const coreName = core.kind === "remote" ? core.host : "this Mac";
   // ↑/↓ history position; null once you type or send.
   const recallRef = useRef<Recall | null>(null);
   const recalledRef = useRef(false);
@@ -750,19 +770,49 @@ export function ChatPanel({
     // Image-only sends are allowed; converse still needs some text on the turn.
     const text = el.value.trim() || (pendingImages.length > 0 ? "(image)" : pdf && !pdf.sent && !agentMode ? "(PDF)" : "");
     if (!text) return;
+    const images = pendingImages.map((p) => p.attachment);
+    // Held (the project gate, a refusal): the draft, images, PDF and quote all stay.
+    const verdict = onSend(text, images.length > 0 ? images : undefined, quote);
+    if (verdict.kind === "held") {
+      if (verdict.reason === "gate") { setDraft(el.value); setPicker({ send: true, at: 0 }); }
+      return;
+    }
     // Off the record stays off the history too.
     if (!incognito) pushInputHistory(el.value.trim());
     recallRef.current = null;
     el.value = "";
+    setDraft("");
     resizeInput();
     setSlashText("");
     setLegacyHint(undefined);
-    const images = pendingImages.map((p) => p.attachment);
     setPendingImages([]);
     setImageError(null);
     setQuote(undefined);
-    onSend(text, images.length > 0 ? images : undefined, quote);
   };
+
+  // The inline project picker (#1511), in the destination strip's slot: opened by a gated send (`send`:
+  // its pick then sends the draft) or by the strip's project control (a pick only sets the project).
+  // pickerRef is the synchronous one-confirm guard: a click and an Enter in the same moment send once.
+  const pickerRef = useRef<{ send: boolean; at: number } | null>(null);
+  const [picker, setPickerS] = useState<{ send: boolean; at: number } | null>(null);
+  const setPicker = (p: { send: boolean; at: number } | null): void => { pickerRef.current = p; setPickerS(p); };
+  const pickerOpts = picker ? projectPickerOptions(projectsStatus, projects, projectState) : [];
+  const pickerAt = pickerOpts.length ? (((picker?.at ?? 0) % pickerOpts.length) + pickerOpts.length) % pickerOpts.length : -1;
+  const choosePicker = (o: PickerOption): void => {
+    const open = pickerRef.current;
+    if (!open) return;
+    if (o.action.kind === "retry") { onRetryProjects(); return; }
+    // Revalidated on confirm: a project the catalog no longer has isn't picked.
+    if (o.action.kind === "project" && o.action.path && !projects.some((p) => p.path === (o.action as { path: string }).path)) return;
+    setPicker(null);
+    if (o.action.kind === "scratch") onUseScratch();
+    else onPickProject(o.action.path);
+    // The send goes through the gate again: recipients, destination and any open pin re-checked.
+    if (open.send) submit();
+    inputRef.current?.focus();
+  };
+  // Editing what was held, a chat switch or going offline closes it quietly; the draft stays.
+  useEffect(() => { if (pickerRef.current) setPicker(null); }, [pendingImages.length, labelChips.length, quote, pdf?.filename, hidden, offline]);
 
   // A `/` pick runs its command as if typed: a skill runs with no instruction. Mid-text it only
   // completes the skill name and keeps composing; an `@` pick always just completes the name.
@@ -1507,15 +1557,48 @@ export function ChatPanel({
           </div>
         ) : null}
         <div class="bean-chat-input-shell">
+          {picker ? (
+            <div class="bean-dest-strip bean-project-picker">
+              <span class="bean-agent-banner-hint" aria-live="polite">{pickerOpts.length === 0
+                ? `Loading projects from ${coreName}…`
+                : projectsStatus === "error" ? `Couldn't load projects from ${coreName} ·` : `Pick a project for ${routeAgent ? AGENT_NAMES[routeAgent] : "the agent"}:`}</span>
+              <span role="listbox" id={`${pickerId}-list`} aria-label="Projects">
+                {pickerOpts.map((o, i) => (
+                  <button type="button" role="option" id={`${pickerId}-${i}`} aria-selected={i === pickerAt}
+                    class={`bean-project-option${i === pickerAt ? " bean-project-option--on" : ""}`}
+                    onMouseDown={(ev) => ev.preventDefault()} onClick={() => choosePicker(o)}>{o.label}</button>
+                ))}
+              </span>
+            </div>
+          ) : routeAgent ? (
+            <div class="bean-dest-strip">
+              <span>→ {AGENT_NAMES[routeAgent]}{route?.switches ? ` — you'll keep talking to ${AGENT_NAMES[routeAgent]}` : ""} in </span>
+              {roster.length > 0 ? <span title={PROJECT_LOCKED}>{placeName(roster[0]!.projectPath)}</span>
+                : projectsStatus === "loaded" && projects.length === 0
+                  ? <span title="No projects configured — agents run in Bean's scratch folder (add projects in Projects)">Scratch</span>
+                  : (
+                    <button type="button" class="bean-status-action bean-dest-project" disabled={offline}
+                      onMouseDown={(ev) => ev.preventDefault()}
+                      onClick={() => { setPicker({ send: false, at: 0 }); inputRef.current?.focus(); }}>
+                      {projectState.status === "established" ? (projectState.path ? placeName(projectState.path) : "Scratch") : "Choose project"} ▾
+                    </button>
+                  )}
+            </div>
+          ) : null}
           <textarea
             ref={inputRef}
             class="bean-input bean-input--composer"
             rows={1}
             readOnly={offline}
+            aria-controls={picker ? `${pickerId}-list` : undefined}
+            aria-activedescendant={picker && pickerAt >= 0 ? `${pickerId}-${pickerAt}` : undefined}
             placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : !agentMode ? `Message ${beanName} · type / for skills` : live
               ? `Message ${agentName}…`
               : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`}
-            onInput={(e) => { recallRef.current = null; resizeInput(); onComposerInput(e.target as HTMLTextAreaElement); }}
+            onInput={(e) => {
+              recallRef.current = null; resizeInput(); onComposerInput(e.target as HTMLTextAreaElement);
+              if (pickerRef.current) setPicker(null);
+            }}
             onPaste={pasteImages}
             onDragOver={(e) => { if (droppedPath(e)) e.preventDefault(); }}
             onDrop={dropPathIntoComposer}
@@ -1530,6 +1613,21 @@ export function ChatPanel({
             onKeyDown={(e) => {
               // IME-safe: Enter/arrows while composing belong to the input method.
               if (e.isComposing || e.keyCode === 229) return;
+              // The project picker owns ↑/↓/Tab/Enter/Esc while open — before menus, recall, quote cancel and Esc Esc.
+              if (picker) {
+                if (e.key === "Escape") { e.preventDefault(); setPicker(null); return; }
+                if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Tab") {
+                  e.preventDefault();
+                  setPicker({ ...picker, at: pickerAt + (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey) ? -1 : 1) });
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  const o = pickerOpts[pickerAt];
+                  if (!e.repeat && o) choosePicker(o);
+                  return;
+                }
+              }
               // A menu whose `/word` the caret has left is stale: this key is not a pick.
               const live = !!slashText && menuToken(e.currentTarget) === slashText;
               if (slashText && !live) setSlashText("");
@@ -1550,6 +1648,7 @@ export function ChatPanel({
                   recalledRef.current = true;
                   recallRef.current = step.state;
                   el.value = step.value;
+                  setDraft(el.value);
                   el.selectionStart = el.selectionEnd = step.caret;
                   resizeInput();
                   return;

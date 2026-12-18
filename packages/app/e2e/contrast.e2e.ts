@@ -224,6 +224,8 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         await win.locator(".bean-chip-menu-row", { hasText: "Claude Code" }).first().click();
         await win.locator(".bean-input--composer").fill("not picked up");
         await win.locator(".bean-input--composer").press("Enter");
+        // First launch from this chat (#1511): the inline picker asks where; the draft waits.
+        await win.locator(".bean-project-option", { hasText: "demo" }).click();
         await expect(win.locator(".bean-pending-caption")).toBeVisible({ timeout: 10_000 });
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);

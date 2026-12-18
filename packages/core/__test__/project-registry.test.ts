@@ -1,9 +1,9 @@
 import { expect, test, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { foldDefaultSkills, loadProjects, saveProjects, type LegacyProject } from "../src/project-registry.js";
+import { foldDefaultSkills, loadProjects, loadProjectsStrict, saveProjects, type LegacyProject } from "../src/project-registry.js";
 import { bestProjectForSkill } from "../src/project-select.js";
 import type { Project } from "../src/types.js";
 
@@ -13,6 +13,23 @@ afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
 test("missing file returns empty list", async () => {
   expect(await loadProjects(join(dir, "projects.json"))).toEqual([]);
+});
+
+test("strict load: missing file is no projects, a broken one throws; the forgiving load stays []", async () => {
+  const file = join(dir, "projects.json");
+  expect(await loadProjectsStrict(file)).toEqual([]);
+  await writeFile(file, "[{ not json", "utf8");
+  await expect(loadProjectsStrict(file)).rejects.toThrow();
+  expect(await loadProjects(file)).toEqual([]);
+  await writeFile(file, '{"name":"x"}', "utf8");
+  await expect(loadProjectsStrict(file)).rejects.toThrow(/isn't a list/);
+  expect(await loadProjects(file)).toEqual([]);
+  // A directory where the file should be: unreadable, not "none".
+  await rm(file); await mkdir(file);
+  await expect(loadProjectsStrict(file)).rejects.toThrow();
+  await rm(file, { recursive: true });
+  await writeFile(file, JSON.stringify([{ name: "a", path: "/a", defaultSkill: "s" }]), "utf8");
+  expect(await loadProjectsStrict(file)).toEqual([{ name: "a", path: "/a", skills: ["s"] }]);
 });
 
 test("save then load round-trips", async () => {

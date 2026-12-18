@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
@@ -9,6 +9,7 @@ import { startStubOpenAI } from "./fixtures/stub-openai.js";
 // stdin line with its pid, starts a turn per user line that never finishes on its own, and answers
 // the stream-json interrupt with claude's `error_during_execution` result.
 const FAKE_CLAUDE = `#!/bin/sh
+pwd -P > "$HOME/claude-cwd.txt"
 log="$HOME/claude-stdin.txt"
 id=11111111-1111-4111-8111-111111111111
 n=0
@@ -58,7 +59,13 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     // Turn 1 — the banner's Stop.
     await composer.fill("first");
     await composer.press("Enter");
+    // First launch from this chat (#1511): the inline picker asks where; nothing spawns, the draft waits.
+    await expect(chat.locator(".bean-project-picker")).toContainText("Pick a project for Claude Code:");
+    await expect(composer).toHaveValue("first");
+    expect(await readFile(join(home.homeDir, "claude-cwd.txt"), "utf8").catch(() => "")).toBe("");
+    await chat.locator(".bean-project-option", { hasText: "demo" }).click();
     await expect(chat.getByText("Working on turn 1")).toBeVisible({ timeout: 15_000 });
+    expect((await readFile(join(home.homeDir, "claude-cwd.txt"), "utf8")).trim()).toBe(await realpath(home.projectPath));
     await expect(stop).toBeVisible();
     await stop.click();
     await expect(footers).toHaveCount(1);

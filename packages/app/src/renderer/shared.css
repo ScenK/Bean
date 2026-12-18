@@ -1389,6 +1389,28 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   box-shadow: 0 6px 20px -12px oklch(0.4 0.05 50 / 0.35);
 }
 .bean-chat-input-shell .bean-input--composer { padding: 0 2px; }
+/* The composer's destination line and the inline project picker in its slot (#1511). */
+.bean-dest-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 11.5px;
+  color: var(--bean-text-dim);
+  padding: 0 2px;
+}
+.bean-dest-project { color: var(--bean-text); }
+.bean-project-option {
+  font: inherit;
+  color: var(--bean-text);
+  background: none;
+  border: 1px solid color-mix(in oklch, var(--bean-control-border) 60%, transparent);
+  border-radius: 999px;
+  padding: 1px 8px;
+  margin-right: 4px;
+  cursor: pointer;
+}
+.bean-project-option--on { border-color: var(--bean-accent); }
 .bean-input {
   flex: 1;
   font-size: 13.5px;

@@ -1,4 +1,4 @@
-import type { AvailableModel, CliName, KeyedTurn, LiveCli } from "@bean/core";
+import type { AvailableModel, CliName, KeyedTurn, LiveCli, Project } from "@bean/core";
 import { normalizeModelSelection, pickEffort } from "@bean/core/models";
 import type { HandoffItem, LiveEvent } from "@bean/host";
 import type { CloseTurn } from "@bean/host";
@@ -133,6 +133,57 @@ export function resolveAgentSelection(
 }
 
 /** A remembered project to restore: a removed one becomes scratch; undefined = keep the window's. */
+// The chat's project gate (#1511): a live agent never launches into a project you haven't seen.
+// `established` = the chat's live destination ("" = scratch); `unset` may carry a suggestion (the
+// last-used one) that the picker offers first but nothing launches into on its own.
+export type ProjectState =
+  | { status: "unset"; suggestion?: string }
+  | { status: "established"; path: string };
+export type ProjectsStatus = "loading" | "loaded" | "error";
+export type ProjectGate = "ready" | "loading" | "error" | "pick";
+/** The composer's send contract: it clears the draft, images and quote only on `sent`. */
+export type SendVerdict = { kind: "sent" } | { kind: "held"; reason: "gate" | "blocked" };
+export const SENT: SendVerdict = { kind: "sent" };
+/** What a send that would start `liveTargets` must wait for. Precedence is the contract (see
+ * .memory/convention-project-gate.md): open sessions pin the project, an explicit Use Scratch beats a
+ * failed catalog, the catalog must be in, an established configured project (or scratch) goes, no
+ * projects at all means scratch, else pick. */
+export function projectGate(input: {
+  liveTargets: readonly LiveCli[];
+  openCount: number;
+  reusingExistingOnly: boolean;
+  state: ProjectState;
+  projectsStatus: ProjectsStatus;
+  projects: readonly Project[];
+  explicitScratchOverride?: boolean;
+}): ProjectGate {
+  const { liveTargets, openCount, reusingExistingOnly, state, projectsStatus, projects } = input;
+  if (liveTargets.length === 0 || openCount > 0 || reusingExistingOnly) return "ready";
+  if (input.explicitScratchOverride) return "ready";
+  if (projectsStatus !== "loaded") return projectsStatus;
+  if (state.status === "established" && (state.path === "" || projects.some((p) => p.path === state.path))) return "ready";
+  if (projects.length === 0) return "ready";
+  return "pick";
+}
+
+export type PickerOption = { label: string; action: { kind: "project"; path: string } | { kind: "retry" } | { kind: "scratch" } };
+/** The inline picker's choices: the last-used project first (Enter takes it), the others, then
+ * scratch; a failed catalog offers Retry and Use Scratch; a loading one nothing (Enter does nothing). */
+export function projectPickerOptions(status: ProjectsStatus, projects: readonly Project[], state: ProjectState): PickerOption[] {
+  if (status === "loading") return [];
+  if (status === "error") return [{ label: "Retry", action: { kind: "retry" } }, { label: "Use Scratch", action: { kind: "scratch" } }];
+  const suggested = state.status === "unset" ? projects.find((p) => p.path === state.suggestion) : undefined;
+  return [
+    ...(suggested ? [{ label: `${suggested.name} · last used ↵`, action: { kind: "project" as const, path: suggested.path } }] : []),
+    ...projects.filter((p) => p !== suggested).map((p) => ({ label: p.name, action: { kind: "project" as const, path: p.path } })),
+    { label: "Scratch", action: { kind: "project", path: "" } },
+  ];
+}
+
+/** Where the next live start runs: the established project, else scratch ("") — a suggestion is
+ * never launched into (the gate makes you pick it). */
+export const projectPathOf = (state: ProjectState): string => (state.status === "established" ? state.path : "");
+
 export const validProject = (projects: readonly { path: string }[], project: string | undefined): string | undefined =>
   project === undefined || project === "" || projects.some((p) => p.path === project) ? project : "";
 
