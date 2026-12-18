@@ -58,6 +58,22 @@ test("listProjects handler loads projects from the configured projects file", as
   expect(await handler()).toBe(projects);
 });
 
+test("listProjects handler on the strict loader: a broken projects.json rejects, a missing one is []", async () => {
+  const { loadProjectsStrict } = await import("@bean/core");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "bean-list-projects-"));
+  try {
+    const handler = buildListProjectsHandler({ loadProjects: loadProjectsStrict, projectsFile: join(dir, "projects.json") });
+    expect(await handler()).toEqual([]);
+    await writeFile(join(dir, "projects.json"), "{oops", "utf8");
+    await expect(handler()).rejects.toThrow();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 describe("saveProjects handler", () => {
   const skill = (name: string, extra: Partial<Skill> = {}): Skill => ({ name, description: "", body: "", ...extra });
   const build = (catalog: Skill[]) => {

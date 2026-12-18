@@ -1,6 +1,6 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
-import { newId, type AgentCursor, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
+import { hasPending, newId, type AgentCursor, type AgentId, type ChatItem, type ChatQuote, type LiveStamp, type PerLive, type ReactionName, type UserItem } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
 import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-images.js";
@@ -62,6 +62,44 @@ const validSeed = (s: unknown): s is { seedId: string; seedVersion: number } => 
     && Number.isSafeInteger(o.seedVersion) && (o.seedVersion as number) > 0;
 };
 
+const isAgentId = (a: unknown): a is AgentId => a === "bean" || isLiveCli(a);
+// A confirmed session stamp (#1452): `project` "" = Scratch.
+const validStamp = (l: unknown): LiveStamp | undefined => {
+  const o = l as { session?: unknown; project?: unknown } | null | undefined;
+  return typeof o === "object" && o !== null && typeof o.session === "string" && o.session.length > 0 && o.session.length <= ITEM_ID_MAX
+    && typeof o.project === "string" && o.project.length <= 4096 ? { session: o.session, project: o.project } : undefined;
+};
+/** Renderer bound on a message's recipients (#1510). */
+export const MAX_TARGETS = 5;
+/** A user row's addressing (#1510), written in its one canonical form: one recipient as `to`/`live` (a
+ * Bean-only row carries neither), two or more as `targets`/`lives`. A bad legacy `to`/`live` is dropped
+ * as before; malformed or inconsistent `targets`/`lives` (unknown or repeated agents, a stamp for an
+ * agent it wasn't sent to) → undefined: the caller drops the row. */
+function validRouting(it: UserItem): Pick<UserItem, "to" | "live" | "targets" | "lives"> | undefined {
+  let targets: AgentId[];
+  if (it.targets !== undefined) {
+    const t = it.targets as unknown;
+    if (!Array.isArray(t) || t.length === 0 || t.length > MAX_TARGETS || !t.every(isAgentId) || new Set(t).size !== t.length) return undefined;
+    if (it.to !== undefined && !t.includes(it.to)) return undefined;
+    targets = [...t];
+  } else targets = isLiveCli(it.to) ? [it.to] : ["bean"];
+  const lives: PerLive<LiveStamp> = {};
+  if (it.lives !== undefined) {
+    const o = it.lives as unknown;
+    if (typeof o !== "object" || o === null || Array.isArray(o)) return undefined;
+    for (const [cli, l] of Object.entries(o)) {
+      const stamp = validStamp(l);
+      if (!isLiveCli(cli) || !targets.includes(cli) || !stamp) return undefined;
+      lives[cli] = stamp;
+    }
+  }
+  const only = targets.length === 1 ? targets[0]! : undefined;
+  if (only === undefined) return { targets, ...(Object.keys(lives).length ? { lives } : {}) };
+  if (!isLiveCli(only)) return {}; // Bean: no `to` ("bean" is dropped, as ever), no session
+  const live = lives[only] ?? (it.targets === undefined ? validStamp(it.live) : undefined);
+  return { to: only, ...(live ? { live } : {}) };
+}
+
 // A pulled DM line's quote (#1307): owner lines only, validated like a typed one, never a jump target.
 const dmQuote = (role: string, q: unknown): { quote?: ChatQuote } => {
   const v = role === "user" ? validQuote(q) : undefined;
@@ -73,16 +111,18 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     case "working":
       return undefined;
     case "user": {
-      const { images, pdf, pending: _p, at, marker, quote, to, live, ...rest } = it;
+      const routing = validRouting(it);
+      if (!routing) return undefined; // malformed addressing: dropped, never half-kept
+      const { images, pdf, quote } = it;
       const text = withPlaceholder(it.text, !!images?.length);
       const q = validQuote(quote);
+      // Known fields only: transient `pending`/`beanQueued` (and anything unknown) never reach the save.
       return {
-        ...rest, ...validAt(at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
+        kind: "user", id: it.id, ...validAt(it.at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
         ...(it.display !== undefined ? { display: cap(it.display) } : {}),
-        ...(typeof marker === "string" && marker.length <= 100 ? { marker } : {}),
-        ...(to === "claude" || to === "codex" || to === "opencode" || to === "agy" ? { to } : {}),
-        ...(live && isItemId(live.session) && live.session && typeof live.project === "string" && live.project.length <= 4096
-          ? { live: { session: live.session, project: live.project } } : {}),
+        ...(it.source !== undefined ? { source: it.source } : {}),
+        ...(typeof it.marker === "string" && it.marker.length <= 100 ? { marker: it.marker } : {}),
+        ...routing,
       };
     }
     case "reply": {
@@ -139,8 +179,8 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       return it.state === "pending" ? { ...it, state: "expired" }
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
-      // The child is long gone; a restored turn has lost its images, so it offers no retry.
-      const { exiting: _e, retry: _r, ...rest } = it;
+      // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).
+      const { exiting: _e, retry: _r, deliveryRetry: _d, ...rest } = it;
       return { ...rest, text: cap(it.text) };
     }
     case "memory":
@@ -237,7 +277,7 @@ export function boundLive(items: ChatItem[], pending: ReadonlySet<string>, unack
   if (items.length <= THREAD_ITEMS_MAX + THREAD_LIVE_SLACK) return items;
   const held = unacked?.() ?? new Set<string>();
   return trimOldest(items, THREAD_ITEMS_MAX, (it) => unsettled(it) || held.has(it.id)
-    || (it.kind === "user" && it.pending !== undefined) || (it.kind === "post" && pending.has(it.postId)));
+    || (it.kind === "user" && hasPending(it)) || (it.kind === "post" && pending.has(it.postId)));
 }
 
 /** The conversation in a saved transcript: messages the owner sent and finished replies (Bean's or an
