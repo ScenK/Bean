@@ -12,11 +12,11 @@ import {
   agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
   LIVE_AGENTS, liveEffortKey, liveModelKey, liveProjectKey, offerLaunch, resolveAgentSelection, validProject, type AgentPick, type AgentPicks,
   projectGate, projectPathOf, SENT, type ProjectState, type ProjectsStatus, type SendVerdict,
-  LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
+  LABEL_LIMIT, imageLabel, mappedImageLabels, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
 import { routeOf } from "./mentions.js";
-import { allRefused, fanBlocker, fanFrame, projectFan, refusalText, settleLeg, stampLive, withTargets, type DeliveryPhase, type DeliveryState } from "./fan-out.js";
+import { allRefused, fanBlocker, fanFrame, liveBlocker, projectFan, refusalText, settleLeg, stampLive, withTargets, type DeliveryPhase, type DeliveryState } from "./fan-out.js";
 import { buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
@@ -757,7 +757,8 @@ export function ChatSession({
   const unacceptedRef = useRef(new Map<string, { text?: string; quote?: ChatQuote; delivered?: true }>());
   // Multi-`@` rows (#1512), by row id: one delivery per agent (fan-out.ts). Session-scoped — a reload
   // restores the row as saved, with only the agents that accepted it. `typed` = the draft it came from.
-  type Fan = { agents: LiveCli[]; ask: string; typed: string; quote?: ChatQuote; legs: Map<LiveCli, DeliveryState> };
+  // `project` = where it was sent (chat terms): a Retry goes there or not at all.
+  type Fan = { agents: LiveCli[]; ask: string; typed: string; quote?: ChatQuote; project: string; legs: Map<LiveCli, DeliveryState> };
   const fansRef = useRef(new Map<string, Fan>());
   // Fan-out rows already handed back to the composer: a draft comes back once, however many legs fail.
   const refilledRef = useRef(new Set<string>());
@@ -1554,8 +1555,11 @@ export function ChatSession({
     }
     // Accepted once liveSend succeeds — or, for an unconfirmed reopen, mark delivered so `session` accepts only these.
     const now = livesRef.current[agent];
-    if (attempt !== undefined) settleFan(rowId, agent, attempt, !now?.continuing || now.receipt ? "accepted" : "delivered");
-    else if (!now?.continuing || now.receipt) unacceptedRef.current.delete(rowId);
+    if (attempt !== undefined) {
+      settleFan(rowId, agent, attempt, !now?.continuing || now.receipt ? "accepted" : "delivered");
+      // Another attempt's answer (a Retry replaced it): nothing of it reaches the transcript.
+      if (fansRef.current.get(rowId)?.legs.get(agent)?.attempt !== attempt || now?.sessionId !== sessionId) return;
+    } else if (!now?.continuing || now.receipt) unacceptedRef.current.delete(rowId);
     else {
       const entry = unacceptedRef.current.get(rowId);
       if (entry) entry.delivered = true;
@@ -1598,7 +1602,8 @@ export function ChatSession({
       turns: 0, busy: true, queued: [], rows: [],
     };
     setLive(agent, l);
-    const history = liveHandoff(shared());
+    // A fan-out leg's own row is its ask, not history (a Retry's row is already shared by its siblings).
+    const history = liveHandoff(fanRow ? shared().filter((it) => it.id !== fanRow) : shared());
     // The opening handoff hands over the whole chat: its first completed turn moves the cursor past it.
     inflightRef.current.set(agent, [{ ids: agentDelta(shared(), agent, undefined, new Set()).ids, consumed: false }]);
     const userId = fanRow ?? newId();
@@ -1781,22 +1786,21 @@ export function ChatSession({
     const why = reason ?? "no details";
     if (allRefused(legs)) {
       // Nobody got it: the row leaves the transcript and the draft comes back — once.
-      const status: ChatItem = { kind: "status", id: newId(), tone: "error", text: refusalText(agent, why, []) };
+      const status: ChatItem = { kind: "status", id: newId(), tone: "error", text: refusalText(agent, why) };
       itemsRef.current = itemsRef.current.filter((it) => it.id !== rowId);
       setItems((prev) => [...prev.flatMap((it): ChatItem[] => it.id === rowId ? []
         : it.kind === "status" && it.deliveryRetry?.rowId === rowId ? [{ ...it, deliveryRetry: undefined }] : [it]), status]);
       if (!refilledRef.current.has(rowId)) { refilledRef.current.add(rowId); refillComposer(fan.typed, fan.quote); }
       return;
     }
-    // Siblings keep it: this agent leaves its recipients, with a Retry for the rest of this session.
-    const at = itemsRef.current.findIndex((it) => it.id === rowId);
-    const replied = fan.agents.filter((a) => a !== agent && itemsRef.current.slice(at + 1).some((it) => it.kind === "reply" && it.agent === a && !it.streaming));
+    // Siblings keep it: this agent leaves its recipients, with a Retry for the rest of this session
+    // (its warning about sibling replies is derived live, ChatPanel's retryWarning).
     setItems((prev) => [...prev.map((it) => {
       if (it.id !== rowId || it.kind !== "user") return it;
       const left = withoutPending(it, agent);
       const to = userTargets(left).filter((a): a is LiveCli => isLiveAgent(a) && a !== agent);
       return to.length && to.length < userTargets(left).length ? withTargets(left, to) : left;
-    }), { kind: "status", id: newId(), tone: "error", text: refusalText(agent, why, replied), deliveryRetry: { rowId, agent } }]);
+    }), { kind: "status", id: newId(), tone: "error", text: refusalText(agent, why), deliveryRetry: { rowId, agent } }]);
   };
   // One leg out: the original ask (with who else has it) to `agent`, over its open session, a reopen
   // or a fresh start — sendToAgent's own routing.
@@ -1804,9 +1808,11 @@ export function ChatSession({
     const fan = fansRef.current.get(rowId);
     if (fan) sendToAgent(agent, fanFrame(fan.ask, agent, fan.agents), undefined, fan.typed, fan.quote, rowId);
   };
+  // The project a launch from this chat goes to now (an open session's pin, else the chosen one).
+  const launchProject = (): string => openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current);
   const fanOut = (agents: LiveCli[], ask: string, typed: string, quote?: ChatQuote): void => {
     const rowId = newId();
-    fansRef.current.set(rowId, { agents, ask, typed, ...(quote ? { quote } : {}), legs: new Map(agents.map((a) => [a, { attempt: newId(), phase: "awaiting" as const }])) });
+    fansRef.current.set(rowId, { agents, ask, typed, ...(quote ? { quote } : {}), project: launchProject(), legs: new Map(agents.map((a) => [a, { attempt: newId(), phase: "awaiting" as const }])) });
     const row: ChatItem = { kind: "user", id: rowId, text: ask, ...(quote ? { quote } : {}), source: "typed", targets: agents, at: new Date().toISOString() };
     itemsRef.current = [...itemsRef.current, row];
     setItems((prev) => [...prev, row]);
@@ -1821,13 +1827,16 @@ export function ChatSession({
     if (!target || !fan || fan.legs.get(target.agent)?.phase !== "refused" || !itemsRef.current.some((it) => it.id === target.rowId)) return;
     const { agent, rowId } = target;
     const name = AGENT_NAMES[agent];
+    if (continuedTo(itemsRef.current)) return; // read-only: it lives in Discord now
     const gate = projectGate({
       liveTargets: [agent], openCount: openLives().length, reusingExistingOnly: livesRef.current[agent] !== undefined,
       state: projectStateRef.current, projectsStatus: projectsStatusRef.current, projects, explicitScratchOverride: scratchOverrideRef.current,
     });
     const blocked = !clis.includes(agent) ? `${name} isn't installed or is turned off in Settings.`
       : !livesRef.current[agent] && resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current)?.exiting ? `${name} is still stopping — Retry in a moment.`
-      : gate !== "ready" ? `Pick a project for ${name} first (send it a message), then Retry.` : undefined;
+      : gate !== "ready" ? `Pick a project for ${name} first (send it a message), then Retry.`
+      : launchProject() !== fan.project ? `This chat is in ${projectLabel(launchProject())} now, not ${projectLabel(fan.project)} where that was sent — send it to ${name} again instead.`
+      : undefined;
     if (blocked) { addStatus(blocked, "error"); return; }
     fan.legs = new Map(fan.legs).set(agent, { attempt: newId(), phase: "awaiting" });
     setItems((prev) => prev.map((it) => (it.id === statusId && it.kind === "status" ? { ...it, deliveryRetry: undefined } : it)));
@@ -1901,7 +1910,8 @@ export function ChatSession({
     // Several recipients (#1512): every one must be able to take it before any is sent — all or nothing.
     if (route.to.length > 1) {
       const hint = fanBlocker({
-        to: route.to, bare: route.bare, enabled: clis, images: !!images?.length,
+        // Bean's image chips or an agent's `[Image #N]` labels: attachments go to one agent for now.
+        to: route.to, bare: route.bare, enabled: clis, images: !!images?.length || mappedImageLabels(route.ask, imageLabelsRef.current).length > 0,
         slash: resolveSlash(route.ask, modeRef.current, { skills }) !== undefined,
         exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
         askFor: (a) => {
@@ -1915,6 +1925,17 @@ export function ChatSession({
     if (one !== undefined && one !== "bean" && !clis.includes(one)) {
       addStatus(`${AGENT_NAMES[one]} isn't installed or is turned off in Settings.`, "error");
       return { kind: "held", reason: "blocked" };
+    }
+    // One agent: the same stopping / length checks, before the addressee switches or a thread exists.
+    const single = route.to.length === 1 && !route.bare && isLiveAgent(route.to[0]) ? route.to[0] : undefined;
+    if (single) {
+      const hint = liveBlocker({
+        to: [single],
+        exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
+        // A /skill's prompt is composed later; the host still bounds it.
+        askFor: (a) => (resolveSlash(route.ask, a, { skills }) ? undefined : withImagePaths(quote ? agentQuoted(quote, route.ask) : route.ask, imageLabelsRef.current)),
+      });
+      if (hint) return { kind: "held", reason: "blocked", hint };
     }
     const starting = route.bare ? [] : route.to.filter((a): a is LiveCli => isLiveAgent(a) && clis.includes(a));
     const gate = projectGate({

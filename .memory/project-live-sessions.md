@@ -311,12 +311,14 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (`source: "typed"`, `targets`), one leg per agent through `sendToAgent(…, fanRow)` (open session /
   reopen / fresh start, each on its own remembered picks), ask + `(Also sent to … — each replies
   separately.)`. Pre-flight is synchronous and all-or-nothing (`fanBlocker`: Bean beside agents, bare,
-  disabled, `/skill`, images, stopping, `ASK_LIMIT`) and returns `held` with an inline `hint` before any
-  thread exists. A leg is accepted on admission (fresh), on the send ack (open) or ack + `session`
+  disabled, `/skill`, Bean image chips or `[Image #N]` labels, stopping, `ASK_LIMIT`) and returns `held`
+  with an inline `hint` before any thread exists; a single live send runs the same stopping/length
+  checks (`liveBlocker`) before the addressee switches. A leg is accepted on admission (fresh), on the send ack (open) or ack + `session`
   receipt in either order (reopen); `consumed` never accepts. Every answer is checked against the leg's
   `attempt` (a Retry is a new one) and its session `key`; settled legs never move (`settleLeg`).
   `shared()`/`unconfirmed()` project a fan row to its accepted agents (none = absent). A refused leg leaves
-  `targets` with a session-only `deliveryRetry` status row (stripped on save); every leg refused = row
+  `targets` with a session-only `deliveryRetry` status row (stripped on save; its sibling-reply warning
+  is derived at render, `retryWarning`; Retry only into the project the row was sent to); every leg refused = row
   out, draft back once (`refilledRef`); a lost `liveSend` answer is `unknown` — said so, never retried or
   refilled. Fan rows hold no `unacceptedRef` entry, so `handBackRows` never refills per leg.
 - Two spawns (`liveSpawnFn`): claude stdin `pipe` (stream-json turns), codex/opencode stdin

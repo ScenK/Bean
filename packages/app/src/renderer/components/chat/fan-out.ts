@@ -53,10 +53,16 @@ export function fanBlocker(input: {
   if (off.length) return `${names(off)} ${off.length === 1 ? "isn't installed or is" : "aren't installed or are"} turned off in Settings.`;
   if (input.slash) return "Send /skills to one agent for now.";
   if (input.images) return "Send images to one agent for now.";
-  const stopping = live.filter(input.exiting);
+  return liveBlocker({ to: live, exiting: input.exiting, askFor: input.askFor });
+}
+
+/** What holds any send to live agents (one or several) before it goes: one still stopping, or a
+ * composed ask past ASK_LIMIT (`askFor` undefined = not known yet, e.g. a /skill composed later). */
+export function liveBlocker(input: { to: readonly LiveCli[]; exiting: (a: LiveCli) => boolean; askFor: (a: LiveCli) => string | undefined }): string | undefined {
+  const stopping = input.to.filter(input.exiting);
   if (stopping.length) return `${names(stopping)} ${stopping.length === 1 ? "is" : "are"} still stopping — send that again in a moment.`;
-  const long = live.find((a) => input.askFor(a).length > ASK_LIMIT);
-  return long ? `That message is too long to send (${input.askFor(long).length} of ${ASK_LIMIT} characters).` : undefined;
+  const long = input.to.map((a) => input.askFor(a)?.length ?? 0).find((n) => n > ASK_LIMIT);
+  return long ? `That message is too long to send (${long} of ${ASK_LIMIT} characters).` : undefined;
 }
 
 /** A user row readdressed to `targets` in its canonical form (one live agent = `to`/`live`, more =
@@ -91,9 +97,19 @@ export function projectFan(it: ChatItem, legs: Legs | undefined): ChatItem[] {
   return took.length === userTargets(it).length ? [it] : [withTargets(it, took)];
 }
 
-/** A refused leg's status line; `replied` = siblings that already answered the row (a Retry's
- * catch-up will show them to it). */
-export function refusalText(agent: LiveCli, reason: string, replied: readonly LiveCli[]): string {
+/** A refused leg's status line. */
+export function refusalText(agent: LiveCli, reason: string): string {
   const why = reason.trim().replace(/[.\s]+$/, "") || "no details";
-  return `${AGENT_NAMES[agent]} didn't get this: ${why}${replied.length ? ` — ${AGENT_NAMES[agent]} will see ${names(replied)}'s reply` : ""}`;
+  return `${AGENT_NAMES[agent]} didn't get this: ${why}`;
+}
+
+/** Retry's warning, derived from the transcript as it is now: the row's other recipients that have
+ * finished a reply since it (a Retry's catch-up shows them to `agent`). "" = none. */
+export function retryWarning(items: readonly ChatItem[], rowId: string, agent: LiveCli): string {
+  const at = items.findIndex((it) => it.id === rowId);
+  const row = items[at];
+  if (!row || row.kind !== "user") return "";
+  const replied = userTargets(row).filter((a): a is LiveCli => isLiveAgent(a) && a !== agent
+    && items.slice(at + 1).some((it) => it.kind === "reply" && it.agent === a && !it.streaming));
+  return replied.length ? ` — ${AGENT_NAMES[agent]} will see ${names(replied)}'s reply` : "";
 }

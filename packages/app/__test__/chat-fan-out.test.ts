@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
 import { ASK_LIMIT } from "@bean/core/handoff";
-import { allRefused, fanBlocker, fanFrame, projectFan, refusalText, settleLeg, stampLive, withTargets, type DeliveryState } from "../src/renderer/components/chat/fan-out.js";
+import { allRefused, fanBlocker, fanFrame, liveBlocker, projectFan, refusalText, retryWarning, settleLeg, stampLive, withTargets, type DeliveryState } from "../src/renderer/components/chat/fan-out.js";
 import { AGENT_NAMES } from "../src/renderer/shared/AgentAvatar.js";
-import type { UserItem } from "../src/renderer/shared/chat-types.js";
+import type { ChatItem, UserItem } from "../src/renderer/shared/chat-types.js";
 
 const legs = (...xs: Array<[LiveCli, DeliveryState]>): Map<LiveCli, DeliveryState> => new Map(xs);
 const row: UserItem = { kind: "user", id: "r", text: "go", targets: ["claude", "codex", "agy"] };
@@ -64,8 +64,20 @@ describe("fan-out legs (#1512)", () => {
 
   it("each leg says who else got it; a refusal names the reason and any sibling that already replied", () => {
     expect(fanFrame("go", "codex", ["claude", "codex", "agy"])).toBe(`go\n\n(Also sent to Claude Code, ${AGENT_NAMES.agy} — each replies separately.)`);
-    expect(refusalText("agy", "LIVE_CAP_REACHED: four sessions are open.", [])).toMatch(/didn't get this: LIVE_CAP_REACHED: four sessions are open$/);
-    expect(refusalText("codex", "", ["claude"])).toBe("Codex didn't get this: no details — Codex will see Claude Code's reply");
+    expect(refusalText("agy", "LIVE_CAP_REACHED: four sessions are open.")).toMatch(/didn't get this: LIVE_CAP_REACHED: four sessions are open$/);
+    expect(refusalText("codex", "")).toBe("Codex didn't get this: no details");
+  });
+
+  it("Retry's warning reads the transcript as it is now: siblings that finished a reply since the row", () => {
+    const items: ChatItem[] = [
+      { kind: "reply", id: "old", text: "earlier", agent: "claude" },
+      { kind: "user", id: "r", text: "go", targets: ["claude", "agy"] },
+      { kind: "reply", id: "a1", text: "", agent: "agy", streaming: true },
+    ];
+    expect(retryWarning(items, "r", "codex")).toBe(""); // nothing finished since the row
+    items.push({ kind: "reply", id: "c1", text: "done", agent: "claude" });
+    expect(retryWarning(items, "r", "codex")).toBe("Codex will see Claude Code's reply".replace(/^/, " — "));
+    expect(retryWarning(items, "gone", "codex")).toBe("");
   });
 
   it("pre-flight holds the whole send: Bean beside agents, bare, disabled, /skill, images, stopping, too long", () => {
@@ -78,5 +90,9 @@ describe("fan-out legs (#1512)", () => {
     expect(fanBlocker({ ...base, to: [...base.to], images: true })).toBe("Send images to one agent for now.");
     expect(fanBlocker({ ...base, to: [...base.to], exiting: (a) => a === "codex" })).toMatch(/^Codex is still stopping/);
     expect(fanBlocker({ ...base, to: [...base.to], askFor: (a) => (a === "codex" ? "x".repeat(ASK_LIMIT + 1) : "go") })).toMatch(/too long/);
+    // One agent gets the same stopping / length checks; an ask not composed yet (a /skill) isn't measured.
+    expect(liveBlocker({ to: ["claude"], exiting: () => true, askFor: () => "go" })).toMatch(/^Claude Code is still stopping/);
+    expect(liveBlocker({ to: ["claude"], exiting: () => false, askFor: () => "x".repeat(ASK_LIMIT + 1) })).toMatch(/too long/);
+    expect(liveBlocker({ to: ["claude"], exiting: () => false, askFor: () => undefined })).toBeUndefined();
   });
 });

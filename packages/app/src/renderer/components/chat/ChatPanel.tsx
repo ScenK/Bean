@@ -24,6 +24,7 @@ import {
 import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText } from "./chat-thread.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { mentionInsert, mentionMenu, mentionTokenAnywhere, routeOf, type MentionEntry } from "./mentions.js";
+import { retryWarning } from "./fan-out.js";
 import { SECTION_TITLES, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
@@ -1150,10 +1151,10 @@ export function ChatPanel({
             ));
           }
           if (it.kind === "status") {
-            if (it.deliveryRetry) {
+            if (it.deliveryRetry && !continued) {
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>
-                  {it.text}
+                  {it.text}{retryWarning(items, it.deliveryRetry.rowId, it.deliveryRetry.agent)}
                   {" · "}
                   <button type="button" class="bean-status-action" disabled={offline} onClick={() => onRetryDelivery(it.id)}>Retry</button>
                 </div>
@@ -1737,7 +1738,7 @@ export function ChatPanel({
                 // an `@agent` already typed in full sends (a bare one switches), a partial one completes.
                 // In full = the name ends there: `@claude` typed in front of a draft completes (a space goes in), never sends.
                 const el = e.currentTarget;
-                const typedInFull = !!activeEntry && "agent" in activeEntry && activeEntry.command === slashText.toLowerCase()
+                const typedInFull = !!activeEntry && "agent" in activeEntry && activeEntry.command === slashText.toLowerCase().replace(/^＠/, "@")
                   && /^(\s|$)/.test(el.value.slice(el.selectionStart));
                 if (live && activeEntry && !typedInFull && (slashMid || "agent" in activeEntry || !legacyAgentSlash(e.currentTarget.value, mode, { skills }))) pickEntry(activeEntry);
                 else submit();

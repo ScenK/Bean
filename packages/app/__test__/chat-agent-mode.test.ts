@@ -1755,6 +1755,19 @@ describe("ChatWindow agent mode", () => {
       expect(bean.chat).not.toHaveBeenCalled();
     });
 
+    it("an agent's [Image #N] label holds a multi-@ send: attachments go to one agent for now (#1512)", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      await mount();
+      await send("@claude");
+      bean.getPathForFile!.mockReturnValueOnce("/Users/me/finder.png");
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      await send("compare [Image #1] @claude @codex");
+      expect(root.textContent).toContain("Send images to one agent for now.");
+      expect(composer().value).toBe("compare [Image #1] @claude @codex");
+      expect(bean.liveStart).not.toHaveBeenCalled();
+    });
+
     it("@claude <ask> carries pending Bean images as labels, and the hand-off marks earlier Bean image turns", async () => {
       bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review", target: "chat" }]);
       await mount();
@@ -2125,7 +2138,7 @@ describe("ChatWindow agent mode", () => {
       await click("End");
       await send("@claude too soon");
       expect(root.textContent).toContain("Claude Code is still stopping");
-      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("too soon");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("@claude too soon"); // held before the switch: the draft stays as typed (#1512)
       await live({ type: "ended", reason: "stopped" });
       await send("@bean bean q");
       await send("@claude more");
@@ -2932,6 +2945,36 @@ describe("ChatWindow agent mode", () => {
       expect([...root.querySelectorAll("button")].some((b) => b.textContent === "Retry")).toBe(false);
     });
 
+    it("Retry's warning follows the transcript: a sibling reply that lands after the refusal is named", async () => {
+      bean.liveStart!.mockImplementation(async (req: { agent: string }) => (req.agent === "agy"
+        ? { error: "LIVE_CAP_REACHED" } : { sessionId: `s-${req.agent}`, handedOver: 0 }));
+      await mount();
+      await send("go @claude @agy");
+      const row = (): string => [...root.querySelectorAll(".bean-status")].find((r) => r.textContent?.includes("didn't get this"))!.textContent!;
+      expect(row()).not.toContain("will see");
+      await ev("claude", { type: "consumed", count: 1 });
+      await ev("claude", { type: "turn", result: "Here you go" });
+      expect(row()).toContain(`${AGENT_NAMES.agy} will see Claude Code's reply`);
+    });
+
+    it("one agent gets the same checks before the addressee switches: too long or still stopping holds the draft", async () => {
+      await mount();
+      const long = `@claude ${"x".repeat(32_001)}`;
+      await send(long);
+      expect(root.textContent).toContain("That message is too long to send");
+      expect(composer().value).toBe(long);
+      expect(bean.liveStart).not.toHaveBeenCalled();
+      expect(composer().placeholder).toContain("Message Bean"); // no switch
+      await send("@claude go");
+      await ev("claude", { type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+      await click("End");
+      await send("@bean hi");
+      await send("@claude again");
+      expect(root.textContent).toContain("Claude Code is still stopping");
+      expect(composer().value).toBe("@claude again");
+      expect(bean.liveResume ?? vi.fn()).not.toHaveBeenCalled();
+    });
+
     it("every leg refused: the row leaves and the draft comes back once", async () => {
       bean.liveStart!.mockResolvedValue({ error: "LIVE_CAP_REACHED" });
       await mount();
@@ -3010,7 +3053,7 @@ describe("ChatWindow agent mode", () => {
       }
     });
 
-    it("a chat switch mid-fan-out keeps the legs landing in their own chat; closing it ends them", async () => {
+    it("a chat switch mid-fan-out keeps the legs landing in their own chat", async () => {
       let resolve!: (v: unknown) => void;
       bean.liveStart!.mockImplementation((req: { agent: string }) => (req.agent === "codex"
         ? new Promise((r) => { resolve = r; }) : Promise.resolve({ sessionId: "s-claude", handedOver: 0 })));
