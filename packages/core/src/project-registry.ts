@@ -25,6 +25,10 @@ export async function loadProjectsStrict(file: string): Promise<Project[]> {
   }
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) throw new Error(`${file} isn't a list of projects`);
+  // "" is scratch in the chat's terms: a nameless or pathless entry would pose as it.
+  const bad = parsed.find((p: unknown) => !(p && typeof p === "object" && typeof (p as Project).name === "string" && (p as Project).name.trim()
+    && typeof (p as Project).path === "string" && (p as Project).path.trim()));
+  if (bad !== undefined) throw new Error(`${file} has a project without a name or path: ${JSON.stringify(bad)}`);
   return foldDefaultSkills(parsed as LegacyProject[]);
 }
 

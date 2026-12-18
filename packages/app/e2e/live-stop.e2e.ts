@@ -48,8 +48,6 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("chat")),
     ]) as [Page, unknown];
     await chat.waitForLoadState("domcontentloaded");
-    await chat.locator(".bean-agent-seg--agent").click();
-    await chat.locator(".bean-chip-menu-row", { hasText: "Claude Code" }).first().click();
 
     const composer = chat.locator(".bean-input--composer");
     const banner = chat.locator(".bean-agent-banner");
@@ -57,11 +55,11 @@ test("live agent: Stop and Esc Esc interrupt the turn, the session stays; a sing
     const footers = chat.getByText("— turn interrupted");
 
     // Turn 1 — the banner's Stop.
-    await composer.fill("first");
+    // A cold `@claude` from Bean mode (#1511): the inline picker asks where; nothing spawns, the draft waits.
+    await composer.fill("@claude first");
     await composer.press("Enter");
-    // First launch from this chat (#1511): the inline picker asks where; nothing spawns, the draft waits.
     await expect(chat.locator(".bean-project-picker")).toContainText("Pick a project for Claude Code:");
-    await expect(composer).toHaveValue("first");
+    await expect(composer).toHaveValue("@claude first");
     expect(await readFile(join(home.homeDir, "claude-cwd.txt"), "utf8").catch(() => "")).toBe("");
     await chat.locator(".bean-project-option", { hasText: "demo" }).click();
     await expect(chat.getByText("Working on turn 1")).toBeVisible({ timeout: 15_000 });

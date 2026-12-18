@@ -24,6 +24,10 @@ test("strict load: missing file is no projects, a broken one throws; the forgivi
   await writeFile(file, '{"name":"x"}', "utf8");
   await expect(loadProjectsStrict(file)).rejects.toThrow(/isn't a list/);
   expect(await loadProjects(file)).toEqual([]);
+  await writeFile(file, JSON.stringify([{ name: "Production", path: "" }]), "utf8");
+  await expect(loadProjectsStrict(file)).rejects.toThrow(/without a name or path/);
+  await writeFile(file, JSON.stringify([{ path: "/a" }]), "utf8");
+  await expect(loadProjectsStrict(file)).rejects.toThrow(/without a name or path/);
   // A directory where the file should be: unreadable, not "none".
   await rm(file); await mkdir(file);
   await expect(loadProjectsStrict(file)).rejects.toThrow();

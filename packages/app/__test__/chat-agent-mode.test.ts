@@ -2486,6 +2486,54 @@ describe("ChatWindow agent mode", () => {
         expect(composer().value).toBe("@claude more!");
       });
 
+      it("a draft changed under an open picker (a drop, a refill) voids its pick: nothing is sent, the draft stays", async () => {
+        await mount();
+        await send("@claude fix it");
+        // A programmatic edit — no input event, like a Finder drop's inserted path.
+        composer().value = "/tmp/a.txt @claude fix it";
+        await click("p");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(bean.chat).not.toHaveBeenCalled();
+        expect(picker()).toBeUndefined();
+        expect(composer().value).toBe("/tmp/a.txt @claude fix it");
+      });
+
+      it("a session opened while the picker is up pins the project: the stale pick sends nothing, the draft stays", async () => {
+        bean.chat!.mockResolvedValueOnce({ reply: "Hand it over?", model: "m", proposedLiveSession: { projectPath: "/q", instruction: "do it" } });
+        await mount();
+        await send("big job");
+        await send("@codex go");
+        expect(picker()).toContain("Pick a project for Codex:");
+        await click("Start"); // the offer opens Claude Code in q
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        await click("p");
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        expect(composer().value).toBe("@codex go");
+        expect(strip()).toContain("in q");
+      });
+
+      it("a disabled agent is never named by the strip, and its refusal keeps the draft", async () => {
+        bean.availableClis!.mockResolvedValue(["claude"]);
+        await mount();
+        await type("@codex go");
+        expect(strip()).toBeUndefined();
+        await enter();
+        expect(root.textContent).toContain("Codex isn't installed or is turned off in Settings.");
+        expect(composer().value).toBe("@codex go");
+      });
+
+      it("Send holds with focus back in the composer, so the next Enter confirms the pick", async () => {
+        await mount();
+        composer().value = "@claude go";
+        const sendBtn = root.querySelector("button.bean-send") as HTMLButtonElement;
+        sendBtn.focus();
+        await act(async () => { sendBtn.click(); });
+        await flush();
+        expect(document.activeElement).toBe(composer());
+        await enter();
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "/p", ask: "go" });
+      });
+
       it("the strip's project control sets the destination without sending; 0 projects reads plain Scratch", async () => {
         await mount();
         await type("@claude fix");

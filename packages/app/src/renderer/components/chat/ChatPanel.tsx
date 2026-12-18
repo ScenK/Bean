@@ -352,13 +352,14 @@ export function ChatPanel({
   /** What a hand-off offer's Start launches (the same function startOffer uses). */
   offerLaunch: (offerPath: string) => { projectPath: string; model?: string; effort?: string };
   onPickAgent: (agent: AgentId) => void;
-  onPickProject: (path: string) => void;
+  /** false = refused (an open session pins the project). */
+  onPickProject: (path: string) => boolean;
   /** The chat's live destination and its catalog's load (#1511): the strip and the inline picker. */
   projectState: ProjectState;
   projectsStatus: ProjectsStatus;
   onRetryProjects: () => void;
   /** The error picker's Use Scratch: launches go to scratch though the catalog didn't load. */
-  onUseScratch: () => void;
+  onUseScratch: () => boolean;
   onPickModel: (model: string) => void;
   /** Bean mode: `undefined` = the model's default. */
   onPickEffort: (effort: string | undefined) => void;
@@ -475,7 +476,8 @@ export function ChatPanel({
   // The draft as typed, for the destination strip: who it reaches if sent now — routeOf, the send's own routing.
   const [draft, setDraft] = useState("");
   const route = routeOf(draft, mode);
-  const routeAgent = route && isLiveAgent(route.to) ? route.to : undefined;
+  // Only an enabled agent: a disabled one is refused at send (held), so the strip never names it.
+  const routeAgent = route && isLiveAgent(route.to) && clis.includes(route.to) ? route.to : undefined;
   const pickerId = `bean-projects-${mountId}`;
   const onComposerInput = (el: HTMLTextAreaElement): void => {
     setDraft(el.value);
@@ -774,7 +776,11 @@ export function ChatPanel({
     // Held (the project gate, a refusal): the draft, images, PDF and quote all stay.
     const verdict = onSend(text, images.length > 0 ? images : undefined, quote);
     if (verdict.kind === "held") {
-      if (verdict.reason === "gate") { setDraft(el.value); setPicker({ send: true, at: 0 }); }
+      if (verdict.reason === "gate") {
+        setDraft(el.value);
+        setPicker({ send: true, at: 0, draft: el.value });
+        el.focus(); // a Send click took focus: the picker's keys live on the textarea
+      }
       return;
     }
     // Off the record stays off the history too.
@@ -793,10 +799,15 @@ export function ChatPanel({
   // The inline project picker (#1511), in the destination strip's slot: opened by a gated send (`send`:
   // its pick then sends the draft) or by the strip's project control (a pick only sets the project).
   // pickerRef is the synchronous one-confirm guard: a click and an Enter in the same moment send once.
-  const pickerRef = useRef<{ send: boolean; at: number } | null>(null);
-  const [picker, setPickerS] = useState<{ send: boolean; at: number } | null>(null);
-  const setPicker = (p: { send: boolean; at: number } | null): void => { pickerRef.current = p; setPickerS(p); };
+  // `draft` = the composer text it was opened on: any change since (typed, dropped, refilled) voids it.
+  type Picker = { send: boolean; at: number; draft: string };
+  const pickerRef = useRef<Picker | null>(null);
+  const [picker, setPickerS] = useState<Picker | null>(null);
+  const setPicker = (p: Picker | null): void => { pickerRef.current = p; setPickerS(p); };
   const pickerOpts = picker ? projectPickerOptions(projectsStatus, projects, projectState) : [];
+  // Who the held draft would start — named from the text the picker was opened on.
+  const pickerTo = picker ? routeOf(picker.draft, mode)?.to : undefined;
+  const pickerFor = pickerTo && isLiveAgent(pickerTo) ? pickerTo : routeAgent;
   const pickerAt = pickerOpts.length ? (((picker?.at ?? 0) % pickerOpts.length) + pickerOpts.length) % pickerOpts.length : -1;
   const choosePicker = (o: PickerOption): void => {
     const open = pickerRef.current;
@@ -805,11 +816,13 @@ export function ChatPanel({
     // Revalidated on confirm: a project the catalog no longer has isn't picked.
     if (o.action.kind === "project" && o.action.path && !projects.some((p) => p.path === (o.action as { path: string }).path)) return;
     setPicker(null);
-    if (o.action.kind === "scratch") onUseScratch();
-    else onPickProject(o.action.path);
+    inputRef.current?.focus();
+    // The draft changed under it: nothing is picked or sent (the draft stays for a fresh Enter).
+    if (inputRef.current?.value !== open.draft) return;
+    // Refused (a session opened meanwhile pins another project): no send into a project you didn't pick.
+    if (!(o.action.kind === "scratch" ? onUseScratch() : onPickProject(o.action.path))) return;
     // The send goes through the gate again: recipients, destination and any open pin re-checked.
     if (open.send) submit();
-    inputRef.current?.focus();
   };
   // Editing what was held, a chat switch or going offline closes it quietly; the draft stays.
   useEffect(() => { if (pickerRef.current) setPicker(null); }, [pendingImages.length, labelChips.length, quote, pdf?.filename, hidden, offline]);
@@ -1561,7 +1574,7 @@ export function ChatPanel({
             <div class="bean-dest-strip bean-project-picker">
               <span class="bean-agent-banner-hint" aria-live="polite">{pickerOpts.length === 0
                 ? `Loading projects from ${coreName}…`
-                : projectsStatus === "error" ? `Couldn't load projects from ${coreName} ·` : `Pick a project for ${routeAgent ? AGENT_NAMES[routeAgent] : "the agent"}:`}</span>
+                : projectsStatus === "error" ? `Couldn't load projects from ${coreName} ·` : `Pick a project for ${pickerFor ? AGENT_NAMES[pickerFor] : "the agent"}:`}</span>
               <span role="listbox" id={`${pickerId}-list`} aria-label="Projects">
                 {pickerOpts.map((o, i) => (
                   <button type="button" role="option" id={`${pickerId}-${i}`} aria-selected={i === pickerAt}
@@ -1579,7 +1592,7 @@ export function ChatPanel({
                   : (
                     <button type="button" class="bean-status-action bean-dest-project" disabled={offline}
                       onMouseDown={(ev) => ev.preventDefault()}
-                      onClick={() => { setPicker({ send: false, at: 0 }); inputRef.current?.focus(); }}>
+                      onClick={() => { setPicker({ send: false, at: 0, draft: inputRef.current?.value ?? "" }); inputRef.current?.focus(); }}>
                       {projectState.status === "established" ? (projectState.path ? placeName(projectState.path) : "Scratch") : "Choose project"} ▾
                     </button>
                   )}

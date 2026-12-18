@@ -12,13 +12,19 @@ in `chat/agent-mode.ts`):
   whenever one is open.
 - `projectsStatus` — `loading | loaded | error` for `listProjects()`, revision-guarded so a stale
   answer never lands. The host's `listProjects` uses core's `loadProjectsStrict` (missing file = `[]`,
-  malformed/unreadable = throw); every other caller keeps the forgiving `loadProjects`. Renderer
-  panels that only decorate with projects `.catch(() => [])`.
+  malformed/unreadable or an entry without a name/path = throw); every other caller keeps the
+  forgiving `loadProjects`. Renderer panels that only decorate with projects `.catch(() => [])`;
+  the Projects window shows the load error and refuses saves from that empty snapshot. Every catalog
+  refresh in the chat goes through `loadProjectsCatalog` (the revision guard).
 - `SendVerdict` — `onSend` returns `sent | held(gate|blocked)`; `ChatPanel` clears the draft, images,
   PDF and quote only on `sent` (Enter and the Send button alike). `held: gate` opens the inline
-  picker in the destination strip's slot; its pick re-runs `submit()`, so the gate, recipients and
-  pin are re-checked. `pickerRef` is the synchronous one-confirm guard; editing the draft or
-  attachments, a chat switch, Esc or going offline closes it, keeping the draft.
+  picker in the destination strip's slot (focus goes back to the textarea, which owns its keys); its
+  pick re-runs `submit()`, so the gate, recipients and pin are re-checked. `pickerRef` is the
+  synchronous one-confirm guard. A pick is void — nothing picked or sent, draft kept — when the
+  composer text differs from the snapshot the picker opened on (catches drops/refills that fire no
+  input event) or `onPickProject`/`onUseScratch` refuse (a session opened meanwhile pins the project).
+  Editing attachments, a chat switch, Esc or going offline closes it. Refusals (a disabled agent, two
+  mentions) return `held: blocked`, and the strip names only enabled agents.
 - The strip uses `routeOf` (`mentions.ts`), the same routing the send uses — when #1512 swaps in
   `parseMentions`, change `routeOf` and both follow.
 

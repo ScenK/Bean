@@ -1429,13 +1429,15 @@ export function ChatSession({
   };
 
   // Every open session runs in the chat's one project (#1453): it is locked until End all.
-  const pickProject = (path: string): void => {
-    if (openLives().length > 0) return;
+  // false = refused (a session opened meanwhile pins the project): the inline picker then sends nothing.
+  const pickProject = (path: string): boolean => {
+    if (openLives().length > 0) return false;
     const agent = modeRef.current;
     if (isLiveAgent(agent)) updatePick(agent, { project: path });
     // Even re-picking the shown project is a choice: an agent switch mustn't replace it. Sessions that
     // ran in the old one don't auto-resume here (sendToAgent compares the recorded project).
     establishProject(path);
+    return true;
   };
   // An explicit model/effort pick asks for that model: the agent's last session (its own model) isn't reopened.
   const freshNext = (agent: LiveCli): void => {
@@ -1762,12 +1764,12 @@ export function ChatSession({
     }
     // A leading `@agent` (#1450) switches the addressee first; what follows may be a `/skill`.
     const mention = resolveMention(raw);
-    if (mention?.kind === "error") { addStatus(mention.error, "error"); return SENT; }
+    if (mention?.kind === "error") { addStatus(mention.error, "error"); return { kind: "held", reason: "blocked" }; }
     if (mention) {
       const agent = mention.agent;
       if (agent !== "bean" && !clis.includes(agent)) {
         addStatus(`${AGENT_NAMES[agent]} isn't installed or is turned off in Settings.`, "error");
-        return SENT;
+        return { kind: "held", reason: "blocked" };
       }
       // `@claude <ask>` carries a pending PDF in the ask (a bare `@claude` or `@claude /skill`: switchMode refills it).
       const pdfPath = isLiveAgent(agent) && mention.rest && !mention.rest.startsWith("/") ? takePendingPdf() : undefined;
@@ -1783,10 +1785,11 @@ export function ChatSession({
     return SENT;
   };
   // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
-  const useScratch = (): void => {
-    if (openLives().length > 0) return;
+  const useScratch = (): boolean => {
+    if (openLives().length > 0) return false;
     scratchOverrideRef.current = true;
     establishProject("");
+    return true;
   };
 
   // A composer submission for the current addressee: a `/skill`, else plain text.
@@ -1950,7 +1953,7 @@ export function ChatSession({
       setLive(agent, { key: newId(), agent, projectPath: path, sessionId: e.sessionId, turns: 0, busy: true, queued: [], rows: [] });
       establishProject(path);
       if (path && !projects.some((x) => x.path === path)) {
-        void window.bean.listProjects().then((list) => { if (list.length > 0) setProjects(list); }, () => {});
+        loadProjectsCatalog();
       }
     }
     if (!knownSessionsRef.current.has(e.sessionId)) return;
