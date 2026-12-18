@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
 import { ASK_LIMIT } from "@bean/core/handoff";
-import { allRefused, fanBlocker, fanFrame, liveBlocker, projectFan, refusalText, retryWarning, settleLeg, stampLive, withTargets, type DeliveryState } from "../src/renderer/components/chat/fan-out.js";
+import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, refusalText, retryWarning, settleLeg, stampLive, withTargets, type DeliveryState } from "../src/renderer/components/chat/fan-out.js";
 import { AGENT_NAMES } from "../src/renderer/shared/AgentAvatar.js";
 import type { ChatItem, UserItem } from "../src/renderer/shared/chat-types.js";
 
@@ -80,19 +80,53 @@ describe("fan-out legs (#1512)", () => {
     expect(retryWarning(items, "gone", "codex")).toBe("");
   });
 
-  it("pre-flight holds the whole send: Bean beside agents, bare, disabled, /skill, images, stopping, too long", () => {
-    const base = { to: ["claude", "codex"] as const, bare: false, slash: false, images: false, enabled: ["claude", "codex"], exiting: () => false, askFor: () => "go" };
+  it("pre-flight holds the whole send: bare, disabled, /skill compatibility, pathless PDF, stopping, too long (#1513)", () => {
+    const base = { to: ["claude", "codex"] as const, bare: false, images: false, enabled: ["claude", "codex"], exiting: () => false, askFor: () => "go" };
     expect(fanBlocker({ ...base, to: [...base.to] })).toBeUndefined();
-    expect(fanBlocker({ ...base, to: ["bean", "claude"] })).toMatch(/separately for now/);
+    // Bean beside agents, images and a compatible /skill all go now.
+    expect(fanBlocker({ ...base, to: ["bean", "claude"] })).toBeUndefined();
+    expect(fanBlocker({ ...base, to: [...base.to], images: true })).toBeUndefined();
+    expect(fanBlocker({ ...base, to: [...base.to], skill: { kind: "skill", name: "review", target: "terminal" } })).toBeUndefined();
+    expect(fanBlocker({ ...base, to: ["bean", "claude"], skill: { kind: "skill", name: "tidy", target: "chat" } })).toBeUndefined();
     expect(fanBlocker({ ...base, to: [...base.to], bare: true })).toBe("Add a message to send to Claude Code, Codex.");
+    expect(fanBlocker({ ...base, to: ["bean", "claude"], bare: true })).toBe(`Add a message to send to ${AGENT_NAMES.bean}, Claude Code.`);
     expect(fanBlocker({ ...base, to: [...base.to], enabled: ["claude"] })).toBe("Codex isn't installed or is turned off in Settings.");
-    expect(fanBlocker({ ...base, to: [...base.to], slash: true })).toBe("Send /skills to one agent for now.");
-    expect(fanBlocker({ ...base, to: [...base.to], images: true })).toBe("Send images to one agent for now.");
+    // Incompatible /skill combinations, upfront.
+    expect(fanBlocker({ ...base, to: [...base.to], skill: { kind: "unknown", slug: "nope" } })).toBe('No skill "nope" — check the / menu.');
+    expect(fanBlocker({ ...base, to: [...base.to], skill: { kind: "ambiguous", slug: "r", names: ["r", "R"] } })).toMatch(/matches more than one skill/);
+    expect(fanBlocker({ ...base, to: ["bean", "claude"], skill: { kind: "skill", name: "review", target: "terminal" } })).toMatch(/runs as a background agent/);
+    expect(fanBlocker({ ...base, to: ["claude", "opencode"], enabled: ["claude", "opencode"], skill: { kind: "skill", name: "web", browser: true } })).toMatch(/needs the browser; opencode can't/);
+    expect(fanBlocker({ ...base, to: [...base.to], images: true, skill: { kind: "skill", name: "review" } })).toMatch(/without images/);
+    // A pending PDF with no path while Bean is a recipient: the agents would get nothing.
+    expect(fanBlocker({ ...base, to: ["bean", "claude"], pdfNoPath: true })).toMatch(/no file path/);
     expect(fanBlocker({ ...base, to: [...base.to], exiting: (a) => a === "codex" })).toMatch(/^Codex is still stopping/);
     expect(fanBlocker({ ...base, to: [...base.to], askFor: (a) => (a === "codex" ? "x".repeat(ASK_LIMIT + 1) : "go") })).toMatch(/too long/);
     // One agent gets the same stopping / length checks; an ask not composed yet (a /skill) isn't measured.
     expect(liveBlocker({ to: ["claude"], exiting: () => true, askFor: () => "go" })).toMatch(/^Claude Code is still stopping/);
     expect(liveBlocker({ to: ["claude"], exiting: () => false, askFor: () => "x".repeat(ASK_LIMIT + 1) })).toMatch(/too long/);
     expect(liveBlocker({ to: ["claude"], exiting: () => false, askFor: () => undefined })).toBeUndefined();
+  });
+
+  it("a shared @bean row (#1513): Bean stays on it whoever accepts, and Bean alone is the plain form", () => {
+    const mixed: UserItem = { kind: "user", id: "m", text: "go", targets: ["bean", "claude", "codex"] };
+    expect(projectFan(mixed, legs(["claude", { attempt: "a", phase: "awaiting" }], ["codex", { attempt: "b", phase: "awaiting" }]))).toEqual([{ ...mixed, targets: ["bean"] }].map((r) => withTargets(r, ["bean"])));
+    const one = projectFan(mixed, legs(["claude", { attempt: "a", phase: "accepted" }], ["codex", { attempt: "b", phase: "refused" }]))[0] as UserItem;
+    expect(one.targets).toEqual(["bean", "claude"]);
+    const alone = withTargets(mixed, ["bean"]);
+    expect(alone.targets).toBeUndefined();
+    expect(alone.to).toBeUndefined();
+    expect(fanFrame("go", "claude", ["bean", "claude", "codex"])).toBe(`go\n\n(Also sent to ${AGENT_NAMES.bean}, Codex — each replies separately.)`);
+  });
+
+  it("legText expands only the user's own labels attached for the row's recipients (#1513)", () => {
+    const labels = new Map([
+      [1, { path: "/a.png", agent: "claude" as const }],
+      [2, { path: "/b.png", agent: "agy" as const }],
+      [3, { path: "/c.png", agent: "codex" as const }],
+    ]);
+    // #2 is agy's (not a recipient); #3 only appears in the quote/skill text, not in the user's words.
+    expect(legText("Replying to X:\n> [Image #3]\n\nsee [Image #1] [Image #2]", "see [Image #1] [Image #2]", labels, ["claude", "codex"]))
+      .toBe("Replying to X:\n> [Image #3]\n\nsee [Image #1] [Image #2]\n\n[Image #1]: /a.png");
+    expect(legText("plain", "plain", labels, ["claude"])).toBe("plain");
   });
 });

@@ -174,6 +174,14 @@ export function parseMentions(text: string): ParsedMentions {
   return { recipients, ask: ask.trim(), sticky: recipients.length === 1, spans };
 }
 
+/** `text` with every recognized `@agent` escaped (`\@agent`), so sending it again routes nowhere
+ * (#1513's Edit & resend: interior mentions of a fan-out ask stay words). */
+export function escapeMentions(text: string): string {
+  let out = text;
+  for (const s of scan(text).spans.reverse()) out = `${out.slice(0, s.start)}\\${out.slice(s.start)}`;
+  return out;
+}
+
 /** The anywhere `@word` the caret sits right after ("" = none): opens after start, whitespace,
  * punctuation, CJK or `＠`, and stays closed mid-identifier, escaped, or inside code/quotes —
  * the same rules as `parseMentions`. What the `@` menu filters on. */

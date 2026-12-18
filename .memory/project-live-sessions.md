@@ -310,8 +310,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
 - **Multi-`@` fan-out (#1512, `fan-out.ts` + ChatSession `fansRef`)**: 2+ live recipients = one row
   (`source: "typed"`, `targets`), one leg per agent through `sendToAgent(…, fanRow)` (open session /
   reopen / fresh start, each on its own remembered picks), ask + `(Also sent to … — each replies
-  separately.)`. Pre-flight is synchronous and all-or-nothing (`fanBlocker`: Bean beside agents, bare,
-  disabled, `/skill`, Bean image chips or `[Image #N]` labels, stopping, `ASK_LIMIT`) and returns `held`
+  separately.)`. Pre-flight is synchronous and all-or-nothing (`fanBlocker`: bare, disabled, an
+  incompatible `/skill` (#1513), a pathless PDF beside Bean, stopping, `ASK_LIMIT`) and returns `held`
   with an inline `hint` before any thread exists; a single live send runs the same stopping/length
   checks (`liveBlocker`) on the composed ask (`composedAsk`: /skill prompt, pending-PDF path, quote,
   image paths) before the addressee switches; the multi image check reads the quote too. A leg is accepted on admission (fresh), on the send ack (open) or ack + `session`
@@ -322,6 +322,18 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   is derived at render, `retryWarning`; Retry only into the project the row was sent to); every leg refused = row
   out, draft back once (`refilledRef`); a lost `liveSend` answer is `unknown` — said so, never retried or
   refilled. Fan rows hold no `unacceptedRef` entry, so `handBackRows` never refills per leg.
+- **`@bean` beside agents (#1513)**: the shared row is also Bean's turn — `sendMessage(…, id = rowId,
+  sharedRow)` pushes no second bubble and sends `coRecipients`. `reservedRef` holds the row from
+  enqueue/dispatch until Bean's turn settles (or its queue entry is given up / dropped on close): Bean's
+  `modelHistory` and Home's `pendingTurns()` skip it, so `desktop:<rowId>` reaches the main log once, as
+  Bean's own turn. Bean busy = the agents go at once, Bean's leg waits on `typedQueueRef` with
+  `coRecipients` (no queued bubble; `beanQueued` = `Bean ⏳` on the row); a failed/stopped turn before it
+  strands it (`strandBeanLeg`: inline Try again, never back to the composer). A shared row's Try again
+  retries only Bean on that row; Edit & resend prefills `@bean ` + `escapeMentions`. `fan.bean` keeps the row
+  when every agent refuses. `/skill` composes once (Bean: chat skills only; opencode: no `browser`); Bean
+  chips stage once (Bean keeps bytes, agents get labels — `legText` expands only the user's own labels
+  attached for the row's recipients); a pending PDF: Bean gets the file, agents its path (live-only: taken
+  once); the final text is rechecked against `ASK_LIMIT` after staging, before anything goes.
 - Two spawns (`liveSpawnFn`): claude stdin `pipe` (stream-json turns), codex/opencode stdin
   `ignore`; both get the login-shell PATH, `PWD=cwd`, `spawnEnv`. Don't reuse delegate-tasks'
   `resolvedPathSpawnFn` for claude — its stdin is `ignore`.

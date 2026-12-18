@@ -484,9 +484,10 @@ export function ChatPanel({
   // so the strip never names it.
   const routeAgents = route.to.every((a) => isLiveAgent(a) && clis.includes(a)) ? route.to.filter(isLiveAgent) : [];
   const routeAgent = routeAgents[0];
-  // Reaches only live agents with a message (and no /skill): it goes even while Bean answers (#1512).
+  // Reaches only live agents with a message (and no /skill): it goes even while Bean answers (#1512) —
+  // so does one to Bean beside agents, whose Bean leg waits its turn on the shared row (#1513).
   const liveOnly = (r: ReturnType<typeof routeOf>): boolean =>
-    !r.bare && r.to.every(isLiveAgent) && !resolveSlash(r.ask, r.to[0]!, { skills });
+    !r.bare && (r.to.every(isLiveAgent) || (r.to.length > 1 && r.to.some(isLiveAgent))) && !resolveSlash(r.ask, r.to[0]!, { skills });
   const pickerId = `bean-projects-${mountId}`;
   const onComposerInput = (el: HTMLTextAreaElement): void => {
     setDraft(el.value);
@@ -1064,9 +1065,12 @@ export function ChatPanel({
           // Empty, not null, so a time divider due here still shows above Bean's answer.
           if (isOutcomeTurn(it)) return <></>;
           if (it.kind === "user") {
-            // Its recipients plus a Retry still on the way to one it lost.
-            const named = [...new Set([...userTargets(it).filter(isLiveAgent), ...LIVE_AGENTS.filter((a) => it.pending?.[a] !== undefined)])];
+            // Its recipients plus a Retry still on the way to one it lost — Bean too on a shared row (#1513).
+            const to = userTargets(it);
+            const withBean = to.includes("bean") && (to.length > 1 || hasPending(it));
+            const named: AgentId[] = [...new Set([...(withBean ? ["bean" as const] : []), ...to.filter(isLiveAgent), ...LIVE_AGENTS.filter((a) => it.pending?.[a] !== undefined)])];
             const multi = named.length > 1 ? named : undefined;
+            const waits = (a: AgentId): boolean => (a === "bean" ? !!it.beanQueued : it.pending?.[a] !== undefined);
             const bubble = (
               <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                 {it.quote ? quotedInBubble(it.quote) : null}
@@ -1078,8 +1082,8 @@ export function ChatPanel({
                       <Fragment key={a}>
                         {n ? <span aria-hidden="true"> · </span> : null}
                         {AGENT_NAMES[a]}
-                        <span aria-hidden="true">{it.pending?.[a] !== undefined ? " ◌" : " ✓"}</span>
-                        {it.pending?.[a] !== undefined ? <span class="bean-sr-only">: not read yet</span> : null}
+                        <span aria-hidden="true">{a === "bean" ? (waits(a) ? " ⏳" : "") : waits(a) ? " ◌" : " ✓"}</span>
+                        {waits(a) ? <span class="bean-sr-only">{a === "bean" ? ": waiting for its turn" : ": not read yet"}</span> : null}
                       </Fragment>
                     ))}
                   </span>
