@@ -53,3 +53,164 @@ export function mentionMenu(token: string, agents: readonly LiveCli[], states: P
 export const mentionPick = slashPick;
 /** A mid-text pick: the name completed in place plus a space; nothing is sent. */
 export const mentionInsert = slashInsert;
+
+// --- Anywhere `@mention` scanner (#1509). Pure and dormant: submission and the `@` menu still use
+// `resolveMention` / `mentionToken` until anywhere-routing activates (#1512).
+
+/** One recognized mention: a half-open UTF-16 range into the original draft. */
+export interface MentionSpan { start: number; end: number; agent: AgentId }
+export interface ParsedMentions { recipients: AgentId[]; ask: string; sticky: boolean; spans: MentionSpan[] }
+
+const AT = /[@＠]/;
+const NAME = /^(bean|claude|codex|opencode|agy)/i;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const WORDISH = /[\p{L}\p{N}_]/u;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+
+/** The code point ending just before `i` (a whole surrogate pair when there is one). */
+const charBefore = (text: string, i: number): string => {
+  const two = text.slice(Math.max(0, i - 2), i);
+  return /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(two) ? two : text.slice(i - 1, i);
+};
+
+/** An `@`/`＠` may open a mention after start, whitespace, punctuation or CJK — not after a word
+ * char (`user@claude.ai`) or an escaping backslash. */
+function boundaryBefore(text: string, i: number): boolean {
+  if (i === 0) return true;
+  const c = charBefore(text, i);
+  return c !== "\\" && (CJK.test(c) || !WORDISH.test(c));
+}
+
+/** The agent named at `at` (the `@`/`＠` index) and the mention's end, when the name is followed by
+ * end, whitespace, punctuation or CJK — never `/`, `-`, `_`, a word char, or `.` + alphanumeric. */
+function nameAt(text: string, at: number): { agent: AgentId; end: number } | undefined {
+  const m = NAME.exec(text.slice(at + 1, at + 9));
+  if (!m) return undefined;
+  const end = at + 1 + m[0].length;
+  const next = String.fromCodePoint(text.codePointAt(end) ?? 32);
+  if (/[/\-_]/.test(next) || (WORDISH.test(next) && !CJK.test(next))) return undefined;
+  if (next === "." && /[A-Za-z0-9]/.test(text.charAt(end + 1))) return undefined;
+  return { agent: m[1]!.toLowerCase() as AgentId, end };
+}
+
+/** Index just past the backtick run of exactly `k` closing an inline code span opened before `from`. */
+function closingRun(text: string, from: number, k: number): number {
+  for (let j = text.indexOf("`", from); j !== -1; j = text.indexOf("`", j)) {
+    let e = j;
+    while (text[e] === "`") e++;
+    if (e - j === k) return e;
+    j = e;
+  }
+  return -1;
+}
+
+/** One pass over the draft: mention spans, escape backslashes (`\@claude`) and the protected
+ * (code / quote) ranges. Fenced blocks, quote lines and inline backtick spans of any run length
+ * are skipped; an unterminated fence or span protects through EOF, so a half-typed code block
+ * never routes. */
+function scan(text: string): { spans: MentionSpan[]; escapes: number[]; guarded: Array<[number, number]> } {
+  const spans: MentionSpan[] = [];
+  const escapes: number[] = [];
+  const guarded: Array<[number, number]> = [];
+  const lineEnd = (i: number): number => { const e = text.indexOf("\n", i); return e === -1 ? text.length : e; };
+  let i = 0;
+  let lineStart = true;
+  while (i < text.length) {
+    if (lineStart) {
+      const line = text.slice(i, lineEnd(i));
+      const fence = FENCE_OPEN.exec(line);
+      if (fence) {
+        const mark = fence[1]!;
+        const close = new RegExp(`^ {0,3}${mark[0] === "`" ? "`" : "~"}{${mark.length},}\\s*$`);
+        let j = lineEnd(i);
+        while (j < text.length && !close.test(text.slice(j + 1, lineEnd(j + 1)))) j = lineEnd(j + 1);
+        const end = j < text.length ? lineEnd(j + 1) : text.length;
+        guarded.push([i, end]);
+        i = end;
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        guarded.push([i, i + line.length]);
+        i += line.length;
+        continue;
+      }
+    }
+    const c = text[i]!;
+    lineStart = c === "\n";
+    if (c === "`") {
+      let k = i;
+      while (text[k] === "`") k++;
+      const close = closingRun(text, k, k - i);
+      const end = close === -1 ? text.length : close;
+      guarded.push([i, end]);
+      lineStart = text[end - 1] === "\n";
+      i = end;
+      continue;
+    }
+    if (c === "\\" && AT.test(text[i + 1] ?? "") && boundaryBefore(text, i) && nameAt(text, i + 1)) {
+      escapes.push(i);
+      i += 2;
+      continue;
+    }
+    if (AT.test(c) && boundaryBefore(text, i)) {
+      const hit = nameAt(text, i);
+      if (hit) {
+        spans.push({ start: i, end: hit.end, agent: hit.agent });
+        i = hit.end;
+        continue;
+      }
+    }
+    i++;
+  }
+  return { spans, escapes, guarded };
+}
+
+const LIST_SEP = /[\s,，、;；:：]/;
+// Between two mentions of one cluster a conjunction is a list separator too (`@claude and @codex`).
+const JOINER = /^(?:and|&|和|与|跟|及)/i;
+const JOINER_END = /(?:and|&|和|与|跟|及)$/i;
+
+/** Every `@agent` in a draft, anywhere outside code and quotes. `recipients` dedupes in first-seen
+ * order; `ask` drops only the leading and trailing mention-only clusters (with their separators),
+ * keeps interior mentions verbatim, and unescapes `\@agent`. `sticky` = exactly one recipient. */
+export function parseMentions(text: string): ParsedMentions {
+  const { spans, escapes } = scan(text);
+  const recipients = [...new Set(spans.map((s) => s.agent))];
+  const byStart = new Map(spans.map((s) => [s.start, s]));
+  const byEnd = new Map(spans.map((s) => [s.end, s]));
+  const skipFwd = (i: number, joiners: boolean): number => {
+    for (;;) {
+      while (i < text.length && LIST_SEP.test(text[i]!)) i++;
+      const j = joiners ? JOINER.exec(text.slice(i)) : null;
+      if (!j) return i;
+      i += j[0].length;
+    }
+  };
+  const skipBack = (i: number, joiners: boolean): number => {
+    for (;;) {
+      while (i > 0 && LIST_SEP.test(text[i - 1]!)) i--;
+      const j = joiners ? JOINER_END.exec(text.slice(0, i)) : null;
+      if (!j) return i;
+      i -= j[0].length;
+    }
+  };
+  let lead = -1;
+  for (let s = byStart.get(skipFwd(0, false)); s; s = byStart.get(skipFwd(s.end, true))) lead = s.end;
+  let trail = -1;
+  for (let s = byEnd.get(skipBack(text.length, false)); s; s = byEnd.get(skipBack(s.start, true))) trail = s.start;
+  const from = lead === -1 ? 0 : skipFwd(lead, false);
+  const to = trail === -1 ? text.length : skipBack(trail, false);
+  let ask = "";
+  for (let i = from; i < Math.max(from, to); i++) if (!escapes.includes(i)) ask += text[i];
+  return { recipients, ask: ask.trim(), sticky: recipients.length === 1, spans };
+}
+
+/** The anywhere `@word` the caret sits right after ("" = none): opens after start, whitespace,
+ * punctuation, CJK or `＠`, and stays closed mid-identifier, escaped, or inside code/quotes —
+ * the same rules as `parseMentions`. Wired into the `@` menu by #1512. */
+export function mentionTokenAnywhere(value: string, caret: number): string {
+  const before = value.slice(0, caret);
+  const m = /[@＠][A-Za-z]*$/.exec(before);
+  if (!m || !boundaryBefore(before, m.index)) return "";
+  return scan(before).guarded.some(([s, e]) => m.index >= s && m.index < e) ? "" : m[0];
+}

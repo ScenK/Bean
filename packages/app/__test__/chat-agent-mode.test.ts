@@ -8,7 +8,7 @@ import {
   turnFooter, validModel, validProject, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
 } from "../src/renderer/components/chat/agent-mode.js";
 import { continueCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
-import { ONE_AGENT_AT_A_TIME, mentionInsert, mentionMenu, mentionPick, mentionToken, resolveMention } from "../src/renderer/components/chat/mentions.js";
+import { ONE_AGENT_AT_A_TIME, mentionInsert, mentionMenu, mentionPick, mentionToken, mentionTokenAnywhere, parseMentions, resolveMention } from "../src/renderer/components/chat/mentions.js";
 import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
 import { MEMORY_LOOPBACK_CHARS } from "@bean/core/prompt";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
@@ -60,6 +60,79 @@ describe("agent-mode helpers", () => {
     expect(mentionMenu("@cod", ["codex"])).toEqual([{ agent: "codex", command: "@codex", caption: "Codex" }]);
     expect(mentionPick("@co fix it", "@co", "@codex")).toBe("@codex fix it");
     expect(mentionInsert("ask @cl now", 7, "@cl", "@claude")).toEqual({ value: "ask @claude now", caret: 12 });
+  });
+
+  it("parseMentions (#1509): anywhere @agent outside code and quotes; ask drops only edge clusters", () => {
+    const who = (t: string): string[] => parseMentions(t).recipients;
+    const ask = (t: string): string => parseMentions(t).ask;
+    // Leading, middle, trailing.
+    expect(parseMentions("@claude fix X")).toEqual({ recipients: ["claude"], ask: "fix X", sticky: true, spans: [{ start: 0, end: 7, agent: "claude" }] });
+    expect(parseMentions("have @claude research it")).toEqual({ recipients: ["claude"], ask: "have @claude research it", sticky: true, spans: [{ start: 5, end: 12, agent: "claude" }] });
+    expect(parseMentions("review the diff @Codex")).toEqual({ recipients: ["codex"], ask: "review the diff", sticky: true, spans: [{ start: 16, end: 22, agent: "codex" }] });
+    // Comma-separated (`,` / `，` / `、`) and conjunction-joined clusters.
+    expect(parseMentions("@claude, @codex fix it")).toMatchObject({ recipients: ["claude", "codex"], ask: "fix it", sticky: false });
+    expect(parseMentions("@claude，@codex：修一下")).toMatchObject({ recipients: ["claude", "codex"], ask: "修一下" });
+    expect(parseMentions("@claude、@agy、@opencode 看看")).toMatchObject({ recipients: ["claude", "agy", "opencode"], ask: "看看" });
+    expect(ask("@claude and @codex compare notes")).toBe("compare notes");
+    expect(ask("compare notes, @claude & @codex")).toBe("compare notes");
+    // CJK-adjacent stays interior verbatim; full-width ＠.
+    expect(parseMentions("请@claude和@codex看一下")).toEqual({
+      recipients: ["claude", "codex"], ask: "请@claude和@codex看一下", sticky: false,
+      spans: [{ start: 1, end: 8, agent: "claude" }, { start: 9, end: 15, agent: "codex" }],
+    });
+    expect(parseMentions("＠Claude 帮我看")).toMatchObject({ recipients: ["claude"], ask: "帮我看", spans: [{ start: 0, end: 7, agent: "claude" }] });
+    // Duplicates: every span kept, recipients deduped in first-seen order.
+    const dup = parseMentions("@codex then @claude then @codex again");
+    expect(dup.recipients).toEqual(["codex", "claude"]);
+    expect(dup.spans.map((s) => s.agent)).toEqual(["codex", "claude", "codex"]);
+    expect(dup.ask).toBe("then @claude then @codex again");
+    expect(parseMentions("@claude @claude hi")).toMatchObject({ recipients: ["claude"], ask: "hi", sticky: true });
+    // Bare single vs bare multi.
+    expect(parseMentions("  @claude  ")).toMatchObject({ recipients: ["claude"], ask: "", sticky: true });
+    expect(parseMentions("@claude @codex")).toMatchObject({ recipients: ["claude", "codex"], ask: "", sticky: false });
+    // Escapes: not a mention, backslash stripped from the ask.
+    expect(parseMentions("tell \\@claude hi")).toEqual({ recipients: [], ask: "tell @claude hi", sticky: false, spans: [] });
+    expect(parseMentions("@codex ask \\＠agy too")).toMatchObject({ recipients: ["codex"], ask: "ask ＠agy too" });
+    // No mentions.
+    expect(parseMentions("  plain text  ")).toEqual({ recipients: [], ask: "plain text", sticky: false, spans: [] });
+    expect(parseMentions("@someone hi")).toEqual({ recipients: [], ask: "@someone hi", sticky: false, spans: [] });
+    // Negatives: emails, paths, hyphenated / dotted / longer names.
+    for (const t of ["user@claude.ai", "see @codex/cli", "@claude-foo", "@claude.ai", "@claudette", "@claude_x", "x_@claude"]) expect(who(t)).toEqual([]);
+    expect(who("@claude. thanks")).toEqual(["claude"]);
+    expect(who("(@claude)")).toEqual(["claude"]);
+    // Code and quotes.
+    expect(who("run `@claude` now")).toEqual([]);
+    expect(who("run ``a ` @claude`` now @codex")).toEqual(["codex"]);
+    expect(who("```ts\n@claude\n```\n@codex go")).toEqual(["codex"]);
+    expect(who("~~~\n@claude\n~~~~\n@agy go")).toEqual(["agy"]);
+    expect(who("````\n```\n@claude\n````")).toEqual([]);
+    expect(who("@codex look:\n```\n@claude")).toEqual(["codex"]);
+    expect(who("@codex `unterminated @claude")).toEqual(["codex"]);
+    expect(who("> @claude said\n@codex reply")).toEqual(["codex"]);
+    expect(who("  > @claude")).toEqual([]);
+    expect(ask("@codex check `@claude` usage")).toBe("check `@claude` usage");
+  });
+
+  it("mentionTokenAnywhere (#1509): opens after punctuation, CJK and ＠; closed in code or mid-identifier", () => {
+    const tok = (v: string): string => mentionTokenAnywhere(v, v.length);
+    expect(tok("@")).toBe("@");
+    expect(tok("tell @cl")).toBe("@cl");
+    expect(tok("hi,@co")).toBe("@co");
+    expect(tok("(@a")).toBe("@a");
+    expect(tok("请@cl")).toBe("@cl");
+    expect(tok("你好＠co")).toBe("＠co");
+    expect(mentionTokenAnywhere("@co fix", 3)).toBe("@co");
+    expect(tok("a@b")).toBe("");
+    expect(tok("user@claude")).toBe("");
+    expect(tok("\\@cl")).toBe("");
+    expect(tok("@claude-")).toBe("");
+    expect(tok("hi")).toBe("");
+    expect(tok("run `@cl")).toBe("");
+    expect(tok("run ``x ` @cl")).toBe("");
+    expect(tok("```\n@cl")).toBe("");
+    expect(tok("> @cl")).toBe("");
+    expect(tok("`code` @cl")).toBe("@cl");
+    expect(tok("```\nx\n```\n@cl")).toBe("@cl");
   });
 
   it("multi-agent helpers (#1453): Esc Esc's target, @ menu badges, the concurrent notice, Continue in Discord copy", () => {
