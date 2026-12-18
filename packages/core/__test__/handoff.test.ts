@@ -89,8 +89,9 @@ describe.each([
 });
 
 it("delta caps are wider than the opening handoff's", () => {
-  const history: HandoffItem[] = [{ role: "reply", text: "q".repeat(3000), agent: "agy" }];
+  const n = HANDOFF_CAPS.itemChars + 1000;
+  const history: HandoffItem[] = [{ role: "reply", text: "q".repeat(n), agent: "agy" }];
   expect(ok(buildHandoff(history, "go")).lines[0]!.endsWith(TRUNCATED)).toBe(true);
-  expect(ok(buildDelta(history, "go")).lines[0]).toBe(`Antigravity: ${"q".repeat(3000)}`);
+  expect(ok(buildDelta(history, "go")).lines[0]).toBe(`Antigravity: ${"q".repeat(n)}`);
   expect(ok(buildDelta(history, "go")).prompt).toMatch(/^Messages in my chat since your last turn/);
 });

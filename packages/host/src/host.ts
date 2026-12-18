@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
-  loadConfig, saveConfig, loadLayeredSkills, loadProjects, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
+  loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox,
   answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
@@ -556,6 +556,7 @@ export async function createHost(deps: HostDeps) {
       ? { save: (r) => handlers.routines.save(r), extend: (name, until) => handlers.routines.extend(name, until) } : undefined),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
+    availableClis: enabledClis,
     // An enabled live CLI this chat could open a session of now (#478, cap #517, one per CLI #1451).
     liveSessionAvailable: (clientId, mountId) => isChatClient(clientId)
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
@@ -730,7 +731,8 @@ export async function createHost(deps: HostDeps) {
     listSkills: buildListSkillsHandler({ ...paths, loadRoutines: () => loadRoutines(routinesPath, true) }),
     saveSkill: buildSaveSkillHandler(paths),
     deleteSkill: buildDeleteSkillHandler(paths),
-    listProjects: buildListProjectsHandler(paths),
+    // Strict: a broken projects.json reaches the chat's project gate as an error, not as "none".
+    listProjects: buildListProjectsHandler({ ...paths, loadProjects: loadProjectsStrict }),
     saveProjects: buildSaveProjectsHandler(paths),
     models: buildModelsHandler({ getAvailableClis: enabledClis, getCliModels: () => cliModels, reload: clisWatch.reload }),
     modelMemory: buildModelMemoryHandlers({ loadModelMemory, saveModelMemory, modelMemoryFile: modelMemoryFile(dir) }),

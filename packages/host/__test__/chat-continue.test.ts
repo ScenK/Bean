@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { COMPLETION_UNCONFIRMED, followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
+import { COMPLETION_UNCONFIRMED, followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, MEMORY_LOOPBACK_CHARS, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
 import { buildChatThreadHandlers, type OfferedSession } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
@@ -311,5 +311,35 @@ describe("desktop automatic follow-up (#1132)", () => {
     expect(card.proposedDelegate?.continue).toBeUndefined();
     expect(card.delegateNotice).toBe(GRANT_MISMATCH_TEXT.skill);
     expect(t2.starts).toHaveLength(1);
+  });
+});
+
+describe("idle memory transcript (#1507)", () => {
+  it("caps a delegate loopback turn at MEMORY_LOOPBACK_CHARS; typed turns stay whole", async () => {
+    vi.useFakeTimers();
+    try {
+      const rememberIdle = vi.fn(async () => []);
+      const sessions = createChatSessions({
+        isChatClient: (c) => c === CLIENT,
+        chat: (async () => ({ reply: "ok" })) as never,
+        memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => true, rememberIdle } as never,
+        threads: buildChatThreadHandlers({
+          dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
+          starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
+          renameDesktopChatGroup: () => [], listDesktopChats: () => [],
+        }),
+        delegateTasks: { start: vi.fn(), cancelMount: vi.fn(), busy: () => false } as never,
+        liveTasks: { stopMount: vi.fn(), holds: () => false } as never,
+        push: vi.fn(),
+      });
+      sessions.attach(CLIENT, A);
+      const typedLong = "t".repeat(MEMORY_LOOPBACK_CHARS + 100);
+      await sessions.chat(CLIENT, A, typed(typedLong));
+      await sessions.chat(CLIENT, A, { history: [], message: "d".repeat(MEMORY_LOOPBACK_CHARS + 100), source: "loopback" });
+      await vi.runOnlyPendingTimersAsync();
+      const turns = rememberIdle.mock.calls.at(-1)![1] as { content: string; source?: string }[];
+      expect(turns.find((x) => x.source === "typed")!.content).toBe(typedLong);
+      expect(turns.find((x) => x.source === "loopback")!.content.length).toBe(MEMORY_LOOPBACK_CHARS);
+    } finally { vi.useRealTimers(); }
   });
 });

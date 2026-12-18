@@ -559,7 +559,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
     const version = resetVersion;
     void (async () => {
       try {
-        [skills, projects] = await Promise.all([window.bean.listSkills(), window.bean.listProjects()]);
+        [skills, projects] = await Promise.all([window.bean.listSkills(), window.bean.listProjects().catch(() => [])]);
         if (version !== resetVersion) return;
         buildDragTiles();
         // Grow into drag mode; the main process replies with the bean's anchored position

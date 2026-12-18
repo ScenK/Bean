@@ -91,6 +91,8 @@ test("chat links: Cmd+click in a live reply and its steps opens once; plain clic
     await chat.locator(".bean-chip-menu-row", { hasText: "Claude Code" }).first().click();
     await chat.locator(".bean-input--composer").fill("go");
     await chat.locator(".bean-input--composer").press("Enter");
+    // First launch from this chat (#1511): the inline picker asks where; the draft waits.
+    await chat.locator(".bean-project-option", { hasText: "demo" }).click();
     const reply = ".bean-bubble--bean .bean-md";
     await expect(chat.locator(reply)).toContainText("wrote /tmp/bean-e2e/out.md", { timeout: 15_000 });
     await record(app);

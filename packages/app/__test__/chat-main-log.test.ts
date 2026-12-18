@@ -22,7 +22,7 @@ describe("keyedTurns", () => {
   });
 
   it("#1187: a live final carries its full text as `display`; a settled card its outcome line; pending cards and Bean's turns none", () => {
-    const long = "y".repeat(5000);
+    const long = "y".repeat(17_000); // past AGENT_FINAL_CHARS (16k)
     const out = keyedTurns([
       { kind: "user", id: "u1", text: "hi", source: "typed" },
       { kind: "reply", id: "r1", text: "hello" },
