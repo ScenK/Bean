@@ -154,6 +154,10 @@ describe("service contract (#807)", () => {
     expect(call(IPC.saveProjects, [{ name: 42, path: false }])).toThrow(/malformed/);
     expect(call(IPC.chat, {}, "m")).toThrow(/malformed/);
     expect(call(IPC.chat, { history: [{ role: "user", content: 1 }], message: "hi" }, "m")).toThrow(/malformed/);
+    // #1508: coRecipients = distinct allowlisted live CLIs, at most 4.
+    for (const bad of [["claude", "claude"], ["bean"], "codex", ["claude", "codex", "opencode", "agy", "codex"]]) {
+      expect(call(IPC.chat, { history: [], message: "hi", coRecipients: bad }, "m")).toThrow(/malformed/);
+    }
     expect(fn).not.toHaveBeenCalled();
     const config = {
       openaiApiKey: "k", model: "m", terminalApp: "", editorApp: "", delegateCli: "", systemControls: false,
@@ -165,7 +169,8 @@ describe("service contract (#807)", () => {
     call(IPC.saveConfig, {})(); // a patch (#812): changes nothing, keeps the key
     call(IPC.saveProjects, [{ name: "bean", path: "/p", skills: ["a"] }])();
     call(IPC.chat, { history: [{ role: "user", content: "x" }], message: "hi" }, "m")();
-    expect(fn).toHaveBeenCalledTimes(6);
+    call(IPC.chat, { history: [], message: "hi", coRecipients: ["claude", "codex", "opencode", "agy"] }, "m")();
+    expect(fn).toHaveBeenCalledTimes(7);
     // Events too.
     const all = ["systemControls", "terminalHandoff", "pty", "pathOpen"] as const;
     expect(contractRefusal(IPC.memoryUpdated, [{ saved: 42, mountId: "m" }], all)).toMatch(/malformed/);

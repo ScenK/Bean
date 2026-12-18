@@ -40,7 +40,7 @@ export function PersonaPanel() {
     const [p, mem, projs, b, d, owners] = await Promise.all([
       window.bean.getPersona(),
       window.bean.listMemories(),
-      window.bean.listProjects(),
+      window.bean.listProjects().catch(() => []), // a broken registry still shows the persona
       window.bean.getMemoryBatch(),
       window.bean.getLastDream(),
       window.bean.memoryOwnerIds(),

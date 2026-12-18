@@ -1872,6 +1872,46 @@ describe("interactive plans (#1454)", () => {
     const r2 = await conv({ latestUserText: "do it", deps: depsReturning("", [{ name: "propose_plan", args: offAgent }]), ...desktop, planAvailable: true });
     expect(r2.proposedPlan).toBeUndefined();
   });
+
+  // #1508: a multi-agent ask goes to a plan, one delegate step per agent.
+  it("tells the model one delegate is one agent, and keeps propose_plan out of prompts that don't offer it", async () => {
+    const seen: { system: string; tools: string }[] = [];
+    const deps: ConverseDeps = {
+      model: "m",
+      chat: async ({ messages, tools }) => { seen.push({ system: String(messages[0]!.content), tools: JSON.stringify(tools) }); return { content: "ok", toolCalls: [] }; },
+    };
+    await conv({ latestUserText: "hi", deps, delegateAvailable: true }); // Home / chatops: no plan offered
+    await conv({ latestUserText: "hi", deps, delegateAvailable: true, speaker: "Alex", planAvailable: true });
+    await conv({ latestUserText: "hi", deps, delegateAvailable: true, ...desktop, planAvailable: true });
+    for (const s of seen) expect(s.system).toContain("One propose_delegate targets one agent — never combine several named agents");
+    for (const s of seen.slice(0, 2)) expect(`${s.system}${s.tools}`).not.toContain("propose_plan");
+    expect(seen[2]!.tools).toMatch(/several named agents to each contribute or review.*one delegate step per agent/);
+  });
+
+  const delegateArgs = { project: "/dev/bean", instruction: "ask claude, codex and agy to review" };
+  it("prefers a valid propose_plan over a competing propose_delegate in the same round", async () => {
+    const deps = depsReturning("", [{ name: "propose_delegate", args: delegateArgs }, { name: "propose_plan", args: planArgs }]);
+    const res = await conv({ latestUserText: "@claude @codex review it", deps, delegateAvailable: true, ...desktop, planAvailable: true });
+    expect(res.proposedPlan).toEqual({ plan: { projectPath: "/dev/bean", steps: planArgs.steps } });
+    expect(res.proposedDelegate).toBeUndefined();
+  });
+
+  it("falls back to the competing delegate when the plan is invalid, and still rejects a lone invalid plan", async () => {
+    const offAgent = { ...planArgs, steps: [{ id: "x", kind: "delegate", cli: "agy", instruction: "y" }] };
+    const deps = depsReturning("", [{ name: "propose_plan", args: offAgent }, { name: "propose_delegate", args: delegateArgs }]);
+    const res = await conv({ latestUserText: "review it", deps, delegateAvailable: true, ...desktop, planAvailable: true });
+    expect(res.proposedPlan).toBeUndefined();
+    expect(res.proposedDelegate).toMatchObject({ projectPath: "/dev/bean", instruction: delegateArgs.instruction });
+
+    const sent: ConvoMsg[][] = [];
+    const lone: ConverseDeps = {
+      model: "m",
+      chat: async ({ messages }) => { sent.push([...messages]); return sent.length === 1 ? { content: "", toolCalls: [{ name: "propose_plan", args: offAgent }] } : { content: "fixed", toolCalls: [] }; },
+    };
+    const r2 = await conv({ latestUserText: "review it", deps: lone, delegateAvailable: true, ...desktop, planAvailable: true });
+    expect(r2).toMatchObject({ reply: "fixed" });
+    expect(String(sent[1]!.at(-1)!.content)).toMatch(/this plan can't run: agy isn't available here/);
+  });
 });
 
 describe("plan evaluator and note summary turns (#1454)", async () => {

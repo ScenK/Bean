@@ -932,6 +932,8 @@ button, input, textarea, select, a {
   border-radius: 999px;
 }
 .bean-agent-roster-chip--on { border-color: var(--bean-accent-text); }
+/* The session's model · effort (#1514), set small after the name. */
+.bean-agent-roster-model { color: var(--bean-text-dim); font-size: 11px; }
 .bean-agent-roster-end {
   border: none;
   background: none;
@@ -1389,6 +1391,29 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   box-shadow: 0 6px 20px -12px oklch(0.4 0.05 50 / 0.35);
 }
 .bean-chat-input-shell .bean-input--composer { padding: 0 2px; }
+/* The composer's destination line and the inline project picker in its slot (#1511). */
+.bean-dest-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 11.5px;
+  color: var(--bean-text-dim);
+  padding: 0 2px;
+}
+.bean-dest-project { color: var(--bean-text); }
+.bean-project-option {
+  font: inherit;
+  color: var(--bean-text);
+  background: none;
+  border: 1px solid var(--bean-control-border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  margin-right: 4px;
+  cursor: pointer;
+}
+/* A line on a surface is the accent *ink* (3:1), not the fill tone. */
+.bean-project-option--on { border-color: var(--bean-accent-text); }
 .bean-input {
   flex: 1;
   font-size: 13.5px;

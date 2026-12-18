@@ -12,6 +12,26 @@ export async function loadProjects(file: string): Promise<Project[]> {
   }
 }
 
+/** Like `loadProjects`, but only a missing file is "no projects": an unreadable or malformed
+ * `projects.json` throws, so a caller (the chat's project gate) can tell a broken registry from an
+ * empty one instead of silently launching in scratch. */
+export async function loadProjectsStrict(file: string): Promise<Project[]> {
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error(`${file} isn't a list of projects`);
+  // "" is scratch in the chat's terms: a nameless or pathless entry would pose as it.
+  const bad = parsed.find((p: unknown) => !(p && typeof p === "object" && typeof (p as Project).name === "string" && (p as Project).name.trim()
+    && typeof (p as Project).path === "string" && (p as Project).path.trim()));
+  if (bad !== undefined) throw new Error(`${file} has a project without a name or path: ${JSON.stringify(bad)}`);
+  return foldDefaultSkills(parsed as LegacyProject[]);
+}
+
 export async function saveProjects(file: string, projects: Project[]): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, JSON.stringify(projects, null, 2) + "\n", "utf8");
