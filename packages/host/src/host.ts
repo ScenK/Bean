@@ -556,6 +556,7 @@ export async function createHost(deps: HostDeps) {
       ? { save: (r) => handlers.routines.save(r), extend: (name, until) => handlers.routines.extend(name, until) } : undefined),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
+    availableClis: enabledClis,
     // An enabled live CLI this chat could open a session of now (#478, cap #517, one per CLI #1451).
     liveSessionAvailable: (clientId, mountId) => isChatClient(clientId)
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),

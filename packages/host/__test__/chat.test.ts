@@ -945,3 +945,47 @@ test("coRecipients ride as a trailing 'also addressed' note; the message itself 
   for (const s of seen) expect(s.last).toBe(message);
   expect(seen[1]!.system).toBe(seen[0]!.system); // the cached prefix never changes
 });
+
+// #1508 review: the desktop passes its enabled CLIs, so a Claude + Codex plan is valid and beats a competing delegate.
+test("a multi-agent plan over the enabled CLIs wins over a competing delegate on the desktop", async () => {
+  const steps = [
+    { id: "claude-review", kind: "delegate", cli: "claude", instruction: "review it" },
+    { id: "codex-review", kind: "delegate", cli: "codex", instruction: "review it" },
+  ];
+  let planEnum: unknown;
+  const deps = (availableClis?: () => ("claude" | "codex")[]) => ({
+    loadSkills: async () => [],
+    loadProjects: async () => [{ name: "bean", path: "/dev/bean" }],
+    loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
+    converse: async ({ tools }: { tools: { name: string; parameters: unknown }[] }) => {
+      planEnum = (tools.find((t) => t.name === "propose_plan")?.parameters as { properties: { steps: { items: { properties: { cli: { enum: unknown } } } } } })
+        .properties.steps.items.properties.cli.enum;
+      return {
+        content: "",
+        toolCalls: [
+          { name: "propose_delegate", args: { project: "/dev/bean", instruction: "claude and codex review it" } },
+          { name: "propose_plan", args: { project: "/dev/bean", steps } },
+        ],
+      };
+    },
+    getModel: () => "m",
+    projectSkillsDir: "/b/project-skills",
+    skillsDir: "/b/skills",
+    projectsFile: "/b/projects.json",
+    personaFile: "/b/persona.json",
+    projectPersonaFile: "/b/project-persona.json",
+    loadMemories: async () => [],
+    dbFile: "/b/memory.json",
+    delegateAvailable: () => true,
+    planAvailable: () => true,
+    ...(availableClis ? { availableClis } : {}),
+  }) as unknown as ChatHandlerDeps;
+  const out = await buildChatHandler(deps(() => ["claude", "codex"]))({ history: [], message: "@claude @codex review it" }, 1, "m1");
+  expect(planEnum).toEqual(["claude", "codex"]);
+  expect(out.proposedPlan?.plan.steps).toEqual(steps);
+  expect(out.proposedDelegate).toBeUndefined();
+  // Without the host's list only claude is offered, so the Codex step can't run and the delegate stands.
+  const fallback = await buildChatHandler(deps())({ history: [], message: "@claude @codex review it" }, 1, "m1");
+  expect(fallback.proposedPlan).toBeUndefined();
+  expect(fallback.proposedDelegate).toBeDefined();
+});

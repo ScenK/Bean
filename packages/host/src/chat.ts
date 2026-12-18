@@ -36,6 +36,8 @@ export interface ChatHandlerDeps {
   dbFile: string;
   actions?: ActionTool[];
   delegateAvailable?: () => boolean;
+  /** The enabled CLIs (#1508): the agents a plan step or a delegate card may name. Absent = claude only. */
+  availableClis?: () => CliName[];
   /** Offer propose_live_session (the hand-off card) to this chat — per request, by sender + mount. */
   liveSessionAvailable?: (clientId: ClientId, mountId: string) => boolean;
   /** Offer propose_plan in this chat (#1454/#1455): a task chat, never Home. Absent = off. */
@@ -310,6 +312,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       // Update a note Bean read this turn (#1428) — local windows only: a remote shell (negative id) has no saveNote.
       noteUpdateAvailable: (clientId ?? 0) >= 0,
       delegateAvailable: deps.delegateAvailable?.() ?? false,
+      availableClis: deps.availableClis?.() ?? [],
       scratchPath: deps.beanDirPath ? scratchDir(deps.beanDirPath) : undefined,
       liveSessionAvailable: clientId !== undefined && mountId !== undefined && (deps.liveSessionAvailable?.(clientId, mountId) ?? false),
       planAvailable: mountId !== undefined && (deps.planAvailable?.(mountId) ?? false),
