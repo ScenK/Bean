@@ -1911,7 +1911,7 @@ export function ChatSession({
     if (route.to.length > 1) {
       const hint = fanBlocker({
         // Bean's image chips or an agent's `[Image #N]` labels: attachments go to one agent for now.
-        to: route.to, bare: route.bare, enabled: clis, images: !!images?.length || mappedImageLabels(route.ask, imageLabelsRef.current).length > 0,
+        to: route.to, bare: route.bare, enabled: clis, images: !!images?.length || mappedImageLabels(quote ? agentQuoted(quote, route.ask) : route.ask, imageLabelsRef.current).length > 0,
         slash: resolveSlash(route.ask, modeRef.current, { skills }) !== undefined,
         exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
         askFor: (a) => {
@@ -1932,8 +1932,7 @@ export function ChatSession({
       const hint = liveBlocker({
         to: [single],
         exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
-        // A /skill's prompt is composed later; the host still bounds it.
-        askFor: (a) => (resolveSlash(route.ask, a, { skills }) ? undefined : withImagePaths(quote ? agentQuoted(quote, route.ask) : route.ask, imageLabelsRef.current)),
+        askFor: (a) => composedAsk(a, route.ask, one !== undefined, quote),
       });
       if (hint) return { kind: "held", reason: "blocked", hint };
     }
@@ -1970,6 +1969,16 @@ export function ChatSession({
     }
     sendTyped(raw, images, quote);
     return SENT;
+  };
+  // What one agent would get for `ask`, as the send path composes it — a /skill's prompt, a pending PDF's
+  // path (`mentioned`: only `@agent <ask>` carries it), the quote, image paths — measured before anything moves.
+  const composedAsk = (agent: LiveCli, ask: string, mentioned: boolean, quote?: ChatQuote): string => {
+    const slash = resolveSlash(ask, agent, { skills });
+    const skill = slash?.kind === "skill" ? skills.find((s) => s.name === slash.name) : undefined;
+    const doc = pdfRef.current;
+    const pdfPath = mentioned && ask && !ask.startsWith("/") && doc && !doc.sent ? doc.path : undefined;
+    const text = skill && slash?.kind === "skill" ? composePrompt(skill, slash.rest) : pdfPath ? `${pdfPath} ${ask}` : ask;
+    return withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
   };
   // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
   const useScratch = (): boolean => {

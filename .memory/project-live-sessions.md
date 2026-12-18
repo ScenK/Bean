@@ -313,7 +313,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   separately.)`. Pre-flight is synchronous and all-or-nothing (`fanBlocker`: Bean beside agents, bare,
   disabled, `/skill`, Bean image chips or `[Image #N]` labels, stopping, `ASK_LIMIT`) and returns `held`
   with an inline `hint` before any thread exists; a single live send runs the same stopping/length
-  checks (`liveBlocker`) before the addressee switches. A leg is accepted on admission (fresh), on the send ack (open) or ack + `session`
+  checks (`liveBlocker`) on the composed ask (`composedAsk`: /skill prompt, pending-PDF path, quote,
+  image paths) before the addressee switches; the multi image check reads the quote too. A leg is accepted on admission (fresh), on the send ack (open) or ack + `session`
   receipt in either order (reopen); `consumed` never accepts. Every answer is checked against the leg's
   `attempt` (a Retry is a new one) and its session `key`; settled legs never move (`settleLeg`).
   `shared()`/`unconfirmed()` project a fan row to its accepted agents (none = absent). A refused leg leaves
