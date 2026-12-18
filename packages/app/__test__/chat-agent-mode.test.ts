@@ -1953,6 +1953,41 @@ describe("ChatWindow agent mode", () => {
         expect(bean.liveStart).toHaveBeenCalledTimes(1);
       });
 
+      it("a held multi-@ send never names the thread: the next send that goes does (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        bean.chatThreadSave = vi.fn(async () => undefined);
+        await mount();
+        bean.chatStageImage = vi.fn(async () => { throw new Error("disk"); });
+        await drop(png());
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+        await send("@bean @claude secret draft");
+        await vi.waitFor(() => expect(root.textContent).toContain("nothing was sent"));
+        composer().value = "";
+        await act(async () => { (root.querySelector('.bean-chat-pending-image button') as HTMLButtonElement | null)?.click(); });
+        await send("plain hello");
+        await vi.waitFor(() => expect(bean.chatThreadSave).toHaveBeenCalled());
+        const titles = bean.chatThreadSave!.mock.calls.map((c) => (c[0] as { title: string }).title);
+        expect(titles.every((t) => !t.includes("secret"))).toBe(true);
+      });
+
+      it("a mixed send queued behind Bean keeps its PDF for Bean: a later agent send doesn't take it (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        await send("think hard");
+        await pinned("/Users/me/r.pdf");
+        await send("@bean @claude summarize A");
+        await send("@codex unrelated task");
+        const ask = (agent: string): string => bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === agent)!.ask;
+        expect(ask("claude")).toMatch(/^\/Users\/me\/r\.pdf summarize A/);
+        expect(ask("codex")).not.toContain("r.pdf");
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        expect(bean.chat!.mock.calls[1]![0]).toMatchObject({ message: "summarize A", documents: [{ filename: "r.pdf" }] });
+        expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("summarize A") && b.querySelector(".bean-chat-file"))).toBe(true);
+      });
+
       it("a failed staging sends nothing to anyone and keeps the draft (#1513)", async () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await mount();
@@ -3151,6 +3186,16 @@ describe("ChatWindow agent mode", () => {
         await send("@bean @claude /review it");
         expect(starts()[0]!.ask).toContain("/Users/me/r.pdf it");
         expect(beanCalls()[0]).toMatchObject({ source: "skill", documents: [{ filename: "r.pdf" }] });
+      });
+
+      it("Edit & resend on a shared row won't merge into a draft that could reach an agent again", async () => {
+        bean.chat!.mockRejectedValueOnce(new Error("offline"));
+        await mount();
+        await send("@bean @codex zebra time");
+        composer().value = "@claude next task";
+        await click("Edit & resend");
+        expect(root.textContent).toContain("Send or clear your draft first, then Edit & resend.");
+        expect(composer().value).toBe("@claude next task");
       });
 
       it("a multi-@ /skill composes once and fans out as one ▶ row; Bean runs its chat skill on it", async () => {

@@ -330,7 +330,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `coRecipients` (no queued bubble; `beanQueued` = `Bean ⏳` on the row); a failed/stopped turn before it
   strands it (`strandBeanLeg`: inline Try again, never back to the composer). A shared row's Try again
   retries only Bean on that row; Edit & resend prefills `beanOnlyDraft` (mentions escaped in the final
-  context, so the result routes to Bean only). `fan.bean` keeps the row
+  context, so the result routes to Bean only) and refuses beside a non-empty draft (a merge could re-route).
+  A held fan-out names no thread (`startThread` runs once it is prepared). A pending PDF beside Bean is
+  pinned as sent at dispatch (chip on the row), so a later agent send can't take it from a queued Bean leg. `fan.bean` keeps the row
   when every agent refuses. `/skill` composes once (Bean: chat skills only; opencode: no `browser`); Bean
   chips stage once (Bean keeps bytes, agents get labels — `legText` expands, per receiving agent, only the
   user's own labels that agent owns or that this send staged); a pending PDF: Bean gets the file, agents

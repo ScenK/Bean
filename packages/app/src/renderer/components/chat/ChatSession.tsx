@@ -1914,8 +1914,11 @@ export function ChatSession({
       return legText(quote ? agentQuoted(quote, framed) : framed, own, imageLabelsRef.current, a, staged).length;
     }).find((n) => n > ASK_LIMIT);
     if (long) return held(`That message is too long to send (${long} of ${ASK_LIMIT} characters).`);
-    // Agents only: the PDF leaves Bean (its path, said once). With Bean it stays pinned for Bean's turn.
+    startThread(typed);
+    // Agents only: the PDF leaves Bean (its path, said once). With Bean it is Bean's now — pinned as sent,
+    // so a later send can't take it while Bean's leg waits; every Bean turn carries a pinned PDF.
     if (!bean) takePendingPdf();
+    else if (pending) setPdf({ ...pending, sent: true });
     const rowId = newId();
     if (bean) reservedRef.current.add(rowId); // before any leg's acceptance or a save can publish it
     const queued = bean && busyRef.current;
@@ -1928,6 +1931,7 @@ export function ChatSession({
       kind: "user", id: rowId, text: bean ? text : legAsk, ...(display ? { display } : {}), ...(quote ? { quote } : {}),
       source: skill ? "skill" : "typed", targets: to, at: new Date().toISOString(),
       ...(bean && images?.length && !skill ? { images: images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
+      ...(bean && pending ? { pdf: { name: pending.filename, size: pending.size } } : {}),
       ...(queued ? { beanQueued: true as const } : {}),
     };
     itemsRef.current = [...itemsRef.current, row];
@@ -2025,6 +2029,14 @@ export function ChatSession({
   // Commands parse here only — replies, streamed agent text, loopbacks and skill prompts never
   // pass through this path.
   // `quote` rides with a plain send or a chat skill; commands that start no turn drop it.
+  // The first send of a chat names its thread (and counts as typed since the load).
+  const startThread = (raw: string): void => {
+    typedSinceLoadRef.current = true;
+    if (!threadRef.current && !unsavableRef.current) {
+      threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
+      onActive(threadRef.current.id);
+    }
+  };
   const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict | Promise<SendVerdict> => {
     if (continuedTo(itemsRef.current)) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
     if (evictingRef.current) return { kind: "held", reason: "blocked" }; // its final save is running (a live-only send gets past ChatPanel's busy)
@@ -2080,13 +2092,10 @@ export function ChatSession({
       if (st.status === "unset" && st.suggestion === undefined) suggestProject(validProject(projects, picksRef.current[starting[0]!]?.project));
       return { kind: "held", reason: "gate" };
     }
-    typedSinceLoadRef.current = true;
-    if (!threadRef.current && !unsavableRef.current) {
-      threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
-      onActive(threadRef.current.id);
-    }
-    // Several recipients: one shared row, each agent sent it at once; who you're addressing stays.
+    // Several recipients: one shared row, each agent sent it at once; who you're addressing stays. Its
+    // thread starts only once the send is prepared (a held one names nothing).
     if (route.to.length > 1) return fanOut(route.to, route.ask, raw, quote, images);
+    startThread(raw);
     // One `@agent` anywhere (#1450, #1512) switches the addressee first; what's left may be a `/skill`.
     if (one !== undefined) {
       const agent = one;
@@ -2529,6 +2538,11 @@ export function ChatSession({
         return;
       }
       // A shared row (#1513): resent to Bean only — `@bean` leads, the agents it named become plain words.
+      // Merged into a draft of yours it could reach someone else again: that draft goes first.
+      if (shared && composerRef.current?.value.trim()) {
+        addStatus("Send or clear your draft first, then Edit & resend.", "info");
+        return;
+      }
       setRefill({ text: shared ? beanOnlyDraft(turn.text) : turn.text, images, quote: turn.quote });
       return;
     }
