@@ -341,9 +341,11 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
     `[Claude Code] <result>` (≤16k, 60/40 head+tail past it — core `headTail`) for Bean; with
     `memory: true` typed live steering is citable (`typed`; a composed `/skill` prompt is `skill`), agent
     finals are ≤1k context and delegate loopbacks ≤4k (`memoryLoopback`; the host's idle transcript too).
-  - Delegate finals (#1507): the host sends a failed/cancelled `final` raw, clipped at 20k with
-    `originalLength`; the renderer's loopback trims once to 16k (`DESKTOP_DELEGATE_FINAL_MAX`) so the
-    omitted count is exact and markers never nest. ChatOps keeps the 4k head-only default.
+  - Delegate finals (#1507): past 20k the host sends a failed/cancelled `final` as its raw 60/40
+    head+tail (no marker) with `originalLength`; the renderer's loopback trims once to 16k
+    (`DESKTOP_DELEGATE_FINAL_MAX`, the *fenced* body included) so the omitted count is exact and markers
+    never nest. A restored chat's loopback has no `source` — `isOutcomeTurn` (its display label) finds
+    it. ChatOps keeps the 4k head-only default.
   - The renderer adopts a session id from the `started` event (or liveStart's result) only for
     that CLI's current start; events for any other id are ignored. A start ended before its id arrived
     is stopped once the id lands. `start()` ignores a *stopping* session in the one-per-CLI

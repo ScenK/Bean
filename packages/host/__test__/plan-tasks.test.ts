@@ -344,6 +344,7 @@ describe("plan executor (#1455)", () => {
           warn.mockClear();
           expect(await run(n)).toEqual([]);
           expect(warn).toHaveBeenCalledWith(expect.stringMatching(/1 earlier step output\(s\) left out — no room beside the ask/));
+          expect(warn).toHaveBeenCalledTimes(1); // a fresh session frames the handoff only, not a delta too
         }
       } finally { warn.mockRestore(); }
     });

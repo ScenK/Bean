@@ -13,6 +13,7 @@ import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
 import { MEMORY_LOOPBACK_CHARS } from "@bean/core/prompt";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { PDF_NO_PATH, type ChatItem } from "../src/renderer/shared/chat-types.js";
+import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { LiveEvent } from "@bean/host";
 import type { DelegateEvent } from "@bean/host";
 
@@ -136,6 +137,17 @@ describe("agent-mode helpers", () => {
     const [memory] = chatTurns(items, { memory: true });
     expect(memory!.content.length).toBe(MEMORY_LOOPBACK_CHARS);
     expect(memory).toMatchObject({ source: "loopback", id: "l1" });
+  });
+
+  it("a reopened chat's loopback (source dropped on restore) is still capped in the memory transcript (#1507)", () => {
+    const text = "d".repeat(MEMORY_LOOPBACK_CHARS + 500);
+    const saved = normalizeForSave([
+      { kind: "user", id: "l1", text, display: "📦 Delegate failed", source: "loopback" },
+    ]);
+    const restored = restoreItems(saved);
+    const memory = chatTurns([...restored, { kind: "user", id: "u2", text: "thanks", source: "typed" }], { memory: true });
+    expect(memory[0]!.content.length).toBe(MEMORY_LOOPBACK_CHARS);
+    expect(memory[1]).toEqual({ role: "user", content: "thanks", source: "typed", id: "u2" });
   });
 
   it("maps every card to one record line from its state (#941); none in the memory transcript or a handoff", () => {

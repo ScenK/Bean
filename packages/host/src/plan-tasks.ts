@@ -270,7 +270,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const ask = askFor(e, step);
     if (ask.length > ASK_LIMIT) return { pause: `Step ${step.id}'s instruction is too long to send.`, cause: "system" };
     const missed = deltaFor(e, step.cli);
-    const delta = fitDelta(missed, ask, buildDelta);
+    // Framed only for the session that gets it (a fresh one gets the handoff below instead).
+    const delta = (): HandoffItem[] => fitDelta(missed, ask, buildDelta);
     const seenTo = e.outputs.length;
     const open = deps.live.sessionOf(owner, step.cli);
     const elsewhere = `${name} is working in another project — end its session (or resume when it's in this plan's project).`;
@@ -283,7 +284,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     } else {
       const cliId = e.cliIds.get(step.cli);
       if (cliId !== undefined) {
-        const r = deps.live.resume(owner, cliId, delta);
+        const r = deps.live.resume(owner, cliId, delta());
         if ("error" in r) return { pause: r.error, cause: "system" };
         if (canonicalPath(r.projectPath) !== e.pin) { deps.live.stop(owner, r.sessionId); return { pause: elsewhere, cause: "system" }; }
         sessionId = r.sessionId;
@@ -293,7 +294,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (sessionId !== undefined) {
       const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
       const settled = waitTurn(e, sessionId, turn);
-      const sent = deps.live.send(owner, sessionId, ask, open ? delta : undefined);
+      const sent = deps.live.send(owner, sessionId, ask, open ? delta() : undefined);
       if ("error" in sent) { e.waiter?.settle({ stale: true }); return { pause: sent.error, cause: "system" }; }
       e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);

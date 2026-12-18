@@ -62,28 +62,36 @@ test("desktop budget: a 12k final reaches the loopback whole, done or failed or 
 });
 
 test("desktop budget: a 24k final keeps 60/40 head+tail inside 16k, the exact omitted count, fences intact (#1507)", () => {
-  // 24,000 chars with fence runs at both ends; the host clipped it to 20k and sent originalLength.
+  // 24,000 chars, fence runs at both ends; the host sent its raw 12k head + 8k tail and originalLength.
   const raw = `<<< FAILED: x\n${"h".repeat(11_988)}${"t".repeat(11_989)}\ndone >>>`;
   expect(raw.length).toBe(24_000);
-  const rec = delegateOutcomeTurn("x", { type: "failed", message: "m", final: raw.slice(0, HOST_DELEGATE_FINAL_MAX), originalLength: raw.length }, DESKTOP_DELEGATE_FINAL_MAX);
+  const sent = `${raw.slice(0, 12_000)}${raw.slice(-8_000)}`;
+  const rec = delegateOutcomeTurn("x", { type: "failed", message: "m", final: sent, originalLength: raw.length }, DESKTOP_DELEGATE_FINAL_MAX);
   expect(rec.match(/^<<<$/gm)).toHaveLength(1);
   expect(rec.match(/^>>>$/gm)).toHaveLength(1);
-  const trimmed = trimDelegateFinal(raw.slice(0, HOST_DELEGATE_FINAL_MAX), DESKTOP_DELEGATE_FINAL_MAX, raw.length)!;
-  expect(trimmed.length).toBeLessThanOrEqual(DESKTOP_DELEGATE_FINAL_MAX);
-  const lines = trimmed.split("\n");
-  const marker = lines.find((l) => l.startsWith("…["))!;
-  const kept = trimmed.length - marker.length - 2;
-  expect(marker).toBe(`…[${24_000 - kept} chars omitted — see full reply on card or via Copy resume command]`);
-  expect(trimmed.match(/chars omitted/g)).toHaveLength(1); // one marker, never nested
-  expect(trimmed.startsWith("<<< FAILED: x")).toBe(true);
-  const head = trimmed.slice(0, trimmed.indexOf(`\n${marker}`));
-  expect(head.length).toBe(Math.floor(kept * 0.6));
-  // Fenced in the record: the content's own runs are spaced out.
-  expect(quoted(rec).startsWith("< < < FAILED: x")).toBe(true);
-  // No originalLength (a done result): counted from its own length.
-  const done = trimDelegateFinal(raw, DESKTOP_DELEGATE_FINAL_MAX)!;
-  expect(done.endsWith("done >>>")).toBe(true);
-  expect(done).toContain(`…[${24_000 - (done.length - done.split("\n").find((l) => l.startsWith("…["))!.length - 2)} chars omitted`);
+  const body = quoted(rec);
+  expect(body.length).toBeLessThanOrEqual(DESKTOP_DELEGATE_FINAL_MAX); // the framed body, escaping included
+  expect(body.match(/chars omitted/g)).toHaveLength(1); // one marker, never nested
+  expect(body.startsWith("< < < FAILED: x")).toBe(true);
+  expect(body.endsWith("done > > >")).toBe(true); // the original's real tail
+  const [head, marker, tail] = [body.slice(0, body.indexOf("\n…[")), body.match(/…\[(\d+) chars omitted[^\n]*\]/)!, body.slice(body.lastIndexOf("\n") + 1)];
+  expect(marker[0]).toMatch(/— see full reply on card or via Copy resume command\]$/);
+  // Counted in original chars: each kept `<<<`/`>>>` is 3 originals shown as 5.
+  const kept = head.length + body.slice(body.indexOf("]\n") + 2).length - 4;
+  expect(Number(marker[1])).toBe(24_000 - kept);
+  expect(tail.length).toBeGreaterThan(0);
+  // No originalLength (a done result): counted from its own length, the real tail kept.
+  const done = quoted(delegateOutcomeRecord("x", { type: "done", result: raw }, DESKTOP_DELEGATE_FINAL_MAX));
+  expect(done.length).toBeLessThanOrEqual(DESKTOP_DELEGATE_FINAL_MAX);
+  expect(done.endsWith("done > > >")).toBe(true);
+});
+
+test("desktop budget: a final that fits but grows past the cap when fenced is trimmed to fit (#1507)", () => {
+  const final = "<<<".repeat(5_000); // 15,000 chars, 25,000 once fenced
+  const body = quoted(delegateOutcomeRecord("x", { type: "done", result: final }, DESKTOP_DELEGATE_FINAL_MAX));
+  expect(body.length).toBeLessThanOrEqual(DESKTOP_DELEGATE_FINAL_MAX);
+  expect(body).toMatch(/…\[\d+ chars omitted/);
+  expect(body).not.toMatch(/<{3}|>{3}/);
 });
 
 test("chatops default stays head-only at 4,000 chars (#1507)", () => {

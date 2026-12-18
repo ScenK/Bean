@@ -8,7 +8,7 @@ import { newId, type AgentCursor, type AgentId, type ChatItem } from "../../shar
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
-import { pdfPlaceholder, SPROUT_UNKNOWN } from "./chat-thread.js";
+import { isOutcomeTurn, pdfPlaceholder, SPROUT_UNKNOWN } from "./chat-thread.js";
 
 // Agent mode's pure pieces — the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
@@ -240,7 +240,9 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
     if (it.kind === "user") {
       if (opts.memory) {
         const source = it.source === "live" ? (it.display ? "skill" : "typed") : it.source;
-        return [{ role: "user", content: source === "loopback" ? memoryLoopback(it.text) : it.text, source, id: it.id }];
+        // A restored chat's outcome turn has lost its `source` (restoreItems): known by its label instead.
+        const loopback = source === "loopback" || isOutcomeTurn(it);
+        return [{ role: "user", content: loopback ? memoryLoopback(it.text) : it.text, source, id: it.id }];
       }
       // Image bytes ride only on the current turn; older turns keep a text placeholder.
       // The gap marker (#977) leads the turn as it did when sent (core converse's spokenText).

@@ -265,18 +265,21 @@ describe("createDelegateTasks", () => {
     expect(cancelled.originalLength).toBeUndefined();
   });
 
-  it("a final past HOST_DELEGATE_FINAL_MAX is clipped raw (no marker) with its original length (#1507)", async () => {
+  it("a final past HOST_DELEGATE_FINAL_MAX keeps its raw 60/40 head+tail (no marker) and its original length (#1507)", async () => {
     const h = harness();
     const a = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
-    const long = `FAILED: ${"y".repeat(HOST_DELEGATE_FINAL_MAX + 3992)}`; // 24,000 chars
+    const long = `FAILED: ${"y".repeat(23_982)}\nlast line`; // 24,000 chars
+    const kept = `${long.slice(0, 12_000)}${long.slice(-8_000)}`;
     h.cbs().onError(new Error("exited"), long);
     const failed = h.sent.at(-1) as Extract<DelegateEvent, { type: "failed" }>;
-    expect(failed.final).toBe(long.slice(0, HOST_DELEGATE_FINAL_MAX));
+    expect(failed.final).toBe(kept);
+    expect(failed.final!.length).toBe(HOST_DELEGATE_FINAL_MAX);
+    expect(failed.final!.endsWith("\nlast line")).toBe(true);
     expect(failed.originalLength).toBe(24_000);
     const b = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
     h.tasks.cancel(b);
     h.cancelCallbacks.at(-1)!(long);
-    expect(h.sent.at(-1)).toMatchObject({ taskId: b, type: "cancelled", final: long.slice(0, HOST_DELEGATE_FINAL_MAX), originalLength: 24_000 });
+    expect(h.sent.at(-1)).toMatchObject({ taskId: b, type: "cancelled", final: kept, originalLength: 24_000 });
   });
 
   it("cancel emits cancelled only after the handle confirms termination; later callbacks are ignored", async () => {
