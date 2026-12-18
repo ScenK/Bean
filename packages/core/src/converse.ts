@@ -287,6 +287,9 @@ export interface ChatRequest {
    * offers an automatic follow-up only for a task it saw settle in this chat, once — never on this
    * field alone. */
   settledTask?: string;
+  /** Live agents this same message was also addressed to (#1508, a mixed `@bean` fan-out): a hint only —
+   * the host dedupes it to allowlisted CLIs and adds a trailing "also addressed" note; `message` is untouched. */
+  coRecipients?: LiveCli[];
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -355,7 +358,8 @@ const behaviorInstructions = (delegateOffered: boolean, webSearch = false, deskt
   "If you are given a propose_run tool, its skills run directly in this chat — call it for " +
   "those. Any other request to run, launch, or kick off work is a propose_delegate call. " +
   "Delegates are confirm-first via the card shown after you propose — not by asking permission " +
-  "in chat text." +
+  "in chat text. One propose_delegate targets one agent — never combine several named agents into " +
+  "one delegate instruction." +
 " Durable facts from a chat are remembered automatically afterward. If you are given the remember " +
   "and forget_memory tools, call remember only when the user's latest message explicitly asks you " +
   "to remember something, and forget_memory only when it asks you to forget something (any " +
@@ -823,7 +827,9 @@ function proposePlanTool(projects: Project[], liveClis: LiveCli[]): ToolSpec {
       "step runs an exact shell command (exit 0 = pass). A gate on a step decides pass/fail: fail stops the " +
       "plan or goes to another step (back = a fix loop of at most maxRounds). Mark a step that pushes, " +
       "publishes or deploys with checkpoint \"push\" — it waits for the user's approval. noteFinale saves one " +
-      "new note summarizing the run. Call it directly; the plan card is what the user confirms.",
+      "new note summarizing the run. Also use it when the user asks several named agents to each contribute " +
+      "or review (e.g. @claude, @codex and @agy): one delegate step per agent, in order — never one " +
+      "propose_delegate for all of them. Call it directly; the plan card is what the user confirms.",
     parameters: {
       type: "object",
       properties: {
@@ -1209,6 +1215,25 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       });
     }
 
+    // A valid plan wins over a competing delegate in the same round (#1508): the model hedged a
+    // multi-agent ask both ways, and the plan is the one that reaches every agent. An invalid plan
+    // doesn't drop the round's other proposals — it is rejected where it always was, below them.
+    const planCall = toolCalls.find((c) => c.name === "propose_plan");
+    let planProblem: string | null = null;
+    if (planCall) {
+      const args = (planCall.args ?? {}) as { project?: unknown; steps?: unknown; noteFinale?: unknown };
+      const projectPath = args.project === undefined ? scratchPath : projects.find((p) => p.path === args.project)?.path;
+      const title = (args.noteFinale as { title?: unknown } | null | undefined)?.title;
+      const plan = { projectPath, steps: args.steps, ...(args.noteFinale !== undefined ? { noteFinale: { title: typeof title === "string" ? title.trim() : title } } : {}) };
+      const offAgent = Array.isArray(args.steps)
+        ? (args.steps as { kind?: unknown; cli?: unknown }[]).find((st) => st?.kind === "delegate" && !liveClis.includes(st.cli as LiveCli))
+        : undefined;
+      planProblem = projectPath === undefined ? "unknown project"
+        : describePlanError(plan) ?? (offAgent ? `${String(offAgent.cli)} isn't available here` : null);
+      // Rebuilt from the validated fields only: nothing else the model put in the arguments rides along.
+      if (!planProblem) return card({ proposedPlan: { plan: structuredClone(plan) as InteractivePlan } });
+    }
+
     const delegateCall = toolCalls.find((c) => c.name === "propose_delegate");
     if (delegateCall) {
       const args = (delegateCall.args ?? {}) as {
@@ -1373,23 +1398,9 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       });
     }
 
-    const planCall = toolCalls.find((c) => c.name === "propose_plan");
-    if (planCall) {
-      const args = (planCall.args ?? {}) as { project?: unknown; steps?: unknown; noteFinale?: unknown };
-      const projectPath = args.project === undefined ? scratchPath : projects.find((p) => p.path === args.project)?.path;
-      const title = (args.noteFinale as { title?: unknown } | null | undefined)?.title;
-      const plan = { projectPath, steps: args.steps, ...(args.noteFinale !== undefined ? { noteFinale: { title: typeof title === "string" ? title.trim() : title } } : {}) };
-      const offAgent = Array.isArray(args.steps)
-        ? (args.steps as { kind?: unknown; cli?: unknown }[]).find((st) => st?.kind === "delegate" && !liveClis.includes(st.cli as LiveCli))
-        : undefined;
-      const problem = projectPath === undefined ? "unknown project"
-        : describePlanError(plan) ?? (offAgent ? `${String(offAgent.cli)} isn't available here` : null);
-      if (problem) {
-        reject(planCall, `this plan can't run: ${problem}.`);
-        continue;
-      }
-      // Rebuilt from the validated fields only: nothing else the model put in the arguments rides along.
-      return card({ proposedPlan: { plan: structuredClone(plan) as InteractivePlan } });
+    if (planCall && planProblem) {
+      reject(planCall, `this plan can't run: ${planProblem}.`);
+      continue;
     }
 
     const sendCall = toolCalls.find((c) => c.name === "propose_send");

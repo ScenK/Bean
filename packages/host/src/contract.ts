@@ -1,3 +1,5 @@
+import { isLiveCli } from "@bean/core";
+
 // The service contract a shell speaks to a host (#807): a version, a handshake naming what the host
 // machine can do, and the runtime guards every adapter runs a payload through before a handler sees it.
 // The per-channel table lives beside the channel names (app/src/channel-contract.ts).
@@ -84,6 +86,11 @@ export const guard = {
   /** An object whose listed fields pass (wrap optional ones in `opt`); unlisted fields pass through. */
   shape: (fields: Record<string, Guard>): Guard => (v) => obj(v) && Object.entries(fields).every(([k, g]) => g(v[k])),
 };
+
+/** `chat`'s optional `coRecipients` (#1508): distinct allowlisted live CLIs, at most 4. Additive — an
+ * older peer's `shape()` passes the unlisted field through, so no `CONTRACT_VERSION` bump. */
+export const coRecipientsGuard: Guard = (v) =>
+  Array.isArray(v) && v.length <= 4 && new Set(v).size === v.length && v.every(isLiveCli);
 
 /** A call's arguments against its guards: no extras; a missing trailing one is `undefined`. */
 export const argsOk = (guards: readonly Guard[], args: readonly unknown[]): boolean =>

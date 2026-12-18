@@ -7,6 +7,8 @@ const hookState = vi.hoisted(() => ({
   effort: undefined as string | undefined,
   cli: undefined as string | undefined,
   n: 0,
+  // When set, every boolean useState (the started card's Show/Hide toggle) starts at it.
+  open: undefined as boolean | undefined,
 }));
 
 vi.mock("preact/hooks", () => ({
@@ -15,7 +17,7 @@ vi.mock("preact/hooks", () => ({
   useState: <T,>(initial: T) => [
     initial === undefined
       ? ([hookState.model, hookState.effort, hookState.cli][hookState.n++ % 3])
-      : initial,
+      : typeof initial === "boolean" && hookState.open !== undefined ? hookState.open : initial,
     () => {},
   ] as const,
 }));
@@ -256,4 +258,62 @@ test("a Run again card, whose instruction is its prompt, opens the prompt instea
   });
   expect(nodes(card).some((n) => n.props?.class === "bean-delegate-task")).toBe(false);
   expect(nodes(card).some((n) => n.type === "textarea")).toBe(true);
+});
+
+test("a failed or cancelled card with a recovered final reply offers Show reply / Hide reply (#1506)", () => {
+  const card = (state: DelegateState, final?: string, open = false) => {
+    hookState.n = 0;
+    hookState.open = open;
+    try {
+      return DelegateCard({
+        item: { kind: "delegate", id: "x", state, tail: [], error: "boom", ...(final ? { final } : {}), proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" } },
+        onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
+      });
+    } finally { hookState.open = undefined; }
+  };
+  const button = (c: unknown, label: string) => nodes(c).some((n) => n.type === "button" && n.props?.children === label);
+  const output = (c: unknown) => nodes(c).find((n) => n.props?.class === "bean-card-prompt bean-delegate-output")?.props?.children;
+  for (const state of ["failed", "cancelled"] as const) {
+    expect(button(card(state, "Pushed PR #12."), "Show reply")).toBe(true);
+    expect(output(card(state, "Pushed PR #12."))).toBeUndefined();
+    const open = card(state, "Pushed PR #12.", true);
+    expect(button(open, "Hide reply")).toBe(true);
+    expect(output(open)).toBe("Pushed PR #12.");
+    expect(button(card(state), "Show reply")).toBe(false); // nothing recovered: no toggle
+  }
+});
+
+test("done and running cards keep Show result / Show output (#1506)", () => {
+  const card = (item: Partial<Extract<ChatItem, { kind: "delegate" }>>, open = false) => {
+    hookState.n = 0;
+    hookState.open = open;
+    try {
+      return DelegateCard({
+        item: { kind: "delegate", id: "x", state: "done", tail: [], proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix" }, ...item },
+        onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
+      });
+    } finally { hookState.open = undefined; }
+  };
+  const output = (c: unknown) => nodes(c).find((n) => n.props?.class === "bean-card-prompt bean-delegate-output")?.props?.children;
+  expect(text(card({ state: "done", result: "ok" }))).toContain("Show result");
+  expect(output(card({ state: "done", result: "ok" }, true))).toBe("ok");
+  expect(text(card({ state: "running", tail: ["a", "b"] }))).toContain("Show output (2)");
+  expect(output(card({ state: "running", tail: ["a", "b"] }, true))).toBe("a\nb");
+});
+
+test("an unconfirmed completion shows Unconfirmed in a warning tone with its copy and its reply (#1506)", () => {
+  hookState.n = 0;
+  const copy = "Claude Code wrote a final reply but never exited — check its reply before running again.";
+  const card = DelegateCard({
+    item: {
+      kind: "delegate", id: "u", state: "failed", tail: [], error: copy, final: "Done, PR #12.", completionUnconfirmed: true,
+      proposal: { projectPath: "/p", instruction: "fix", composedPrompt: "fix", cli: "claude" },
+    },
+    onConfirm: vi.fn(), onDismiss: vi.fn(), onCancelTask: vi.fn(),
+  });
+  expect(nodes(card).some((n) => n.props?.class === "bean-delegate-state bean-delegate-state--unconfirmed" && n.props.children === "Unconfirmed")).toBe(true);
+  expect(text(card)).not.toContain("Failed");
+  expect(nodes(card).some((n) => n.props?.class === "bean-delegate-warning" && n.props.children === copy)).toBe(true);
+  expect(nodes(card).some((n) => n.props?.class === "bean-delegate-error")).toBe(false);
+  expect(nodes(card).some((n) => n.type === "button" && n.props?.children === "Show reply")).toBe(true);
 });

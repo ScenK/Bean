@@ -48,8 +48,16 @@ export function ProjectsPanel({
   // Project path → the channels exposing it to their admins (#1255); read-only, edited in Settings.
   const [exposedIn, setExposedIn] = useState<Map<string, string[]>>(new Map());
 
+  // A registry that failed to load (#1511): shown, and nothing saves over it from an empty list.
+  const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const refresh = async (): Promise<void> => {
-    setProjects(await window.bean.listProjects());
+    try {
+      setProjects(await window.bean.listProjects());
+      setLoadError(undefined);
+    } catch (err) {
+      setLoadError(`Couldn't load projects: ${err instanceof Error ? err.message : String(err)} — fix projects.json, then reopen.`);
+      return;
+    }
     const scopes = await window.bean.channelProjectsList().catch(() => []);
     const next = new Map<string, string[]>();
     for (const s of scopes) for (const path of s.projectPaths) next.set(path, [...(next.get(path) ?? []), s.label]);
@@ -116,6 +124,7 @@ export function ProjectsPanel({
 
   const saveEdit = async (): Promise<void> => {
     if (!editing) return;
+    if (loadError) { setSaveError(loadError); return; }
     const name = editing.form.name.trim();
     const path = editing.form.path.trim();
     if (!name || !path) {
@@ -144,7 +153,7 @@ export function ProjectsPanel({
   };
 
   const removeProject = async (p: Project): Promise<void> => {
-    if (!confirm(`Remove project "${p.name}"?`)) return;
+    if (loadError || !confirm(`Remove project "${p.name}"?`)) return;
     await window.bean.saveProjects(projects.filter((x) => x.path !== p.path));
     if (selected === p.path) setSelected(undefined);
     await refresh();
@@ -153,7 +162,7 @@ export function ProjectsPanel({
   return (
     <div class="bean-projects-grid">
       <div class="bean-projects-list">
-        {projects.length === 0 ? (
+        {loadError ? <div class="bean-skills-error">{loadError}</div> : projects.length === 0 ? (
           <div class="bean-panel-empty">No projects yet — add one below.</div>
         ) : (
           projectsByName(projects).map((p) => (

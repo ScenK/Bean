@@ -6,7 +6,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDelegateTasks, resolveDelegateSelection, resolvedPathSpawnFn, type DelegateEvent } from "../src/delegate-tasks.js";
-import { COMPLETION_UNCONFIRMED, DelegateUnconfirmedError, resumeRefusal, runDelegate, type CliModels, type CliName, type DelegateCallbacks, type DelegateHandle, type DelegateRequest } from "@bean/core";
+import { COMPLETION_UNCONFIRMED, DelegateUnconfirmedError, HOST_DELEGATE_FINAL_MAX, resumeRefusal, runDelegate, type CliModels, type CliName, type DelegateCallbacks, type DelegateHandle, type DelegateRequest } from "@bean/core";
 
 const CLI_MODELS: CliModels[] = [
   { provider: "claude", models: ["sonnet"] },
@@ -261,7 +261,25 @@ describe("createDelegateTasks", () => {
     h.tasks.cancel(c);
     h.cancelCallbacks.at(-1)!("x".repeat(5000));
     const cancelled = h.sent.at(-1) as Extract<DelegateEvent, { type: "cancelled" }>;
-    expect(cancelled.final).toMatch(/^x{4000}\n…\(trimmed\)$/);
+    expect(cancelled.final).toBe("x".repeat(5000)); // within HOST_DELEGATE_FINAL_MAX: whole, no originalLength
+    expect(cancelled.originalLength).toBeUndefined();
+  });
+
+  it("a final past HOST_DELEGATE_FINAL_MAX keeps its raw 60/40 head+tail (no marker) and its original length (#1507)", async () => {
+    const h = harness();
+    const a = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    const long = `FAILED: ${"y".repeat(23_982)}\nlast line`; // 24,000 chars
+    const kept = `${long.slice(0, 12_000)}${long.slice(-8_000)}`;
+    h.cbs().onError(new Error("exited"), long);
+    const failed = h.sent.at(-1) as Extract<DelegateEvent, { type: "failed" }>;
+    expect(failed.final).toBe(kept);
+    expect(failed.final!.length).toBe(HOST_DELEGATE_FINAL_MAX);
+    expect(failed.final!.endsWith("\nlast line")).toBe(true);
+    expect(failed.originalLength).toBe(24_000);
+    const b = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    h.tasks.cancel(b);
+    h.cancelCallbacks.at(-1)!(long);
+    expect(h.sent.at(-1)).toMatchObject({ taskId: b, type: "cancelled", final: kept, originalLength: 24_000 });
   });
 
   it("cancel emits cancelled only after the handle confirms termination; later callbacks are ignored", async () => {

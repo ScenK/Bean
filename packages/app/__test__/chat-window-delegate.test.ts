@@ -3,6 +3,7 @@ import {
   addDelegateProposal, adoptContinued, applyDelegateEventToItems, attachDelegateTaskId, commitDelegateStart, continuedDelegateItems, grantCardAfter, hasActiveDelegates, hasPendingCard,
   failedTurnRow, markDelegateStarting, placeContinued, retryRow, runAgainCardId, runAgainItems,
 } from "../src/renderer/components/chat/ChatSession.js";
+import { COMPLETION_UNCONFIRMED } from "@bean/core";
 import { delegateOutcomeTurn } from "@bean/core/prompt";
 import { insertDroppedPath, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import { modelHistory } from "../src/renderer/components/chat/agent-mode.js";
@@ -100,6 +101,24 @@ describe("desktop cardless continuation (#1113)", () => {
     expect(cancelled.loopback).toMatchObject({ text: expect.stringContaining('[delegate cancelled for "check it"]'), display: "📦 Delegate stopped" });
   });
 
+  it("keeps a failed or cancelled run's final reply on its card; result stays done-only (#1506)", () => {
+    const failed = applyDelegateEventToItems([delegate], { taskId: "t1", type: "failed", message: "boom", final: "half done" });
+    expect(failed.items[0]).toMatchObject({ state: "failed", error: "boom", final: "half done" });
+    expect(failed.items[0]).not.toHaveProperty("result");
+    expect(failed.items[0]).not.toHaveProperty("completionUnconfirmed");
+    const cancelled = applyDelegateEventToItems([delegate], { taskId: "t1", type: "cancelled", final: "stopped here" });
+    expect(cancelled.items[0]).toMatchObject({ state: "cancelled", final: "stopped here" });
+    expect(applyDelegateEventToItems([delegate], { taskId: "t1", type: "cancelled" }).items[0]).not.toHaveProperty("final");
+  });
+
+  it("an unconfirmed completion is flagged on its card, offers no Run again, and tells Bean to check first (#1506)", () => {
+    const failed = applyDelegateEventToItems([delegate], { taskId: "t1", type: "failed", message: COMPLETION_UNCONFIRMED, final: "Done, PR #12.", completionUnconfirmed: true });
+    expect(failed.items[0]).toMatchObject({ state: "failed", error: COMPLETION_UNCONFIRMED, final: "Done, PR #12.", completionUnconfirmed: true });
+    expect(failed.loopback?.text).toContain(`[delegate failed for "check it"]: ${COMPLETION_UNCONFIRMED}`);
+    expect(failed.loopback?.text).toContain("<<<\nDone, PR #12.\n>>>");
+    expect(runAgainCardId(failed.items, false)).toBeUndefined();
+  });
+
   it("a failed run's outcome turn carries the agent's final message as quoted data (#1131)", () => {
     const final = "FAILED: couldn't push\n\nDone: fixed the bug, tests pass. Not done: the push (no token).";
     const failed = applyDelegateEventToItems([delegate], { taskId: "t1", type: "failed", message: "couldn't push", final });
@@ -108,6 +127,19 @@ describe("desktop cardless continuation (#1113)", () => {
     expect(failed.loopback?.text).toMatch(/partly done/);
     const stopped = applyDelegateEventToItems([delegate], { taskId: "t1", type: "cancelled", final: "half way" });
     expect(stopped.loopback?.text).toContain("<<<\nhalf way\n>>>");
+  });
+
+  it("the desktop loopback carries up to 16k of the final, counting from the host's originalLength (#1507)", () => {
+    const report = "r".repeat(12_000);
+    const done = applyDelegateEventToItems([delegate], { taskId: "t1", type: "done", result: report });
+    expect(done.loopback?.text).toContain(`<<<\n${report}\n>>>`);
+    const clipped = "f".repeat(20_000);
+    const failed = applyDelegateEventToItems([delegate], { taskId: "t1", type: "failed", message: "m", final: clipped, originalLength: 24_000 });
+    expect(failed.items[0]).toMatchObject({ final: clipped }); // the card keeps all the host sent
+    const marker = failed.loopback!.text.match(/…\[(\d+) chars omitted/)!;
+    const body = failed.loopback!.text.match(/<<<\n([^]*)\n>>>/)![1]!;
+    expect(body.length).toBeLessThanOrEqual(16_000);
+    expect(Number(marker[1])).toBe(24_000 - body.replace(/\n…\[.*\]\n/, "").length);
   });
 
   it("a continuation that finished before the reply came settles from its buffered events", () => {

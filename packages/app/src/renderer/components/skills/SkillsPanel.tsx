@@ -87,7 +87,7 @@ export function SkillsPanel() {
   const refresh = async (): Promise<void> => {
     const [nextSkills, nextProjects, nextProposals] = await Promise.all([
       window.bean.listSkills(),
-      window.bean.listProjects(),
+      window.bean.listProjects().catch(() => []), // a broken registry still lists skills
       // A remote core has no proposals op (it rejects) — the list still loads, the inbox stays hidden.
       window.bean.skillProposalsList().catch((): ProposalLists => ({ pending: [], applied: [] })),
     ]);

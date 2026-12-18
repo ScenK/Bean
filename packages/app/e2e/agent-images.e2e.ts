@@ -43,6 +43,8 @@ test("agent mode: a dropped PNG becomes [Image #1] and the agent gets its path",
     await composer.press("End");
     await composer.pressSequentially("what is this?");
     await composer.press("Enter");
+    // First launch from this chat (#1511): the inline picker asks where; the draft waits.
+    await chat.locator(".bean-project-option", { hasText: "demo" }).click();
     await expect(chat.locator(".bean-bubble--user").last()).toHaveText(/\[Image #1\] what is this\?( \(not read yet\))?$/);
     await expect.poll(() => readFile(join(home.homeDir, "stdin-claude.txt"), "utf8").catch(() => ""), { timeout: 15_000 })
       .toMatch(/\[Image #1\]: \/[^"\\]+\.png/);

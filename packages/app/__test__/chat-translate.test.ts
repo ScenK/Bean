@@ -16,7 +16,7 @@ const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 describe("chat Translate (#1323)", () => {
   it("offers Translate on user, finished reply, Home post/pulse and DM bubbles — display over text", () => {
     expect(translatableText({ kind: "user", id: "u", text: "long instruction", display: "short" })).toBe("short");
-    expect(translatableText({ kind: "user", id: "u", text: "还没读", pending: "q1" })).toBe("还没读");
+    expect(translatableText({ kind: "user", id: "u", text: "还没读", beanQueued: true })).toBe("还没读");
     expect(translatableText({ kind: "user", id: "u", text: "(image)" })).toBeUndefined();
     expect(translatableText({ kind: "user", id: "u", text: "(PDF)" })).toBeUndefined();
     expect(translatableText({ kind: "reply", id: "r", text: "done", display: "shown" })).toBe("shown");

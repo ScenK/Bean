@@ -1,7 +1,7 @@
 import {
   advancePlan, approveCheckpoint, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
-  buildDelta, buildHandoff, type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
+  buildDelta, buildHandoff, TRUNCATED, type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
 } from "@bean/core";
 import { canonicalPath, type LiveEvent, type LiveOwner, type LiveResumeResult, type LiveSendResult, type LiveStartResult } from "./live-tasks.js";
@@ -232,15 +232,23 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   };
 
   /** The newest delta items whose framed prompt (the live helpers' own framing: `frame` = buildHandoff for a
-   * fresh session, buildDelta for a returning one) stays within ASK_LIMIT — the oldest go first. */
+   * fresh session, buildDelta for a returning one) stays within ASK_LIMIT — the oldest go first; the last
+   * one left is cut to the room beside the ask. No room at all: none, and the log says what was left out. */
   const fitDelta = (items: HandoffItem[], ask: string, frame: typeof buildDelta): HandoffItem[] => {
     const out = [...items];
     while (out.length > 0) {
       const framed = frame(out, ask);
-      if (!("error" in framed) && framed.prompt.length <= ASK_LIMIT) break;
-      out.shift();
+      if ("error" in framed) return [];
+      if (framed.prompt.length <= ASK_LIMIT) return out;
+      if (out.length > 1) { out.shift(); continue; }
+      // One item over: cut its quoted body (fenced already — quoteFence is idempotent) by the overflow.
+      const line = framed.lines[framed.lines.length - 1]!;
+      const target = line.length - (line.indexOf(": ") + 2) - (framed.prompt.length - ASK_LIMIT) - TRUNCATED.length;
+      if (target > 0) return [{ ...out[0]!, text: `${quoteFence(out[0]!.text.trim()).slice(0, target)}${TRUNCATED}` }];
+      break;
     }
-    return out;
+    if (items.length) console.warn(`plan: ${items.length} earlier step output(s) left out — no room beside the ask (${ASK_LIMIT} chars).`);
+    return [];
   };
 
   /** What `agent` missed: every settled output since it last ran, as chat items (the agent's own excluded). */
@@ -262,7 +270,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const ask = askFor(e, step);
     if (ask.length > ASK_LIMIT) return { pause: `Step ${step.id}'s instruction is too long to send.`, cause: "system" };
     const missed = deltaFor(e, step.cli);
-    const delta = fitDelta(missed, ask, buildDelta);
+    // Framed only for the session that gets it (a fresh one gets the handoff below instead).
+    const delta = (): HandoffItem[] => fitDelta(missed, ask, buildDelta);
     const seenTo = e.outputs.length;
     const open = deps.live.sessionOf(owner, step.cli);
     const elsewhere = `${name} is working in another project — end its session (or resume when it's in this plan's project).`;
@@ -275,7 +284,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     } else {
       const cliId = e.cliIds.get(step.cli);
       if (cliId !== undefined) {
-        const r = deps.live.resume(owner, cliId, delta);
+        const r = deps.live.resume(owner, cliId, delta());
         if ("error" in r) return { pause: r.error, cause: "system" };
         if (canonicalPath(r.projectPath) !== e.pin) { deps.live.stop(owner, r.sessionId); return { pause: elsewhere, cause: "system" }; }
         sessionId = r.sessionId;
@@ -285,7 +294,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (sessionId !== undefined) {
       const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
       const settled = waitTurn(e, sessionId, turn);
-      const sent = deps.live.send(owner, sessionId, ask, open ? delta : undefined);
+      const sent = deps.live.send(owner, sessionId, ask, open ? delta() : undefined);
       if ("error" in sent) { e.waiter?.settle({ stale: true }); return { pause: sent.error, cause: "system" }; }
       e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
 import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
 import { canContinueLive, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
-import { newId, type ChatItem } from "../src/renderer/shared/chat-types.js";
+import { newId, userLiveFor, userTargets, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import { sproutFailureAsk } from "@bean/core/prompt";
 
 const run = { skillName: "s", projectPath: "/p", confidence: 1, composedPrompt: "go" };
@@ -35,7 +35,43 @@ describe("normalizeForSave", () => {
   const find = <K extends ChatItem["kind"]>(id: string) => saved.find((it) => it.id === id) as Extract<ChatItem, { kind: K }>;
 
   it("drops a live row's pending marker (#746)", () => {
-    expect(normalizeForSave([{ kind: "user", id: "u", text: "hi", source: "live", pending: "k" }])).toEqual([{ kind: "user", id: "u", text: "hi", source: "live" }]);
+    expect(normalizeForSave([{ kind: "user", id: "u", text: "hi", source: "live", pending: { claude: "k" }, beanQueued: true }])).toEqual([{ kind: "user", id: "u", text: "hi", source: "live" }]);
+  });
+
+  it("user row addressing round-trips in one canonical form; malformed metadata drops the row (#1510)", () => {
+    const stamp = { session: "s-1", project: "/p" };
+    const rows: ChatItem[] = [
+      { kind: "user", id: "bean", text: "legacy bean" },
+      { kind: "user", id: "single", text: "legacy live", to: "codex", live: stamp },
+      { kind: "user", id: "multi", text: "both", targets: ["claude", "codex"], lives: { claude: stamp, codex: { session: "s-2", project: "" } }, pending: { codex: "k" }, beanQueued: true },
+      { kind: "user", id: "one", text: "collapses", targets: ["claude"], lives: { claude: stamp } },
+      { kind: "user", id: "ambiguous", text: "@codex hi", targets: ["bean", "codex"], to: "codex", live: stamp },
+    ];
+    const saved = normalizeForSave(rows);
+    expect(saved).toEqual([
+      { kind: "user", id: "bean", text: "legacy bean" },
+      { kind: "user", id: "single", text: "legacy live", to: "codex", live: stamp },
+      { kind: "user", id: "multi", text: "both", targets: ["claude", "codex"], lives: { claude: stamp, codex: { session: "s-2", project: "" } } },
+      { kind: "user", id: "one", text: "collapses", to: "claude", live: stamp },
+      { kind: "user", id: "ambiguous", text: "@codex hi", targets: ["bean", "codex"] },
+    ]);
+    const back = restoreItems(JSON.parse(JSON.stringify(saved))) as Array<Extract<ChatItem, { kind: "user" }>>;
+    expect(back.map(userTargets)).toEqual([["bean"], ["codex"], ["claude", "codex"], ["claude"], ["bean", "codex"]]);
+    expect(back.map((it) => userLiveFor(it, "codex")?.session)).toEqual([undefined, "s-1", "s-2", undefined, undefined]);
+    // Restored `@agent` text is only text: nothing re-derives its addressing from it.
+    expect(back[4]).not.toHaveProperty("to");
+    const bad = (patch: Record<string, unknown>): ChatItem[] => restoreItems([{ kind: "user", id: "x", text: "t", ...patch }]);
+    for (const patch of [
+      { targets: [] }, { targets: "claude" }, { targets: ["claude", "claude"] }, { targets: ["claude", "rm"] },
+      { targets: ["bean", "claude", "codex", "opencode", "agy", "bean"] },
+      { targets: ["claude", "codex"], to: "agy" }, // `to` outside the members
+      { targets: ["claude", "codex"], lives: { agy: stamp } }, // a stamp for an agent it wasn't sent to
+      { targets: ["claude", "codex"], lives: { claude: { session: "", project: "/p" } } },
+      { targets: ["claude", "codex"], lives: { claude: { session: "x".repeat(201), project: "/p" } } },
+      { targets: ["claude", "codex"], lives: { claude: { session: "s", project: "x".repeat(4097) } } },
+      { targets: ["claude", "codex"], lives: [stamp] },
+      { lives: { claude: stamp } }, // stamps on a Bean row
+    ]) expect(bad(patch), JSON.stringify(patch)).toEqual([]);
   });
 
   it("a user row's addressee survives save and restore; anything but a live agent is dropped (#1450)", () => {
@@ -158,6 +194,16 @@ describe("normalizeForSave", () => {
     expect(find("old-16")).toEqual({ kind: "forgot", id: "old-16", text: "uses zed", state: "restored" });
     expect(find("old-17")).toEqual({ kind: "forgot", id: "old-17", text: "x", state: "kept" });
     expect(restoreItems(JSON.parse(JSON.stringify(saved))).filter((it) => it.kind === "forgot")).toHaveLength(3);
+  });
+
+  it("keeps a failed or cancelled delegate's recovered reply and its unconfirmed flag, capped (#1506)", () => {
+    const long = "r".repeat(THREAD_TEXT_MAX + 50);
+    const back = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([
+      { kind: "delegate", id: "f", proposal, state: "failed", taskId: "t", tail: [], error: "x", final: "Done, PR #12.", completionUnconfirmed: true },
+      { kind: "delegate", id: "c", proposal, state: "cancelled", taskId: "t2", tail: [], final: long },
+    ]))));
+    expect(back[0]).toMatchObject({ state: "failed", final: "Done, PR #12.", completionUnconfirmed: true });
+    expect(back[1]).toMatchObject({ state: "cancelled", final: `${long.slice(0, THREAD_TEXT_MAX)}…` });
   });
 
   it("keeps delegate and live receipts, so Continue live still works", () => {
