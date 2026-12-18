@@ -49,7 +49,7 @@ import { LiveSessionRegistry, type LiveSessionSink } from "../src/chatops/live-s
 import { LiveSessionProposalStore } from "../src/chatops/live-session-proposals.js";
 import { RESUME_REJECTED, type LiveSessionCallbacks, type LiveSessionHandle, type LiveSessionRequest } from "../src/live-session.js";
 import { TURN_QUEUE_FULL } from "../src/turn-live-session.js";
-import { OPENCODE_BROWSER_REFUSAL } from "../src/delegate.js";
+import { DelegateUnconfirmedError, OPENCODE_BROWSER_REFUSAL } from "../src/delegate.js";
 import { GRANT_MISMATCH_TEXT } from "../src/delegate-grant.js";
 import type { CliName } from "../src/launcher.js";
 
@@ -6380,6 +6380,17 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
       "(image saved to /one.png — this surface can't display it)",
       "(image saved to /two.png — this surface can't display it)",
     ]);
+  });
+
+  test("claude answered but never exited (unconfirmed): Bean takes its turn with no session to follow up (#1505)", async () => {
+    const seen: string[][] = [];
+    const { delegateCalls, asked } = await confirmed(outcomeChat(seen, () => true));
+    delegateCalls[0]!.cb.onError(new DelegateUnconfirmedError(), "Done: unstarred the email.");
+    await vi.waitFor(() => expect(asked.posted).toHaveLength(1));
+    expect(seen[0]!.join("\n")).not.toContain("Active agent session");
+    expect(seen[0]!.join("\n")).not.toContain("follow-up 1 of 2");
+    expect(delegateCalls).toHaveLength(1);
+    expect(asked.updates.at(-1)?.card).toMatchObject({ kind: "finished", outcome: "error" });
   });
 
   test("the budget holds at two: the third outcome turn gets no session and asks", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
+import { COMPLETION_UNCONFIRMED, followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
 import { buildChatThreadHandlers, type OfferedSession } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
@@ -227,6 +227,17 @@ describe("desktop automatic follow-up (#1132)", () => {
     await t.sessions.chat(CLIENT, A, loopback("task-3"));
     expect(t.offeredTo.at(-1)).toBeUndefined();
     expect(t.starts).toHaveLength(2); // the two confirmed cards only
+  });
+
+  it("a run whose completion is unconfirmed (claude never exited) is never followed up (#1505)", async () => {
+    const t = setup();
+    const opts = await t.confirm();
+    opts.onEnd?.({ taskId: "task-1", type: "failed", message: COMPLETION_UNCONFIRMED, final: "Done.", completionUnconfirmed: true });
+    t.answer({ reply: "", proposedDelegate: FOLLOW });
+    const res = await t.sessions.chat(CLIENT, A, loopback("task-1"));
+    expect(t.offeredTo.at(-1)).toBeUndefined();
+    expect(res.continuedDelegate).toBeUndefined();
+    expect(t.starts).toHaveLength(1);
   });
 
   it("a third attempt is refused, and Bean is told to ask the user", async () => {

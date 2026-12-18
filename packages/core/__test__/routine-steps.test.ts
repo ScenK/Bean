@@ -2,7 +2,10 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
+import { DelegateUnconfirmedError } from "../src/delegate.js";
 import { runsDir } from "../src/config.js";
 import { makeRoutineSteps } from "../src/routine-steps.js";
 
@@ -82,5 +85,26 @@ describe("makeRoutineSteps delegate adapter", () => {
     const [scratch] = [...hold.scratch];
     expect(scratch && existsSync(scratch)).toBe(true);
     expect(records(dir)).toEqual([]);
+  });
+
+  it("a claude step that answered but never exited fails closed as unconfirmed (#1505)", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: undefined, kill: () => true });
+      const { delegateStep } = makeRoutineSteps({
+        dir: tmp("bean-steps-"), path: process.env.PATH ?? "",
+        selectCli: () => ({ cli: "claude" }),
+        spawnFn: () => child as unknown as ChildProcess,
+      });
+      const step = delegateStep({ projectPath: tmp("bean-proj-"), instruction: "x", priorOutputs: "" });
+      const failed = expect(step).rejects.toBeInstanceOf(DelegateUnconfirmedError);
+      child.stdout.emit("data", Buffer.from(JSON.stringify({
+        type: "assistant", parent_tool_use_id: null, message: { stop_reason: "end_turn", content: [{ type: "text", text: "Pushed." }] },
+      }) + "\n"));
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

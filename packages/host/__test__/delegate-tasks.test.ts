@@ -6,7 +6,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDelegateTasks, resolveDelegateSelection, resolvedPathSpawnFn, type DelegateEvent } from "../src/delegate-tasks.js";
-import { resumeRefusal, runDelegate, type CliModels, type CliName, type DelegateCallbacks, type DelegateHandle, type DelegateRequest } from "@bean/core";
+import { COMPLETION_UNCONFIRMED, DelegateUnconfirmedError, resumeRefusal, runDelegate, type CliModels, type CliName, type DelegateCallbacks, type DelegateHandle, type DelegateRequest } from "@bean/core";
 
 const CLI_MODELS: CliModels[] = [
   { provider: "claude", models: ["sonnet"] },
@@ -235,6 +235,16 @@ describe("createDelegateTasks", () => {
     const c = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
     h.cbs().onDone("no art", "sess", []);
     expect(h.sent.at(-1)).not.toHaveProperty("images");
+  });
+
+  it("an unconfirmed claude completion fails flagged completionUnconfirmed; other failures aren't (#1505)", async () => {
+    const h = harness();
+    const a = await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    h.cbs().onError(new DelegateUnconfirmedError(), "Done, PR #12.");
+    expect(h.sent.at(-1)).toEqual({ taskId: a, type: "failed", message: COMPLETION_UNCONFIRMED, final: "Done, PR #12.", completionUnconfirmed: true });
+    await h.tasks.start({ projectPath: "/p", prompt: "go", instruction: "do it" });
+    h.cbs().onError(new Error(COMPLETION_UNCONFIRMED)); // the flag comes from the error's class, not its text
+    expect(h.sent.at(-1)).not.toHaveProperty("completionUnconfirmed");
   });
 
   it("failed and cancelled events carry the agent's final message, trimmed (#1131)", async () => {

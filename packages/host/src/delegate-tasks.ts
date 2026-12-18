@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import {
   runDelegate, trimDelegateFinal, recordRun, releaseRun, updateRunPid, enqueueOutbox, outboxDir, dbFile,
-  interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal,
+  interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal, DelegateUnconfirmedError,
   isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, resumeCommand, shQuote, spawnEnv,
 } from "@bean/core";
 import type { CliModelSelection, CliName, LiveCli, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
@@ -26,7 +26,9 @@ export type DelegateEvent = { mountId?: string } & (
   // renderer loads them through chatPreviewFile. An older shell ignores it.
   | { taskId: string; type: "done"; result: string; receipt?: DelegateReceipt; granted?: true; images?: string[] }
   // `final` = the agent's final message (trimmed, capped), for the outcome turn to judge (#1131).
-  | { taskId: string; type: "failed"; message: string; final?: string; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; images?: string[] }
+  // `completionUnconfirmed` = claude answered but never exited and was stopped (DelegateUnconfirmedError):
+  // no automatic follow-up may run on it.
+  | { taskId: string; type: "failed"; message: string; final?: string; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; completionUnconfirmed?: true; images?: string[] }
   | { taskId: string; type: "cancelled"; final?: string; receipt?: DelegateReceipt; granted?: true }
 );
 
@@ -225,6 +227,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
           const refused = opts.resume !== undefined && err.message === resumeRefusal(choice.cli);
           emit({
             taskId, type: "failed", message: err.message, ...final(given), ...receipt, ...(refused ? { resumeRefused: true as const } : {}),
+            ...(err instanceof DelegateUnconfirmedError ? { completionUnconfirmed: true as const } : {}),
             ...(images?.length ? { images } : {}),
           });
         },
