@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import type { CliName } from "./launcher.js";
 import { escalateKill, killPendingGroups, killTree, signalGroups, treeGroups } from "./kill-tree.js";
 import { spawnEnv } from "./spawn-env.js";
@@ -205,6 +206,41 @@ export function claudeResult(event: unknown): string | undefined {
   return e?.type === "result" && typeof e.result === "string" ? e.result : undefined;
 }
 
+/** A claude `result` event, whether it reports an error (`is_error`, or an `error_*` subtype). */
+function classifyClaudeResult(event: unknown): { text?: string; isError: boolean } | undefined {
+  const e = event as { type?: unknown; is_error?: unknown; subtype?: unknown } | null;
+  if (e?.type !== "result") return undefined;
+  const text = claudeResult(event);
+  return { ...(text !== undefined ? { text } : {}), isError: e.is_error === true || (typeof e.subtype === "string" && e.subtype.startsWith("error")) };
+}
+
+/** A top-level (not sub-agent) assistant message that ended its turn with prose and no tool call:
+ * claude's last word, though no `result` has come yet. */
+function isFinalTurn(event: unknown): boolean {
+  const e = event as { type?: unknown; parent_tool_use_id?: unknown; message?: { stop_reason?: unknown; content?: unknown } } | null;
+  if (e?.type !== "assistant" || e.parent_tool_use_id != null || e.message?.stop_reason !== "end_turn") return false;
+  return !hasToolUse(event) && claudeText(event) !== undefined;
+}
+
+function hasToolUse(event: unknown): boolean {
+  const e = event as { type?: unknown; message?: { content?: unknown } } | null;
+  return e?.type === "assistant" && Array.isArray(e.message?.content) && (e.message.content as { type?: unknown }[]).some((b) => b?.type === "tool_use");
+}
+
+/** Claude Code answered but its process never exited (an MCP child held it open), so Bean stopped it. */
+export const COMPLETION_UNCONFIRMED = "Claude Code wrote a final reply but never exited — check its reply before running again.";
+export class DelegateUnconfirmedError extends Error {
+  constructor(message: string = COMPLETION_UNCONFIRMED) {
+    super(message);
+    this.name = "DelegateUnconfirmedError";
+  }
+}
+
+/** Claude's exit grace (ms): after a `result` (`resultMs`), after a final end_turn message with no
+ * `result` (`endTurnMs`), and after the process exited while a grandchild holds its pipes (`exitDrainMs`). */
+export interface DelegateGrace { resultMs?: number; endTurnMs?: number; exitDrainMs?: number }
+const CLAUDE_FINISHED = "✓ Finished — closing Claude Code…";
+
 export function codexTailLine(event: unknown): string | undefined {
   const e = event as { type?: unknown; item?: { type?: unknown; text?: unknown; command?: unknown } } | null;
   if (e?.type !== "item.completed" || !e.item) return undefined;
@@ -367,7 +403,9 @@ export function runDelegate(
   callbacks: DelegateCallbacks,
   spawnFn: DelegateSpawnFn = defaultDelegateSpawn,
   timeoutMs: number = DELEGATE_TIMEOUT_MS,
+  grace: DelegateGrace = {},
 ): DelegateHandle {
+  const { resultMs = 5_000, endTurnMs = 30_000, exitDrainMs = 2_000 } = grace;
   // Refused before anything is spawned or scheduled: no timer, no liveKills entry. Settles
   // synchronously, same as a spawn failure — every caller already handles that.
   if (req.browser && req.cli === "opencode") {
@@ -411,6 +449,23 @@ export function runDelegate(
   let agyReply: string | undefined; // agy's raw response even on ERROR — only for image discovery
   let sinceMs = 0; // this spawn attempt's start (wall clock), for agentImages' mtime filter
   let agyStep = agyStream();
+  // This spawn attempt's exit grace (claude only) and post-exit drain; cleared on every settle,
+  // retry, cancel and quit sweep.
+  let resultTimer: ReturnType<typeof setTimeout> | undefined;
+  let endTurnTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  let exited = false; // this attempt's process exited: no grace may arm, the drain settles it
+  let claudeError = false; // this attempt's claude `result` reported an error (exit 0 or not)
+  const clearGrace = (): void => {
+    clearTimeout(resultTimer);
+    clearTimeout(endTurnTimer);
+    resultTimer = endTurnTimer = undefined;
+  };
+  const clearAttemptTimers = (): void => {
+    clearGrace();
+    clearTimeout(drainTimer);
+    drainTimer = undefined;
+  };
 
   // The agent's final message so far: its final answer, else its latest prose, else raw stdout.
   const finalMessage = (): string | undefined => result ?? lastText ?? (rawLines.length > 0 ? rawLines.join("\n") : undefined);
@@ -429,6 +484,7 @@ export function runDelegate(
     liveKills.delete(killNow);
     clearTimeout(timer);
     if (killTimer) clearTimeout(killTimer);
+    clearAttemptTimers();
     fn();
   };
 
@@ -441,13 +497,14 @@ export function runDelegate(
     }
   };
 
-  // Cancel and timeout. Claude (and a pid-less child) keeps the plain group kill. opencode and
-  // codex snapshot their tree first (kill-tree.ts): opencode gets SIGTERM on every group, codex
-  // keeps SIGINT on its own (it reaps its tools on that). The SIGKILL backstop to the saved groups
-  // outlives the parent's close — opencode exits at once while a tool may ignore SIGTERM.
+  // Cancel, timeout and claude's exit grace. A pid-less child keeps the plain group kill. Every
+  // other CLI snapshots its tree first (kill-tree.ts): claude/opencode/agy get SIGTERM on every group
+  // (claude's MCP servers run in their own), codex keeps SIGINT on its own (it reaps its tools on
+  // that). The SIGKILL backstop to the saved groups outlives the parent's close — the CLI exits at
+  // once while a child may ignore SIGTERM.
   const stop = (): void => {
     const pid = child.pid;
-    if (req.cli === "claude" || typeof pid !== "number") {
+    if (typeof pid !== "number") {
       kill(softSignal(req.cli));
       killTimer = setTimeout(() => kill("SIGKILL"), 5_000);
       return;
@@ -459,10 +516,15 @@ export function runDelegate(
   };
 
   // Guarded: a synchronous spawnFn throw leaves no child, and one throwing entry would abort the sweep.
+  // Quit only: the run ends here with no callback, so a late exit/close can't retry or report.
   const killNow = (): void => {
     if (!child) return;
+    settled = true;
+    clearTimeout(timer);
+    if (killTimer) clearTimeout(killTimer);
+    clearAttemptTimers();
     const pid = child.pid;
-    if (req.cli === "claude" || typeof pid !== "number") return kill("SIGKILL");
+    if (typeof pid !== "number") return kill("SIGKILL");
     if (req.cli !== "codex") {
       killTree(pid, "SIGKILL");
       return;
@@ -481,6 +543,7 @@ export function runDelegate(
 
   const timer = setTimeout(() => {
     timedOut = true;
+    clearGrace();
     stop();
   }, timeoutMs);
 
@@ -511,11 +574,27 @@ export function runDelegate(
       }
     }
     if (req.cli === "claude") {
-      const r = claudeResult(event);
+      const r = classifyClaudeResult(event);
+      // Claude Code may answer and then never exit (an MCP child holds it open): a `result` gets
+      // `resultMs` to exit, a final end_turn message with no `result` gets `endTurnMs` (any later
+      // event restarts it), then the tree is stopped and the run settles (exit grace, #1505).
+      if (endTurnTimer) armEndTurn();
       if (r !== undefined) {
-        result = r;
+        if (r.text !== undefined) result = r.text;
+        claudeError = r.isError;
+        clearGrace();
+        if (exited) return; // read during the post-exit drain: the drain settles it
+        if (!r.isError) callbacks.onOutput(CLAUDE_FINISHED);
+        const c = child;
+        resultTimer = setTimeout(() => {
+          if (child !== c || settled) return;
+          stop();
+          finish(r.isError ? 1 : 0, r.isError ? "reported an error and never exited" : undefined);
+        }, resultMs);
         return;
       }
+      if (hasToolUse(event)) clearGrace();
+      else if (isFinalTurn(event) && !resultTimer && !exited) armEndTurn();
       const text = claudeText(event);
       if (text) callbacks.onText?.(text);
       lastText = text ?? lastText;
@@ -545,7 +624,73 @@ export function runDelegate(
     if (tail) callbacks.onOutput(tail);
   };
 
+  function armEndTurn(): void {
+    clearTimeout(endTurnTimer);
+    const c = child;
+    endTurnTimer = setTimeout(() => {
+      if (child !== c || settled) return;
+      stop();
+      const images = imagesArg();
+      settle(() => callbacks.onError(new DelegateUnconfirmedError(), finalMessage(), ...images));
+    }, endTurnMs);
+  }
+
+  // The run's end once its child is gone (close, the post-exit drain) or given up on (exit grace).
+  // Precedence: timeout > cancel > refused > the exit itself. `how` overrides "exited with code N".
+  const finish = (code: number | null, how?: string): void => {
+    if (settled) return;
+    if (timedOut) {
+      settle(() => callbacks.onError(new Error(`delegate timed out after ${Math.round(timeoutMs / 60_000)} minutes`), finalMessage()));
+      return;
+    }
+    if (cancelling) {
+      settle(() => onCancelled?.(finalMessage()));
+      return;
+    }
+    if (stdoutBuf.trim()) {
+      const line = stdoutBuf;
+      stdoutBuf = "";
+      handleLine(line);
+    }
+    if (refused || (strict && sessionId !== resume)) {
+      settle(() => callbacks.onError(new Error(resumeRefusal(req.cli))));
+      return;
+    }
+    // Signed out: agy waits for an OAuth login, then fails. Its stderr carries the login URL, so
+    // agy errors never append the stderr tail — and a resume retry would only wait again.
+    if (req.cli === "agy" && AGY_AUTH_ERROR.test(`${agyFailure ?? ""}\n${stderrBuf}`)) {
+      settle(() => callbacks.onError(new Error(AGY_SIGNED_OUT)));
+      return;
+    }
+    if (code === 0 && agyFailure === undefined && !claudeError) {
+      const out = finalMessage() ?? NO_RESULT_NOTICE;
+      // Checked before the resume notice is prepended; never retried (a post may have gone out).
+      const failed = failedReason(out);
+      const images = imagesArg();
+      if (failed !== undefined) settle(() => callbacks.onError(new Error(failed), out, ...images));
+      else settle(() => callbacks.onDone(notice + out, sessionId, ...images));
+      return;
+    }
+    // Died before the session started: the CLI rejected the resume id (store cleared, other
+    // cwd, …). Never fail the run for that — start fresh once and say so in the result.
+    if (resume && !sessionId) {
+      notice = freshNotice;
+      resume = undefined;
+      spawnAttempt();
+      callbacks.onOutput(notice.trim());
+      return;
+    }
+    // claude prints an API refusal (credits, rate limit) as its final message, not on stderr.
+    const tail = req.cli === "agy" ? agyFailure ?? "" : stderrBuf.trim().split("\n").slice(-5).join("\n") || (finalMessage() ?? "").trim().slice(-500);
+    const images = imagesArg();
+    const what = how ?? (code === 0 && claudeError ? "reported an error" : `exited with code ${code}`);
+    settle(() => callbacks.onError(new Error(`${command} ${what}${tail ? ` - ${tail}` : ""}`), finalMessage(), ...images));
+  };
+
   const spawnAttempt = (): void => {
+    clearAttemptTimers();
+    exited = false;
+    claudeError = false;
     const cmd = delegateCommand({ ...req, resume });
     command = cmd.command;
     result = undefined;
@@ -561,9 +706,24 @@ export function runDelegate(
     const c = spawnFn(cmd.command, cmd.args, req.projectPath);
     child = c;
 
+    let exitCode: number | null = null;
+    const utf8 = new StringDecoder("utf8"); // a chunk may end mid-character
+    // The process exited but a grandchild (an MCP server) still holds its stdout: read what's
+    // buffered for `exitDrainMs` (restarted by more output), then settle without waiting for close.
+    const armDrain = (): void => {
+      clearTimeout(drainTimer);
+      drainTimer = setTimeout(() => {
+        if (child !== c || settled) return;
+        stop();
+        finish(exitCode);
+      }, exitDrainMs);
+    };
+
     c.stdout?.on("data", (chunk: Buffer) => {
       if (child !== c) return;
-      stdoutBuf += chunk.toString("utf8");
+      // Bounded once a stop began: a chatty grandchild can't hold a cancel or timeout open.
+      if (drainTimer && !cancelling && !timedOut) armDrain();
+      stdoutBuf += utf8.write(chunk);
       for (let i = stdoutBuf.indexOf("\n"); i !== -1; i = stdoutBuf.indexOf("\n")) {
         handleLine(stdoutBuf.slice(0, i));
         stdoutBuf = stdoutBuf.slice(i + 1);
@@ -578,49 +738,16 @@ export function runDelegate(
     c.on("error", (err: Error) => {
       if (child === c) settle(() => callbacks.onError(err));
     });
+    c.on("exit", (code: number | null) => {
+      if (settled || child !== c) return;
+      exitCode = code;
+      exited = true;
+      clearGrace(); // the real exit code decides now, not a grace that assumed one
+      armDrain();
+    });
     c.on("close", (code: number | null) => {
       if (settled || child !== c) return;
-      if (timedOut) {
-        settle(() => callbacks.onError(new Error(`delegate timed out after ${Math.round(timeoutMs / 60_000)} minutes`), finalMessage()));
-        return;
-      }
-      if (cancelling) {
-        settle(() => onCancelled?.(finalMessage()));
-        return;
-      }
-      if (stdoutBuf.trim()) handleLine(stdoutBuf);
-      if (refused || (strict && sessionId !== resume)) {
-        settle(() => callbacks.onError(new Error(resumeRefusal(req.cli))));
-        return;
-      }
-      // Signed out: agy waits for an OAuth login, then fails. Its stderr carries the login URL, so
-      // agy errors never append the stderr tail — and a resume retry would only wait again.
-      if (req.cli === "agy" && AGY_AUTH_ERROR.test(`${agyFailure ?? ""}\n${stderrBuf}`)) {
-        settle(() => callbacks.onError(new Error(AGY_SIGNED_OUT)));
-        return;
-      }
-      if (code === 0 && agyFailure === undefined) {
-        const out = finalMessage() ?? NO_RESULT_NOTICE;
-        // Checked before the resume notice is prepended; never retried (a post may have gone out).
-        const failed = failedReason(out);
-        const images = imagesArg();
-        if (failed !== undefined) settle(() => callbacks.onError(new Error(failed), out, ...images));
-        else settle(() => callbacks.onDone(notice + out, sessionId, ...images));
-        return;
-      }
-      // Died before the session started: the CLI rejected the resume id (store cleared, other
-      // cwd, …). Never fail the run for that — start fresh once and say so in the result.
-      if (resume && !sessionId) {
-        notice = freshNotice;
-        resume = undefined;
-        spawnAttempt();
-        callbacks.onOutput(notice.trim());
-        return;
-      }
-      // claude prints an API refusal (credits, rate limit) as its final message, not on stderr.
-      const tail = req.cli === "agy" ? agyFailure ?? "" : stderrBuf.trim().split("\n").slice(-5).join("\n") || (finalMessage() ?? "").trim().slice(-500);
-      const images = imagesArg();
-      settle(() => callbacks.onError(new Error(`${command} exited with code ${code}${tail ? ` - ${tail}` : ""}`), finalMessage(), ...images));
+      finish(code);
     });
   };
 
@@ -633,6 +760,7 @@ export function runDelegate(
       cancelling = true;
       onCancelled = done;
       clearTimeout(timer);
+      clearGrace(); // the post-exit drain stays: after an exit it is what settles the cancel
       if (!refused) stop(); // a refused run is already stopping; it settles as cancelled now
     },
   };

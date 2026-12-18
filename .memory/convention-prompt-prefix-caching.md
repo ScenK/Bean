@@ -25,6 +25,9 @@ latest user.
   Optional on the wire both ways (no contract bump): an older peer just sends no marker.
 - **Trailing context system message** — just before the latest user message: `Current date and
   time` and the chatops `roleNote`. New volatile *code-built* context belongs here.
+  A desktop `chat`'s optional `coRecipients` (#1508, the live agents a mixed `@bean` fan-out also
+  went to) becomes a fixed "also addressed" line here (host `alsoAddressedNote`) — never in the
+  leading message, never spliced into `message` (memory, recall and the Home mirror read it raw).
 
 **Cache-key buckets (#1212).** `makeOpenAIConverseWithClient` sends `prompt_cache_key` from the
 optional `cacheKey: CacheKeyFamily` on the `chat` request — a closed union mapped to static

@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, guard as g, PLAN_CONTROLS, type Capability, type Guard } from "@bean/host";
+import { argsOk, coRecipientsGuard, guard as g, PLAN_CONTROLS, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -30,6 +30,7 @@ const image = shape({ data: str, mimeType: str });
 const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(image)), documents: opt(list), turnId: opt(str), delta: opt(arr(keyedTurn)), effort: opt(str),
+  coRecipients: opt(coRecipientsGuard),
 });
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
 const persona = shape({ name: str, tags: arr(str) });

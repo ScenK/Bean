@@ -357,6 +357,12 @@ describe("ChatWindow slash commands", () => {
     expect(bean.chat!.mock.calls[0]![0]).toMatchObject({ message: "/review-code x", source: "skill" });
   });
 
+  it("the placeholder hints @ only while a live CLI is enabled (#1514)", async () => {
+    bean.availableClis = vi.fn(async () => []);
+    await mount();
+    expect(composer().placeholder).toBe("Message Bean · type / for skills");
+  });
+
   it("menu: refreshes catalogs on open, arrows + Enter run a row, Tab completes, Esc closes", async () => {
     await mount();
     const before = bean.listSkills!.mock.calls.length;
@@ -364,7 +370,8 @@ describe("ChatWindow slash commands", () => {
     expect(bean.listSkills!.mock.calls.length).toBe(before + 1);
     expect(root.querySelector(".bean-slash-menu")?.textContent).toContain("Skills");
     expect(root.querySelector(".bean-slash-menu")?.textContent).not.toContain("Switch to");
-    expect(composer().placeholder).toBe("Message Bean · type / for skills");
+    // A live CLI is enabled: the placeholder points at @ too (#1514).
+    expect(composer().placeholder).toBe("Message Bean · type / for skills · @ for agents");
 
     await type("/skill:");
     await key("ArrowDown");
@@ -437,7 +444,7 @@ describe("ChatWindow slash commands", () => {
     expect(root.textContent).toContain("Use @codex — / is for skills now.");
     expect(composer().value).toBe("/codex fix it");
     await send("@claude @codex fix it");
-    expect(root.textContent).toContain("Message one agent at a time");
+    expect(root.textContent).toContain("Codex isn't installed or is turned off in Settings."); // all-or-nothing (#1512)
     expect(composer().value).toBe("@claude @codex fix it");
     expect(bean.chat).not.toHaveBeenCalled();
   });

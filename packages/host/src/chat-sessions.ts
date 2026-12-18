@@ -1,6 +1,6 @@
 import {
   createGrant, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
-  matchGrant, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
+  matchGrant, memoryLoopback, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
   type ChatRequest, type ChatTurn, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { mkdtemp } from "node:fs/promises";
@@ -141,7 +141,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   };
   // A run on the grant's session settled: its idle clock restarts (not after an automatic follow-up —
   // `renew` false); a refused resume ends the grant. A done or failed run in an unbroken chain is
-  // one Bean's outcome turn may follow up.
+  // one Bean's outcome turn may follow up — never one whose completion is unconfirmed (#1505).
   const touch = (k: string, sessionId: string, e: Settled, startEpoch: number, renew = true): boolean => {
     const g = grants.get(k);
     if (!g || g.grant.revoked || g.grant.sessionId !== sessionId) return false;
@@ -151,7 +151,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     }
     const grant = renew ? refreshGrant(g.grant, now()) : g.grant;
     grants.set(k, { ...g, grant });
-    if (e.type !== "cancelled" && startEpoch === epoch(k)) {
+    if (e.type !== "cancelled" && !(e.type === "failed" && e.completionUnconfirmed) && startEpoch === epoch(k)) {
       settled.set(e.taskId, { k, generation: grant.generation, epoch: startEpoch, ...(e.type === "failed" ? { failure: e.message } : {}) });
     }
     return true;
@@ -323,7 +323,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
         // hand it to the next episode.
         if (!result.error && mounts.holder(k) !== undefined && !req.incognito && !deps.memory.isIncognito(k)) {
           const t = transcripts.get(k) ?? { turns: [], typed: false };
-          t.turns.push({ role: "user", content: req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
+          t.turns.push({ role: "user", content: req.source === "loopback" ? memoryLoopback(req.message) : req.message, source: req.source, ...(req.turnId ? { id: req.turnId } : {}) });
           t.turns.push({ role: "assistant", content: result.reply }, ...tracked.map((content): CloseTurn => ({ role: "assistant", content })));
           t.turns.splice(0, t.turns.length - TRANSCRIPT_TURNS);
           t.typed ||= req.source === "typed";

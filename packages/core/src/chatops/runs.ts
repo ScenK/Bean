@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { ChatopsActivitySink } from "./activity.js";
 import type { DelegateCallbacks, DelegateHandle, DelegateRequest } from "../delegate.js";
-import { resumeRefusal } from "../delegate.js";
+import { DelegateUnconfirmedError, resumeRefusal } from "../delegate.js";
 import { dbFile, outboxDir } from "../config.js";
 import { delegateRunProject, isValidSessionId, recordDelegateSession } from "../delegate-runs.js";
 import { enqueueOutbox } from "../outbox.js";
@@ -19,12 +19,15 @@ export interface RunEvents {
   onDone: (result: string, sessionId?: string, images?: string[]) => void;
   /** `last`: the agent's final message (runDelegate's), else its latest output (prose when
    * proseOnly), unthrottled — where it stopped. `images`: as onDone's. */
-  onError: (message: string, sessionId?: string, last?: string, images?: string[]) => void;
+  onError: (message: string, sessionId?: string, last?: string, images?: string[], unconfirmed?: true) => void;
   onCancelled: (sessionId?: string, last?: string) => void;
 }
 
 // Images ride as a trailing argument only when there are some, so other runs' events are called as before.
 const extra = (images: string[] | undefined): [string[]] | [] => (images ? [images] : []);
+// onError's trailing images and `unconfirmed` flag (DelegateUnconfirmedError), present only when set.
+const errExtra = (images: string[] | undefined, unconfirmed: true | undefined): [images?: string[], unconfirmed?: true] =>
+  unconfirmed ? [images, true] : extra(images);
 
 /** Who and what a run's `run_audit` row records beyond the request itself (run-audit.ts). */
 export type RunAuditMeta = Pick<AuditStart, "askedBy" | "confirmedBy" | "authorityId" | "channelName" | "skill" | "instructionProposed"> & {
@@ -149,7 +152,7 @@ export class RunRegistry {
       ? {
           onTail: callerEvents.onTail, // output stays in the channel; see activity.ts
           onDone: (result, sessionId, images) => { act({ type: "run", phase: "done", id: runId, name }); callerEvents.onDone(result, sessionId, ...extra(images)); },
-          onError: (message, sessionId, last, images) => { act({ type: "run", phase: "failed", id: runId, name }); callerEvents.onError(message, sessionId, last, ...extra(images)); },
+          onError: (message, sessionId, last, images, unconfirmed) => { act({ type: "run", phase: "failed", id: runId, name }); callerEvents.onError(message, sessionId, last, ...errExtra(images, unconfirmed)); },
           onCancelled: (sessionId, last) => { act({ type: "run", phase: "cancelled", id: runId, name }); callerEvents.onCancelled(sessionId, last); },
         }
       : callerEvents;
@@ -191,7 +194,7 @@ export class RunRegistry {
         if (run.released) return;
         free();
         recordAuditEnd(audit, runId, "failed");
-        events.onError(err.message, run.sessionId, final ?? run.last, ...extra(images));
+        events.onError(err.message, run.sessionId, final ?? run.last, ...errExtra(images, err instanceof DelegateUnconfirmedError ? true : undefined));
       },
       // A resumed run may re-spawn fresh if the CLI rejects the id; the first child is dead by
       // then, so a record on its pid would miss the live retry. Keep this (live) process's pid

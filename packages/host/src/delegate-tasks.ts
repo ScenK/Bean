@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import {
-  runDelegate, trimDelegateFinal, recordRun, releaseRun, updateRunPid, enqueueOutbox, outboxDir, dbFile,
-  interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal,
+  runDelegate, HEAD_SHARE, HOST_DELEGATE_FINAL_MAX, recordRun, releaseRun, updateRunPid, enqueueOutbox, outboxDir, dbFile,
+  interruptedRunNotice, BEAN_GIT_IDENTITY, resumeRefusal, DelegateUnconfirmedError,
   isValidSessionId, isLiveSessionId, isLiveCli, recordDelegateSession, resumeCommand, shQuote, spawnEnv,
 } from "@bean/core";
 import type { CliModelSelection, CliName, LiveCli, ProposedDelegate, DelegateCallbacks, DelegateHandle, DelegateRequest, DelegateSpawnFn } from "@bean/core";
@@ -25,9 +25,12 @@ export type DelegateEvent = { mountId?: string } & (
   // `images` = absolute paths of images the agent generated (codex/agy, #1408) — paths only; the
   // renderer loads them through chatPreviewFile. An older shell ignores it.
   | { taskId: string; type: "done"; result: string; receipt?: DelegateReceipt; granted?: true; images?: string[] }
-  // `final` = the agent's final message (trimmed, capped), for the outcome turn to judge (#1131).
-  | { taskId: string; type: "failed"; message: string; final?: string; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; images?: string[] }
-  | { taskId: string; type: "cancelled"; final?: string; receipt?: DelegateReceipt; granted?: true }
+  // `final` = the agent's final message (trimmed; past HOST_DELEGATE_FINAL_MAX, its raw head+tail), for the outcome
+  // turn to judge (#1131); `originalLength` = its length before that clip (set only when clipped).
+  // `completionUnconfirmed` = claude answered but never exited and was stopped (DelegateUnconfirmedError):
+  // no automatic follow-up may run on it.
+  | { taskId: string; type: "failed"; message: string; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true; resumeRefused?: true; completionUnconfirmed?: true; images?: string[] }
+  | { taskId: string; type: "cancelled"; final?: string; originalLength?: number; receipt?: DelegateReceipt; granted?: true }
 );
 
 /** Host-internal start options (chat-sessions) — never from the renderer's request. */
@@ -117,7 +120,7 @@ interface Task {
   instruction: string;
   mountId?: string;
   /** What a cancelled event carries: the receipt and the agent's final message so far. */
-  ending: (given?: string) => { receipt?: DelegateReceipt; final?: string };
+  ending: (given?: string) => { receipt?: DelegateReceipt; final?: string; originalLength?: number };
   /** The CLI session it drives (a continuation's from the start) — busy for a continuation. */
   sessionId?: string;
   onEnd?: DelegateStartOpts["onEnd"];
@@ -204,7 +207,15 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
     // Set up before run(): its callbacks can fire synchronously.
     let receipt: { receipt?: DelegateReceipt } = {};
     let last: string | undefined; // the agent's latest prose: the fallback when core gives no final message
-    const final = (given?: string): { final?: string } => { const f = trimDelegateFinal(given ?? last); return f ? { final: f } : {}; };
+    // Raw, no marker: the original's head and tail (HEAD_SHARE split, so the renderer's smaller head+tail
+    // trim falls inside each part and drops the seam); it counts the omission from `originalLength`.
+    const final = (given?: string): { final?: string; originalLength?: number } => {
+      const f = (given ?? last)?.trim();
+      if (!f) return {};
+      if (f.length <= HOST_DELEGATE_FINAL_MAX) return { final: f };
+      const head = Math.floor(HOST_DELEGATE_FINAL_MAX * HEAD_SHARE);
+      return { final: `${f.slice(0, head)}${f.slice(f.length - (HOST_DELEGATE_FINAL_MAX - head))}`, originalLength: f.length };
+    };
     const handle = run(
       {
         cli: choice.cli,
@@ -225,6 +236,7 @@ export function createDelegateTasks(deps: DelegateTasksDeps) {
           const refused = opts.resume !== undefined && err.message === resumeRefusal(choice.cli);
           emit({
             taskId, type: "failed", message: err.message, ...final(given), ...receipt, ...(refused ? { resumeRefused: true as const } : {}),
+            ...(err instanceof DelegateUnconfirmedError ? { completionUnconfirmed: true as const } : {}),
             ...(images?.length ? { images } : {}),
           });
         },

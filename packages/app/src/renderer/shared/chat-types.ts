@@ -64,6 +64,36 @@ export interface ChatQuote { id: string; from: AgentId | "user" | "seed"; text: 
  * only that session reads it, and a saved one is what `@agent` reopens after a reload. */
 export interface AgentCursor { session?: string; anchor?: string; seen?: string[] }
 
+/** The CLI session (receipt id) a message went to and the project that session ran in (#1452). */
+export type LiveStamp = { session: string; project: string };
+export type PerLive<T> = Partial<Record<LiveCli, T>>;
+
+/** A message the user sent. Addressing (#1450, #1510), persisted: one recipient is `to` (a live agent;
+ * absent = Bean) and `live` (its session, set once that session reported its id, so a reload can
+ * reopen it); two or more are `targets` and `lives` (per agent) — never both forms on one row. Read
+ * them through userTargets / userLiveFor. Transient (never saved): `pending`, `beanQueued`. */
+export type UserItem = {
+  kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource;
+  at?: string; marker?: string; quote?: ChatQuote;
+  to?: AgentId; live?: LiveStamp; targets?: AgentId[]; lives?: PerLive<LiveStamp>;
+  pending?: PerLive<string>; beanQueued?: true;
+};
+
+/** Everyone a message was addressed to. */
+export const userTargets = (it: UserItem): AgentId[] => it.targets ?? (it.to ? [it.to] : ["bean"]);
+/** The session `cli` confirmed for this message, if any. */
+export const userLiveFor = (it: UserItem, cli: LiveCli): LiveStamp | undefined =>
+  it.targets ? it.lives?.[cli] : it.to === cli ? it.live : undefined;
+/** Some agent it was sent to hasn't picked it up yet. */
+export const hasPending = (it: UserItem): boolean => Object.keys(it.pending ?? {}).length > 0;
+/** `it` without `cli`'s pending entry (the map dropped once empty). */
+export function withoutPending(it: UserItem, cli: LiveCli): UserItem {
+  if (it.pending?.[cli] === undefined) return it;
+  const { [cli]: _, ...left } = it.pending;
+  const { pending: _p, ...rest } = it;
+  return Object.keys(left).length ? { ...rest, pending: left } : rest;
+}
+
 export type ChatItem =
   // `display` collapses a long auto-sent skill prompt to a short label in the transcript;
   // `text` (what the model gets) still drives the history.
@@ -71,16 +101,14 @@ export type ChatItem =
   // "[image attached]" history placeholder (the bytes go only to the current turn's API call).
   // `source` = provenance for memory extraction: only "typed" turns are the user's own words.
   // `pdf` = the PDF this turn attached (name + size only — the bytes live in ChatSession's pin).
-  // `pending` = the LiveState.key of the agent session it was sent to, until that agent picks it up
-  // ("Not read yet", #746). Transient: never saved.
+  // `pending` (#746) = per live agent, the LiveState.key of the session it was sent to, until that agent
+  // picks it up ("Not read yet"); an entry goes once picked up, the map once empty. `beanQueued` = a
+  // composer message waiting for Bean's turn (#1435). Both transient: never saved.
   // `at` (ISO, user and reply items, #977) = when it was made — drives the chat's time dividers; older
   // items have none. `marker` = the core's gap line this turn went to Bean under, kept so its history
   // turn reads the same once it is history. `quote` = the earlier message this turn replies to.
-  // `to` (#1450) = the live agent it was addressed to (absent = Bean): attribution in Bean's history and handoffs.
-  // `live` (#1452) = the CLI session (receipt id) it went to and the project that session ran in — set once
-  // the session reported its id, so a reload can reopen it and a project change can tell it apart.
-  | { kind: "user"; id: string; text: string; display?: string; images?: string[]; pdf?: { name: string; size: number }; source?: TurnSource; pending?: string; at?: string; marker?: string; quote?: ChatQuote; to?: AgentId;
-      live?: { session: string; project: string } }
+  // Who it was addressed to (#1450, #1510): see UserItem.
+  | UserItem
   // Same `display`/`text` split as above, in the other direction: an interrupted-run notice
   // needs its full instruction in `text` so a later "retry" has context (it drives history the
   // same as any other reply), but shows a short `display` instead of dumping that wall of text.
@@ -100,6 +128,9 @@ export type ChatItem =
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
+      // A failed/cancelled run's recovered final reply (#1506) — `result` stays done-only. `completionUnconfirmed`:
+      // claude replied but never exited (#1505), so the work may be done — no Run again.
+      final?: string; completionUnconfirmed?: true;
       // As a reply's (#1408): paths of images the agent generated (done/failed), `images` as each loads.
       agentImages?: string[]; images?: Array<{ path: string; dataUrl: string }>;
       // Started with no card: a follow-up the host resumed on the chat's task grant (epic #1111).
@@ -146,7 +177,9 @@ export type ChatItem =
       run?: Omit<PlanStateEvent, "mountId" | "planId" | "command">; error?: string; sprout?: string }
   // `open` = its details start expanded (a failed plan check's output tail).
   | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[]; open?: true;
-      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true } }
+      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true };
+      /** A fan-out leg that didn't land (#1512): Retry resends that row to that agent. Session-scoped, never saved. */
+      deliveryRetry?: { rowId: string; agent: LiveCli } }
   // An automatic memory receipt: "Remembered: … · Undo". Legacy (#1214): a current core saves
   // silently (Persona's "Just remembered · Undo"); only an older core's `memoryUpdated` push still adds
   // one, and saved threads restore theirs as `kept` (no Undo). Undo deletes exactly `saved`'s ids.

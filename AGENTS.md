@@ -169,7 +169,8 @@ call paths and signatures.
   - `chatops/` — only an explicit @mention, reply, or DM gets a turn; untagged channel chatter is
     kept as context (`ambient.ts`). Confirm-first cards are backed by one-shot claim stores.
   - Loaders (`config.ts`, `skill-library.ts`, `project-registry.ts`) take explicit paths;
-    missing/invalid files degrade to `[]` — only a missing **config** throws.
+    missing/invalid files degrade to `[]` — only a missing **config** throws (and
+    `loadProjectsStrict`, behind the `listProjects` handler: a broken registry isn't "no projects").
 
 - **`@bean/host`** — the core as one process, Electron-free (a test enforces it): `createHost()`
   owns chat turns, delegate/live registries, the scheduler under the `bean.db` lease, bot

@@ -30,6 +30,8 @@ import {
   agyError,
   AGY_SIGNED_OUT,
   type DelegateCallbacks,
+  DelegateUnconfirmedError,
+  COMPLETION_UNCONFIRMED,
 } from "../src/delegate.js";
 import { AGENT_RULES, REPO_PRECEDENCE } from "../src/agent-rules.js";
 
@@ -340,7 +342,7 @@ describe("runDelegate", () => {
       JSON.stringify({ type: "result", subtype: "success", result: "Fixed it." }) + "\n",
     ));
     child.emit("close", 0);
-    expect(outputs).toEqual(["▸ Edit"]);
+    expect(outputs).toEqual(["▸ Edit", "✓ Finished — closing Claude Code…"]);
     expect(dones).toEqual(["Fixed it."]);
   });
 
@@ -1205,4 +1207,263 @@ it("a scoped (non-owner) request's prompt carries the project boundary; an unsco
   const scoped = delegateCommand({ cli: "claude", projectPath: "/p/web", prompt: "go", scopedProjectPath: "/p/web" });
   expect(scoped.args.join(" ")).toContain("only the project at /p/web");
   expect(delegateCommand({ cli: "claude", projectPath: "/p/web", prompt: "go" }).args.join(" ")).not.toContain("only the project at");
+});
+
+// #1505: claude answered, then an MCP child (pid 5001, its own group) kept it from exiting.
+describe("runDelegate claude exit grace", () => {
+  const MCP_TREE = "4242 1 4242\n5001 4242 5001\n";
+  const line = (e: unknown): Buffer => Buffer.from(JSON.stringify(e) + "\n");
+  const init = { type: "system", subtype: "init", session_id: "s-1" };
+  const endTurn = (text: string, extra: Record<string, unknown> = {}): unknown =>
+    ({ type: "assistant", parent_tool_use_id: null, message: { stop_reason: "end_turn", content: [{ type: "text", text }] }, ...extra });
+  const toolUse = { type: "assistant", parent_tool_use_id: null, message: { stop_reason: "tool_use", content: [{ type: "tool_use", name: "Bash" }] } };
+
+  let killSpy: ReturnType<typeof vi.spyOn>;
+  const setup = (opts: { resume?: string; strictResume?: boolean; timeoutMs?: number } = {}) => {
+    vi.useFakeTimers();
+    ps.out = MCP_TREE;
+    killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    const children: FakeChild[] = [];
+    const errs: { err: Error; final?: string }[] = [];
+    const dones: { result: string; sessionId?: string }[] = [];
+    const outputs: string[] = [];
+    const handle = runDelegate(
+      { cli: "claude", projectPath: "/p", prompt: "go", ...opts },
+      {
+        onOutput: (l) => outputs.push(l),
+        onDone: (result, sessionId) => dones.push({ result, ...(sessionId ? { sessionId } : {}) }),
+        onError: (err, final) => errs.push({ err, ...(final !== undefined ? { final } : {}) }),
+      },
+      () => { const c = new FakeChild(); c.pid = 4242; children.push(c); return asChild(c); },
+      opts.timeoutMs,
+    );
+    return { handle, children, child: children[0]!, errs, dones, outputs };
+  };
+  // Sweep pending SIGKILL escalations while process.kill is still stubbed: 4242/5001 are fake pids.
+  const teardown = (): void => {
+    killAllDelegates();
+    killSpy?.mockRestore();
+    ps.out = "";
+    vi.useRealTimers();
+  };
+  afterEach(teardown);
+
+  it("a result with no exit settles onDone after resultMs and stops the whole tree", () => {
+    const { child, dones, outputs } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", subtype: "success", is_error: false, result: "Done." })]));
+    expect(outputs).toContain("✓ Finished — closing Claude Code…");
+    vi.advanceTimersByTime(4_999);
+    expect(dones).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(dones).toEqual([{ result: "Done.", sessionId: "s-1" }]);
+    expect(killSpy.mock.calls).toEqual([[-4242, "SIGTERM"], [-5001, "SIGTERM"]]);
+    child.emit("close", null);
+    vi.advanceTimersByTime(5_000);
+    expect(killSpy.mock.calls.slice(2)).toEqual([[-4242, "SIGKILL"], [-5001, "SIGKILL"]]);
+    expect(dones).toHaveLength(1);
+  });
+
+  it("an error result (is_error or an error_* subtype) with no exit settles onError after resultMs", () => {
+    for (const result of [{ is_error: true, subtype: "success" }, { subtype: "error_max_turns" }]) {
+      const { child, errs, dones, outputs } = setup();
+      child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", result: "Out of turns.", ...result })]));
+      expect(outputs).not.toContain("✓ Finished — closing Claude Code…");
+      vi.advanceTimersByTime(5_000);
+      expect(dones).toEqual([]);
+      expect(errs).toHaveLength(1);
+      expect(errs[0]!.err.message).toContain("reported an error and never exited");
+      expect(errs[0]!.final).toBe("Out of turns.");
+      teardown();
+    }
+  });
+
+  it("an error result before init on a non-strict resume starts fresh once, never twice", () => {
+    const { children, errs, dones, outputs } = setup({ resume: "old" });
+    children[0]!.stdout.emit("data", line({ type: "result", is_error: true, result: "No conversation found" }));
+    vi.advanceTimersByTime(5_000);
+    expect(children).toHaveLength(2);
+    expect(outputs.at(-1)).toContain("started fresh");
+    children[0]!.emit("exit", 1); // the stale attempt's late exit arms nothing
+    children[1]!.stdout.emit("data", line({ type: "result", is_error: true, result: "Still broken" }));
+    vi.advanceTimersByTime(10_000);
+    expect(children).toHaveLength(2);
+    expect(dones).toEqual([]);
+    expect(errs).toHaveLength(1);
+  });
+
+  it("a strict resume's pre-init error result refuses after resultMs, no fresh start", () => {
+    const { children, errs } = setup({ resume: "old", strictResume: true });
+    children[0]!.stdout.emit("data", line({ type: "result", is_error: true, result: "No conversation found" }));
+    vi.advanceTimersByTime(5_000);
+    expect(children).toHaveLength(1);
+    expect(errs.map((e) => e.err.message)).toEqual([resumeRefusal("claude")]);
+  });
+
+  it("after the parent exits, a pipe held open by a grandchild drains buffered stdout, then settles", () => {
+    const { child, dones } = setup();
+    child.stdout.emit("data", line(init));
+    child.emit("exit", 0);
+    vi.advanceTimersByTime(1_500);
+    // The last line, unterminated and split mid-character, arrives during the drain and restarts it.
+    const tail = Buffer.from(JSON.stringify({ type: "result", subtype: "success", result: "Fertig — ✓" }));
+    const cut = tail.indexOf("✓") + 1;
+    child.stdout.emit("data", tail.subarray(0, cut));
+    vi.advanceTimersByTime(1_500);
+    expect(dones).toEqual([]);
+    child.stdout.emit("data", tail.subarray(cut));
+    vi.advanceTimersByTime(1_999);
+    expect(dones).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(dones).toEqual([{ result: "Fertig — ✓", sessionId: "s-1" }]);
+    expect(killSpy.mock.calls).toContainEqual([-4242, "SIGTERM"]);
+  });
+
+  it("a top-level end_turn with no result fails unconfirmed after endTurnMs, keeping the full final message", () => {
+    const { child, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line(endTurn("All done.\n\nPR: #12"))]));
+    vi.advanceTimersByTime(20_000);
+    child.stdout.emit("data", line({ type: "system", subtype: "status" })); // any later event restarts the clock
+    vi.advanceTimersByTime(29_999);
+    expect(errs).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(dones).toEqual([]);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.err).toBeInstanceOf(DelegateUnconfirmedError);
+    expect(errs[0]!.err.message).toBe(COMPLETION_UNCONFIRMED);
+    expect(errs[0]!.final).toBe("All done.\n\nPR: #12");
+    expect(killSpy.mock.calls).toEqual([[-4242, "SIGTERM"], [-5001, "SIGTERM"]]);
+  });
+
+  it("a sub-agent's end_turn, a missing or null stop_reason, a renewed tool_use or a late result never fail unconfirmed", () => {
+    const quiet: unknown[][] = [
+      [endTurn("sub-agent", { parent_tool_use_id: "toolu_1" })],
+      [{ type: "assistant", message: { content: [{ type: "text", text: "no stop reason" }] } }],
+      [{ type: "assistant", parent_tool_use_id: null, message: { stop_reason: null, content: [{ type: "text", text: "null" }] } }],
+      [endTurn("thinking aloud"), toolUse],
+    ];
+    for (const events of quiet) {
+      const { child, errs, dones } = setup();
+      child.stdout.emit("data", Buffer.concat([line(init), ...events.map(line)]));
+      vi.advanceTimersByTime(120_000);
+      expect(errs).toEqual([]);
+      expect(dones).toEqual([]);
+      teardown();
+    }
+    const { child, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line(endTurn("Done."))]));
+    vi.advanceTimersByTime(10_000);
+    child.stdout.emit("data", line({ type: "result", subtype: "success", result: "Done." }));
+    vi.advanceTimersByTime(60_000);
+    expect(errs).toEqual([]);
+    expect(dones).toEqual([{ result: "Done.", sessionId: "s-1" }]);
+  });
+
+  it("cancel during the result grace clears it and settles only as cancelled", () => {
+    const { child, handle, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", subtype: "success", result: "Done." })]));
+    const cancelled: (string | undefined)[] = [];
+    handle.cancel((f) => cancelled.push(f));
+    vi.advanceTimersByTime(10_000);
+    expect(dones).toEqual([]);
+    child.emit("close", null);
+    expect(cancelled).toEqual(["Done."]);
+    expect(errs).toEqual([]);
+  });
+
+  it("cancel after the parent exited (pipe still held) stops the tree and settles cancelled once", () => {
+    const { child, handle, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line(endTurn("Partial."))]));
+    child.emit("exit", 0);
+    const cancelled: (string | undefined)[] = [];
+    handle.cancel((f) => cancelled.push(f));
+    expect(killSpy.mock.calls).toEqual([[-4242, "SIGTERM"], [-5001, "SIGTERM"]]);
+    vi.advanceTimersByTime(2_000);
+    expect(cancelled).toEqual(["Partial."]);
+    child.emit("close", 0);
+    vi.advanceTimersByTime(60_000);
+    expect(cancelled).toHaveLength(1);
+    expect(errs).toEqual([]);
+    expect(dones).toEqual([]);
+  });
+
+  it("a timeout during the post-exit drain settles as the timeout", () => {
+    const { child, errs, dones } = setup({ timeoutMs: 60_000 });
+    child.stdout.emit("data", line(init));
+    vi.advanceTimersByTime(59_000);
+    child.emit("exit", 0);
+    vi.advanceTimersByTime(1_000); // the timeout
+    vi.advanceTimersByTime(1_000); // the drain
+    expect(dones).toEqual([]);
+    expect(errs.map((e) => e.err.message)).toEqual(["delegate timed out after 1 minutes"]);
+  });
+
+  it("the real exit code decides once the process exits: a grace never overrides it", () => {
+    // A success `result`, then exit 1 inside the result grace: a failure, not a success.
+    let r = setup();
+    r.child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", subtype: "success", result: "Done." })]));
+    vi.advanceTimersByTime(4_000);
+    r.child.emit("exit", 1);
+    r.child.stdout.emit("data", line({ type: "system", subtype: "status" })); // late output rearms no grace
+    vi.advanceTimersByTime(2_000);
+    expect(r.dones).toEqual([]);
+    expect(r.errs.map((e) => e.err.message)).toEqual(["claude exited with code 1 - Done."]);
+    teardown();
+    // An end_turn, then a clean exit at 29 s with the pipe still held: done, not unconfirmed.
+    r = setup();
+    r.child.stdout.emit("data", Buffer.concat([line(init), line(endTurn("All done."))]));
+    vi.advanceTimersByTime(29_000);
+    r.child.emit("exit", 0);
+    vi.advanceTimersByTime(30_000);
+    expect(r.errs).toEqual([]);
+    expect(r.dones).toEqual([{ result: "All done.", sessionId: "s-1" }]);
+  });
+
+  it("an error result still fails when the process then exits 0", () => {
+    const { child, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", is_error: true, result: "API error" })]));
+    child.emit("exit", 0);
+    child.emit("close", 0);
+    expect(dones).toEqual([]);
+    expect(errs.map((e) => e.err.message)).toEqual(["claude reported an error - API error"]);
+  });
+
+  it("after a cancel or timeout, a grandchild's output no longer extends the drain", () => {
+    for (const how of ["cancel", "timeout"] as const) {
+      const { child, handle, errs } = setup({ timeoutMs: 60_000 });
+      child.stdout.emit("data", line(init));
+      child.emit("exit", 0);
+      const cancelled: (string | undefined)[] = [];
+      if (how === "cancel") handle.cancel((f) => cancelled.push(f));
+      // Output every second: before the stop it keeps the drain open (the timeout case), after it, not.
+      const stopAt = how === "cancel" ? 0 : 60_000;
+      for (let t = 0; t < stopAt + 3_000; t += 900) {
+        vi.advanceTimersByTime(900);
+        child.stdout.emit("data", Buffer.from("noise\n"));
+      }
+      expect(how === "cancel" ? cancelled : errs.map((e) => e.err.message)).toEqual(
+        how === "cancel" ? [undefined] : ["delegate timed out after 1 minutes"],
+      );
+      teardown();
+    }
+  });
+
+  it("after the quit sweep, a late exit or close neither retries a resume nor fires a callback", () => {
+    const { children, errs, dones, outputs } = setup({ resume: "old" });
+    killAllDelegates();
+    children[0]!.emit("exit", 1);
+    children[0]!.emit("close", 1);
+    vi.advanceTimersByTime(DELEGATE_TIMEOUT_MS);
+    expect(children).toHaveLength(1);
+    expect([...errs, ...dones, ...outputs]).toEqual([]);
+  });
+
+  it("killAllDelegates during the grace SIGKILLs the tree and fires no callback", () => {
+    const { child, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", subtype: "success", result: "Done." })]));
+    killAllDelegates();
+    expect(killSpy.mock.calls).toEqual([[-4242, "SIGKILL"], [-5001, "SIGKILL"]]);
+    vi.advanceTimersByTime(60_000);
+    expect(dones).toEqual([]);
+    expect(errs).toEqual([]);
+  });
 });

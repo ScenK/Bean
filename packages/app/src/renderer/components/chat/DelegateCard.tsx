@@ -144,14 +144,18 @@ export function DelegateCard({
   const starting = item.state === "starting";
   const running = item.state === "running";
   const mmss = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
-  const hasOutput = (running && item.tail.length > 0) || (item.state === "done" && !!item.result);
+  // A failed/cancelled run's recovered final reply (#1506) — the agent's words, not a result.
+  const reply = (item.state === "failed" || item.state === "cancelled") && item.final ? item.final : undefined;
+  const hasOutput = (running && item.tail.length > 0) || (item.state === "done" && !!item.result) || !!reply;
   const outputToggle = hasOutput ? (
     <button type="button" class="bean-delegate-link" onClick={() => setShowDetail(!showDetail)}>
-      {running ? (showDetail ? "Hide output" : `Show output (${item.tail.length})`) : showDetail ? "Hide result" : "Show result"}
+      {running ? (showDetail ? "Hide output" : `Show output (${item.tail.length})`)
+        : reply ? (showDetail ? "Hide reply" : "Show reply")
+        : showDetail ? "Hide result" : "Show result"}
     </button>
   ) : null;
   const output = hasOutput && showDetail
-    ? <pre class="bean-card-prompt bean-delegate-output">{running ? item.tail.join("\n") : item.result}</pre>
+    ? <pre class="bean-card-prompt bean-delegate-output">{running ? item.tail.join("\n") : reply ?? item.result}</pre>
     : null;
 
   // Images the agent generated (#1408): under the status, without opening the result.
@@ -168,7 +172,11 @@ export function DelegateCard({
   // A started card is one header line — title, where it runs, status — plus a row of quiet links.
   const remote = core.kind === "remote" && (pending || starting || running);
   const browserNote = pending && cli === "codex" ? "uses your browser and computer" : "uses your browser";
-  const status = pending ? null : (
+  // Claude replied but never exited (#1505): maybe done, so a warning rather than Failed.
+  const unconfirmed = item.state === "failed" && item.completionUnconfirmed === true;
+  const status = pending ? null : unconfirmed ? (
+    <span class="bean-delegate-state bean-delegate-state--unconfirmed">Unconfirmed</span>
+  ) : (
     <span class={`bean-delegate-state bean-delegate-state--${item.state}`}>
       {running || starting ? `${STATE_LABEL[item.state]} ${mmss}` : STATE_LABEL[item.state]}
     </span>
@@ -196,7 +204,9 @@ export function DelegateCard({
       </div>
     ) : null;
   };
-  const error = item.state === "failed" && item.error ? <div class="bean-delegate-error">{item.error}</div> : null;
+  // An unconfirmed run's error is core's COMPLETION_UNCONFIRMED copy — shown as a warning, not an error.
+  const error = item.state === "failed" && item.error
+    ? <div class={unconfirmed ? "bean-delegate-warning" : "bean-delegate-error"}>{item.error}</div> : null;
 
   // A `/skill rest` instruction is "skill — rest" (ChatSession); the title already names the skill.
   const skill = item.proposal.skillName;

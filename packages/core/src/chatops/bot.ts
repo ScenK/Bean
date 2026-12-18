@@ -920,14 +920,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const endKey = randomUUID();
     // This run's agent images join those carried from the runs before it (#1409).
     const carried = continued?.images ?? [];
-    const answerFor = (sessionId: string | undefined, outcome: Exclude<DelegateOutcome, { type: "cancelled" }>, own: string[] = []): (() => Promise<void>) => {
+    // `unconfirmed`: claude answered but never exited (DelegateUnconfirmedError) — no automatic follow-up.
+    const answerFor = (sessionId: string | undefined, outcome: Exclude<DelegateOutcome, { type: "cancelled" }>, own: string[] = [], unconfirmed = false): (() => Promise<void>) => {
       const images = [...carried, ...own];
       const conv = p.conversationId;
       const failure = outcome.type === "failed" ? outcome.message : undefined;
       const final = outcome.type === "failed" ? trimDelegateFinal(outcome.final) : undefined;
       const raw = outcome.type === "done" ? outcome.result : `Delegate run failed: ${outcome.message}${final ? `\n\n${final}` : ""}`;
       const g = grants.get(conv)?.grant;
-      const generation = actor && sessionId && g && !g.revoked && g.sessionId === sessionId && g.actorId === actor.id ? g.generation : undefined;
+      const generation = !unconfirmed && actor && sessionId && g && !g.revoked && g.sessionId === sessionId && g.actorId === actor.id ? g.generation : undefined;
       const spokeAtEnd = actor ? spoke(conv, actor.id) : 0;
       // This run's own outcome turn, not just "the latest record": two runs ending together each judge theirs.
       const turn = delegateOutcomeTurn(p.proposal.instruction, outcome);
@@ -958,10 +959,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             await answer();
           })().catch(logRunEffectError);
         },
-        onError: (message, sessionId, last, images) => {
+        onError: (message, sessionId, last, images, unconfirmed) => {
           ended = true;
           settleGrant(sessionId);
-          const answer = answerFor(sessionId, { type: "failed", message, ...(last !== undefined ? { final: last } : {}) }, images);
+          const answer = answerFor(sessionId, { type: "failed", message, ...(last !== undefined ? { final: last } : {}) }, images, unconfirmed === true);
           void (async () => {
             recordCard(p.conversationId, "delegate", "failed", p.proposal.skillName);
             appendHistory(p.conversationId, { role: "assistant", content: delegateOutcomeRecord(p.proposal.instruction, { type: "failed", message, final: last }) });
