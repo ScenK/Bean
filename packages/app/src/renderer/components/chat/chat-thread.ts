@@ -105,6 +105,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
         ...rest, ...validAgentImages(agentImages), state, tail: [],
         ...(it.result !== undefined ? { result: cap(it.result) } : {}),
         ...(it.error !== undefined ? { error: cap(it.error) } : {}),
+        ...(it.final !== undefined ? { final: cap(it.final) } : {}),
       };
     }
     case "note": {

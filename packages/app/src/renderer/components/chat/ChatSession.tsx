@@ -182,8 +182,12 @@ export function applyDelegateEventToItems(
       const receipt = e.type !== "started" && e.receipt ? { receipt: e.receipt } : {};
       const images = (e.type === "done" || e.type === "failed") && e.images?.length ? { agentImages: e.images } : {};
       if (e.type === "done") return { ...it, state: "done" as const, result: e.result, ...receipt, ...images };
-      if (e.type === "failed") return { ...it, state: "failed" as const, error: e.message, ...receipt, ...images };
-      if (e.type === "cancelled") return { ...it, state: "cancelled" as const, ...receipt };
+      const final = (e.type === "failed" || e.type === "cancelled") && e.final ? { final: e.final } : {};
+      if (e.type === "failed") {
+        const unconfirmed = e.completionUnconfirmed ? { completionUnconfirmed: true as const } : {};
+        return { ...it, state: "failed" as const, error: e.message, ...final, ...unconfirmed, ...receipt, ...images };
+      }
+      if (e.type === "cancelled") return { ...it, state: "cancelled" as const, ...final, ...receipt };
       return it;
     }).concat(!refused ? [] : match.proposal.followUp
       // Bean's own follow-up couldn't resume: it needs the user, never a new card (#1132).
@@ -202,7 +206,8 @@ const retryProposal = ({ continue: _c, followUp: _f, ...p }: ProposedDelegate): 
 export function runAgainCardId(items: readonly ChatItem[], busy: boolean): string | undefined {
   if (busy) return undefined;
   const card = items.findLast((it): it is Extract<ChatItem, { kind: "delegate" }> => it.kind === "delegate");
-  return card && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
+  // An unconfirmed completion may have finished its side effects (a push): never invite a re-run.
+  return card && !card.completionUnconfirmed && ["failed", "cancelled", "interrupted", "expired"].includes(card.state) ? card.id : undefined;
 }
 
 /** A failed Bean turn's error row (#1422), never a reply bubble: Try again only when the turn surely

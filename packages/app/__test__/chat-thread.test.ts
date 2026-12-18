@@ -160,6 +160,16 @@ describe("normalizeForSave", () => {
     expect(restoreItems(JSON.parse(JSON.stringify(saved))).filter((it) => it.kind === "forgot")).toHaveLength(3);
   });
 
+  it("keeps a failed or cancelled delegate's recovered reply and its unconfirmed flag, capped (#1506)", () => {
+    const long = "r".repeat(THREAD_TEXT_MAX + 50);
+    const back = restoreItems(JSON.parse(JSON.stringify(normalizeForSave([
+      { kind: "delegate", id: "f", proposal, state: "failed", taskId: "t", tail: [], error: "x", final: "Done, PR #12.", completionUnconfirmed: true },
+      { kind: "delegate", id: "c", proposal, state: "cancelled", taskId: "t2", tail: [], final: long },
+    ]))));
+    expect(back[0]).toMatchObject({ state: "failed", final: "Done, PR #12.", completionUnconfirmed: true });
+    expect(back[1]).toMatchObject({ state: "cancelled", final: `${long.slice(0, THREAD_TEXT_MAX)}…` });
+  });
+
   it("keeps delegate and live receipts, so Continue live still works", () => {
     expect(find<"delegate">("old-8").receipt).toEqual(receipt);
     expect(find<"delegate">("old-8").result).toBe("ok");

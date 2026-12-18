@@ -100,6 +100,9 @@ export type ChatItem =
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;
       state: "pending" | "starting" | "running" | "done" | "failed" | "cancelled" | "dismissed" | "expired" | "interrupted";
       taskId?: string; tail: string[]; result?: string; error?: string;
+      // A failed/cancelled run's recovered final reply (#1506) — `result` stays done-only. `completionUnconfirmed`:
+      // claude replied but never exited (#1505), so the work may be done — no Run again.
+      final?: string; completionUnconfirmed?: true;
       // As a reply's (#1408): paths of images the agent generated (done/failed), `images` as each loads.
       agentImages?: string[]; images?: Array<{ path: string; dataUrl: string }>;
       // Started with no card: a follow-up the host resumed on the chat's task grant (epic #1111).
