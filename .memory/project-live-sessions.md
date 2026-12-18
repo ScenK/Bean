@@ -289,7 +289,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (it can stick for claude, #725). An interrupted `turn` footers "— turn interrupted"; the bubble
   keeps its streamed `display`.
 - **Pickup split + "Not read yet" (#746)**: the host forwards `onConsumed(n)` as a `consumed`
-  LiveEvent. Live user rows carry `pending: <LiveState.key>` (key, not session id — an old
+  LiveEvent. Live user rows carry `pending: { [agent]: <LiveState.key> }` (key, not session id — an old
   session's late `ended`/`consumed` must not clear the next session's rows). `consumeLive` (pure,
   agent-mode.ts) clears the oldest `n` rows of the current key and, when the session's open bubble
   sits above the newest cleared row, closes it (no footer; dropped if empty) and reopens Working at
@@ -298,6 +298,15 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   current `ended` clear rows; `deliver` opens Working only while its row is still pending (a
   consume can beat the IPC reply). `pending` is never saved (normalizeItem). CSS reveals the
   outline/caption after 1.5s so an idle pickup never flashes it.
+- **Multi-recipient `UserItem` (#1510)**: one row per message, however many it went to — never a copy
+  per agent. Saved form is canonical (`validRouting`, chat-thread.ts): one recipient = `to`/`live`
+  (Bean-only = neither), 2–5 = `targets`/`lives` (per-CLI stamps, keys ⊆ targets); malformed or
+  inconsistent multi metadata drops the row. Read through `userTargets`/`userLiveFor`/`hasPending`
+  (chat-types.ts), never the raw fields. `pending` is `PerLive<string>` (one entry cleared per
+  pickup, the map dropped once empty — an empty `{}` would pin `boundLive`); Bean's composer queue is
+  `beanQueued`, not a `pending` sentinel. `HandoffItem.to` stays singular on the wire: a multi row
+  rides with no `to` and a `[to Claude Code, Codex]` text prefix (`addressedTo`). Close-time memory
+  (`rememberNow`) reads `shared()`, so unaccepted rows never become memory evidence.
 - Two spawns (`liveSpawnFn`): claude stdin `pipe` (stream-json turns), codex/opencode stdin
   `ignore`; both get the login-shell PATH, `PWD=cwd`, `spawnEnv`. Don't reuse delegate-tasks'
   `resolvedPathSpawnFn` for claude — its stdin is `ignore`.

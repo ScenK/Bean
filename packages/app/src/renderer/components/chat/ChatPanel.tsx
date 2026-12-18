@@ -16,7 +16,7 @@ import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
-import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, hasPending, userTargets, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote } from "./quote.js";
 import {
   HANDOFF_ITEMS, alsoWorking, canContinueLive, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
@@ -987,9 +987,9 @@ export function ChatPanel({
               <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                 {it.quote ? quotedInBubble(it.quote) : null}
                 <span class="bean-sr-only">You: </span>
-                {isLiveAgent(it.to) ? <span class="bean-bubble-to"><span aria-hidden="true">→ </span><span class="bean-sr-only">to </span>{AGENT_NAMES[it.to]}</span> : null}
+                {userTargets(it).some(isLiveAgent) ? <span class="bean-bubble-to"><span aria-hidden="true">→ </span><span class="bean-sr-only">to </span>{userTargets(it).map((a) => AGENT_NAMES[a]).join(", ")}</span> : null}
                 {it.display ?? it.text}
-                {it.pending ? <span class="bean-sr-only"> (not read yet)</span> : null}
+                {hasPending(it) || it.beanQueued ? <span class="bean-sr-only"> (not read yet)</span> : null}
                 {reactions(it)}
                 {it.pdf ? <span class="bean-chat-file">📄 {it.pdf.name} · {formatSize(it.pdf.size)}</span> : null}
                 {it.images?.map((src) => (
@@ -1008,7 +1008,7 @@ export function ChatPanel({
             // page surface, outside the accent fill.
             return (
               <Fragment key={it.id}>
-                {it.pending ? (
+                {hasPending(it) || it.beanQueued ? (
                   <div class="bean-pending">
                     {bubble}
                     <div class="bean-pending-caption" aria-hidden="true">Not read yet</div>

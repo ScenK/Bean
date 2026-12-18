@@ -352,7 +352,7 @@ describe("agent-mode helpers", () => {
 
 // ChatWindow end to end against a fake window.bean.
 describe("consumeLive (#746)", () => {
-  const user = (id: string, pending?: string): ChatItem => ({ kind: "user", id, text: id, source: "live", ...(pending ? { pending } : {}) });
+  const user = (id: string, pending?: string, agent: LiveCli = "claude"): ChatItem => ({ kind: "user", id, text: id, source: "live", ...(pending ? { pending: { [agent]: pending } } : {}) });
   const reply = (id: string, extra: Partial<Extract<ChatItem, { kind: "reply" }>> = {}): ChatItem =>
     ({ kind: "reply", id, text: "", agent: "claude", session: "s1", tail: [], streaming: true, ...extra });
   const ids = (items: ChatItem[]): string[] => items.map((it) => it.id);
@@ -375,9 +375,15 @@ describe("consumeLive (#746)", () => {
   });
 
   it("clears the oldest `count` rows of that key only; clearing none changes nothing", () => {
-    const items = [user("a", "k"), user("b", "old"), user("c", "k"), user("d", "k")];
+    const items = [user("a", "k", "codex"), user("b", "old", "codex"), user("c", "k", "codex"), user("d", "k", "codex")];
     const out = consumeLive(items, "s1", "k", "codex", 2, "r");
-    expect(out.map((it) => (it.kind === "user" ? it.pending : "reply"))).toEqual([undefined, "old", undefined, "k", "reply"]);
+    expect(out.map((it) => (it.kind === "user" ? it.pending?.codex : "reply"))).toEqual([undefined, "old", undefined, "k", "reply"]);
+    expect(out[0]).not.toHaveProperty("pending"); // an emptied map goes, never `{}`
+    // A row sent to two agents (#1510): one picking it up leaves the other's entry waiting.
+    const both: ChatItem = { kind: "user", id: "m", text: "m", targets: ["claude", "codex"], pending: { claude: "k", codex: "k2" } };
+    const after = consumeLive([both], "s1", "k", "claude", 1, "r");
+    expect(after[0]).toMatchObject({ pending: { codex: "k2" } });
+    expect(after[0]).not.toHaveProperty("pending.claude");
     const none = [user("b", "old"), reply("r1", { display: "x" })];
     expect(consumeLive(none, "s1", "k", "claude", 1, "r")).toBe(none);
     expect(consumeLive([user("a", "k")], "s1", "k", "claude", 0, "r")).toHaveLength(1);

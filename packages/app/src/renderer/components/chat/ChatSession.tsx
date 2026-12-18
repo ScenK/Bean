@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, insertDroppedPath, newId, type AgentId, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
 import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
@@ -60,7 +60,7 @@ export const THREAD_SAVE_MS = 1000;
  * (Texts sent to a continued session before its resume is confirmed stay unaccepted until it is; it opens lazily, on
  * the first send) — handed back to the composer if the host rejects the id. `model` = the `--model` it
  * launched with, or the recorded one a resume kept (unset = the agent's default). `stopping` = a Stop is in flight,
- * until the next `turn`/`ended` or main refuses it. Its user rows carry `pending: key` until the agent
+ * until the next `turn`/`ended` or main refuses it. Its user rows carry `pending[agent] = key` until the agent
  * picks them up (`consumed`), the send is refused, or the session ends (#746). */
 interface LiveState {
   key: string; agent: LiveCli; projectPath: string; model?: string; effort?: string; sessionId?: string; turns: number; busy: boolean;
@@ -78,9 +78,9 @@ type QueuedSend = { text: string; display?: string; source?: TurnSource; settled
 /** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
  * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained. */
 type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true };
-/** Its bubble: "Not read yet" while it waits (`pending`), as agent mode shows a message the session hasn't read. */
+/** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
 export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
-  kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { pending: "bean-queue" } : {}), ...(m.quote ? { quote: m.quote } : {}),
+  kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),
   ...(m.images?.length ? { images: m.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
 });
 
@@ -971,8 +971,9 @@ export function ChatSession({
       }
       let saved = restoreItems(t.items);
       // The chat's project is the one its newest confirmed session ran in (#1452): it holds over agent defaults.
-      const stamped = saved.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user" && it.live !== undefined);
-      if (stamped?.live) { rememberProject(stamped.live.project); projectSetRef.current = true; }
+      const stampOf = (it: ChatItem): LiveStamp | undefined => (it.kind === "user" ? LIVE_AGENTS.map((c) => userLiveFor(it, c)).find(Boolean) : undefined);
+      const stamp = saved.map(stampOf).findLast(Boolean);
+      if (stamp) { rememberProject(stamp.project); projectSetRef.current = true; }
       if (t.home?.log) {
         logRef.current = true;
         mainCursorRef.current = t.home.cursor ?? 0;
@@ -1362,7 +1363,7 @@ export function ChatSession({
     const list = openLives();
     const keys = new Set(list.map((l) => l.key));
     handBackRows(list.flatMap((l) => l.rows));
-    if (keys.size) clearPending((it) => it.pending !== undefined && keys.has(it.pending));
+    if (keys.size) clearPending((_it, _agent, key) => keys.has(key));
     for (const l of list) endSession(l.agent, next, false);
   };
 
@@ -1444,11 +1445,15 @@ export function ChatSession({
   };
 
   // "Not read yet" ends for the matching rows: picked up, refused, or their session is gone.
-  const clearPending = (match: (it: Extract<ChatItem, { kind: "user" }>) => boolean): void => {
+  const clearPending = (match: (it: UserItem, agent: LiveCli, key: string) => boolean): void => {
     setItems((prev) => prev.map((it) => {
-      if (it.kind !== "user" || it.pending === undefined || !match(it)) return it;
-      const { pending: _, ...rest } = it;
-      return rest;
+      if (it.kind !== "user" || !hasPending(it)) return it;
+      let next: UserItem = it;
+      for (const agent of LIVE_AGENTS) {
+        const key = it.pending?.[agent];
+        if (key !== undefined && match(it, agent, key)) next = withoutPending(next, agent);
+      }
+      return next;
     }));
   };
 
@@ -1473,7 +1478,7 @@ export function ChatSession({
       if (list.includes(batch)) list.splice(list.indexOf(batch), 1);
       // Refused: the message never reached it — out of the transcript, back to the composer.
       handBackRows([rowId]);
-      clearPending((it) => it.id === rowId);
+      clearPending((it, a) => it.id === rowId && a === agent);
       addStatus(res.error, "error");
       return;
     }
@@ -1494,7 +1499,7 @@ export function ChatSession({
     };
     setItems((prev) => {
       const next = caught ? [...prev, caught] : prev;
-      return prev.some((it) => it.id === rowId && it.kind === "user" && it.pending) ? ensureStreaming(next, sessionId, agent, newId()) : next;
+      return prev.some((it) => it.id === rowId && it.kind === "user" && it.pending?.[agent] !== undefined) ? ensureStreaming(next, sessionId, agent, newId()) : next;
     });
     const l = livesRef.current[agent];
     if (l?.sessionId === sessionId) setLive(agent, { ...l, busy: true });
@@ -1525,7 +1530,7 @@ export function ChatSession({
     const userId = newId();
     l.rows.push(userId);
     unacceptedRef.current.set(userId, refill !== undefined ? { text: refill, ...(quote ? { quote } : {}) } : {});
-    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: l.key, to: agent, at: new Date().toISOString() }]);
+    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: { [agent]: l.key }, to: agent, at: new Date().toISOString() }]);
     const res: LiveStartResult = await window.bean.liveStart(
       // requestId = this start's key: a remote shell that loses the reply in a reconnect pairs the start by it.
       { agent, projectPath: l.projectPath, ask, history, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
@@ -1640,7 +1645,7 @@ export function ChatSession({
   // A session going away: its unaccepted messages come back, the rest stop waiting.
   const handBack = (l: LiveState): void => {
     handBackRows(l.rows);
-    clearPending((it) => it.pending === l.key);
+    clearPending((_it, agent, key) => agent === l.agent && key === l.key);
   };
 
   // Typed composer text in agent mode (or a `/skill` composed from it: `display` is its label,
@@ -1685,7 +1690,7 @@ export function ChatSession({
     l.rows.push(rowId);
     unacceptedRef.current.set(rowId, { text: typed, ...(quote ? { quote } : {}) });
     const live = l.receipt ? { live: { session: l.receipt.sessionId, project: l.projectPath } } : {};
-    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: l.key, to: agent, ...live, at: new Date().toISOString() }]);
+    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: { [agent]: l.key }, to: agent, ...live, at: new Date().toISOString() }]);
     const toAgent = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
     if (l.sessionId) void deliver(l.sessionId, agent, toAgent, rowId);
     else l.queued.push({ text: toAgent, rowId });
@@ -1936,7 +1941,8 @@ export function ChatSession({
       const rows = new Set(cur.rows);
       // A reopen is confirmed: accept only sends whose own liveSend already succeeded; unresolved follow-ups wait on theirs.
       for (const id of cur.rows) if (unacceptedRef.current.get(id)?.delivered) unacceptedRef.current.delete(id);
-      setItems((prev) => prev.map((it) => (it.kind === "user" && rows.has(it.id) ? { ...it, live: stamp } : it)));
+      setItems((prev) => prev.map((it) => (it.kind !== "user" || !rows.has(it.id) ? it
+        : userTargets(it).length > 1 ? { ...it, lives: { ...it.lives, [agent]: stamp } } : { ...it, live: stamp })));
       flushRef.current = true;
     }
     if (e.type !== "ended") return;
@@ -2492,7 +2498,8 @@ export function ChatSession({
   // Close-time memory for this chat, handed to main fire-and-forget — sent before the release (same
   // IPC pipe, so main sees it first). Main extracts in the background; Undo lives in Persona.
   const rememberNow = (): void => {
-    const transcript = closeTranscript(itemsRef.current, typedSinceLoadRef.current);
+    // Shared items only: a message no agent accepted yet is no evidence of anything (#1510).
+    const transcript = closeTranscript(shared(), typedSinceLoadRef.current);
     if (transcript.length > 0) {
       window.bean.rememberOnClose(transcript, { incognito: incognitoRef.current, rejected: rejectedMemoriesRef.current, mountId });
     }
@@ -2758,7 +2765,7 @@ export function ChatSession({
   // once and the window switches to the thread's synced view.
   const continued = continuedTo(items);
   // A message an agent hasn't picked up yet, or picked up (`consumed`) while awaiting `turn-start`: its turn is still coming.
-  const unread = (xs: readonly ChatItem[]): boolean => xs.some((it) => it.kind === "user" && it.pending !== undefined && it.pending !== "bean-queue");
+  const unread = (xs: readonly ChatItem[]): boolean => xs.some((it) => it.kind === "user" && hasPending(it));
   const awaitingTurn = (agent: LiveCli): boolean => inflightRef.current.get(agent)?.some((b) => b.consumed) === true;
   const continueDisabled = outdatedCore !== undefined ? `Update the core on ${outdatedCore} to continue in Discord.`
     : !discordBot ? "Start the Discord bot in Settings first."

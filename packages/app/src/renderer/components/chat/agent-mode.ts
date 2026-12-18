@@ -4,7 +4,7 @@ import type { HandoffItem, LiveEvent } from "@bean/host";
 import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { agentQuoted, quoteBlock } from "./quote.js";
-import { newId, type AgentCursor, type AgentId, type ChatItem } from "../../shared/chat-types.js";
+import { newId, userLiveFor, userTargets, withoutPending, type AgentCursor, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
@@ -161,7 +161,7 @@ export function canContinueLive(item: ChatItem, enabled: readonly CliName[], ope
  * session a completed reply's cursor belongs to. */
 const sessionOf = (it: ChatItem, agent: LiveCli): string | undefined =>
   it.kind === "status" && it.receipt?.agent === agent ? it.receipt.sessionId
-  : it.kind === "user" && it.to === agent ? it.live?.session
+  : it.kind === "user" ? userLiveFor(it, agent)?.session
   : it.kind === "reply" && it.agent === agent ? it.cursor?.session : undefined;
 
 /** The session `@agent` picks up again (#1452): the newest live session of that CLI recorded in this
@@ -174,14 +174,15 @@ export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rej
   const it = items[at];
   const sessionId = it && sessionOf(it, agent);
   if (!sessionId || rejected.has(sessionId)) return undefined;
-  const project = items.find((x): x is Extract<ChatItem, { kind: "user" }> => x.kind === "user" && x.live?.session === sessionId)?.live?.project;
+  const stamped = items.find((x): x is UserItem => x.kind === "user" && userLiveFor(x, agent)?.session === sessionId);
+  const project = stamped && userLiveFor(stamped, agent)?.project;
   return { sessionId, exiting: it.kind === "status" && it.exiting !== undefined, ...(project !== undefined ? { project } : {}) };
 }
 
 // Catch-up cursors (#1452). A chat message an agent is caught up on: a completed handoff item that isn't
 // its own (a message to it, its reply). Home posts, owner-DM rows, summaries, cards and status rows never are.
 const deltaCandidate = (it: ChatItem, agent: LiveCli): boolean =>
-  it.kind === "user" ? it.to !== agent : it.kind === "reply" && !it.streaming && it.agent !== agent;
+  it.kind === "user" ? !userTargets(it).includes(agent) : it.kind === "reply" && !it.streaming && it.agent !== agent;
 // Another speaker's bubble still streaming: it completes in place later, so a cursor can't pass it.
 const stillComing = (it: ChatItem, agent: LiveCli): boolean => it.kind === "reply" && it.streaming === true && it.agent !== agent;
 
@@ -228,6 +229,13 @@ export function commitTurn(items: ChatItem[], sessionId: string, agent: LiveCli,
   return items.map((it, i) => (i === at && it.kind === "reply" ? { ...it, cursor } : it));
 }
 
+/** `text` led by who it was sent to when that isn't just Bean: `[to Codex] …`, `[to Claude Code, Codex] …`
+ * (at most MAX_TARGETS names, so bounded). */
+function addressedTo(it: UserItem, text: string): string {
+  const to = userTargets(it);
+  return to.length === 1 && to[0] === "bean" ? text : `[to ${to.map((a) => AGENT_NAMES[a]).join(", ")}] ${text}`;
+}
+
 /** The one mapper behind Bean's `history` and `closeTranscript`. An agent's final becomes
  * `[Claude Code] <result>` (capped) so Bean can refer to what the agent did. `memory: true` is the
  * close-time transcript: what the user typed to an agent is citable like any typed turn (a composed
@@ -247,7 +255,7 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
       // Image bytes ride only on the current turn; older turns keep a text placeholder.
       // The gap marker (#977) leads the turn as it did when sent (core converse's spokenText).
       const typed = it.quote ? `${quoteBlock(it.quote)}\n\n${it.text}` : it.text;
-      const addressed = isLiveAgent(it.to) ? `[to ${AGENT_NAMES[it.to]}] ${typed}` : typed;
+      const addressed = addressedTo(it, typed);
       const said = it.marker ? `${it.marker}\n${addressed}` : addressed;
       const text = it.images?.length ? `${said}\n[image attached]` : said;
       return [{ role: "user", content: it.pdf ? `${text}\n${pdfPlaceholder(it.pdf.name)}` : text, source: it.source }];
@@ -389,7 +397,9 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
     if (it.kind === "user") {
       const marks = [...(it.images?.length ? [IMAGE_NOT_HANDED] : []), ...(it.pdf ? [pdfNotHanded(it.pdf.name)] : [])];
       // A quoted turn keeps its referent: the handoff tail may not reach the quoted message.
-      return [{ role: "user", text: [it.quote ? agentQuoted(it.quote, it.text) : it.text, ...marks].join("\n"), ...(isLiveAgent(it.to) ? { to: it.to } : {}) }];
+      // HandoffItem.to stays one agent on the wire: a row sent to several names them in its text instead.
+      const text = [it.quote ? agentQuoted(it.quote, it.text) : it.text, ...marks].join("\n");
+      return it.targets ? [{ role: "user", text: addressedTo(it, text) }] : [{ role: "user", text, ...(isLiveAgent(it.to) ? { to: it.to } : {}) }];
     }
     if (it.kind !== "reply" || it.streaming) return [];
     return [{ role: "reply", text: it.text, ...(isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];
@@ -406,9 +416,10 @@ export function liveHandoff(items: ChatItem[]): HandoffItem[] {
 /** Continue in Discord's excerpt (#1189): the owner's last ask to `agent` and its last finished reply
  * (Bean's when no agent) — another agent's exchange never stands in for it (#1452). */
 export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } {
-  const handed = handoffItems(items);
-  const ask = handed.findLast((h) => h.role === "user" && h.to === agent);
-  const final = handed.findLast((h) => h.role === "reply" && h.agent === agent);
+  // Who an ask went to is read off the row: a multi-recipient row has no `to` on the wire.
+  const asked = items.findLast((it) => it.kind === "user" && userTargets(it).includes(agent ?? "bean"));
+  const ask = asked && handoffItems([asked])[0];
+  const final = handoffItems(items).findLast((h) => h.role === "reply" && h.agent === agent);
   return { ...(ask ? { lastAsk: ask.text } : {}), ...(final ? { lastFinal: final.text } : {}) };
 }
 
@@ -485,12 +496,12 @@ export function ensureStreaming(items: ChatItem[], session: string, agent: LiveC
  * without a footer when it has content, dropped when empty — and the Working bubble reopens below,
  * so the agent's output after pickup reads under the message it answers. Clears nothing = no change. */
 export function consumeLive(items: ChatItem[], session: string, key: string, agent: LiveCli, count: number, id: string): ChatItem[] {
-  const cleared = items.flatMap((it, i) => (it.kind === "user" && it.pending === key ? [i] : [])).slice(0, Math.max(0, count));
+  const cleared = items.flatMap((it, i) => (it.kind === "user" && it.pending?.[agent] === key ? [i] : [])).slice(0, Math.max(0, count));
   const newest = cleared.at(-1);
   if (newest === undefined) return items;
   const open = items.findLastIndex((it) => it.kind === "reply" && it.session === session && it.streaming);
   const next = items.flatMap((it, i): ChatItem[] => {
-    if (it.kind === "user" && cleared.includes(i)) { const { pending: _, ...rest } = it; return [rest]; }
+    if (it.kind === "user" && cleared.includes(i)) return [withoutPending(it, agent)];
     if (i === open && open < newest && it.kind === "reply") return it.display || it.tail?.length ? [{ ...it, streaming: false }] : [];
     return [it];
   });
