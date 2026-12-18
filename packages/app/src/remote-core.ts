@@ -1,6 +1,6 @@
 import type { Readable, Writable } from "node:stream";
 import {
-  checkHandshake, CONTRACT_VERSION, encodeFrame, frameReader, REMOTE_OPS, type Handshake, type MountPushKind,
+  checkHandshake, CONTRACT_VERSION, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS, type Handshake, type MountPushKind,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
@@ -83,6 +83,11 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     | { kind: "live"; mountId: string; requestId: string; handedOver?: number };
   type Settle = { resolve: (v: unknown) => void; reject: (e: Error) => void };
   const pending = new Map<number, Settle & { start?: Start }>();
+  /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers free slots. */
+  const queued: Array<{ send: () => void; reject: (e: Error) => void }> = [];
+  const pump = (): void => {
+    while (pending.size < MAX_IN_FLIGHT && queued.length > 0) queued.shift()!.send();
+  };
   // The renderer learns a delegate's task id (a sprout run's job id) only from its start's reply. A drop
   // can lose that reply after the core started it, so an in-flight start isn't failed: it waits
   // ("orphan") for the core's `started` push for the same chat and request — live before the drop, or
@@ -160,6 +165,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       else p.reject(new Error(why));
     }
     pending.clear();
+    for (const q of queued.splice(0)) q.reject(new Error(why)); // never sent, so never run
     matchOrphans();
   };
   /** Ends the current child: its late frames and exit are ignored from here on. */
@@ -230,7 +236,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
         }
         if (m.ok === true) p.resolve(m.value);
         else p.reject(new Error(typeof m.error === "string" ? m.error : "The core refused the call."));
-        return;
+        return pump();
       }
       case "push": {
         if (typeof m.mountId !== "string" || typeof m.seq !== "number" || typeof m.kind !== "string") return;
@@ -319,14 +325,18 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           : `Not connected to ${deps.label} — reconnecting.`;
         return Promise.reject(new Error(why));
       }
-      const id = nextId++;
       const start = startOf(op, args);
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, ...(start ? { start } : {}) });
-        if (!write(c, { type: "call", id, op, args })) {
-          pending.delete(id);
-          reject(new Error("That request is too large to send to the core."));
-        }
+        const send = (): void => {
+          const id = nextId++;
+          pending.set(id, { resolve, reject, ...(start ? { start } : {}) });
+          if (!write(c, { type: "call", id, op, args })) {
+            pending.delete(id);
+            reject(new Error("That request is too large to send to the core."));
+          }
+        };
+        if (pending.size < MAX_IN_FLIGHT && queued.length === 0) send();
+        else queued.push({ send, reject });
       });
     },
     /** "Take back" after a takeover, "Check again" while busy: a safe attach — the core gives it the
