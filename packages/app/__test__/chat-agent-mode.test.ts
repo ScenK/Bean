@@ -2643,6 +2643,47 @@ describe("ChatWindow agent mode", () => {
         expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
       });
 
+      it("keyboard priority (#1514): the picker, then the @ menu, take ↑ and Esc before recall, the quote and Esc Esc", async () => {
+        const key = async (k: string): Promise<void> => {
+          await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+          await flush();
+        };
+        const quoted = (): boolean => root.querySelector(".bean-quote-draft") !== null;
+        await mount();
+        await send("hello bean"); // in the input history: ↑ could recall it
+        bean.chat!.mockImplementationOnce(() => new Promise(() => {}));
+        await send("think hard"); // Bean's turn runs: Esc Esc has a target
+        const bubble = [...root.querySelectorAll(".bean-bubble--user")].find((b) => b.textContent?.includes("hello bean"))!;
+        await act(async () => { (bubble.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement | null ?? bubble.parentElement!.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement).click(); });
+        await flush();
+        expect(quoted()).toBe(true);
+        await send("@claude fix it"); // goes while Bean answers — held on the picker
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        const at = composer().getAttribute("aria-activedescendant");
+        await key("ArrowUp");
+        expect(composer().value).toBe("@claude fix it"); // the picker moved, no recall
+        expect(composer().getAttribute("aria-activedescendant")).not.toBe(at);
+        await key("Escape");
+        expect(picker()).toBeUndefined();
+        expect(quoted()).toBe(true);
+        expect(root.textContent).not.toContain("Esc again to stop");
+        // The @ menu next: ↑ moves its row, Esc closes it — the quote and Bean's turn untouched.
+        await type("@");
+        const active = (): string | undefined => root.querySelector('.bean-slash-menu[aria-label="Agents"] [aria-selected="true"]')?.textContent ?? undefined;
+        const first = active();
+        await key("ArrowUp");
+        expect(composer().value).toBe("@");
+        expect(active()).not.toBe(first);
+        await key("Escape");
+        expect(root.querySelector('.bean-slash-menu[aria-label="Agents"]')).toBeNull();
+        expect(quoted()).toBe(true);
+        expect(root.textContent).not.toContain("Esc again to stop");
+        // Nothing open: Esc arms Bean's Stop (a running turn outranks the quote), a second stops it.
+        await key("Escape");
+        expect(root.textContent).toContain("Esc again to stop");
+        expect(quoted()).toBe(true);
+      });
+
       it("a click and an Enter together (or a held Enter) launch once; editing the draft closes the picker, keeping it", async () => {
         await mount();
         await send("@claude go");
@@ -2992,10 +3033,21 @@ describe("ChatWindow agent mode", () => {
         await send("review");
         expect(root.querySelector(".bean-agent-roster")).not.toBeNull();
         expect([...root.querySelectorAll(".bean-bubble-to")].map((b) => b.textContent)).toEqual(["→ to Claude Code", "→ to Codex"]);
-        // Two working, neither addressed (Bean): Esc Esc has no target — each chip has its own Stop.
+        // Two working, neither addressed (Bean): Esc Esc has no target — each chip has its own Stop,
+        // and Esc says so (#1514). No model picked: no tag, no tooltip.
+        expect(root.querySelector(".bean-agent-roster-model")).toBeNull();
+        expect(root.querySelector(".bean-agent-roster-chip")?.getAttribute("title")).toBeNull();
         await send("@bean");
+        expect(root.textContent).not.toContain("Several agents working");
         await key("Escape");
         expect(root.textContent).not.toContain("Esc again to stop");
+        expect(root.querySelector('.bean-agent-roster [role="status"]')?.textContent).toBe("Several agents working — stop each in the roster");
+        // Addressing one of them: Esc arms its Stop again, and the hint is gone.
+        await send("@codex");
+        expect(root.textContent).not.toContain("Several agents working");
+        await key("Escape");
+        expect(root.textContent).toContain("Esc again to stop Codex");
+        expect(root.textContent).not.toContain("Several agents working");
         expect([...root.querySelectorAll(".bean-agent-roster button")].map((b) => b.textContent).filter((t) => t !== "×")).toEqual(["Stopping…", "Stop", "End all"]);
         await click("End all");
         expect(bean.liveStop!.mock.calls.map((c) => c[0]).sort()).toEqual(["s1", "s2"]);
@@ -3069,6 +3121,10 @@ describe("ChatWindow agent mode", () => {
       await send("go @claude @codex");
       const models = Object.fromEntries(starts().map((s) => [s.agent, (s as { model?: string }).model]));
       expect(models).toEqual({ claude: "sonnet", codex: "mini" });
+      // The roster names each session's own model (#1514): a compact tag and the chip's tooltip.
+      const chips = [...root.querySelectorAll<HTMLElement>(".bean-agent-roster-chip")];
+      expect(chips.map((c) => c.querySelector(".bean-agent-roster-model")?.textContent)).toEqual(["sonnet", "mini"]);
+      expect(chips.map((c) => c.title)).toEqual(["Claude Code · sonnet", "Codex · mini"]);
     });
 
     it("pre-flight holds everything with an inline hint before a thread exists: bare, incompatible /skill", async () => {

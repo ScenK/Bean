@@ -932,6 +932,8 @@ button, input, textarea, select, a {
   border-radius: 999px;
 }
 .bean-agent-roster-chip--on { border-color: var(--bean-accent-text); }
+/* The session's model · effort (#1514), set small after the name. */
+.bean-agent-roster-model { color: var(--bean-text-dim); font-size: 11px; }
 .bean-agent-roster-end {
   border: none;
   background: none;
@@ -1410,7 +1412,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   margin-right: 4px;
   cursor: pointer;
 }
-.bean-project-option--on { border-color: var(--bean-accent); }
+/* A line on a surface is the accent *ink* (3:1), not the fill tone. */
+.bean-project-option--on { border-color: var(--bean-accent-text); }
 .bean-input {
   flex: 1;
   font-size: 13.5px;

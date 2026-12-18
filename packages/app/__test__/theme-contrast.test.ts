@@ -7,6 +7,7 @@ import { GROUP_COLORS } from "../src/renderer/components/chat/ChatSidebar.js";
 // DOM (packages/app/e2e/contrast.e2e.ts) but only in the states a fresh window renders;
 // this covers the tokens themselves, including the ones only hover/selected states use.
 const css = readFileSync(fileURLToPath(new URL("../src/renderer/theme.css", import.meta.url)), "utf8");
+const sharedCss = readFileSync(fileURLToPath(new URL("../src/renderer/shared.css", import.meta.url)), "utf8");
 
 function oklchToRgb(L: number, C: number, H: number): [number, number, number] {
   const h = (H * Math.PI) / 180;
@@ -113,5 +114,28 @@ describe.each(["hearth", "graphite"])("%s theme contrast", (theme) => {
     for (const track of ["--bean-accent", "--bean-control-border"]) {
       expect(contrast(t["--bean-accent-ink"]!, t[track]!), `knob on ${track}`).toBeGreaterThanOrEqual(3);
     }
+  });
+});
+
+// Group-chat states (#1514): the destination strip, the inline project picker, a roster chip's model
+// tag and a delegate's Unconfirmed badge paint only with the tokens checked above — text in a 4.5:1
+// text token, outlines and dots in one that clears 3:1 — so both themes pass by construction. (The
+// recipient marks ✓/◌/⏳ carry no color of their own: they inherit the bubble's ink.)
+describe("group-chat states use checked tokens", () => {
+  const rule = (selector: string): string => {
+    const body = sharedCss.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:::before)?\\s*\\{([^}]*)\\}`, "g"));
+    expect(body, `${selector} has no rule in shared.css`).toBeTruthy();
+    return body!.join("\n");
+  };
+  const used = (body: string, prop: RegExp): string[] =>
+    [...body.matchAll(new RegExp(`(?:^|[;{\\s])(${prop.source})\\s*:[^;]*?var\\((--bean-[\\w-]+)\\)`, "g"))].map((m) => m[2]!);
+  test.each([
+    ".bean-dest-strip", ".bean-dest-project", ".bean-project-option", ".bean-project-option--on",
+    ".bean-agent-roster-model", ".bean-delegate-state--unconfirmed",
+  ])("%s", (selector) => {
+    const body = rule(selector);
+    for (const t of used(body, /color/)) expect(TEXT_ON_SURFACE, `${selector} text ${t}`).toContain(t);
+    for (const t of used(body, /border-color|background/)) expect([...TEXT_ON_SURFACE, ...GRAPHIC_ON_SURFACE], `${selector} line ${t}`).toContain(t);
+    expect(body).not.toMatch(/visibility:\s*hidden/);
   });
 });

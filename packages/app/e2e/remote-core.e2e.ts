@@ -17,8 +17,11 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331);
 // `other` ({generation, working, idleS}) is another machine on the core (#1379): an attach that doesn't name
 // its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
+// `clis` = the core's enabled CLIs. A live start whose ask begins "orphan" (#1514) is started on the core but
+// never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
 const fakeSsh = (log: string): string => `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const orphanFile = ${JSON.stringify(log)} + ".orphans";
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 const coreFile = ${JSON.stringify(log)} + ".core";
 const core = () => { try { return JSON.parse(readFileSync(coreFile, "utf8")); } catch { return {}; } };
@@ -42,6 +45,17 @@ process.stdin.on("data", (d) => {
     }
     if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [] }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
     if (m.type === "detach") process.exit(0);
+    if (m.type === "resume") {
+      let starts = [];
+      try { starts = readFileSync(orphanFile, "utf8").trim().split("\\n").filter(Boolean).map((l) => JSON.parse(l)); } catch {}
+      writeFileSync(orphanFile, "");
+      for (const o of starts) {
+        const live = (type, extra) => send({ type: "push", mountId: o.mountId, seq: ++pushSeq, kind: "live", payload: { sessionId: "s-" + o.agent, agent: o.agent, mountId: o.mountId, seq: pushSeq, type, ...extra } });
+        live("started", { projectPath: "/srv/scratch", requestId: o.requestId, handedOver: 0 });
+        live("consumed", { count: 1 });
+        live("turn", { result: "recovered " + o.agent });
+      }
+    }
     if (m.type !== "call") continue;
     appendFileSync(${JSON.stringify(log)} + ".calls", JSON.stringify({ op: m.op, args: m.args }) + "\\n");
     if (m.op === "coreUpdateStatus" || m.op === "coreUpdateApply") {
@@ -55,6 +69,11 @@ process.stdin.on("data", (d) => {
       continue;
     }
     if (m.op === "syncedChatSend" && m.args[2] === "drop") process.exit(1);
+    if (m.op === "liveStart" && String(m.args[0].ask).startsWith("orphan")) {
+      appendFileSync(orphanFile, JSON.stringify({ mountId: m.args[1], requestId: m.args[0].requestId, agent: m.args[0].agent }) + "\\n");
+      if (readFileSync(orphanFile, "utf8").trim().split("\\n").length >= 2) process.exit(1);
+      continue;
+    }
     if (m.op === "chat") {
       const text = m.args[0].message;
       if (text === "drop") process.exit(1);
@@ -112,6 +131,7 @@ process.stdin.on("data", (d) => {
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
       : m.op === "syncedChatSend" ? { ok: true }
+      : m.op === "availableClis" ? core().clis ?? []
       : ["listProjects", "availableClis", "availableModels", "detectedClis", "destinationsList"].includes(m.op) ? [] : undefined;
     send({ type: "result", id: m.id, ok: true, value });
     // The bot saved the desk turn: the core's synced-chat event, which re-reads the shown thread.
@@ -137,7 +157,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
   await writeFile(join(bin, "ssh"), fakeSsh(log));
   await chmod(join(bin, "ssh"), 0o755);
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
-  await writeFile(`${log}.core`, JSON.stringify({ discord: true }));
+  await writeFile(`${log}.core`, JSON.stringify({ discord: true, clis: ["claude", "codex"] }));
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
   const errors: string[] = [];
   const watch = (p: Page): void => { p.on("pageerror", (e) => errors.push(`${p.url()}: ${e.message}`)); };
@@ -169,6 +189,29 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await composer.fill("again");
     await chat.locator(".bean-send").click();
     await expect(chat.locator(".bean-bubble--bean").last()).toContainText("remote echo: again");
+
+    // #1514: a fan-out's two live starts (no projects on the core: scratch, no picker) reach the core, then
+    // the tunnel drops before either reply. Each
+    // waits as an orphan and is paired by its own requestId with the `started` the resume replays — both
+    // sessions open, nothing re-sent, no "never confirmed".
+    await composer.fill("orphan check @claude @codex");
+    await chat.locator(".bean-send").click();
+    await expect(chat.locator(".bean-core-bar")).toBeVisible();
+    await expect(chat.locator(".bean-core-bar")).toBeHidden({ timeout: 10_000 });
+    const shownChat = chat.locator(".bean-chat:not([hidden])");
+    await expect(shownChat.locator(".bean-agent-roster-chip")).toHaveCount(2);
+    await expect(shownChat).toContainText("recovered claude");
+    await expect(shownChat).toContainText("recovered codex");
+    await expect(shownChat.locator(".bean-bubble--user").last()).toContainText("Claude Code ✓");
+    await expect(shownChat.locator(".bean-bubble--user").last()).toContainText("Codex ✓");
+    await expect(shownChat).not.toContainText("never confirmed");
+    await expect(shownChat).not.toContainText("Lost the connection");
+    const starts = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: Array<{ agent?: string; requestId?: string }> })
+      .filter((c) => c.op === "liveStart").map((c) => c.args[0]!);
+    expect(starts.map((s) => s.agent).sort()).toEqual(["claude", "codex"]);
+    expect(new Set(starts.map((s) => s.requestId)).size).toBe(2);
+    await shownChat.getByRole("button", { name: "End all" }).click();
+    await expect(shownChat.locator(".bean-agent-roster")).toHaveCount(0);
 
     // Another machine takes over: the banner stays (no reconnect of its own) until Take back.
     await composer.fill("takeover");

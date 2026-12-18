@@ -520,7 +520,7 @@ describe("ChatWindow Home", () => {
 
     await vi.waitFor(() => expect(header()).toBe("Pip"));
     expect(pill()).toBe("Pip");
-    expect(placeholder()).toBe("Message Pip · type / for skills");
+    expect(placeholder()).toBe("Message Pip · type / for skills · @ for agents");
     expect(shownChat().textContent).toContain("Ask Pip to do something, or just say hi.");
     expect(root.querySelector(".bean-chat-sidebar-home-title")?.textContent).toBe("Pip");
 
@@ -528,7 +528,7 @@ describe("ChatWindow Home", () => {
     await flush();
     expect(header()).toBe("Mochi");
     expect(pill()).toBe("Mochi");
-    expect(placeholder()).toBe("Message Mochi · type / for skills");
+    expect(placeholder()).toBe("Message Mochi · type / for skills · @ for agents");
     expect(shownChat().textContent).toContain("Ask Mochi to do something, or just say hi.");
     expect(root.querySelector(".bean-chat-sidebar-home-title")?.textContent).toBe("Mochi");
   });
