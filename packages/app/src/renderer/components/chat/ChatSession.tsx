@@ -78,12 +78,13 @@ type LivePool = Partial<Record<LiveCli, LiveState>>;
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
 /** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
-type SharedRow = { coRecipients: LiveCli[] };
+/** `pdf` = the pending PDF the row was sent with: this turn attaches that file, whatever is pinned by then. */
+type SharedRow = { coRecipients: LiveCli[]; pdf?: PinnedPdf };
 /** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
  * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained.
  * `coRecipients` = Bean's leg of a mixed `@bean` fan-out (#1513): `id` is the shared row already in the
  * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer. */
-type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true; coRecipients?: LiveCli[] };
+type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true; coRecipients?: LiveCli[]; pdf?: PinnedPdf };
 /** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
 export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
   kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),
@@ -1213,9 +1214,11 @@ export function ChatSession({
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
     // One still staged waits for the user's own message: an outcome turn isn't drawn, so its chip would be lost.
-    const doc = source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
+    // A shared row's own PDF (#1513) is this turn's first attachment, even if another was pinned since.
+    const own = sharedRow?.pdf;
+    const doc = own ? { ...own, sent: false } : source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
     const attaching = doc !== undefined && !doc.sent;
-    if (attaching) setPdf({ ...doc, sent: true });
+    if (attaching && (!own || pdfRef.current?.data === own.data)) setPdf({ ...doc, sent: true });
     // The divider rule (#977) over what's already here: a gap means Bean gets the core's marker line.
     const at = new Date().toISOString();
     // A shared row is already in the transcript: the gap is measured from what came before it.
@@ -1393,7 +1396,7 @@ export function ChatSession({
     setTypedQueue(typedQueueRef.current.filter((m) => m !== typed));
     // Its bubble's id carries on as the turn's, so a Reply made to the queued bubble still finds it.
     void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote, typed!.id,
-      ...(typed!.coRecipients ? [{ coRecipients: typed!.coRecipients }] : []));
+      ...(typed!.coRecipients ? [{ coRecipients: typed!.coRecipients, ...(typed!.pdf ? { pdf: typed!.pdf } : {}) }] : []));
   }, [turnsSettled]);
 
   // Queued messages back to the composer, above any newer draft (the refill). One whose images or
@@ -1915,8 +1918,8 @@ export function ChatSession({
     }).find((n) => n > ASK_LIMIT);
     if (long) return held(`That message is too long to send (${long} of ${ASK_LIMIT} characters).`);
     startThread(typed);
-    // Agents only: the PDF leaves Bean (its path, said once). With Bean it is Bean's now — pinned as sent,
-    // so a later send can't take it while Bean's leg waits; every Bean turn carries a pinned PDF.
+    // Agents only: the PDF leaves Bean (its path, said once). With Bean it is Bean's now: pinned as sent, so
+    // a later send can't take it while Bean's leg waits — and that leg carries this file as its own.
     if (!bean) takePendingPdf();
     else if (pending) setPdf({ ...pending, sent: true });
     const rowId = newId();
@@ -1940,9 +1943,9 @@ export function ChatSession({
     if (!bean) return SENT;
     const beanImages = images?.length && !skill ? images : undefined;
     if (queued) {
-      setTypedQueue([...typedQueueRef.current, { id: rowId, text, ...(beanImages ? { images: beanImages } : {}), ...(quote ? { quote } : {}), coRecipients: agents }]);
+      setTypedQueue([...typedQueueRef.current, { id: rowId, text, ...(beanImages ? { images: beanImages } : {}), ...(quote ? { quote } : {}), coRecipients: agents, ...(pending ? { pdf: pending } : {}) }]);
     } else {
-      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents });
+      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents, ...(pending ? { pdf: pending } : {}) });
     }
     return SENT;
   };

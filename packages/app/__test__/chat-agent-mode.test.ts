@@ -1970,6 +1970,34 @@ describe("ChatWindow agent mode", () => {
         expect(titles.every((t) => !t.includes("secret"))).toBe(true);
       });
 
+      it("each queued mixed send carries its own PDF; a Stop on its first attachment unpins it (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        const pin = async (name: string, path: string): Promise<void> => {
+          bean.getPathForFile!.mockReturnValueOnce(path);
+          await drop(new File([`%PDF-1.4\n% ${name}\n%%EOF\n`], name, { type: "application/pdf" }));
+          await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-file")).not.toBeNull());
+        };
+        await send("think hard");
+        await pin("a.pdf", "/Users/me/a.pdf");
+        await send("@bean @claude summarize A");
+        await pin("b.pdf", "/Users/me/b.pdf");
+        await send("@bean @codex summarize B");
+        bean.chat!.mockResolvedValueOnce({ reply: "on A", model: "m" }).mockResolvedValueOnce({ reply: "", model: "m", stopped: true, error: "stopped" });
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        await flush();
+        const docs = bean.chat!.mock.calls.slice(1).map((c) => (c[0] as { message: string; documents?: Array<{ filename: string }> }));
+        expect(docs.map((d) => [d.message, d.documents?.map((x) => x.filename)])).toEqual([
+          ["summarize A", ["a.pdf"]], ["summarize B", ["b.pdf"]],
+        ]);
+        // B's turn was stopped while attaching b.pdf: it isn't pinned for the next message.
+        await send("@bean anything else?");
+        expect((bean.chat!.mock.calls.at(-1)![0] as { documents?: unknown }).documents).toBeUndefined();
+      });
+
       it("a mixed send queued behind Bean keeps its PDF for Bean: a later agent send doesn't take it (#1513)", async () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         let finish!: (v: unknown) => void;
