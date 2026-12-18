@@ -141,8 +141,9 @@ export type ProjectState =
   | { status: "established"; path: string };
 export type ProjectsStatus = "loading" | "loaded" | "error";
 export type ProjectGate = "ready" | "loading" | "error" | "pick";
-/** The composer's send contract: it clears the draft, images and quote only on `sent`. */
-export type SendVerdict = { kind: "sent" } | { kind: "held"; reason: "gate" | "blocked" };
+/** The composer's send contract: it clears the draft, images and quote only on `sent`. `hint` = the
+ * composer's inline line for a held send (#1512's multi-`@` pre-flight). */
+export type SendVerdict = { kind: "sent" } | { kind: "held"; reason: "gate" | "blocked"; hint?: string };
 export const SENT: SendVerdict = { kind: "sent" };
 /** What a send that would start `liveTargets` must wait for. Precedence is the contract (see
  * .memory/convention-project-gate.md): open sessions pin the project, an explicit Use Scratch beats a

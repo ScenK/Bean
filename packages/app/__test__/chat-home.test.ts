@@ -159,6 +159,30 @@ describe("ChatWindow Home", () => {
     expect(shownChat().textContent).not.toContain("Already continued");
   });
 
+  it("a mixed @bean @claude row (#1513) reaches the main log once: as Bean's own turn, never as a delta or a save's turn first", async () => {
+    bean.chatThreadGet!.mockResolvedValue({ ...homeThread([]), home: { posts: [], log: true } });
+    bean.liveStart = vi.fn(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 }));
+    let finish!: (v: unknown) => void;
+    bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await click(homeRow());
+    await send("think hard");
+    await send("@bean @claude zebra time");
+    expect(bean.liveStart).toHaveBeenCalledTimes(1);
+    const row = [...shownChat().querySelectorAll(".bean-bubble--user")].at(-1)!.getAttribute("data-item-id")!;
+    const savedKeys = (): string[] => bean.chatThreadSave!.mock.calls.flatMap((c) => ((c[0] as { turns?: Array<{ key: string }> }).turns ?? []).map((t) => t.key));
+    await vi.waitFor(() => expect(bean.chatThreadSave).toHaveBeenCalled());
+    expect(savedKeys()).not.toContain(row); // Claude accepted it, but Bean's queued leg still owns it
+    await act(async () => { finish({ reply: "done", model: "m" }); });
+    await flush();
+    const second = bean.chat!.mock.calls[1]![0] as { delta?: Array<{ key: string }>; turnId: string; message: string; coRecipients?: string[] };
+    expect(second).toMatchObject({ turnId: row, message: "zebra time", coRecipients: ["claude"] });
+    expect((second.delta ?? []).map((t) => t.key)).not.toContain(row);
+    await flush();
+    expect(savedKeys()).not.toContain(row); // acked with Bean's turn: no save re-sends it
+  });
+
   it("#1000: shows the owner's DM exchanges labelled, once each, never in the delta or close-time memory", async () => {
     const dm = (seq: number, role: string, text: string, via = "discord") => ({ seq, via, row: { role, text } });
     const cutover = "Your Discord and Teams DMs are now part of this conversation — Bean remembers them.";
@@ -496,7 +520,7 @@ describe("ChatWindow Home", () => {
 
     await vi.waitFor(() => expect(header()).toBe("Pip"));
     expect(pill()).toBe("Pip");
-    expect(placeholder()).toBe("Message Pip · type / for skills");
+    expect(placeholder()).toBe("Message Pip · type / for skills · @ for agents");
     expect(shownChat().textContent).toContain("Ask Pip to do something, or just say hi.");
     expect(root.querySelector(".bean-chat-sidebar-home-title")?.textContent).toBe("Pip");
 
@@ -504,7 +528,7 @@ describe("ChatWindow Home", () => {
     await flush();
     expect(header()).toBe("Mochi");
     expect(pill()).toBe("Mochi");
-    expect(placeholder()).toBe("Message Mochi · type / for skills");
+    expect(placeholder()).toBe("Message Mochi · type / for skills · @ for agents");
     expect(shownChat().textContent).toContain("Ask Mochi to do something, or just say hi.");
     expect(root.querySelector(".bean-chat-sidebar-home-title")?.textContent).toBe("Mochi");
   });

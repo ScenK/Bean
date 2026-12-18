@@ -25,10 +25,10 @@ in `chat/agent-mode.ts`):
   closes at once. A pick is still void — nothing picked or sent, draft kept — when the
   composer text differs from the snapshot the picker opened on (catches drops/refills that fire no
   input event) or `onPickProject`/`onUseScratch` refuse (a session opened meanwhile pins the project).
-  Editing attachments, a chat switch, Esc or going offline closes it. Refusals (a disabled agent, two
-  mentions) return `held: blocked`, and the strip names only enabled agents.
-- The strip uses `routeOf` (`mentions.ts`), the same routing the send uses — when #1512 swaps in
-  `parseMentions`, change `routeOf` and both follow.
+  Editing attachments, a chat switch, Esc or going offline closes it. Refusals (a disabled agent, a multi-`@`
+  pre-flight hint) return `held: blocked`, and the strip names only enabled agents.
+- The strip uses `routeOf` (`mentions.ts`), the same routing the send uses (anywhere `parseMentions`
+  since #1512; several recipients gate as one launch) — change `routeOf` and both follow.
 
 **Home vs task chat (5A):** a task chat restores `established` from its newest live stamp, dropping
 to `unset` with "<path> isn't configured anymore — pick another" if that project was removed. Home

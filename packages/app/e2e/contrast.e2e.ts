@@ -122,6 +122,13 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
   const db = dbFile(join(home.homeDir, ".bean"));
   saveDesktopChat(db, { id: "11111111-1111-4111-8111-111111111111", title: "Plan the week", itemsJson: JSON.stringify([{ kind: "reply", agent: "claude", text: "ok" }]) });
   saveDesktopChat(db, { id: "22222222-2222-4222-8222-222222222222", title: "Older chat", itemsJson: "[]" }, new Date(Date.now() - 3 * 86_400_000));
+  // #1514: a group-chat row (recipient marks) and a delegate whose completion is Unconfirmed.
+  saveDesktopChat(db, { id: "55555555-5555-4555-8555-555555555555", title: "Group chat", itemsJson: JSON.stringify([
+    { kind: "user", id: "u1", text: "compare these", targets: ["claude", "codex"] },
+    { kind: "reply", id: "r1", agent: "claude", text: "Compared." },
+    { kind: "delegate", id: "d1", state: "failed", tail: [], completionUnconfirmed: true, error: "The agent replied but never exited.",
+      proposal: { projectPath: "", instruction: "Push the branch", composedPrompt: "Push the branch" } },
+  ]) }, new Date(Date.now() - 86_400_000));
   // Two starred groups (#765), so each group's filled header and its ink are measured.
   for (const [id, group] of [["33333333-3333-4333-8333-333333333333", "Work"], ["44444444-4444-4444-8444-444444444444", "Home"]] as const) {
     saveDesktopChat(db, { id, title: `${group} chat`, itemsJson: "[]" });
@@ -225,6 +232,12 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         await win.locator(".bean-input--composer").fill("not picked up");
         await win.locator(".bean-input--composer").press("Enter");
         // First launch from this chat (#1511): the inline picker asks where; the draft waits.
+        // #1514: scan it open — the destination strip's prompt and its options, the focused one outlined.
+        await expect(win.locator(".bean-project-picker .bean-project-option--on")).toBeVisible();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `chat project picker / ${theme}`).toEqual([]);
+        }
         await win.locator(".bean-project-option", { hasText: "demo" }).click();
         await expect(win.locator(".bean-pending-caption")).toBeVisible({ timeout: 10_000 });
         for (const theme of ["hearth", "graphite"]) {
@@ -249,6 +262,15 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `chat grouped selected / ${theme}`).toEqual([]);
+        }
+        // #1514: the group-chat row's recipient marks and the Unconfirmed delegate badge.
+        await win.locator(".bean-chat-sidebar-row", { hasText: "Group chat" }).locator(".bean-chat-sidebar-open").click();
+        const shownChat = win.locator(".bean-chat:not([hidden])");
+        await expect(shownChat.locator(".bean-bubble-to")).toContainText("Claude Code ✓");
+        await expect(shownChat.locator(".bean-delegate-state--unconfirmed")).toHaveText("Unconfirmed");
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `chat group row + unconfirmed / ${theme}`).toEqual([]);
         }
       }
       await win.close();

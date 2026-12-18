@@ -15,8 +15,9 @@ import {
   LABEL_LIMIT, imageLabel, nextImageNumber, withImagePaths, type LabeledImage,
 } from "./agent-mode.js";
 import { resolveSlash, terminalDestination } from "./slash-commands.js";
-import { resolveMention, routeOf } from "./mentions.js";
-import { buildDelta, buildHandoff } from "@bean/core/handoff";
+import { beanOnlyDraft, routeOf } from "./mentions.js";
+import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, refusalText, settleLeg, stampLive, withTargets, type DeliveryPhase, type DeliveryState } from "./fan-out.js";
+import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
 import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
@@ -76,9 +77,14 @@ type LivePool = Partial<Record<LiveCli, LiveState>>;
 
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
+/** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
+/** `pdf` = the pending PDF the row was sent with: this turn attaches that file, whatever is pinned by then. */
+type SharedRow = { coRecipients: LiveCli[]; pdf?: PinnedPdf };
 /** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
- * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained. */
-type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true };
+ * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained.
+ * `coRecipients` = Bean's leg of a mixed `@bean` fan-out (#1513): `id` is the shared row already in the
+ * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer. */
+type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true; coRecipients?: LiveCli[]; pdf?: PinnedPdf };
 /** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
 export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
   kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),
@@ -567,8 +573,9 @@ export function ChatSession({
   const logRef = useRef(false);
   const ackedRef = useRef(new Set<string>());
   const pendingTurns = (): KeyedTurn[] => keyedTurns(shared())
-    // Bean's turn in flight joins the log with its reply (host-side), marker included.
-    .filter((t) => !ackedRef.current.has(t.key) && t.key !== beanTurnRef.current?.id);
+    // Bean's turn in flight joins the log with its reply (host-side), marker included — and so does a
+    // shared fan-out row reserved for Bean's queued or running leg (#1513).
+    .filter((t) => !ackedRef.current.has(t.key) && t.key !== beanTurnRef.current?.id && !reservedRef.current.has(t.key));
   const ackKeys = (keys: Iterable<string>): void => { for (const k of keys) ackedRef.current.add(k); };
   // The owner's DM exchanges (#1000): pulled from the log past this cursor (the host keeps it beside
   // the thread; each save stores it). One pull at a time; one asked for meanwhile runs after it.
@@ -723,7 +730,7 @@ export function ChatSession({
   // Text handed back to the composer (a rejected Continue live); a fresh object per hand-back.
   const [refill, setRefill] = useState<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
   // Merges multiple hand-backs in the same render tick before ChatPanel consumes `refill`.
-  const pendingRefillRef = useRef<{ text: string; quote?: ChatQuote } | undefined>(undefined);
+  const pendingRefillRef = useRef<{ text: string; images?: ImageAttachment[]; quote?: ChatQuote } | undefined>(undefined);
   useEffect(() => { pendingRefillRef.current = undefined; }, [refill]);
   const livesRef = useRef<LivePool>({});
   const setLive = (agent: LiveCli, l: LiveState | undefined): void => {
@@ -754,10 +761,33 @@ export function ChatSession({
   // shared reads it — Bean's history, the Home log, handoffs, deltas, the Discord carry, the saved
   // thread — and a refusal takes the row out and puts the draft back (handBack).
   const unacceptedRef = useRef(new Map<string, { text?: string; quote?: ChatQuote; delivered?: true }>());
-  const unconfirmed = (): Set<string> => new Set(unacceptedRef.current.keys());
+  // Multi-`@` rows (#1512), by row id: one delivery per agent (fan-out.ts). Session-scoped — a reload
+  // restores the row as saved, with only the agents that accepted it. `typed` = the draft it came from.
+  // `project` = where it was sent (chat terms): a Retry goes there or not at all.
+  // `bean` = Bean is a recipient too (#1513): the row stays Bean's turn whatever the agents do. `own` = the
+  // user's own words (whose image labels expand); `display` = a /skill's label.
+  // `staged` = the image labels made for this send (every recipient may read them; any other label only
+  // its own agent). `images`/`pdf` = the draft's attachments, back with it if every agent refuses.
+  type Fan = {
+    agents: LiveCli[]; bean: boolean; ask: string; own: string; display?: string; typed: string; quote?: ChatQuote; project: string;
+    staged: number[]; images?: ImageAttachment[]; pdf?: PinnedPdf; legs: Map<LiveCli, DeliveryState>;
+  };
+  const fansRef = useRef(new Map<string, Fan>());
+  // Shared rows Bean's leg will send as its own turn (#1513), from enqueue/dispatch until that turn
+  // settles or its queue entry is given up: no Home delta or save logs them as a plain turn first.
+  const reservedRef = useRef(new Set<string>());
+  // Fan-out rows already handed back to the composer: a draft comes back once, however many legs fail.
+  const refilledRef = useRef(new Set<string>());
+  const unconfirmed = (): Set<string> => new Set([
+    ...unacceptedRef.current.keys(),
+    ...[...fansRef.current].flatMap(([id, f]) => (f.bean || [...f.legs.values()].some((l) => l.phase === "accepted") ? [] : [id])),
+  ]);
   const shared = (): ChatItem[] => {
     const out = unacceptedRef.current;
-    return out.size ? itemsRef.current.filter((it) => !out.has(it.id)) : itemsRef.current;
+    const fans = fansRef.current;
+    const kept = out.size ? itemsRef.current.filter((it) => !out.has(it.id)) : itemsRef.current;
+    // A fan-out row shows only the agents that accepted it — none yet, not at all.
+    return fans.size ? kept.flatMap((it) => projectFan(it, fans.get(it.id)?.legs)) : kept;
   };
   // A project path as the chat's project state holds it: a configured one, else "" (scratch).
   const chatProject = (p: string): string => (projects.some((x) => x.path === p) ? p : "");
@@ -790,6 +820,11 @@ export function ChatSession({
   const typedQueueRef = useRef<QueuedTyped[]>([]);
   const [typedQueue, setTypedQueueState] = useState<QueuedTyped[]>([]);
   const setTypedQueue = (q: QueuedTyped[]): void => { typedQueueRef.current = q; setTypedQueueState(q); };
+  // A close drops what's queued: a shared row's Bean leg lets go of its reservation, so the last save logs the row.
+  const dropQueue = (): void => {
+    for (const m of typedQueueRef.current) if (m.coRecipients) reservedRef.current.delete(m.id);
+    setTypedQueue([]);
+  };
   // Whether the last settled Bean turn succeeded: a failure, Stop or unreachable core sends nothing queued.
   const lastTurnOkRef = useRef(true);
   const pendingDelegateStartsRef = useRef(new Map<string, Promise<string>>());
@@ -827,7 +862,7 @@ export function ChatSession({
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
-  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string) => Promise<void>>(async () => {});
+  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow) => Promise<void>>(async () => {});
 
   const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? null, logRef.current ? mainCursorRef.current : null]);
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
@@ -1157,10 +1192,14 @@ export function ChatSession({
   const sendMessage = async (
     text: string, display?: string, queueIfBusy = false, images?: ImageAttachment[], source: TurnSource = "typed",
     settledTask?: string, quote?: ChatQuote, id?: string,
+    /** Bean's leg of a mixed fan-out (#1513): `id` is that shared row — no second user bubble. */
+    sharedRow?: SharedRow,
   ): Promise<void> => {
     const message = text.trim();
-    if (!message || continuedTo(itemsRef.current)) return; // read-only: no turn, so no new cards
+    const release = (): void => { if (sharedRow && id) reservedRef.current.delete(id); };
+    if (!message || continuedTo(itemsRef.current)) { release(); return; } // read-only: no turn, so no new cards
     if (busyRef.current) {
+      if (sharedRow && id) { strandBeanLeg(id); return; } // never dropped silently: its row says so
       // A delegate outcome queued behind the user's own turn still reports (Bean sees every outcome,
       // #1131) but can't follow up: the user's turn ended the chain (#1132; the host refuses it too).
       const follow = settledTask !== undefined && !beanTurnRef.current?.user ? { settledTask } : {};
@@ -1175,17 +1214,26 @@ export function ChatSession({
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
     // One still staged waits for the user's own message: an outcome turn isn't drawn, so its chip would be lost.
-    const doc = source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
+    // A shared row's own PDF (#1513) is this turn's first attachment, even if another was pinned since.
+    const own = sharedRow?.pdf;
+    const doc = own ? { ...own, sent: false } : source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
     const attaching = doc !== undefined && !doc.sent;
-    if (attaching) setPdf({ ...doc, sent: true });
+    if (attaching && (!own || pdfRef.current?.data === own.data)) setPdf({ ...doc, sent: true });
     // The divider rule (#977) over what's already here: a gap means Bean gets the core's marker line.
     const at = new Date().toISOString();
-    const gap = resumesAfterGap(itemsRef.current, at);
-    setItems((prev) => [...prev, {
-      kind: "user", id: turnId, text: message, display, source, at, ...(quote ? { quote } : {}),
-      images: images?.map((i) => `data:${i.mimeType};base64,${i.data}`),
-      ...(attaching ? { pdf: { name: doc.filename, size: doc.size } } : {}),
-    }, { kind: "working", id: workingId, text: attaching ? `Reading ${doc.filename}…` : "Spinning up" }]);
+    // A shared row is already in the transcript: the gap is measured from what came before it.
+    const gap = resumesAfterGap(sharedRow ? itemsRef.current.filter((it) => it.id !== turnId) : itemsRef.current, at);
+    const working: ChatItem = { kind: "working", id: workingId, text: attaching ? `Reading ${doc.filename}…` : "Spinning up" };
+    const pdfChip = attaching ? { pdf: { name: doc.filename, size: doc.size } } : {};
+    if (sharedRow) {
+      setItems((prev) => [...prev.map((it) => (it.id === turnId && it.kind === "user" ? { ...it, beanQueued: undefined, ...pdfChip } : it)), working]);
+    } else {
+      setItems((prev) => [...prev, {
+        kind: "user", id: turnId, text: message, display, source, at, ...(quote ? { quote } : {}),
+        images: images?.map((i) => `data:${i.mimeType};base64,${i.data}`),
+        ...pdfChip,
+      }, working]);
+    }
     // A turn that sent the PDF and failed unpins it, so the next turn isn't sunk by the same file.
     const unpinFailed = (): void => { if (doc && pdfRef.current?.data === doc.data) setPdf(undefined); };
 
@@ -1202,7 +1250,9 @@ export function ChatSession({
     const delta = pending && quote && quoted
       ? [...pending, { key: `${turnId}:quote`, role: "user" as const, content: quoted.content, display: mirrorQuote(quote) }]
       : pending;
-    const built = delta ? { summary: undefined, turns: [], owners: [] } : modelHistory(shared());
+    // A shared row is its own turn's message, never another turn's history — this one's or one still queued (#1513).
+    const reserved = reservedRef.current;
+    const built = delta ? { summary: undefined, turns: [], owners: [] } : modelHistory(reserved.size ? shared().filter((it) => !reserved.has(it.id)) : shared());
     const { summary, owners } = built;
     const history = quoted && !delta ? [...built.turns, quoted] : built.turns;
     if (quoted && !delta) owners.push(turnId);
@@ -1210,7 +1260,7 @@ export function ChatSession({
 
     try {
       const documents = doc ? [{ data: doc.data, filename: doc.filename }] : undefined;
-      const res = await window.bean.chat({ history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}) }, mountId);
+      const res = await window.bean.chat({ history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}) }, mountId);
       // The host appended the delta, this turn and its reply.
       if (delta) ackKeys([...delta.map((x) => x.key), turnId, replyId]);
       if (res.model) setModel(res.model);
@@ -1313,6 +1363,7 @@ export function ChatSession({
       setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` })]);
       setStatus("error");
     } finally {
+      release();
       // A queued turn keeps the chat busy until the effect below hands it off, so nothing sent
       // meanwhile overtakes it.
       if (queuedSendsRef.current.length === 0 && !(lastTurnOkRef.current && typedQueueRef.current.some((m) => !m.unsent))) {
@@ -1344,7 +1395,8 @@ export function ChatSession({
     if (next) { void sendRef.current(next.text, next.display, true, undefined, next.source, next.settledTask); return; }
     setTypedQueue(typedQueueRef.current.filter((m) => m !== typed));
     // Its bubble's id carries on as the turn's, so a Reply made to the queued bubble still finds it.
-    void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote, typed!.id);
+    void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote, typed!.id,
+      ...(typed!.coRecipients ? [{ coRecipients: typed!.coRecipients, ...(typed!.pdf ? { pdf: typed!.pdf } : {}) }] : []));
   }, [turnsSettled]);
 
   // Queued messages back to the composer, above any newer draft (the refill). One whose images or
@@ -1358,8 +1410,11 @@ export function ChatSession({
     let quoteFree = empty || quoteRef.current === undefined;
     const back: QueuedTyped[] = [];
     const kept: QueuedTyped[] = [];
+    const stranded: QueuedTyped[] = [];
     for (const m of queued) {
       if (unsentOnly && !m.unsent) { kept.push(m); continue; }
+      // Bean's leg of a shared row (#1513): its siblings have it, so it stays put with Bean's recovery.
+      if (m.coRecipients) { stranded.push(m); continue; }
       const n = m.images?.length ?? 0;
       if (n > room || (m.quote && !quoteFree)) { kept.push({ ...m, unsent: true }); continue; }
       room -= n;
@@ -1367,12 +1422,20 @@ export function ChatSession({
       back.push(m);
     }
     setTypedQueue(kept);
+    for (const m of stranded) strandBeanLeg(m.id);
     if (back.length === 0) return;
     const images = back.flatMap((m) => m.images ?? []);
     const quote = back.find((m) => m.quote)?.quote;
     setRefill({ text: back.map((m) => m.text).join("\n\n"), ...(images.length ? { images } : {}), ...(quote ? { quote } : {}) });
   };
 
+  // Bean's leg of a shared row that won't run now (the turn before it failed or stopped, #1513): the
+  // bubble stops waiting and an inline Try again retries only Bean on that row — never the composer.
+  const strandBeanLeg = (rowId: string): void => {
+    reservedRef.current.delete(rowId);
+    setItems((prev) => [...prev.map((it) => (it.id === rowId && it.kind === "user" ? { ...it, beanQueued: undefined } : it)),
+      { kind: "status", id: newId(), tone: "error", text: `${beanNameRef.current} didn't answer this — the turn before it didn't finish.`, retry: { turn: rowId } }]);
+  };
   const addStatus = (text: string, tone: "info" | "done" | "error", details?: string[], id = newId()): void => {
     setItems((prev) => [...prev, { kind: "status", id, text, tone, ...(details?.length ? { details } : {}) }]);
   };
@@ -1404,7 +1467,9 @@ export function ChatSession({
   const endAll = (next?: string): void => {
     const list = openLives();
     const keys = new Set(list.map((l) => l.key));
-    handBackRows(list.flatMap((l) => l.rows));
+    // A fan-out row rides on several sessions: each id once.
+    handBackRows([...new Set(list.flatMap((l) => l.rows))]);
+    for (const l of list) refuseLegs(l, "you ended its session");
     if (keys.size) clearPending((_it, _agent, key) => keys.has(key));
     for (const l of list) endSession(l.agent, next, false);
   };
@@ -1508,14 +1573,26 @@ export function ChatSession({
     const l0 = livesRef.current[agent];
     const session = l0 && cliSession(l0);
     const cursor = cursorOf(itemsRef.current, agent, session);
-    const d = agentDelta(itemsRef.current, agent, cursor, new Set([...inFlight(agent), ...unconfirmed()]));
+    // The row being sent never rides in its own catch-up (a Retried fan-out row no longer names this agent).
+    const d = agentDelta(itemsRef.current, agent, cursor, new Set([...inFlight(agent), ...unconfirmed(), rowId]));
+    // A fan-out leg (#1512): this try's answer only counts while it is still the leg's attempt.
+    const attempt = fansRef.current.get(rowId)?.legs.get(agent)?.attempt;
     // No cursor of its own though it has one somewhere (a reopened session, or turns completed here and
     // their reply was trimmed): it doesn't know where it left off — a recap.
     const recap = d.lost || (cursor === undefined && (l0?.resumedFrom !== undefined || (l0?.turns ?? 0) > 0));
     const batch = { ids: d.ids, consumed: false };
     batches(agent).push(batch);
+    let lost = false;
     const res = await window.bean.liveSend(sessionId, text, mountId, ...(d.items.length ? [d.items] : []))
-      .catch(() => ({ error: "Couldn't reach the agent session." }));
+      .catch(() => { lost = true; return { error: "Couldn't reach the agent session." }; });
+    if ("error" in res && attempt !== undefined) {
+      // A lost answer may still have landed: said so, never retried or handed back (its batch stays for a pickup).
+      if (lost) { settleFan(rowId, agent, attempt, "unknown", res.error); return; }
+      const list = batches(agent);
+      if (list.includes(batch)) list.splice(list.indexOf(batch), 1);
+      settleFan(rowId, agent, attempt, "refused", res.error);
+      return;
+    }
     if ("error" in res) {
       const list = batches(agent);
       if (list.includes(batch)) list.splice(list.indexOf(batch), 1);
@@ -1527,7 +1604,11 @@ export function ChatSession({
     }
     // Accepted once liveSend succeeds — or, for an unconfirmed reopen, mark delivered so `session` accepts only these.
     const now = livesRef.current[agent];
-    if (!now?.continuing || now.receipt) unacceptedRef.current.delete(rowId);
+    if (attempt !== undefined) {
+      settleFan(rowId, agent, attempt, !now?.continuing || now.receipt ? "accepted" : "delivered");
+      // Another attempt's answer (a Retry replaced it): nothing of it reaches the transcript.
+      if (fansRef.current.get(rowId)?.legs.get(agent)?.attempt !== attempt || now?.sessionId !== sessionId) return;
+    } else if (!now?.continuing || now.receipt) unacceptedRef.current.delete(rowId);
     else {
       const entry = unacceptedRef.current.get(rowId);
       if (entry) entry.delivered = true;
@@ -1554,10 +1635,14 @@ export function ChatSession({
   // `typed` = the text is the user's own composer text; a hand-off offer's instruction is Bean's
   // wording, so its row is `skill` (never citable for memory). `refill` = what goes back to the
   // composer if the host refuses the start (LIVE_CAP_REACHED, a pinned project): the draft is kept.
-  const startSession = async (agent: LiveCli, text: string, display?: string, persist = false, typed = false, quote?: ChatQuote, refill?: string): Promise<void> => {
-    const { model, effort } = resolveAgentSelection(runModels, agent, agentModelRef.current, agentEffortRef.current, picksRef.current[agent]?.efforts);
+  // `fanRow` = a fan-out row already in the transcript (#1512): this start is its leg for `agent`.
+  const startSession = async (agent: LiveCli, text: string, display?: string, persist = false, typed = false, quote?: ChatQuote, refill?: string, fanRow?: string): Promise<void> => {
+    // The chip's model is the addressee's: an agent a fan-out reaches starts on its own remembered picks.
+    const own = agent === modeRef.current;
+    const { model, effort } = resolveAgentSelection(runModels, agent, own ? agentModelRef.current : picksRef.current[agent]?.model,
+      own ? agentEffortRef.current : undefined, picksRef.current[agent]?.efforts);
     // The ask carries the image paths (and a quote); the transcript and the run-log label stay label-only.
-    const ask = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
+    const ask = agentText(agent, text, quote, fanRow);
     const label = display ?? (ask !== text ? text.slice(0, LABEL_LIMIT) : undefined);
     const l: LiveState = {
       // A sibling's open session pins the project (#1452): its own, never the chip's later picks.
@@ -1566,13 +1651,17 @@ export function ChatSession({
       turns: 0, busy: true, queued: [], rows: [],
     };
     setLive(agent, l);
-    const history = liveHandoff(shared());
+    // A fan-out leg's own row is its ask, not history (a Retry's row is already shared by its siblings).
+    const history = liveHandoff(fanRow ? shared().filter((it) => it.id !== fanRow) : shared());
     // The opening handoff hands over the whole chat: its first completed turn moves the cursor past it.
     inflightRef.current.set(agent, [{ ids: agentDelta(shared(), agent, undefined, new Set()).ids, consumed: false }]);
-    const userId = newId();
+    const userId = fanRow ?? newId();
     l.rows.push(userId);
-    unacceptedRef.current.set(userId, refill !== undefined ? { text: refill, ...(quote ? { quote } : {}) } : {});
-    setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: { [agent]: l.key }, to: agent, at: new Date().toISOString() }]);
+    const attempt = fanRow ? attachLeg(fanRow, agent, l, l.key) : undefined;
+    if (!fanRow) {
+      unacceptedRef.current.set(userId, refill !== undefined ? { text: refill, ...(quote ? { quote } : {}) } : {});
+      setItems((prev) => [...prev, { kind: "user", id: userId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: typed ? "live" : "skill", pending: { [agent]: l.key }, to: agent, at: new Date().toISOString() }]);
+    }
     const res: LiveStartResult = await window.bean.liveStart(
       // requestId = this start's key: a remote shell that loses the reply in a reconnect pairs the start by it.
       { agent, projectPath: l.projectPath, ask, history, requestId: l.key, ...(label ? { label } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
@@ -1582,15 +1671,16 @@ export function ChatSession({
     if ("error" in res) {
       // Nothing was sent: its messages go back to the composer rather than sit in the transcript. A
       // crash during startup already reported itself through the ended event.
-      handBack(l);
+      handBack(l, res.error);
       if (livesRef.current[agent]?.key === l.key) {
         setLive(agent, undefined);
         inflightRef.current.delete(agent);
-        addStatus(res.error, "error");
+        if (!fanRow) addStatus(res.error, "error"); // a fan-out leg's refusal row says it
       }
       return;
     }
     unacceptedRef.current.delete(userId);
+    if (fanRow && attempt) settleFan(fanRow, agent, attempt, "accepted");
     knownSessionsRef.current.add(res.sessionId);
     // Admitted: only now is this the chat's destination (a refused start leaves it as it was).
     if (projectStateRef.current.status === "unset") establishProject(l.projectPath);
@@ -1639,7 +1729,7 @@ export function ChatSession({
     if (cur?.key !== l.key) { window.bean.liveStop(res.sessionId, mountId); return true; } // ended while starting
     // Lazy: nothing has spawned yet, so a session from another project is stopped before it runs anything.
     const ran = res.scratch ? "" : projects.some((x) => x.path === res.projectPath) ? res.projectPath : undefined;
-    const fits = ran !== undefined && (expect === undefined || ran === expect);
+    const fits = res.agent === agent && ran !== undefined && (expect === undefined || ran === expect);
     if (!fits) {
       window.bean.liveStop(res.sessionId, mountId);
       setLive(agent, undefined);
@@ -1647,7 +1737,9 @@ export function ChatSession({
       const where = ran === undefined
         ? `${res.projectPath}, which isn't a configured project`
         : `${projectLabel(ran)}, not in this chat's ${projectLabel(expect!)}`;
-      addStatus(`${AGENT_NAMES[agent]}'s last session ran in ${where}. ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
+      // The host reopened another CLI's run than asked (#1512 checks both): never sent to.
+      const what = res.agent !== agent ? `That session isn't ${AGENT_NAMES[agent]}'s.` : `${AGENT_NAMES[agent]}'s last session ran in ${where}.`;
+      addStatus(`${what} ${typed() ? freshStart(agent) : `@${agent} starts a fresh one.`}`, "error");
       handBack(l);
       return false;
     }
@@ -1677,18 +1769,209 @@ export function ChatSession({
     setItems((prev) => prev.filter((it) => !gone.has(it.id)));
     const texts = back.flatMap((b) => (b.text !== undefined ? [b.text] : []));
     const quote = back.find((b) => b.quote)?.quote;
-    if (!texts.length) return;
+    if (texts.length) refillComposer(texts.join("\n\n"), quote);
+  };
+  // Drafts handed back in the same tick merge before ChatPanel consumes `refill`.
+  const refillComposer = (text: string, quote?: ChatQuote, images?: ImageAttachment[]): void => {
     const prior = pendingRefillRef.current;
-    const text = prior ? `${prior.text}\n\n${texts.join("\n\n")}` : texts.join("\n\n");
     const mergedQuote = prior?.quote ?? quote;
-    const merged = { text, ...(mergedQuote ? { quote: mergedQuote } : {}) };
+    const mergedImages = [...(prior?.images ?? []), ...(images ?? [])];
+    const merged = { text: prior ? `${prior.text}\n\n${text}` : text, ...(mergedImages.length ? { images: mergedImages } : {}), ...(mergedQuote ? { quote: mergedQuote } : {}) };
     pendingRefillRef.current = merged;
     setRefill(merged);
   };
   // A session going away: its unaccepted messages come back, the rest stop waiting.
-  const handBack = (l: LiveState): void => {
+  const handBack = (l: LiveState, reason = "its session ended"): void => {
     handBackRows(l.rows);
+    refuseLegs(l, reason);
     clearPending((_it, agent, key) => agent === l.agent && key === l.key);
+  };
+
+  // --- Multi-`@` fan-out (#1512). A leg attaches to a session (its key and, for a fresh start, the
+  // start's requestId), then settles: accepted on admission (fresh start), on the send's ack (open
+  // session) or on ack + receipt in either order (a reopen); refused when the host says no or its
+  // session goes first; unknown when the answer was lost.
+  const attachLeg = (rowId: string, agent: LiveCli, l: LiveState, requestId?: string): string | undefined => {
+    const leg = fansRef.current.get(rowId)?.legs.get(agent);
+    if (!leg) return undefined;
+    leg.sessionKey = l.key;
+    if (requestId) leg.requestId = requestId;
+    const stamp = l.receipt ? { session: l.receipt.sessionId, project: l.projectPath } : undefined;
+    setItems((prev) => prev.map((it) => {
+      if (it.id !== rowId || it.kind !== "user") return it;
+      const waiting: UserItem = { ...it, pending: { ...it.pending, [agent]: l.key } };
+      return stamp ? stampLive(waiting, agent, stamp) : waiting;
+    }));
+    return leg.attempt;
+  };
+  // Legs riding on `l` that it never accepted: refused, `reason` said on their row.
+  const refuseLegs = (l: LiveState, reason: string): void => {
+    for (const id of new Set(l.rows)) {
+      const leg = fansRef.current.get(id)?.legs.get(l.agent);
+      if (leg?.sessionKey === l.key && (leg.phase === "awaiting" || leg.phase === "delivered")) settleFan(id, l.agent, leg.attempt, "refused", reason);
+    }
+  };
+  const settleFan = (rowId: string, agent: LiveCli, attempt: string, phase: DeliveryPhase, reason?: string): void => {
+    const fan = fansRef.current.get(rowId);
+    const legs = fan && settleLeg(fan.legs, agent, attempt, phase, reason);
+    if (!fan || !legs) return; // another attempt's answer, or already settled
+    fan.legs = legs;
+    if (phase === "delivered") return;
+    flushRef.current = true; // the save holds the row's final addressing
+    if (phase === "accepted") {
+      // A Retry's agent rejoins the row's recipients once it has it.
+      const l = livesRef.current[agent];
+      const stamp = l?.receipt ? { session: l.receipt.sessionId, project: l.projectPath } : undefined;
+      setItems((prev) => prev.map((it) => (it.id !== rowId || it.kind !== "user" || userTargets(it).includes(agent) ? it
+        : withTargets(it, [...userTargets(it).filter((a) => fan.bean || isLiveAgent(a)), agent], { agent, ...(stamp ? { stamp } : {}) }))));
+      return;
+    }
+    const name = AGENT_NAMES[agent];
+    const unPend = (it: ChatItem): ChatItem => (it.kind === "user" && it.id === rowId ? withoutPending(it, agent) : it);
+    if (phase === "unknown") {
+      setItems((prev) => [...prev.map(unPend), { kind: "status", id: newId(), tone: "error",
+        text: `Delivery unknown — ${name} may not have this message (${(reason ?? "no answer").replace(/\.$/, "")}). Check its reply before sending it again.` }]);
+      return;
+    }
+    const why = reason ?? "no details";
+    if (allRefused(legs) && !fan.bean) {
+      // Nobody got it: the row leaves the transcript and the draft comes back — once. (Bean's own turn
+      // keeps a mixed row, #1513: only the agents' Retry rows.)
+      const status: ChatItem = { kind: "status", id: newId(), tone: "error", text: refusalText(agent, why) };
+      itemsRef.current = itemsRef.current.filter((it) => it.id !== rowId);
+      setItems((prev) => [...prev.flatMap((it): ChatItem[] => it.id === rowId ? []
+        : it.kind === "status" && it.deliveryRetry?.rowId === rowId ? [{ ...it, deliveryRetry: undefined }] : [it]), status]);
+      if (!refilledRef.current.has(rowId)) {
+        refilledRef.current.add(rowId);
+        refillComposer(fan.typed, fan.quote, fan.images);
+        // Its PDF comes back pinned unless another took its place meanwhile.
+        if (fan.pdf && !pdfRef.current) setPdf({ ...fan.pdf, sent: false });
+      }
+      return;
+    }
+    // Siblings keep it: this agent leaves its recipients, with a Retry for the rest of this session
+    // (its warning about sibling replies is derived live, ChatPanel's retryWarning).
+    setItems((prev) => [...prev.map((it) => {
+      if (it.id !== rowId || it.kind !== "user") return it;
+      const left = withoutPending(it, agent);
+      const to = userTargets(left).filter((a) => a !== agent && (fan.bean || isLiveAgent(a)));
+      return to.length && to.length < userTargets(left).length ? withTargets(left, to) : left;
+    }), { kind: "status", id: newId(), tone: "error", text: refusalText(agent, why), deliveryRetry: { rowId, agent } }]);
+  };
+  // One leg out: the original ask (with who else has it) to `agent`, over its open session, a reopen
+  // or a fresh start — sendToAgent's own routing.
+  const launchLeg = (rowId: string, agent: LiveCli): void => {
+    const fan = fansRef.current.get(rowId);
+    if (fan) sendToAgent(agent, fanFrame(fan.ask, agent, fan.bean ? ["bean", ...fan.agents] : fan.agents), fan.display, fan.typed, fan.quote, rowId);
+  };
+  // The project a launch from this chat goes to now (an open session's pin, else the chosen one).
+  const launchProject = (): string => openLives()[0]?.projectPath ?? projectPathOf(projectStateRef.current);
+  // What an agent gets for `text`: the quote ahead of it, then image paths — a fan-out leg only its own
+  // words' labels attached for the row's recipients (#1513), anything else every mapped label.
+  const agentText = (agent: LiveCli, text: string, quote?: ChatQuote, fanRow?: string): string => {
+    const quoted = quote ? agentQuoted(quote, text) : text;
+    const fan = fanRow ? fansRef.current.get(fanRow) : undefined;
+    return fan ? legText(quoted, fan.own, imageLabelsRef.current, agent, fan.staged) : withImagePaths(quoted, imageLabelsRef.current);
+  };
+  // A multi-`@` send, pre-flighted (#1512, #1513): one shared row; each live agent sent it at once and,
+  // with `@bean`, Bean's own turn on that same row (queued behind a running one). A `/skill` is composed
+  // once; Bean's image chips are staged once (Bean keeps the bytes, the agents get labels); a pending
+  // PDF goes to Bean as the file and to the agents as its path (a skill's, as part of its parameter).
+  // Everything is prepared and measured before anything goes: a failed staging or a too-long final text
+  // holds the send, so the composer keeps the draft.
+  const fanOut = async (to: AgentId[], ask: string, typed: string, quote?: ChatQuote, images?: ImageAttachment[]): Promise<SendVerdict> => {
+    const agents = to.filter(isLiveAgent);
+    const bean = to.includes("bean");
+    const slash = resolveSlash(ask, agents[0]!, { skills });
+    const skill = slash?.kind === "skill" ? skills.find((x) => x.name === slash.name) : undefined;
+    const rest = slash?.kind === "skill" ? slash.rest : ask;
+    const text = skill ? composePrompt(skill, rest) : ask;
+    const display = skill ? `▶ ${skill.name}${rest ? ` — ${rest}` : ""}` : undefined;
+    const held = (hint: string): SendVerdict => ({ kind: "held", reason: "blocked", hint });
+    let own = rest;
+    const staged: number[] = [];
+    if (images?.length && !skill) {
+      let paths: string[];
+      try {
+        paths = await Promise.all(images.map(stageImage));
+      } catch {
+        return held(`Couldn't attach the image${images.length === 1 ? "" : "s"} for ${agents.map((a) => AGENT_NAMES[a]).join(", ")} — nothing was sent.`);
+      }
+      paths.forEach((path, i) => {
+        const img = images[i]!;
+        const label = labelImage(path, own, agents[0]!, `data:${img.mimeType};base64,${img.data}`);
+        staged.push(Number(/\d+/.exec(label)![0]));
+        own = insertDroppedPath(own, label, own.length, own.length).value;
+      });
+      own = own.trimEnd();
+    }
+    // Still this chat's to send: it may have been continued or saved away while the images staged.
+    if (continuedTo(itemsRef.current) || evictingRef.current) return held("This chat changed while the images were attached — nothing was sent.");
+    const doc = pdfRef.current;
+    const pending = doc && !doc.sent ? doc : undefined;
+    const withPath = pending?.path ? `${pending.path} ${own}` : own;
+    const legAsk = skill ? composePrompt(skill, withPath) : withPath;
+    // Measured as each agent will get it, after staging, the quote and the framing.
+    const long = agents.map((a) => {
+      const framed = fanFrame(legAsk, a, to);
+      return legText(quote ? agentQuoted(quote, framed) : framed, own, imageLabelsRef.current, a, staged).length;
+    }).find((n) => n > ASK_LIMIT);
+    if (long) return held(`That message is too long to send (${long} of ${ASK_LIMIT} characters).`);
+    startThread(typed);
+    // Agents only: the PDF leaves Bean (its path, said once). With Bean it is Bean's now: pinned as sent, so
+    // a later send can't take it while Bean's leg waits — and that leg carries this file as its own.
+    if (!bean) takePendingPdf();
+    else if (pending) setPdf({ ...pending, sent: true });
+    const rowId = newId();
+    if (bean) reservedRef.current.add(rowId); // before any leg's acceptance or a save can publish it
+    const queued = bean && busyRef.current;
+    fansRef.current.set(rowId, {
+      agents, bean, ask: legAsk, own, ...(display ? { display } : {}), typed, ...(quote ? { quote } : {}), project: launchProject(),
+      staged, ...(images?.length ? { images } : {}), ...(pending && !bean ? { pdf: pending } : {}),
+      legs: new Map(agents.map((a) => [a, { attempt: newId(), phase: "awaiting" as const }])),
+    });
+    const row: ChatItem = {
+      kind: "user", id: rowId, text: bean ? text : legAsk, ...(display ? { display } : {}), ...(quote ? { quote } : {}),
+      source: skill ? "skill" : "typed", targets: to, at: new Date().toISOString(),
+      ...(bean && images?.length && !skill ? { images: images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
+      ...(bean && pending ? { pdf: { name: pending.filename, size: pending.size } } : {}),
+      ...(queued ? { beanQueued: true as const } : {}),
+    };
+    itemsRef.current = [...itemsRef.current, row];
+    setItems((prev) => [...prev, row]);
+    for (const a of agents) launchLeg(rowId, a);
+    if (!bean) return SENT;
+    const beanImages = images?.length && !skill ? images : undefined;
+    if (queued) {
+      setTypedQueue([...typedQueueRef.current, { id: rowId, text, ...(beanImages ? { images: beanImages } : {}), ...(quote ? { quote } : {}), coRecipients: agents, ...(pending ? { pdf: pending } : {}) }]);
+    } else {
+      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents, ...(pending ? { pdf: pending } : {}) });
+    }
+    return SENT;
+  };
+  // A refused leg's Retry: rechecked like a send (enabled, not stopping, a destination), then the
+  // original ask goes to that agent only, as a new attempt.
+  const retryDelivery = (statusId: string): void => {
+    const row = itemsRef.current.find((it) => it.id === statusId);
+    const target = row?.kind === "status" ? row.deliveryRetry : undefined;
+    const fan = target && fansRef.current.get(target.rowId);
+    if (!target || !fan || fan.legs.get(target.agent)?.phase !== "refused" || !itemsRef.current.some((it) => it.id === target.rowId)) return;
+    const { agent, rowId } = target;
+    const name = AGENT_NAMES[agent];
+    if (continuedTo(itemsRef.current)) return; // read-only: it lives in Discord now
+    const gate = projectGate({
+      liveTargets: [agent], openCount: openLives().length, reusingExistingOnly: livesRef.current[agent] !== undefined,
+      state: projectStateRef.current, projectsStatus: projectsStatusRef.current, projects, explicitScratchOverride: scratchOverrideRef.current,
+    });
+    const blocked = !clis.includes(agent) ? `${name} isn't installed or is turned off in Settings.`
+      : !livesRef.current[agent] && resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current)?.exiting ? `${name} is still stopping — Retry in a moment.`
+      : gate !== "ready" ? `Pick a project for ${name} first (send it a message), then Retry.`
+      : launchProject() !== fan.project ? `This chat is in ${projectLabel(launchProject())} now, not ${projectLabel(fan.project)} where that was sent — send it to ${name} again instead.`
+      : undefined;
+    if (blocked) { addStatus(blocked, "error"); return; }
+    fan.legs = new Map(fan.legs).set(agent, { attempt: newId(), phase: "awaiting" });
+    setItems((prev) => prev.map((it) => (it.id === statusId && it.kind === "status" ? { ...it, deliveryRetry: undefined } : it)));
+    launchLeg(rowId, agent);
   };
 
   // Typed composer text in agent mode (or a `/skill` composed from it: `display` is its label,
@@ -1696,7 +1979,14 @@ export function ChatSession({
   // an agent — loopbacks, Bean-mode skill prompts and Save to notes call sendMessage directly, so
   // they always stay Bean turns. No open session of that CLI: its latest ended one resumes (#1452),
   // else a fresh one starts with the chat handed over.
-  const sendToAgent = (agent: LiveCli, text: string, display?: string, typed = text, quote?: ChatQuote): void => {
+  // `fanRow` = a fan-out row's leg (#1512): it rides that row, and a refusal is the leg's, not a refill.
+  const sendToAgent = (agent: LiveCli, text: string, display?: string, typed = text, quote?: ChatQuote, fanRow?: string): void => {
+    const refuse = (msg: string, tone: "info" | "error"): void => {
+      const attempt = fanRow ? fansRef.current.get(fanRow)?.legs.get(agent)?.attempt : undefined;
+      if (fanRow) { if (attempt) settleFan(fanRow, agent, attempt, "refused", msg); return; }
+      addStatus(msg, tone);
+      setRefill({ text: typed, ...(quote ? { quote } : {}) });
+    };
     if (!livesRef.current[agent]) {
       const found = resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current);
       // Its last session ran in another project than the chat is on now: a fresh one here, said so.
@@ -1704,36 +1994,37 @@ export function ChatSession({
       // A session recorded in a project that's no longer configured never matches scratch ("").
       if (found?.project && !chatProject(found.project) && here === "") {
         rejectedReceiptsRef.current.add(found.sessionId);
-        addStatus(`${AGENT_NAMES[agent]}'s last session ran in ${found.project}, which isn't configured anymore. ${freshStart(agent)}`, "error");
-        setRefill({ text: typed, ...(quote ? { quote } : {}) });
+        refuse(`${AGENT_NAMES[agent]}'s last session ran in ${found.project}, which isn't configured anymore. ${freshStart(agent)}`, "error");
         return;
       }
       if (found?.project !== undefined && found.project !== here) {
         addStatus(`${AGENT_NAMES[agent]}'s last session here ran in ${projectLabel(found.project)} — starting a fresh one in ${projectLabel(here)}.`, "info");
-        void startSession(agent, text, display, true, true, quote, typed);
+        void startSession(agent, text, display, true, true, quote, typed, fanRow);
         return;
       }
       if (found?.exiting) {
-        addStatus(`${AGENT_NAMES[agent]} is still stopping — send that again in a moment.`, "info");
-        setRefill({ text: typed, ...(quote ? { quote } : {}) });
+        refuse(`${AGENT_NAMES[agent]} is still stopping — send that again in a moment.`, "info");
         return;
       }
       // A session with no recorded project (an older chat's) can't be matched to this one: fresh, said so.
       if (found && found.project === undefined && here === "") {
         addStatus(`${AGENT_NAMES[agent]}'s earlier session here isn't tied to a project — starting a fresh one. Continue live on its row reopens it.`, "info");
-        void startSession(agent, text, display, true, true, quote, typed);
+        void startSession(agent, text, display, true, true, quote, typed, fanRow);
         return;
       }
-      if (!found) { void startSession(agent, text, display, true, true, quote, typed); return; }
+      if (!found) { void startSession(agent, text, display, true, true, quote, typed, fanRow); return; }
       void resumeSession(found.sessionId, agent, here, here);
     }
     const l = livesRef.current[agent]!;
-    const rowId = newId();
+    const rowId = fanRow ?? newId();
     l.rows.push(rowId);
-    unacceptedRef.current.set(rowId, { text: typed, ...(quote ? { quote } : {}) });
-    const live = l.receipt ? { live: { session: l.receipt.sessionId, project: l.projectPath } } : {};
-    setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: { [agent]: l.key }, to: agent, ...live, at: new Date().toISOString() }]);
-    const toAgent = withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
+    if (fanRow) attachLeg(fanRow, agent, l);
+    else {
+      unacceptedRef.current.set(rowId, { text: typed, ...(quote ? { quote } : {}) });
+      const live = l.receipt ? { live: { session: l.receipt.sessionId, project: l.projectPath } } : {};
+      setItems((prev) => [...prev, { kind: "user", id: rowId, text, ...(display ? { display } : {}), ...(quote ? { quote } : {}), source: "live", pending: { [agent]: l.key }, to: agent, ...live, at: new Date().toISOString() }]);
+    }
+    const toAgent = agentText(agent, text, quote, fanRow);
     if (l.sessionId) void deliver(l.sessionId, agent, toAgent, rowId);
     else l.queued.push({ text: toAgent, rowId });
   };
@@ -1741,12 +2032,59 @@ export function ChatSession({
   // Commands parse here only — replies, streamed agent text, loopbacks and skill prompts never
   // pass through this path.
   // `quote` rides with a plain send or a chat skill; commands that start no turn drop it.
-  const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict => {
+  // The first send of a chat names its thread (and counts as typed since the load).
+  const startThread = (raw: string): void => {
+    typedSinceLoadRef.current = true;
+    if (!threadRef.current && !unsavableRef.current) {
+      threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
+      onActive(threadRef.current.id);
+    }
+  };
+  const onComposerSend = (raw: string, images?: ImageAttachment[], quote?: ChatQuote): SendVerdict | Promise<SendVerdict> => {
     if (continuedTo(itemsRef.current)) return { kind: "held", reason: "blocked" }; // read-only: it lives in Discord now
+    if (evictingRef.current) return { kind: "held", reason: "blocked" }; // its final save is running (a live-only send gets past ChatPanel's busy)
     // The project gate (#1511): a send that would launch an agent waits for a seen destination. Same
     // routing the composer's destination strip shows; a bare `@agent` only switches.
     const route = routeOf(raw, modeRef.current);
-    const starting = route && !route.bare && isLiveAgent(route.to) && clis.includes(route.to) ? [route.to] : [];
+    // Several recipients (#1512): every one must be able to take it before any is sent — all or nothing.
+    if (route.to.length > 1) {
+      const live = route.to.filter(isLiveAgent);
+      const withBean = route.to.includes("bean");
+      // The /skill, resolved once for every target (#1513).
+      const slash = live.length ? resolveSlash(route.ask, live[0]!, { skills }) : undefined;
+      const skill = slash?.kind === "skill" ? skills.find((x) => x.name === slash.name) : undefined;
+      const doc = pdfRef.current;
+      const hint = fanBlocker({
+        to: route.to, bare: route.bare, enabled: clis, images: !!images?.length,
+        skill: slash?.kind === "skill" ? { kind: "skill", name: slash.name, ...(skill?.target ? { target: skill.target } : {}), ...(skill?.browser ? { browser: true } : {}) }
+          : slash?.kind === "ambiguous" ? { kind: "ambiguous", slug: slash.slug, names: slash.names }
+            : slash?.kind === "unknown" ? { kind: "unknown", slug: slash.slug } : undefined,
+        pdfNoPath: withBean && !!doc && !doc.sent && !doc.path,
+        exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
+        askFor: (a) => {
+          const own = slash?.kind === "skill" ? slash.rest : route.ask;
+          const framed = fanFrame(skill ? composePrompt(skill, own) : own, a, route.to);
+          return legText(quote ? agentQuoted(quote, framed) : framed, own, imageLabelsRef.current, a);
+        },
+      }) ?? (withBean && skill && busyRef.current ? `${beanNameRef.current} is answering — send that /skill once it's done.` : undefined);
+      if (hint) return { kind: "held", reason: "blocked", hint };
+    }
+    const one = route.mentioned && route.to.length === 1 ? route.to[0]! : undefined;
+    if (one !== undefined && one !== "bean" && !clis.includes(one)) {
+      addStatus(`${AGENT_NAMES[one]} isn't installed or is turned off in Settings.`, "error");
+      return { kind: "held", reason: "blocked" };
+    }
+    // One agent: the same stopping / length checks, before the addressee switches or a thread exists.
+    const single = route.to.length === 1 && !route.bare && isLiveAgent(route.to[0]) ? route.to[0] : undefined;
+    if (single) {
+      const hint = liveBlocker({
+        to: [single],
+        exiting: (a) => !livesRef.current[a] && resumableReceipt(itemsRef.current, a, rejectedReceiptsRef.current)?.exiting === true,
+        askFor: (a) => composedAsk(a, route.ask, one !== undefined, quote),
+      });
+      if (hint) return { kind: "held", reason: "blocked", hint };
+    }
+    const starting = route.bare ? [] : route.to.filter((a): a is LiveCli => isLiveAgent(a) && clis.includes(a));
     const gate = projectGate({
       liveTargets: starting, openCount: openLives().length, reusingExistingOnly: starting.every((a) => livesRef.current[a] !== undefined),
       state: projectStateRef.current, projectsStatus: projectsStatusRef.current, projects, explicitScratchOverride: scratchOverrideRef.current,
@@ -1757,23 +2095,16 @@ export function ChatSession({
       if (st.status === "unset" && st.suggestion === undefined) suggestProject(validProject(projects, picksRef.current[starting[0]!]?.project));
       return { kind: "held", reason: "gate" };
     }
-    typedSinceLoadRef.current = true;
-    if (!threadRef.current && !unsavableRef.current) {
-      threadRef.current = { id: crypto.randomUUID(), title: spinTitleRef.current ?? threadTitle(raw) };
-      onActive(threadRef.current.id);
-    }
-    // A leading `@agent` (#1450) switches the addressee first; what follows may be a `/skill`.
-    const mention = resolveMention(raw);
-    if (mention?.kind === "error") { addStatus(mention.error, "error"); return { kind: "held", reason: "blocked" }; }
-    if (mention) {
-      const agent = mention.agent;
-      if (agent !== "bean" && !clis.includes(agent)) {
-        addStatus(`${AGENT_NAMES[agent]} isn't installed or is turned off in Settings.`, "error");
-        return { kind: "held", reason: "blocked" };
-      }
+    // Several recipients: one shared row, each agent sent it at once; who you're addressing stays. Its
+    // thread starts only once the send is prepared (a held one names nothing).
+    if (route.to.length > 1) return fanOut(route.to, route.ask, raw, quote, images);
+    startThread(raw);
+    // One `@agent` anywhere (#1450, #1512) switches the addressee first; what's left may be a `/skill`.
+    if (one !== undefined) {
+      const agent = one;
       // `@claude <ask>` carries a pending PDF in the ask (a bare `@claude` or `@claude /skill`: switchMode refills it).
-      const pdfPath = isLiveAgent(agent) && mention.rest && !mention.rest.startsWith("/") ? takePendingPdf() : undefined;
-      const rest = pdfPath ? `${pdfPath} ${mention.rest}` : mention.rest;
+      const pdfPath = isLiveAgent(agent) && route.ask && !route.ask.startsWith("/") ? takePendingPdf() : undefined;
+      const rest = pdfPath ? `${pdfPath} ${route.ask}` : route.ask;
       switchMode(agent);
       // `@claude <ask>` with Bean image chips: stage them into labels instead of dropping them.
       if (isLiveAgent(agent) && images?.length) { void sendWithImages(agent, rest, images, quote); return SENT; }
@@ -1783,6 +2114,16 @@ export function ChatSession({
     }
     sendTyped(raw, images, quote);
     return SENT;
+  };
+  // What one agent would get for `ask`, as the send path composes it — a /skill's prompt, a pending PDF's
+  // path (`mentioned`: only `@agent <ask>` carries it), the quote, image paths — measured before anything moves.
+  const composedAsk = (agent: LiveCli, ask: string, mentioned: boolean, quote?: ChatQuote): string => {
+    const slash = resolveSlash(ask, agent, { skills });
+    const skill = slash?.kind === "skill" ? skills.find((s) => s.name === slash.name) : undefined;
+    const doc = pdfRef.current;
+    const pdfPath = mentioned && ask && !ask.startsWith("/") && doc && !doc.sent ? doc.path : undefined;
+    const text = skill && slash?.kind === "skill" ? composePrompt(skill, slash.rest) : pdfPath ? `${pdfPath} ${ask}` : ask;
+    return withImagePaths(quote ? agentQuoted(quote, text) : text, imageLabelsRef.current);
   };
   // The inline picker's Use Scratch on a failed catalog: this chat's launches go to scratch.
   const useScratch = (): boolean => {
@@ -2006,8 +2347,12 @@ export function ChatSession({
       const rows = new Set(cur.rows);
       // A reopen is confirmed: accept only sends whose own liveSend already succeeded; unresolved follow-ups wait on theirs.
       for (const id of cur.rows) if (unacceptedRef.current.get(id)?.delivered) unacceptedRef.current.delete(id);
-      setItems((prev) => prev.map((it) => (it.kind !== "user" || !rows.has(it.id) ? it
-        : userTargets(it).length > 1 ? { ...it, lives: { ...it.lives, [agent]: stamp } } : { ...it, live: stamp })));
+      setItems((prev) => prev.map((it) => (it.kind !== "user" || !rows.has(it.id) ? it : stampLive(it, agent, stamp))));
+      // A reopen's fan-out legs: acked already = accepted now (an ack after this accepts on its own).
+      for (const id of new Set(cur.rows)) {
+        const leg = fansRef.current.get(id)?.legs.get(agent);
+        if (leg?.sessionKey === cur.key && leg.phase === "delivered") settleFan(id, agent, leg.attempt, "accepted");
+      }
       flushRef.current = true;
     }
     if (e.type !== "ended") return;
@@ -2016,7 +2361,7 @@ export function ChatSession({
     // A resume that never opened (the host refused its id, RESUME_REJECTED): what was typed for it got
     // no answer — say so, take it out of the transcript and hand it back; the next send starts fresh.
     const neverOpened = e.reason === "failed" && cur.continuing === true && !cur.receipt;
-    handBack(cur);
+    handBack(cur, e.error ?? (e.reason === "failed" ? "it stopped unexpectedly" : "its session ended"));
     const name = AGENT_NAMES[agent];
     // The child has exited: the receipt's Continue live is ready at once.
     const receipt = cur.receipt ? { receipt: cur.receipt } : {};
@@ -2186,13 +2531,30 @@ export function ChatSession({
     if (busyRef.current || continuedTo(itemsRef.current) || hit?.row.id !== rowId) return;
     const { row, turn } = hit;
     const images = turn.images?.flatMap((u) => dataUrlToAttachment(u) ?? []);
+    // A row Bean shared with live agents (#1513): the agents still on it.
+    const others = userTargets(turn).filter(isLiveAgent);
+    const shared = userTargets(turn).includes("bean") && others.length ? others : undefined;
     if (row.retry.edit) {
       // The composer's own images and reply stay: a refill that can't fit beside them says so instead.
       if (stagedRef.current + (images?.length ?? 0) > MAX_IMAGES_PER_MESSAGE || (turn.quote && quoteRef.current)) {
         addStatus("Send or clear the draft's images and reply first, then Edit & resend.", "info");
         return;
       }
-      setRefill({ text: turn.text, images, quote: turn.quote });
+      // A shared row (#1513): resent to Bean only — `@bean` leads, the agents it named become plain words.
+      // Merged into a draft of yours it could reach someone else again: that draft goes first.
+      if (shared && composerRef.current?.value.trim()) {
+        addStatus("Send or clear your draft first, then Edit & resend.", "info");
+        return;
+      }
+      setRefill({ text: shared ? beanOnlyDraft(turn.text) : turn.text, images, quote: turn.quote });
+      return;
+    }
+    if (shared) {
+      // Its agents have it: the row stays, only Bean's turn runs again on it.
+      itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id);
+      setItems(itemsRef.current);
+      reservedRef.current.add(turn.id);
+      void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, turn.id, { coRecipients: shared });
       return;
     }
     itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id && it.id !== turn.id);
@@ -2641,7 +3003,7 @@ export function ChatSession({
   // arrived during the first; whether it all landed is `saved()`, checked right before the close.
   const closeOut = async (dropQueued = false): Promise<void> => {
     // Before any await. A Cmd+W save never drops: one queued meanwhile hides the window instead (shouldTuck).
-    if (dropQueued) setTypedQueue([]);
+    if (dropQueued) dropQueue();
     await continuingRef.current;
     if (await saveThread()) await saveThread();
   };
@@ -2739,7 +3101,7 @@ export function ChatSession({
   };
 
   const stopTasks = async (): Promise<void> => {
-    setTypedQueue([]); // Stop & close / Stop & switch drop what's queued — before any await
+    dropQueue(); // Stop & close / Stop & switch drop what's queued — before any await
     await Promise.allSettled(pendingDelegateStartsRef.current.values());
     const cancelled = new Set<string>();
     for (const taskId of delegateTaskIdsRef.current.values()) {
@@ -2918,7 +3280,7 @@ export function ChatSession({
         onShells={onShells}
         onShellStarting={onShellStarting}
         terminalShortcut={terminalShortcutRef}
-        items={typedQueue.length ? [...shownItems, ...typedQueue.flatMap((m) => m.unsent
+        items={typedQueue.length ? [...shownItems, ...typedQueue.flatMap((m) => m.coRecipients ? [] : m.unsent
           ? [queuedRow(m, false), { kind: "status" as const, id: `${m.id}:unsent`, tone: "error" as const, text: "Not sent — its images or reply didn't fit beside your draft. It comes back to the composer once you send that draft." }]
           : [queuedRow(m, true)])] : shownItems}
         busy={busy || evicting}
@@ -3014,6 +3376,7 @@ export function ChatSession({
         onDelegateRunAgain={runDelegateAgain}
         retryRowId={continuedTo(items) ? undefined : retryRow(items)?.row.id}
         onRetryTurn={retryFailedTurn}
+        onRetryDelivery={retryDelivery}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
         onUnlink={() => setLinkedNote(undefined)}

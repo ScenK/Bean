@@ -177,7 +177,9 @@ export type ChatItem =
       run?: Omit<PlanStateEvent, "mountId" | "planId" | "command">; error?: string; sprout?: string }
   // `open` = its details start expanded (a failed plan check's output tail).
   | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[]; open?: true;
-      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true } }
+      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true };
+      /** A fan-out leg that didn't land (#1512): Retry resends that row to that agent. Session-scoped, never saved. */
+      deliveryRetry?: { rowId: string; agent: LiveCli } }
   // An automatic memory receipt: "Remembered: … · Undo". Legacy (#1214): a current core saves
   // silently (Persona's "Just remembered · Undo"); only an older core's `memoryUpdated` push still adds
   // one, and saved threads restore theirs as `kept` (no Undo). Undo deletes exactly `saved`'s ids.
