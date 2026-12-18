@@ -4,34 +4,21 @@ import type { AgentId } from "../../shared/chat-types.js";
 import type { AgentState } from "./agent-mode.js";
 import { slashInsert, slashPick } from "./slash-commands.js";
 
-// The composer's `@agent` addressing (#1450) — pure, so it tests without a DOM. Only a leading
-// mention routes a submission; `@claude` mid-sentence is plain text to whoever is addressed now
-// (telling Bean "have @claude research it" goes to Bean). Agent output is never parsed for these.
+// The composer's `@agent` addressing (#1450, anywhere since #1512) — pure, so it tests without a DOM.
+// A mention anywhere outside code and quotes routes a submission (`parseMentions`); one recipient
+// switches the addressee, two or more fan the message out to each once. Agent output is never parsed for these.
 
 const AGENTS: readonly AgentId[] = ["bean", "claude", "codex", "opencode", "agy"];
-const asAgent = (word: string | undefined): AgentId | undefined =>
-  AGENTS.find((a) => a === word?.toLowerCase());
 
-export type MentionResolution = { kind: "agent"; agent: AgentId; rest: string } | { kind: "error"; error: string };
-
-export const ONE_AGENT_AT_A_TIME = "Message one agent at a time — send it to each separately.";
-
-/** A submission's leading `@agent`: bare = switch the addressee, `@agent <ask>` = switch and send
- * (`rest` may itself be a `/skill …`, parsed after the mention). `@a @b …` is refused. undefined =
- * no leading agent mention (an unknown `@name` too) — plain text. Installed-ness is the caller's check. */
-export function resolveMention(text: string): MentionResolution | undefined {
-  const m = /^@(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
-  const agent = asAgent(m?.[1]);
-  if (!m || !agent) return undefined;
-  const rest = (m[2] ?? "").trim();
-  if (asAgent(/^@(\S+)/.exec(rest)?.[1])) return { kind: "error", error: ONE_AGENT_AT_A_TIME };
-  return { kind: "agent", agent, rest };
-}
-
-/** The `@word` the caret sits right after ("" = none) — what the `@` menu filters on. At the
- * composer's start a pick addresses; mid-text it only completes the name (`mentionInsert`). */
-export function mentionToken(value: string, caret: number): string {
-  return /(?:^|\s)(@\S*)$/.exec(value.slice(0, caret))?.[1] ?? "";
+/** Who a draft reaches if sent now — the composer's destination strip and the send path both use
+ * this, so the strip never names a recipient the send won't reach. `to` = the mentioned agents
+ * (first-seen order), else the current addressee; `mentioned` = it named someone; `switches` = one
+ * mention other than the addressee (it stays the addressee afterwards; several never switch);
+ * `bare` = no message beside the mentions; `ask` = the text that goes out. */
+export function routeOf(draft: string, mode: AgentId): { to: AgentId[]; ask: string; mentioned: boolean; switches: boolean; bare: boolean } {
+  const p = parseMentions(draft);
+  if (!p.recipients.length) return { to: [mode], ask: draft.trim(), mentioned: false, switches: false, bare: !draft.trim() };
+  return { to: p.recipients, ask: p.ask, mentioned: true, switches: p.sticky && p.recipients[0] !== mode, bare: !p.ask };
 }
 
 export interface MentionEntry { agent: AgentId; command: string; caption: string; state?: AgentState }
@@ -39,7 +26,7 @@ export interface MentionEntry { agent: AgentId; command: string; caption: string
 /** The `@` menu for the typed token (`@`, `@co`): Bean plus the enabled live agents whose id or
  * name starts with what's typed, Bean first; each agent with its live `state` badge when known (#1453). */
 export function mentionMenu(token: string, agents: readonly LiveCli[], states: Partial<Record<LiveCli, AgentState>> = {}): MentionEntry[] {
-  if (!token.startsWith("@")) return [];
+  if (!/^[@＠]/.test(token)) return [];
   const q = token.slice(1).toLowerCase();
   return AGENTS.filter((a) => a === "bean" || agents.includes(a))
     .filter((a) => a.startsWith(q) || AGENT_NAMES[a].toLowerCase().startsWith(q))
@@ -54,8 +41,7 @@ export const mentionPick = slashPick;
 /** A mid-text pick: the name completed in place plus a space; nothing is sent. */
 export const mentionInsert = slashInsert;
 
-// --- Anywhere `@mention` scanner (#1509). Pure and dormant: submission and the `@` menu still use
-// `resolveMention` / `mentionToken` until anywhere-routing activates (#1512).
+// --- Anywhere `@mention` scanner (#1509), routing submissions and the `@` menu since #1512.
 
 /** One recognized mention: a half-open UTF-16 range into the original draft. */
 export interface MentionSpan { start: number; end: number; agent: AgentId }
@@ -188,9 +174,19 @@ export function parseMentions(text: string): ParsedMentions {
   return { recipients, ask: ask.trim(), sticky: recipients.length === 1, spans };
 }
 
+/** A draft that resends `text` to Bean only (#1513's Edit & resend): `@bean`, then `text` with every
+ * mention escaped in that final context (`\@agent`) — a line that only starts with `>` or a fence keeps
+ * its own line, so its protection survives the prefix. */
+export function beanOnlyDraft(text: string): string {
+  const head = /^\s*(>|```|~~~)/.test(text) ? "@bean\n" : "@bean ";
+  let out = `${head}${text}`;
+  for (const s of scan(out).spans.reverse()) if (s.start >= head.length) out = `${out.slice(0, s.start)}\\${out.slice(s.start)}`;
+  return out;
+}
+
 /** The anywhere `@word` the caret sits right after ("" = none): opens after start, whitespace,
  * punctuation, CJK or `＠`, and stays closed mid-identifier, escaped, or inside code/quotes —
- * the same rules as `parseMentions`. Wired into the `@` menu by #1512. */
+ * the same rules as `parseMentions`. What the `@` menu filters on. */
 export function mentionTokenAnywhere(value: string, caret: number): string {
   const before = value.slice(0, caret);
   const m = /[@＠][A-Za-z]*$/.exec(before);

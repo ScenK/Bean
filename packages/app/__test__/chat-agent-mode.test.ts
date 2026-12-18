@@ -5,14 +5,15 @@ import { act } from "preact/test-utils";
 import type { ChatTurn, LiveCli } from "@bean/core";
 import {
   AGENT_FINAL_CHARS, TAIL_LINES, agentStates, alsoWorking, stopWho, applyLiveEvent, consumeLive, canContinueLive, chatHeader, chatTurns, liveModelKey, liveProjectKey, offerAgent, offerLaunch,
-  turnFooter, validModel, validProject, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
+  turnFooter, validModel, validProject, projectGate, projectPickerOptions, projectPathOf, type ProjectState, handoffItems, lastExchange, nextImageNumber, withImagePaths, mappedImageLabels, removeImageLabel, IMAGE_NOT_HANDED, pdfNotHanded,
 } from "../src/renderer/components/chat/agent-mode.js";
 import { continueCopy } from "../src/renderer/components/chat/ContinueDiscord.js";
-import { ONE_AGENT_AT_A_TIME, mentionInsert, mentionMenu, mentionPick, mentionToken, mentionTokenAnywhere, parseMentions, resolveMention } from "../src/renderer/components/chat/mentions.js";
+import { routeOf, mentionInsert, mentionMenu, mentionPick, mentionTokenAnywhere, parseMentions } from "../src/renderer/components/chat/mentions.js";
 import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
 import { MEMORY_LOOPBACK_CHARS } from "@bean/core/prompt";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { PDF_NO_PATH, type ChatItem } from "../src/renderer/shared/chat-types.js";
+import { AGENT_NAMES } from "../src/renderer/shared/AgentAvatar.js";
+import { PDF_NO_PATH, type AgentId, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { LiveEvent } from "@bean/host";
 import type { DelegateEvent } from "@bean/host";
@@ -31,26 +32,35 @@ describe("agent-mode helpers", () => {
     expect(chatHeader({ status: "working", model: "gpt-5", live: { agent: "claude", busy: false } })).toEqual({ agent: "bean", status: "working", model: "gpt-5" });
     expect(chatHeader({ ...bean, status: "error", live: undefined })).toEqual({ agent: "bean", status: "error", model: "gpt-5" });
   });
-  it("routes only a leading @agent: bare switch, switch + ask, mention before slash; mid-sentence stays text; two agents refused", () => {
-    expect(resolveMention("@claude")).toEqual({ kind: "agent", agent: "claude", rest: "" });
-    expect(resolveMention("  @claude fix X\nplease")).toEqual({ kind: "agent", agent: "claude", rest: "fix X\nplease" });
-    expect(resolveMention("@bean hi")).toEqual({ kind: "agent", agent: "bean", rest: "hi" });
-    expect(resolveMention("@Agy fix X")).toEqual({ kind: "agent", agent: "agy", rest: "fix X" });
-    expect(resolveMention("@codex /review the diff")).toEqual({ kind: "agent", agent: "codex", rest: "/review the diff" });
-    expect(resolveMention("@claude @codex fix it")).toEqual({ kind: "error", error: ONE_AGENT_AT_A_TIME });
-    expect(resolveMention("@claude ask @someone")).toEqual({ kind: "agent", agent: "claude", rest: "ask @someone" });
-    expect(resolveMention("have @claude research then @agy implement")).toBeUndefined();
-    expect(resolveMention("@claudex")).toBeUndefined();
-    expect(resolveMention("@claude, hi")).toBeUndefined();
-    expect(resolveMention("/claude")).toBeUndefined();
+  it("routes an @agent anywhere (#1512): bare switch, switch + ask, mention before slash, mid-sentence, several fan out", () => {
+    const r = (t: string, mode: AgentId = "bean") => { const { to, ask, switches, bare } = routeOf(t, mode); return { to, ask, switches, bare }; };
+    expect(r("@claude")).toEqual({ to: ["claude"], ask: "", switches: true, bare: true });
+    expect(r("  @claude fix X\nplease")).toEqual({ to: ["claude"], ask: "fix X\nplease", switches: true, bare: false });
+    expect(r("@bean hi", "codex")).toEqual({ to: ["bean"], ask: "hi", switches: true, bare: false });
+    expect(r("@Agy fix X")).toEqual({ to: ["agy"], ask: "fix X", switches: true, bare: false });
+    expect(r("@codex /review the diff")).toEqual({ to: ["codex"], ask: "/review the diff", switches: true, bare: false });
+    expect(r("帮我看看 @claude")).toEqual({ to: ["claude"], ask: "帮我看看", switches: true, bare: false });
+    expect(r("have @claude research it")).toEqual({ to: ["claude"], ask: "have @claude research it", switches: true, bare: false });
+    // Several never switch the addressee; a bare list holds for a message.
+    expect(r("帮我拟定5条例子 ,@claude,@codex,@agy")).toEqual({ to: ["claude", "codex", "agy"], ask: "帮我拟定5条例子", switches: false, bare: false });
+    expect(r("＠claude ＠codex fix it")).toEqual({ to: ["claude", "codex"], ask: "fix it", switches: false, bare: false });
+    expect(r("@claude @codex")).toEqual({ to: ["claude", "codex"], ask: "", switches: false, bare: true });
+    // Not mentions: plain text to the addressee.
+    expect(r("@claudex", "codex")).toEqual({ to: ["codex"], ask: "@claudex", switches: false, bare: false });
+    expect(r("mail me@claude.ai")).toEqual({ to: ["bean"], ask: "mail me@claude.ai", switches: false, bare: false });
+    expect(r("/claude")).toEqual({ to: ["bean"], ask: "/claude", switches: false, bare: false });
+    expect(routeOf("fix it", "codex").mentioned).toBe(false);
+    expect(routeOf("@codex fix it", "codex")).toMatchObject({ mentioned: true, switches: false });
   });
 
-  it("the @ menu: the token before the caret, Bean + installed agents by id or name, picks keep the draft", () => {
-    expect(mentionToken("@co", 3)).toBe("@co");
-    expect(mentionToken("@co fix", 3)).toBe("@co");
-    expect(mentionToken("tell @cl", 8)).toBe("@cl");
-    expect(mentionToken("a@b", 3)).toBe("");
-    expect(mentionToken("hi", 2)).toBe("");
+  it("the @ menu: the anywhere token before the caret, Bean + installed agents by id or name, picks keep the draft", () => {
+    expect(mentionTokenAnywhere("@co", 3)).toBe("@co");
+    expect(mentionTokenAnywhere("@co fix", 3)).toBe("@co");
+    expect(mentionTokenAnywhere("tell @cl", 8)).toBe("@cl");
+    expect(mentionTokenAnywhere("例子,@cl", 6)).toBe("@cl");
+    expect(mentionTokenAnywhere("a@b", 3)).toBe("");
+    expect(mentionTokenAnywhere("hi", 2)).toBe("");
+    expect(mentionMenu("＠co", ["codex"]).map((e) => e.agent)).toEqual(["codex"]);
     const names = (t: string, agents: LiveCli[]): string[] => mentionMenu(t, agents).map((e) => e.agent);
     expect(names("@", ["claude"])).toEqual(["bean", "claude"]);
     expect(names("@c", ["claude", "codex"])).toEqual(["claude", "codex"]);
@@ -352,7 +362,7 @@ describe("agent-mode helpers", () => {
 
 // ChatWindow end to end against a fake window.bean.
 describe("consumeLive (#746)", () => {
-  const user = (id: string, pending?: string): ChatItem => ({ kind: "user", id, text: id, source: "live", ...(pending ? { pending } : {}) });
+  const user = (id: string, pending?: string, agent: LiveCli = "claude"): ChatItem => ({ kind: "user", id, text: id, source: "live", ...(pending ? { pending: { [agent]: pending } } : {}) });
   const reply = (id: string, extra: Partial<Extract<ChatItem, { kind: "reply" }>> = {}): ChatItem =>
     ({ kind: "reply", id, text: "", agent: "claude", session: "s1", tail: [], streaming: true, ...extra });
   const ids = (items: ChatItem[]): string[] => items.map((it) => it.id);
@@ -375,9 +385,15 @@ describe("consumeLive (#746)", () => {
   });
 
   it("clears the oldest `count` rows of that key only; clearing none changes nothing", () => {
-    const items = [user("a", "k"), user("b", "old"), user("c", "k"), user("d", "k")];
+    const items = [user("a", "k", "codex"), user("b", "old", "codex"), user("c", "k", "codex"), user("d", "k", "codex")];
     const out = consumeLive(items, "s1", "k", "codex", 2, "r");
-    expect(out.map((it) => (it.kind === "user" ? it.pending : "reply"))).toEqual([undefined, "old", undefined, "k", "reply"]);
+    expect(out.map((it) => (it.kind === "user" ? it.pending?.codex : "reply"))).toEqual([undefined, "old", undefined, "k", "reply"]);
+    expect(out[0]).not.toHaveProperty("pending"); // an emptied map goes, never `{}`
+    // A row sent to two agents (#1510): one picking it up leaves the other's entry waiting.
+    const both: ChatItem = { kind: "user", id: "m", text: "m", targets: ["claude", "codex"], pending: { claude: "k", codex: "k2" } };
+    const after = consumeLive([both], "s1", "k", "claude", 1, "r");
+    expect(after[0]).toMatchObject({ pending: { codex: "k2" } });
+    expect(after[0]).not.toHaveProperty("pending.claude");
     const none = [user("b", "old"), reply("r1", { display: "x" })];
     expect(consumeLive(none, "s1", "k", "claude", 1, "r")).toBe(none);
     expect(consumeLive([user("a", "k")], "s1", "k", "claude", 0, "r")).toHaveLength(1);
@@ -500,6 +516,43 @@ describe("agent-mode image labels", () => {
     expect(lastExchange([])).toEqual({});
   });
 
+  it("projectGate (#1511): its six precedence steps, in order", () => {
+    const P = [{ name: "p", path: "/p" }, { name: "q", path: "/q" }];
+    const unset: ProjectState = { status: "unset", suggestion: "/p" };
+    const base = { liveTargets: ["claude"] as LiveCli[], openCount: 0, reusingExistingOnly: false, state: unset, projectsStatus: "loaded" as const, projects: P };
+    // 1. no launch, an open session's pin, or reusing what's open
+    expect(projectGate({ ...base, liveTargets: [] })).toBe("ready");
+    expect(projectGate({ ...base, openCount: 1, projectsStatus: "error" })).toBe("ready");
+    expect(projectGate({ ...base, reusingExistingOnly: true, projectsStatus: "loading" })).toBe("ready");
+    // 2. Use Scratch on the error picker beats the failed catalog
+    expect(projectGate({ ...base, projectsStatus: "error", explicitScratchOverride: true })).toBe("ready");
+    // 3. the catalog must be in — even an established project waits (it may have been removed)
+    expect(projectGate({ ...base, projectsStatus: "loading", state: { status: "established", path: "/p" } })).toBe("loading");
+    expect(projectGate({ ...base, projectsStatus: "error", state: { status: "established", path: "/p" } })).toBe("error");
+    // 4. established and still configured, or scratch
+    expect(projectGate({ ...base, state: { status: "established", path: "/q" } })).toBe("ready");
+    expect(projectGate({ ...base, state: { status: "established", path: "" } })).toBe("ready");
+    // a restored project that was removed since is not ready
+    expect(projectGate({ ...base, state: { status: "established", path: "/gone" } })).toBe("pick");
+    // 5. no projects at all: scratch, no question
+    expect(projectGate({ ...base, projects: [] })).toBe("ready");
+    expect(projectGate({ ...base, projects: [], state: { status: "established", path: "/gone" } })).toBe("ready");
+    // 6. otherwise pick — a suggestion is never launched into
+    expect(projectGate(base)).toBe("pick");
+    expect(projectPathOf(unset)).toBe("");
+    expect(projectPathOf({ status: "established", path: "/q" })).toBe("/q");
+  });
+
+  it("the picker's choices: last used first, the rest, Scratch; Retry + Use Scratch on error; none while loading", () => {
+    const P = [{ name: "p", path: "/p" }, { name: "q", path: "/q" }];
+    const labels = (o: ReturnType<typeof projectPickerOptions>): string[] => o.map((x) => x.label);
+    expect(labels(projectPickerOptions("loaded", P, { status: "unset", suggestion: "/q" }))).toEqual(["q · last used ↵", "p", "Scratch"]);
+    expect(labels(projectPickerOptions("loaded", P, { status: "unset", suggestion: "/gone" }))).toEqual(["p", "q", "Scratch"]);
+    expect(projectPickerOptions("loaded", [], { status: "unset" })).toEqual([{ label: "Scratch", action: { kind: "project", path: "" } }]);
+    expect(labels(projectPickerOptions("error", P, { status: "unset" }))).toEqual(["Retry", "Use Scratch"]);
+    expect(projectPickerOptions("loading", P, { status: "unset" })).toEqual([]);
+  });
+
   it("hand-off marks earlier Bean-mode PDF turns by name only", () => {
     expect(handoffItems([{ kind: "user", id: "u", text: "sum up", pdf: { name: "r.pdf", size: 9 } }]))
       .toEqual([{ role: "user", text: "sum up\n[PDF attached: r.pdf — not handed over]" }]);
@@ -516,6 +569,12 @@ describe("ChatWindow agent mode", () => {
   const send = async (text: string): Promise<void> => {
     const ta = root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
     ta.value = text;
+    await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await flush();
+  };
+  // Enter on the composer as it is (no new text): the project picker's highlighted choice (#1511).
+  const enter = async (): Promise<void> => {
+    const ta = root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
     await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await flush();
   };
@@ -648,7 +707,10 @@ describe("ChatWindow agent mode", () => {
     expect(bean.delegateStart).toHaveBeenCalledTimes(1);
 
     await send("@claude fix X");
-    // The confirmed delegate's project is this window's last used one.
+    // Cold start (#1511): held on the picker, which offers the confirmed delegate's project first.
+    expect(bean.liveStart).not.toHaveBeenCalled();
+    expect(root.querySelector(".bean-project-picker")?.textContent).toContain("Pick a project for Claude Code:p · last used ↵Scratch");
+    await enter();
     expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", projectPath: "/p", ask: "fix X" }), expect.any(String));
     expect(bean.liveStart!.mock.calls[0]![0].history.map((h: { text: string }) => h.text)).toEqual(["hi bean", "on it"]);
     await live({ type: "started", projectPath: "/scratch", handedOver: 2 });
@@ -1507,6 +1569,7 @@ describe("ChatWindow agent mode", () => {
     it("first use picks the CLI's first configured model (no Agent default) and remembers model + project", async () => {
       await mount({});
       await send("@claude go");
+      await click("Scratch");
       expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ agent: "claude", projectPath: "", model: "sonnet" });
       expect(chip().textContent?.trim()).toBe("Claude Code · scratch · sonnet ▾");
       expect(liveSets()).toEqual([["live:model:claude", "sonnet"], ["desktop:live:project:claude", ""]]);
@@ -1515,6 +1578,7 @@ describe("ChatWindow agent mode", () => {
     it("@claude <ask> in a new chat launches with Claude's remembered project and model; the chip and banner show them", async () => {
       await mount({ "live:model:claude": "anthropic/opus", "desktop:live:project:claude": "/q" });
       await send("@claude fix it");
+      await enter(); // the picker's first choice: Claude's remembered project
       expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", projectPath: "/q", model: "anthropic/opus", ask: "fix it" }), expect.any(String));
       expect(chip().textContent?.trim()).toBe("Claude Code · Q · opus ▾");
       expect(root.querySelector(".bean-agent-banner")?.textContent).toContain("Claude Code · Q · opus");
@@ -1528,6 +1592,8 @@ describe("ChatWindow agent mode", () => {
     it("a stale model falls back to the first configured model and a removed project is scratch", async () => {
       await mount({ "live:model:claude": "opus-old", "desktop:live:project:claude": "/gone" });
       await send("@claude go");
+      expect(root.querySelector(".bean-project-picker")?.textContent).not.toContain("last used");
+      await click("Scratch");
       expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "", model: "sonnet" });
     });
 
@@ -1603,6 +1669,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { haikuRow3.click(); });
       await flush();
       await send("go");
+      await click("Scratch");
       expect(bean.liveStart).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude", model: "haiku", effort: "low" }), expect.any(String));
       expect(liveSets()).toEqual([
         ["live:model:claude", "haiku"],
@@ -1635,6 +1702,7 @@ describe("ChatWindow agent mode", () => {
       bean.setModelMemory = vi.fn(async () => { throw new Error("disk full"); });
       const err = vi.spyOn(console, "error").mockImplementation(() => {});
       await send("@claude go");
+      await click("Scratch");
       await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
       expect(root.querySelector(".bean-agent-banner")).not.toBeNull();
       expect(bean.setModelMemory).toHaveBeenCalledTimes(1); // model failed → project not attempted
@@ -1685,6 +1753,43 @@ describe("ChatWindow agent mode", () => {
       expect(root.textContent).toContain("[Image #1] was attached for Claude Code — attach it again to show Bean.");
       expect(composer().value).toBe("what about [Image #1]");
       expect(bean.chat).not.toHaveBeenCalled();
+    });
+
+    it("a quoted message's [Image #N] label never expands in a multi-@ leg (#1513)", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      await mount();
+      await send("@claude");
+      bean.getPathForFile!.mockReturnValueOnce("/Users/me/finder.png");
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      await send("look at [Image #1]");
+      const bubble = [...root.querySelectorAll(".bean-bubble--user")].find((b) => b.textContent?.includes("look at"))!;
+      await act(async () => { (bubble.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement | null ?? bubble.parentElement!.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement).click(); });
+      await flush();
+      await send("compare @claude @codex");
+      // The quote rides; its label is quoted text, not the user's own words: no path line.
+      const codex = bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === "codex")!;
+      expect(codex.ask).toContain("> look at [Image #1]");
+      expect(codex.ask).not.toContain("/Users/me/finder.png");
+      expect(bean.liveSend).toHaveBeenCalledWith(expect.anything(), expect.not.stringContaining("/Users/me/finder.png"), expect.anything());
+    });
+
+    it("an agent's [Image #N] label expands only for that agent, never a sibling (#1513)", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex", "agy", "opencode"]);
+      await mount();
+      await send("@claude");
+      bean.getPathForFile!.mockReturnValueOnce("/Users/me/finder.png");
+      await drop(png());
+      await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+      await send("compare [Image #1] @claude @codex");
+      expect(composer().value).toBe("");
+      const ask = (agent: string): string => bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === agent)!.ask;
+      expect(ask("claude")).toContain("[Image #1]: /Users/me/finder.png");
+      expect(ask("codex")).toMatch(/^compare \[Image #1\]/);
+      expect(ask("codex")).not.toContain("/Users/me/finder.png");
+      // Neither recipient owns it: plain text for both.
+      await send("again [Image #1] @agy @opencode");
+      expect(ask("agy")).not.toContain("/Users/me/finder.png");
     });
 
     it("@claude <ask> carries pending Bean images as labels, and the hand-off marks earlier Bean image turns", async () => {
@@ -1797,6 +1902,150 @@ describe("ChatWindow agent mode", () => {
         expect(composer().value).toBe("");
         expect(bean.chat).not.toHaveBeenCalled();
         expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(root.querySelector(".bean-chat-pending-file")).toBeNull();
+      });
+
+      it("@claude <ask> is measured with the pending PDF's path: too long holds the draft and keeps the PDF (#1512)", async () => {
+        await mount();
+        await pinned("/Users/me/r.pdf");
+        const draft = `@claude ${"x".repeat(31_995)}`;
+        await send(draft);
+        expect(root.textContent).toContain("That message is too long to send");
+        expect(composer().value).toBe(draft);
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(root.querySelector(".bean-chat-pending-file")).not.toBeNull();
+      });
+
+      it("@bean @claude with image chips and a PDF (#1513): staged once, Bean gets the bytes and file, Claude labels and paths", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        await mount();
+        await drop(png());
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+        await pinned("/Users/me/r.pdf");
+        await send("@bean @claude look");
+        await vi.waitFor(() => expect(bean.chat).toHaveBeenCalled());
+        expect(bean.chatStageImage).toHaveBeenCalledTimes(1);
+        const req = bean.chat!.mock.calls[0]![0] as { message: string; images?: unknown[]; documents?: unknown[]; coRecipients?: string[] };
+        expect(req).toMatchObject({ message: "look", coRecipients: ["claude"], documents: [{ filename: "r.pdf" }] });
+        expect(req.images).toHaveLength(1);
+        const ask = (bean.liveStart!.mock.calls[0]![0] as { ask: string }).ask;
+        expect(ask).toMatch(/^\/Users\/me\/r\.pdf look \[Image #1\]/);
+        expect(ask).toContain("[Image #1]: /tmp/bean-images-x/staged.png");
+        expect(root.querySelectorAll(".bean-bubble--user")).toHaveLength(1);
+      });
+
+      it("the draft stays, read-only, until the images are staged; only then is it sent and cleared (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        await mount();
+        let staged!: (p: string) => void;
+        bean.chatStageImage = vi.fn(() => new Promise<string>((r) => { staged = r; }));
+        await drop(png());
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+        await send("@bean @claude look");
+        expect(composer().value).toBe("@bean @claude look");
+        expect(composer().readOnly).toBe(true);
+        expect(bean.chat).not.toHaveBeenCalled();
+        await act(async () => { staged("/tmp/bean-images-x/staged.png"); });
+        await flush();
+        expect(composer().value).toBe("");
+        expect(composer().readOnly).toBe(false);
+        expect(bean.chat).toHaveBeenCalledTimes(1);
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+      });
+
+      it("a held multi-@ send never names the thread: the next send that goes does (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        bean.chatThreadSave = vi.fn(async () => undefined);
+        await mount();
+        bean.chatStageImage = vi.fn(async () => { throw new Error("disk"); });
+        await drop(png());
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+        await send("@bean @claude secret draft");
+        await vi.waitFor(() => expect(root.textContent).toContain("nothing was sent"));
+        composer().value = "";
+        await act(async () => { (root.querySelector('.bean-chat-pending-image button') as HTMLButtonElement | null)?.click(); });
+        await send("plain hello");
+        await vi.waitFor(() => expect(bean.chatThreadSave).toHaveBeenCalled());
+        const titles = bean.chatThreadSave!.mock.calls.map((c) => (c[0] as { title: string }).title);
+        expect(titles.every((t) => !t.includes("secret"))).toBe(true);
+      });
+
+      it("each queued mixed send carries its own PDF; a Stop on its first attachment unpins it (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        const pin = async (name: string, path: string): Promise<void> => {
+          bean.getPathForFile!.mockReturnValueOnce(path);
+          await drop(new File([`%PDF-1.4\n% ${name}\n%%EOF\n`], name, { type: "application/pdf" }));
+          await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-file")).not.toBeNull());
+        };
+        await send("think hard");
+        await pin("a.pdf", "/Users/me/a.pdf");
+        await send("@bean @claude summarize A");
+        await pin("b.pdf", "/Users/me/b.pdf");
+        await send("@bean @codex summarize B");
+        bean.chat!.mockResolvedValueOnce({ reply: "on A", model: "m" }).mockResolvedValueOnce({ reply: "", model: "m", stopped: true, error: "stopped" });
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        await flush();
+        const docs = bean.chat!.mock.calls.slice(1).map((c) => (c[0] as { message: string; documents?: Array<{ filename: string }> }));
+        expect(docs.map((d) => [d.message, d.documents?.map((x) => x.filename)])).toEqual([
+          ["summarize A", ["a.pdf"]], ["summarize B", ["b.pdf"]],
+        ]);
+        // B's turn was stopped while attaching b.pdf: it isn't pinned for the next message.
+        await send("@bean anything else?");
+        expect((bean.chat!.mock.calls.at(-1)![0] as { documents?: unknown }).documents).toBeUndefined();
+      });
+
+      it("a mixed send queued behind Bean keeps its PDF for Bean: a later agent send doesn't take it (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        await send("think hard");
+        await pinned("/Users/me/r.pdf");
+        await send("@bean @claude summarize A");
+        await send("@codex unrelated task");
+        const ask = (agent: string): string => bean.liveStart!.mock.calls.map((c) => c[0] as { agent: string; ask: string }).find((r) => r.agent === agent)!.ask;
+        expect(ask("claude")).toMatch(/^\/Users\/me\/r\.pdf summarize A/);
+        expect(ask("codex")).not.toContain("r.pdf");
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        expect(bean.chat!.mock.calls[1]![0]).toMatchObject({ message: "summarize A", documents: [{ filename: "r.pdf" }] });
+        expect([...root.querySelectorAll(".bean-bubble--user")].some((b) => b.textContent?.includes("summarize A") && b.querySelector(".bean-chat-file"))).toBe(true);
+      });
+
+      it("a failed staging sends nothing to anyone and keeps the draft (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        await mount();
+        bean.chatStageImage = vi.fn(async () => { throw new Error("disk"); });
+        await drop(png());
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+        await send("@bean @claude look");
+        await vi.waitFor(() => expect(composer().value).toBe("@bean @claude look"));
+        expect(root.textContent).toContain("nothing was sent");
+        expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull();
+        expect(bean.chat).not.toHaveBeenCalled();
+        expect(bean.liveStart).not.toHaveBeenCalled();
+      });
+
+      it("a pathless pending PDF holds a mixed @bean send; agents alone get one path and it leaves Bean (#1513)", async () => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        await mount();
+        await paste(pdf());
+        await send("@bean @claude sum it");
+        expect(root.textContent).toContain("That PDF has no file path");
+        expect(composer().value).toBe("@bean @claude sum it");
+        expect(bean.chat).not.toHaveBeenCalled();
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        await act(async () => { (root.querySelector('.bean-chat-pending-file button') as HTMLButtonElement | null)?.click(); });
+        await flush();
+        await pinned("/Users/me/r.pdf");
+        await send("@claude @codex sum it");
+        const asks = bean.liveStart!.mock.calls.map((c) => (c[0] as { ask: string }).ask);
+        expect(asks).toHaveLength(2);
+        for (const a of asks) expect(a).toMatch(/^\/Users\/me\/r\.pdf sum it/);
         expect(root.querySelector(".bean-chat-pending-file")).toBeNull();
       });
 
@@ -2057,7 +2306,7 @@ describe("ChatWindow agent mode", () => {
       await click("End");
       await send("@claude too soon");
       expect(root.textContent).toContain("Claude Code is still stopping");
-      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("too soon");
+      expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("@claude too soon"); // held before the switch: the draft stays as typed (#1512)
       await live({ type: "ended", reason: "stopped" });
       await send("@bean bean q");
       await send("@claude more");
@@ -2117,6 +2366,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter(); // first launch: the picker's last-used /p
       await live({ type: "session", receipt: { sessionId: "sess-p", agent: "claude", label: "l" } });
       await picked();
       await live({ type: "turn", result: "went" });
@@ -2144,6 +2394,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter();
       bean.chat!.mockResolvedValueOnce({ reply: "Hand it over?", model: "m", proposedLiveSession: { projectPath: "/q", instruction: "do it" } });
       await send("@bean bigger job");
       expect(root.textContent).toContain("Claude Code in p");
@@ -2161,6 +2412,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter();
       await ev({ sessionId: "s1", type: "session", receipt: { sessionId: "cl-p", agent: "claude", label: "l" } });
       await send("@codex go");
       await ev({ sessionId: "s2", agent: "codex", type: "session", receipt: { sessionId: "cx-p", agent: "codex", label: "l" } });
@@ -2338,6 +2590,306 @@ describe("ChatWindow agent mode", () => {
       expect(bean.liveStart!.mock.calls.at(-1)![0].projectPath).toBe("");
     });
 
+    describe("project gate (#1511)", () => {
+      const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+      const picker = (): string | undefined => root.querySelector(".bean-project-picker")?.textContent ?? undefined;
+      const strip = (): string | undefined => root.querySelector(".bean-dest-strip")?.textContent ?? undefined;
+      const type = async (text: string): Promise<void> => {
+        composer().value = text;
+        await act(async () => { composer().dispatchEvent(new Event("input", { bubbles: true })); });
+        await flush();
+      };
+      const mount = async (): Promise<void> => {
+        await act(async () => { render(h(ChatWindow, {}), root); });
+        await flush();
+      };
+      beforeEach(() => {
+        bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+        bean.listProjects!.mockResolvedValue([{ name: "p", path: "/p" }, { name: "q", path: "/q" }]);
+      });
+
+      it("cold @claude from Bean mode holds the draft on the picker; a pick launches there and clears it", async () => {
+        await mount();
+        await send("@claude fix it");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(composer().value).toBe("@claude fix it");
+        expect(picker()).toBe("Pick a project for Claude Code:pqScratch");
+        expect(composer().getAttribute("aria-activedescendant")).toMatch(/-0$/);
+        await click("q");
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ agent: "claude", projectPath: "/q", ask: "fix it" });
+        expect(composer().value).toBe("");
+        expect(picker()).toBeUndefined();
+        // Established: the next cold start of another agent asks nothing.
+        await live({ type: "ended", reason: "stopped" });
+      });
+
+      it("the Send button holds too, keeping the draft and its image chips; Esc closes the picker, keeping them", async () => {
+        await mount();
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", { value: { files: [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" })] } });
+        await act(async () => { composer().dispatchEvent(drop); });
+        await flush();
+        expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+        composer().value = "@claude look";
+        await act(async () => { (root.querySelector("button.bean-send") as HTMLButtonElement).click(); });
+        await flush();
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+        await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        await flush();
+        expect(picker()).toBeUndefined();
+        expect(composer().value).toBe("@claude look");
+        expect(root.querySelectorAll(".bean-chat-pending-image")).toHaveLength(1);
+      });
+
+      it("keyboard priority (#1514): picker > @ menu > quote > Esc Esc — ↑ and Esc go to the first one open", async () => {
+        const key = async (k: string): Promise<void> => {
+          await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
+          await flush();
+        };
+        const quoted = (): boolean => root.querySelector(".bean-quote-draft") !== null;
+        await mount();
+        await send("hello bean"); // in the input history: ↑ could recall it
+        bean.chat!.mockImplementationOnce(() => new Promise(() => {}));
+        await send("think hard"); // Bean's turn runs: Esc Esc has a target
+        const bubble = [...root.querySelectorAll(".bean-bubble--user")].find((b) => b.textContent?.includes("hello bean"))!;
+        await act(async () => { (bubble.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement | null ?? bubble.parentElement!.querySelector('[aria-label="Reply to this message"]') as HTMLButtonElement).click(); });
+        await flush();
+        expect(quoted()).toBe(true);
+        await send("@claude fix it"); // goes while Bean answers — held on the picker
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        const at = composer().getAttribute("aria-activedescendant");
+        await key("ArrowUp");
+        expect(composer().value).toBe("@claude fix it"); // the picker moved, no recall
+        expect(composer().getAttribute("aria-activedescendant")).not.toBe(at);
+        await key("Escape");
+        expect(picker()).toBeUndefined();
+        expect(quoted()).toBe(true);
+        expect(root.textContent).not.toContain("Esc again to stop");
+        // The @ menu next: ↑ moves its row, Esc closes it — the quote and Bean's turn untouched.
+        await type("@");
+        const active = (): string | undefined => root.querySelector('.bean-slash-menu[aria-label="Agents"] [aria-selected="true"]')?.textContent ?? undefined;
+        const first = active();
+        await key("ArrowUp");
+        expect(composer().value).toBe("@");
+        expect(active()).not.toBe(first);
+        await key("Escape");
+        expect(root.querySelector('.bean-slash-menu[aria-label="Agents"]')).toBeNull();
+        expect(quoted()).toBe(true);
+        expect(root.textContent).not.toContain("Esc again to stop");
+        // Nothing open: Esc cancels the quote first; only then does Esc arm Bean's Stop.
+        await key("Escape");
+        expect(quoted()).toBe(false);
+        expect(root.textContent).not.toContain("Esc again to stop");
+        await key("Escape");
+        expect(root.textContent).toContain("Esc again to stop");
+      });
+
+      it("a click and an Enter together (or a held Enter) launch once; editing the draft closes the picker, keeping it", async () => {
+        await mount();
+        await send("@claude go");
+        await act(async () => {
+          composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, repeat: true }));
+        });
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        const opt = [...root.querySelectorAll<HTMLButtonElement>(".bean-project-option")].find((b) => b.textContent === "p")!;
+        await act(async () => {
+          opt.click();
+          composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        });
+        await flush();
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        await click("End");
+        await live({ type: "ended", reason: "stopped" });
+        // The strip names the established project; an edit closes a strip-opened picker.
+        await type("@claude more");
+        expect(strip()).toBe("→ Claude Code — you'll keep talking to Claude Code in p ▾");
+        await click("p ▾");
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        await type("@claude more!");
+        expect(picker()).toBeUndefined();
+        expect(composer().value).toBe("@claude more!");
+      });
+
+      it("a Finder path dropped into the draft closes the picker at once, and the strip follows the new text", async () => {
+        bean.getPathForFile = vi.fn(() => "/tmp/a.txt");
+        await mount();
+        await send("@claude fix it");
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        composer().selectionStart = composer().selectionEnd = 0;
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["x"], "a.txt", { type: "text/plain" })] } });
+        await act(async () => { composer().dispatchEvent(drop); });
+        await flush();
+        expect(composer().value).toBe("/tmp/a.txt @claude fix it");
+        expect(picker()).toBeUndefined();
+        expect(strip()).toContain("→ Claude Code"); // an @claude anywhere still routes (#1512)
+        expect(bean.liveStart).not.toHaveBeenCalled();
+      });
+
+      it("a stale project-list answer never lands over a newer one (overlapping loads on reattach)", async () => {
+        let first!: (v: unknown) => void;
+        bean.listProjects!.mockImplementationOnce(() => new Promise((r) => { first = r; })).mockRejectedValueOnce(new Error("broken"));
+        await mount();
+        await send("@claude go");
+        expect(picker()).toBe("Loading projects from this Mac…");
+        try {
+          await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+          await flush();
+          expect(picker()).toBe("Couldn't load projects from me@box ·RetryUse Scratch");
+          await act(async () => { first([{ name: "p", path: "/p" }]); });
+          await flush();
+          expect(picker()).toBe("Couldn't load projects from me@box ·RetryUse Scratch");
+        } finally {
+          await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+        }
+      });
+
+      it("a draft changed under an open picker (a drop, a refill) voids its pick: nothing is sent, the draft stays", async () => {
+        await mount();
+        await send("@claude fix it");
+        // A programmatic edit — no input event, like a Finder drop's inserted path.
+        composer().value = "/tmp/a.txt @claude fix it";
+        await click("p");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(bean.chat).not.toHaveBeenCalled();
+        expect(picker()).toBeUndefined();
+        expect(composer().value).toBe("/tmp/a.txt @claude fix it");
+      });
+
+      it("a session opened while the picker is up pins the project: the stale pick sends nothing, the draft stays", async () => {
+        bean.chat!.mockResolvedValueOnce({ reply: "Hand it over?", model: "m", proposedLiveSession: { projectPath: "/q", instruction: "do it" } });
+        await mount();
+        await send("big job");
+        await send("@codex go");
+        expect(picker()).toContain("Pick a project for Codex:");
+        await click("Start"); // the offer opens Claude Code in q
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        await click("p");
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        expect(composer().value).toBe("@codex go");
+        expect(strip()).toContain("in q");
+      });
+
+      it("a disabled agent is never named by the strip, and its refusal keeps the draft", async () => {
+        bean.availableClis!.mockResolvedValue(["claude"]);
+        await mount();
+        await type("@codex go");
+        expect(strip()).toBeUndefined();
+        await enter();
+        expect(root.textContent).toContain("Codex isn't installed or is turned off in Settings.");
+        expect(composer().value).toBe("@codex go");
+      });
+
+      it("Send holds with focus back in the composer, so the next Enter confirms the pick", async () => {
+        await mount();
+        composer().value = "@claude go";
+        const sendBtn = root.querySelector("button.bean-send") as HTMLButtonElement;
+        sendBtn.focus();
+        await act(async () => { sendBtn.click(); });
+        await flush();
+        expect(document.activeElement).toBe(composer());
+        await enter();
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "/p", ask: "go" });
+      });
+
+      it("the strip's project control sets the destination without sending; 0 projects reads plain Scratch", async () => {
+        await mount();
+        await type("@claude fix");
+        expect(strip()).toBe("→ Claude Code — you'll keep talking to Claude Code in Choose project ▾");
+        await click("Choose project ▾");
+        await click("q");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(strip()).toContain("in q ▾");
+        await enter();
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "/q", ask: "fix" });
+        // A mid-sentence @ routes too (#1512): the strip follows it.
+        await type("ask @codex later");
+        expect(strip()).toBe("→ Codex — you'll keep talking to Codex in q");
+        // Several: this message only.
+        await type("ask @codex @claude later");
+        expect(strip()).toBe("→ Codex · Claude Code · this message only in q");
+      });
+
+      it("no projects configured: no picker, scratch, and the strip says so", async () => {
+        bean.listProjects!.mockResolvedValue([]);
+        await mount();
+        await type("@claude go");
+        expect(strip()).toBe("→ Claude Code — you'll keep talking to Claude Code in Scratch");
+        await enter();
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "" });
+      });
+
+      it("a registry that fails to load is not \"no projects\": error picker, Retry reloads, Use Scratch launches in scratch", async () => {
+        bean.listProjects!.mockRejectedValue(new Error("projects.json isn't a list of projects"));
+        await mount();
+        await send("@claude go");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toBe("Couldn't load projects from this Mac ·RetryUse Scratch");
+        bean.listProjects!.mockImplementationOnce(() => new Promise(() => {}));
+        await click("Retry");
+        expect(picker()).toBe("Loading projects from this Mac…");
+        await enter(); // nothing to pick while loading — never auto-sends
+        expect(bean.liveStart).not.toHaveBeenCalled();
+      });
+
+      it("Use Scratch on the error picker launches in scratch and doesn't reopen it", async () => {
+        bean.listProjects!.mockRejectedValue(new Error("EACCES"));
+        await mount();
+        await send("@claude go");
+        await click("Use Scratch");
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ projectPath: "", ask: "go" });
+        expect(picker()).toBeUndefined();
+      });
+
+      it("a delegate never moves an established destination", async () => {
+        await mount();
+        await send("@claude go");
+        await click("q");
+        await click("End");
+        await live({ type: "ended", reason: "stopped" });
+        bean.chat!.mockResolvedValueOnce({ reply: "on it", model: "m", proposedDelegate: { projectPath: "/p", instruction: "audit", composedPrompt: "audit" } });
+        await send("@bean audit p");
+        await click("Delegate");
+        await send("@codex go");
+        expect(bean.liveStart!.mock.calls.at(-1)![0]).toMatchObject({ agent: "codex", projectPath: "/q" });
+      });
+
+      it("Home starts unset on load, offering its last project; ending its last session resets it to unset", async () => {
+        bean.chatThreadList = vi.fn(async () => [{ id: T, title: "home", updatedAt: new Date().toISOString(), agents: [], starred: false }]);
+        bean.chatThreadGet = vi.fn(async () => ({ id: T, title: "home", noteSlug: null, home: { posts: [] }, items: [
+          { kind: "user", id: "a", text: "fix", to: "claude", live: { session: "cl-p", project: "/p" } },
+          { kind: "reply", id: "b", text: "done", agent: "claude" },
+        ] }));
+        await act(async () => { render(h(ChatWindow, {}), root); });
+        await flush();
+        const row = [...root.querySelectorAll(".bean-chat-sidebar-row")].find((b) => b.textContent?.includes("home"))?.querySelector(".bean-chat-sidebar-open");
+        await act(async () => { (row as HTMLElement).click(); });
+        await flush();
+        await send("@codex go");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toBe("Pick a project for Codex:p · last used ↵qScratch");
+        await click("q");
+        expect(bean.liveStart!.mock.calls[0]![0]).toMatchObject({ agent: "codex", projectPath: "/q" });
+        await click("End"); // the last open session: Home asks again next time
+        await send("@codex again");
+        expect(bean.liveStart).toHaveBeenCalledTimes(1);
+        expect(picker()).toBe("Pick a project for Codex:q · last used ↵pScratch");
+      });
+
+      it("a task chat restored on a project that's been removed drops to unset, said so, and asks", async () => {
+        await openThread([
+          { kind: "user", id: "a", text: "fix", to: "claude", live: { session: "cl-gone", project: "/gone" } },
+          { kind: "reply", id: "b", text: "done", agent: "claude" },
+        ]);
+        expect(root.textContent).toContain("/gone isn't configured anymore — pick another");
+        await send("@codex go");
+        expect(bean.liveStart).not.toHaveBeenCalled();
+        expect(picker()).toContain("Pick a project for Codex:");
+      });
+    });
+
     it("a session event never accepts a follow-up whose liveSend is still unresolved: a later refusal removes it and keeps it out of saves and handoffs", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);
       bean.chatThreadSave = vi.fn(async (req: { id: string; title: string }) => ({ id: req.id, title: req.title, updatedAt: "" }));
@@ -2376,6 +2928,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude claude draft");
+      await enter();
       await send("@codex codex draft");
       await click("End all");
       expect((root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("claude draft\n\ncodex draft");
@@ -2390,6 +2943,7 @@ describe("ChatWindow agent mode", () => {
       await act(async () => { render(h(ChatWindow, {}), root); });
       await flush();
       await send("@claude go");
+      await enter();
       await send("@codex review");
       expect(bean.liveStart!.mock.calls.map((c) => c[0].projectPath)).toEqual(["/a", "/a"]);
       // Two open: the roster strip, a chip each with its own End (#1453).
@@ -2417,7 +2971,11 @@ describe("ChatWindow agent mode", () => {
         bean.availableClis!.mockResolvedValue(["claude", "codex"]);
         await act(async () => { render(h(ChatWindow, {}), root); });
         await flush();
+        await send("@codex");
+        // An agent addressed, not yet started, then a live one: the @ hint stays in every online mode (#1514).
+        expect(composer().placeholder).toMatch(/^Message Codex… \(Bean will hand over up to \d+ messages\) · @ for agents$/);
         await send("@claude go");
+        expect(composer().placeholder).toBe("Message Claude Code… · @ for agents");
         await type("@");
         const rows = (): string[] => [...root.querySelectorAll('.bean-slash-menu[aria-label="Agents"] .bean-chip-menu-row')].map((r) => r.textContent ?? "");
         expect(rows()).toEqual(["Bean @bean", "Claude Code @claude · working", "Codex @codex · new"]);
@@ -2481,10 +3039,21 @@ describe("ChatWindow agent mode", () => {
         await send("review");
         expect(root.querySelector(".bean-agent-roster")).not.toBeNull();
         expect([...root.querySelectorAll(".bean-bubble-to")].map((b) => b.textContent)).toEqual(["→ to Claude Code", "→ to Codex"]);
-        // Two working, neither addressed (Bean): Esc Esc has no target — each chip has its own Stop.
+        // Two working, neither addressed (Bean): Esc Esc has no target — each chip has its own Stop,
+        // and Esc says so (#1514). No model picked: no tag, no tooltip.
+        expect(root.querySelector(".bean-agent-roster-model")).toBeNull();
+        expect(root.querySelector(".bean-agent-roster-chip")?.getAttribute("title")).toBeNull();
         await send("@bean");
+        expect(root.textContent).not.toContain("Several agents working");
         await key("Escape");
         expect(root.textContent).not.toContain("Esc again to stop");
+        expect(root.querySelector('.bean-agent-roster [role="status"]')?.textContent).toBe("Several agents working — stop each in the roster");
+        // Addressing one of them: Esc arms its Stop again, and the hint is gone.
+        await send("@codex");
+        expect(root.textContent).not.toContain("Several agents working");
+        await key("Escape");
+        expect(root.textContent).toContain("Esc again to stop Codex");
+        expect(root.textContent).not.toContain("Several agents working");
         expect([...root.querySelectorAll(".bean-agent-roster button")].map((b) => b.textContent).filter((t) => t !== "×")).toEqual(["Stopping…", "Stop", "End all"]);
         await click("End all");
         expect(bean.liveStop!.mock.calls.map((c) => c[0]).sort()).toEqual(["s1", "s2"]);
@@ -2504,6 +3073,414 @@ describe("ChatWindow agent mode", () => {
         expect(row.querySelector("summary")?.textContent).toBe("Caught up on 2 messages → Claude Code ▸");
         expect([...row.querySelectorAll(".bean-status-detail")].map((d) => d.textContent)).toEqual(["User: what now?", "Bean: ok"]);
       });
+    });
+  });
+  describe("multi-@ fan-out (#1512)", () => {
+    const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    const userBubbles = (): string[] => [...root.querySelectorAll(".bean-bubble--user")].map((b) => b.textContent ?? "");
+    const ev = async (agent: LiveCli, e: Record<string, unknown>): Promise<void> => {
+      await act(async () => { listeners.onLiveEvent!({ seq: 1, sessionId: `s-${agent}`, agent, ...e }); });
+      await flush();
+    };
+    const starts = (): Array<{ agent: string; ask: string; requestId: string }> => bean.liveStart!.mock.calls.map((c) => c[0]);
+    // What Bean's history (the shared transcript) holds after one more Bean turn.
+    const sharedUser = async (): Promise<string[]> => {
+      await send("@bean ok?");
+      return chatCalls().at(-1)!.history.filter((t) => t.role === "user").map((t) => t.content);
+    };
+    const mount = async (): Promise<void> => {
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+    };
+    beforeEach(() => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex", "agy"]);
+      bean.liveStart!.mockImplementation(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 }));
+    });
+
+    it("a trailing @a,@b,@c sends one shared bubble and starts all three at once; the addressee stays", async () => {
+      await mount();
+      await send("帮我拟定5条例子 ,@claude,@codex,@agy");
+      expect(starts().map((s) => s.agent)).toEqual(["claude", "codex", "agy"]);
+      expect(starts()[1]!.ask).toMatch(/^帮我拟定5条例子\n\n\(Also sent to Claude Code, .+ — each replies separately\.\)$/);
+      expect(new Set(starts().map((s) => s.requestId)).size).toBe(3);
+      expect(bean.chat).not.toHaveBeenCalled(); // no Bean turn
+      expect(composer().value).toBe("");
+      expect(userBubbles()).toHaveLength(1);
+      expect(userBubbles()[0]).toContain("Codex ◌");
+      expect([...root.querySelectorAll(".bean-bubble--user .bean-sr-only")].map((x) => x.textContent)).toContain(": not read yet");
+      expect(root.querySelector(".bean-pending-caption")).toBeNull();
+      await ev("codex", { type: "consumed", count: 1 });
+      expect(userBubbles()[0]).toContain("Codex ✓");
+      expect(composer().placeholder).toContain("Message Bean");
+      expect(await sharedUser()).toContain(`[to Claude Code, Codex, ${AGENT_NAMES.agy}] 帮我拟定5条例子`);
+    });
+
+    it("each fresh start uses that agent's own remembered model, not the addressee's chip", async () => {
+      bean.availableModels!.mockResolvedValue([
+        { id: "opus", label: "opus", availableOn: ["claude"] }, { id: "sonnet", label: "sonnet", availableOn: ["claude"] },
+        { id: "gpt", label: "gpt", availableOn: ["codex"] }, { id: "mini", label: "mini", availableOn: ["codex"] },
+      ]);
+      const memory: Record<string, string> = { [liveModelKey("claude")]: "sonnet", [liveModelKey("codex")]: "mini" };
+      bean.getModelMemory = vi.fn(async (k: string) => memory[k]);
+      await mount();
+      await send("@codex");
+      await send("go @claude @codex");
+      const models = Object.fromEntries(starts().map((s) => [s.agent, (s as { model?: string }).model]));
+      expect(models).toEqual({ claude: "sonnet", codex: "mini" });
+      // The roster names each session's own model (#1514): a compact tag and the chip's tooltip.
+      const chips = [...root.querySelectorAll<HTMLElement>(".bean-agent-roster-chip")];
+      expect(chips.map((c) => c.querySelector(".bean-agent-roster-model")?.textContent)).toEqual(["sonnet", "mini"]);
+      expect(chips.map((c) => c.title)).toEqual(["Claude Code · sonnet", "Codex · mini"]);
+    });
+
+    it("pre-flight holds everything with an inline hint before a thread exists: bare, incompatible /skill", async () => {
+      bean.listSkills!.mockResolvedValue([{ name: "deploy", description: "d", body: "# deploy", target: "terminal" }]);
+      await mount();
+      await send("@claude @codex");
+      expect(root.textContent).toContain("Add a message to send to Claude Code, Codex.");
+      expect(composer().value).toBe("@claude @codex");
+      await send("@bean @claude /deploy now");
+      expect(root.textContent).toContain('"deploy" runs as a background agent');
+      expect(composer().value).toBe("@bean @claude /deploy now");
+      await send("@claude @codex /skill:nope x");
+      expect(root.textContent).toContain('No skill "nope"');
+      expect(bean.liveStart).not.toHaveBeenCalled();
+      expect(bean.chat).not.toHaveBeenCalled();
+      expect(bean.chatThreadSave ?? vi.fn()).not.toHaveBeenCalled();
+    });
+
+    describe("@bean beside agents (#1513)", () => {
+      type BeanReq = { message: string; source: string; history: ChatTurn[]; turnId: string; coRecipients?: string[]; display?: string };
+      const beanCalls = (): BeanReq[] => bean.chat!.mock.calls.map((c) => c[0] as BeanReq);
+      const rowId = (n = -1): string => [...root.querySelectorAll(".bean-bubble--user")].at(n)!.getAttribute("data-item-id")!;
+
+      it("@bean @claude @codex runs Bean and both agents on one shared row; Bean's history never holds the ask twice", async () => {
+        await mount();
+        await send("@bean @claude @codex compare zebras");
+        expect(starts().map((s) => s.agent)).toEqual(["claude", "codex"]);
+        expect(starts()[0]!.ask).toMatch(new RegExp(`^compare zebras\n\n\\(Also sent to ${AGENT_NAMES.bean}, Codex`));
+        expect(beanCalls()).toHaveLength(1);
+        expect(beanCalls()[0]).toMatchObject({ message: "compare zebras", source: "typed", coRecipients: ["claude", "codex"], turnId: rowId() });
+        expect(beanCalls()[0]!.history.some((t) => t.content.includes("zebras"))).toBe(false);
+        expect(userBubbles()).toHaveLength(1);
+        expect(userBubbles()[0]).toContain(AGENT_NAMES.bean);
+        expect(composer().value).toBe("");
+        const later = await sharedUser();
+        expect(later.filter((c) => c.includes("zebras"))).toEqual([`[to ${AGENT_NAMES.bean}, Claude Code, Codex] compare zebras`]);
+      });
+
+      it("while Bean answers: the agents start at once, the shared bubble shows Bean ⏳, Bean's leg runs after on that row", async () => {
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        await send("think hard");
+        await send("@bean @claude zebra time");
+        expect(starts().map((s) => s.agent)).toEqual(["claude"]);
+        expect(bean.chat).toHaveBeenCalledTimes(1);
+        expect(userBubbles()).toHaveLength(2); // no separate queued bubble
+        expect(userBubbles()[1]).toContain(`${AGENT_NAMES.bean} ⏳`);
+        expect(composer().value).toBe("");
+        const row = rowId();
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        expect(bean.chat).toHaveBeenCalledTimes(2);
+        expect(beanCalls()[1]).toMatchObject({ message: "zebra time", coRecipients: ["claude"], turnId: row });
+        expect(beanCalls()[1]!.history.some((t) => t.content.includes("zebra"))).toBe(false);
+        expect(userBubbles()).toHaveLength(2);
+        expect(userBubbles()[1]).not.toContain("⏳");
+      });
+
+      it("the turn before it fails: Bean's queued leg stops waiting with an inline Try again for Bean only", async () => {
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        await send("think hard");
+        await send("@bean @claude zebra time");
+        const row = rowId();
+        await act(async () => { finish({ reply: "boom", error: "x", model: "m" }); });
+        await flush();
+        expect(bean.chat).toHaveBeenCalledTimes(1);
+        expect(root.textContent).toContain(`${AGENT_NAMES.bean} didn't answer this`);
+        expect(userBubbles()[1]).not.toContain("⏳");
+        expect(composer().value).toBe(""); // never back over the composer: Claude has it
+        await click("Try again");
+        expect(bean.chat).toHaveBeenCalledTimes(2);
+        expect(beanCalls()[1]).toMatchObject({ message: "zebra time", turnId: row, coRecipients: ["claude"] });
+        expect(starts()).toHaveLength(1);
+        expect(userBubbles()).toHaveLength(2);
+      });
+
+      it("Bean's leg fails while the agents got it: Try again retries only Bean on the shared row", async () => {
+        bean.chat!.mockResolvedValueOnce({ reply: "That failed.", error: "bad", model: "m" });
+        await mount();
+        await send("@bean @claude zebra time");
+        const row = rowId();
+        await click("Try again");
+        expect(bean.chat).toHaveBeenCalledTimes(2);
+        expect(beanCalls()[1]).toMatchObject({ message: "zebra time", turnId: row, coRecipients: ["claude"] });
+        expect(beanCalls()[1]!.history.some((t) => t.content.includes("zebra"))).toBe(false);
+        expect(starts()).toHaveLength(1); // Claude isn't sent it again
+        expect(userBubbles()).toHaveLength(1);
+      });
+
+      it("Edit & resend on a shared row prefills @bean with the agents it named escaped", async () => {
+        bean.chat!.mockRejectedValueOnce(new Error("offline"));
+        await mount();
+        await send("@bean @codex what did @claude say");
+        expect(starts().map((s) => s.agent)).toEqual(["codex", "claude"]);
+        await click("Edit & resend");
+        expect(composer().value).toBe("@bean what did \\@claude say");
+        await send(composer().value);
+        expect(starts()).toHaveLength(2);
+        expect(beanCalls().at(-1)).toMatchObject({ message: "what did @claude say" });
+        expect(beanCalls().at(-1)!.coRecipients).toBeUndefined();
+      });
+
+      it("two mixed rows queued behind Bean: the first one's turn never reads the second, still-queued row", async () => {
+        let finish!: (v: unknown) => void;
+        bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+        await mount();
+        await send("think hard");
+        await send("@bean @claude first zebra");
+        await send("@bean @codex second llama");
+        await act(async () => { finish({ reply: "done", model: "m" }); });
+        await flush();
+        expect(beanCalls()[1]).toMatchObject({ message: "first zebra" });
+        expect(beanCalls()[1]!.history.some((t) => t.content.includes("llama"))).toBe(false);
+        await flush();
+        expect(beanCalls()[2]).toMatchObject({ message: "second llama" });
+        expect(beanCalls()[2]!.history.filter((t) => t.content.includes("zebra"))).toHaveLength(1);
+      });
+
+      it("Edit & resend keeps a quoted mention quoted: the refilled draft routes to Bean only", async () => {
+        bean.chat!.mockRejectedValueOnce(new Error("offline"));
+        await mount();
+        await send("@bean @claude\n> @codex suggest a fix\nIs this correct?");
+        await click("Edit & resend");
+        expect(composer().value).toBe("@bean\n> @codex suggest a fix\nIs this correct?");
+        const starts0 = starts().length;
+        await send(composer().value);
+        expect(starts()).toHaveLength(starts0);
+        expect(beanCalls().at(-1)!.coRecipients).toBeUndefined();
+      });
+
+      it("a multi-@ /skill carries a pending PDF's path into each agent's skill; Bean gets the file (#1513)", async () => {
+        bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review\nCheck the work.", target: "chat" }]);
+        bean.getPathForFile = vi.fn(() => "/Users/me/r.pdf");
+        await mount();
+        const ev = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "dataTransfer", { value: { files: [new File(["%PDF-1.4\n%%EOF\n"], "r.pdf", { type: "application/pdf" })] } });
+        await act(async () => { composer().dispatchEvent(ev); });
+        await flush();
+        await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-file")).not.toBeNull());
+        await send("@bean @claude /review it");
+        expect(starts()[0]!.ask).toContain("/Users/me/r.pdf it");
+        expect(beanCalls()[0]).toMatchObject({ source: "skill", documents: [{ filename: "r.pdf" }] });
+      });
+
+      it("Edit & resend on a shared row won't merge into a draft that could reach an agent again", async () => {
+        bean.chat!.mockRejectedValueOnce(new Error("offline"));
+        await mount();
+        await send("@bean @codex zebra time");
+        composer().value = "@claude next task";
+        await click("Edit & resend");
+        expect(root.textContent).toContain("Send or clear your draft first, then Edit & resend.");
+        expect(composer().value).toBe("@claude next task");
+      });
+
+      it("a multi-@ /skill composes once and fans out as one ▶ row; Bean runs its chat skill on it", async () => {
+        bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review\nCheck the work.", target: "chat" }]);
+        await mount();
+        await send("@claude @codex /review the diff");
+        expect(starts().map((s) => s.agent)).toEqual(["claude", "codex"]);
+        for (const st of starts()) expect(st.ask).toContain("Check the work.");
+        expect(userBubbles()[0]).toContain("▶ review — the diff");
+        expect(bean.chat).not.toHaveBeenCalled();
+        await send("@bean @agy /review again");
+        expect(beanCalls()[0]).toMatchObject({ source: "skill", coRecipients: ["agy"], turnId: rowId() });
+        expect(userBubbles().at(-1)).toContain("▶ review — again");
+        expect(beanCalls()[0]!.message).toContain("Check the work.");
+      });
+    });
+
+    it("a message to agents goes while Bean answers; a bare switch waits", async () => {
+      bean.chat!.mockImplementationOnce(() => new Promise(() => {}));
+      await mount();
+      await send("think hard");
+      await send("@claude");
+      expect(composer().value).toBe("@claude");
+      await send("@claude @codex draft it");
+      expect(starts().map((s) => s.agent)).toEqual(["claude", "codex"]);
+      expect(composer().value).toBe("");
+    });
+
+    it("a partial refusal keeps the siblings' bubble, drops that agent and offers Retry; Retry re-adds it once accepted", async () => {
+      bean.liveStart!.mockImplementation(async (req: { agent: string }) => (req.agent === "agy"
+        ? { error: "LIVE_CAP_REACHED: four sessions are open." } : { sessionId: `s-${req.agent}`, handedOver: 0 }));
+      await mount();
+      await send("go @claude @codex @agy");
+      expect(userBubbles()).toHaveLength(1);
+      expect(userBubbles()[0]).toContain("Claude Code");
+      expect(userBubbles()[0]).not.toContain(AGENT_NAMES.agy);
+      expect(root.textContent).toContain(`${AGENT_NAMES.agy} didn't get this: LIVE_CAP_REACHED: four sessions are open`);
+      expect(composer().value).toBe(""); // siblings have it: nothing comes back
+      expect(await sharedUser()).toContain("[to Claude Code, Codex] go");
+      bean.liveStart!.mockImplementation(async (req: { agent: string }) => ({ sessionId: `s-${req.agent}`, handedOver: 0 }));
+      await click("Retry");
+      expect(starts().at(-1)).toMatchObject({ agent: "agy" });
+      expect(starts().at(-1)!.ask).toMatch(/^go\n\n\(Also sent to Claude Code, Codex/);
+      expect(userBubbles()[0]).toContain(AGENT_NAMES.agy);
+      expect([...root.querySelectorAll("button")].some((b) => b.textContent === "Retry")).toBe(false);
+    });
+
+    it("Retry's warning follows the transcript: a sibling reply that lands after the refusal is named", async () => {
+      bean.liveStart!.mockImplementation(async (req: { agent: string }) => (req.agent === "agy"
+        ? { error: "LIVE_CAP_REACHED" } : { sessionId: `s-${req.agent}`, handedOver: 0 }));
+      await mount();
+      await send("go @claude @agy");
+      const row = (): string => [...root.querySelectorAll(".bean-status")].find((r) => r.textContent?.includes("didn't get this"))!.textContent!;
+      expect(row()).not.toContain("will see");
+      await ev("claude", { type: "consumed", count: 1 });
+      await ev("claude", { type: "turn", result: "Here you go" });
+      expect(row()).toContain(`${AGENT_NAMES.agy} will see Claude Code's reply`);
+    });
+
+    it("one agent gets the same checks before the addressee switches: too long or still stopping holds the draft", async () => {
+      await mount();
+      const long = `@claude ${"x".repeat(32_001)}`;
+      await send(long);
+      expect(root.textContent).toContain("That message is too long to send");
+      expect(composer().value).toBe(long);
+      expect(bean.liveStart).not.toHaveBeenCalled();
+      expect(composer().placeholder).toContain("Message Bean"); // no switch
+      await send("@claude go");
+      await ev("claude", { type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+      await click("End");
+      await send("@bean hi");
+      await send("@claude again");
+      expect(root.textContent).toContain("Claude Code is still stopping");
+      expect(composer().value).toBe("@claude again");
+      expect(bean.liveResume ?? vi.fn()).not.toHaveBeenCalled();
+    });
+
+    it("a single @agent /skill is measured as its composed prompt: too long holds before the switch", async () => {
+      bean.listSkills!.mockResolvedValue([{ name: "big", description: "b", body: `# big\n${"y".repeat(32_100)}`, target: "chat" }]);
+      await mount();
+      await send("@claude /big now");
+      expect(root.textContent).toContain("That message is too long to send");
+      expect(composer().value).toBe("@claude /big now");
+      expect(bean.liveStart).not.toHaveBeenCalled();
+      expect(composer().placeholder).toContain("Message Bean");
+    });
+
+    it("closing mid-fan-out saves and remembers only the agent that accepted", async () => {
+      bean.chatThreadSave = vi.fn(async () => undefined);
+      bean.liveStart!.mockImplementation((req: { agent: string }) => (req.agent === "codex"
+        ? new Promise(() => {}) : Promise.resolve({ sessionId: "s-claude", handedOver: 0 })));
+      await mount();
+      await send("go @claude @codex");
+      await act(async () => { listeners.onReviewBeforeClose!({ mode: "quit", requestId: 1 }); });
+      await flush();
+      expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
+      const transcript = bean.rememberOnClose!.mock.calls[0]![0] as ChatTurn[];
+      const asked = transcript.filter((t) => t.role === "user").map((t) => t.content);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("go");
+      expect(asked[0]).not.toContain("Codex");
+      const saved = (bean.chatThreadSave!.mock.calls.at(-1)![0] as { items: ChatItem[] }).items.filter((it) => it.kind === "user");
+      expect(saved).toEqual([expect.objectContaining({ text: "go", to: "claude" })]);
+      expect(saved[0]).not.toHaveProperty("targets");
+    });
+
+    it("every leg refused: the row leaves and the draft comes back once", async () => {
+      bean.liveStart!.mockResolvedValue({ error: "LIVE_CAP_REACHED" });
+      await mount();
+      await send("go @claude @codex");
+      expect(userBubbles()).toHaveLength(0);
+      expect(composer().value).toBe("go @claude @codex");
+      expect([...root.querySelectorAll("button")].some((b) => b.textContent === "Retry")).toBe(false);
+    });
+
+    it("End all mid-start hands the draft back once, though the row rides two sessions", async () => {
+      bean.liveStart!.mockImplementation(() => new Promise(() => {}));
+      await mount();
+      await send("go @claude @codex");
+      await click("End all");
+      expect(composer().value).toBe("go @claude @codex");
+      expect(userBubbles()).toHaveLength(0);
+    });
+
+    it("a lost send answer marks delivery unknown: no Retry, no refill, siblings kept", async () => {
+      await mount();
+      await send("@claude first");
+      await send("@codex first");
+      bean.liveSend!.mockImplementation(async (sid: string) => {
+        if (sid === "s-codex") throw new Error("reconnect");
+        return { caughtUp: 0, truncated: false };
+      });
+      await send("more @claude @codex");
+      expect(root.textContent).toContain("Delivery unknown — Codex may not have this message");
+      expect([...root.querySelectorAll("button")].some((b) => b.textContent === "Retry")).toBe(false);
+      expect(composer().value).toBe("");
+      expect(userBubbles().at(-1)).toContain("more");
+    });
+
+    it("a pickup before a refused send clears only that agent's mark; the refusal still drops it", async () => {
+      await mount();
+      await send("@claude first");
+      await send("@codex first");
+      let refuse!: (v: unknown) => void;
+      bean.liveSend!.mockImplementation((sid: string) => (sid === "s-codex" ? new Promise((r) => { refuse = r; }) : Promise.resolve({ caughtUp: 0, truncated: false })));
+      await send("more @claude @codex");
+      await ev("codex", { type: "consumed", count: 1 });
+      await act(async () => { refuse({ error: "The agent's queue is full." }); });
+      await flush();
+      expect(root.textContent).toContain("Codex didn't get this: The agent's queue is full");
+      expect(userBubbles().at(-1)).not.toContain("Codex");
+      expect(await sharedUser()).toContain("[to Claude Code] more");
+    });
+
+    it("a reopen accepts on send ack + session receipt, in either order", async () => {
+      bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+      for (const order of ["ack-first", "receipt-first"] as const) {
+        bean.liveResume = vi.fn(async () => ({ sessionId: "s-claude", agent: "claude", projectPath: "/x", scratch: true }));
+        bean.liveStart!.mockClear();
+        bean.chat!.mockClear();
+        let ack!: (v: unknown) => void;
+        bean.liveSend!.mockImplementation((sid: string) => (sid === "s-claude" ? new Promise((r) => { ack = r; }) : Promise.resolve({ caughtUp: 0, truncated: false })));
+        await mount();
+        await send("@claude go");
+        await ev("claude", { type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+        await ev("claude", { type: "ended", reason: "ended" });
+        await send("@bean hi");
+        await send("again @claude @codex");
+        expect(bean.liveResume).toHaveBeenCalledWith("sess-a", expect.any(String));
+        if (order === "ack-first") {
+          await act(async () => { ack({ caughtUp: 0, truncated: false }); });
+          await flush();
+          expect(await sharedUser()).toContain("[to Codex] again"); // acked, not yet confirmed
+          await ev("claude", { type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+        } else {
+          await ev("claude", { type: "session", receipt: { sessionId: "sess-a", agent: "claude", label: "l" } });
+          await act(async () => { ack({ caughtUp: 0, truncated: false }); });
+          await flush();
+        }
+        expect(await sharedUser()).toContain("[to Claude Code, Codex] again");
+        render(null, root);
+      }
+    });
+
+    it("a chat switch mid-fan-out keeps the legs landing in their own chat", async () => {
+      let resolve!: (v: unknown) => void;
+      bean.liveStart!.mockImplementation((req: { agent: string }) => (req.agent === "codex"
+        ? new Promise((r) => { resolve = r; }) : Promise.resolve({ sessionId: "s-claude", handedOver: 0 })));
+      await mount();
+      await send("go @claude @codex");
+      await click("+ New task chat");
+      await act(async () => { resolve({ error: "LIVE_CAP_REACHED" }); });
+      await flush();
+      expect(composer().value).toBe(""); // the new chat's composer gets nothing
+      expect(root.textContent).toContain("Codex didn't get this: LIVE_CAP_REACHED");
     });
   });
 });

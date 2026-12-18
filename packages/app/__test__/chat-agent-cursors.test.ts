@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LiveCli } from "@bean/core";
-import { agentDelta, commitTurn, cursorOf, keyedTurns, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
+import { agentDelta, chatTurns, commitTurn, cursorOf, handoffItems, keyedTurns, lastExchange, resumableReceipt } from "../src/renderer/components/chat/agent-mode.js";
 import { boundLive, normalizeForSave, restoreItems, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
@@ -114,7 +114,8 @@ describe("catch-up cursors (#1452)", () => {
 describe("multi-session lifecycle (#1452)", () => {
   it("boundLive keeps a message an agent hasn't picked up and Home's unacked turns", () => {
     const many = Array.from({ length: THREAD_ITEMS_MAX + THREAD_LIVE_SLACK + 1 }, (_, i) => u(`m${i}`, `t${i}`));
-    many[0] = { kind: "user", id: "m0", text: "t0", pending: "k" };
+    many[0] = { kind: "user", id: "m0", text: "t0", pending: { claude: "k" } };
+    many[2] = { kind: "user", id: "m2", text: "t2", pending: {} }; // an empty map pins nothing
     const out = boundLive(many, new Set(), () => new Set(["m1"]));
     expect(out.length).toBeLessThan(many.length);
     expect(out.some((it) => it.id === "m0")).toBe(true);
@@ -137,5 +138,40 @@ describe("multi-session lifecycle (#1452)", () => {
   it("the window-close card counts every open session in a chat", () => {
     expect(closeCard([{ delegates: 0, live: ["claude", "codex"] }]).title).toBe("Closing stops 2 tasks in 1 chat.");
     expect(closeCard([{ delegates: 0, live: ["codex"] }]).stop).toBe("End Codex session & close");
+  });
+});
+
+describe("multi-recipient user rows (#1510)", () => {
+  const stamp = (session: string) => ({ session, project: "/p" });
+  const both: ChatItem = { kind: "user", id: "m", text: "review this", targets: ["claude", "codex"], lives: { claude: stamp("cs"), codex: stamp("xs") } };
+  const items: ChatItem[] = [u("1", "hi bean"), both, r("2", "on it", "claude"), u("3", "just codex", "codex")];
+
+  it("one row, one turn: never duplicated in Bean's history or the Home log", () => {
+    expect(chatTurns(items).filter((t) => t.role === "user").map((t) => t.content))
+      .toEqual(["hi bean", "[to Claude Code, Codex] review this", "[to Codex] just codex"]);
+    expect(keyedTurns(items).filter((t) => t.key === "m")).toHaveLength(1);
+  });
+
+  it("the wire keeps HandoffItem.to singular: a multi row names its recipients in its text", () => {
+    expect(handoffItems(items).filter((h) => h.role === "user")).toEqual([
+      { role: "user", text: "hi bean" },
+      { role: "user", text: "[to Claude Code, Codex] review this" },
+      { role: "user", text: "just codex", to: "codex" },
+    ]);
+  });
+
+  it("an addressed agent never gets it again as catch-up; anyone else does", () => {
+    expect(texts(items, "claude")).toEqual(["hi bean", "just codex"]);
+    expect(texts(items, "codex")).toEqual(["hi bean", "on it"]);
+    expect(texts(items, "agy")).toEqual(["hi bean", "[to Claude Code, Codex] review this", "on it", "just codex"]);
+  });
+
+  it("each recipient's session is resumable from it, and its last ask reads it", () => {
+    expect(resumableReceipt(items, "claude", new Set())).toEqual({ sessionId: "cs", exiting: false, project: "/p" });
+    expect(resumableReceipt([both], "codex", new Set())).toEqual({ sessionId: "xs", exiting: false, project: "/p" });
+    expect(resumableReceipt([both], "agy", new Set())).toBeUndefined();
+    expect(lastExchange(items, "claude")).toEqual({ lastAsk: "[to Claude Code, Codex] review this", lastFinal: "on it" });
+    expect(lastExchange(items, "codex").lastAsk).toBe("just codex");
+    expect(lastExchange(items).lastAsk).toBe("hi bean");
   });
 });

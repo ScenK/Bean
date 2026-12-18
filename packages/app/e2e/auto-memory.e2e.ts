@@ -183,6 +183,8 @@ test("quit: an agent-mode chat's close catch-up is saved before a local core exi
     const composer = chat.locator(".bean-input--composer");
     await composer.fill("fyi our staging database is pg-seven");
     await composer.press("Enter");
+    // First launch from this chat (#1511): the inline picker asks where; the draft waits.
+    await chat.locator(".bean-project-option", { hasText: "demo" }).click();
     await expect(chat.locator(".bean-bubble--user").last()).toContainText("pg-seven");
     await expect.poll(() => readFile(join(home.homeDir, "tool.pid"), "utf8").catch(() => ""), { timeout: 15_000 }).toMatch(/^\d+$/);
     toolPid = Number(await readFile(join(home.homeDir, "tool.pid"), "utf8"));
