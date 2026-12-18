@@ -2486,6 +2486,40 @@ describe("ChatWindow agent mode", () => {
         expect(composer().value).toBe("@claude more!");
       });
 
+      it("a Finder path dropped into the draft closes the picker at once, and the strip follows the new text", async () => {
+        bean.getPathForFile = vi.fn(() => "/tmp/a.txt");
+        await mount();
+        await send("@claude fix it");
+        expect(picker()).toContain("Pick a project for Claude Code:");
+        composer().selectionStart = composer().selectionEnd = 0;
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["x"], "a.txt", { type: "text/plain" })] } });
+        await act(async () => { composer().dispatchEvent(drop); });
+        await flush();
+        expect(composer().value).toBe("/tmp/a.txt @claude fix it");
+        expect(picker()).toBeUndefined();
+        expect(strip()).toBeUndefined(); // no leading @claude now: it would go to Bean
+        expect(bean.liveStart).not.toHaveBeenCalled();
+      });
+
+      it("a stale project-list answer never lands over a newer one (overlapping loads on reattach)", async () => {
+        let first!: (v: unknown) => void;
+        bean.listProjects!.mockImplementationOnce(() => new Promise((r) => { first = r; })).mockRejectedValueOnce(new Error("broken"));
+        await mount();
+        await send("@claude go");
+        expect(picker()).toBe("Loading projects from this Mac…");
+        try {
+          await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+          await flush();
+          expect(picker()).toBe("Couldn't load projects from me@box ·RetryUse Scratch");
+          await act(async () => { first([{ name: "p", path: "/p" }]); });
+          await flush();
+          expect(picker()).toBe("Couldn't load projects from me@box ·RetryUse Scratch");
+        } finally {
+          await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+        }
+      });
+
       it("a draft changed under an open picker (a drop, a refill) voids its pick: nothing is sent, the draft stays", async () => {
         await mount();
         await send("@claude fix it");

@@ -20,7 +20,9 @@ in `chat/agent-mode.ts`):
   PDF and quote only on `sent` (Enter and the Send button alike). `held: gate` opens the inline
   picker in the destination strip's slot (focus goes back to the textarea, which owns its keys); its
   pick re-runs `submit()`, so the gate, recipients and pin are re-checked. `pickerRef` is the
-  synchronous one-confirm guard. A pick is void — nothing picked or sent, draft kept — when the
+  synchronous one-confirm guard. `resizeInput` is the composer's "text changed" hook (every typed
+  or programmatic edit calls it): it updates the strip's draft, and a picker opened on other text
+  closes at once. A pick is still void — nothing picked or sent, draft kept — when the
   composer text differs from the snapshot the picker opened on (catches drops/refills that fire no
   input event) or `onPickProject`/`onUseScratch` refuse (a session opened meanwhile pins the project).
   Editing attachments, a chat switch, Esc or going offline closes it. Refusals (a disabled agent, two

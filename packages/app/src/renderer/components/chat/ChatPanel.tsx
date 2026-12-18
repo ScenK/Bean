@@ -605,7 +605,10 @@ export function ChatPanel({
     if (problem) { setImageError(problem); return; }
     setImageReadsInFlight((n) => n + 1);
     void src.read()
-      .then((data) => onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: src.path }))
+      .then((data) => {
+        setPicker(null); // a new attachment, even one of the same name, voids a held pick
+        onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: src.path });
+      })
       .catch(() => setImageError("Couldn't read that PDF."))
       .finally(() => setImageReadsInFlight((n) => n - 1));
   };
@@ -657,6 +660,9 @@ export function ChatPanel({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
+    // Every composer edit, typed or not (a drop, a label, a refill), comes through here: the
+    // destination strip follows it, and a picker held on other text closes (the effect below).
+    setDraft(el.value);
     const chips = labelPreviews(el.value, imageLabels);
     setLabelChips((prev) => (prev.length === chips.length && prev.every((c, i) => c.n === chips[i]!.n) ? prev : chips));
   };
@@ -824,6 +830,8 @@ export function ChatPanel({
     // The send goes through the gate again: recipients, destination and any open pin re-checked.
     if (open.send) submit();
   };
+  // The draft no longer the text the picker was opened on (any edit — see resizeInput): it closes.
+  useEffect(() => { if (pickerRef.current && draft !== pickerRef.current.draft) setPicker(null); }, [draft]);
   // Editing what was held, a chat switch or going offline closes it quietly; the draft stays.
   useEffect(() => { if (pickerRef.current) setPicker(null); }, [pendingImages.length, labelChips.length, quote, pdf?.filename, hidden, offline]);
 
