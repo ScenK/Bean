@@ -906,3 +906,42 @@ test("a local window's turn may update a note Bean read; a remote shell's may no
   await handler({ history: [], message: "add passport to my trip checklist" }, -1, "m1");
   expect(spec).not.toContain("updateRef");
 });
+
+// #1508: a mixed `@bean` fan-out names the live agents it also went to, as trailing system text only.
+test("coRecipients ride as a trailing 'also addressed' note; the message itself is untouched", async () => {
+  const seen: { system: string; trailing: string; last: unknown }[] = [];
+  const handler = buildChatHandler({
+    loadSkills: async () => [],
+    loadProjects: async () => [],
+    loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
+    converse: async ({ messages }) => {
+      seen.push({
+        system: String(messages[0]!.content),
+        trailing: messages.slice(1).filter((m) => m.role === "system").map((m) => String(m.content)).join("\n"),
+        last: messages.at(-1)!.content,
+      });
+      return { content: "ok", toolCalls: [] };
+    },
+    getModel: () => "m",
+    projectSkillsDir: "/b/project-skills",
+    skillsDir: "/b/skills",
+    projectsFile: "/b/projects.json",
+    personaFile: "/b/persona.json",
+    projectPersonaFile: "/b/project-persona.json",
+    loadMemories: async () => [],
+    dbFile: "/b/memory.json",
+  });
+  const message = "@bean summarize it, @claude @codex review it";
+  await handler({ history: [], message });
+  // Untrusted wire input: dupes and unknown names drop out, order kept.
+  await handler({ history: [], message, coRecipients: ["claude", "codex", "claude", "bogus"] as never });
+  await handler({ history: [], message, coRecipients: "claude" as never }, undefined, undefined, undefined, undefined, "follow-up note");
+  expect(seen[0]!.trailing).toBe("");
+  expect(seen[1]!.trailing).toBe(
+    "This message was also addressed to Claude Code, Codex (who may reply separately); answer only your own part — " +
+    "don't propose the same task to them or summarize unasked.",
+  );
+  expect(seen[2]!.trailing).toBe("follow-up note"); // a malformed list adds nothing
+  for (const s of seen) expect(s.last).toBe(message);
+  expect(seen[1]!.system).toBe(seen[0]!.system); // the cached prefix never changes
+});

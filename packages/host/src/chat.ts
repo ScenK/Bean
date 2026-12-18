@@ -7,7 +7,7 @@ import {
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, type ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
-  savedReplyText,
+  savedReplyText, isLiveCli, LIVE_AGENT_NAMES,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -141,6 +141,16 @@ async function mirrorAll(mirror: HomeMirror | undefined, bodies: readonly string
 /** The chat's live task grant as converse() is offered it (chat-sessions); the name is looked up here. */
 export type OfferedSession = Omit<ActiveAgentSession, "projectName">;
 
+/** The trailing note for a message also addressed to live agents (#1508): untrusted wire input, so
+ * only distinct allowlisted CLIs (at most 4) count; none = no note. "Also addressed", never "delivered":
+ * the agents' admission is decided after this turn starts. */
+export function alsoAddressedNote(coRecipients: unknown): string | undefined {
+  const clis = Array.isArray(coRecipients) ? [...new Set(coRecipients.filter(isLiveCli))].slice(0, 4) : [];
+  if (clis.length === 0) return undefined;
+  return `This message was also addressed to ${clis.map((c) => LIVE_AGENT_NAMES[c]).join(", ")} (who may reply ` +
+    "separately); answer only your own part — don't propose the same task to them or summarize unasked.";
+}
+
 export function buildChatHandler(deps: ChatHandlerDeps) {
   // signal = the turn's Stop (registerIpc's per-mount controller); converse() then resolves `stopped`.
   return async (
@@ -270,6 +280,10 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       // remote shell can't know. It rides back so the shell keeps it on the turn, frozen.
       if (req.gap === true) gapMarker = gapMarkerLine(arrived);
     }
+    // A mixed `@bean` fan-out (#1508): the agents this message also went to, as fixed trailing system
+    // text — `req.message` stays the user's own words for memory, recall and the Home mirror.
+    const alsoAddressed = alsoAddressedNote(req.coRecipients);
+    const roleNote = [turnNote, alsoAddressed].filter(Boolean).join("\n\n");
     // An unreadable list never fails the turn: it just has none.
     let seeds: MindItem[] = [];
     try { seeds = (await deps.seeds?.(mountId)) ?? []; } catch { /* none this turn */ }
@@ -308,7 +322,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       ...(active ? { activeSession: {
         ...active, projectName: projects.find((p) => p.path === active.projectPath)?.name ?? (basename(active.projectPath) || "scratch"),
       } } : {}),
-      ...(turnNote ? { roleNote: turnNote } : {}),
+      ...(roleNote ? { roleNote } : {}),
       signal,
     });
     if (newSummary) result.summary = newSummary;

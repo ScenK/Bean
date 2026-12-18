@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
-import { buildHandshake, CONTRACT_VERSION } from "../src/contract.js";
+import { buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
 import { attachStdio, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
@@ -298,6 +298,15 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("chat", { history: [], message: "hi", source: "loopback", settledTask: "t1" }, "m1")).toMatchObject({ ok: true });
     expect(await shell.call("chat", { history: [], message: "hi", settledTask: 1 }, "m1"))
       .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
+    // #1508: an additive `coRecipients` hint — distinct allowlisted live CLIs, at most 4 — under v9.
+    expect(CONTRACT_VERSION).toBe(9);
+    // An older v9 peer's guard has no coRecipients field: shape() passes the unlisted field through.
+    expect(guard.shape({ history: guard.arr(guard.obj), message: guard.str })({ history: [], message: "hi", coRecipients: ["claude"] })).toBe(true);
+    expect(await shell.call("chat", { history: [], message: "hi", coRecipients: ["claude", "codex", "opencode", "agy"] }, "m1")).toMatchObject({ ok: true });
+    for (const bad of [["claude", "claude"], ["bean"], "claude", [1], ["claude", "codex", "opencode", "agy", "claude"]]) {
+      expect(await shell.call("chat", { history: [], message: "hi", coRecipients: bad }, "m1"))
+        .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
+    }
     const event = await shell.next((m) => m.type === "push");
     expect(event).toMatchObject({ mountId: "m1", seq: 1, kind: "delegate", payload: { taskId: "t1", type: "started" } });
     expect(await shell.call("getModel")).toMatchObject({ ok: true, value: "gpt-test" });
@@ -390,6 +399,8 @@ describe("remote attach over the unix socket", () => {
     await b.closed;
     // A v8 shell (pre-#1451: it reads every accepted liveSend `{ caughtUp }` as a failure) is refused too.
     expect(CONTRACT_VERSION).toBe(9);
+    // An older v9 peer's guard has no coRecipients field: shape() passes the unlisted field through.
+    expect(guard.shape({ history: guard.arr(guard.obj), message: guard.str })({ history: [], message: "hi", coRecipients: ["claude"] })).toBe(true);
     const c = shellOverBridge(path);
     c.send({ type: "attach", shellId: SHELL, contract: 8 });
     expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/mismatch/) });
