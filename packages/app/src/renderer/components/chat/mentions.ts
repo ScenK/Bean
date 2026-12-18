@@ -93,9 +93,10 @@ function nameAt(text: string, at: number): { agent: AgentId; end: number } | und
   return { agent: m[1]!.toLowerCase() as AgentId, end };
 }
 
-/** Index just past the backtick run of exactly `k` closing an inline code span opened before `from`. */
-function closingRun(text: string, from: number, k: number): number {
-  for (let j = text.indexOf("`", from); j !== -1; j = text.indexOf("`", j)) {
+/** Index just past the backtick run of exactly `k` closing an inline code span opened before `from`,
+ * searched up to `stop` (the line's end). */
+function closingRun(text: string, from: number, k: number, stop: number): number {
+  for (let j = text.indexOf("`", from); j !== -1 && j < stop; j = text.indexOf("`", j)) {
     let e = j;
     while (text[e] === "`") e++;
     if (e - j === k) return e;
@@ -106,7 +107,7 @@ function closingRun(text: string, from: number, k: number): number {
 
 /** One pass over the draft: mention spans, escape backslashes (`\@claude`) and the protected
  * (code / quote) ranges. Fenced blocks, quote lines and inline backtick spans of any run length
- * are skipped; an unterminated fence or span protects through EOF, so a half-typed code block
+ * are skipped; an unterminated fence or span (inline spans close on their own line) protects through EOF, so a half-typed code block
  * never routes. */
 function scan(text: string): { spans: MentionSpan[]; escapes: number[]; guarded: Array<[number, number]> } {
   const spans: MentionSpan[] = [];
@@ -119,7 +120,7 @@ function scan(text: string): { spans: MentionSpan[]; escapes: number[]; guarded:
     if (lineStart) {
       const line = text.slice(i, lineEnd(i));
       const fence = FENCE_OPEN.exec(line);
-      if (fence) {
+      if (fence && !(fence[1]![0] === "`" && line.slice(fence[0].length).includes("`"))) {
         const mark = fence[1]!;
         const close = new RegExp(`^ {0,3}${mark[0] === "`" ? "`" : "~"}{${mark.length},}\\s*$`);
         let j = lineEnd(i);
@@ -140,7 +141,8 @@ function scan(text: string): { spans: MentionSpan[]; escapes: number[]; guarded:
     if (c === "`") {
       let k = i;
       while (text[k] === "`") k++;
-      const close = closingRun(text, k, k - i);
+      // Closed on this line only, so a span never ends inside a later fence or quote; else through EOF.
+      const close = closingRun(text, k, k - i, lineEnd(i));
       const end = close === -1 ? text.length : close;
       guarded.push([i, end]);
       lineStart = text[end - 1] === "\n";
@@ -166,9 +168,6 @@ function scan(text: string): { spans: MentionSpan[]; escapes: number[]; guarded:
 }
 
 const LIST_SEP = /[\s,，、;；:：]/;
-// Between two mentions of one cluster a conjunction is a list separator too (`@claude and @codex`).
-const JOINER = /^(?:and|&|和|与|跟|及)/i;
-const JOINER_END = /(?:and|&|和|与|跟|及)$/i;
 
 /** Every `@agent` in a draft, anywhere outside code and quotes. `recipients` dedupes in first-seen
  * order; `ask` drops only the leading and trailing mention-only clusters (with their separators),
@@ -178,28 +177,12 @@ export function parseMentions(text: string): ParsedMentions {
   const recipients = [...new Set(spans.map((s) => s.agent))];
   const byStart = new Map(spans.map((s) => [s.start, s]));
   const byEnd = new Map(spans.map((s) => [s.end, s]));
-  const skipFwd = (i: number, joiners: boolean): number => {
-    for (;;) {
-      while (i < text.length && LIST_SEP.test(text[i]!)) i++;
-      const j = joiners ? JOINER.exec(text.slice(i)) : null;
-      if (!j) return i;
-      i += j[0].length;
-    }
-  };
-  const skipBack = (i: number, joiners: boolean): number => {
-    for (;;) {
-      while (i > 0 && LIST_SEP.test(text[i - 1]!)) i--;
-      const j = joiners ? JOINER_END.exec(text.slice(0, i)) : null;
-      if (!j) return i;
-      i -= j[0].length;
-    }
-  };
-  let lead = -1;
-  for (let s = byStart.get(skipFwd(0, false)); s; s = byStart.get(skipFwd(s.end, true))) lead = s.end;
-  let trail = -1;
-  for (let s = byEnd.get(skipBack(text.length, false)); s; s = byEnd.get(skipBack(s.start, true))) trail = s.start;
-  const from = lead === -1 ? 0 : skipFwd(lead, false);
-  const to = trail === -1 ? text.length : skipBack(trail, false);
+  const skipFwd = (i: number): number => { while (i < text.length && LIST_SEP.test(text[i]!)) i++; return i; };
+  const skipBack = (i: number): number => { while (i > 0 && LIST_SEP.test(text[i - 1]!)) i--; return i; };
+  let from = 0;
+  for (let s = byStart.get(skipFwd(0)); s; s = byStart.get(from)) from = skipFwd(s.end);
+  let to = text.length;
+  for (let s = byEnd.get(skipBack(text.length)); s; s = byEnd.get(to)) to = skipBack(s.start);
   let ask = "";
   for (let i = from; i < Math.max(from, to); i++) if (!escapes.includes(i)) ask += text[i];
   return { recipients, ask: ask.trim(), sticky: recipients.length === 1, spans };

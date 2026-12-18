@@ -73,8 +73,9 @@ describe("agent-mode helpers", () => {
     expect(parseMentions("@claude, @codex fix it")).toMatchObject({ recipients: ["claude", "codex"], ask: "fix it", sticky: false });
     expect(parseMentions("@claude，@codex：修一下")).toMatchObject({ recipients: ["claude", "codex"], ask: "修一下" });
     expect(parseMentions("@claude、@agy、@opencode 看看")).toMatchObject({ recipients: ["claude", "agy", "opencode"], ask: "看看" });
-    expect(ask("@claude and @codex compare notes")).toBe("compare notes");
-    expect(ask("compare notes, @claude & @codex")).toBe("compare notes");
+    // Only punctuation separates a cluster: a word between mentions keeps the rest verbatim.
+    expect(parseMentions("@claude 跟 @codex 确认后再发布")).toMatchObject({ recipients: ["claude", "codex"], ask: "跟 @codex 确认后再发布" });
+    expect(ask("compare notes and @claude, @codex")).toBe("compare notes and");
     // CJK-adjacent stays interior verbatim; full-width ＠.
     expect(parseMentions("请@claude和@codex看一下")).toEqual({
       recipients: ["claude", "codex"], ask: "请@claude和@codex看一下", sticky: false,
@@ -108,6 +109,9 @@ describe("agent-mode helpers", () => {
     expect(who("````\n```\n@claude\n````")).toEqual([]);
     expect(who("@codex look:\n```\n@claude")).toEqual(["codex"]);
     expect(who("@codex `unterminated @claude")).toEqual(["codex"]);
+    expect(who("```@claude``` ask @codex")).toEqual(["codex"]);
+    expect(who("a `b\n```\n@claude` x\n```")).toEqual([]);
+    expect(who("a `b\n> @claude ` x")).toEqual([]);
     expect(who("> @claude said\n@codex reply")).toEqual(["codex"]);
     expect(who("  > @claude")).toEqual([]);
     expect(ask("@codex check `@claude` usage")).toBe("check `@claude` usage");
