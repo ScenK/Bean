@@ -46,6 +46,8 @@ import { activeSeeds, refreshSeeds, useSeeds } from "./seeds.js";
 
 /** Esc Esc: the window for the second press. */
 const ESC_STOP_MS = 800;
+/** How long the several-agents-working Esc hint stays (#1514). */
+const MULTI_BUSY_HINT_MS = 4000;
 
 /** The running turn Stop / Esc Esc ends — an agent's (`agent`, named in the hint) or Bean's own
  * (working row). `key` changes with every turn, so an Esc armed for one never stops the next. */
@@ -478,6 +480,18 @@ export function ChatPanel({
   // The agent Esc Esc would stop is named — it may not be the one you're addressing.
   const agentEscHint = (agent: LiveCli) =>
     escArmed && stopTarget?.agent === agent ? <span class="bean-agent-banner-hint">Esc again to stop {AGENT_NAMES[agent]}</span> : null;
+  // Esc with several agents working and none of them Esc Esc's to stop (stopWho = none, #1514): say
+  // where Stop is instead of doing nothing. Shown briefly; gone once fewer than two are working.
+  const [escMultiAt, setEscMultiAt] = useState(false);
+  const escMultiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const multiBusy = !stopTarget && roster.filter((r) => r.busy).length >= 2;
+  const multiBusyHint = escMultiAt && multiBusy;
+  const showMultiBusyHint = (): void => {
+    setEscMultiAt(true);
+    clearTimeout(escMultiTimer.current);
+    escMultiTimer.current = setTimeout(() => setEscMultiAt(false), MULTI_BUSY_HINT_MS);
+  };
+  useEffect(() => () => clearTimeout(escMultiTimer.current), []);
   const menuToken = (el: HTMLTextAreaElement): string => slashToken(el.value, el.selectionStart) || mentionTokenAnywhere(el.value, el.selectionStart);
   useEffect(() => () => clearTimeout(escTimer.current), []);
   // The draft as typed, for the destination strip: who it reaches if sent now — routeOf, the send's own routing.
@@ -1511,10 +1525,15 @@ export function ChatPanel({
         })() : roster.length > 1 ? (
           // Two or more open (#1453): one chip each — the addressed one outlined — sharing one project.
           <div class="bean-agent-banner bean-agent-roster" role="group" aria-label="Open agents">
-            {roster.map((r) => (
-              <span key={r.agent} class={`bean-agent-roster-chip${r.agent === mode ? " bean-agent-roster-chip--on" : ""}`}>
+            {roster.map((r) => {
+              // The running session's model/effort (#1514) — tag + tooltip only when it has one.
+              const picks = r.model ? `${modelName(r.model)}${r.effort ? ` · ${effortLabel(r.effort)}` : ""}` : "";
+              return (
+              <span key={r.agent} class={`bean-agent-roster-chip${r.agent === mode ? " bean-agent-roster-chip--on" : ""}`}
+                title={picks ? `${AGENT_NAMES[r.agent]} · ${picks}` : undefined}>
                 <AgentAvatar agent={r.agent} size={16} />
                 <span>{AGENT_NAMES[r.agent]}</span>
+                {picks ? <span class="bean-agent-roster-model">{picks}</span> : null}
                 <span class="bean-agent-banner-hint">{r.busy || r.stopping ? "working" : "idle"}</span>
                 {r.busy ? (
                   <button type="button" class="bean-status-action" title={`Stop ${AGENT_NAMES[r.agent]}'s turn — its session stays open`}
@@ -1523,9 +1542,11 @@ export function ChatPanel({
                 <button type="button" class="bean-agent-roster-end" aria-label={`End ${AGENT_NAMES[r.agent]}`} title={`End ${AGENT_NAMES[r.agent]}`}
                   onClick={() => onEndAgent(r.agent)}>×</button>
               </span>
-            ))}
+              );
+            })}
             <span class="bean-agent-banner-hint">{placeName(roster[0]!.projectPath)}</span>
             {stopTarget?.agent ? agentEscHint(stopTarget.agent) : null}
+            {multiBusyHint ? <span class="bean-agent-banner-hint" role="status">Several agents working — stop each in the roster</span> : null}
             <button type="button" class="bean-status-action" onClick={onEndAll}>End all</button>
           </div>
         ) : null}
@@ -1666,9 +1687,10 @@ export function ChatPanel({
             readOnly={offline || preparing}
             aria-controls={picker ? `${pickerId}-list` : undefined}
             aria-activedescendant={picker && pickerAt >= 0 ? `${pickerId}-${pickerAt}` : undefined}
-            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : !agentMode ? `Message ${beanName} · type / for skills` : live
+            placeholder={offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : (!agentMode ? `Message ${beanName} · type / for skills` : live
               ? `Message ${agentName}…`
-              : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`}
+              : `Message ${agentName}… (${beanName} will hand over up to ${Math.min(handoffItems(items).filter((h) => h.text.trim()).length, HANDOFF_ITEMS)} messages)`)
+              + (liveAgents.length ? " · @ for agents" : "")}
             onInput={(e) => {
               recallRef.current = null; resizeInput(); onComposerInput(e.target as HTMLTextAreaElement);
               if (pickerRef.current) setPicker(null);
@@ -1728,7 +1750,9 @@ export function ChatPanel({
                   return;
                 }
               }
-              if (e.key === "Escape" && quote && !canStop) { e.preventDefault(); setQuote(undefined); return; }
+              // A staged quote goes before Esc Esc arms a Stop (#1514): picker > menu > quote > Stop.
+              if (e.key === "Escape" && quote) { e.preventDefault(); if (escArmed) disarmEsc(); setQuote(undefined); return; }
+              if (e.key === "Escape" && multiBusy) { showMultiBusyHint(); return; }
               if (e.key === "Escape" && canStop) {
                 if (e.repeat) return;
                 if (escArmed) { e.preventDefault(); disarmEsc(); onStopTurn(); return; }
