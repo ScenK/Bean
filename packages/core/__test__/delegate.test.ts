@@ -1239,7 +1239,14 @@ describe("runDelegate claude exit grace", () => {
     );
     return { handle, children, child: children[0]!, errs, dones, outputs };
   };
-  afterEach(() => { ps.out = ""; killSpy?.mockRestore(); killAllDelegates(); });
+  // Sweep pending SIGKILL escalations while process.kill is still stubbed: 4242/5001 are fake pids.
+  const teardown = (): void => {
+    killAllDelegates();
+    killSpy?.mockRestore();
+    ps.out = "";
+    vi.useRealTimers();
+  };
+  afterEach(teardown);
 
   it("a result with no exit settles onDone after resultMs and stops the whole tree", () => {
     const { child, dones, outputs } = setup();
@@ -1266,8 +1273,7 @@ describe("runDelegate claude exit grace", () => {
       expect(errs).toHaveLength(1);
       expect(errs[0]!.err.message).toContain("reported an error and never exited");
       expect(errs[0]!.final).toBe("Out of turns.");
-      killSpy.mockRestore();
-      vi.useRealTimers();
+      teardown();
     }
   });
 
@@ -1341,9 +1347,7 @@ describe("runDelegate claude exit grace", () => {
       vi.advanceTimersByTime(120_000);
       expect(errs).toEqual([]);
       expect(dones).toEqual([]);
-      killSpy.mockRestore();
-      vi.useRealTimers();
-      killAllDelegates();
+      teardown();
     }
     const { child, errs, dones } = setup();
     child.stdout.emit("data", Buffer.concat([line(init), line(endTurn("Done."))]));
@@ -1391,6 +1395,66 @@ describe("runDelegate claude exit grace", () => {
     vi.advanceTimersByTime(1_000); // the drain
     expect(dones).toEqual([]);
     expect(errs.map((e) => e.err.message)).toEqual(["delegate timed out after 1 minutes"]);
+  });
+
+  it("the real exit code decides once the process exits: a grace never overrides it", () => {
+    // A success `result`, then exit 1 inside the result grace: a failure, not a success.
+    let r = setup();
+    r.child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", subtype: "success", result: "Done." })]));
+    vi.advanceTimersByTime(4_000);
+    r.child.emit("exit", 1);
+    r.child.stdout.emit("data", line({ type: "system", subtype: "status" })); // late output rearms no grace
+    vi.advanceTimersByTime(2_000);
+    expect(r.dones).toEqual([]);
+    expect(r.errs.map((e) => e.err.message)).toEqual(["claude exited with code 1 - Done."]);
+    teardown();
+    // An end_turn, then a clean exit at 29 s with the pipe still held: done, not unconfirmed.
+    r = setup();
+    r.child.stdout.emit("data", Buffer.concat([line(init), line(endTurn("All done."))]));
+    vi.advanceTimersByTime(29_000);
+    r.child.emit("exit", 0);
+    vi.advanceTimersByTime(30_000);
+    expect(r.errs).toEqual([]);
+    expect(r.dones).toEqual([{ result: "All done.", sessionId: "s-1" }]);
+  });
+
+  it("an error result still fails when the process then exits 0", () => {
+    const { child, errs, dones } = setup();
+    child.stdout.emit("data", Buffer.concat([line(init), line({ type: "result", is_error: true, result: "API error" })]));
+    child.emit("exit", 0);
+    child.emit("close", 0);
+    expect(dones).toEqual([]);
+    expect(errs.map((e) => e.err.message)).toEqual(["claude reported an error - API error"]);
+  });
+
+  it("after a cancel or timeout, a grandchild's output no longer extends the drain", () => {
+    for (const how of ["cancel", "timeout"] as const) {
+      const { child, handle, errs } = setup({ timeoutMs: 60_000 });
+      child.stdout.emit("data", line(init));
+      child.emit("exit", 0);
+      const cancelled: (string | undefined)[] = [];
+      if (how === "cancel") handle.cancel((f) => cancelled.push(f));
+      // Output every second: before the stop it keeps the drain open (the timeout case), after it, not.
+      const stopAt = how === "cancel" ? 0 : 60_000;
+      for (let t = 0; t < stopAt + 3_000; t += 900) {
+        vi.advanceTimersByTime(900);
+        child.stdout.emit("data", Buffer.from("noise\n"));
+      }
+      expect(how === "cancel" ? cancelled : errs.map((e) => e.err.message)).toEqual(
+        how === "cancel" ? [undefined] : ["delegate timed out after 1 minutes"],
+      );
+      teardown();
+    }
+  });
+
+  it("after the quit sweep, a late exit or close neither retries a resume nor fires a callback", () => {
+    const { children, errs, dones, outputs } = setup({ resume: "old" });
+    killAllDelegates();
+    children[0]!.emit("exit", 1);
+    children[0]!.emit("close", 1);
+    vi.advanceTimersByTime(DELEGATE_TIMEOUT_MS);
+    expect(children).toHaveLength(1);
+    expect([...errs, ...dones, ...outputs]).toEqual([]);
   });
 
   it("killAllDelegates during the grace SIGKILLs the tree and fires no callback", () => {

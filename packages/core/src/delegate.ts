@@ -454,6 +454,8 @@ export function runDelegate(
   let resultTimer: ReturnType<typeof setTimeout> | undefined;
   let endTurnTimer: ReturnType<typeof setTimeout> | undefined;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  let exited = false; // this attempt's process exited: no grace may arm, the drain settles it
+  let claudeError = false; // this attempt's claude `result` reported an error (exit 0 or not)
   const clearGrace = (): void => {
     clearTimeout(resultTimer);
     clearTimeout(endTurnTimer);
@@ -514,8 +516,12 @@ export function runDelegate(
   };
 
   // Guarded: a synchronous spawnFn throw leaves no child, and one throwing entry would abort the sweep.
+  // Quit only: the run ends here with no callback, so a late exit/close can't retry or report.
   const killNow = (): void => {
     if (!child) return;
+    settled = true;
+    clearTimeout(timer);
+    if (killTimer) clearTimeout(killTimer);
     clearAttemptTimers();
     const pid = child.pid;
     if (typeof pid !== "number") return kill("SIGKILL");
@@ -575,7 +581,9 @@ export function runDelegate(
       if (endTurnTimer) armEndTurn();
       if (r !== undefined) {
         if (r.text !== undefined) result = r.text;
+        claudeError = r.isError;
         clearGrace();
+        if (exited) return; // read during the post-exit drain: the drain settles it
         if (!r.isError) callbacks.onOutput(CLAUDE_FINISHED);
         const c = child;
         resultTimer = setTimeout(() => {
@@ -586,7 +594,7 @@ export function runDelegate(
         return;
       }
       if (hasToolUse(event)) clearGrace();
-      else if (isFinalTurn(event) && !resultTimer) armEndTurn();
+      else if (isFinalTurn(event) && !resultTimer && !exited) armEndTurn();
       const text = claudeText(event);
       if (text) callbacks.onText?.(text);
       lastText = text ?? lastText;
@@ -654,7 +662,7 @@ export function runDelegate(
       settle(() => callbacks.onError(new Error(AGY_SIGNED_OUT)));
       return;
     }
-    if (code === 0 && agyFailure === undefined) {
+    if (code === 0 && agyFailure === undefined && !claudeError) {
       const out = finalMessage() ?? NO_RESULT_NOTICE;
       // Checked before the resume notice is prepended; never retried (a post may have gone out).
       const failed = failedReason(out);
@@ -675,11 +683,14 @@ export function runDelegate(
     // claude prints an API refusal (credits, rate limit) as its final message, not on stderr.
     const tail = req.cli === "agy" ? agyFailure ?? "" : stderrBuf.trim().split("\n").slice(-5).join("\n") || (finalMessage() ?? "").trim().slice(-500);
     const images = imagesArg();
-    settle(() => callbacks.onError(new Error(`${command} ${how ?? `exited with code ${code}`}${tail ? ` - ${tail}` : ""}`), finalMessage(), ...images));
+    const what = how ?? (code === 0 && claudeError ? "reported an error" : `exited with code ${code}`);
+    settle(() => callbacks.onError(new Error(`${command} ${what}${tail ? ` - ${tail}` : ""}`), finalMessage(), ...images));
   };
 
   const spawnAttempt = (): void => {
     clearAttemptTimers();
+    exited = false;
+    claudeError = false;
     const cmd = delegateCommand({ ...req, resume });
     command = cmd.command;
     result = undefined;
@@ -710,7 +721,8 @@ export function runDelegate(
 
     c.stdout?.on("data", (chunk: Buffer) => {
       if (child !== c) return;
-      if (drainTimer) armDrain();
+      // Bounded once a stop began: a chatty grandchild can't hold a cancel or timeout open.
+      if (drainTimer && !cancelling && !timedOut) armDrain();
       stdoutBuf += utf8.write(chunk);
       for (let i = stdoutBuf.indexOf("\n"); i !== -1; i = stdoutBuf.indexOf("\n")) {
         handleLine(stdoutBuf.slice(0, i));
@@ -729,6 +741,8 @@ export function runDelegate(
     c.on("exit", (code: number | null) => {
       if (settled || child !== c) return;
       exitCode = code;
+      exited = true;
+      clearGrace(); // the real exit code decides now, not a grace that assumed one
       armDrain();
     });
     c.on("close", (code: number | null) => {
