@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRoutineBuilder, type RoutineBuilderDeps } from "../src/routine-builder.js";
+import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRoutineBuilder, sweepStaleBuildDirs, type RoutineBuilderDeps } from "../src/routine-builder.js";
 import type { Routine, RoutineBrief, Skill } from "@bean/core";
 
 const skill: Skill = { name: "build-routine", description: "", body: "# Build", hidden: true } as Skill;
@@ -108,5 +111,33 @@ describe("routine builder", () => {
     const t = setup(ok);
     await expect(t.builder.start(brief({ name: "x/../.." }))).rejects.toThrow(/lowercase/);
     expect(t.deps.startAgent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a brief whose sourceKind isn't feed or command — never builds a command watch by default (#1535)", async () => {
+    const t = setup(ok);
+    await expect(t.builder.start(brief({ sourceKind: undefined }))).rejects.toThrow(/feed or a command/);
+    await expect(t.builder.start(brief({ sourceKind: "shell" as "command" }))).rejects.toThrow(/feed or a command/);
+    expect(t.deps.startAgent).not.toHaveBeenCalled();
+    expect(t.builder.list()).toEqual([]);
+  });
+});
+
+describe("sweepStaleBuildDirs (#1535)", () => {
+  it("removes only build dirs past the agent's timeout — a live builder's (any host's) and plain files stay", () => {
+    const builds = mkdtempSync(join(tmpdir(), "bean-builds-"));
+    const now = Date.now();
+    const age = (name: string, ageMs: number): void => utimesSync(join(builds, name), (now - ageMs) / 1000, (now - ageMs) / 1000);
+    const make = (name: string, ageMs: number): void => {
+      mkdirSync(join(builds, name));
+      writeFileSync(join(builds, name, "f"), "x");
+      age(name, ageMs);
+    };
+    make("crashed", 60 * 60_000);
+    make("live", 60_000);
+    writeFileSync(join(builds, "stray-file"), "x");
+    age("stray-file", 60 * 60_000);
+    expect(sweepStaleBuildDirs(builds, 25 * 60_000, now)).toEqual(["crashed"]);
+    expect(readdirSync(builds).sort()).toEqual(["live", "stray-file"]);
+    expect(sweepStaleBuildDirs(join(builds, "missing"), 0, now)).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { REMOTE_OPS } from "@bean/host";
+import { argsOk, REMOTE_OPS } from "@bean/host";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { IPC, NO_CORE, isNoCore } from "../src/channels.js";
@@ -35,22 +35,35 @@ describe("service contract (#807)", () => {
     }
   });
 
-  it("a remote shell reaches the chat's sprout dispatch (#922), the Sprouts list's reads (#983), runs and todo queues (#1534)", () => {
+  it("a remote shell reaches the chat's sprout dispatch (#922), every Sprouts and todo-queue op (#983, #1534, #1535)", () => {
     expect(Object.hasOwn(REMOTE_OPS, "chatSproutRun")).toBe(true);
-    const reads = ["routinesList", "routinesState", "routinesBuilds"];
-    const runs = ["routinesRunNow", "routinesRetryLast", "routineStop", "routinesAttempts"];
-    const todos = ["todosList", "todosListAll", "todosAdd", "todosEdit", "todosDelete", "todosReorder", "todosClearFinished", "todosRetry"];
+    // Every routines*/todos* channel (16 + 8) is remote now, with the contract's own guards.
+    const sprouts = Object.keys(IPC).filter((k) => /^(routines|todos)/.test(k));
+    expect(sprouts).toHaveLength(24);
+    for (const key of sprouts) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(true);
     expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
-      .toEqual(["chatSproutRun", "chatTodoDispatch", ...reads, ...runs, ...todos].sort());
-    // Definition writes (save, delete, builder, watch enable) stay local-only.
-    for (const key of Object.keys(IPC).filter((k) => k.startsWith("routines") && ![...reads, ...runs].includes(k))) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(false);
+      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineStop", ...sprouts].sort());
     const remoteOk = (k: string, ...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
+    const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
     expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);
     expect(remoteOk("routinesRetryLast", "Nightly", 1)).toBe(false);
     expect(remoteOk("todosReorder", "t1", 3)).toBe(true);
     expect(remoteOk("todosReorder", "t1", "3")).toBe(false);
     expect(remoteOk("todosListAll")).toBe(true);
     expect(remoteOk("todosAdd", "Nightly", { text: "x" })).toBe(false);
+    // The authoring ops (#1535) share the contract's watch/routine/brief guards exactly.
+    const sprout = { name: "n", enabled: true, cron: "0 9 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
+    const brief = { name: "w", trigger: "watch", sourceKind: "command", source: "PRs", steps: [], sinks: {}, missing: [] };
+    const cases: [keyof typeof CHANNEL_CONTRACT, unknown[]][] = [
+      ["routinesSave", [sprout]], ["routinesSave", [{ ...sprout, steps: "x" }]], ["routinesSave", [{ ...sprout, watch: { kind: "feed", command: "ls" } }]],
+      ["routinesPreviewWatch", [{ kind: "feed", url: "https://f" }]], ["routinesPreviewWatch", [{ kind: "feed", command: "ls" }]],
+      ["routinesEnableWatch", ["n", true]], ["routinesEnableWatch", ["n", "yes"]],
+      ["routinesDraftBrief", ["watch PRs"]], ["routinesDraftBrief", ["watch PRs", brief]], ["routinesDraftBrief", ["watch PRs", { name: 1 }]],
+      ["routinesBuild", [brief]], ["routinesBuild", [{ ...brief, sourceKind: "shell" }]], ["routinesBuild", [{ ...brief, trigger: "cron" }]],
+      ["routinesDelete", ["n"]], ["routinesDelete", [1]], ["routinesSinkRecipients", []],
+    ];
+    for (const [k, args] of cases) expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args)}`).toBe(localOk(k, ...args));
+    expect(cases.filter(([k, args]) => localOk(k, ...args)).length).toBe(8);
   });
 
   it("Seeds reach a remote shell (#1235) and the dial only takes its four levels", () => {

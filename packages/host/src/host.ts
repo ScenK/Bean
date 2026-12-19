@@ -45,7 +45,7 @@ import { startMemoryDigest } from "./memory-digest.js";
 import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
-import { createRoutineBuilder } from "./routine-builder.js";
+import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -411,6 +411,8 @@ export async function createHost(deps: HostDeps) {
   // A desktop chat's sprout card (#921): the same recorded dispatch, its origin the chat thread.
   const chatSproutTrigger = withDispatch(triggerSprout, { file: db, surface: "desktop", deliver: routines.deliverDispatches });
   const tools = detectTools(resolvedPath);
+  // Bean's own (#1535): apart from the Scratch workspace's top level, where a project-less run's files live.
+  const buildsDir = join(scratchDir(dir), ".builds");
   const routineBuilder = createRoutineBuilder({
     loadRoutines: () => loadRoutines(routinesPath),
     saveRoutine: (r) => saveKnownSinks(r),
@@ -426,7 +428,9 @@ export async function createHost(deps: HostDeps) {
       const choice = resolveDelegateSelection(cliModels, enabledClis(), brief.builder?.cli ?? runtime.getDelegateCli(), brief.builder?.model);
       if (!choice) return { done: Promise.reject(new Error("No enabled delegate CLI found — enable one in Settings.")), cancel: () => {} };
       const wire = resolveWireModel(cliModels, choice.cli, choice.model, choice.effort);
-      const cwd = join(scratchDir(dir), `build-${brief.name}`); // name validated kebab-case in builder.start
+      const cwd = join(buildsDir, brief.name); // name validated kebab-case in builder.start
+      // Fresh: the boot sweep (sweepStaleBuildDirs) ages a build by its dir's mtime.
+      rmSync(cwd, { recursive: true, force: true });
       mkdirSync(cwd, { recursive: true });
       let cancel = (): void => {};
       // Busy until the agent's process is gone (no status job of its own) — a cancel never settles `done`.
@@ -449,6 +453,8 @@ export async function createHost(deps: HostDeps) {
     },
   });
   deps.onQuit(() => routineBuilder.cancelAll());
+  // A crash leaves its build dir behind; a live one (any host's) is younger than its agent's timeout.
+  sweepStaleBuildDirs(buildsDir, ROUTINE_STEP_TIMEOUT_MS + 10 * 60_000);
   // Started by whichever comes second: this line, or the lease being acquired (standby). Only
   // the lease holder recovers todos: anything stuck `running` was interrupted by the previous
   // holder (quit/crash) — fail it visibly (retryable). A standby host must not touch them: the

@@ -152,6 +152,17 @@ test("turning an ended watch back on with a later until goes through enableWatch
   expect(enableWatch).toHaveBeenLastCalledWith("w", false, null); // the end date cleared
 });
 
+test("a plain Enable keeps the scheduler's alreadyEnabled answer (#1535); a restore always passes its `until`", async () => {
+  const enableWatch = vi.fn(async () => ({ count: 0, alreadyEnabled: true as const }));
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [], saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0, runNow: async () => ({ started: true }),
+    watch: { enableWatch } as never,
+  });
+  expect(await h.enableWatch("w", true)).toEqual({ count: 0, alreadyEnabled: true });
+  expect(enableWatch).toHaveBeenCalledWith("w", true); // no until/expect: the scheduler may short-circuit it
+});
+
 test("routine state flags a newest failed run whose last step can be retried; retryLast passes its refusal through (#1499)", async () => {
   const failed = { id: "run-1", startedAt: "a", finishedAt: "b", status: "failed" as const, digest: "d", steps: [] };
   const retryLast = vi.fn(async () => ({ started: false, reason: "that run was stopped" }));

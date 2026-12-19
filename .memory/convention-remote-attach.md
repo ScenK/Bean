@@ -35,6 +35,15 @@
   update still waits) and the panels poll `routinesState`; an awaited run holds a call slot for its whole length and
   fails with the attachment on any reconnect. A read that can outgrow `MAX_FRAME_BYTES` is cut to a budget in the op
   (`boundAttempts`: 12 MiB, only `output`, tails kept, rows marked `truncated`), never left to the bare frame-cap error.
+- **Sprouts authoring is remote (#1535):** every `routines*`/`todos*` op runs over the wire. The definition
+  guards (`watchGuard`/`routineGuard`/`briefGuard`) live in `@bean/host` `contract.ts` and `CHANNEL_CONTRACT`
+  imports them — never redefine them app-side. A typed step folder is checked like `saveProjects`
+  (`checkRemoteStepProjects`: new/changed delegate/command `project` = registered or an absolute dir on the core;
+  Scratch and unchanged legacy paths pass); a watch is `describeWatchError`-checked before it's polled. A plain
+  `enableWatch` (no `until`/`expect`) is idempotent — `{ count: 0, alreadyEnabled: true }` when already on and seeded —
+  so a retry after a dropped link never double-queues; restore/extend are never short-circuited. Builder dirs live in
+  `workspace/.builds/<name>` (never the Scratch top level, where a project-less run's own `build-*` files may be) and
+  crashed ones are swept at boot only past the agent's timeout by mtime (each build starts in a fresh dir).
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

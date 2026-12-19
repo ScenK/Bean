@@ -1,4 +1,4 @@
-import { coreSocketFile, PROACTIVITY_LEVELS } from "@bean/core";
+import { coreSocketFile, describeStepError, describeWatchError, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -6,7 +6,8 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, SHELL_FEATURES, type Guard, type Handshake, type ShellFeature,
+  argsOk, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, routineGuard, SHELL_FEATURES, watchGuard,
+  type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { StepAttemptView } from "./routines.js";
@@ -145,6 +146,34 @@ export async function checkRemoteProjects(h: Pick<HostHandlers, "listProjects">,
   }
 }
 
+/** A remote shell types a step's folder too (#1535): each new or changed executable step `project` (one the
+ * saved sprout `name` doesn't already run in) must be a registered project or an absolute directory on the
+ * core — `checkRemoteProjects`. Empty or omitted = Scratch; an unchanged legacy path passes. */
+export async function checkRemoteStepProjects(
+  h: Pick<HostHandlers, "listProjects" | "routines">, name: string, steps: readonly unknown[],
+): Promise<void> {
+  // Wire data: anything but a non-empty string project on a delegate/command step is the handler's to refuse.
+  const folder = (s: { kind?: unknown; project?: unknown }): string | undefined =>
+    (s.kind === "delegate" || s.kind === "command") && typeof s.project === "string" && s.project ? s.project : undefined;
+  const prior = (await h.routines.list()).find((r) => r.name === name);
+  const kept = new Set(prior?.steps.map(folder) ?? []);
+  const fresh = (steps as { kind?: unknown; project?: unknown }[]).flatMap((s) => {
+    const path = folder(s);
+    return path && !kept.has(path) ? [{ path }] : [];
+  });
+  if (fresh.length > 0) await checkRemoteProjects(h, fresh);
+}
+
+/** A remote build's brief (#1535): its steps — the generated ones the build saves — must be valid and run in
+ * folders on the core; the builder itself refuses a `sourceKind` that isn't feed or command. */
+async function checkRemoteBrief(h: Pick<HostHandlers, "listProjects" | "routines">, brief: { name: string; steps: unknown[] }): Promise<void> {
+  brief.steps.forEach((s, i) => {
+    const error = describeStepError(s, i);
+    if (error) throw new Error(error);
+  });
+  await checkRemoteStepProjects(h, brief.name, brief.steps);
+}
+
 /** What routinesAttempts may put on the wire (#1534): with the result envelope, well under MAX_FRAME_BYTES. */
 export const ATTEMPTS_BUDGET_BYTES = 12 * 1024 * 1024;
 // The `{type:"result", id, ok, value}` around the list.
@@ -223,7 +252,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
   // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home. Saving one as
-  // a Sprout (planGraduate) stays local-only, like every sprout write.
+  // a Sprout (planGraduate) stays local-only.
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
@@ -262,11 +291,33 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   routinesBuilds: op((h) => h.routines.builds()),
   // Sprouts execution and todo queues (#1534). Run now / Retry last step answer on admission (the panels
   // poll routinesState), so a long run never holds a call slot or fails on a reconnect. A run's step
-  // outputs are cut to fit a frame (boundAttempts). Definition writes (save, delete, builder) stay local-only.
+  // outputs are cut to fit a frame (boundAttempts).
   routinesRunNow: op((h, _c, name) => h.routines.runNow(name), str),
   routinesRetryLast: op((h, _c, name, runId) => h.routines.retryLast(name, runId), str, str),
   routineStop: op((h, _c, name) => h.routines.stop(name), str),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
+  // Sprouts authoring, watches and the builder (#1535). A typed step folder is checked on the core
+  // (checkRemoteStepProjects); a watch is validated before it's polled; enable is idempotent (`alreadyEnabled`).
+  routinesSave: op(async (h, _c, routine) => {
+    await checkRemoteStepProjects(h, routine.name, routine.steps);
+    return h.routines.save(routine);
+  }, routineGuard),
+  routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
+  routinesCheckNow: op((h, _c, name) => h.routines.checkNow(name), str),
+  routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
+    const error = describeWatchError(watch);
+    if (error) throw new Error(error);
+    return h.routines.previewWatch(watch);
+  }, watchGuard),
+  routinesEnableWatch: op((h, _c, name, queueExisting) => h.routines.enableWatch(name, queueExisting), str, bool),
+  routinesSinkRecipients: op((h) => h.routines.sinkRecipients()),
+  routinesDraftBrief: op((h, _c, sentence, previous) => h.routines.draftBrief(sentence, previous), str, opt(briefGuard)),
+  routinesBuild: op(async (h, _c, brief) => {
+    await checkRemoteBrief(h, brief);
+    return h.routines.build(brief);
+  }, briefGuard),
+  routinesCancelBuild: op((h, _c, name) => h.routines.cancelBuild(name), str),
+  routinesDismissBuild: op((h, _c, name) => h.routines.dismissBuild(name), str),
   todosList: op((h, _c, routine) => h.todos.list(routine), str),
   todosListAll: op((h) => h.todos.listAll()),
   todosAdd: op((h, _c, routine, text) => h.todos.add(routine, text), str, str),

@@ -193,7 +193,7 @@ declare global {
       routineStop(name: string): Promise<void>;
       routinesCheckNow(name: string): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;
-      routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number }>;
+      routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }>;
       routinesSinkRecipients(): Promise<SinkRecipients>;
       routinesDraftBrief(sentence: string, previous?: RoutineBrief): Promise<BriefDraft>;
       routinesBuild(brief: RoutineBrief): Promise<void>;

@@ -121,6 +121,68 @@ describe("routinesAttempts over the wire (#1534)", () => {
   });
 });
 
+describe("Sprouts authoring over a remote attach (#1535)", () => {
+  const legacy = "/gone/legacy-repo";
+  const saved = { name: "nightly", enabled: true, cron: "0 1 * * *", sinks: {}, steps: [
+    { kind: "delegate", project: legacy, instruction: "go" }, { kind: "command", command: "ls" },
+  ] };
+  const stub = (dir: string) => {
+    const save = vi.fn(async () => {});
+    const build = vi.fn(async () => {});
+    const previewWatch = vi.fn(async () => []);
+    const h = {
+      listProjects: async () => [{ name: "app", path: "/registered/app" }],
+      routines: { list: async () => [saved], save, build, previewWatch },
+    } as unknown as HostHandlers;
+    const run = async (op: string, ...args: unknown[]): Promise<unknown> => {
+      const remote = REMOTE_OPS[op]!;
+      if (!remote.args.every((g, i) => g(args[i]))) throw new Error(`Malformed arguments for ${op}.`);
+      return remote.run({ handlers: h } as RemoteDeps, "c" as never, ...args);
+    };
+    return { run, save, build, previewWatch, dir };
+  };
+  const step = (project?: string, kind = "delegate") => (kind === "command" ? { kind, command: "ls", ...(project !== undefined ? { project } : {}) }
+    : { kind, instruction: "go", ...(project !== undefined ? { project } : {}) });
+
+  it("routinesSave checks a new or changed step folder on the core; an unchanged legacy path, Scratch and a registered project pass", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-remote-step-"));
+    const t = stub(dir);
+    const routine = (...steps: object[]) => ({ ...saved, steps });
+    await t.run("routinesSave", routine(step(legacy), step(), step(""), step("/registered/app", "command"), step(dir)));
+    expect(t.save).toHaveBeenCalledTimes(1);
+    for (const bad of ["/no/such/dir", "relative/dir"]) {
+      await expect(t.run("routinesSave", routine(step(bad, "command")))).rejects.toThrow(/No folder at/);
+    }
+    // Another sprout doesn't inherit nightly's legacy folder.
+    await expect(t.run("routinesSave", { ...routine(step(legacy)), name: "other" })).rejects.toThrow(/No folder at/);
+    // A chat step's stray project isn't a folder anything runs in.
+    await t.run("routinesSave", routine({ kind: "chat", instruction: "hi", project: "/no/such/dir" }));
+    expect(t.save).toHaveBeenCalledTimes(2);
+    await expect(t.run("routinesSave", { ...saved, steps: "x" })).rejects.toThrow(/Malformed/);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("routinesBuild validates its steps and folders, and refuses an unknown sourceKind at the guard", async () => {
+    const t = stub("");
+    const brief = (over: object = {}) => ({ name: "watcher", trigger: "watch", source: "PRs", sourceKind: "command", steps: [step()], sinks: {}, missing: [], ...over });
+    await t.run("routinesBuild", brief());
+    expect(t.build).toHaveBeenCalledTimes(1);
+    await expect(t.run("routinesBuild", brief({ steps: [step("/no/such/dir")] }))).rejects.toThrow(/No folder at/);
+    await expect(t.run("routinesBuild", brief({ steps: [{ kind: "delegate" }] }))).rejects.toThrow(/step 1/);
+    await expect(t.run("routinesBuild", brief({ sourceKind: "shell" }))).rejects.toThrow(/Malformed/);
+    expect(t.build).toHaveBeenCalledTimes(1);
+  });
+
+  it("routinesPreviewWatch validates the watch before it's polled", async () => {
+    const t = stub("");
+    await t.run("routinesPreviewWatch", { kind: "feed", url: "https://example.com/feed" });
+    await expect(t.run("routinesPreviewWatch", { kind: "feed", url: "file:///etc/passwd" })).rejects.toThrow(/http\(s\) URL/);
+    await expect(t.run("routinesPreviewWatch", { kind: "command", command: "  " })).rejects.toThrow(/command to run/);
+    await expect(t.run("routinesPreviewWatch", { kind: "command", command: "ls", everyMinutes: 0.5 })).rejects.toThrow(/whole number/);
+    expect(t.previewWatch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("remote attach over the unix socket", () => {
   let dir: string;
   let close: (() => void) | undefined;

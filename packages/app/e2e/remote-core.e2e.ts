@@ -372,7 +372,16 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     const archived = sprouts.locator('.bean-routines-section[data-section="!archived"]');
     await archived.locator(".bean-notes-group").click();
     await expect(archived.locator(".bean-routines-row", { hasText: "old-ask" })).toContainText("Nothing by Jan 2");
-    await expect(archived.getByRole("button", { name: "Restore" })).toHaveCount(0); // writes stay local
+    // #1535: authoring is remote too — Restore → Save sprout sends routinesSave to the core, turned back on, no end.
+    await archived.locator(".bean-routines-row", { hasText: "old-ask" }).getByRole("button", { name: "Restore" }).click();
+    await expect(sprouts.getByLabel("End date")).toHaveValue("");
+    await sprouts.getByRole("button", { name: "Save sprout" }).click();
+    await expect.poll(async () => (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] })
+      .filter((c) => c.op === "routinesSave").map((c) => c.args[0] as { name: string; enabled: boolean; until?: string }))
+      .toEqual([expect.objectContaining({ name: "old-ask", enabled: true })]);
+    const restored = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: { until?: string }[] })
+      .find((c) => c.op === "routinesSave")!.args[0]!;
+    expect(restored.until).toBeUndefined();
 
     // #1534: a new core runs its sprouts from the Dashboard — answered on admission — and a run's output
     // reads with its remote truncation marked and its resume command for the core's machine.

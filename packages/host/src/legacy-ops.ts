@@ -23,6 +23,9 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   // Sprouts execution and todo queues (#1534).
   "routinesRunNow", "routinesRetryLast", "routineStop", "routinesAttempts", "todosList", "todosListAll", "todosAdd",
   "todosEdit", "todosDelete", "todosReorder", "todosClearFinished", "todosRetry",
+  // Sprouts authoring, watches and the builder (#1535).
+  "routinesSave", "routinesDelete", "routinesCheckNow", "routinesPreviewWatch", "routinesEnableWatch", "routinesSinkRecipients",
+  "routinesDraftBrief", "routinesBuild", "routinesCancelBuild", "routinesDismissBuild",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

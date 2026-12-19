@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, coRecipientsGuard, guard as g, PLAN_CONTROLS, type Capability, type Guard } from "@bean/host";
+import { argsOk, briefGuard, coRecipientsGuard, guard as g, PLAN_CONTROLS, routineGuard, watchGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -15,7 +15,7 @@ export type ChannelContract =
   | { owner: "host-bound"; needs: Capability; args: readonly Guard[] }
   | { owner: "shell" };
 
-const { str, num, bool, none, bytes, obj, arr, opt, nullable, oneOf, either, shape } = g;
+const { str, num, bool, none, bytes, obj, arr, opt, nullable, oneOf, shape } = g;
 const core = (...args: Guard[]): ChannelContract => ({ owner: "core", args });
 const bound = (needs: Capability, ...args: Guard[]): ChannelContract => ({ owner: "host-bound", needs, args });
 const shell: ChannelContract = { owner: "shell" };
@@ -60,18 +60,10 @@ const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
 const deskContinue = shape({
   channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
 });
-const watch = either(
-  shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(obj) }),
-  shape({ kind: oneOf("command"), command: str, everyMinutes: opt(num), window: opt(obj) }),
-);
-const routine = shape({
-  name: str, description: opt(str), enabled: bool, cron: opt(str), watch: opt(watch), todoDriven: opt(bool),
-  maxParallel: opt(num), webSearch: opt(bool), projects: opt(arr(str)), steps: arr(obj), sinks: obj,
-});
-const brief = shape({
-  name: str, description: opt(str), trigger: oneOf("schedule", "watch"), cron: opt(str), source: opt(str),
-  everyMinutes: opt(num), notifyOnly: opt(bool), steps: arr(obj), sinks: obj, missing: arr(obj), builder: opt(obj),
-});
+// Sprout definitions: the same guards REMOTE_OPS runs (#1535).
+const watch = watchGuard;
+const routine = routineGuard;
+const brief = briefGuard;
 
 // Push payloads: the fields a subscriber reads.
 // A sprout run's admission (`name`) or its end (`status`, `text`).

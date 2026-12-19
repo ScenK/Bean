@@ -255,7 +255,8 @@ export interface RoutineState {
 
 const HISTORY_CAP = 20;
 export const MAX_PARALLEL = 4;
-const badName = /[/\\]|\.\.|^$/;
+// A leading "." would hide the file or collide with `.state.json` beside the definitions.
+const badName = /[/\\]|\.\.|^$|^\./;
 const str = (v: unknown): v is string => typeof v === "string";
 
 export function describeStepError(v: unknown, index: number, cliModels?: CliModels[]): string | null {
@@ -318,7 +319,7 @@ export function describeStepError(v: unknown, index: number, cliModels?: CliMode
   return `${at} has an unknown kind`;
 }
 
-function describeWatchError(v: unknown): string | null {
+export function describeWatchError(v: unknown): string | null {
   if (typeof v !== "object" || v === null) return "watch must be an object";
   const w = v as Record<string, unknown>;
   if (w.everyMinutes !== undefined && (!Number.isInteger(w.everyMinutes) || (w.everyMinutes as number) < 1)) {
@@ -349,7 +350,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (typeof v !== "object" || v === null) return "sprout must be an object";
   const r = v as Record<string, unknown>;
   if (!str(r.name) || !r.name) return "sprout needs a name";
-  if (badName.test(r.name)) return `sprout name ${JSON.stringify(r.name)} can't contain "/", "\\", or ".."`;
+  if (badName.test(r.name)) return `sprout name ${JSON.stringify(r.name)} can't start with "." or contain "/", "\\", or ".."`;
   if (r.description !== undefined && !str(r.description)) return "description must be text";
   if (typeof r.enabled !== "boolean") return "enabled must be true or false";
   if (r.cron !== undefined && r.watch !== undefined) return "a sprout runs on a schedule or a watch, not both";

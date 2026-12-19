@@ -545,9 +545,10 @@ export function ReviewPane(props: {
     setEnabling(true);
     setError("");
     try {
-      const { count } = await window.bean.routinesEnableWatch(routine.name, todo && queueExisting);
+      const { count, alreadyEnabled } = await window.bean.routinesEnableWatch(routine.name, todo && queueExisting);
       const before = preview.items?.length;
-      props.onEnabled(before !== undefined && before !== count
+      // A retried Enable whose first answer was lost (#1535): the first one already queued and seeded.
+      props.onEnabled(alreadyEnabled ? "Already enabled." : before !== undefined && before !== count
         ? `Enabled — the source had ${count} item${count === 1 ? "" : "s"} when Enable checked (${before} at preview)${todo && queueExisting ? ", all queued" : ", all skipped"}.`
         : `Enabled — ${count} existing item${count === 1 ? "" : "s"} ${todo && queueExisting ? "queued" : "skipped"}.`);
     } catch (e) {

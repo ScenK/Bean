@@ -182,7 +182,7 @@ contextBridge.exposeInMainWorld("bean", {
   routineStop: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routineStop, name),
   routinesCheckNow: (name: string): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name),
   routinesPreviewWatch: (watch: RoutineWatch): Promise<WatchItem[]> => ipcRenderer.invoke(IPC.routinesPreviewWatch, watch),
-  routinesEnableWatch: (name: string, queueExisting: boolean): Promise<{ count: number }> => ipcRenderer.invoke(IPC.routinesEnableWatch, name, queueExisting),
+  routinesEnableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => ipcRenderer.invoke(IPC.routinesEnableWatch, name, queueExisting),
   routinesSinkRecipients: (): Promise<SinkRecipients> => ipcRenderer.invoke(IPC.routinesSinkRecipients),
   routinesDraftBrief: (sentence: string, previous?: RoutineBrief): Promise<BriefDraft> => ipcRenderer.invoke(IPC.routinesDraftBrief, sentence, previous),
   routinesBuild: (brief: RoutineBrief): Promise<void> => ipcRenderer.invoke(IPC.routinesBuild, brief),
