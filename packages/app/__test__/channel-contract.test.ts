@@ -25,13 +25,13 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged", "chatImageProgress",
       "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(125);
+    expect(core).toHaveLength(126);
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
@@ -52,9 +52,9 @@ describe("service contract (#807)", () => {
 
   it("a remote shell reaches the chat's sprout dispatch (#922), every Sprouts and todo-queue op (#983, #1534, #1535)", () => {
     expect(Object.hasOwn(REMOTE_OPS, "chatSproutRun")).toBe(true);
-    // Every routines*/todos* channel (16 + 8) is remote now, with the contract's own guards.
+    // Every routines*/todos* channel (17 + 8) is remote now, with the contract's own guards.
     const sprouts = Object.keys(IPC).filter((k) => /^(routines|todos)/.test(k));
-    expect(sprouts).toHaveLength(24);
+    expect(sprouts).toHaveLength(25);
     for (const key of sprouts) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(true);
     expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
       .toEqual(["chatSproutRun", "chatTodoDispatch", "routineDraftSave", "routineStop", ...sprouts].sort());
@@ -62,6 +62,8 @@ describe("service contract (#807)", () => {
     const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
     expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);
     expect(remoteOk("routinesRetryLast", "Nightly", 1)).toBe(false);
+    expect(remoteOk("routinesPause", "Nightly", { resumeOn: "2026-12-22" })).toBe(true);
+    expect(remoteOk("routinesPause", "Nightly", { skipNext: "yes" })).toBe(false);
     expect(remoteOk("todosReorder", "t1", 3)).toBe(true);
     expect(remoteOk("todosReorder", "t1", "3")).toBe(false);
     expect(remoteOk("todosListAll")).toBe(true);

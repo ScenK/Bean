@@ -532,6 +532,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.routinesState, () => routines.state());
   ipcMain.handle(IPC.routinesRunNow, (_e, name: string) => routines.runNow(name));
   ipcMain.handle(IPC.routinesRetryLast, (_e, name: string, runId: string) => routines.retryLast(name, runId));
+  ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
   ipcMain.handle(IPC.routineStop, (_e, name: unknown) => routines.stop(name));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));
   ipcMain.handle(IPC.routinesCheckNow, (_e, name: string) => routines.checkNow(name));

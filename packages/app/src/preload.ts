@@ -17,7 +17,7 @@ import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, SproutPauseRequest, SproutPauseResult, WatchCheckResult } from "@bean/core";
 
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
@@ -179,6 +179,7 @@ contextBridge.exposeInMainWorld("bean", {
   routinesAttempts: (runId: string): Promise<StepAttemptView[]> => ipcRenderer.invoke(IPC.routinesAttempts, runId),
   routinesRunNow: (name: string): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name),
   routinesRetryLast: (name: string, runId: string): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRetryLast, name, runId),
+  routinesPause: (name: string, opts: SproutPauseRequest): Promise<SproutPauseResult> => ipcRenderer.invoke(IPC.routinesPause, name, opts),
   routineStop: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routineStop, name),
   routinesCheckNow: (name: string): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name),
   routinesPreviewWatch: (watch: RoutineWatch): Promise<WatchItem[]> => ipcRenderer.invoke(IPC.routinesPreviewWatch, watch),

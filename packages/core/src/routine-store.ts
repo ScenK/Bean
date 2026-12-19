@@ -251,6 +251,8 @@ export interface RoutineState {
   history: RunRecord[]; // newest first, capped
   lastPoll?: string;  // ISO of the last watch poll attempt (ok or failed)
   pollError?: string; // last poll's error; absent when the last poll succeeded
+  /** ISO (#1565): a cron sprout's slots before this are consumed without a run; past = inert. */
+  pausedUntil?: string;
 }
 
 const HISTORY_CAP = 20;
@@ -777,6 +779,7 @@ export async function loadRoutineStates(file: string, strict = false): Promise<R
         history: Array.isArray(st.history) ? (st.history as RunRecord[]) : [],
         lastPoll: str(st.lastPoll) ? st.lastPoll : undefined,
         pollError: str(st.pollError) ? st.pollError : undefined,
+        ...(str(st.pausedUntil) && !Number.isNaN(Date.parse(st.pausedUntil)) ? { pausedUntil: st.pausedUntil } : {}),
       };
     }
     return out;

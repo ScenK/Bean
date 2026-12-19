@@ -171,6 +171,15 @@ after today, ≤1 year (`extendUntilProblem`; no clearing) — commits only in t
 during the poll or the lease is gone; paused/expired cron = save on + `rebase`. Bots never write it:
 `parentSproutExtend` → sprout-bridge `extend` action (fixed refusal codes; disconnected/standby
 refuse, "set a later end date in Home"). Tracked `[sprout extended: <name> → <day>]`.
+**Pause until a day / skip next (#1565).** Runtime state only: `RoutineState.pausedUntil` (ISO), never a
+definition field — the sprout stays `enabled`. `scheduleBase` = later of lastRun and `pausedUntil − 1 ms`
+(nextRun is strictly after its base, so a slot at the resume instant runs), in the tick and start()'s
+missed sweep alike: slots inside a pause pass with no run, notice or catch-up; a past one is inert.
+`scheduler.pause(routine, …)` (state only) behind `handlers.routines.pause` (lane + lease, cron+on only:
+watch/off/ended/schedulePending refused with fixed codes) — skipNext = next slot + 1 ms; resume clears it
++ rebases (refused `unpaused` when none is in force). `rebase()` and the #1564 re-enable path clear it too.
+Chat: `set_sprout_enabled` `enabled: false` + `resumeOn`/`skipNext`; `enabled: true` on an on sprout tries a
+resume first. Bots: `parentSproutPause` → bridge `pause` action (`<day>`/`skip`/`resume`). Shell: `routinesPause`.
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in
 `describeGroupErrors`; turns on graph mode). The runner starts every member at once on ONE frozen
 prior block (the group's own earlier attempts left out) and one feedback string, awaits all, and

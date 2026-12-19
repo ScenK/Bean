@@ -18,7 +18,7 @@ import { makeOpenAIEmbed, makeOpenAIImageGen } from "../openai-chat.js";
 import { enqueueOutbox, outboxErrorLine } from "../outbox.js";
 import { loadPersona } from "../persona-store.js";
 import { loadProjects } from "../project-registry.js";
-import { createRoutine, isArchived, loadRoutines, memberTodoEligible, resolveTodoRoutine, saveRoutine } from "../routine-store.js";
+import { createRoutine, isArchived, loadRoutines, loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine } from "../routine-store.js";
 import { loadLayeredSkills, saveSkill } from "../skill-library.js";
 import { addTodo, cancelPendingTodo, listOpenTodos, pendingTodoCount, queueTodoDispatch } from "../todo-store.js";
 import { withSkillUsage } from "../usage-sections.js";
@@ -173,6 +173,7 @@ export function sharedBotDeps(opts: {
       transport,
       load: () => loadRoutines(routinesDir(dir)),
       save: (r) => saveRoutine(routinesDir(dir), r),
+      loadStates: () => loadRoutineStates(routineStateFile(dir)),
       create: (r) => createRoutine(routinesDir(dir), r),
       // No channel = the owner's DM.
       notifyOwner: async (body) => { await enqueue({ transport, body }); },

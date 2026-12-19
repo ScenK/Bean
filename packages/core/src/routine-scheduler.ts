@@ -68,6 +68,10 @@ export interface RoutineSchedulerDeps {
 
 /** A sprout that missed a slot while Bean was closed: `at` = its first missed slot (ISO). */
 export interface MissedSprout { name: string; at: string }
+/** A dated pause's change (#1565): see the scheduler's `pause`. */
+export type SchedulerPause = { until: Date } | { skipNext: true } | { resume: true };
+/** ISO times; `notPaused` = a resume found no pause in force and changed nothing. */
+export type SchedulerPauseOutcome = { pausedUntil: string; skipped?: string } | { resumed: true } | { notPaused: true };
 
 export interface WatchCheckResult { newItems: number; error?: string }
 
@@ -235,8 +239,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     withSinkProblems(result, (await deps.sinkProblems?.(routine)) ?? []);
 
   const scheduleBase = (state: RoutineState | undefined): Date => {
-    const last = state?.lastRun ? new Date(state.lastRun) : undefined;
-    return last ?? startedAt;
+    const last = state?.lastRun ? new Date(state.lastRun) : startedAt;
+    // A pause (#1565): the next slot is the first at or after pausedUntil (nextRun is strictly after
+    // its base, so 1 ms back) — every slot inside it is consumed with no run, notice or catch-up.
+    const resume = state?.pausedUntil ? new Date(Date.parse(state.pausedUntil) - 1) : undefined;
+    return resume && resume > last ? resume : last;
   };
 
   // Every .state.json write goes through one chain: ticks overlap (a long run keeps one tick
@@ -630,7 +637,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         // Turned back on: restart from now, like rebase() — unless a run or a restore's rebase
         // already did since the off sighting. Dropped only once saved: a failed write retries next tick.
         await updateState(routine.name, (s) => s?.lastRun && new Date(s.lastRun) >= offAt ? s
-          : { ...(s ?? { history: [] }), lastRun: nowT.toISOString(), missed: undefined }); // the tick's time: a slow poll before this mustn't skip a slot
+          : { ...(s ?? { history: [] }), lastRun: nowT.toISOString(), missed: undefined, pausedUntil: undefined }); // the tick's time: a slow poll before this mustn't skip a slot
         seenOff.delete(routine.name);
         return;
       }
@@ -686,7 +693,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       if (!routine.enabled || !routine.cron || !state?.lastRun || ended(routine)) continue;
       let at: Date;
       try {
-        at = nextRun(routine.cron, new Date(state.lastRun));
+        at = nextRun(routine.cron, scheduleBase(state)); // a pause (#1565) moves the base past it
       } catch { continue; } // bad cron — ignore
       if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
       // Every missed slot moves (a todo landing before the first tick mustn't catch it up); only
@@ -781,8 +788,34 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     /** A cron sprout restored after it ended (#980): its schedule restarts from now — the next slot
      * fires, a slot that passed while it was ended is not caught up, and a stale missed flag goes. */
     async rebase(name: string): Promise<void> {
-      await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined }));
+      await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined, pausedUntil: undefined }));
       missedNames.delete(name);
+    },
+    /** A cron sprout's dated pause (#1565), state only — the host checks the definition, in its lane.
+     * `until` = no run before it; `skipNext` = until just past the next slot (a pause's first slot
+     * when paused); `resume` = clear it and restart from now like rebase(), so no stale slot runs. */
+    async pause(routine: Routine, req: SchedulerPause): Promise<SchedulerPauseOutcome> {
+      let out: SchedulerPauseOutcome = { resumed: true };
+      await withStates((all) => {
+        const s = all[routine.name];
+        const base = s ?? { history: [] };
+        if ("resume" in req) {
+          if (!s?.pausedUntil || Date.parse(s.pausedUntil) <= now().getTime()) { out = { notPaused: true }; return undefined; }
+          return { ...all, [routine.name]: { ...base, lastRun: now().toISOString(), missed: undefined, pausedUntil: undefined } };
+        }
+        let pausedUntil: string;
+        if ("skipNext" in req) {
+          const slot = nextRun(routine.cron ?? "", scheduleBase(s));
+          pausedUntil = new Date(slot.getTime() + 1).toISOString();
+          out = { pausedUntil, skipped: slot.toISOString() };
+        } else {
+          pausedUntil = req.until.toISOString();
+          out = { pausedUntil };
+        }
+        return { ...all, [routine.name]: { ...base, missed: undefined, pausedUntil } };
+      });
+      if ("resumed" in out) missedNames.delete(routine.name);
+      return out;
     },
     /** Resolves once every queued .state.json write has landed (shutdown: stop(), then await this). */
     settle: (): Promise<void> => stateChain.then(() => {}),
