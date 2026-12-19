@@ -74,6 +74,42 @@ describe("routine scheduler", () => {
     expect(sched.isRunning("morning")).toBe(false);
   });
 
+  it("a paused cron sprout turned back on after its slot passed restarts from then: no catch-up, next day runs (#1564)", async () => {
+    let clock = d(6, 0);
+    let def = routine({ enabled: false });
+    const { deps, getStates } = makeDeps({ now: () => clock, loadRoutines: async () => [def] });
+    const sched = createRoutineScheduler({ ...deps, loadStates: async () => getStates() });
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 11).toISOString(), history: [] } });
+    await sched.tick(); // 06:00: seen paused
+    clock = d(10, 0);
+    def = routine(); // turned on by any path (panel, Home, a bot's own save)
+    await sched.tick();
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    expect(getStates().morning?.lastRun).toBe(d(10, 0).toISOString());
+    clock = d(10, 1);
+    await sched.tick();
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    clock = d(6, 31, 13);
+    await sched.tick();
+    expect(deps.runRoutine).toHaveBeenCalledOnce(); // back on schedule the next day
+  });
+
+  it("re-enabling leaves the base alone when a run (or a restore's rebase) is newer than the off sighting (#1564)", async () => {
+    let clock = d(6, 0);
+    let def = routine({ enabled: false });
+    const { deps, getStates } = makeDeps({ now: () => clock, loadRoutines: async () => [def] });
+    const sched = createRoutineScheduler({ ...deps, loadStates: async () => getStates() });
+    await sched.tick(); // 06:00: seen paused
+    await deps.saveStates({ morning: { lastRun: d(6, 10).toISOString(), history: [] } }); // Run now while off
+    clock = d(6, 20);
+    def = routine();
+    await sched.tick();
+    expect(getStates().morning?.lastRun).toBe(d(6, 10).toISOString());
+    clock = d(6, 31);
+    await sched.tick();
+    expect(deps.runRoutine).toHaveBeenCalledOnce(); // its 06:30 slot came after the run
+  });
+
   it("start() moves a slot missed while Bean was closed to the next one: never run, notice once, next day runs (#1465)", async () => {
     vi.useFakeTimers();
     let clock = d(9, 0); // started at 9:00; 6:30 on the 11th and 12th passed while closed

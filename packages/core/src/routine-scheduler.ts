@@ -202,6 +202,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   // lastRun) lands on a past due time, so without this a tick would run the missed slot. A move
   // that failed to save keeps them here — skipped for this session rather than caught up.
   const missedNames = new Set<string>();
+  // Cron sprouts a tick saw paused → when that tick ran (#1564). Every path that turns one back on
+  // (panel, Home, a bot's own save) lands in the definitions, so the next tick notices the flip and
+  // restarts its schedule from there: a slot that passed while it was off is never caught up.
+  const seenOff = new Map<string, Date>();
   // Ticks wait for start()'s missed sweep, so none can fire a missed sprout before its move lands.
   // Undefined once it's done, so a tick flags its candidates synchronously (isRunning) as before.
   let sweeping: Promise<void> | undefined;
@@ -560,6 +564,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     // Flag candidates right after the routines load (before the states await) so an isRunning()
     // check made while a tick is still in flight sees them.
     const routines = await deps.loadRoutines();
+    const seenAt = now();
+    for (const r of routines) if (!r.enabled && r.cron) seenOff.set(r.name, seenAt);
     // A running watch still polls (and may fill free slots); a running cron routine waits — its
     // own run/workers already drain the queue. Past its `until`: never polled or run again —
     // still on = expired, which ends it below once idle (#980).
@@ -619,6 +625,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       }
       // A missed slot whose move didn't save is never caught up (stamp() — a Run now — clears it).
       if (missedNames.has(routine.name)) return;
+      const offAt = seenOff.get(routine.name);
+      if (offAt) {
+        // Turned back on: restart from now, like rebase() — unless a run or a restore's rebase
+        // already did since the off sighting. Dropped only once saved: a failed write retries next tick.
+        await updateState(routine.name, (s) => s?.lastRun && new Date(s.lastRun) >= offAt ? s
+          : { ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined });
+        seenOff.delete(routine.name);
+        return;
+      }
       let dueAt: Date;
       try {
         dueAt = nextRun(routine.cron ?? "", scheduleBase(state));

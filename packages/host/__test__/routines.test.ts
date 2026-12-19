@@ -1,6 +1,6 @@
 import { expect, it, test, vi } from "vitest";
 import { buildRoutineHandlers } from "../src/index.js";
-import type { Routine } from "@bean/core";
+import { createRoutineScheduler, type Routine, type RoutineState } from "@bean/core";
 
 const routine: Routine = {
   name: "r", enabled: true, cron: "0 6 * * *",
@@ -182,4 +182,32 @@ test("routine state flags a newest failed run whose last step can be retried; re
   expect(await h.retryLast("r", "run-1")).toEqual({ started: false, reason: "that run was stopped" });
   expect(await h.retryLast("r", 7)).toMatchObject({ started: false });
   expect(retryLast).toHaveBeenCalledOnce();
+});
+
+test("re-enabling a paused cron sprout after its slot passed starts no run — via the save handler or a bot's own save (#1564)", async () => {
+  let clock = new Date(2026, 6, 12, 6, 0);
+  let defs: Routine[] = [{ ...routine, name: "panel", enabled: false }, { ...routine, name: "bot", enabled: false }];
+  let states: Record<string, RoutineState> = {
+    panel: { lastRun: new Date(2026, 6, 11, 6, 0).toISOString(), history: [] },
+    bot: { lastRun: new Date(2026, 6, 11, 6, 0).toISOString(), history: [] },
+  };
+  const runRoutine = vi.fn(async () => { throw new Error("must not run"); });
+  const saveRoutine = async (r: Routine) => { defs = defs.map((d) => (d.name === r.name ? r : d)); };
+  const sched = createRoutineScheduler({
+    loadRoutines: async () => defs, loadStates: async () => states, saveStates: async (s) => { states = s; },
+    runRoutine, deliverDigest: vi.fn(async () => {}), now: () => clock,
+  });
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => defs, saveRoutine, deleteRoutine: vi.fn(async () => {}), loadStates: async () => states,
+    isRunning: () => false, runningCount: () => 0, runNow: vi.fn(), withSprout: sched.withSprout, rebase: sched.rebase,
+  });
+  await sched.tick(); // 06:00: both seen paused, 06:00 slot ahead
+  clock = new Date(2026, 6, 12, 10, 0);
+  await h.save({ ...routine, name: "panel", enabled: true }); // Sprouts panel / Home
+  await saveRoutine({ ...routine, name: "bot", enabled: true }); // a bot's `enable`, outside the host
+  await sched.tick();
+  await sched.tick();
+  expect(runRoutine).not.toHaveBeenCalled();
+  expect(states.panel?.lastRun).toBe(clock.toISOString());
+  expect(states.bot?.lastRun).toBe(clock.toISOString());
 });

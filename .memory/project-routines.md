@@ -13,7 +13,7 @@ fill free maxParallel slots, a watch polls once right after each run; due sprout
 `appendRunRecord` keeps `lastRun` monotonic and attempt pruning waits for the last live sibling;
 **no catch-up** — deliberate: at start a slot missed while Bean was closed, or an old `missed` flag, is
 moved to the next slot before any tick fires, then `onMissed` — desktop one Home post (`kind: "reminder"`,
-outside Pulse's cap), headless an owner DM; never flag-and-block, which stalled every later run, #1465) and `routine-host.ts`
+outside Pulse's cap), headless an owner DM; never flag-and-block, which stalled every later run, #1465); a cron sprout a tick saw paused and then sees on restarts from that tick (lastRun = now, unless a run/rebase is newer than the off sighting) — detected in the tick so panel, Home and a bot's own save are all covered (#1564) and `routine-host.ts`
 (`createRoutineHost` — the runner-deps/footer/digest-sink glue every host shares; the host
 injects only spawn adapters, recall set, status/notify callbacks). Chatops digests go through
 `~/.bean/outbox/*.json`, drained by the Teams/Discord bot servers at-least-once (claim renames
