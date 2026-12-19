@@ -40,6 +40,13 @@ test("pause until a day, skip next and resume go to the scheduler in the lane; t
   expect(s.saveRoutine).not.toHaveBeenCalled();
 });
 
+test("the lane is the canonical name's, whatever spelling the owner used (#1565)", async () => {
+  const lanes: string[] = [];
+  const s = setup([cron()], { withSprout: async (n, fn) => { lanes.push(n); return fn(); } });
+  await s.h.pause("BRIEF", { skipNext: true });
+  expect(lanes).toEqual(["brief"]);
+});
+
 test("watch, off/on-demand, ended and schedule-pending sprouts are refused with a plain reason and change nothing (#1565)", async () => {
   const cases: [Routine, string][] = [
     [cron({ cron: undefined, watch: { kind: "command", command: "echo" } } as Partial<Routine>), "watch"],

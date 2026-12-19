@@ -169,7 +169,12 @@ describe("pausing a sprout until a day or skipping its next run (#1565)", () => 
     expect(await tool.run({ name: "brief", enabled: true })).toBe('"brief" is already on.');
     expect(pause).toHaveBeenLastCalledWith("brief", { resume: true });
     const noHost = setSproutEnabledTool(s.list, { load: async () => s.list, save: s.save }, () => now)!;
-    expect(await noHost.run({ name: "brief", enabled: false, skipNext: true })).toMatch(/pause it from Home/);
+    expect(await noHost.run({ name: "brief", enabled: false, skipNext: true })).toMatch(/isn't reachable from here/);
+    // A resume the host couldn't answer says so instead of "already on".
+    for (const reason of ["standby", "unavailable", "failed"] as const) {
+      const down = setSproutEnabledTool(s.list, { load: async () => s.list, save: s.save, pause: async () => ({ status: "refused" as const, reason }) }, () => now)!;
+      expect(await down.run({ name: "brief", enabled: true })).not.toMatch(/already on/);
+    }
     expect(s.saved).toEqual([]); // a dated pause never writes the definition
   });
 });

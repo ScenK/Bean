@@ -105,7 +105,7 @@ const PAUSE_REFUSAL_TEXT: Record<SproutPauseRefusal, (name: string) => string> =
   invalid: () => "That resume day isn't allowed — pick a day after today, at most a year out.",
   standby: () => "Sprouts are paused on this Bean — another Bean process runs them for this data directory.",
   failed: (name) => `I couldn't change "${name}"'s schedule just now — try again.`,
-  unavailable: () => "Bean's sprout scheduler isn't reachable from here — pause it from Home.",
+  unavailable: () => "Bean's sprout scheduler isn't reachable from here — change this sprout's schedule from Home.",
   watch: (name) => `"${name}" runs when new items arrive, not on a schedule — it can only be turned off.`,
   off: (name) => `"${name}" is off — it has no scheduled runs to pause.`,
   ended: (name) => `"${name}" has ended — it has no scheduled runs to pause.`,
@@ -204,7 +204,8 @@ export function setSproutEnabledTool(
       if (enabled && until === undefined && io.pause && findLiveSprout(await io.load(), name, now())?.enabled) {
         // Still on but maybe paused until a day: resuming clears that. Anything else reads as "already on" below.
         const r = await io.pause(name, { resume: true });
-        if (r.status === "resumed") return pauseText(name, r);
+        // Only "nothing to resume" (or a refusal the switch words itself) falls through; a host that couldn't answer says so.
+        if (r.status !== "refused" || ["standby", "unavailable", "failed"].includes(r.reason)) return pauseText(name, r);
       }
       if (until !== undefined) {
         if (!enabled) return "error: until goes with enabled: true (extending turns the sprout on)";

@@ -795,7 +795,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
      * `until` = no run before it; `skipNext` = until just past the next slot (a pause's first slot
      * when paused); `resume` = clear it and restart from now like rebase(), so no stale slot runs. */
     async pause(routine: Routine, req: SchedulerPause): Promise<SchedulerPauseOutcome> {
-      let out: SchedulerPauseOutcome = { resumed: true };
+      let out = { resumed: true } as SchedulerPauseOutcome; // assigned in the callback below
       await withStates((all) => {
         const s = all[routine.name];
         const base = s ?? { history: [] };
@@ -805,7 +805,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         }
         let pausedUntil: string;
         if ("skipNext" in req) {
-          const slot = nextRun(routine.cron ?? "", scheduleBase(s));
+          // From now at the earliest: a slot already due (a run still going, a tick not yet here) isn't "next".
+          const base = scheduleBase(s);
+          const slot = nextRun(routine.cron ?? "", base > now() ? base : now());
           pausedUntil = new Date(slot.getTime() + 1).toISOString();
           out = { pausedUntil, skipped: slot.toISOString() };
         } else {
@@ -814,7 +816,12 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         }
         return { ...all, [routine.name]: { ...base, missed: undefined, pausedUntil } };
       });
+      if ("notPaused" in out) return out;
       if ("resumed" in out) missedNames.delete(routine.name);
+      // Like startRunNow: an in-flight tick's due decision (made before this) is stale — it mustn't
+      // admit a slot the pause just covered. A pending re-enable sighting would clear the new pause.
+      checking.delete(routine.name);
+      seenOff.delete(routine.name);
       return out;
     },
     /** Resolves once every queued .state.json write has landed (shutdown: stop(), then await this). */

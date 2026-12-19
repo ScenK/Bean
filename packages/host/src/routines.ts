@@ -200,9 +200,11 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       const pause = deps.pause;
       const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
       try {
-        return await lane(name, async (): Promise<SproutPauseResult> => {
+        // The lane is per canonical name: resolve the owner's spelling first, then re-check inside.
+        const canonical = findLiveSprout(await deps.loadRoutines(), name, new Date())?.name ?? name;
+        return await lane(canonical, async (): Promise<SproutPauseResult> => {
           const now = new Date();
-          const cur = findLiveSprout(await deps.loadRoutines(), name, now);
+          const cur = findLiveSprout(await deps.loadRoutines(), canonical, now);
           if (!cur) return { status: "refused", reason: "missing" };
           if (deps.held && !deps.held()) return standby;
           if (cur.watch) return { status: "refused", reason: "watch" };

@@ -193,6 +193,52 @@ describe("routine scheduler", () => {
     expect(deps.runRoutine).toHaveBeenCalledOnce();
   });
 
+  it("skipNext never picks a slot already due: a run still going at 08:12 skips 08:15, the next is 08:20 (#1565)", async () => {
+    let clock = d(8, 12);
+    const fiveMin = routine({ cron: "*/5 * * * *" });
+    const { deps } = makeDeps({ now: () => clock, loadRoutines: async () => [fiveMin] });
+    await deps.saveStates({ morning: { lastRun: d(8, 0).toISOString(), history: [] } });
+    const sched = createRoutineScheduler(deps);
+    expect(await sched.pause(fiveMin, { skipNext: true })).toMatchObject({ skipped: d(8, 15).toISOString() });
+    for (const m of [13, 15, 16]) {
+      clock = d(8, m);
+      await sched.tick();
+    }
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    clock = d(8, 20);
+    await sched.tick();
+    expect(deps.runRoutine).toHaveBeenCalledOnce();
+  });
+
+  it("a pause committed while a tick waits to admit its due slot stops that run (#1565)", async () => {
+    const { deps } = makeDeps({ now: () => d(6, 31) });
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 11).toISOString(), history: [] } });
+    const sched = createRoutineScheduler(deps);
+    let release: () => void = () => {};
+    const held = sched.withSprout("morning", () => new Promise<void>((r) => { release = r; }));
+    const ticking = sched.tick(); // decides 06:30 is due, then waits for the lane
+    await new Promise((r) => setTimeout(r, 0));
+    await sched.pause(routine(), { until: new Date(2026, 6, 15) });
+    release();
+    await held;
+    await ticking;
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+  });
+
+  it("re-enabled then paused before the next tick: the pause holds (#1565)", async () => {
+    let clock = d(6, 0);
+    let def = routine({ enabled: false });
+    const { deps, getStates } = makeDeps({ now: () => clock, loadRoutines: async () => [def] });
+    const sched = createRoutineScheduler(deps);
+    await sched.tick(); // seen off
+    def = routine();
+    await sched.pause(def, { until: new Date(2026, 6, 15) });
+    clock = d(6, 31, 13);
+    await sched.tick();
+    expect(getStates().morning?.pausedUntil).toBe(new Date(2026, 6, 15).toISOString());
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+  });
+
   it("resume clears the pause and restarts from now — no stale slot runs; a resume with no pause changes nothing (#1565)", async () => {
     let clock = d(7, 0);
     const { deps, getStates } = makeDeps({ now: () => clock });
