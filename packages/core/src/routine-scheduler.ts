@@ -630,7 +630,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         // Turned back on: restart from now, like rebase() — unless a run or a restore's rebase
         // already did since the off sighting. Dropped only once saved: a failed write retries next tick.
         await updateState(routine.name, (s) => s?.lastRun && new Date(s.lastRun) >= offAt ? s
-          : { ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined });
+          : { ...(s ?? { history: [] }), lastRun: nowT.toISOString(), missed: undefined }); // the tick's time: a slow poll before this mustn't skip a slot
         seenOff.delete(routine.name);
         return;
       }
@@ -677,6 +677,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     const routines = await deps.loadRoutines();
     const moved: string[] = [];
     const missed: MissedSprout[] = [];
+    // Paused at start counts as seen off (#1564): a resume before the first tick restarts from then too.
+    for (const r of routines) if (!r.enabled && r.cron) seenOff.set(r.name, startedAt);
     const states = await deps.loadStates();
     for (const routine of routines) {
       const state = states[routine.name];

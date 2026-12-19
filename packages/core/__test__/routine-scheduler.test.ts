@@ -94,6 +94,23 @@ describe("routine scheduler", () => {
     expect(deps.runRoutine).toHaveBeenCalledOnce(); // back on schedule the next day
   });
 
+  it("a cron sprout paused at start and turned back on before the first tick doesn't catch up either (#1564)", async () => {
+    vi.useFakeTimers();
+    let clock = d(6, 0);
+    let def = routine({ enabled: false });
+    const { deps, getStates } = makeDeps({ now: () => clock, loadRoutines: async () => [def] });
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 11).toISOString(), history: [] } });
+    const sched = createRoutineScheduler({ ...deps, loadStates: async () => getStates() });
+    sched.start(); // 06:00, paused
+    clock = d(10, 0);
+    def = routine(); // turned on before any tick ran
+    await sched.tick();
+    expect(deps.runRoutine).not.toHaveBeenCalled();
+    expect(getStates().morning?.lastRun).toBe(d(10, 0).toISOString());
+    sched.stop();
+    vi.useRealTimers();
+  });
+
   it("re-enabling leaves the base alone when a run (or a restore's rebase) is newer than the off sighting (#1564)", async () => {
     let clock = d(6, 0);
     let def = routine({ enabled: false });
