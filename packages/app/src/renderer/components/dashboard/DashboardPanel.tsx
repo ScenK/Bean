@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { Memory, Routine } from "@bean/core";
-import { nextRun } from "@bean/core/cron";
 import { memorySource } from "@bean/core/memory";
 import { Markdown } from "../../shared/Markdown.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
@@ -15,8 +14,13 @@ import {
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 import type { DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
+import { nextRunShort, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
+import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
+import { sshCommand } from "../../shared/ssh-command.js";
+import { useCoreStatus } from "../../shared/core-status.js";
+import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
 
 // Renderer-only view prefs (see .memory/convention-renderer-view-prefs-in-localstorage.md):
@@ -78,15 +82,16 @@ const stepTitle = (step: DashStep): string => {
   return step.todo ? `Failed on todo: ${step.todo}` : "Failed on a queued todo";
 };
 
-function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined): string {
+/** `zone`: the core's (scheduleZone) — schedules run on its clock (#1536). */
+export function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined, zone: ScheduleZone, now = new Date()): string {
   if (!routine) return "sprout deleted — history kept";
   // An ended sprout reads like a paused one, with how it ended (the core's words, core time).
   if (state?.ended) return `${state.ended.archived ? "archived · " : ""}${state.ended.text}`;
   if (!routine.enabled) return routine.watch ? "paused — won't run again until you enable it" : "on demand — runs only when you start it";
   // A watch has no "next run" — say what it's waiting for instead.
-  if (routine.watch) return watchDashboardText(routine, state, new Date());
+  if (routine.watch) return watchDashboardText(routine, state, now, zone);
   try {
-    return `next run ${clock(nextRun(routine.cron ?? "", new Date()).toISOString())}`;
+    return nextRunShort(routine.cron ?? "", now, zone);
   } catch {
     return "invalid cron — won't be scheduled";
   }
@@ -97,10 +102,22 @@ function nextRunText(routine: Routine | undefined, state: RoutineStateView | und
 // rail row whose runs the spine reads in order — and the only thing a run can genuinely ask of
 // you is a failed step, so failures become the numbered NEEDS YOU cards (numbered across the
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
+const STARTED = "Started — running in background";
+
 export function DashboardPanel() {
   const beanName = usePersonaName();
-  // Retry last step is a local-core channel (#1500): a remote shell never offers it.
-  const localCore = useCapabilities().host === undefined;
+  const caps = useCapabilities();
+  const zone = scheduleZone(caps);
+  // A control only for an op the core runs (#1532): an older remote core has no run ops (#1534).
+  const canRetryLast = caps.support("routinesRetryLast") === "yes";
+  const canRetryTodo = caps.support("routinesAttempts") === "yes" && caps.support("todosRetry") === "yes";
+  const canRunNow = caps.support("routinesRunNow") !== "no";
+  const attemptsSupport = caps.support("routinesAttempts");
+  const memoriesSupported = caps.support("listMemories") !== "no";
+  const core = useCoreStatus();
+  const away = coreAwayText(core);
+  // A remote core's resume commands run on its machine (#1534): labelled, and copyable as one ssh line.
+  const remoteTarget = core.kind === "remote" ? core.target : undefined;
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.dashboard.listFolded");
   const [states, setStates] = useState<Record<string, RoutineStateView>>({});
@@ -119,6 +136,8 @@ export function DashboardPanel() {
   // Full step outputs live in bean.db, not the run record — fetched when a run's steps are opened.
   // Keyed by recordId; `openOutputs` is which show.
   const [attempts, setAttempts] = useState<Record<string, StepAttemptView[]>>({});
+  // A failed attempts read, by recordId: said with Retry, never cached as "no output was kept".
+  const [attemptErrors, setAttemptErrors] = useState<Record<string, { message: string; retryable: boolean }>>({});
   const [openOutputs, setOpenOutputs] = useState<string[]>([]);
   const loading = useRef(new Set<string>());
   const [copied, setCopied] = useState("");
@@ -134,38 +153,52 @@ export function DashboardPanel() {
   const [memories, setMemories] = useState<Memory[]>([]);
   const [ownerIds, setOwnerIds] = useState<string[]>([]);
   const [forgetError, setForgetError] = useState("");
+  // A failed runs read (the last lists kept) and a failed Remembered read (unavailable ≠ empty).
+  const [loadError, setLoadError] = useState("");
+  const [memoriesError, setMemoriesError] = useState("");
 
   const refresh = async (): Promise<void> => {
-    const [list, st, mem, owners] = await Promise.all([
-      window.bean.routinesList(),
-      window.bean.routinesState(),
-      // A failed memory read must not blank the runs.
-      window.bean.listMemories().catch((): Memory[] => []),
-      window.bean.memoryOwnerIds().catch((): string[] => []),
-    ]);
-    setRoutines(list);
-    setStates(st);
-    setMemories(mem);
-    setOwnerIds(owners);
-    setLoaded(true);
+    // A failed memory read must not blank the runs.
+    const mem = memoriesSupported
+      ? Promise.all([window.bean.listMemories(), window.bean.memoryOwnerIds()]).then(([m, o]) => {
+        setMemories(m);
+        setOwnerIds(o);
+        setMemoriesError("");
+      }, (err: unknown) => setMemoriesError(isRemoteUnsupported(err) ? unsupportedCopy(caps) : stripIpcPrefix(err)))
+      : Promise.resolve();
+    try {
+      const [list, st] = await Promise.all([window.bean.routinesList(), window.bean.routinesState()]);
+      setRoutines(list);
+      setStates(st);
+      setLoadError("");
+      setLoaded(true);
+    } catch (err) {
+      setLoadError(stripIpcPrefix(err));
+    }
+    await mem;
   };
+  // The poll and the target listener are set up once: they call the latest refresh (its op support).
+  const latestRefresh = useRef(refresh);
+  latestRefresh.current = refresh;
 
   const openTarget = (target: DashboardTarget): void => {
     misses.current = 0;
     setDeepNotice("");
     setPending(target);
-    void refresh();
+    void latestRefresh.current();
   };
 
   useEffect(() => { void refresh(); }, []);
   useEffect(() => {
     window.bean.onDashboardTarget(openTarget);
-    void window.bean.getPendingDashboardTarget().then((t) => { if (t) openTarget(t); });
+    void window.bean.getPendingDashboardTarget().then((t) => { if (t) openTarget(t); }, () => {});
   }, []);
+  // Back from a reconnect: read again, and let a failed output read try again.
+  useOnAttached(() => { setAttemptErrors({}); void refresh(); });
   useEffect(() => {
     // Same 5s cadence as the Routines panel — a run that lands while the dashboard is open
     // should show up without a reopen.
-    const t = setInterval(() => { void refresh(); }, 5000);
+    const t = setInterval(() => { void latestRefresh.current(); }, 5000);
     return () => clearInterval(t);
   }, []);
 
@@ -184,11 +217,13 @@ export function DashboardPanel() {
   // Remembered day empties when its last row is forgotten, so the selection can roll out from
   // under us; fall back to the default rather than leaving the detail pane blank.
   useEffect(() => {
+    // Not before the runs read answers: memories landing first would otherwise win the default (#1532).
+    if (!loaded && !loadError) return;
     const fallback = buckets[0]?.key ?? remembered[0]?.key;
     const live = buckets.some((b) => b.key === selectedKey) || remembered.some((d) => d.key === selectedKey);
     if (!pending && fallback && !live) setSelectedKey(fallback);
-  }, [buckets, remembered, selectedKey, pending]);
-  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setAttempts({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
+  }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
+  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
 
   // Bucket-level landing: the target's day for that routine, whose newest run reads on top with its
   // digest open. No startedAt means the run itself wasn't recorded — show the routine's latest.
@@ -223,6 +258,10 @@ export function DashboardPanel() {
   };
 
   const bucket: RunBucket | undefined = buckets.find((b) => b.key === selectedKey);
+  // A run of it is going: Run again / Retry last step wait for it (a todo's Retry only re-queues).
+  const sproutRunning = Boolean(bucket && states[bucket.routine]?.running);
+  // The run it started has ended: its notice goes (a refusal's reason stays).
+  useEffect(() => { if (!sproutRunning) setNotice((n) => (n === STARTED ? "" : n)); }, [sproutRunning]);
   const rememberedDay: RememberedDay | undefined = remembered.find((d) => d.key === selectedKey);
   const routine = routines.find((r) => r.name === bucket?.routine);
   const now = new Date();
@@ -275,12 +314,20 @@ export function DashboardPanel() {
     );
   };
 
-  const loadAttempts = async (runId: string): Promise<void> => {
-    if (attempts[runId] || loading.current.has(runId)) return;
+  // A failed read is kept as an error (`retry` reads again); only an answer is cached.
+  const loadAttempts = async (runId: string, retry = false): Promise<void> => {
+    if (attempts[runId] || loading.current.has(runId) || attemptsSupport === "no" || (attemptErrors[runId] && !retry)) return;
     loading.current.add(runId);
-    const list = await window.bean.routinesAttempts(runId).catch(() => []);
-    loading.current.delete(runId);
-    setAttempts((prev) => ({ ...prev, [runId]: list }));
+    setAttemptErrors(({ [runId]: _gone, ...rest }) => rest);
+    try {
+      const list = await window.bean.routinesAttempts(runId);
+      setAttempts((prev) => ({ ...prev, [runId]: list }));
+    } catch (err) {
+      const unsupported = isRemoteUnsupported(err);
+      setAttemptErrors((prev) => ({ ...prev, [runId]: { message: unsupported ? unsupportedCopy(caps) : stripIpcPrefix(err), retryable: !unsupported } }));
+    } finally {
+      loading.current.delete(runId);
+    }
   };
 
   const toggleAttempts = (runId: string): void => {
@@ -299,11 +346,14 @@ export function DashboardPanel() {
     setNotice("");
     setNoticeAt(at);
     try {
-      const { started, reason } = recordId
+      const admitted = recordId
         ? await window.bean.routinesRetryLast(bucket.routine, recordId)
         : await window.bean.routinesRunNow(bucket.routine);
-      setNotice(started ? "" : (reason ?? "couldn't start the run"));
+      // Admission only (#1534): the run goes on in the core; the 5 s poll shows it.
+      setNotice(admitted.started ? STARTED : admitted.reason || "couldn't start the run");
       await refresh();
+    } catch (err) {
+      setNotice(stripIpcPrefix(err));
     } finally {
       setRerunning(false);
     }
@@ -439,7 +489,9 @@ export function DashboardPanel() {
     const { run, needs, resolved } = view;
     const attention = attentionOf(run);
     const loaded = run.recordId ? attempts[run.recordId] : undefined;
-    const runAttempts = run.recordId && openOutputs.includes(run.recordId) ? loaded : undefined;
+    const outputsOpen = run.recordId !== undefined && openOutputs.includes(run.recordId);
+    const runAttempts = outputsOpen ? loaded : undefined;
+    const attemptError = run.recordId ? attemptErrors[run.recordId] : undefined;
     const sessions = runAttempts ? attemptSessions(runAttempts, routine?.steps) : [];
     const sessionLine = runAttempts ? sessionSummary(runAttempts) : undefined;
     const ordinal = runViews.length - index;
@@ -473,9 +525,11 @@ export function DashboardPanel() {
                 </div>
               ) : null}
               <div class="bean-dash-card-actions">
-                <button type="button" class="bean-btn" disabled={rerunning} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
-                  {rerunning ? "Starting…" : "Retry"}
-                </button>
+                {(attention.step?.todo !== undefined ? canRetryTodo : canRunNow) ? (
+                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
+                    {rerunning ? "Starting…" : "Retry"}
+                  </button>
+                ) : null}
                 {notice && noticeAt === `${run.id}-attention` ? <span class="bean-dash-notice">{notice}</span> : null}
               </div>
             </div>
@@ -522,7 +576,7 @@ export function DashboardPanel() {
 
       ...needs.map((s, i) => {
         // The core flags the newest run whose last step alone failed (`retryLast` = its record id).
-        const retryLast = localCore && s.todo === undefined && run.recordId !== undefined
+        const retryLast = canRetryLast && s.todo === undefined && run.recordId !== undefined
           && states[run.routine]?.retryLast === run.recordId;
         return spineRow(`${run.id}-need-${s.index}`, stepLabel(s), "call", (
           <div class="bean-dash-card">
@@ -538,20 +592,22 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning}
+                  disabled={rerunning || Boolean(away) || sproutRunning}
                   onClick={() => void rerun(`${run.id}-need-${s.index}`, run.recordId)}
                 >
                   {rerunning ? "Starting…" : "Retry last step"}
                 </button>
               ) : null}
-              <button
-                type="button"
-                class="bean-btn bean-btn--ghost"
-                disabled={rerunning}
-                onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
-              >
-                {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
-              </button>
+              {(s.todo !== undefined ? canRetryTodo : canRunNow) ? (
+                <button
+                  type="button"
+                  class="bean-btn bean-btn--ghost"
+                  disabled={rerunning || Boolean(away) || (sproutRunning && s.todo === undefined)}
+                  onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
+                >
+                  {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
+                </button>
+              ) : null}
               {notice && noticeAt === `${run.id}-need-${s.index}` ? <span class="bean-dash-notice">{notice}</span> : null}
             </div>
             {retryLast ? <div class="bean-dash-meta">The last step may already have done some of its work.</div> : null}
@@ -565,12 +621,23 @@ export function DashboardPanel() {
               <button
                 type="button"
                 class="bean-dash-digest-head"
-                aria-expanded={Boolean(runAttempts)}
+                aria-expanded={outputsOpen}
                 onClick={() => void toggleAttempts(run.recordId!)}
               >
                 <span class="bean-field-label">FULL OUTPUT · RUN {ordinal}</span>
-                <span class="bean-dash-resolved-toggle">{runAttempts ? "Hide ▴" : "Open ▾"}</span>
+                <span class="bean-dash-resolved-toggle">{outputsOpen ? "Hide ▴" : "Open ▾"}</span>
               </button>
+              {outputsOpen && !runAttempts ? (
+                attemptsSupport === "no" ? <div class="bean-dash-meta bean-dash-output-error">{unsupportedCopy(caps)}</div>
+                : attemptError ? (
+                  <div class="bean-dash-meta bean-dash-output-error" role="alert">
+                    Couldn&apos;t read this run&apos;s output: {attemptError.message}
+                    {attemptError.retryable ? (
+                      <button type="button" class="bean-dash-link" onClick={() => void loadAttempts(run.recordId!, true)}>Retry</button>
+                    ) : null}
+                  </div>
+                ) : <div class="bean-dash-meta">Loading…</div>
+              ) : null}
               {runAttempts ? (
                 runAttempts.length === 0 ? <div class="bean-dash-meta">No step output was kept for this run.</div>
                 : (
@@ -587,15 +654,22 @@ export function DashboardPanel() {
                             {a.cli ? ` · ${a.cli}` : ""} · {stepPassed(a) ? "✓" : "✗"}{a.verdict ? ` ${a.verdict}` : ""}
                             {marks.length ? ` · ↻ ${marks.join(", ")}` : ""}
                           </span>
+                          {a.truncated ? <div class="bean-dash-meta">Output truncated for remote view — the start was cut.</div> : null}
                           <pre class="bean-dash-attempt-out">{a.output}</pre>
                           {following ? <div class="bean-dash-meta">↻ continued in {attemptName(following)}</div> : null}
                           {/* One resume block per session: on its last attempt, where it carries on from. */}
                           {a.resume && last ? (
                             <div class="bean-dash-resume">
+                              {remoteTarget ? <span class="bean-dash-meta">On {core.kind === "remote" ? core.host : ""}:</span> : null}
                               <code>{a.resume}</code>
                               <button type="button" class="bean-btn bean-btn--ghost" onClick={() => copyResume(a.resume!)}>
                                 {copied === a.resume ? "Copied" : "Copy"}
                               </button>
+                              {remoteTarget ? (
+                                <button type="button" class="bean-btn bean-btn--ghost" onClick={() => copyResume(sshCommand(remoteTarget, a.resume!))}>
+                                  {copied === sshCommand(remoteTarget, a.resume) ? "Copied" : "Copy as ssh command"}
+                                </button>
+                              ) : null}
                             </div>
                           ) : null}
                         </div>
@@ -633,6 +707,15 @@ export function DashboardPanel() {
     <div class={listFolded ? "bean-skills bean-skills--folded" : "bean-skills"}>
       <ListFoldToggle folded={listFolded} onToggle={toggleListFold} listId="bean-dashboard-list" />
       <div class="bean-skills-list" id="bean-dashboard-list">
+        {away ? <div class="bean-dash-meta" role="status">{away}</div> : null}
+        {!memoriesSupported || memoriesError ? (
+          <>
+            <div class="bean-skills-list-label">Remembered</div>
+            <div class="bean-dash-meta bean-dash-remembered-unavailable">
+              {memoriesSupported ? `Couldn't read memories: ${memoriesError}` : unsupportedCopy(caps)}
+            </div>
+          </>
+        ) : null}
         {remembered.length > 0 ? (
           <>
             <div class="bean-skills-list-label">Remembered</div>
@@ -660,7 +743,13 @@ export function DashboardPanel() {
           </>
         ) : null}
         <div class="bean-skills-list-label">Runs · {runs.length}</div>
-        {runs.length === 0 ? (
+        {loadError ? (
+          <div class="bean-dash-meta bean-dash-load-error" role="alert">
+            Couldn&apos;t read the runs: {loadError}
+            <button type="button" class="bean-dash-link" onClick={() => void refresh()}>Retry</button>
+          </div>
+        ) : null}
+        {!loaded ? null : runs.length === 0 ? (
           <div class="bean-panel-empty">Nothing has run yet — sprouts report here once they finish.</div>
         ) : (
           days.map((day, i) => {
@@ -694,7 +783,7 @@ export function DashboardPanel() {
             <div class="bean-dash-health-text">
               {plural(health.length, "run")}, {health.filter((h) => h.status === "failed").length} failed
               {health.some((h) => h.status === "needs-attention") ? `, ${health.filter((h) => h.status === "needs-attention").length} need attention` : ""}
-              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined)}
+              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined, zone)}
             </div>
             <button type="button" class="bean-dash-link" onClick={() => void window.bean.openComponent("routines")}>
               Open sprouts →
@@ -749,7 +838,7 @@ export function DashboardPanel() {
             </div>
 
             <div class="bean-dash-footer">
-              <span>{nextRunText(routine, routine ? states[routine.name] : undefined)} — anything here stays until the history rolls over.</span>
+              <span>{nextRunText(routine, routine ? states[routine.name] : undefined, zone)} — anything here stays until the history rolls over.</span>
             </div>
           </>
         )}

@@ -9,14 +9,14 @@ import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveE
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, WatchCheckResult } from "@bean/core";
 
 declare global {
   interface Window {
@@ -50,7 +50,7 @@ declare global {
       planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
       /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
       planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
-      /** Save a finished plan as a disabled, schedule-pending Sprout (local core only). */
+      /** Save a finished plan as a disabled, schedule-pending Sprout. */
       planGraduate(planId: string, name: string, mountId: string): Promise<PlanAnswer>;
       onPlanState(cb: (e: PlanStateEvent) => void): void;
       /** A login shell in one of this chat's tabs (tabId: a renderer-made UUID; at most 4 per chat):
@@ -188,12 +188,12 @@ declare global {
       routinesDelete(name: string): Promise<void>;
       routinesState(): Promise<Record<string, RoutineStateView>>;
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
-      routinesRunNow(name: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
-      routinesRetryLast(name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
+      routinesRunNow(name: string): Promise<Admission>;
+      routinesRetryLast(name: string, runId: string): Promise<Admission>;
       routineStop(name: string): Promise<void>;
       routinesCheckNow(name: string): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;
-      routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number }>;
+      routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }>;
       routinesSinkRecipients(): Promise<SinkRecipients>;
       routinesDraftBrief(sentence: string, previous?: RoutineBrief): Promise<BriefDraft>;
       routinesBuild(brief: RoutineBrief): Promise<void>;
@@ -208,7 +208,7 @@ declare global {
       todosReorder(id: string, newOrder: number): Promise<void>;
       todosClearFinished(routine: string): Promise<void>;
       todosRetry(id: string): Promise<void>;
-      /** Seeds (#1158): active ones plus the ones closed in the last week. Local core only. */
+      /** Seeds (#1158): active ones plus the ones closed in the last week. */
       listSeeds(): Promise<MindItem[]>;
       /** Throws when the seed changed since `version`; undefined = it wasn't active. */
       resolveSeed(id: string, status: "done" | "dismissed", version: number, reason?: DismissReason): Promise<MindItem | undefined>;
@@ -303,12 +303,12 @@ declare global {
       channelProjectsList(): Promise<ChannelScopeView[]>;
       /** Replaces one channel's exposed projects (registry paths); returns the refreshed list. */
       channelProjectsSet(surface: "discord" | "teams", scopeId: string, projectPaths: string[]): Promise<ChannelScopeView[]>;
-      /** Confirms a propose_send card: queues its frozen body to the picked option. */
-      sendToDestination(proposalId: string, optionId: string): Promise<SendResult>;
-      /** Saves a propose_routine card's draft, switched on (#982). */
-      routineDraftSave(id: string): Promise<RoutineDraftResult>;
-      chatopsStart(bot: ChatopsBot): void;
-      chatopsStop(bot: ChatopsBot): void;
+      /** Confirms a propose_send card: queues its frozen body to the picked option. Only the chat (mount) whose turn built it. */
+      sendToDestination(proposalId: string, optionId: string, mountId: string): Promise<SendResult>;
+      /** Saves a propose_routine card's draft, switched on (#982). Only the chat (mount) whose turn built it. */
+      routineDraftSave(id: string, mountId: string): Promise<RoutineDraftResult>;
+      chatopsStart(bot: ChatopsBot): Promise<void>;
+      chatopsStop(bot: ChatopsBot): Promise<void>;
       onChatopsEvent(cb: (e: ChatopsEvent) => void): void;
     };
   }

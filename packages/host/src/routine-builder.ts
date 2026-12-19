@@ -2,6 +2,8 @@ import {
   briefToRoutine, buildStageFromLine, composePrompt, describeRoutineError, discoverFeedUrl, looksLikeFeed,
   parseBuildResult,
 } from "@bean/core";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { RoutineBuildView } from "./routines.js";
 import type { Routine, RoutineBrief, RoutineWatch, Skill, WatchItem } from "@bean/core";
 
@@ -21,6 +23,31 @@ export interface RoutineBuilderDeps {
 }
 
 const BRIEF_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** A builder's own working dir under `buildsDir`: the brief's name plus mkdtemp's six-character suffix. */
+const BUILD_DIR = /^[a-z0-9][a-z0-9-]{0,62}-[A-Za-z0-9]{6}$/;
+
+/** Removes the dirs a crashed builder left in `builds` (Bean's own `buildsDir`, #1535). Only builder-made
+ * names, never through a symlink (the root's or an entry's), and only past `maxAgeMs` by mtime: each build gets
+ * its own fresh mkdtemp dir and its agent is killed at the step timeout, so one past it can't belong to a live
+ * builder — not even another host's sharing this `~/.bean`. */
+export function sweepStaleBuildDirs(builds: string, maxAgeMs: number, now = Date.now()): string[] {
+  let names: string[];
+  try {
+    if (!lstatSync(builds).isDirectory()) return [];
+    names = readdirSync(builds);
+  } catch { return []; }
+  return names.filter((n) => {
+    if (!BUILD_DIR.test(n)) return false;
+    const path = join(builds, n);
+    try {
+      const st = lstatSync(path);
+      if (!st.isDirectory() || now - st.mtimeMs <= maxAgeMs) return false;
+      rmSync(path, { recursive: true, force: true });
+      return true;
+    } catch { return false; }
+  });
+}
 
 /** Builds live in the main process, so closing the Routines window never loses one — it stays in
  * the list as "building…" (or "build failed") until it finishes or is dismissed. */
@@ -117,6 +144,8 @@ export function createRoutineBuilder(deps: RoutineBuilderDeps) {
         throw new Error("sprout names are lowercase letters, digits and dashes (e.g. review-queue)");
       }
       if (brief.trigger !== "watch") throw new Error("only watch sprouts are built — a scheduled one opens in the editor");
+      // Explicit: an unknown kind must never fall into building a command watch.
+      if (brief.sourceKind !== "feed" && brief.sourceKind !== "command") throw new Error("say whether the watch source is a feed or a command");
       if (builds.get(brief.name)?.status === "building") throw new Error(`"${brief.name}" is already building`);
       if ((await deps.loadRoutines()).some((r) => r.name === brief.name)) {
         throw new Error(`a sprout named "${brief.name}" already exists — pick another name`);

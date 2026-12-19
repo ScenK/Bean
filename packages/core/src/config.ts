@@ -49,6 +49,9 @@ export function chatopsEnabledFile(dir: string): string { return join(dir, "chat
 // URL, it's folded into the composed prompt instead, and the launched agent (opencode/claude/codex,
 // a full coding agent with its own shell/git access) fetches or clones it itself if needed.
 export function scratchDir(dir: string): string { return join(dir, "workspace"); }
+// The describe-it builder's working dirs, one mkdtemp per build (#1535) — apart from Scratch, so its boot sweep
+// never reaches a project-less run's files.
+export function buildsDir(dir: string): string { return join(dir, "builds"); }
 // generate_image output lands here as timestamped PNGs; no cleanup policy (add one if it matters).
 export function imagesDir(dir: string): string { return join(dir, "images"); }
 // Avatar recovery evidence (#757): one line per renderer/window event and Bring Bean Back click.

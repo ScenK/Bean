@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { Routine, RoutineChatopsSink } from "@bean/core";
 import type { DestinationView } from "@bean/host";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 
 // No "dm" group: a sprout can't post to a DM destination (#1221).
 const KIND_GROUP = { channel: "Channels", thread: "Threads", group: "Group chats", meeting: "Meetings" } as const;
@@ -20,6 +21,9 @@ export interface DestinationPickerProps {
   /** A raw id was named and rewritten on disk: swap it in the draft too and reload the lists. */
   onNamedRaw: (conversationId: string, alias: string) => void;
   reloadDestinations: () => Promise<void>;
+  /** Whether naming a destination works now (#1532): the core runs it and is here. Off = no naming
+   * controls, and an unnamed conversation isn't offered (picking one names it). */
+  canName?: boolean;
 }
 
 /** One chat sink row: a grouped `<select>` of named destinations for the sink's platform, or a
@@ -27,6 +31,7 @@ export interface DestinationPickerProps {
  * its label right away; that new name stays editable inline until the picker moves on. */
 export function DestinationPicker(p: DestinationPickerProps) {
   const { sink, label, room } = p;
+  const canName = p.canName ?? true;
   const transport = sink.transport;
   const mine = p.destinations.filter((d) => d.surface === transport && d.label && d.kind !== "dm");
   // The alias just created here (editable inline while the sink still shows it), and the open
@@ -52,21 +57,25 @@ export function DestinationPicker(p: DestinationPickerProps) {
     if (value === "raw") { p.onChange({ transport, channel: "" }); return; }
     if (value.startsWith("alias:")) { p.onChange({ transport, alias: value.slice("alias:".length) }); return; }
     const row = mine.find((d) => `row:${d.conversationId}` === value);
-    if (!row?.label) return;
-    // Named after its label; a clash with another row's name gets " 2", " 3"….
-    for (let n = 1; n <= 5; n++) {
-      const alias = n === 1 ? row.label : `${row.label} ${n}`;
-      const r = await window.bean.destinationsName(transport, row.conversationId, alias);
-      if (r.ok) {
-        await p.reloadDestinations();
-        p.onChange({ transport, alias: tidy(alias) });
-        setFresh({ conversationId: row.conversationId, alias: tidy(alias) });
-        setName(tidy(alias));
-        return;
+    if (!row?.label || !canName) return;
+    try {
+      // Named after its label; a clash with another row's name gets " 2", " 3"….
+      for (let n = 1; n <= 5; n++) {
+        const alias = n === 1 ? row.label : `${row.label} ${n}`;
+        const r = await window.bean.destinationsName(transport, row.conversationId, alias);
+        if (r.ok) {
+          await p.reloadDestinations();
+          p.onChange({ transport, alias: tidy(alias) });
+          setFresh({ conversationId: row.conversationId, alias: tidy(alias) });
+          setName(tidy(alias));
+          return;
+        }
+        if (!r.error.includes("already")) { setError(r.error); return; }
       }
-      if (!r.error.includes("already")) { setError(r.error); return; }
+      setError(`Couldn't find a free name for "${row.label}" — name it in Settings → ChatOps.`);
+    } catch (e) {
+      setError(stripIpcPrefix(e));
     }
-    setError(`Couldn't find a free name for "${row.label}" — name it in Settings → ChatOps.`);
   };
 
   // Only for the alias this picker just created and the sink still shows — never another row's.
@@ -76,20 +85,28 @@ export function DestinationPicker(p: DestinationPickerProps) {
   const renameFresh = async (): Promise<void> => {
     const next = tidy(name);
     if (!fresh || !ownsAlias || next === sink.alias) return;
-    const r = await window.bean.destinationsName(transport, fresh.conversationId, next);
-    if (!r.ok) { setError(r.error); return; }
-    setError("");
-    setFresh({ ...fresh, alias: next });
-    p.onChange({ transport, alias: next });
-    await p.reloadDestinations();
+    try {
+      const r = await window.bean.destinationsName(transport, fresh.conversationId, next);
+      if (!r.ok) { setError(r.error); return; }
+      setError("");
+      setFresh({ ...fresh, alias: next });
+      p.onChange({ transport, alias: next });
+      await p.reloadDestinations();
+    } catch (e) {
+      setError(stripIpcPrefix(e));
+    }
   };
 
   const nameRaw = async (): Promise<void> => {
-    const r = await window.bean.destinationsNameRaw(transport, rawId, name);
-    if (!r.ok) { setError(r.error); return; }
-    setError("");
-    setNaming(undefined);
-    p.onNamedRaw(rawId, r.alias);
+    try {
+      const r = await window.bean.destinationsNameRaw(transport, rawId, name);
+      if (!r.ok) { setError(r.error); return; }
+      setError("");
+      setNaming(undefined);
+      p.onNamedRaw(rawId, r.alias);
+    } catch (e) {
+      setError(stripIpcPrefix(e));
+    }
   };
 
   const groups = (Object.keys(KIND_GROUP) as (keyof typeof KIND_GROUP)[])
@@ -110,7 +127,7 @@ export function DestinationPicker(p: DestinationPickerProps) {
           {groups.map((g) => (
             <optgroup key={g.kind} label={KIND_GROUP[g.kind]}>
               {g.rows.map((d) => (
-                <option key={d.conversationId} value={d.alias !== undefined ? `alias:${d.alias}` : `row:${d.conversationId}`}>{d.label}</option>
+                <option key={d.conversationId} value={d.alias !== undefined ? `alias:${d.alias}` : `row:${d.conversationId}`} disabled={d.alias === undefined && !canName}>{d.label}</option>
               ))}
             </optgroup>
           ))}
@@ -124,7 +141,7 @@ export function DestinationPicker(p: DestinationPickerProps) {
             onInput={(e) => p.onChange({ transport, channel: (e.target as HTMLInputElement).value })}
           />
         ) : null}
-        {rawRow && naming === undefined ? (
+        {rawRow && naming === undefined && canName ? (
           <button
             type="button"
             class="bean-skills-delete-link"
@@ -139,7 +156,7 @@ export function DestinationPicker(p: DestinationPickerProps) {
           onClick={p.onRemove}
         >×</button>
       </div>
-      {ownsAlias ? (
+      {ownsAlias && canName ? (
         <div class="bean-routines-sink-row">
           <input
             class="bean-input bean-input--boxed"
@@ -153,7 +170,7 @@ export function DestinationPicker(p: DestinationPickerProps) {
           ) : null}
         </div>
       ) : null}
-      {naming !== undefined && naming === rawId ? (
+      {naming !== undefined && naming === rawId && canName ? (
         <div class="bean-routines-sink-row">
           <input
             class="bean-input bean-input--boxed"

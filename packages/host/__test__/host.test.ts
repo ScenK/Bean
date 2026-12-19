@@ -167,11 +167,18 @@ test("a headless host never sends a sprout's notify sink through the owner notic
     try {
       await vi.waitFor(() => expect(host.schedulerLease.held()).toBe(true));
       const state = await host.handlers.routines.state();
-      const run = await host.handlers.routines.runNow("ping");
+      // #1534: answers on admission; the core stays busy (an update waits) until the run ends.
+      host.coreUpdate.close();
+      expect(await host.handlers.routines.runNow("ping")).toEqual({ started: false, reason: expect.stringMatching(/updat/i) });
+      host.coreUpdate.open();
+      expect(await host.handlers.routines.runNow("ping")).toEqual({ started: true });
+      expect(host.coreUpdate.busy().length).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(host.coreUpdate.busy()).toEqual([]));
+      const run = (await host.handlers.routines.state()).ping?.history[0];
       const sprout = send.mock.calls.filter((c) => /Sprout: ping/.test(JSON.stringify(c)));
       if (headless) {
         expect(state.ping?.sinkProblems).toEqual([expect.stringMatching(/desktop notification skipped/)]);
-        expect(run.status).toBe("needs-attention");
+        expect(run?.status).toBe("needs-attention");
         expect(sprout).toEqual([]);
       } else {
         expect(state.ping).not.toHaveProperty("sinkProblems");
@@ -329,5 +336,75 @@ test("the scheduled dream check waits for boot, runs under the lease, and backs 
     expect(check).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+// #1534: Retry last step answers on admission, like Run now: refused while updating, and the core stays
+// busy (an update waits) until the retried step ends.
+test("retryLast answers on admission; the core stays busy until the retried run ends", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  mkdirSync(join(dir, "routines"));
+  const second = join(dir, "second");
+  const release = join(dir, "release");
+  // The last step fails until `second` exists, then waits for `release`.
+  writeFileSync(join(dir, "routines", "pair.json"), JSON.stringify({
+    name: "pair", enabled: false, cron: "0 9 * * *", sinks: {}, steps: [
+      { kind: "command", command: "echo one" },
+      { kind: "command", command: `test -f '${second}' || exit 1; while [ ! -f '${release}' ]; do sleep 0.05; done; echo two` },
+    ],
+  }));
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+    notification: { name: "notification", available: () => true, send: vi.fn() },
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    await vi.waitFor(() => expect(host.schedulerLease.held()).toBe(true));
+    expect(await host.handlers.routines.runNow("pair")).toEqual({ started: true });
+    await vi.waitFor(async () => expect((await host.handlers.routines.state()).pair?.retryLast).toBeDefined());
+    const runId = (await host.handlers.routines.state()).pair!.retryLast!;
+    writeFileSync(second, "");
+
+    host.coreUpdate.close();
+    expect(await host.handlers.routines.retryLast("pair", runId)).toEqual({ started: false, reason: expect.stringMatching(/updat/i) });
+    host.coreUpdate.open();
+    expect(await host.handlers.routines.retryLast("pair", runId)).toEqual({ started: true }); // the step is still blocked
+    expect(host.coreUpdate.busy().length).toBeGreaterThan(0);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(host.coreUpdate.busy().length).toBeGreaterThan(0); // still running: an update waits for it
+    writeFileSync(release, "");
+    await vi.waitFor(() => expect(host.coreUpdate.busy()).toEqual([]), { timeout: 5000 });
+    const run = (await host.handlers.routines.state()).pair?.history[0];
+    expect(run).toMatchObject({ status: "ok" });
+    expect(run?.steps[0]?.reusedFrom).toBeDefined();
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+// #1538: Settings' bot Start/Stop settle after the enabled set is saved; Start is refused while the
+// core updates, Stop never is (a busy bot can still be switched off).
+test("chatopsStart/Stop persist before settling; the update latch refuses Start only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn(), existsFn: () => false },
+  });
+  const enabled = (): unknown => JSON.parse(readFileSync(join(dir, "chatops-enabled.json"), "utf8")).enabled;
+  try {
+    await host.handlers.chatopsStart("discord");
+    expect(enabled()).toEqual(["discord"]);
+    host.coreUpdate.close();
+    await expect(host.handlers.chatopsStart("teams")).rejects.toThrow(/Bean is updating/);
+    await host.handlers.chatopsStop("discord");
+    expect(enabled()).toEqual([]);
+    host.coreUpdate.open();
+  } finally {
+    for (const fn of quit) fn();
   }
 });

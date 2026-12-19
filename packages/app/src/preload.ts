@@ -10,14 +10,14 @@ import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveE
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
-import type { SkillProposalView, StepAttemptView, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, RunStatus, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, WatchCheckResult } from "@bean/core";
 
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
@@ -177,12 +177,12 @@ contextBridge.exposeInMainWorld("bean", {
   routinesDelete: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routinesDelete, name),
   routinesState: (): Promise<Record<string, RoutineStateView>> => ipcRenderer.invoke(IPC.routinesState),
   routinesAttempts: (runId: string): Promise<StepAttemptView[]> => ipcRenderer.invoke(IPC.routinesAttempts, runId),
-  routinesRunNow: (name: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => ipcRenderer.invoke(IPC.routinesRunNow, name),
-  routinesRetryLast: (name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => ipcRenderer.invoke(IPC.routinesRetryLast, name, runId),
+  routinesRunNow: (name: string): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name),
+  routinesRetryLast: (name: string, runId: string): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRetryLast, name, runId),
   routineStop: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routineStop, name),
   routinesCheckNow: (name: string): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name),
   routinesPreviewWatch: (watch: RoutineWatch): Promise<WatchItem[]> => ipcRenderer.invoke(IPC.routinesPreviewWatch, watch),
-  routinesEnableWatch: (name: string, queueExisting: boolean): Promise<{ count: number }> => ipcRenderer.invoke(IPC.routinesEnableWatch, name, queueExisting),
+  routinesEnableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => ipcRenderer.invoke(IPC.routinesEnableWatch, name, queueExisting),
   routinesSinkRecipients: (): Promise<SinkRecipients> => ipcRenderer.invoke(IPC.routinesSinkRecipients),
   routinesDraftBrief: (sentence: string, previous?: RoutineBrief): Promise<BriefDraft> => ipcRenderer.invoke(IPC.routinesDraftBrief, sentence, previous),
   routinesBuild: (brief: RoutineBrief): Promise<void> => ipcRenderer.invoke(IPC.routinesBuild, brief),
@@ -264,11 +264,11 @@ contextBridge.exposeInMainWorld("bean", {
   channelProjectsList: (): Promise<ChannelScopeView[]> => ipcRenderer.invoke(IPC.channelProjectsList),
   channelProjectsSet: (surface: "discord" | "teams", scopeId: string, projectPaths: string[]): Promise<ChannelScopeView[]> =>
     ipcRenderer.invoke(IPC.channelProjectsSet, surface, scopeId, projectPaths),
-  sendToDestination: (proposalId: string, optionId: string): Promise<SendResult> =>
-    ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId),
-  routineDraftSave: (id: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id),
-  chatopsStart: (bot: ChatopsBot): void => ipcRenderer.send(IPC.chatopsStart, bot),
-  chatopsStop: (bot: ChatopsBot): void => ipcRenderer.send(IPC.chatopsStop, bot),
+  sendToDestination: (proposalId: string, optionId: string, mountId: string): Promise<SendResult> =>
+    ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId, mountId),
+  routineDraftSave: (id: string, mountId: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id, mountId),
+  chatopsStart: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStart, bot),
+  chatopsStop: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStop, bot),
   onChatopsEvent: (cb: (e: ChatopsEvent) => void) =>
     ipcRenderer.on(IPC.chatopsEvent, (_e, ev: ChatopsEvent) => cb(ev)),
 });

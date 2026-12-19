@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ImageAttachment } from "@bean/core";
+import { useOnAttached } from "./core-read.js";
 
 // Renderer side of note images (core note-images.ts): a note body references a stored image as
 // `![alt](bean-image:<uuid>)`. Before rendering, each ref is swapped for the data: URL main
@@ -48,10 +49,15 @@ export async function labelNoteImages(
 const cache = new Map<string, Promise<string | undefined>>();
 // ponytail: unbounded per-window cache of data URLs; rows are immutable so it never goes stale —
 // add LRU eviction if people browse hundreds of image-heavy notes in one window.
-const lookupCached = (id: string): Promise<string | undefined> => {
+/** Only a resolved URL stays cached (#1533): a failed or empty lookup (offline, a refusing core) is
+ * evicted so the next render after a reconnect asks again. */
+export const lookupCached = (id: string): Promise<string | undefined> => {
   let p = cache.get(id);
   if (!p) {
-    p = window.bean.noteImage(id).catch(() => undefined);
+    p = window.bean.noteImage(id).then((url) => {
+      if (typeof url !== "string") cache.delete(id);
+      return url;
+    }, () => { cache.delete(id); return undefined; });
     cache.set(id, p);
   }
   return p;
@@ -60,12 +66,14 @@ const lookupCached = (id: string): Promise<string | undefined> => {
 /** `body` with its bean-image refs resolved; the raw body until resolution finishes. */
 export function useResolvedNoteBody(body: string): string {
   const [resolved, setResolved] = useState(body);
+  const [attach, setAttach] = useState(0);
+  useOnAttached(() => setAttach((n) => n + 1)); // a lookup that failed while away is asked again
   useEffect(() => {
     let live = true;
     setResolved(body);
     if (body.includes(NEEDLE)) void resolveNoteImages(body, lookupCached).then((b) => { if (live) setResolved(b); });
     return () => { live = false; };
-  }, [body]);
+  }, [body, attach]);
   return resolved;
 }
 
@@ -88,6 +96,31 @@ export async function storeNoteImageFiles(
   }
   return { refs, error };
 }
+
+// Renderer copies of core's MAX_NOTE_IMAGE_BYTES / MAX_IMAGES_PER_MESSAGE (node-free bundle rule).
+const NOTE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const NOTE_IMAGES_MAX = 4;
+
+/** A note card's chat images, stored one saveNoteImage at a time (#1541) so the save itself carries only refs — a
+ * remote save of four 10 MB images would be far over the wire's frame cap. The whole batch is checked before the
+ * first upload; `uploaded` (kept per card by the caller) holds each acknowledged id by position, so a retry after a
+ * failure reuses them (an upload whose reply was lost is stored again). Returns the ids in order. */
+export async function uploadNoteImages(
+  images: readonly ImageAttachment[], uploaded: string[], save: (bytes: Uint8Array) => Promise<string>,
+): Promise<string[]> {
+  if (images.length > NOTE_IMAGES_MAX) throw new Error(`at most ${NOTE_IMAGES_MAX} images per note save`);
+  // Decoded size from the padded base64 length: the encoded cap alone admits up to 2 bytes over.
+  const bytes = (b64: string): number => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  if (images.some((img) => bytes(img.data) > NOTE_IMAGE_MAX_BYTES)) throw new Error("image is larger than 10 MB");
+  for (const [i, img] of images.entries()) {
+    uploaded[i] ??= await save(Uint8Array.from(atob(img.data), (c) => c.charCodeAt(0)));
+  }
+  return uploaded.slice(0, images.length);
+}
+
+/** Core's attachNoteImages layout: one `![image](bean-image:<id>)` line per stored image after the body. */
+export const withNoteImageRefs = (body: string, ids: readonly string[]): string =>
+  ids.length === 0 ? body : `${body.trimEnd()}\n\n${ids.map((id) => `![image](bean-image:${id})`).join("\n")}\n`;
 
 /** A chat thumbnail's `data:<mime>;base64,<data>` URL back into an attachment. */
 export function dataUrlToAttachment(url: string): ImageAttachment | undefined {

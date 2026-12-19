@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { dbFile, recordAuditEnd, recordAuditStart } from "@bean/core";
-import { auditCommand, botLogger, cliAuthPresent, configuredBots, escapeTerminal, formatAuditRow, jobLogger, ownerNotices, parseAuditArgs, tzProblem } from "../src/headless.js";
+import { chatopsEnabledFile, dbFile, recordAuditEnd, recordAuditStart } from "@bean/core";
+import { auditCommand, botLogger, cliAuthPresent, configuredBots, escapeTerminal, formatAuditRow, jobLogger, ownerNotices, parseAuditArgs, seedChatopsEnabled, tzProblem } from "../src/headless.js";
 import type { TaskJob } from "../src/task-status.js";
 
 describe("bean-core helpers", () => {
@@ -142,5 +142,35 @@ describe("bean-core audit", () => {
       "  instruction: go",
       "  proposed:    go now",
     ]);
+  });
+});
+
+describe("seedChatopsEnabled (#1538)", () => {
+  const read = (dir: string): string => readFileSync(chatopsEnabledFile(dir), "utf8");
+
+  it("seeds the configured bots once, even none, and never overrides an existing set", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-seed-"));
+    writeFileSync(join(dir, "teams.json"), "{}");
+    await seedChatopsEnabled(dir);
+    expect(JSON.parse(read(dir))).toEqual({ enabled: ["teams"] });
+    // An explicit Stop wrote []: the next boot keeps it, though teams.json is still there.
+    writeFileSync(chatopsEnabledFile(dir), JSON.stringify({ enabled: [] }));
+    await seedChatopsEnabled(dir);
+    expect(JSON.parse(read(dir))).toEqual({ enabled: [] });
+    const empty = mkdtempSync(join(tmpdir(), "bean-seed-"));
+    await seedChatopsEnabled(empty);
+    expect(JSON.parse(read(empty))).toEqual({ enabled: [] });
+  });
+
+  it("reports a malformed set and leaves it alone", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-seed-"));
+    writeFileSync(join(dir, "discord.json"), "{}");
+    for (const bad of ["{not json", "null", JSON.stringify({ enabled: "discord" }), JSON.stringify({ enabled: ["discord", "slack"] })]) {
+      writeFileSync(chatopsEnabledFile(dir), bad);
+      const log = vi.fn();
+      await seedChatopsEnabled(dir, log);
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/chatops-enabled\.json is malformed/));
+      expect(read(dir)).toBe(bad);
+    }
   });
 });

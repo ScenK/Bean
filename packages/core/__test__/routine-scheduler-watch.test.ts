@@ -190,6 +190,51 @@ describe("watch triggers", () => {
     expect(t.deps.watchSeen!.markNew("prs", ["a", "b", "c"])).toEqual(["c"]);
   });
 
+  describe("enableWatch is idempotent for a plain Enable (#1535)", () => {
+    const saving = (routines: Routine[]) => ({
+      saveRoutine: vi.fn(async (r: Routine) => { routines[routines.findIndex((x) => x.name === r.name)] = r; }),
+    });
+
+    it("a retried Enable after its answer was lost queues nothing twice and never polls again", async () => {
+      const routines = [queue({ enabled: false })];
+      const t = setup(routines, saving(routines));
+      t.setItems([{ id: "a", text: "A" }, { id: "b", text: "B" }]);
+      expect(await t.sched.enableWatch("prs", true)).toEqual({ count: 2 });
+      expect(await t.sched.enableWatch("prs", true)).toEqual({ count: 0, alreadyEnabled: true });
+      expect(t.deps.addTodo).toHaveBeenCalledTimes(2);
+      expect(t.deps.pollWatch).toHaveBeenCalledTimes(1);
+      expect(t.deps.saveRoutine).toHaveBeenCalledTimes(1);
+    });
+
+    it("an Enable that loses the race to a concurrent commit re-checks in the lane and queues nothing", async () => {
+      const routines = [queue({ enabled: false })];
+      const t = setup(routines, saving(routines));
+      t.deps.pollWatch = vi.fn(async () => {
+        // Another host (or a restore) enabled and seeded it while this poll was out.
+        routines[0] = { ...routines[0]!, enabled: true };
+        t.deps.watchSeen!.seed("prs", "command:gh …", ["a"]);
+        return [{ id: "a", text: "A" }];
+      });
+      const sched = createRoutineScheduler(t.deps);
+      expect(await sched.enableWatch("prs", true)).toEqual({ count: 0, alreadyEnabled: true });
+      expect(t.deps.addTodo).not.toHaveBeenCalled();
+      expect(t.deps.saveRoutine).not.toHaveBeenCalled();
+    });
+
+    it("an enabled watch seeded from another source, a restore (`until`) and an extension (`expect`) still run", async () => {
+      const routines = [queue()];
+      const t = setup(routines, saving(routines));
+      t.setItems([{ id: "a", text: "A" }]);
+      t.deps.watchSeen!.seed("prs", "command:old", ["x"]);
+      expect(await t.sched.enableWatch("prs", false)).toEqual({ count: 1 }); // source changed: seeds again
+      expect(await t.sched.enableWatch("prs", false, "2027-01-31")).toEqual({ count: 1 });
+      expect(routines[0]!.until).toBe("2027-01-31");
+      expect(await t.sched.enableWatch("prs", false, "2027-02-28", routines[0])).toEqual({ count: 1 });
+      expect(routines[0]!.until).toBe("2027-02-28");
+      expect(t.deps.pollWatch).toHaveBeenCalledTimes(3);
+    });
+  });
+
   it("checkNow polls immediately; runNow refuses a notify-only watch", async () => {
     const t = setup([notify()]);
     await t.sched.tick(); // seed

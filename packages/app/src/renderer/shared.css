@@ -1656,6 +1656,8 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   color: var(--bean-text-dim);
   padding: 8px 10px;
 }
+/* Notes' detail pane is a <fieldset> so a core that's away disables every write at once (#1533). */
+fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 .bean-skills-detail {
   flex: 1;
   padding: 20px 22px;
@@ -1952,6 +1954,10 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
   margin-top: 6px;
 }
 .bean-persona-label:first-child { margin-top: 0; }
+/* Only there to disable the memory controls while the core is away (#1533): no box of its own. */
+.bean-memory-fieldset { display: contents; }
+/* Settings' config fields, disabled until the core answered (#1533): no box of its own. */
+.bean-settings-config { display: contents; }
 .bean-persona-name {
   font-size: 18px;
   font-weight: 700;

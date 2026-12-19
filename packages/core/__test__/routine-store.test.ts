@@ -64,6 +64,15 @@ describe("save/load/delete routines", () => {
     await expect(saveRoutine(dir, routine({ cron: "not cron" }))).rejects.toThrow();
     await expect(deleteRoutine(dir, "../evil")).rejects.toThrow();
   });
+  it("rejects a leading-dot name on save and delete (#1535) — it would collide with .state.json", async () => {
+    const dir = await tmp();
+    await saveRoutineStates(join(dir, ".state.json"), {});
+    await expect(saveRoutine(dir, routine({ name: ".state" }))).rejects.toThrow(/can't start with "\."/);
+    await expect(deleteRoutine(dir, ".state")).rejects.toThrow(/invalid sprout name/);
+    expect(await readdir(dir)).toEqual([".state.json"]);
+    expect(describeRoutineError(routine({ name: ".hidden" }))).toMatch(/can't start with "\."/);
+    expect(describeRoutineError(routine({ name: "a.b" }))).toBeNull();
+  });
 });
 
 describe("legacy owner-DM and Home sinks (#1221)", () => {
@@ -164,7 +173,7 @@ describe("Routine.projects (display only)", () => {
 describe("describeRoutineError", () => {
   it("names the specific field/step at fault instead of a generic message", () => {
     expect(describeRoutineError(routine())).toBeNull();
-    expect(describeRoutineError(routine({ name: "../evil" }))).toMatch(/can't contain/);
+    expect(describeRoutineError(routine({ name: "../evil" }))).toMatch(/contain "\/"/);
     expect(describeRoutineError(routine({ cron: "not cron" }))).toMatch(/not a valid 5-field cron/);
     expect(describeRoutineError(routine({ steps: [] }))).toMatch(/at least one step/);
     expect(describeRoutineError(routine({ steps: [{ kind: "chat", instruction: "" }] }))).toMatch(/step 1 needs an instruction/);

@@ -1,7 +1,9 @@
 import { useState } from "preact/hooks";
-import { cardHead, cardStatus } from "./CardBubble.js";
+import { blockedLine, cardHead, cardStatus, mayHaveGoneThrough } from "./CardBubble.js";
 import type { ProposedSkill, Skill } from "@bean/core";
 import { SKILL_BROWSER_NOTES, skillBrowserChange } from "@bean/core/frontmatter";
+
+const STATUS = { saving: "Saving", saved: "Saved", unknown: "Outcome unknown", dismissed: "Dismissed", expired: "Expired" } as const;
 
 /** Draft-skill confirm card: name and body editable until confirmed. `collides` (live,
  * recomputed from the current `name` against the real skills list) drives the "replaces
@@ -11,12 +13,15 @@ export function SkillCard({
   skill,
   skills,
   state,
+  blocked,
   onSave,
   onDismiss,
 }: {
   skill: ProposedSkill;
   skills: Skill[];
-  state: "pending" | "saved" | "dismissed" | "expired";
+  state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired";
+  /** Why Save is off: this core can't save skills (`saveSkill` unsupported). */
+  blocked?: string;
   onSave: (edited: ProposedSkill) => void;
   onDismiss: () => void;
 }) {
@@ -37,8 +42,9 @@ export function SkillCard({
       {cardHead(
         collides ? "Update skill" : "Draft skill",
         collides ? "replaces existing" : undefined,
-        done ? cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Dismissed" : "Expired", state === "saved" ? "done" : "idle") : null,
+        done ? cardStatus(STATUS[state], state === "saved" ? "done" : state === "saving" ? "running" : "idle") : null,
       )}
+      {state === "unknown" ? mayHaveGoneThrough("Skills") : null}
       {/* A permission change: its own wrapping line, never cut off in the header. */}
       {browser ? <div class="bean-delegate-ask">{SKILL_BROWSER_NOTES[browser]}</div> : null}
       <input
@@ -57,9 +63,10 @@ export function SkillCard({
         disabled={done}
         onInput={(e) => setBody((e.target as HTMLTextAreaElement).value)}
       />
+      {done ? null : blockedLine(blocked)}
       {done ? null : (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled={nameInvalid} onClick={() => onSave({ ...skill, name: trimmedName, body })}>
+          <button type="button" class="bean-btn" disabled={nameInvalid || blocked !== undefined} onClick={() => onSave({ ...skill, name: trimmedName, body })}>
             {collides ? "Update skill" : "Save skill"}
           </button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Dismiss</button>
