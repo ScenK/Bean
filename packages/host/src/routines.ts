@@ -1,6 +1,6 @@
 import { endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved } from "@bean/core";
 import type {
-  SproutExtendResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, RunStatus, StepKind, WatchCheckResult, WatchItem,
+  SproutExtendResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 
 /** One in-flight (or failed) build, as the Routines list and the 2b screen show it. A successful
@@ -42,7 +42,12 @@ export interface StepAttemptView {
   /** The todo this attempt ran for — what the Dashboard's Retry re-queues. */
   todoId?: string;
   ok: boolean; verdict?: string; output: string; resume?: string;
+  /** `output` was cut to its tail to fit a remote frame (#1534). */
+  truncated?: true;
 }
+
+/** A run-now/retry answer: on admission, never the run's end (#1534) — the panels poll `routinesState`. */
+export type Admission = { started: true } | { started: false; reason: string };
 
 /** Who a chatops sink with no channel reaches (counts only — the app can't look up names). */
 export interface SinkRecipients { discord?: number; teams?: number }
@@ -55,7 +60,7 @@ export interface RoutineWatchDeps {
   checkNow: (name: string) => Promise<WatchCheckResult>;
   previewWatch: (watch: RoutineWatch) => Promise<WatchItem[]>;
   /** `expect` = commit only while the definition still equals it and this host holds the lease. */
-  enableWatch: (name: string, queueExisting: boolean, until?: string | null, expect?: Routine) => Promise<{ count: number }>;
+  enableWatch: (name: string, queueExisting: boolean, until?: string | null, expect?: Routine) => Promise<{ count: number; alreadyEnabled?: true }>;
   sinkRecipients: () => Promise<SinkRecipients>;
   draftBrief: (sentence: string, previous?: RoutineBrief) => Promise<BriefDraft>;
   builds: {
@@ -76,9 +81,10 @@ export interface RoutineHandlerDeps {
   isRunning: (name: string) => boolean;
   runningCount: (name: string) => number;
   queueCounts?: (name: string) => Promise<{ pending: number; running: number }>;
-  runNow: (name: string) => Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
-  /** Runs `runId` again from its last step (the scheduler's `retryLast`, which re-checks eligibility). */
-  retryLast?: (name: string, runId: string) => Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }>;
+  /** Admits a run (the scheduler's `startRunNow`); resolves on admission. */
+  runNow: (name: string) => Promise<Admission>;
+  /** Admits `runId` again from its last step (the scheduler's `startRetryLast`, which re-checks eligibility). */
+  retryLast?: (name: string, runId: string) => Promise<Admission>;
   /** Whether `run`'s last step can be retried now (`retryLastEligible` against its saved attempts). */
   canRetryLast?: (routine: Routine, run: RunRecord) => boolean;
   /** Stops the sprout's live runs (the scheduler's `stopRuns`); only called for a running name. */
@@ -207,8 +213,8 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       }
       return out;
     },
-    runNow: (name: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => deps.runNow(name),
-    retryLast: async (name: unknown, runId: unknown): Promise<{ started: boolean; reason?: string; status?: RunStatus; stopped?: true }> => {
+    runNow: (name: string): Promise<Admission> => deps.runNow(name),
+    retryLast: async (name: unknown, runId: unknown): Promise<Admission> => {
       if (typeof name !== "string" || typeof runId !== "string" || !runId) return { started: false, reason: "no such run" };
       return deps.retryLast ? deps.retryLast(name, runId) : { started: false, reason: "retries aren't available here" };
     },
@@ -219,7 +225,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
     attempts: (runId: string): StepAttemptView[] => (typeof runId === "string" && runId ? deps.attempts?.(runId) ?? [] : []),
     checkNow: (name: string): Promise<WatchCheckResult> => watch().checkNow(name),
     previewWatch: (w: RoutineWatch): Promise<WatchItem[]> => watch().previewWatch(w),
-    enableWatch: (name: string, queueExisting: boolean): Promise<{ count: number }> => watch().enableWatch(name, queueExisting === true),
+    enableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => watch().enableWatch(name, queueExisting === true),
     sinkRecipients: (): Promise<SinkRecipients> => watch().sinkRecipients(),
     draftBrief: (sentence: string, previous?: RoutineBrief): Promise<BriefDraft> => {
       if (typeof sentence !== "string" || !sentence.trim()) throw new Error("describe the sprout first");

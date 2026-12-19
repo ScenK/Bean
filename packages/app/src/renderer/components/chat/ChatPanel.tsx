@@ -25,11 +25,12 @@ import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText 
 import { usePersonaName } from "../../shared/persona-name.js";
 import { mentionInsert, mentionMenu, mentionTokenAnywhere, routeOf, type MentionEntry } from "./mentions.js";
 import { retryWarning } from "./fan-out.js";
-import { SECTION_TITLES, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
+import { SECTION_TITLES, isLocalPath, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
+import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
 import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
@@ -317,7 +318,8 @@ export function ChatPanel({
   onRetryDelivery: (id: string) => void;
   onContinueLive: (id: string) => void;
   onSaveToNotes: () => void;
-  onUnlink: () => void;
+  /** Absent: the core can't drop a chat's note link (an older remote core), so no ✕. */
+  onUnlink?: () => void;
   // Off the record: nothing from this chat is remembered at close.
   incognito: boolean;
   onToggleIncognito: () => void;
@@ -396,6 +398,12 @@ export function ChatPanel({
   // A remote core (#812): no terminal pane, and this machine's file paths mean nothing there.
   const pty = caps.has("pty");
   const localPaths = caps.has("pathOpen");
+  // A confirm card's action runs only once the core is known to run its op (#1540): off and saying why
+  // otherwise — not on this core, or its handshake still loading.
+  const opBlocked = (op: string): string | undefined => {
+    const s = caps.support(op);
+    return s === "yes" ? undefined : s === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
+  };
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
@@ -564,7 +572,7 @@ export function ChatPanel({
     else setImageError(null);
     if (agentMode) { insertPdfPaths(pdfs.map((d) => d.path)); return; }
     attachPdfs(pdfs.map((d) => ({
-      size: d.size, filename: d.path.split("/").pop() ?? "", path: d.path,
+      size: d.size, filename: d.path.split(/[/\\]/).pop() ?? "", path: d.path,
       read: () => (d.data === undefined ? Promise.reject(new Error("not read")) : Promise.resolve(d.data)),
     })));
   };
@@ -598,7 +606,7 @@ export function ChatPanel({
       // A Finder file is labeled with its own path at once — nothing is copied. It is read only for
       // the chip's preview, which lands later; a failed read leaves the label with no thumbnail.
       // A paste or a browser drag has no path, so it is staged first.
-      if (agent && src.path) {
+      if (agent && src.path && localPaths) {
         const n = imageLabelNumbers(insertImageLabel(src.path, agent) ?? "")[0];
         if (n !== undefined) {
           void src.read().then((img) => {
@@ -634,7 +642,8 @@ export function ChatPanel({
     void src.read()
       .then((data) => {
         setPicker(null); // a new attachment, even one of the same name, voids a held pick
-        onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: src.path });
+        // A shell path means nothing to a remote core's agents: no path, so a handoff gets the notice.
+        onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: localPaths ? src.path : "" });
       })
       .catch(() => setImageError("Couldn't read that PDF."))
       .finally(() => setImageReadsInFlight((n) => n - 1));
@@ -719,8 +728,8 @@ export function ChatPanel({
       // The menu state of an earlier `/` would otherwise take Enter.
       setSlashText("");
     } else {
-      // A file dropped on the avatar arrives as its path; a URL still goes in.
-      if (!localPaths && !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl)) { setImageError(localPathHint); return; }
+      // A file dropped on the avatar arrives as its path (a Windows `C:\` one looks like a scheme); a URL still goes in.
+      if (!localPaths && (isLocalPath(prefillUrl) || !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl))) { setImageError(localPathHint); return; }
       text = `${prefillUrl} `;
     }
     // Prepend so a drop never clobbers whatever the user was already typing.
@@ -1045,7 +1054,7 @@ export function ChatPanel({
         {linkedNote ? (
           <span class="bean-chat-notechip" title={`Saving from this chat updates "${linkedNote.title}" in place`}>
             <span class="bean-chat-notechip-title">{linkedNote.title}</span> · v{linkedNote.version}
-            <button type="button" class="bean-chat-unlink" aria-label="Unlink note" onClick={onUnlink}>✕</button>
+            {onUnlink ? <button type="button" class="bean-chat-unlink" aria-label="Unlink note" onClick={onUnlink}>✕</button> : null}
           </span>
         ) : (
           <span class="bean-chat-model">
@@ -1355,6 +1364,7 @@ export function ChatPanel({
                   state={it.state}
                   linkedVersion={it.note.slug !== undefined && it.note.slug === linkedNote?.slug ? linkedNote.version : undefined}
                   images={it.images}
+                  blocked={opBlocked("saveNote")}
                   onSave={(edited, asNew, images) => onNoteSave(it.id, edited, asNew, images)}
                   onDismiss={() => onNoteDismiss(it.id)}
                 />
@@ -1368,6 +1378,7 @@ export function ChatPanel({
                   skill={it.skill}
                   skills={skills}
                   state={it.state}
+                  blocked={opBlocked("saveSkill")}
                   onSave={(edited) => onSkillSave(it.id, edited)}
                   onDismiss={() => onSkillDismiss(it.id)}
                 />
@@ -1395,6 +1406,7 @@ export function ChatPanel({
                 <SendCard
                   card={it.card}
                   state={it.state}
+                  blocked={opBlocked("sendToDestination")}
                   onSend={(optionId) => onSendConfirm(it.id, optionId)}
                   onDismiss={() => onSendDismiss(it.id)}
                 />
@@ -1407,6 +1419,7 @@ export function ChatPanel({
                 <RoutineDraftCard
                   card={it.card}
                   state={it.state}
+                  blocked={opBlocked("routineDraftSave")}
                   onSave={() => onRoutineDraftSave(it.id)}
                   onDismiss={() => onRoutineDraftDismiss(it.id)}
                 />

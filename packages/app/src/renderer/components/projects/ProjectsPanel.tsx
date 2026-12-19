@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
+import { useOnAttached } from "../../shared/core-read.js";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 import type { Project, LaunchMode, Routine, Skill } from "@bean/core";
 import { projectsByName } from "@bean/core/project-select";
 import { pickerSkills } from "@bean/core/usage-sections";
@@ -28,7 +31,7 @@ export function ProjectsPanel({
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
-  // `undefined` = the core can't list sprouts (a remote core): the SPROUTS section is omitted.
+  // `undefined` = the core can't list sprouts (an older remote core): the SPROUTS section is omitted.
   const [routines, setRoutines] = useState<Routine[] | undefined>(undefined);
   const { clis } = useCliAvailability();
   // A remote core (#812): no folder picker, Finder or Terminal hand-off across machines — the path is
@@ -50,10 +53,13 @@ export function ProjectsPanel({
 
   // A registry that failed to load (#1511): shown, and nothing saves over it from an empty list.
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  /** The registry answered once: "No projects yet" only after that (#1533). */
+  const [loaded, setLoaded] = useState(false);
   const refresh = async (): Promise<void> => {
     try {
       setProjects(await window.bean.listProjects());
       setLoadError(undefined);
+      setLoaded(true);
     } catch (err) {
       setLoadError(`Couldn't load projects: ${err instanceof Error ? err.message : String(err)} — fix projects.json, then reopen.`);
       return;
@@ -64,11 +70,13 @@ export function ProjectsPanel({
     setExposedIn(next);
   };
 
-  useEffect(() => {
+  const loadAll = (): void => {
     void refresh();
     window.bean.listSkills().then(setSkills, () => {});
     window.bean.routinesList().then((rs) => setRoutines(Array.isArray(rs) ? rs : undefined), () => {});
-  }, []);
+  };
+  useEffect(loadAll, []);
+  useOnAttached(loadAll); // a remote core back from a reconnect: read again (#1533)
 
   const sprouts = useMemo(() => (routines ? sproutsByProject(routines, projects) : undefined), [routines, projects]);
 
@@ -154,7 +162,12 @@ export function ProjectsPanel({
 
   const removeProject = async (p: Project): Promise<void> => {
     if (loadError || !confirm(`Remove project "${p.name}"?`)) return;
-    await window.bean.saveProjects(projects.filter((x) => x.path !== p.path));
+    try {
+      await window.bean.saveProjects(projects.filter((x) => x.path !== p.path));
+    } catch (err) {
+      setSaveError(stripIpcPrefix(err));
+      return;
+    }
     if (selected === p.path) setSelected(undefined);
     await refresh();
   };
@@ -162,7 +175,8 @@ export function ProjectsPanel({
   return (
     <div class="bean-projects-grid">
       <div class="bean-projects-list">
-        {loadError ? <div class="bean-skills-error">{loadError}</div> : projects.length === 0 ? (
+        {loadError ? <ReadFailed message={loadError} retry={() => void refresh()} />
+          : !loaded ? <div class="bean-panel-empty">Loading projects…</div> : projects.length === 0 ? (
           <div class="bean-panel-empty">No projects yet — add one below.</div>
         ) : (
           projectsByName(projects).map((p) => (

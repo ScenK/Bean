@@ -169,24 +169,32 @@ describe("normalizeForSave", () => {
     expect(settleRestoredSprouts([items[1]!], [{ jobId: "b" }]).changed).toBe(false);
   });
 
-  it("restores a send card inert: pending and sending expire, a sent one stays sent", () => {
+  it("restores a send card inert: pending expires, sending may have gone through (#1540), a sent one stays sent", () => {
     const card = { id: "p1", destination: "ops", body: "hi", options: [] };
     const items = restoreItems(JSON.parse(JSON.stringify([
       { kind: "send", id: "a", card, state: "pending" },
       { kind: "send", id: "b", card, state: "sending" },
       { kind: "send", id: "c", card, state: "sent" },
     ]))) as Extract<ChatItem, { kind: "send" }>[];
-    expect(items.map((it) => it.state)).toEqual(["expired", "expired", "sent"]);
+    expect(items.map((it) => it.state)).toEqual(["expired", "unknown", "sent"]);
   });
 
-  it("restores a sprout draft card inert: pending and sending expire, a saved one stays saved (#982)", () => {
+  it("restores a sprout draft card inert: pending expires, sending may have gone through, a saved one stays saved (#982)", () => {
     const card = { id: "d1", name: "album", commitment: true, how: [], tellYou: ["Home"] };
     const items = restoreItems(JSON.parse(JSON.stringify([
       { kind: "routine", id: "a", card, state: "pending" },
       { kind: "routine", id: "b", card, state: "sending" },
       { kind: "routine", id: "c", card, state: "saved" },
     ]))) as Extract<ChatItem, { kind: "routine" }>[];
-    expect(items.map((it) => it.state)).toEqual(["expired", "expired", "saved"]);
+    expect(items.map((it) => it.state)).toEqual(["expired", "unknown", "saved"]);
+  });
+
+  it("restores a note or skill card saving when the chat closed as may-have-gone-through (#1540)", () => {
+    const items = restoreItems(JSON.parse(JSON.stringify([
+      { kind: "note", id: "a", note: { title: "t", body: "b" }, state: "saving" },
+      { kind: "skill", id: "b", skill: { name: "s", body: "b" }, state: "saving" },
+    ]))) as ChatItem[];
+    expect(items.map((it) => "state" in it && it.state)).toEqual(["unknown", "unknown"]);
   });
 
   it("keeps a forget receipt's text only: kept without Undo (restored stays restored), no row snapshot", () => {

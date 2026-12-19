@@ -9,12 +9,15 @@ import { ChannelProjectsList } from "../src/renderer/components/settings/Channel
 let root: HTMLDivElement;
 let resolveSet!: (v: unknown) => void;
 const row = (projectPaths: string[]) => [{ surface: "discord", scopeId: "c1", label: "ops", detail: "Discord", projectPaths }];
-const set = vi.fn((..._args: unknown[]) => new Promise((r) => { resolveSet = r; }));
+/** What the fake core holds: a save changes it (#1533: the panel re-reads after each save). */
+let current: string[] = [];
+const set = vi.fn((...args: unknown[]) => new Promise((r) => { current = args[2] as string[]; resolveSet = r; }));
 
 beforeEach(() => {
   set.mockClear();
+  current = ["/a", "/b"];
   (window as unknown as { bean: unknown }).bean = {
-    channelProjectsList: async () => row(["/a", "/b"]),
+    channelProjectsList: async () => row(current),
     listProjects: async () => [{ name: "a", path: "/a" }, { name: "b", path: "/b" }],
     channelProjectsSet: set,
   };

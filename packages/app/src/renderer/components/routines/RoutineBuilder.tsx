@@ -7,9 +7,11 @@ import { ROUTINE_EXAMPLES, exampleRoutine } from "@bean/core/routine-examples";
 import { StepsEditor } from "./StepsEditor.js";
 import { FINAL_STEP_HINT, remapStepMissing, stepProblemsText, withStepIds } from "./step-ids.js";
 import { intervalText, WATCH_MINUTES } from "./watch-status.js";
-import { destinations } from "./chat-sinks.js";
+import { canDesktopNotify, destinations } from "./chat-sinks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { scheduleZone, UNKNOWN_TZ } from "./core-zone.js";
 
 // The describe-it builder: 2a (sentence → editable brief), 2b (building, cancellable), 2c
 // (review before enabling). The manual editor stays one link away ("Start from a blank form").
@@ -27,6 +29,8 @@ const cliLabel = (cli: string | undefined): string => (cli ? CLI_LABEL[cli] ?? c
 interface CatalogProps {
   skills: Skill[];
   projects: Project[];
+  /** The project catalog loaded (so an empty one means none registered). */
+  projectsReady?: boolean;
   clis: CliName[];
   models: AvailableModel[];
 }
@@ -65,6 +69,9 @@ export function DescribePane(props: CatalogProps & {
   canWrite?: (op: string) => boolean;
 }) {
   const beanName = usePersonaName();
+  const caps = useCapabilities();
+  const zone = scheduleZone(caps);
+  const canNotify = canDesktopNotify(caps);
   const [sentence, setSentence] = useState("");
   const [brief, setBrief] = useState<RoutineBrief | undefined>(props.initial && withIds(props.initial));
   const [tools, setTools] = useState<string[]>([]);
@@ -73,6 +80,13 @@ export function DescribePane(props: CatalogProps & {
   const [error, setError] = useState("");
 
   useEffect(() => props.onDrafting(drafting), [drafting]);
+  // A headless core can't raise a desktop notification (#1536): a new brief drops one the drafter
+  // (or a seeded brief) put in, so Build re-checks the destinations that are left.
+  useEffect(() => {
+    if (canNotify || !brief?.sinks.notify) return;
+    const { notify: _n, ...sinks } = brief.sinks;
+    setBrief({ ...brief, sinks });
+  }, [canNotify, brief]);
 
   const draft = async (text: string): Promise<void> => {
     if (!text.trim() || drafting) return;
@@ -245,7 +259,7 @@ export function DescribePane(props: CatalogProps & {
                       }}
                     />
                     <span class="bean-rb-caption">
-                      {feed ? "a feed · Bean finds it" : brief.via ? <>via <b>{brief.via}</b> · {viaInstalled ? <span class="bean-rb-ok">installed ✓</span> : <span class="bean-rb-warn">not found on PATH</span>}</> : null}
+                      {feed ? "a feed · Bean finds it" : brief.via ? <>via <b>{brief.via}</b> · {viaInstalled ? <span class="bean-rb-ok">installed ✓</span> : <span class="bean-rb-warn">{caps.host ? `not found on ${caps.host}'s PATH` : "not found on PATH"}</span>}</> : null}
                     </span>
                   </div>
                 </div>
@@ -288,7 +302,7 @@ export function DescribePane(props: CatalogProps & {
                     value={brief.cron ?? ""}
                     onInput={(e) => patch({ cron: (e.target as HTMLInputElement).value }, ["cron"])}
                   />
-                  <span class="bean-rb-caption">local time · fine-tune it in the editor</span>
+                  <span class="bean-rb-caption">{zone.unknown ? UNKNOWN_TZ : zone.label} · fine-tune it in the editor</span>
                 </div>
               </div>
             )}
@@ -301,6 +315,7 @@ export function DescribePane(props: CatalogProps & {
                     onSteps={(steps: RoutineStep[]) => setBrief({ ...brief, steps, missing: remapStepMissing(brief.missing, brief.steps, steps) })}
                     skills={props.skills}
                     projects={props.projects}
+                    projectsReady={props.projectsReady}
                     clis={props.clis}
                     models={props.models}
                     note={(i) => missingFor(`steps.${i}`)}
@@ -330,7 +345,7 @@ export function DescribePane(props: CatalogProps & {
                   ["teams", "Teams", hasChatops("teams")],
                   ["note", "Save as note", brief.sinks.note === true],
                   ["notify", "Desktop notification", brief.sinks.notify === true],
-                ] as const).map(([key, label, on]) => (
+                ] as const).filter(([key]) => key !== "notify" || canNotify).map(([key, label, on]) => (
                   <button key={key} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} onClick={() => setSink(key, !on)}>
                     {on ? "✓ " : ""}{label}
                   </button>
@@ -527,6 +542,7 @@ export function ReviewPane(props: {
   const { routine } = props;
   const can = (op: string): boolean => props.canWrite?.(op) ?? true;
   const beanName = usePersonaName();
+  const caps = useCapabilities();
   const [preview, setPreview] = useState<{ items?: WatchItem[]; error?: string }>({});
   const [queueExisting, setQueueExisting] = useState(false);
   const [enabling, setEnabling] = useState(false);
@@ -545,9 +561,10 @@ export function ReviewPane(props: {
     setEnabling(true);
     setError("");
     try {
-      const { count } = await window.bean.routinesEnableWatch(routine.name, todo && queueExisting);
+      const { count, alreadyEnabled } = await window.bean.routinesEnableWatch(routine.name, todo && queueExisting);
       const before = preview.items?.length;
-      props.onEnabled(before !== undefined && before !== count
+      // A retried Enable whose first answer was lost (#1535): the first one already queued and seeded.
+      props.onEnabled(alreadyEnabled ? "Already enabled." : before !== undefined && before !== count
         ? `Enabled — the source had ${count} item${count === 1 ? "" : "s"} when Enable checked (${before} at preview)${todo && queueExisting ? ", all queued" : ", all skipped"}.`
         : `Enabled — ${count} existing item${count === 1 ? "" : "s"} ${todo && queueExisting ? "queued" : "skipped"}.`);
     } catch (e) {
@@ -559,7 +576,7 @@ export function ReviewPane(props: {
 
   const every = watch.everyMinutes ?? 15;
   const items = preview.items ?? [];
-  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName);
+  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName, canDesktopNotify(caps));
   const stepProblems = stepProblemsText(routine.steps, props.clis, props.models, props.disabledSkills);
 
   return (
@@ -576,7 +593,7 @@ export function ReviewPane(props: {
         <div class="bean-routines-section-head">
           <div class="bean-field-label">1 · WATCHES</div>
           <span class="bean-routines-section-note">
-            {watch.kind === "command" ? <>runs this exact command every <b>{intervalText(every)}</b> — no model involved</> : <>reads this feed every <b>{intervalText(every)}</b> — no model involved</>}
+            {watch.kind === "command" ? <>{caps.host ? <>Runs on <b>{caps.host}</b> — this</> : "runs this"} exact command every <b>{intervalText(every)}</b> — no model involved</> : <>reads this feed every <b>{intervalText(every)}</b> — no model involved</>}
           </span>
         </div>
         <pre class="bean-rb-command">{watch.kind === "command" ? watch.command : watch.url}</pre>

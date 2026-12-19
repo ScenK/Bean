@@ -31,3 +31,18 @@ local core is assumed to have them until its handshake answers.
   caught; a control for an op the core doesn't run is hidden (`support(op) === "no"`, or `=== "yes"`
   where a wrong offer costs more, e.g. Retry last step). `remote-core.e2e.ts`'s `fakeSsh` refuses ops it
   doesn't run and `mode: "old"` omits `Handshake.ops` — add a new op's new-core and old-core case there.
+- **Shell panels (#1533):** gate writes and read-only notices on `support(op)` (never `core.kind === "remote"`):
+  `"no"` → the notice, `"unknown"` (cold start) → neither notice nor local-only controls, away
+  (`coreAwayText`) → open editors stay mounted with writes disabled. Failed reads render `shared/ReadFailed`
+  (reason + Retry). Settings re-reads its config on reattach only while the form is clean and Save sends only
+  fields changed since the core's answer. Outside components use `supportNow(op)`. Never cache a failed lookup
+  (`note-images.ts` keeps resolved URLs only).
+
+Chat confirm cards (#1540): Note/Skill/Send/RoutineDraft take one tap (`saving`/`sending`, patched into
+`itemsRef` at once); a call that dies with the remote adapter's "Lost the connection to …"
+(`isConnectionLost`, sent but unanswered) settles `unknown` — "May have gone through — check …", never
+offered again, and a restore maps an in-flight card to `unknown` too. Any other rejection was never run, so
+the card goes back to `pending`. A card's action runs only on `support(op) === "yes"`: `"no"` disables it with
+`unsupportedCopy`, `"unknown"` with "Waiting for the core…" (test fixtures stub `coreStatus` + `handshake`). PlanCard gates Open on `listNotes` and Save as Sprout on
+`planGraduate` separately. A shell file path (dropped image/PDF) only reaches the core when `pathOpen`: on a
+remote shell images are staged as bytes (`chatStageImage`) and PDFs carry no path.

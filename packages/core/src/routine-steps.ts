@@ -58,7 +58,7 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
         (req.memories ? `\n\n${req.memories}` : "") +
         (req.priorOutputs ? `\n\n${priorOutputsData(req.priorOutputs)}` : "");
       const perTodo = req.todoId && !req.projectPath ? join(scratchDir(dir), req.todoId) : undefined;
-      const projectPath = req.projectPath ?? perTodo ?? scratchDir(dir);
+      const projectPath = req.projectPath || perTodo || scratchDir(dir); // "" = Scratch, as validation allows
       const runId = randomUUID();
       recordRun(dir, runId, projectPath, process.pid);
       if (perTodo) { mkdirSync(perTodo, { recursive: true }); hold?.scratch.add(perTodo); }
@@ -112,7 +112,7 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
 
   const commandStep: RoutineHostDeps["commandStep"] = async (req: CommandStepRequest, hold) => {
     const perTodo = req.todoId && !req.projectPath ? join(scratchDir(dir), req.todoId) : undefined;
-    const cwd = req.projectPath ?? perTodo ?? scratchDir(dir);
+    const cwd = req.projectPath || perTodo || scratchDir(dir);
     if (!req.projectPath) mkdirSync(cwd, { recursive: true });
     if (perTodo) hold?.scratch.add(perTodo);
     // Absolute even under a relative TMPDIR: the command runs in another cwd.

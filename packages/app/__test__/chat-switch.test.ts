@@ -81,6 +81,24 @@ describe("ChatWindow switches chats in place", () => {
     expect(bean.chatThreadSave!.mock.calls.some((c) => c[1] === second && (c[0] as { title: string }).title.includes("Continue: n"))).toBe(true);
   });
 
+  it("a restored chat whose note lookup failed keeps its link on save (#1541); a note that's gone drops it", async () => {
+    for (const [lookup, kept] of [[() => Promise.reject(new Error("Not connected to the core — reconnecting.")), true], [async () => [], false]] as const) {
+      bean.chatThreadGet!.mockResolvedValue({ id: OTHER, title: "other chat", items: [{ kind: "reply", id: "item-1", text: "restored reply" }], noteSlug: "n1" });
+      bean.listNotes = vi.fn(lookup);
+      bean.chatThreadSave!.mockClear();
+      await act(async () => { render(h(ChatWindow, {}), root); });
+      await flush();
+      await clickEl(otherRow());
+      await send("more on this");
+      await act(async () => { await new Promise((r) => setTimeout(r, 1100)); });
+      await flush();
+      const saves = bean.chatThreadSave!.mock.calls.map((c) => c[0] as { id: string; noteSlug?: string }).filter((r) => r.id === OTHER);
+      expect(saves.length, String(kept)).toBeGreaterThan(0);
+      expect(saves.every((r) => (r.noteSlug === "n1") === kept), String(kept)).toBe(true);
+      render(null, root);
+    }
+  });
+
   it("a push runs only the stored copy it claims, so an already-claimed prompt never replays", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();

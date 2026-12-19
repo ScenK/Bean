@@ -193,6 +193,26 @@ describe("ProposalsInbox evidence", () => {
     expect(root.textContent).toContain("did it");
   });
 
+  it("Regenerate answers on admission (#1534): a notice until the polled run ends, then the lists reload", async () => {
+    let running = true;
+    const runNow = vi.fn(async () => ({ started: true }));
+    stub({ ...local, skillProposalsReject: { ok: true }, routinesRunNow: runNow, routinesState: async () => ({ retro: { running, history: [] } }) });
+    const onChanged = vi.fn(async () => {});
+    const root = await mount(h(ProposalsInbox, { proposals: { pending: [{ ...proposal, stale: true }], applied: [] }, onChanged }));
+    await act(async () => { button(root, "Regenerate")!.click(); });
+    await flush();
+    expect(runNow).toHaveBeenCalledWith("retro");
+    expect(root.textContent).toContain("Rejected — regenerating tidy in background.");
+    const reloads = onChanged.mock.calls.length;
+    await act(async () => { await new Promise((r) => setTimeout(r, 5100)); });
+    expect(root.textContent).toContain("regenerating"); // still running
+    running = false;
+    await act(async () => { await new Promise((r) => setTimeout(r, 5100)); });
+    await flush();
+    expect(root.textContent).not.toContain("regenerating");
+    expect(onChanged.mock.calls.length).toBeGreaterThan(reloads);
+  }, 15_000);
+
   it("an older core's refusal reads as unsupported, with no Retry; a stale draft offers no Regenerate it can't run", async () => {
     stub({
       ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" },

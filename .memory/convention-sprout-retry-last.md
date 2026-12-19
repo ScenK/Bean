@@ -10,6 +10,7 @@ has an ok attempt. A command last step also needs the previous saved output unde
 
 The retry is a normal run (new id, usual sinks); reused steps keep their record summary, carry
 `reusedFrom: <prior startedAt>`, and write **no** attempts — so a retry that fails again is not itself
-retryable. `routinesRetryLast` is local-only: not in `REMOTE_OPS`, and the Dashboard shows **Retry last step**
-(beside **Run from the start**) only when `routinesState.retryLast` equals the card's run id, the card isn't a todo
-pass, and the core is local (`useCapabilities().host === undefined`, #1500). Reused steps read "Reused from <time>".
+retryable. `routinesRetryLast` is in `REMOTE_OPS` since #1534 (as is every non-push core channel since #1541) (like `routinesRunNow`, it answers on admission —
+`startRetryLast`; the scheduler's `retryLast` still awaits the run). The Dashboard shows **Retry last step** (beside
+**Run from the start**) only when `routinesState.retryLast` equals the card's run id, the card isn't a todo pass, and the
+core runs the op (`caps.support("routinesRetryLast") === "yes"`; an older remote core doesn't). Reused steps read "Reused from <time>".

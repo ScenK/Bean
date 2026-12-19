@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { resolveNoteImages, dataUrlToAttachment, labelNoteImages } from "../src/renderer/shared/note-images.js";
+import { resolveNoteImages, dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../src/renderer/shared/note-images.js";
+import { attachNoteImages } from "@bean/core";
 
 const A = "abcdef12-2222-4333-8444-555555555555";
 const B = "bbbbbbbb-2222-4333-8444-555555555555";
@@ -38,4 +39,36 @@ test("labelNoteImages labels the first `cap` distinct ids once each, keeping fai
 
 test("labelNoteImages leaves a body without images untouched", async () => {
   expect(await labelNoteImages("plain", 4, async () => "[Image #1]")).toEqual({ text: "plain", failed: 0, over: 0 });
+});
+
+// #1541: a note card's images are stored one at a time before the save, which carries only refs.
+test("uploadNoteImages checks the whole batch first, uploads in order and reuses ids on a retry", async () => {
+  const img = (b: number[]) => ({ mimeType: "image/png", data: Buffer.from(b).toString("base64") });
+  const seen: number[][] = [];
+  let fail = true;
+  const save = async (bytes: Uint8Array): Promise<string> => {
+    seen.push([...bytes]);
+    if (bytes[0] === 2 && fail) { fail = false; throw new Error("dropped"); }
+    return `id-${bytes[0]}`;
+  };
+  const uploaded: string[] = [];
+  await expect(uploadNoteImages([img([1]), img([2]), img([3])], uploaded, save)).rejects.toThrow(/dropped/);
+  expect(uploaded).toEqual(["id-1"]);
+  expect(await uploadNoteImages([img([1]), img([2]), img([3])], uploaded, save)).toEqual(["id-1", "id-2", "id-3"]);
+  expect(seen).toEqual([[1], [2], [2], [3]]); // image 1 stored once
+  const big = { mimeType: "image/png", data: "A".repeat(Math.ceil((10 * 1024 * 1024) / 3) * 4 + 4) };
+  const none: string[] = [];
+  await expect(uploadNoteImages([img([1]), big], none, save)).rejects.toThrow(/10 MB/);
+  // 10 MiB + 1 byte encodes within the padded cap: still refused, before image 1 goes.
+  await expect(uploadNoteImages([img([1]), img(Array.from({ length: 10 * 1024 * 1024 + 1 }, () => 0))], none, save)).rejects.toThrow(/10 MB/);
+  await expect(uploadNoteImages([img([1]), img([1]), img([1]), img([1]), img([1])], none, save)).rejects.toThrow(/at most 4/);
+  expect(none).toEqual([]); // refused before the first upload
+});
+
+test("withNoteImageRefs writes the same body as core's attachNoteImages", async () => {
+  const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+  let i = 0;
+  const core = await attachNoteImages(async () => ids[i++]!, "Body  \n", [{ mimeType: "image/png", data: "aQ==" }, { mimeType: "image/png", data: "aQ==" }]);
+  expect(withNoteImageRefs("Body  \n", ids)).toBe(core);
+  expect(withNoteImageRefs("Body", [])).toBe("Body");
 });

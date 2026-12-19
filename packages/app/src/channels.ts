@@ -23,6 +23,8 @@ export type CoreStatus =
   | {
     kind: "remote"; host: string; state: "connecting" | "attached" | "reconnecting" | "revoked" | "busy" | "mismatch";
     message?: string; command?: string; cli?: string; working?: boolean; activeAt?: number; staleTakeover?: boolean;
+    /** The ssh target (#1534): what a "Copy as ssh command" runs through (renderer `sshCommand`). */
+    target?: { host: string; container?: string };
   };
 /** How a core switch ended: the app restarts, or the panel can offer the cores again. */
 export type CoreSwitchOutcome = "restarting" | "kept" | "refused" | "failed";

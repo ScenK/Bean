@@ -1,0 +1,370 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { h, render, type ComponentType } from "preact";
+import { act } from "preact/test-utils";
+
+// #1533: Persona, Settings and note images never hang, fake an empty answer or overwrite the core when
+// a read fails, the core is unknown yet, or it doesn't run an op. Generic, offline fixtures only.
+
+const flush = async (): Promise<void> => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+const ipcError = (m: string): Error => new Error(`Error invoking remote method 'x': Error: ${m}`);
+const button = (root: HTMLElement, text: string): HTMLButtonElement | undefined =>
+  [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
+
+/** `window.bean` from a table of answers: a function is called, anything else is resolved. */
+const stub = (answers: Record<string, unknown>): Record<string, unknown> => {
+  (window as unknown as { bean: unknown }).bean = new Proxy({}, {
+    get: (_t, key: string) => {
+      const a = answers[key];
+      if (typeof a === "function") return a;
+      if (key.startsWith("on")) return () => () => {};
+      return async () => a;
+    },
+  });
+  return answers;
+};
+const mount = async (C: ComponentType): Promise<HTMLElement> => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  act(() => render(h(C, null), root));
+  await flush();
+  return root;
+};
+beforeEach(() => { vi.resetModules(); });
+afterEach(() => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; });
+
+const local = { coreStatus: { kind: "local" }, handshake: { contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] }, getAppInfo: { version: "1.0.0" } };
+const persona = { name: "Pip", tags: ["Warm"] };
+
+describe("PersonaPanel", () => {
+  it("shows the persona when the memory read fails, with the reason and Retry", async () => {
+    let fail = true;
+    stub({ ...local, getPersona: persona, listMemories: async () => { if (fail) throw ipcError("db locked"); return []; } });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    expect(root.querySelector(".bean-persona-name")!.textContent).toBe("Pip");
+    expect(root.querySelector(".bean-read-failed")!.textContent).toContain("db locked");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-read-failed")).toBeNull();
+    expect(root.querySelector(".bean-memory-search")).not.toBeNull();
+  });
+
+  it("a cold start (status not in yet) shows neither the local-only controls nor the read-only notice", async () => {
+    stub({ ...local, coreStatus: () => new Promise(() => {}), getPersona: persona, listMemories: [] });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    expect(root.querySelector(".bean-persona-name")!.textContent).toBe("Pip");
+    expect(button(root, "Edit")).toBeUndefined();
+    expect(root.querySelector(".bean-memory-search")).toBeNull();
+    expect(root.textContent).not.toContain("core's machine");
+  });
+
+  it("a remote core without the memory ops keeps #1529's read-only notice", async () => {
+    stub({ ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" }, getPersona: persona });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    expect(root.textContent).toContain("The persona and memories can be edited only on the core's machine.");
+    expect(root.querySelector(".bean-memory-search")).toBeNull();
+  });
+});
+
+describe("SettingsWindow", () => {
+  const config = {
+    openaiApiKey: "", apiKeySet: true, model: "m1", terminalApp: "", editorApp: "", delegateCli: "claude", systemControls: false,
+    webSearch: false, autoMemory: true, disabledClis: [], gitName: "", gitEmail: "", proactivity: "medium",
+    paths: { config: "/c", skills: "/s", projects: "/p", persona: "/q" },
+  };
+  const base = { ...local, getTheme: "hearth", detectedClis: [], routinesSinkRecipients: {}, destinationsList: [], channelProjectsList: [], listProjects: [], chatopsStatus: { discord: { running: false, enabled: false }, teams: { running: false, enabled: false } } };
+
+  it("Save sends only the fields edited here", async () => {
+    const saveConfig = vi.fn(async () => {});
+    stub({ ...base, getConfig: config, saveConfig });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    const model = root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!;
+    act(() => { model.value = "m2"; model.dispatchEvent(new Event("input")); });
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(saveConfig).toHaveBeenCalledWith({ model: "m2" });
+  });
+
+  it("a failed config read says which core with Retry, never an endless Loading", async () => {
+    let fail = true;
+    stub({ ...base, coreStatus: { kind: "remote", host: "me@box", state: "attached" }, getConfig: async () => { if (fail) throw ipcError("timed out"); return config; } });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    expect(root.querySelector(".bean-read-failed")!.textContent).toContain("Couldn't reach me@box: timed out");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-read-failed")).toBeNull();
+    expect(button(root, "Save")!.disabled).toBe(false);
+  });
+
+  it("bot Start is disabled with the reason on a core that doesn't run it; status unknown until read", async () => {
+    stub({
+      ...base, coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      handshake: { ...local.handshake, core: "0.9.0", ops: ["getConfig"] }, getConfig: config,
+      chatopsStatus: async () => { throw ipcError("chatopsStatus is not allowed over a remote attach."); },
+    });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    const labels = [...root.querySelectorAll(".bean-chatops-label")].map((l) => l.textContent);
+    expect(labels).toContain("Discord — unknown");
+    const start = button(root, "Start")!;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("This core is too old for that — update it in About.");
+  });
+});
+
+describe("review round 1 (#1533)", () => {
+  const config = {
+    openaiApiKey: "", apiKeySet: true, model: "m1", terminalApp: "", editorApp: "", delegateCli: "claude", systemControls: false,
+    webSearch: false, autoMemory: true, disabledClis: [], gitName: "", gitEmail: "", proactivity: "medium",
+    paths: { config: "/c", skills: "/s", projects: "/p", persona: "/q" },
+  };
+  const settingsBase = { ...local, getTheme: "hearth", detectedClis: [], routinesSinkRecipients: {}, destinationsList: [], channelProjectsList: [], listProjects: [], chatopsStatus: {} };
+
+  /** A status feed the test drives: a drop then a reattach fires every useOnAttached. */
+  let statusCb: (st: unknown) => void = () => {};
+  const feed = { onCoreStatus: (cb: (st: unknown) => void) => { statusCb = cb; } };
+  const reattach = async (): Promise<void> => {
+    await act(async () => { statusCb({ kind: "remote", host: "me@box", state: "reconnecting" }); });
+    await act(async () => { statusCb({ kind: "remote", host: "me@box", state: "attached" }); });
+  };
+
+  it("Settings: a reattach read answering after an edit doesn't overwrite it", async () => {
+    let answer!: (c: typeof config) => void;
+    let reads = 0;
+    stub({ ...settingsBase, ...feed, getConfig: () => { reads++; return reads === 1 ? Promise.resolve(config) : new Promise((r) => { answer = r; }); } });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    await reattach();
+    expect(reads).toBe(2); // clean form: the reattach reads again
+    const model = root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!;
+    act(() => { model.value = "typed"; model.dispatchEvent(new Event("input")); });
+    await act(async () => { answer({ ...config, model: "from-core" }); });
+    await flush();
+    expect(model.value).toBe("typed");
+  });
+
+  it("Settings: a form whose first read failed is clean — the reattach reads it", async () => {
+    let reads = 0;
+    stub({ ...settingsBase, ...feed, getConfig: async () => { if (++reads === 1) throw ipcError("offline"); return config; } });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    await reattach();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!.value).toBe("m1");
+  });
+
+  it("Persona: text typed into a row whose append is pending survives a refresh", async () => {
+    let appended!: () => void;
+    stub({ ...local, getPersona: persona, listMemories: [], appendMemories: () => new Promise<void>((r) => { appended = r; }) });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    await act(async () => { button(root, "+ Add about you")!.click(); });
+    const input = root.querySelector<HTMLInputElement>(".bean-memory-input")!;
+    act(() => { input.value = "likes tea"; input.dispatchEvent(new Event("input")); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(root.querySelector<HTMLInputElement>(".bean-memory-input")!.value).toBe("likes tea");
+    appended();
+  });
+
+  it("Channel projects: a reattach read sent during a save never restores the old grants", async () => {
+    const scope = (paths: string[]) => [{ surface: "discord", scopeId: "c1", label: "#general", detail: "", projectPaths: paths }];
+    let stale!: (v: unknown) => void;
+    let saved!: () => void;
+    let lists = 0;
+    let current = ["/a"];
+    stub({
+      ...local, ...feed, listProjects: [{ name: "a", path: "/a" }, { name: "b", path: "/b" }],
+      channelProjectsList: () => (++lists === 2 ? new Promise((r) => { stale = r; }) : Promise.resolve(scope(current))),
+      channelProjectsSet: (_s: string, _id: string, next: string[]) => new Promise((r) => { current = next; saved = () => r(scope(next)); }),
+    });
+    const { ChannelProjectsList } = await import("../src/renderer/components/settings/ChannelProjectsList.js");
+    const root = await mount(ChannelProjectsList);
+    const box = (name: string): HTMLInputElement => [...root.querySelectorAll("label")].find((l) => l.textContent === name)!.querySelector("input")!;
+    await act(async () => { box("a").click(); }); // revoke /a — the save is out
+    await reattach(); // a read that will answer late, still holding /a
+    await act(async () => { saved(); });
+    await flush();
+    await act(async () => { stale(scope(["/a"])); });
+    await flush();
+    expect(box("a").checked).toBe(false);
+  });
+
+  it("Settings: the config fields stay disabled until the core's first answer, so nothing typed is overwritten", async () => {
+    let answer!: (c: typeof config) => void;
+    stub({ ...settingsBase, ...feed, getConfig: () => new Promise((r) => { answer = r; }) });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    const model = root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!;
+    expect(model.closest("fieldset")!.disabled).toBe(true);
+    await act(async () => { answer(config); });
+    await flush();
+    expect(model.closest("fieldset")!.disabled).toBe(false);
+    expect(model.value).toBe("m1");
+  });
+
+  it("Persona: a refresh returning the stored (blank) copy of a row keeps the text typed into it", async () => {
+    stub({ ...local, getPersona: persona, listMemories: async () => [{ id: "m1", text: "", createdAt: "2026-01-01T00:00:00Z" }], updateMemory: () => new Promise(() => {}) });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    const input = root.querySelector<HTMLInputElement>(".bean-memory-input")!;
+    act(() => { input.value = "likes tea"; input.dispatchEvent(new Event("input")); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(root.querySelector<HTMLInputElement>(".bean-memory-input")!.value).toBe("likes tea");
+  });
+
+  it("Persona: a refresh sent before an add, answering after its append, doesn't drop the row", async () => {
+    let answerOld!: (v: unknown) => void;
+    let reads = 0;
+    stub({
+      ...local, getPersona: persona, appendMemories: async () => {},
+      listMemories: () => (++reads === 2 ? new Promise((r) => { answerOld = r; }) : Promise.resolve([])),
+    });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    await act(async () => { window.dispatchEvent(new Event("focus")); }); // the old read goes out
+    await act(async () => { button(root, "+ Add about you")!.click(); });
+    await flush(); // the append is acknowledged
+    await act(async () => { answerOld([]); });
+    await flush();
+    expect(root.querySelectorAll(".bean-memory-input")).toHaveLength(1);
+  });
+
+  it("Channel projects: ticks are locked while a reattach read is out", async () => {
+    let answer!: (v: unknown) => void;
+    let lists = 0;
+    const scope = [{ surface: "discord", scopeId: "c1", label: "#general", detail: "", projectPaths: ["/a"] }];
+    stub({
+      ...local, ...feed, listProjects: [{ name: "a", path: "/a" }, { name: "b", path: "/b" }],
+      channelProjectsList: () => (++lists === 2 ? new Promise((r) => { answer = r; }) : Promise.resolve(scope)),
+    });
+    const { ChannelProjectsList } = await import("../src/renderer/components/settings/ChannelProjectsList.js");
+    const root = await mount(ChannelProjectsList);
+    const boxes = (): HTMLInputElement[] => [...root.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes().every((b) => !b.disabled)).toBe(true);
+    await reattach();
+    expect(boxes().every((b) => b.disabled)).toBe(true);
+    await act(async () => { answer(scope); });
+    await flush();
+    expect(boxes().every((b) => !b.disabled)).toBe(true);
+  });
+});
+
+describe("note image lookups", () => {
+  it("a failed lookup isn't cached: the next ask (after a reconnect) gets the image", async () => {
+    let fail = true;
+    const noteImage = vi.fn(async () => { if (fail) throw ipcError("offline"); return "data:image/png;base64,AAAA"; });
+    stub({ noteImage });
+    const { lookupCached } = await import("../src/renderer/shared/note-images.js");
+    expect(await lookupCached("a")).toBeUndefined();
+    fail = false;
+    expect(await lookupCached("a")).toBe("data:image/png;base64,AAAA");
+    expect(await lookupCached("a")).toBe("data:image/png;base64,AAAA");
+    expect(noteImage).toHaveBeenCalledTimes(2); // the resolved URL is cached
+  });
+});
+
+// #1541: an edit saves against the version it began from; a newer one says so instead of being overwritten.
+describe("NotesPanel", () => {
+  const note = (version: number, body: string) => ({ slug: "n1", title: "Trip", body, version, created: "2026-01-01", updated: "2026-01-02", source: "manual" });
+
+  it("captures the version when editing begins; a conflict offers Reload or Save as new", async () => {
+    let listed = note(1, "one");
+    const saves: Record<string, unknown>[] = [];
+    let conflict = true;
+    stub({
+      ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      handshake: { ...local.handshake, ops: ["listNotes", "saveNote", "listProjects"] },
+      listNotes: async () => [listed], listProjects: [],
+      saveNote: async (d: Record<string, unknown>) => {
+        saves.push(d);
+        if (d.slug && conflict) throw ipcError("note n1 changed since Bean read it");
+        return d.slug ?? "n2";
+      },
+    });
+    const { NotesPanel } = await import("../src/renderer/components/notes/NotesPanel.js");
+    const root = await mount(NotesPanel);
+    await act(async () => { (root.querySelector(".bean-notes-idx") as HTMLElement).click(); });
+    await act(async () => { button(root, "Edit note")!.click(); });
+    // Another machine saves v2; a focus refresh under the open editor doesn't move the base.
+    listed = note(2, "two");
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(saves[0]).toMatchObject({ slug: "n1", expectedVersion: 1 });
+    expect(root.querySelector(".bean-notes-conflict")!.textContent).toContain("Changed on me@box — Reload or Save as new");
+    await act(async () => { button(root, "Reload")!.click(); });
+    await flush();
+    expect((root.querySelector("textarea") as HTMLTextAreaElement).value).toBe("two");
+    expect(root.querySelector(".bean-notes-conflict")).toBeNull();
+    conflict = false;
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(saves[1]).toMatchObject({ slug: "n1", expectedVersion: 2 });
+    expect(root.querySelector("textarea")).toBeNull(); // saved: back to the note
+  });
+
+  it("an in-place write while the list still loads after a save sends the version it saw (#1541 review)", async () => {
+    let stored: ReturnType<typeof note> & { project?: string } = note(1, "one");
+    let release: (() => void) | undefined;
+    let holdNext = false;
+    const saves: Record<string, unknown>[] = [];
+    stub({
+      ...local, listProjects: [{ name: "Trip", path: "/p/trip" }],
+      listNotes: async () => {
+        if (holdNext) { holdNext = false; await new Promise<void>((r) => { release = r; }); }
+        return [stored];
+      },
+      saveNote: async (d: Record<string, unknown>) => {
+        saves.push(d);
+        if (d.expectedVersion !== stored.version) throw ipcError("note n1 changed since Bean read it");
+        stored = { ...stored, body: d.body as string, project: d.project as string | undefined, version: stored.version + 1 };
+        holdNext = true;
+        return "n1";
+      },
+    });
+    const { NotesPanel } = await import("../src/renderer/components/notes/NotesPanel.js");
+    const root = await mount(NotesPanel);
+    await act(async () => { (root.querySelector(".bean-notes-idx") as HTMLElement).click(); });
+    await act(async () => { button(root, "Edit note")!.click(); });
+    const area = root.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => { area.value = "two"; area.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    // The list read after the save is still out: the view shows v1's body. A project chip writes against v1.
+    await act(async () => { (root.querySelector(".bean-skills-project-chip") as HTMLElement).click(); });
+    await flush();
+    expect(saves[1]).toMatchObject({ slug: "n1", project: "/p/trip", expectedVersion: 1 });
+    expect(stored).toMatchObject({ body: "two", version: 2 }); // the edit survives: no old body written back
+    expect(root.querySelector(".bean-status--error")?.textContent).toContain("changed meanwhile");
+    release?.();
+    await flush();
+  });
+
+  it("a write that went through closes the editor even when the list read after it fails", async () => {
+    let fail = false;
+    stub({
+      ...local, listProjects: [],
+      listNotes: async () => { if (fail) throw ipcError("db locked"); return [note(1, "one")]; },
+      saveNote: async () => { fail = true; return "n1"; },
+    });
+    const { NotesPanel } = await import("../src/renderer/components/notes/NotesPanel.js");
+    const root = await mount(NotesPanel);
+    await act(async () => { (root.querySelector(".bean-notes-idx") as HTMLElement).click(); });
+    await act(async () => { button(root, "Edit note")!.click(); });
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(root.querySelector("textarea")).toBeNull();
+    // The failed read says so with Retry; nothing reads as a failed save.
+    expect(root.querySelector(".bean-status--error")?.textContent).toBe("db locked Retry");
+  });
+});

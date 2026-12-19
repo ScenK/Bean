@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { REMOTE_OPS } from "@bean/host";
+import { argsOk, REMOTE_OPS } from "@bean/host";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { IPC, NO_CORE, isNoCore } from "../src/channels.js";
@@ -20,12 +20,27 @@ describe("service contract (#807)", () => {
       expect(c?.owner === "core" ? c.args.length : -1, name).toBe(op.args.length);
     }
     for (const denied of ["launch", "terminalStart", "chatOpenPath", "revealInFinder", "pickProjectFolder"]) expect(Object.hasOwn(REMOTE_OPS, denied)).toBe(false);
-    // The persona is read over the wire (#1001: the main conversation's name), never written.
-    expect(Object.hasOwn(REMOTE_OPS, "getPersona")).toBe(true);
-    expect(Object.hasOwn(REMOTE_OPS, "savePersona")).toBe(false);
-    // Plans (#1455): controls go over the wire; saving one as a Sprout is local-only, like every sprout write.
+    // Same guards both sides, except saveNoteImage (#1541): bytes locally, canonical base64 over the wire.
+    expect(argsOk(REMOTE_OPS.saveNoteImage!.args, ["aGk="])).toBe(true);
+    expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
+  });
+
+  it("every non-push, non-special core channel is a remote op (#1541: 125); host-bound and shell ones never are", () => {
+    // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
+    const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged", "chatImageProgress",
+      "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
+    const SPECIAL = new Set(["handshake", "dismissTask"]);
+    const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
+    expect(core).toHaveLength(125);
+    expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
+    expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
+    for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
+    // Never config's raw key: getConfig over the wire blanks it.
+    expect(REMOTE_OPS.getConfig!.run({ handlers: { getConfig: () => ({ openaiApiKey: "sk-secret" }) } } as never, -1 as never))
+      .toEqual({ openaiApiKey: "" });
+    // Plans (#1455): controls go over the wire; saving one as a Sprout too since #1539 (mount-checked).
     for (const k of ["planStart", "planControl"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
-    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(false);
+    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(true);
   });
 
   it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
@@ -35,12 +50,35 @@ describe("service contract (#807)", () => {
     }
   });
 
-  it("a remote shell reaches the chat's sprout dispatch (#922) and only the Sprouts list's reads (#983)", () => {
+  it("a remote shell reaches the chat's sprout dispatch (#922), every Sprouts and todo-queue op (#983, #1534, #1535)", () => {
     expect(Object.hasOwn(REMOTE_OPS, "chatSproutRun")).toBe(true);
-    const reads = ["routinesList", "routinesState", "routinesBuilds"];
-    expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op))).toEqual(["chatSproutRun", "chatTodoDispatch", ...reads]);
-    for (const key of Object.keys(IPC).filter((k) => k.startsWith("routines") && !reads.includes(k))) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(false);
-    expect(Object.hasOwn(REMOTE_OPS, "routinesRetryLast")).toBe(false); // retry from the last step is local-only (#1499)
+    // Every routines*/todos* channel (16 + 8) is remote now, with the contract's own guards.
+    const sprouts = Object.keys(IPC).filter((k) => /^(routines|todos)/.test(k));
+    expect(sprouts).toHaveLength(24);
+    for (const key of sprouts) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(true);
+    expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
+      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineDraftSave", "routineStop", ...sprouts].sort());
+    const remoteOk = (k: string, ...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
+    const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
+    expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);
+    expect(remoteOk("routinesRetryLast", "Nightly", 1)).toBe(false);
+    expect(remoteOk("todosReorder", "t1", 3)).toBe(true);
+    expect(remoteOk("todosReorder", "t1", "3")).toBe(false);
+    expect(remoteOk("todosListAll")).toBe(true);
+    expect(remoteOk("todosAdd", "Nightly", { text: "x" })).toBe(false);
+    // The authoring ops (#1535) share the contract's watch/routine/brief guards exactly.
+    const sprout = { name: "n", enabled: true, cron: "0 9 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
+    const brief = { name: "w", trigger: "watch", sourceKind: "command", source: "PRs", steps: [], sinks: {}, missing: [] };
+    const cases: [keyof typeof CHANNEL_CONTRACT, unknown[]][] = [
+      ["routinesSave", [sprout]], ["routinesSave", [{ ...sprout, steps: "x" }]], ["routinesSave", [{ ...sprout, watch: { kind: "feed", command: "ls" } }]],
+      ["routinesPreviewWatch", [{ kind: "feed", url: "https://f" }]], ["routinesPreviewWatch", [{ kind: "feed", command: "ls" }]],
+      ["routinesEnableWatch", ["n", true]], ["routinesEnableWatch", ["n", "yes"]],
+      ["routinesDraftBrief", ["watch PRs"]], ["routinesDraftBrief", ["watch PRs", brief]], ["routinesDraftBrief", ["watch PRs", { name: 1 }]],
+      ["routinesBuild", [brief]], ["routinesBuild", [{ ...brief, sourceKind: "shell" }]], ["routinesBuild", [{ ...brief, trigger: "cron" }]],
+      ["routinesDelete", ["n"]], ["routinesDelete", [1]], ["routinesSinkRecipients", []],
+    ];
+    for (const [k, args] of cases) expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args)}`).toBe(localOk(k, ...args));
+    expect(cases.filter(([k, args]) => localOk(k, ...args)).length).toBe(8);
   });
 
   it("Seeds reach a remote shell (#1235) and the dial only takes its four levels", () => {
@@ -101,6 +139,17 @@ describe("service contract (#807)", () => {
     }
     expect(local(req, "m1")).toBe(true);
     expect(local({ messageId: "p", emoji: "👍" }, "m1")).toBe(false);
+  });
+
+  it("bot Start/Stop (#1538) are core and reach a remote shell with the same guards", () => {
+    for (const k of ["chatopsStart", "chatopsStop"] as const) {
+      const c = CHANNEL_CONTRACT[k];
+      expect(c.owner, k).toBe("core");
+      const local = (...args: unknown[]): boolean => c.owner === "core" && args.length === c.args.length && c.args.every((g, i) => g(args[i]));
+      const remote = (...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
+      for (const args of [["discord"], ["teams"], ["slack"], [1], []]) expect(local(...args), `${k} ${JSON.stringify(args)}`).toBe(remote(...args));
+      expect(local("teams")).toBe(true);
+    }
   });
 
   it("a bubble's translate (#1322) is core and reaches a remote shell with the same guard", () => {

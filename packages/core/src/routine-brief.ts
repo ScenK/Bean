@@ -378,6 +378,11 @@ export function parseBuildResult(text: string, brief: RoutineBrief): BuildResult
   const agentSteps = Array.isArray(r.steps) ? [...r.steps as RoutineStep[]] : brief.steps;
   if (agentSteps !== brief.steps) carryLocks(brief.steps, agentSteps, { strict: true });
   const routine = briefToRoutine(brief, { kind: "command", command: w.command.trim() }, agentSteps);
+  // The agent may rewrite steps, never where they run (#1535): only folders the brief's own steps named.
+  const folder = (s: RoutineStep): string | undefined => (s.kind !== "chat" && s.project ? s.project : undefined);
+  const named = new Set(brief.steps.map(folder));
+  const stray = routine.steps.map(folder).find((p) => p !== undefined && !named.has(p));
+  if (stray !== undefined) throw new Error(`the build agent moved a step to a folder the brief didn't name: ${JSON.stringify(stray)}`);
   const error = describeRoutineError(routine);
   if (error) throw new Error(`the built sprout is invalid: ${error}`);
   const skills = Array.isArray(parsed.skills)

@@ -1,6 +1,18 @@
 import type { Routine } from "@bean/core";
-import { inWatchWindow, nextWindowStart, watchWindowMinutes, watchWindowText } from "@bean/core/watch-window";
+import { inWatchWindow, nextWindowStart, watchWindowMinutes, watchWindowText, type WatchWindow } from "@bean/core/watch-window";
 import type { RoutineStateView } from "@bean/host";
+import { hereSuffix, UNKNOWN_TZ, wallClock, zoneTail, type ScheduleZone } from "./core-zone.js";
+
+/** The window's next opening on the core's clock, with this computer's equivalent when the zones differ —
+ * both read off the same instant, so a start that DST skips (02:30 on spring-forward) shows when polling really resumes. */
+const openingText = (w: WatchWindow, now: Date, zone: ScheduleZone | undefined): string => {
+  const at = nextWindowStart(w, now, zone?.timeZone);
+  return `${wallClock(at, zone?.timeZone).hhmm}${zoneTail(zone)}${zone ? hereSuffix(at, zone) : ""}`;
+};
+
+/** A window judged on this computer's clock because the core didn't say its zone: say so. */
+const unknownWindowNote = (w: WatchWindow | undefined, zone: ScheduleZone | undefined): string =>
+  w && zone?.unknown ? ` · ${UNKNOWN_TZ}` : "";
 
 // Wording for watch routines, shared by the Routines panel (2d) and the Dashboard (2e). Pure so
 // it's unit-tested; the panels only render it.
@@ -62,7 +74,9 @@ export interface WatchStatus { tone: "ok" | "warn" | "bad" | "off"; text: string
 
 /** The panel's status line (takes the "next run" slot). Shows the error from the FIRST failure,
  * with the next retry; turns red once the 3-in-a-row alarm has fired. */
-export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now: Date): WatchStatus {
+/** `zone`: the core's (scheduleZone) — the window is on the core's clock. */
+export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now: Date, zone?: ScheduleZone): WatchStatus {
+  const timeZone = zone?.timeZone;
   const every = `Checks ${everyText(r)}`;
   if (!r.enabled) return { tone: "off", text: needsReview(r, s) ? "Not checking yet — Enable to start" : "Paused — won't check until you enable it" };
   const fails = failureCount(s);
@@ -72,26 +86,27 @@ export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now
   if (fails > 0) {
     const dueAt = s?.lastPoll ? new Date(s.lastPoll).getTime() + everyMinutes(r) * 60_000 : now.getTime();
     // Outside the window the retry waits for it to open.
-    const retryAt = nextWindowStart(r.watch?.window, new Date(Math.max(dueAt, now.getTime()))).getTime();
+    const retryAt = nextWindowStart(r.watch?.window, new Date(Math.max(dueAt, now.getTime())), timeZone).getTime();
     const retryIn = Math.max(0, Math.round((retryAt - now.getTime()) / 60000));
     return {
       tone: "warn",
-      text: `Last check failed · ${agoText(s?.lastPoll, now)} · retrying ${retryIn > 0 ? `in ${durationText(retryIn)}` : "soon"}`,
+      text: `Last check failed · ${agoText(s?.lastPoll, now)} · retrying ${retryIn > 0 ? `in ${durationText(retryIn)}` : "soon"}${unknownWindowNote(r.watch?.window, zone)}`,
       ...(s?.pollError ? { detail: s.pollError } : {}),
     };
   }
   const w = r.watch?.window;
-  if (w && !inWatchWindow(w, now)) {
-    return { tone: "ok", text: `${every} · next check ${w.from} · ${s?.lastPoll ? `last checked ${agoText(s.lastPoll, now)}` : "not checked yet"}` };
+  if (w && !inWatchWindow(w, now, timeZone)) {
+    return { tone: "ok", text: `${every} · next check ${openingText(w, now, zone)} · ${s?.lastPoll ? `last checked ${agoText(s.lastPoll, now)}` : "not checked yet"}` };
   }
-  if (!s?.lastPoll) return { tone: "ok", text: `${every} · not checked yet` };
+  const note = unknownWindowNote(w, zone);
+  if (!s?.lastPoll) return { tone: "ok", text: `${every} · not checked yet${note}` };
   const checked = `last checked ${agoText(s.lastPoll, now)}`;
   if (r.steps.length === 0) {
     const lastFire = s.history[0]?.startedAt;
-    return { tone: "ok", text: `${every} · ${checked} · ${lastFire ? `last new item ${agoText(lastFire, now)}` : "nothing new yet"}` };
+    return { tone: "ok", text: `${every} · ${checked} · ${lastFire ? `last new item ${agoText(lastFire, now)}` : "nothing new yet"}${note}` };
   }
   const queued = (s.queue?.pending ?? 0) + (s.queue?.running ?? 0);
-  return { tone: "ok", text: `${every} · ${checked} · ${queued > 0 ? `${queued} queued` : "nothing new"}` };
+  return { tone: "ok", text: `${every} · ${checked} · ${queued > 0 ? `${queued} queued` : "nothing new"}${note}` };
 }
 
 /** List-row caption: "Watch · 5m · ⚡ todo-driven", "Watch · 15m · 20:00–06:00 · ⚡ todo-driven", "Watch · 15m · notify only", "… · check failing". */
@@ -105,7 +120,8 @@ export function watchRowSub(r: Routine, s: RoutineStateView | undefined): { text
 
 /** Dashboard nextRunText for a watch (2e): what it's waiting for, the queue while it works, and
  * the error only once the 3-failure alarm has fired. */
-export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, now: Date): string {
+export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, now: Date, zone?: ScheduleZone): string {
+  const timeZone = zone?.timeZone;
   if (failureCount(s) >= ALARM_AFTER) {
     return `can't check the ${r.watch?.kind === "feed" ? "feed" : "source"} · failing since ${agoText(s?.lastPoll, now)}`;
   }
@@ -114,6 +130,6 @@ export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, 
     return `running ${runningItems} item${runningItems === 1 ? "" : "s"} now · ${s?.queue?.pending ?? 0} queued`;
   }
   const w = r.watch?.window;
-  if (w && !inWatchWindow(w, now)) return `next check ${w.from} · ${s?.lastPoll ? `checked ${agoText(s.lastPoll, now)}` : "not checked yet"}`;
-  return s?.lastPoll ? `watching for new items · checked ${agoText(s.lastPoll, now)}` : "watching for new items · not checked yet";
+  if (w && !inWatchWindow(w, now, timeZone)) return `next check ${openingText(w, now, zone)} · ${s?.lastPoll ? `checked ${agoText(s.lastPoll, now)}` : "not checked yet"}`;
+  return `${s?.lastPoll ? `watching for new items · checked ${agoText(s.lastPoll, now)}` : "watching for new items · not checked yet"}${unknownWindowNote(w, zone)}`;
 }
