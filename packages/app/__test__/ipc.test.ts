@@ -1,11 +1,12 @@
 import { describe, expect, it, test, vi } from "vitest";
 import {
-  buildThemeHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
+  buildThemeHandlers, buildChatopsHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
   buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, openComponentPayload, notificationOpens,
 } from "../src/ipc.js";
 import type { LaunchSpawnFn } from "@bean/core";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 test("theme handlers read and write through the injected deps", async () => {
   let current: "hearth" | "graphite" = "hearth";
@@ -414,3 +415,23 @@ describe("dashboard targets", () => {
   });
 });
 
+
+describe("chatops handlers (#1538)", () => {
+  it("Start/Stop hand back the host's promise, so a refusal reaches the click", async () => {
+    const chatopsStart = vi.fn(async () => { throw new Error("Bean is updating"); });
+    const chatopsStop = vi.fn(async () => {});
+    const h = buildChatopsHandlers({ chatopsStatus: vi.fn(), chatopsStart, chatopsStop });
+    await expect(h.start("discord")).rejects.toThrow(/updating/);
+    await expect(h.stop("teams")).resolves.toBeUndefined();
+    expect(chatopsStop).toHaveBeenCalledWith("teams");
+  });
+
+  it("registers Start/Stop as invokes, not sends", () => {
+    const ipc = readFileSync(join(__dirname, "../src/ipc.ts"), "utf8");
+    const preload = readFileSync(join(__dirname, "../src/preload.ts"), "utf8");
+    for (const k of ["chatopsStart", "chatopsStop"]) {
+      expect(ipc).toContain(`ipcMain.handle(IPC.${k},`);
+      expect(preload).toContain(`ipcRenderer.invoke(IPC.${k},`);
+    }
+  });
+});

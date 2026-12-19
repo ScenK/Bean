@@ -27,6 +27,7 @@ import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, bu
 import { createChatSessions } from "./chat-sessions.js";
 import { buildChatReact } from "./chat-react.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
+import type { ChatopsBot } from "./chatops-servers.js";
 import { createDelegateTasks, resolvedPathSpawnFn } from "./delegate-tasks.js";
 import { buildChannelProjectHandlers } from "./channel-projects.js";
 import { buildDestinationHandlers, buildSendHandlers } from "./destinations.js";
@@ -845,6 +846,18 @@ export async function createHost(deps: HostDeps) {
     liveProjectOf: liveTasks.projectOf,
     /** Whether each bot runs (#1330: a remote shell's Continue in Discord asks this). */
     chatopsStatus: () => bots.status(),
+    /** Settings' bot Start/Stop (#1538): settle once the enabled set is on disk, so a failed write
+     * reaches the click. Start is refused while a core update is closing the door; Stop never is. */
+    chatopsStart: async (bot: ChatopsBot): Promise<void> => {
+      const refused = refuseStart();
+      if (refused) throw new Error(refused);
+      bots.start(bot);
+      await bots.flush();
+    },
+    chatopsStop: async (bot: ChatopsBot): Promise<void> => {
+      bots.stop(bot);
+      await bots.flush();
+    },
   };
 
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.

@@ -267,8 +267,8 @@ contextBridge.exposeInMainWorld("bean", {
   sendToDestination: (proposalId: string, optionId: string): Promise<SendResult> =>
     ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId),
   routineDraftSave: (id: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id),
-  chatopsStart: (bot: ChatopsBot): void => ipcRenderer.send(IPC.chatopsStart, bot),
-  chatopsStop: (bot: ChatopsBot): void => ipcRenderer.send(IPC.chatopsStop, bot),
+  chatopsStart: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStart, bot),
+  chatopsStop: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStop, bot),
   onChatopsEvent: (cb: (e: ChatopsEvent) => void) =>
     ipcRenderer.on(IPC.chatopsEvent, (_e, ev: ChatopsEvent) => cb(ev)),
 });

@@ -44,6 +44,10 @@ update install doesn't silently leave the bots off. The set tracks **user intent
 - **`stopAll()` must never clear it.** It's the quit-time kill from defense 1; clearing it there
   would mean "quit" reads as "the user turned the bots off".
 - A crash / non-zero exit also leaves the set alone, so a crashed bot comes back next boot.
+- Headless `bean-core` seeds the file from the configured `<bot>.json`s only when it's **absent**
+  (`seedChatopsEnabled`, before `createHost`); after that the file wins, `[]` included, so a remote
+  Stop survives a restart. A malformed file is logged, never re-seeded. Don't go back to starting
+  every configured bot at boot (#1538).
 - A start that fails the "not built" or "not set up" check (no `<bot>.json` in the data directory)
   still enables the bot — see the `enable()` corollary below — and shows the error instead of
   spawning a process that would only exit.

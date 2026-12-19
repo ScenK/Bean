@@ -256,15 +256,15 @@ export function buildThemeHandlers(deps: ThemeHandlerDeps) {
 
 export interface ChatopsHandlerDeps {
   chatopsStatus: () => Record<ChatopsBot, ChatopsState>;
-  chatopsStart: (bot: ChatopsBot) => void;
-  chatopsStop: (bot: ChatopsBot) => void;
+  chatopsStart: (bot: ChatopsBot) => Promise<void>;
+  chatopsStop: (bot: ChatopsBot) => Promise<void>;
 }
 
 export function buildChatopsHandlers(deps: ChatopsHandlerDeps) {
   return {
     status: (): Record<ChatopsBot, ChatopsState> => deps.chatopsStatus(),
-    start: (bot: ChatopsBot): void => deps.chatopsStart(bot),
-    stop: (bot: ChatopsBot): void => deps.chatopsStop(bot),
+    start: (bot: ChatopsBot): Promise<void> => deps.chatopsStart(bot),
+    stop: (bot: ChatopsBot): Promise<void> => deps.chatopsStop(bot),
   };
 }
 
@@ -505,8 +505,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
 
   const chatopsHandlers = buildChatopsHandlers(deps);
   ipcMain.handle(IPC.chatopsStatus, () => chatopsHandlers.status());
-  ipcMain.on(IPC.chatopsStart, (_e, bot: ChatopsBot) => chatopsHandlers.start(bot));
-  ipcMain.on(IPC.chatopsStop, (_e, bot: ChatopsBot) => chatopsHandlers.stop(bot));
+  ipcMain.handle(IPC.chatopsStart, (_e, bot: ChatopsBot) => chatopsHandlers.start(bot));
+  ipcMain.handle(IPC.chatopsStop, (_e, bot: ChatopsBot) => chatopsHandlers.stop(bot));
   const destinations = host.destinations;
   ipcMain.handle(IPC.destinationsList, () => destinations.list());
   ipcMain.handle(IPC.destinationsName, (_e, surface: unknown, conversationId: unknown, alias: unknown) =>

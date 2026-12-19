@@ -422,8 +422,11 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     }
     // No reachability hint over SSH (not a remote op), and no DM toggles anywhere (#1184).
     await expect(settings.locator(".bean-settings-home-dm")).toHaveCount(0);
-    // #1533: a v9 core has no chatopsStart — the bot buttons say so instead of clicking into nothing.
-    await expect(settings.getByRole("button", { name: "Start" }).first()).toBeDisabled();
+    // #1538: a new core runs bot Start — the click is an invoke on the core, and the button comes back once it settles.
+    const start = settings.getByRole("button", { name: "Start" }).first();
+    await start.click();
+    await expect.poll(() => callsOf("chatopsStart")).toEqual([["discord"]]);
+    await expect(start).toBeEnabled();
     // #1537: naming a known conversation runs on the core.
     const general = settings.locator('[data-destination="discord:c1"]');
     await general.getByRole("button", { name: "Name" }).click();

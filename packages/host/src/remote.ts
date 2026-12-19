@@ -263,6 +263,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
   chatopsStatus: op((h) => h.chatopsStatus()),
+  // Settings' bot Start/Stop (#1538): Start refused while the core updates; both settle after the save.
+  chatopsStart: op((h, _c, bot) => h.chatopsStart(bot), botSurface),
+  chatopsStop: op((h, _c, bot) => h.chatopsStop(bot), botSurface),
   destinationsList: op((h) => h.destinations.list()),
   // Settings destinations (#1537): the handlers check the surface (`toKey`), alias uniqueness and the owner-DM ban.
   destinationsName: op((h, _c, surface, conversationId, alias) => h.destinations.name(surface, conversationId, alias), str, str, str),

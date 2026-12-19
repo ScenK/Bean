@@ -189,6 +189,21 @@ describe("Sprouts authoring over a remote attach (#1535)", () => {
   });
 });
 
+describe("chat bot Start/Stop over a remote attach (#1538)", () => {
+  it("passes a bot through to the handler and refuses anything else at the guard", async () => {
+    const chatopsStart = vi.fn(async () => {});
+    const chatopsStop = vi.fn(async () => {});
+    const h = { chatopsStart, chatopsStop } as unknown as HostHandlers;
+    for (const [op, fn] of [["chatopsStart", chatopsStart], ["chatopsStop", chatopsStop]] as const) {
+      const remote = REMOTE_OPS[op]!;
+      for (const bad of [["slack"], [1], []]) expect(remote.args.length === bad.length && remote.args.every((g, i) => g(bad[i])), JSON.stringify(bad)).toBe(false);
+      expect(remote.args.every((g) => g("teams"))).toBe(true);
+      await remote.run({ handlers: h } as RemoteDeps, "c" as never, "teams");
+      expect(fn).toHaveBeenCalledWith("teams");
+    }
+  });
+});
+
 describe("Skills, proposals and Settings destinations over a remote attach (#1537)", () => {
   const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
     const remote = REMOTE_OPS[op]!;

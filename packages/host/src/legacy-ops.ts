@@ -29,6 +29,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   // Skills, proposals and Settings destinations (#1537).
   "saveSkill", "deleteSkill", "skillProposalsList", "skillProposalsApprove", "skillProposalsReject", "skillProposalsUndo",
   "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",
+  // Chat bot Start/Stop (#1538).
+  "chatopsStart", "chatopsStop",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

@@ -75,8 +75,11 @@ export async function startBots(deps: BotsDeps) {
     },
     // Chained, not fire-and-forget: replaying two bots at boot (or a fast toggle) would otherwise put
     // two writes on the same path in flight, where an older subset can land last.
+    // A failed write rejects `save` until flush() hands it to the toggle awaiting it; the next write
+    // chains past the failure, so one bad write never poisons the ones after it.
     onEnabledChange: (bots) => {
-      save = save.then(() => saveChatopsEnabled(enabledFile, bots)).catch(() => {});
+      save = save.catch(() => {}).then(() => saveChatopsEnabled(enabledFile, bots));
+      save.catch((err: unknown) => console.error("bean: couldn't save chatops-enabled.json", err));
     },
   });
   // Spawned servers don't die with the host: without this they survive as launchd orphans holding
@@ -84,9 +87,16 @@ export async function startBots(deps: BotsDeps) {
   deps.onQuit(() => servers.stopAll());
   // Every restart path lands here (quit, dev relaunch, update install), so the bots don't quietly stay off.
   for (const bot of await loadChatopsEnabled(enabledFile)) servers.start(bot);
-  await save; // the replay's own enabled-set writes have landed before the host reports booted
+  /** Waits for the enabled-set writes queued so far; rejects (once) with a failed write's error. */
+  const flush = (): Promise<void> => {
+    const pending = save;
+    save = pending.catch(() => {});
+    return pending;
+  };
+  await flush().catch(() => {}); // the replay's own enabled-set writes have landed before the host reports booted
   return {
     ...servers,
+    flush,
     /** Conversations with a live session running on a bot (the synced-chat sidebar's live dot). */
     liveIds: (bot: ChatopsBot): ReadonlySet<string> => liveConvs[bot],
   };

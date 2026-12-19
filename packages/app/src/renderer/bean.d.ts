@@ -307,8 +307,8 @@ declare global {
       sendToDestination(proposalId: string, optionId: string): Promise<SendResult>;
       /** Saves a propose_routine card's draft, switched on (#982). */
       routineDraftSave(id: string): Promise<RoutineDraftResult>;
-      chatopsStart(bot: ChatopsBot): void;
-      chatopsStop(bot: ChatopsBot): void;
+      chatopsStart(bot: ChatopsBot): Promise<void>;
+      chatopsStop(bot: ChatopsBot): Promise<void>;
       onChatopsEvent(cb: (e: ChatopsEvent) => void): void;
     };
   }

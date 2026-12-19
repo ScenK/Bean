@@ -776,8 +776,8 @@ app.whenReady().then(async () => {
         getCliModels: () => h.cliModels,
         beanDirPath: dir,
         chatopsStatus: h.bots.status,
-        chatopsStart: h.bots.start,
-        chatopsStop: h.bots.stop,
+        chatopsStart: h.handlers.chatopsStart,
+        chatopsStop: h.handlers.chatopsStop,
       });
     } else if (remoteTarget) {
       // A core on another machine (#811): every window's calls and the core's pushes over one ssh child.

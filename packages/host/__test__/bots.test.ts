@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -63,4 +63,24 @@ it("doesn't spawn a bot whose config file is missing, but keeps its switch on so
   expect(b.status().teams).toEqual({ running: false, enabled: true, error: expect.stringContaining(join(dir, "teams.json")) });
   b.stop("teams");
   expect(b.status().teams.enabled).toBe(false);
+});
+
+it("flush() hands a failed enabled-set write to the toggle awaiting it, and the next write still lands (#1538)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-bots-"));
+  const { bots } = boot(dir);
+  const b = await bots;
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  // The temp file's path is a directory: the write-then-rename fails.
+  mkdirSync(`${chatopsEnabledFile(dir)}.tmp`);
+  b.start("discord");
+  await expect(b.flush()).rejects.toThrow();
+  await expect(b.flush()).resolves.toBeUndefined(); // reported once, not poisoned
+  rmSync(`${chatopsEnabledFile(dir)}.tmp`, { recursive: true });
+  b.stop("discord");
+  await b.flush();
+  expect(await loadChatopsEnabled(chatopsEnabledFile(dir))).toEqual([]);
+  b.start("teams");
+  await b.flush();
+  expect(await loadChatopsEnabled(chatopsEnabledFile(dir))).toEqual(["teams"]);
+  errors.mockRestore();
 });

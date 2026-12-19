@@ -126,6 +126,17 @@ describe("service contract (#807)", () => {
     expect(local({ messageId: "p", emoji: "👍" }, "m1")).toBe(false);
   });
 
+  it("bot Start/Stop (#1538) are core and reach a remote shell with the same guards", () => {
+    for (const k of ["chatopsStart", "chatopsStop"] as const) {
+      const c = CHANNEL_CONTRACT[k];
+      expect(c.owner, k).toBe("core");
+      const local = (...args: unknown[]): boolean => c.owner === "core" && args.length === c.args.length && c.args.every((g, i) => g(args[i]));
+      const remote = (...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
+      for (const args of [["discord"], ["teams"], ["slack"], [1], []]) expect(local(...args), `${k} ${JSON.stringify(args)}`).toBe(remote(...args));
+      expect(local("teams")).toBe(true);
+    }
+  });
+
   it("a bubble's translate (#1322) is core and reaches a remote shell with the same guard", () => {
     const c = CHANNEL_CONTRACT.translate;
     expect(c.owner).toBe("core");

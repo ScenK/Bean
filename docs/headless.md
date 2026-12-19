@@ -23,9 +23,10 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
 ## What `bean-core` does
 
 - Runs the host (`@bean/host`, `packages/host/dist/bean-core.js`) under plain Node. No Electron.
-- Starts the Discord bot when `~/.bean/discord.json` exists and the Teams bot when
-  `~/.bean/teams.json` exists. Neither is required. With no bot, it still runs sprouts and
-  reminders.
+- On its first boot, starts the Discord bot when `~/.bean/discord.json` exists and the Teams bot
+  when `~/.bean/teams.json` exists, and records that set in `~/.bean/chatops-enabled.json`. Later
+  boots start what that file lists, so a bot stopped from a shell's Settings stays stopped. Delete
+  the file to re-seed it. Neither bot is required. With no bot, it still runs sprouts and reminders.
 - Holds the scheduler lease in `bean.db`. One data directory runs one scheduler. A second
   `bean-core` (or the desktop app) on the same `~/.bean` stands by and logs
   `bean-core: Sprouts failed: Sprouts and reminders paused: another Bean is scheduling — …`. It
@@ -229,7 +230,8 @@ container on the same volume before first start); `~/.bean` is `/data/.bean` the
    covers delegates only. Boot error when it is missing:
    `bean-core: no config — create …/.bean/config.json with { "openaiApiKey": "sk-..." }.`
 
-3. **Bots (optional).** Each bot starts only when its file exists. Files are read at startup only:
+3. **Bots (optional).** Each bot starts only when its file exists (and, after the first boot, it
+   isn't stopped in `chatops-enabled.json`; a bot added later is started from Settings). Files are read at startup only:
    **restart `bean-core` after changing one** (`docker restart bean`).
    - `~/.bean/discord.json`: bot token, owner, and members.
      `{ "botToken": "...", "ownerId": "<your id>", "ownerName": "<your name>", "memberIds": ["<id>", "<id>"] }`.

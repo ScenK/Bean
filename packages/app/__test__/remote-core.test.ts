@@ -385,6 +385,11 @@ describe("registerRemoteIpc", () => {
     expect(await handles.get(IPC.getModel)!(e)).toBe("gpt");
     await handles.get(IPC.translate)!(e, "hi");
     expect(call).toHaveBeenCalledWith("translate", ["hi"]);
+    // Bot Start/Stop are invokes (#1538): the click awaits the core's answer.
+    await handles.get(IPC.chatopsStart)!(e, "discord");
+    expect(call).toHaveBeenCalledWith("chatopsStart", ["discord"]);
+    await handles.get(IPC.chatopsStop)!(e, "teams");
+    expect(call).toHaveBeenCalledWith("chatopsStop", ["teams"]);
     // A Settings save is a patch over the wire; the windows refetch their CLI catalogs after it.
     await handles.get(IPC.saveConfig)!(e, { model: "m" });
     expect(call).toHaveBeenCalledWith("saveConfig", [{ model: "m" }]);
