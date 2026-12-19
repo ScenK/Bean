@@ -817,12 +817,21 @@ function proposeDesktopLiveSessionTool(projects: Project[]): ToolSpec {
 
 /** propose_plan (#1454): desktop task chats only. Byte-stable per chat — the agents enum is the chat's
  * detected live CLIs and the project enum its registry, like propose_live_session. */
-function proposePlanTool(projects: Project[], liveClis: LiveCli[]): ToolSpec {
+function proposePlanTool(projects: Project[], liveClis: LiveCli[], hasSprouts = false, hasTodoSprouts = false): ToolSpec {
   return {
     name: "propose_plan",
     description:
       "Offer to conduct a multi-step plan over this chat's live coding agents when the user asks for a " +
       "workflow of several hops (e.g. research, implement, run the tests, review and fix, then save a note). " +
+      (hasSprouts
+        ? "Before proposing a new plan, check the existing sprouts in propose_sprout_run: if one already " +
+          "matches or closely fits the request, prefer it — " +
+          (hasTodoSprouts
+            ? "hand it the task with propose_todo (for a sprout marked takes a task) or trigger it with propose_sprout_run"
+            : "trigger it with propose_sprout_run") +
+          ", and fall back to propose_plan only when no existing sprout fits or the user specifically asks to run it as an " +
+          "in-chat plan. "
+        : "") +
       "Steps run one at a time in one project: an agent step sends its instruction to a live agent; a command " +
       "step runs an exact shell command (exit 0 = pass). A gate on a step decides pass/fail: fail stops the " +
       "plan or goes to another step (back = a fix loop of at most maxRounds). Mark a step that pushes, " +
@@ -1139,7 +1148,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ...(sproutCatalog.length > 0 ? [proposeSproutRunTool(sproutCatalog)] : []),
     ...(routineAuthoring ? [proposeRoutineTool(routineAuthoring, actions.some((a) => a.spec.name === "set_sprout_enabled"))] : []),
     ...(sendAvailable ? [PROPOSE_SEND] : []),
-    ...(planOffered ? [proposePlanTool(projects, liveClis)] : []),
+    ...(planOffered ? [proposePlanTool(projects, liveClis, sproutCatalog.length > 0, todoRoutines.length > 0)] : []),
     ...actions.map((a) => a.spec),
   ];
   const actionByName = new Map(actions.map((a) => [a.spec.name, a]));
@@ -1213,6 +1222,25 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
           target: skill.target,
         },
       });
+    }
+
+    // A valid sprout proposal wins over a competing plan in the same round: sprout-first routing
+    // prefers an existing matching sprout before an ad-hoc plan. An invalid sprout call falls
+    // through so a valid competing proposal isn't dropped, and is rejected below if nothing else wins.
+    const todoCall = toolCalls.find((c) => c.name === "propose_todo");
+    if (todoCall) {
+      const args = (todoCall.args ?? {}) as { routine?: unknown; text?: unknown };
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (text && typeof args.routine === "string" && todoRoutines.includes(args.routine)) {
+        return card({ proposedTodo: { routine: args.routine, text } });
+      }
+    }
+    const sproutCall = toolCalls.find((c) => c.name === "propose_sprout_run");
+    if (sproutCall) {
+      const routine = (sproutCall.args as { routine?: unknown } | undefined)?.routine;
+      if (typeof routine === "string" && sproutCatalog.some((e) => e.name === routine)) {
+        return card({ proposedSproutRun: { routine } });
+      }
     }
 
     // A valid plan wins over a competing delegate in the same round (#1508): the model hedged a
@@ -1345,25 +1373,14 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       });
     }
 
-    const todoCall = toolCalls.find((c) => c.name === "propose_todo");
     if (todoCall) {
-      const args = (todoCall.args ?? {}) as { routine?: unknown; text?: unknown };
-      const text = typeof args.text === "string" ? args.text.trim() : "";
-      if (!text || typeof args.routine !== "string" || !todoRoutines.includes(args.routine)) {
-        reject(todoCall, "unknown sprout or empty text.");
-        continue;
-      }
-      return card({ proposedTodo: { routine: args.routine, text } });
+      reject(todoCall, "unknown sprout or empty text.");
+      continue;
     }
 
-    const sproutCall = toolCalls.find((c) => c.name === "propose_sprout_run");
     if (sproutCall) {
-      const routine = (sproutCall.args as { routine?: unknown } | undefined)?.routine;
-      if (typeof routine !== "string" || !sproutCatalog.some((e) => e.name === routine)) {
-        reject(sproutCall, "unknown sprout.");
-        continue;
-      }
-      return card({ proposedSproutRun: { routine } });
+      reject(sproutCall, "unknown sprout.");
+      continue;
     }
 
     const routineCall = toolCalls.find((c) => c.name === "propose_routine");

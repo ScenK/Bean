@@ -133,7 +133,7 @@ describe("plan executor (#1455)", () => {
     await flush();
     await flush();
     expect(t.saveNote).toHaveBeenCalledWith({ title: "Parser run", body: "## What happened\nAll green.", project: P });
-    expect(t.last()).toMatchObject({ state: "done", note: { slug: "note-1", title: "Parser run", version: 1 }, cause: "system", budget: { used: 5, max: 6 } });
+    expect(t.last()).toMatchObject({ state: "done", note: { slug: "note-1", title: "Parser run", version: 1 }, cause: "system" });
     expect(t.last().steps.map((s) => [s.id, s.status, s.rounds])).toEqual([["impl", "passed", 3], ["test", "passed", 3], ["review", "passed", 2]]);
     expect(t.commands.every((c) => c.cwd === P)).toBe(true);
   });

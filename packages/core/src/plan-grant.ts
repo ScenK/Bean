@@ -21,12 +21,8 @@ export interface InteractivePlan {
   projectPath: string;
   steps: PlanStep[];
   noteFinale?: { title: string };
-  /** Total agent (delegate) dispatches, retries included. Absent = DEFAULT_PLAN_DISPATCHES. */
-  maxDispatches?: number;
 }
 
-export const DEFAULT_PLAN_DISPATCHES = 6;
-export const MAX_PLAN_DISPATCHES = 12;
 export const MAX_PLAN_STEPS = 10;
 export const NOTE_FINALE_TITLE_MAX = 120;
 export const PLAN_IDLE_MS = 30 * 60_000;
@@ -59,9 +55,6 @@ export function describePlanError(v: unknown): string | null {
   if (typeof p.projectPath !== "string" || !p.projectPath) return "the plan needs a project";
   if (!Array.isArray(p.steps) || p.steps.length === 0) return "the plan needs at least one step";
   if (p.steps.length > MAX_PLAN_STEPS) return `a plan has at most ${MAX_PLAN_STEPS} steps`;
-  if (p.maxDispatches !== undefined && (!Number.isInteger(p.maxDispatches) || (p.maxDispatches as number) < 1 || (p.maxDispatches as number) > MAX_PLAN_DISPATCHES)) {
-    return `maxDispatches must be a whole number from 1 to ${MAX_PLAN_DISPATCHES}`;
-  }
   if (p.noteFinale !== undefined) {
     const t = (p.noteFinale as { title?: unknown } | null)?.title;
     if (typeof t !== "string" || !t.trim()) return "the note finale needs a title";
@@ -150,25 +143,22 @@ const deepFreeze = <T>(v: T): T => {
 };
 
 const stepOf = (plan: InteractivePlan, id: string | null): PlanStep | undefined => plan.steps.find((s) => s.id === id);
-const maxDispatches = (plan: InteractivePlan): number => plan.maxDispatches ?? DEFAULT_PLAN_DISPATCHES;
 export const isPlanExpired = (g: PlanGrant, now: number): boolean => now - g.lastActivity >= PLAN_IDLE_MS;
 
 export type PlanRefusal =
-  | "ended" | "expired" | "stale" | "state" | "actor" | "step" | "transition" | "budget" | "rounds" | "approved";
+  | "ended" | "expired" | "stale" | "state" | "actor" | "step" | "transition" | "rounds" | "approved";
 export type PlanResult = { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal };
 const no = (reason: PlanRefusal): PlanResult => ({ ok: false, reason });
 
-/** Enter step `id` (or end the plan on null): spends a dispatch on a delegate, stops at a push
- * checkpoint, fails when the dispatch budget is gone. `approved` = this entry is the one a checkpoint
- * approval admits — only `approveCheckpoint` passes it, so every other arrival stops and asks. */
+/** Enter step `id` (or end the plan on null): stops at a push checkpoint and counts delegate
+ * dispatches. Loops are bounded by per-gate `maxRounds` (settled counts never reset). `approved` =
+ * this entry is the one a checkpoint approval admits — only `approveCheckpoint` passes it, so every
+ * other arrival stops and asks. */
 function enter(g: PlanGrant, id: string | null, now: number, approved = false): PlanGrant {
   if (id === null) return freeze({ ...g, state: "done", current: null, lastActivity: now });
   const step = stepOf(g.plan, id)!;
   if (step.checkpoint === "push" && !approved) {
     return freeze({ ...g, state: "checkpoint", current: id, lastActivity: now });
-  }
-  if (step.kind === "delegate" && g.dispatches >= maxDispatches(g.plan)) {
-    return freeze({ ...g, state: "failed", current: id, lastActivity: now, reason: `used all ${maxDispatches(g.plan)} agent turns` });
   }
   return freeze({
     ...g, state: "running", current: id, lastActivity: now,
@@ -309,8 +299,7 @@ export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: n
 
 /** One more round (#1456): the plan paused on a backward gate that ran out of rounds; this loops back to
  * the gate's target once more, by the one who confirmed it, at the generation they saw. The gate's next
- * fail pauses again, so each One more is exactly one extra loop; checkpoints and the dispatch budget
- * apply as on any entry. */
+ * fail pauses again, so each One more is exactly one extra loop; checkpoints apply as on any entry. */
 export function oneMoreRound(g: PlanGrant, req: { actorId: string; generation: number }, now: number): PlanResult {
   const bad = live(g, req.generation, now);
   if (bad) return no(bad);

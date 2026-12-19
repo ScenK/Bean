@@ -27,7 +27,7 @@ const plan: InteractivePlan = {
 const ev = (over: Partial<PlanStateEvent> = {}): PlanStateEvent => ({
   mountId: "m", planId: "p1", generation: 1, state: "running", stepIndex: 0,
   steps: [{ id: "impl", status: "running", rounds: 0 }, { id: "test", status: "pending", rounds: 0 }, { id: "push", status: "pending", rounds: 0 }],
-  active: { kind: "delegate", agent: "claude" }, budget: { used: 1, max: 6 }, cause: "system", ...over,
+  active: { kind: "delegate", agent: "claude" }, cause: "system", ...over,
 });
 const runOf = ({ mountId: _m, planId: _p, command: _c, ...run }: PlanStateEvent): PlanItem["run"] => run;
 const card = (over: Partial<PlanItem> = {}): PlanItem => ({ kind: "plan", id: "c1", plan, state: "pending", ...over });
