@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { Memory, Routine } from "@bean/core";
-import { nextRun } from "@bean/core/cron";
 import { memorySource } from "@bean/core/memory";
 import { Markdown } from "../../shared/Markdown.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
@@ -15,6 +14,7 @@ import {
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 import type { DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
+import { nextRunShort, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
@@ -82,15 +82,16 @@ const stepTitle = (step: DashStep): string => {
   return step.todo ? `Failed on todo: ${step.todo}` : "Failed on a queued todo";
 };
 
-function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined): string {
+/** `zone`: the core's (scheduleZone) — schedules run on its clock (#1536). */
+export function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined, zone: ScheduleZone, now = new Date()): string {
   if (!routine) return "sprout deleted — history kept";
   // An ended sprout reads like a paused one, with how it ended (the core's words, core time).
   if (state?.ended) return `${state.ended.archived ? "archived · " : ""}${state.ended.text}`;
   if (!routine.enabled) return routine.watch ? "paused — won't run again until you enable it" : "on demand — runs only when you start it";
   // A watch has no "next run" — say what it's waiting for instead.
-  if (routine.watch) return watchDashboardText(routine, state, new Date());
+  if (routine.watch) return watchDashboardText(routine, state, now, zone);
   try {
-    return `next run ${clock(nextRun(routine.cron ?? "", new Date()).toISOString())}`;
+    return nextRunShort(routine.cron ?? "", now, zone);
   } catch {
     return "invalid cron — won't be scheduled";
   }
@@ -106,6 +107,7 @@ const STARTED = "Started — running in background";
 export function DashboardPanel() {
   const beanName = usePersonaName();
   const caps = useCapabilities();
+  const zone = scheduleZone(caps);
   // A control only for an op the core runs (#1532): an older remote core has no run ops (#1534).
   const canRetryLast = caps.support("routinesRetryLast") === "yes";
   const canRetryTodo = caps.support("routinesAttempts") === "yes" && caps.support("todosRetry") === "yes";
@@ -781,7 +783,7 @@ export function DashboardPanel() {
             <div class="bean-dash-health-text">
               {plural(health.length, "run")}, {health.filter((h) => h.status === "failed").length} failed
               {health.some((h) => h.status === "needs-attention") ? `, ${health.filter((h) => h.status === "needs-attention").length} need attention` : ""}
-              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined)}
+              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined, zone)}
             </div>
             <button type="button" class="bean-dash-link" onClick={() => void window.bean.openComponent("routines")}>
               Open sprouts →
@@ -836,7 +838,7 @@ export function DashboardPanel() {
             </div>
 
             <div class="bean-dash-footer">
-              <span>{nextRunText(routine, routine ? states[routine.name] : undefined)} — anything here stays until the history rolls over.</span>
+              <span>{nextRunText(routine, routine ? states[routine.name] : undefined, zone)} — anything here stays until the history rolls over.</span>
             </div>
           </>
         )}

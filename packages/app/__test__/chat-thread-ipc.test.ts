@@ -479,6 +479,16 @@ describe("chat thread IPC", () => {
     expect(() => invoke(IPC.chatThreadSearch, other, "q")).toThrow(/chat window/);
     expect(invoke(IPC.chatThreadSearch, chat, "q")).toEqual([]);
   });
+  it("a send / sprout-draft card confirms only in an attached chat of the chat window (#1539: the mount id rides along)", async () => {
+    const { chat, other, invoke, emit } = ipcHarness();
+    emit(IPC.chatAttach, chat, A);
+    expect(() => invoke(IPC.sendToDestination, other, "p1", "0", A)).toThrow(/chat window/);
+    expect(() => invoke(IPC.sendToDestination, chat, "p1", "0", B)).toThrow(/unknown chat session/);
+    expect(() => invoke(IPC.routineDraftSave, chat, "d1")).toThrow(/malformed payload/); // no mount id: refused before the host
+    expect(() => invoke(IPC.routineDraftSave, chat, "d1", B)).toThrow(/unknown chat session/);
+    expect(() => invoke(IPC.routineDraftSave, chat, "d1", A)).toThrow(/aren't available/); // this harness wires no draft store
+  });
+
   it("chatStageImage stages to a private file and rejects a bad mime, an oversize payload and an unattached mount", async () => {
     const { chat, other, invoke, emit } = ipcHarness();
     emit(IPC.chatAttach, chat, A);

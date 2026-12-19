@@ -1,4 +1,4 @@
-import { coreSocketFile, PROACTIVITY_LEVELS } from "@bean/core";
+import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -6,7 +6,8 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, SHELL_FEATURES, type Guard, type Handshake, type ShellFeature,
+  argsOk, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, routineGuard, SHELL_FEATURES, watchGuard,
+  type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { StepAttemptView } from "./routines.js";
@@ -38,7 +39,7 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // beyond `force` (no URL, path or key), the new core must speak this contract, and an "updated"
 // answer is flushed before the core exits.
 //
-// Only the operations in REMOTE_OPS run (default deny): core channels a remote shell needs, never raw
+// Only the operations in REMOTE_OPS run (default deny): every non-push `core` channel since #1541, never raw
 // config / API-key reads, path opens, pty or the Terminal hand-off. Settings (#812) reads the config
 // with the key blanked and saves a patch — the key is write-only from here.
 
@@ -100,7 +101,7 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
 // its test checks every op here is a `core` channel with the same arity).
-const { str, num, bool, obj, arr, opt, oneOf, shape } = g;
+const { str, num, bool, obj, arr, opt, oneOf, shape, nullable } = g;
 const turn = shape({ role: oneOf("user", "assistant", "system"), content: str, id: opt(str) });
 const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
 const chatRequest = shape({
@@ -131,6 +132,33 @@ const configPatch = shape({
   proactivity: opt(oneOf(...PROACTIVITY_LEVELS)),
 });
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
+// Persona, memories and notes (#1541): the same shapes as the IPC contract; the handlers check contents.
+const persona = shape({ name: str, tags: arr(str) });
+const memory = shape({
+  id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
+  sourceId: opt(str), sourceTitle: opt(str),
+});
+const noteDraft = shape({ title: str, body: str, project: opt(str), source: opt(oneOf("chat", "manual")), slug: opt(str), expectedVersion: opt(num) });
+const image = shape({ data: str, mimeType: str });
+
+/** The longest base64 a note image may be: MAX_NOTE_IMAGE_BYTES, padded (13 981 016 chars). */
+export const NOTE_IMAGE_B64_MAX = Math.ceil(MAX_NOTE_IMAGE_BYTES / 3) * 4;
+// A-Z a-z 0-9 + /
+const b64 = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47;
+
+/** saveNoteImage's wire codec (#1541): the IPC channel takes bytes, which JSON can't carry, so a remote shell
+ * sends canonical standard padded base64. One linear pass over the alphabet (no regex over the untrusted
+ * string), then a round-trip that refuses any other spelling of the same bytes; 1..MAX_NOTE_IMAGE_BYTES decoded.
+ * The format (raster magic bytes) is the core's own check, as for a local paste. */
+export function decodeNoteImage(s: string): Buffer {
+  const bad = (): never => { throw new Error("note image must be canonical base64 of at most 10 MB"); };
+  if (s.length === 0 || s.length > NOTE_IMAGE_B64_MAX || s.length % 4 !== 0) bad();
+  const pad = s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0;
+  for (let i = 0; i < s.length - pad; i++) if (!b64(s.charCodeAt(i))) bad();
+  const buf = Buffer.from(s, "base64");
+  if (buf.length === 0 || buf.length > MAX_NOTE_IMAGE_BYTES || buf.toString("base64") !== s) bad();
+  return buf;
+}
 
 /** A remote shell types a project's path (it has no folder picker on this machine): a new or changed
  * path must be an absolute directory here. Paths already saved pass, so a moved repo can't block an
@@ -144,6 +172,47 @@ export async function checkRemoteProjects(h: Pick<HostHandlers, "listProjects">,
     if (!dir) throw new Error(`No folder at "${path}" on the core — use an absolute path on that machine.`);
   }
 }
+
+/** A remote shell types a step's folder too (#1535): each new or changed executable step `project` must be a
+ * registered project or an absolute directory on the core — `checkRemoteProjects`. Empty or omitted = Scratch;
+ * a step keeping its own saved folder (matched by `id`, else position) passes even if that folder is gone. */
+export async function checkRemoteStepProjects(
+  h: Pick<HostHandlers, "listProjects" | "routines">, name: string, steps: readonly unknown[],
+): Promise<void> {
+  // Wire data: anything but a non-empty string project on a delegate/command step is the handler's to refuse.
+  const folder = (s: { kind?: unknown; project?: unknown }): string | undefined =>
+    (s.kind === "delegate" || s.kind === "command") && typeof s.project === "string" && s.project ? s.project : undefined;
+  const prior = (await h.routines.list()).find((r) => r.name === name)?.steps ?? [];
+  const fresh = (steps as { kind?: unknown; project?: unknown; id?: unknown }[]).flatMap((s, i) => {
+    const path = folder(s);
+    const was = (typeof s.id === "string" && s.id ? prior.find((p) => p.id === s.id) : undefined) ?? prior[i];
+    return path && (!was || folder(was) !== path) ? [{ path }] : [];
+  });
+  if (fresh.length > 0) await checkRemoteProjects(h, fresh);
+}
+
+/** A remote build's brief (#1535): its steps — the generated ones the build saves — must be valid and run in
+ * folders on the core; the builder itself refuses a `sourceKind` that isn't feed or command. */
+async function checkRemoteBrief(
+  h: Pick<HostHandlers, "listProjects" | "routines">, brief: { name: string; steps: unknown[]; notifyOnly?: boolean },
+): Promise<void> {
+  if (brief.notifyOnly === true) return; // its steps are dropped (briefToRoutine), hidden leftovers included
+  brief.steps.forEach((s, i) => {
+    const error = describeStepError(s, i);
+    if (error) throw new Error(error);
+  });
+  await checkRemoteStepProjects(h, brief.name, brief.steps);
+}
+
+/** Model-memory keys are skill names and `live:`/`effort:` tags; values are model ids, efforts or a folder. */
+const MODEL_MEMORY_KEY_MAX = 256;
+const MODEL_MEMORY_VALUE_MAX = 4096;
+// The renderer's liveProjectKey(cli): the agent's last folder.
+const LIVE_PROJECT_KEY = "desktop:live:project:";
+const boundedMemoryKey = (key: string): string => {
+  if (!key || key.length > MODEL_MEMORY_KEY_MAX || key === "__proto__") throw new Error("malformed model-memory key");
+  return key;
+};
 
 /** What routinesAttempts may put on the wire (#1534): with the result envelope, well under MAX_FRAME_BYTES. */
 export const ATTEMPTS_BUDGET_BYTES = 12 * 1024 * 1024;
@@ -200,8 +269,12 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatStop: op((h, c, mountId, turnId) => h.chat.stop(c, mountId, turnId), str, str),
   chatIncognito: op((h, c, on, mountId) => h.chat.incognito(c, mountId, on), bool, str),
   // Mount-checked like every chat op: a chat's thread pin and Home's drain are the host's, per mount.
-  // keepNote: a remote shell has no notes to link (no listNotes here), so its save never unlinks one.
-  chatThreadSave: op((h, c, req, mountId) => h.chat.threadSave(c, mountId, req, { keepNote: true }), threadSave, str),
+  // keepNote: an older v9 shell can't look notes up, so its save never unlinks one; a `noteLink` shell (#1541)
+  // links and unlinks like a local window.
+  chatThreadSave: {
+    args: [threadSave, str],
+    run: (d, c, req, mountId) => d.handlers.chat.threadSave(c, mountId, req, { keepNote: !d.attachments.hasFeature(c, "noteLink") }),
+  },
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
@@ -222,16 +295,37 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
-  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home. Saving one as
-  // a Sprout (planGraduate) stays local-only, like every sprout write.
+  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
+  // Mount-owned cards and staging (#1539): each checks the chat is attached to this client, and a card only
+  // confirms in the chat whose turn built it (claimed before any await; dropped with the chat's release).
+  planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
+  sendToDestination: op((h, c, proposalId, optionId, mountId) => h.chat.sendToDestination(c, mountId, proposalId, optionId), str, str, str),
+  routineDraftSave: op((h, c, id, mountId) => h.chat.routineDraftSave(c, mountId, id), str, str),
+  chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
+  // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
+  chatThreadList: op((h, c) => h.chat.history(c).list()),
+  chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
+  chatThreadDelete: op((h, c, id) => h.chat.history(c).delete(id), str),
+  chatThreadStar: op((h, c, id, starred) => h.chat.history(c).star(id, starred), str, bool),
+  chatThreadRename: op((h, c, id, title) => h.chat.history(c).rename(id, title), str, str),
+  chatThreadGroup: op((h, c, ids, name) => h.chat.history(c).group(ids, name), arr(str), nullable(str)),
+  chatThreadGroupRename: op((h, c, from, to) => h.chat.history(c).groupRename(from, to), str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
   chatopsStatus: op((h) => h.chatopsStatus()),
+  // Settings' bot Start/Stop (#1538): Start refused while the core updates; both settle after the save.
+  chatopsStart: op((h, _c, bot) => h.chatopsStart(bot), botSurface),
+  chatopsStop: op((h, _c, bot) => h.chatopsStop(bot), botSurface),
   destinationsList: op((h) => h.destinations.list()),
+  // Settings destinations (#1537): the handlers check the surface (`toKey`), alias uniqueness and the owner-DM ban.
+  destinationsName: op((h, _c, surface, conversationId, alias) => h.destinations.name(surface, conversationId, alias), str, str, str),
+  destinationsClear: op((h, _c, surface, conversationId) => h.destinations.clear(surface, conversationId), str, str),
+  destinationsRetarget: op((h, _c, alias, surface, conversationId) => h.destinations.retarget(alias, surface, conversationId), str, str, str),
+  destinationsNameRaw: op((h, _c, surface, conversationId, alias) => h.destinations.nameRaw(surface, conversationId, alias), str, str, str),
   // Synced chats (#1331): the owner's Discord/Teams sidebar rows — the list for the chat window, the
   // rest mount-checked; the host scopes every id to the current owner's catalog, as for a local window.
   syncedChatList: op((h, c) => h.chat.syncedList(c)),
@@ -239,8 +333,43 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   syncedChatSend: op((h, c, surface, id, text, mountId) => h.chat.syncedSend(c, mountId, surface, id, text), botSurface, str, str, str),
   syncedChatResume: op((h, c, surface, id, mountId) => h.chat.syncedResume(c, mountId, surface, id), botSurface, str, str),
   getModel: op((h) => h.getModel()),
-  // Read-only (#1001): the main conversation and the Home bubble are named after the persona.
+  // A skill's / agent's last model, effort and folder pick (#1539): bounded, and a remembered folder must be on the core.
+  getModelMemory: op((h, _c, key) => h.modelMemory.get(boundedMemoryKey(key)), str),
+  setModelMemory: op(async (h, _c, key, value) => {
+    boundedMemoryKey(key);
+    if (value.length > MODEL_MEMORY_VALUE_MAX) throw new Error("That value is too long.");
+    if (key.startsWith(LIVE_PROJECT_KEY) && value) await checkRemoteProjects(h, [{ path: value }]);
+    return h.modelMemory.set(key, value);
+  }, str, str),
+  // The main conversation and the Home bubble are named after the persona (#1001); the shell re-broadcasts a save (#1541).
   getPersona: op((h) => h.persona.get()),
+  savePersona: op((h, _c, p) => h.persona.save(p), persona),
+  // Persona's memories and Dashboard's Remembered (#1541): the same handlers as the local IPC — insert-only
+  // appends (Undo re-adds a row with its optional fields), per-row edits, the latest batch / dream and their undo.
+  listMemories: op((h) => h.memory.list()),
+  appendMemories: op((h, _c, additions) => h.memory.append(additions), arr(memory)),
+  updateMemory: op((h, _c, id, text) => h.memory.update(id, text), str, str),
+  deleteMemories: op((h, _c, ids) => h.memory.delete(ids), arr(str)),
+  updateMemoryCategory: op((h, _c, id, category) => h.memory.updateCategory(id, category), str, nullable(str)),
+  renameMemoryCategory: op((h, _c, from, to) => h.memory.renameCategory(from, to), str, str),
+  memoryOwnerIds: op((h) => h.memory.ownerIds()),
+  getMemoryBatch: op((h) => h.memory.batch()),
+  undoMemoryBatch: op((h) => h.memory.undoBatch()),
+  getLastDream: op((h) => h.memory.lastDream()),
+  undoLastDream: op((h) => h.memory.undoLastDream()),
+  dreamDetails: op((h) => h.memory.dreamDetails()),
+  // Notes (#1541): slugs, versions (`expectedVersion`) and image limits are the handlers'. A shell sends a note's
+  // images one saveNoteImage at a time and refs in the body, so a multi-image save never nears the frame cap.
+  listNotes: op((h, _c, opts) => h.notes.list(opts), opt(shape({ includeArchived: opt(bool) }))),
+  saveNote: op((h, _c, draft, images) => h.notes.save(draft, images), noteDraft, opt(arr(image))),
+  archiveNote: op((h, _c, slug) => h.notes.archive(slug), str),
+  restoreNote: op((h, _c, slug) => h.notes.restore(slug), str),
+  purgeNote: op((h, _c, slug) => h.notes.purge(slug), str),
+  starNote: op((h, _c, slug, starred) => h.notes.star(slug, starred), str, bool),
+  noteHistory: op((h, _c, slug) => h.notes.history(slug), str),
+  // `bytes` locally, base64 here (decodeNoteImage) — the one op whose guard differs from its channel's.
+  saveNoteImage: op((h, _c, data) => h.notes.saveImage(decodeNoteImage(data)), str),
+  noteImage: op((h, _c, id) => h.notes.image(id), str),
   // A count only (#961): the remote shell's Home bubble and dot.
   homePending: op((h) => h.homePending()),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.
@@ -250,6 +379,14 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   saveConfig: op((h, _c, patch) => h.applyConfig(patch), configPatch),
   detectedClis: op((h) => h.detectedClis()),
   listSkills: op((h) => h.listSkills()),
+  // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
+  // serialized writes and the proposals' stale-hash checks are the handlers', same as the local IPC.
+  saveSkill: op((h, _c, name, body) => h.saveSkill(name, body), str, str),
+  deleteSkill: op((h, _c, name) => h.deleteSkill(name), str),
+  skillProposalsList: op((h) => h.skillProposals.list()),
+  skillProposalsApprove: op((h, _c, id) => h.skillProposals.approve(id), str),
+  skillProposalsReject: op((h, _c, id) => h.skillProposals.reject(id), str),
+  skillProposalsUndo: op((h, _c, id) => h.skillProposals.undo(id), str),
   listProjects: op((h) => h.listProjects()),
   saveProjects: op(async (h, _c, projects) => {
     await checkRemoteProjects(h, projects);
@@ -262,11 +399,33 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   routinesBuilds: op((h) => h.routines.builds()),
   // Sprouts execution and todo queues (#1534). Run now / Retry last step answer on admission (the panels
   // poll routinesState), so a long run never holds a call slot or fails on a reconnect. A run's step
-  // outputs are cut to fit a frame (boundAttempts). Definition writes (save, delete, builder) stay local-only.
+  // outputs are cut to fit a frame (boundAttempts).
   routinesRunNow: op((h, _c, name) => h.routines.runNow(name), str),
   routinesRetryLast: op((h, _c, name, runId) => h.routines.retryLast(name, runId), str, str),
   routineStop: op((h, _c, name) => h.routines.stop(name), str),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
+  // Sprouts authoring, watches and the builder (#1535). A typed step folder is checked on the core
+  // (checkRemoteStepProjects); a watch is validated before it's polled; enable is idempotent (`alreadyEnabled`).
+  routinesSave: op(async (h, _c, routine) => {
+    await checkRemoteStepProjects(h, routine.name, routine.steps);
+    return h.routines.save(routine);
+  }, routineGuard),
+  routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
+  routinesCheckNow: op((h, _c, name) => h.routines.checkNow(name), str),
+  routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
+    const error = describeWatchError(watch);
+    if (error) throw new Error(error);
+    return h.routines.previewWatch(watch);
+  }, watchGuard),
+  routinesEnableWatch: op((h, _c, name, queueExisting) => h.routines.enableWatch(name, queueExisting), str, bool),
+  routinesSinkRecipients: op((h) => h.routines.sinkRecipients()),
+  routinesDraftBrief: op((h, _c, sentence, previous) => h.routines.draftBrief(sentence, previous), str, opt(briefGuard)),
+  routinesBuild: op(async (h, _c, brief) => {
+    await checkRemoteBrief(h, brief);
+    return h.routines.build(brief);
+  }, briefGuard),
+  routinesCancelBuild: op((h, _c, name) => h.routines.cancelBuild(name), str),
+  routinesDismissBuild: op((h, _c, name) => h.routines.dismissBuild(name), str),
   todosList: op((h, _c, routine) => h.todos.list(routine), str),
   todosListAll: op((h) => h.todos.listAll()),
   todosAdd: op((h, _c, routine, text) => h.todos.add(routine, text), str, str),

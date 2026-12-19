@@ -19,25 +19,38 @@ export function describeWatchWindowError(v: unknown): string | null {
   return null;
 }
 
-/** True when `at` (local time) falls in the window; no window = always. */
-export function inWatchWindow(w: WatchWindow | undefined, at: Date): boolean {
+const zoneFmt = new Map<string, Intl.DateTimeFormat>();
+/** Minutes past midnight of `at` in `timeZone` (an IANA name, e.g. a remote core's). */
+function zoneMinutes(at: Date, timeZone: string): number {
+  let f = zoneFmt.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", hour: "numeric", minute: "numeric" });
+    zoneFmt.set(timeZone, f);
+  }
+  const p: Record<string, number> = {};
+  for (const { type, value } of f.formatToParts(at)) if (type !== "literal") p[type] = Number(value);
+  return (p.hour! % 24) * 60 + p.minute!;
+}
+
+/** True when `at` (local time, or `timeZone`'s) falls in the window; no window = always. */
+export function inWatchWindow(w: WatchWindow | undefined, at: Date, timeZone?: string): boolean {
   if (!w) return true;
-  const t = at.getHours() * 60 + at.getMinutes();
+  const t = timeZone === undefined ? at.getHours() * 60 + at.getMinutes() : zoneMinutes(at, timeZone);
   const from = minutes(w.from);
   const to = w.to === undefined ? 1440 : minutes(w.to);
   return from < to ? t >= from && t < to : t >= from || t < to;
 }
 
 /** `at` itself when inside the window, else the window's next opening after `at`. */
-export function nextWindowStart(w: WatchWindow | undefined, at: Date): Date {
-  if (inWatchWindow(w, at)) return at;
+export function nextWindowStart(w: WatchWindow | undefined, at: Date, timeZone?: string): Date {
+  if (inWatchWindow(w, at, timeZone)) return at;
   // Walk forward a minute at a time with the same test the scheduler uses, so DST jumps and
   // repeated hours can't make this disagree with when polling actually resumes.
-  const d = new Date(at);
-  d.setSeconds(0, 0);
+  // Floor in absolute time: a local setSeconds can rewind across a fall-back hour.
+  const d = new Date(at.getTime() - (at.getTime() % 60_000));
   for (let i = 0; i < 2 * 1440; i++) {
     d.setTime(d.getTime() + 60_000);
-    if (inWatchWindow(w, d)) return d;
+    if (inWatchWindow(w, d, timeZone)) return d;
   }
   return d;
 }

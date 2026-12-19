@@ -150,15 +150,16 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     }
     case "note": {
       const { images: _i, ...rest } = it;
-      return it.state === "pending" ? { ...rest, state: "expired" } : rest;
+      return it.state === "pending" ? { ...rest, state: "expired" } : it.state === "saving" ? { ...rest, state: "unknown" } : rest;
     }
     case "todo":
       // Like a sprout card: one with a job id settles on restore; a tap never answered can't say. (A
       // "queued" card without one predates #923's report-back and stays as it was.)
       return it.state === "pending" ? { ...it, state: "expired" }
         : it.state === "sending" || (it.state === "running" && !it.jobId) ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
+    case "skill": // a save in flight when the chat closed may have landed (#1540)
+      return it.state === "pending" ? { ...it, state: "expired" } : it.state === "saving" ? { ...it, state: "unknown" } : it;
     case "proposal":
-    case "skill":
     case "offer":
       return it.state === "pending" ? { ...it, state: "expired" } : it;
     case "plan": {
@@ -170,9 +171,9 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const { active: _a, ...run } = it.run;
       return { ...rest, run: { ...run, state: "interrupted" } };
     }
-    case "send": // main's pending proposal is gone after a reload
+    case "send": // main's pending proposal is gone after a reload; one in flight may have gone through (#1540)
     case "routine":
-      return it.state === "pending" || it.state === "sending" ? { ...it, state: "expired" } : it;
+      return it.state === "pending" ? { ...it, state: "expired" } : it.state === "sending" ? { ...it, state: "unknown" } : it;
     case "sprout":
       // An admitted run keeps its job id and stays running: the restore settles it from main's record
       // (settleRestoredSprouts). Anything else running (a check, a start never answered) can't say.
@@ -264,7 +265,7 @@ export function normalizeForSave(items: readonly ChatItem[]): ChatItem[] {
 /** How far past THREAD_ITEMS_MAX a live transcript grows before it's trimmed back, so a long-running
  * chat (Home never ends) trims now and then, not on every new item. */
 export const THREAD_LIVE_SLACK = 50;
-const UNSETTLED = new Set(["pending", "sending", "starting", "running", "queued", "undoing"]);
+const UNSETTLED = new Set(["pending", "saving", "sending", "starting", "running", "queued", "undoing"]);
 /** Still in motion: a card awaiting a tap or a run's end, a streaming reply, a turn in flight. */
 const unsettled = (it: ChatItem): boolean => it.kind === "working" || (it.kind === "reply" && it.streaming === true)
   || (it.kind === "status" && it.exiting !== undefined) || ("state" in it && UNSETTLED.has(it.state));

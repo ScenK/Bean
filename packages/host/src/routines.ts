@@ -60,7 +60,7 @@ export interface RoutineWatchDeps {
   checkNow: (name: string) => Promise<WatchCheckResult>;
   previewWatch: (watch: RoutineWatch) => Promise<WatchItem[]>;
   /** `expect` = commit only while the definition still equals it and this host holds the lease. */
-  enableWatch: (name: string, queueExisting: boolean, until?: string | null, expect?: Routine) => Promise<{ count: number }>;
+  enableWatch: (name: string, queueExisting: boolean, until?: string | null, expect?: Routine) => Promise<{ count: number; alreadyEnabled?: true }>;
   sinkRecipients: () => Promise<SinkRecipients>;
   draftBrief: (sentence: string, previous?: RoutineBrief) => Promise<BriefDraft>;
   builds: {
@@ -225,7 +225,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
     attempts: (runId: string): StepAttemptView[] => (typeof runId === "string" && runId ? deps.attempts?.(runId) ?? [] : []),
     checkNow: (name: string): Promise<WatchCheckResult> => watch().checkNow(name),
     previewWatch: (w: RoutineWatch): Promise<WatchItem[]> => watch().previewWatch(w),
-    enableWatch: (name: string, queueExisting: boolean): Promise<{ count: number }> => watch().enableWatch(name, queueExisting === true),
+    enableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => watch().enableWatch(name, queueExisting === true),
     sinkRecipients: (): Promise<SinkRecipients> => watch().sinkRecipients(),
     draftBrief: (sentence: string, previous?: RoutineBrief): Promise<BriefDraft> => {
       if (typeof sentence !== "string" || !sentence.trim()) throw new Error("describe the sprout first");

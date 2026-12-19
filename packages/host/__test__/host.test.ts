@@ -383,3 +383,28 @@ test("retryLast answers on admission; the core stays busy until the retried run 
     for (const fn of quit) fn();
   }
 });
+
+// #1538: Settings' bot Start/Stop settle after the enabled set is saved; Start is refused while the
+// core updates, Stop never is (a busy bot can still be switched off).
+test("chatopsStart/Stop persist before settling; the update latch refuses Start only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(),
+    notification: { name: "notification", available: () => false, send: vi.fn() },
+    isChatClient: () => false, onQuit: (fn) => quit.push(fn),
+    bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn(), existsFn: () => false },
+  });
+  const enabled = (): unknown => JSON.parse(readFileSync(join(dir, "chatops-enabled.json"), "utf8")).enabled;
+  try {
+    await host.handlers.chatopsStart("discord");
+    expect(enabled()).toEqual(["discord"]);
+    host.coreUpdate.close();
+    await expect(host.handlers.chatopsStart("teams")).rejects.toThrow(/Bean is updating/);
+    await host.handlers.chatopsStop("discord");
+    expect(enabled()).toEqual([]);
+    host.coreUpdate.open();
+  } finally {
+    for (const fn of quit) fn();
+  }
+});

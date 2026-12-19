@@ -1437,7 +1437,7 @@ describe("propose_routine", () => {
   it("refuses names that could hit .state.json or case-collide, and matches existing names case-insensitively", async () => {
     for (const name of [".state", "Deploy", "my routine", "-x"]) {
       expect((await conv({ latestUserText: "x", deps: call(JSON.stringify({ ...routine, name })), routineAuthoring: authoring })).proposedRoutine?.problem)
-        .toMatch(/lowercase letters, digits, and dashes/);
+        .toMatch(/lowercase letters, digits, and dashes|can't start with "\."/); // ".state": the store's own check (#1535) answers first
     }
     const res = await conv({ latestUserText: "x", deps: call(JSON.stringify({ ...routine, name: "deploy" })), routineAuthoring: { ...authoring, existing: ["Deploy"] } });
     expect(res.proposedRoutine?.updating).toBe(true);

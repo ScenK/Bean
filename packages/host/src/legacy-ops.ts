@@ -23,6 +23,22 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   // Sprouts execution and todo queues (#1534).
   "routinesRunNow", "routinesRetryLast", "routineStop", "routinesAttempts", "todosList", "todosListAll", "todosAdd",
   "todosEdit", "todosDelete", "todosReorder", "todosClearFinished", "todosRetry",
+  // Sprouts authoring, watches and the builder (#1535).
+  "routinesSave", "routinesDelete", "routinesCheckNow", "routinesPreviewWatch", "routinesEnableWatch", "routinesSinkRecipients",
+  "routinesDraftBrief", "routinesBuild", "routinesCancelBuild", "routinesDismissBuild",
+  // Skills, proposals and Settings destinations (#1537).
+  "saveSkill", "deleteSkill", "skillProposalsList", "skillProposalsApprove", "skillProposalsReject", "skillProposalsUndo",
+  "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",
+  // Chat bot Start/Stop (#1538).
+  "chatopsStart", "chatopsStop",
+  // Chat history sidebar, model preferences, mount-owned cards and image staging (#1539).
+  "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup",
+  "chatThreadGroupRename", "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "getModelMemory",
+  "setModelMemory",
+  // Persona, memories and notes (#1541).
+  "savePersona", "listMemories", "appendMemories", "updateMemory", "deleteMemories", "updateMemoryCategory",
+  "renameMemoryCategory", "memoryOwnerIds", "getMemoryBatch", "undoMemoryBatch", "getLastDream", "undoLastDream", "dreamDetails",
+  "listNotes", "saveNote", "archiveNote", "restoreNote", "purgeNote", "starNote", "noteHistory", "saveNoteImage", "noteImage",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

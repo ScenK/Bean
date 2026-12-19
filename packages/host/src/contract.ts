@@ -132,6 +132,23 @@ export const guard = {
   shape: (fields: Record<string, Guard>): Guard => (v) => obj(v) && Object.entries(fields).every(([k, g]) => g(v[k])),
 };
 
+// Sprout definitions (#1535): one set of guards for the IPC contract and REMOTE_OPS, so they can't drift.
+const { str, num, bool, arr, opt, oneOf, either, shape } = guard;
+const anObj = guard.obj;
+export const watchGuard: Guard = either(
+  shape({ kind: oneOf("feed"), url: str, everyMinutes: opt(num), window: opt(anObj) }),
+  shape({ kind: oneOf("command"), command: str, everyMinutes: opt(num), window: opt(anObj) }),
+);
+export const routineGuard: Guard = shape({
+  name: str, description: opt(str), enabled: bool, cron: opt(str), watch: opt(watchGuard), todoDriven: opt(bool),
+  maxParallel: opt(num), webSearch: opt(bool), projects: opt(arr(str)), steps: arr(anObj), sinks: anObj,
+});
+export const briefGuard: Guard = shape({
+  name: str, description: opt(str), trigger: oneOf("schedule", "watch"), cron: opt(str), source: opt(str),
+  sourceKind: opt(oneOf("feed", "command")), everyMinutes: opt(num), notifyOnly: opt(bool), steps: arr(anObj), sinks: anObj,
+  missing: arr(anObj), builder: opt(anObj),
+});
+
 /** `chat`'s optional `coRecipients` (#1508): distinct allowlisted live CLIs, at most 4. Additive — an
  * older peer's `shape()` passes the unlisted field through, so no `CONTRACT_VERSION` bump. */
 export const coRecipientsGuard: Guard = (v) =>

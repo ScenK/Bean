@@ -1,6 +1,8 @@
 import { useState } from "preact/hooks";
-import { cardHead, cardStatus } from "./CardBubble.js";
+import { blockedLine, cardHead, cardStatus, mayHaveGoneThrough } from "./CardBubble.js";
 import type { ProposedNote } from "@bean/core";
+
+const STATUS = { saving: "Saving", saved: "Saved", unknown: "Outcome unknown", dismissed: "Dismissed", expired: "Expired" } as const;
 
 /** Draft-note confirm card: like ProposalCard, everything is editable until confirmed.
  * note.slug present = an update in place (the chat's linked note, or one Bean read this turn —
@@ -11,22 +13,25 @@ export function NoteCard({
   state,
   linkedVersion,
   images,
+  blocked,
   onSave,
   onDismiss,
 }: {
   note: ProposedNote;
-  state: "pending" | "saved" | "dismissed" | "expired";
+  state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired";
   /** Current version of the linked note, when updating in place. */
   linkedVersion?: number;
   /** The chat's latest attached images (data URLs), saved into the note when checked. */
   images?: string[];
+  /** Why Save is off: this core can't save notes (`saveNote` unsupported). */
+  blocked?: string;
   onSave: (edited: ProposedNote, asNew: boolean, images?: string[]) => void;
   onDismiss: () => void;
 }) {
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body);
   const [withImages, setWithImages] = useState(true);
-  const done = state !== "pending";
+  const done = state !== "pending"; // "saving" too: one tap per card
   const carried = images?.length && withImages ? images : undefined;
   const updating = note.slug !== undefined;
   const version = note.baseVersion ?? linkedVersion;
@@ -37,8 +42,9 @@ export function NoteCard({
       {cardHead(
         updating ? "Update note" : "Draft note",
         note.project ? `project · ${note.project}` : "general",
-        done ? cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Dismissed" : "Expired", state === "saved" ? "done" : "idle") : null,
+        done ? cardStatus(STATUS[state], state === "saved" ? "done" : state === "saving" ? "running" : "idle") : null,
       )}
+      {state === "unknown" ? mayHaveGoneThrough("Notes") : null}
       {/* The overwrite target: its own wrapping line, never cut off in the header. */}
       {updating ? (
         <div class="bean-delegate-task" aria-label="Updates">
@@ -69,13 +75,14 @@ export function NoteCard({
           {" "}{images.length} image(s) attached
         </label>
       ) : null}
+      {done ? null : blockedLine(blocked)}
       {done ? null : (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" onClick={() => onSave({ ...note, title, body }, false, carried)}>
+          <button type="button" class="bean-btn" disabled={blocked !== undefined} onClick={() => onSave({ ...note, title, body }, false, carried)}>
             {updating ? "Update note" : "Save note"}
           </button>
           {updating ? (
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => onSave({ ...note, title, body }, true, carried)}>
+            <button type="button" class="bean-btn bean-btn--ghost" disabled={blocked !== undefined} onClick={() => onSave({ ...note, title, body }, true, carried)}>
               Save as new note
             </button>
           ) : null}

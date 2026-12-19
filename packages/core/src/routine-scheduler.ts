@@ -852,10 +852,16 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
      * a failed check leaves it as it was. `expect` (a conversational extension, #1236) = the definition
      * the caller decided on: the commit refuses if it changed meanwhile (a pause, a `done` ending, an
      * expiry) or this host no longer holds the scheduler lease. */
-    async enableWatch(name: string, queueExisting: boolean, until?: string | null, expect?: Routine): Promise<{ count: number }> {
+    async enableWatch(name: string, queueExisting: boolean, until?: string | null, expect?: Routine): Promise<{ count: number; alreadyEnabled?: true }> {
       const found = await find(name);
       if (!found?.watch) throw new Error(`no watch sprout named "${name}"`);
       const watch = found.watch;
+      // A plain Enable retried after its answer was lost (a dropped SSH link, #1535) is a no-op: the first
+      // one already queued and seeded. A restore or an extension (`until`/`expect`) is never short-circuited.
+      const plain = until === undefined && expect === undefined;
+      const done = (r: Routine | undefined): boolean =>
+        plain && !!r?.enabled && !!r.watch && !!deps.watchSeen?.isSeeded(name, watchSourceKey(r.watch));
+      if (done(found)) return { count: 0, alreadyEnabled: true };
       if (typeof until === "string" && untilTime(until) === undefined) throw new Error("until must be a date (YYYY-MM-DD) or an ISO date-time");
       const end = until === undefined ? found.until : until ?? undefined;
       if (hasEnded({ until: end }, now())) throw new Error(`its end date has passed — pick a later one to turn "${name}" back on`);
@@ -866,8 +872,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       try {
         const at = now().toISOString();
         const items = [...new Map((await deps.pollWatch(watch)).map((i) => [i.id, i])).values()];
-        return await withSprout(name, async () => {
+        return await withSprout(name, async (): Promise<{ count: number; alreadyEnabled?: true }> => {
           const cur = await find(name);
+          // A concurrent Enable committed while this one polled.
+          if (cur?.watch && watchSourceKey(cur.watch) === watchSourceKey(watch) && done(cur)) return { count: 0, alreadyEnabled: true };
           if (!cur?.watch || watchSourceKey(cur.watch) !== watchSourceKey(watch)
             || (expect && JSON.stringify(cur) !== JSON.stringify(expect))) throw new Error(`"${name}" changed while I was checking — try again`);
           if (expect && !mayFire()) throw new Error("this Bean isn't running sprouts right now — try again");
