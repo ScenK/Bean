@@ -365,15 +365,19 @@ test("chat handler offers propose_send only with proposeSend and turns the call 
       ? { content: "", toolCalls: [{ name: "propose_send", args: { destination: "ops", text: "hi" } }] }
       : { content: "ok", toolCalls: [] };
   };
-  await buildChatHandler({ ...base, converse } as ChatHandlerDeps)({ history: [], message: "post hi in ops" });
+  await buildChatHandler({ ...base, converse } as ChatHandlerDeps)({ history: [], message: "post hi in ops" }, 1, "m1");
   expect(offered[0]).not.toContain("propose_send");
   const seen: string[] = [];
-  const out = await buildChatHandler({
+  const withSend = buildChatHandler({
     ...base, converse,
-    proposeSend: (destination, body) => { seen.push(destination, body); return { id: "p1", destination, body, options: [] }; },
-  } as ChatHandlerDeps)({ history: [], message: "post hi in ops" });
-  expect(offered[1]).toContain("propose_send");
-  expect(seen).toEqual(["ops", "hi"]);
+    proposeSend: (destination, body, owner) => { seen.push(destination, body, owner); return { id: "p1", destination, body, options: [] }; },
+  } as ChatHandlerDeps);
+  // No chat to confirm in (#1539): no card.
+  await withSend({ history: [], message: "post hi in ops" });
+  expect(offered[1]).not.toContain("propose_send");
+  const out = await withSend({ history: [], message: "post hi in ops" }, 1, "m1");
+  expect(offered[2]).toContain("propose_send");
+  expect(seen).toEqual(["ops", "hi", "m1"]);
   expect(out.sendCard).toEqual({ id: "p1", destination: "ops", body: "hi", options: [] });
   expect(out.proposedSend).toBeUndefined();
 });
@@ -397,18 +401,19 @@ test("chat handler offers propose_routine only to a client that can save it, and
       ? { content: "", toolCalls: [{ name: "propose_routine", args: { json: JSON.stringify(draft) } }] }
       : { content: "ok", toolCalls: [] };
   };
-  const seen: { names?: string[]; proposed?: unknown } = {};
+  const seen: { names?: string[]; proposed?: unknown; owner?: string } = {};
   const ops = {
     authoring: (rs: Routine[]) => { seen.names = rs.map((r) => r.name); return { transport: "desktop" as const, existing: ["old"], recipients: [] }; },
-    propose: async (p: unknown) => { seen.proposed = p; return { id: "d1", name: "album", commitment: false, how: [], tellYou: [] }; },
+    propose: async (p: unknown, owner: string) => { seen.proposed = p; seen.owner = owner; return { id: "d1", name: "album", commitment: false, how: [], tellYou: [] }; },
   };
   const handler = buildChatHandler({ ...base, converse, routineDrafts: (c) => (c === 1 ? ops : undefined) } as ChatHandlerDeps);
-  await handler({ history: [], message: "watch it" }, 2);
+  await handler({ history: [], message: "watch it" }, 2, "m1");
   expect(offered[0]).not.toContain("propose_routine");
-  const out = await handler({ history: [], message: "watch it" }, 1);
+  const out = await handler({ history: [], message: "watch it" }, 1, "m1");
   expect(offered[1]).toContain("propose_routine");
   expect(seen.names).toEqual(["old"]); // archived names still reach the tool
   expect(seen.proposed).toEqual({ routine: draft, updating: false });
+  expect(seen.owner).toBe("m1"); // the card belongs to the chat that asked (#1539)
   expect(out.routineDraft).toMatchObject({ id: "d1" });
   expect(out.proposedRoutine).toBeUndefined();
 });

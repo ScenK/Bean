@@ -101,7 +101,7 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
 // its test checks every op here is a `core` channel with the same arity).
-const { str, num, bool, obj, arr, opt, oneOf, shape } = g;
+const { str, num, bool, obj, arr, opt, oneOf, shape, nullable } = g;
 const turn = shape({ role: oneOf("user", "assistant", "system"), content: str, id: opt(str) });
 const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
 const chatRequest = shape({
@@ -176,6 +176,16 @@ async function checkRemoteBrief(
   });
   await checkRemoteStepProjects(h, brief.name, brief.steps);
 }
+
+/** Model-memory keys are skill names and `live:`/`effort:` tags; values are model ids, efforts or a folder. */
+const MODEL_MEMORY_KEY_MAX = 256;
+const MODEL_MEMORY_VALUE_MAX = 4096;
+// The renderer's liveProjectKey(cli): the agent's last folder.
+const LIVE_PROJECT_KEY = "desktop:live:project:";
+const boundedMemoryKey = (key: string): string => {
+  if (!key || key.length > MODEL_MEMORY_KEY_MAX || key === "__proto__") throw new Error("malformed model-memory key");
+  return key;
+};
 
 /** What routinesAttempts may put on the wire (#1534): with the result envelope, well under MAX_FRAME_BYTES. */
 export const ATTEMPTS_BUDGET_BYTES = 12 * 1024 * 1024;
@@ -254,11 +264,24 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
-  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home. Saving one as
-  // a Sprout (planGraduate) stays local-only.
+  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
+  // Mount-owned cards and staging (#1539): each checks the chat is attached to this client, and a card only
+  // confirms in the chat whose turn built it (claimed before any await; dropped with the chat's release).
+  planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
+  sendToDestination: op((h, c, proposalId, optionId, mountId) => h.chat.sendToDestination(c, mountId, proposalId, optionId), str, str, str),
+  routineDraftSave: op((h, c, id, mountId) => h.chat.routineDraftSave(c, mountId, id), str, str),
+  chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
+  // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
+  chatThreadList: op((h, c) => h.chat.history(c).list()),
+  chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
+  chatThreadDelete: op((h, c, id) => h.chat.history(c).delete(id), str),
+  chatThreadStar: op((h, c, id, starred) => h.chat.history(c).star(id, starred), str, bool),
+  chatThreadRename: op((h, c, id, title) => h.chat.history(c).rename(id, title), str, str),
+  chatThreadGroup: op((h, c, ids, name) => h.chat.history(c).group(ids, name), arr(str), nullable(str)),
+  chatThreadGroupRename: op((h, c, from, to) => h.chat.history(c).groupRename(from, to), str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
@@ -279,6 +302,14 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   syncedChatSend: op((h, c, surface, id, text, mountId) => h.chat.syncedSend(c, mountId, surface, id, text), botSurface, str, str, str),
   syncedChatResume: op((h, c, surface, id, mountId) => h.chat.syncedResume(c, mountId, surface, id), botSurface, str, str),
   getModel: op((h) => h.getModel()),
+  // A skill's / agent's last model, effort and folder pick (#1539): bounded, and a remembered folder must be on the core.
+  getModelMemory: op((h, _c, key) => h.modelMemory.get(boundedMemoryKey(key)), str),
+  setModelMemory: op(async (h, _c, key, value) => {
+    boundedMemoryKey(key);
+    if (value.length > MODEL_MEMORY_VALUE_MAX) throw new Error("That value is too long.");
+    if (key.startsWith(LIVE_PROJECT_KEY) && value) await checkRemoteProjects(h, [{ path: value }]);
+    return h.modelMemory.set(key, value);
+  }, str, str),
   // Read-only (#1001): the main conversation and the Home bubble are named after the persona.
   getPersona: op((h) => h.persona.get()),
   // A count only (#961): the remote shell's Home bubble and dot.

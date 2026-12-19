@@ -60,13 +60,14 @@ export interface ChatHandlerDeps {
   };
   /** A routine's pending todos: a todo card's "N ahead in queue" (#923). */
   todoAhead?: (routine: string) => number;
-  /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap. */
-  proposeSend?: (destination: string, body: string) => SendCard;
+  /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap
+   * of the chat (mount key) that asked. */
+  proposeSend?: (destination: string, body: string, owner: string) => SendCard;
   /** Enables propose_routine (#982) for a chat whose client can save it (else undefined): the
    * tool's names (`authoring`, from every sprout) and the card that keeps the draft for its Save. */
   routineDrafts?: (clientId: ClientId) => {
     authoring: (routines: Routine[]) => RoutineAuthoring;
-    propose: (proposal: ProposedRoutine) => Promise<RoutineDraftCard>;
+    propose: (proposal: ProposedRoutine, owner: string) => Promise<RoutineDraftCard>;
   } | undefined;
   /** Enables the generate_image action tool. getModel (not a value): imageModel may live
    * behind runtime config someday; onStart drives the 🎨 working indicator of the chat (mount) that asked. */
@@ -180,7 +181,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     ]);
     // Archived sprouts (#980) are out of the run catalog and the todo picker (a draft may still reuse a name).
     const routines = allRoutines.filter((r) => !isArchived(r, new Date()));
-    const drafts = clientId === undefined ? undefined : deps.routineDrafts?.(clientId);
+    // Both cards are confirmed in the chat (mount) that asked: no chat, no card.
+    const drafts = clientId === undefined || mountId === undefined ? undefined : deps.routineDrafts?.(clientId);
     const enabled = skills.filter((s) => s.enabled !== false);
     const todoRoutines = routines.filter((r) => r.todoDriven).map((r) => r.name);
     // Per-request (not shared) so `paths` collects only this turn's generated files.
@@ -320,7 +322,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       todoRoutines,
       sproutCatalog: deps.sproutFacts ? routines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],
       webSearch: deps.webSearch?.() ?? false,
-      sendAvailable: deps.proposeSend !== undefined,
+      sendAvailable: deps.proposeSend !== undefined && mountId !== undefined,
       ...(drafts ? { routineAuthoring: drafts.authoring(allRoutines) } : {}),
       ...(active ? { activeSession: {
         ...active, projectName: projects.find((p) => p.path === active.projectPath)?.name ?? (basename(active.projectPath) || "scratch"),
@@ -330,12 +332,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     });
     if (newSummary) result.summary = newSummary;
     if (gapMarker) result.gapMarker = gapMarker;
-    if (result.proposedSend && deps.proposeSend) {
-      result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text);
+    if (result.proposedSend && deps.proposeSend && mountId !== undefined) {
+      result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, mountId);
       delete result.proposedSend;
     }
-    if (result.proposedRoutine && drafts) {
-      result.routineDraft = await drafts.propose(result.proposedRoutine);
+    if (result.proposedRoutine && drafts && mountId !== undefined) {
+      result.routineDraft = await drafts.propose(result.proposedRoutine, mountId);
       delete result.proposedRoutine;
     }
     if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()));

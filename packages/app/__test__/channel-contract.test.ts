@@ -23,9 +23,9 @@ describe("service contract (#807)", () => {
     // The persona is read over the wire (#1001: the main conversation's name), never written.
     expect(Object.hasOwn(REMOTE_OPS, "getPersona")).toBe(true);
     expect(Object.hasOwn(REMOTE_OPS, "savePersona")).toBe(false);
-    // Plans (#1455): controls go over the wire; saving one as a Sprout is local-only, like every sprout write.
+    // Plans (#1455): controls go over the wire; saving one as a Sprout too since #1539 (mount-checked).
     for (const k of ["planStart", "planControl"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
-    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(false);
+    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(true);
   });
 
   it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
@@ -42,7 +42,7 @@ describe("service contract (#807)", () => {
     expect(sprouts).toHaveLength(24);
     for (const key of sprouts) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(true);
     expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
-      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineStop", ...sprouts].sort());
+      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineDraftSave", "routineStop", ...sprouts].sort());
     const remoteOk = (k: string, ...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
     const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
     expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);

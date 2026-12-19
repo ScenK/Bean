@@ -31,6 +31,10 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",
   // Chat bot Start/Stop (#1538).
   "chatopsStart", "chatopsStop",
+  // Chat history sidebar, model preferences, mount-owned cards and image staging (#1539).
+  "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup",
+  "chatThreadGroupRename", "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "getModelMemory",
+  "setModelMemory",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

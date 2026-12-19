@@ -3,7 +3,8 @@ import {
   matchGrant, memoryLoopback, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
   type ChatRequest, type ChatTurn, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
-import { mkdtemp } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThreadHandlers, type SproutEvent, type SproutOutcome, type SproutStarted } from "./chat.js";
@@ -12,7 +13,9 @@ import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
 import type { buildDeskContinueHandler, DeskContinueReply } from "./desk-continue.js";
 import type { buildSyncedChatHandlers } from "./synced-chats.js";
+import type { buildSendHandlers } from "./destinations.js";
 import type { createLiveTasks, LiveOwner } from "./live-tasks.js";
+import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -64,6 +67,9 @@ export interface ChatSessionsDeps {
   synced?: ReturnType<typeof buildSyncedChatHandlers>;
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
   plans?: PlanTasks;
+  /** propose_send's and propose_routine's cards (#688, #982): each owned by the chat that asked. Absent = refused. */
+  sends?: Pick<ReturnType<typeof buildSendHandlers>, "send" | "release">;
+  routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "save" | "release">;
 }
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
@@ -221,6 +227,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.delegateTasks.cancelMount(id);
     deps.liveTasks.stopMount(id);
     deps.plans?.release(id);
+    deps.sends?.release(id);
+    deps.routineDrafts?.release(id);
+    dropStaged(id);
     deps.onRelease?.(id);
   };
   // The user acted in this chat themselves: a running plan pauses (#1455).
@@ -230,8 +239,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     return k === undefined ? undefined : { clientId: client, mountId: k };
   };
   // Agent-mode images: a paste or browser drag has no file on disk, so it's written to a private
-  // temp dir (one per run) and the agent reads it by path. stageImages checks mime + size.
+  // temp dir (one per run, a subdir per chat — mount ids are UUIDs) and the agent reads it by path.
+  // stageImages checks mime + size. A chat's subdir goes with its release; the whole dir at quit.
   let stageDir: Promise<string> | undefined;
+  let stageRoot: string | undefined;
+  const dropStaged = (k: string): void => {
+    if (stageRoot) void rm(join(stageRoot, k), { recursive: true, force: true }).catch(() => {});
+  };
 
   const synced = (): NonNullable<ChatSessionsDeps["synced"]> => {
     if (!deps.synced) throw new Error("Synced chats aren't available.");
@@ -361,11 +375,40 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (turn && typeof turnId === "string" && turn.turnId === turnId) turn.ctl.abort();
     },
     stageImage: async (client: ClientId, mountId: unknown, data: unknown, mime: unknown): Promise<string | undefined> => {
-      key(client, mountId);
+      const k = key(client, mountId);
       if (typeof data !== "string" || typeof mime !== "string") throw new Error("malformed image");
-      stageDir ??= mkdtemp(join(tmpdir(), "bean-images-")).catch((err: unknown) => { stageDir = undefined; throw err; });
-      const [path] = await stageImages([{ data, mimeType: mime }], await stageDir);
-      return path;
+      stageDir ??= mkdtemp(join(tmpdir(), "bean-images-")).then((d) => (stageRoot = d), (err: unknown) => { stageDir = undefined; throw err; });
+      const dir = join(await stageDir, k);
+      const staged = stageImages([{ data, mimeType: mime }], dir).then(([path]) => path);
+      await staged.catch(() => {});
+      // Released while it was written: the release's cleanup may have run first (or raced the write) —
+      // drop the late file, and say why rather than the write's own error.
+      if (mounts.holder(k) !== client) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+        throw new Error("unknown chat session");
+      }
+      return staged;
+    },
+    /** The shell quits: every staged image goes (synchronous, like the host's other quit teardowns). */
+    dropAllStaged: (): void => {
+      if (stageRoot) rmSync(stageRoot, { recursive: true, force: true });
+    },
+    /** A send card's Send (#688): only the chat whose turn built it. */
+    sendToDestination: (client: ClientId, mountId: unknown, proposalId: unknown, optionId: unknown) => {
+      const k = key(client, mountId);
+      if (!deps.sends) throw new Error("Sends aren't available.");
+      return deps.sends.send(proposalId, optionId, k, () => mounts.holder(k) === client);
+    },
+    /** A sprout draft card's Save (#982): only the chat whose turn built it. */
+    routineDraftSave: (client: ClientId, mountId: unknown, id: unknown) => {
+      const k = key(client, mountId);
+      if (!deps.routineDrafts) throw new Error("Sprout drafts aren't available.");
+      return deps.routineDrafts.save(id, k, () => mounts.holder(k) === client);
+    },
+    /** The chat window's history sidebar (list, search, star, rename, group, delete): no mount, chat window only. */
+    history: (client: ClientId): ChatSessionsDeps["threads"] => {
+      if (!deps.isChatClient(client)) throw new Error("Chat history is for the chat window.");
+      return deps.threads;
     },
     incognito: (client: ClientId, mountId: unknown, on: unknown): void => {
       const k = tryKey(client, mountId);
@@ -561,7 +604,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) return Promise.resolve({ error: refused });
       return deps.plans.control(k, planId, action, generation, stepId);
     },
-    /** Save a finished plan as a Sprout — local windows only (not a remote op). */
+    /** Save a finished plan as a Sprout (mount-checked; remote since #1539). */
     planGraduate: (client: ClientId, mountId: unknown, grantId: unknown, name: unknown): Promise<PlanAnswer> => {
       const k = key(client, mountId);
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });

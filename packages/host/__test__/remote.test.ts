@@ -204,6 +204,63 @@ describe("chat bot Start/Stop over a remote attach (#1538)", () => {
   });
 });
 
+describe("chat history, model preferences, mount-owned cards and staging over a remote attach (#1539)", () => {
+  const ok = (op: string, ...args: unknown[]): boolean =>
+    REMOTE_OPS[op]!.args.length === args.length && REMOTE_OPS[op]!.args.every((g, i) => g(args[i]));
+  const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
+    if (!ok(op, ...args)) throw new Error(`Malformed arguments for ${op}.`);
+    return REMOTE_OPS[op]!.run({ handlers: h } as RemoteDeps, -1 as never, ...args);
+  };
+
+  it("routes the mount-owned ops to the chat sessions with this client and the mount id last on the wire", async () => {
+    const chat = { sendToDestination: vi.fn(), routineDraftSave: vi.fn(), planGraduate: vi.fn(), stageImage: vi.fn() };
+    const h = { chat } as unknown as HostHandlers;
+    await run(h, "sendToDestination", "p1", "0", "m1");
+    await run(h, "routineDraftSave", "d1", "m1");
+    await run(h, "planGraduate", "plan", "Nightly", "m1");
+    await run(h, "chatStageImage", "aGk=", "image/png", "m1");
+    expect(chat.sendToDestination).toHaveBeenCalledWith(-1, "m1", "p1", "0");
+    expect(chat.routineDraftSave).toHaveBeenCalledWith(-1, "m1", "d1");
+    expect(chat.planGraduate).toHaveBeenCalledWith(-1, "m1", "plan", "Nightly");
+    expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png");
+    expect(ok("sendToDestination", "p1", "0")).toBe(false);
+    expect(ok("routineDraftSave", "d1")).toBe(false);
+  });
+
+  it("the history sidebar goes through the host's chat-window check", async () => {
+    const threads = { list: vi.fn(), search: vi.fn(), delete: vi.fn(), star: vi.fn(), rename: vi.fn(), group: vi.fn(), groupRename: vi.fn() };
+    const history = vi.fn(() => threads);
+    const h = { chat: { history } } as unknown as HostHandlers;
+    await run(h, "chatThreadList");
+    await run(h, "chatThreadGroup", ["t1"], null);
+    await run(h, "chatThreadStar", "t1", true);
+    expect(history).toHaveBeenCalledWith(-1);
+    expect(threads.group).toHaveBeenCalledWith(["t1"], null);
+    expect(ok("chatThreadGroup", ["t1"], 3)).toBe(false);
+    expect(ok("chatThreadStar", "t1", "yes")).toBe(false);
+  });
+
+  it("model memory: bounded keys and values, and a remembered agent folder must be on the core", async () => {
+    const root = mkdtempSync(join(tmpdir(), "bean-remote-mm-"));
+    const modelMemory = { get: vi.fn(async () => "m"), set: vi.fn(async () => {}) };
+    const h = { modelMemory, listProjects: async () => [{ name: "p", path: "/saved/elsewhere" }] } as unknown as HostHandlers;
+    expect(await run(h, "getModelMemory", "fix")).toBe("m");
+    await run(h, "setModelMemory", "live:model:claude", "opus");
+    await run(h, "setModelMemory", "desktop:live:project:claude", root);
+    await run(h, "setModelMemory", "desktop:live:project:claude", "/saved/elsewhere"); // registered: passes even if gone
+    await run(h, "setModelMemory", "desktop:live:project:claude", "");
+    expect(modelMemory.set).toHaveBeenCalledTimes(4);
+    await expect(run(h, "setModelMemory", "desktop:live:project:claude", "/no/such/dir")).rejects.toThrow(/No folder/);
+    await expect(run(h, "setModelMemory", "desktop:live:project:claude", "relative")).rejects.toThrow(/No folder/);
+    await expect(run(h, "getModelMemory", "x".repeat(257))).rejects.toThrow(/malformed/);
+    await expect(run(h, "setModelMemory", "", "m")).rejects.toThrow(/malformed/);
+    await expect(run(h, "setModelMemory", "__proto__", "m")).rejects.toThrow(/malformed/);
+    await expect(run(h, "setModelMemory", "fix", "m".repeat(4097))).rejects.toThrow(/too long/);
+    expect(modelMemory.set).toHaveBeenCalledTimes(4);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
 describe("Skills, proposals and Settings destinations over a remote attach (#1537)", () => {
   const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
     const remote = REMOTE_OPS[op]!;

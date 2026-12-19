@@ -2796,7 +2796,7 @@ export function ChatSession({
       setItems((prev) => prev.map((it) => (it.id === id && it.kind === "send" ? { ...it, state } : it)));
     setState("sending");
     try {
-      const res = await window.bean.sendToDestination(item.card.id, optionId);
+      const res = await window.bean.sendToDestination(item.card.id, optionId, mountId);
       if (res.ok) {
         setState("sent");
         setItems((prev) => [...prev, { kind: "status", id: newId(), text: `Queued → ${res.label}`, tone: "done" }]);
@@ -2822,7 +2822,7 @@ export function ChatSession({
     };
     setState("sending");
     try {
-      const res = await window.bean.routineDraftSave(item.card.id);
+      const res = await window.bean.routineDraftSave(item.card.id, mountId);
       if (!res.ok) return fail(res.error);
       setState("saved");
       setItems((prev) => [...prev, { kind: "status", id: newId(), tone: "done", text: `Saved sprout "${res.name}" — it's on.` }]);

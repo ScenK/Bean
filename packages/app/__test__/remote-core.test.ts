@@ -443,6 +443,27 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     expect(call).toHaveBeenCalledWith("getModel", []);
   });
 
+  it("refuses the 11 chat-only ops of #1539 (history sidebar, mount-owned cards, staging) from any other window", async () => {
+    const call = vi.fn(async () => undefined);
+    const { handles } = setup(call);
+    const other = { sender: { id: 9 } };
+    const cases = [
+      [IPC.chatThreadList, []], [IPC.chatThreadSearch, ["q"]], [IPC.chatThreadDelete, ["t"]], [IPC.chatThreadStar, ["t", true]],
+      [IPC.chatThreadRename, ["t", "x"]], [IPC.chatThreadGroup, [["t"], null]], [IPC.chatThreadGroupRename, ["a", "b"]],
+      [IPC.sendToDestination, ["p", "0", MOUNT]], [IPC.routineDraftSave, ["d", MOUNT]], [IPC.planGraduate, ["p", "n", MOUNT]],
+      [IPC.chatStageImage, ["aGk=", "image/png", MOUNT]],
+    ] as const;
+    for (const [ch, args] of cases) {
+      await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args)), ch).rejects.toThrow(/only for the chat window/);
+    }
+    expect(call).not.toHaveBeenCalled();
+    for (const [ch, args] of cases) await handles.get(ch)!({ sender: { id: 7 } }, ...args);
+    expect(call).toHaveBeenCalledTimes(cases.length);
+    // Model preferences are any window's.
+    await handles.get(IPC.getModelMemory)!(other, "skill");
+    expect(call).toHaveBeenLastCalledWith("getModelMemory", ["skill"]);
+  });
+
   it("a Bean turn has a bubble while in flight; the reply's error or a failed call ends it with that error", async () => {
     let answer: (v: unknown) => void = () => {};
     let fail: (e: Error) => void = () => {};
@@ -750,7 +771,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     core.takeOver();
     await tick();
-    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7, features: [] });
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7, features: ["routineDrafts"] });
     kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
     await tick();
     expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });
