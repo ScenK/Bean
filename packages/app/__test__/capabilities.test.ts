@@ -79,4 +79,30 @@ describe("useCapabilities().support", () => {
     await flush();
     expect(caps.support("anything")).toBe("yes");
   });
+
+  it("a local core is unknown until its handshake answers; no core is no", async () => {
+    answerStatus({ kind: "local" });
+    await flush();
+    expect(caps.support("listNotes")).toBe("unknown");
+    handshakes[0]!(hs("2.0.0"));
+    await flush();
+    expect(caps.support("listNotes")).toBe("yes");
+    await act(async () => { statusCb!({ kind: "none" }); });
+    await flush();
+    expect(caps.support("listNotes")).toBe("no");
+  });
+
+  it("re-reads on a reattach batched into one render, and with no consumer mounted", async () => {
+    answerStatus({ kind: "remote", host: "me@box", state: "attached" });
+    await flush();
+    await act(async () => {
+      statusCb!({ kind: "remote", host: "me@box", state: "reconnecting" });
+      statusCb!({ kind: "remote", host: "me@box", state: "attached" });
+    });
+    expect(handshakes).toHaveLength(2);
+    render(null, root);
+    statusCb!({ kind: "remote", host: "me@box", state: "reconnecting" });
+    statusCb!({ kind: "remote", host: "me@box", state: "attached" });
+    expect(handshakes).toHaveLength(3);
+  });
 });

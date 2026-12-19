@@ -45,6 +45,8 @@ describe("additive v9 handshake fields (#1531)", () => {
     const h = buildHandshake("1", "linux", [], { ops: ["getModel"], tz: "America/Chicago", desktopNotify: false });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
     expect(check({})).toEqual({ ok: true, handshake: base });
+    // The contract checked against is the one kept, not this build's.
+    expect(checkHandshake({ ...base, contract: 7 }, 7)).toMatchObject({ ok: true, handshake: { contract: 7 } });
   });
 
   it("dedupes ops, keeps an explicit [] and refuses out-of-bounds lists", () => {

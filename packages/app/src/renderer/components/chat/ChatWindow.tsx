@@ -13,7 +13,7 @@ import type { ChatDrop } from "../../../channels.js";
 import type { SyncedChatListing } from "@bean/host";
 import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
-import { isRemoteUnsupported } from "../../shared/remote-refusal.js";
+import { coreTooOld } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { FindBar } from "./FindBar.js";
@@ -267,7 +267,7 @@ export function ChatWindow() {
       if (st) setBots({ discord: st.discord.running, teams: st.teams.running });
     }, (err: unknown) => {
       // An older core refusing it.
-      if (isRemoteUnsupported(err)) setBotsRefused(true);
+      if (coreTooOld(err)) setBotsRefused(true);
     });
     window.bean.homePending().then((n) => setHomePending(n > 0), () => {});
   };

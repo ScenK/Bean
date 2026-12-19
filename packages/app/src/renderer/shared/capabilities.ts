@@ -2,10 +2,11 @@ import { useEffect, useState } from "preact/hooks";
 import { compareVersions } from "@bean/core/version";
 import type { Capability, Handshake } from "@bean/host";
 import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
-import { coreStatusKnown, useCoreStatus } from "./core-status.js";
+import type { CoreStatus } from "../../channels.js";
+import { coreStatusKnown, coreStatusNow, onCoreStatusChange, useCoreStatus } from "./core-status.js";
 
 // What the attached core's machine can do for this shell (#812), from its handshake — fetched per window
-// on every attach (#1531: a core updated mid-session answers with its new ops), the last one kept through a
+// on every attach seen by the status listener (#1531: a core updated mid-session answers with its new ops), the last one kept through a
 // brief reconnect. A remote core never offers a host-bound control here (the remote adapter refuses every
 // one: no pty, path opens or Terminal hand-off across machines); until a local core answers, it is
 // assumed to have them all.
@@ -13,14 +14,9 @@ let handshake: Handshake | undefined;
 let shellVersion: string | undefined;
 /** Bumped per fetch: only the latest one's answer is kept. */
 let seq = 0;
-/** The status a fetch was last started for: one fetch per transition, however many hooks see it. */
-let fetchedFor: string | undefined;
 const subs = new Set<() => void>();
 const notify = (): void => { for (const fn of subs) fn(); };
-function load(state: string): void {
-  if (state === fetchedFor) return;
-  fetchedFor = state;
-  if (state !== "attached" && state !== "local") return;
+function fetchHandshake(): void {
   if (typeof window.bean.handshake !== "function") return;
   const mine = ++seq;
   window.bean.handshake().then((h) => {
@@ -31,6 +27,21 @@ function load(state: string): void {
   if (shellVersion === undefined && typeof window.bean.getAppInfo === "function") {
     window.bean.getAppInfo().then((i) => { shellVersion = i?.version; notify(); }, () => {});
   }
+}
+/** Whether the last status was a usable core (local, or remote and attached). */
+let usable = false;
+let listening = false;
+const onStatus = (s: CoreStatus): void => {
+  const now = s.kind === "local" || (s.kind === "remote" && s.state === "attached");
+  if (now && !usable) fetchHandshake(); // every (re)attach, seen per status — not per render
+  usable = now;
+};
+/** Module-wide, once per window: a reconnect is caught even with no capability consumer mounted. */
+function listen(): void {
+  if (listening) return;
+  listening = true;
+  onCoreStatusChange(onStatus);
+  if (coreStatusKnown()) onStatus(coreStatusNow());
 }
 
 const SHELL_OPS: ReadonlySet<string> = new Set(SHELL_REMOTE_OPS);
@@ -63,16 +74,16 @@ export function useCapabilities(): Capabilities {
     subs.add(fn);
     return () => { subs.delete(fn); };
   }, []);
+  useEffect(listen, []);
   const known = coreStatusKnown();
-  const state = !known ? "unknown" : core.kind === "remote" ? core.state : core.kind;
-  useEffect(() => load(state), [state]);
   const remote = core.kind === "remote";
   return {
     has: (c) => !remote && (handshake ? handshake.capabilities.includes(c) : core.kind === "local"),
     support: (op) => {
       if (!known) return "unknown";
-      if (!remote) return "yes";
+      if (core.kind === "none") return "no";
       if (!handshake) return "unknown";
+      if (!remote) return "yes"; // the local core runs every core channel
       return coreSupportsOp(handshake, op, SHELL_OPS) ? "yes" : "no";
     },
     coreBehind: remote && handshake !== undefined && shellVersion !== undefined && compareVersions(handshake.core, shellVersion) < 0,

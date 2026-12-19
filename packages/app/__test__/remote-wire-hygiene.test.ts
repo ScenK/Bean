@@ -62,6 +62,22 @@ describe("remote call wire hygiene (#1531)", () => {
   });
 });
 
+describe("a Stop for a turn still queued (#1531 review)", () => {
+  it("ends that turn here as stopped and never sends either; a Stop for a running turn still jumps the queue", async () => {
+    const { core, calls, send } = await attachedCore();
+    for (let i = 0; i < MAX_IN_FLIGHT; i++) void core.call("getModel", []).catch(() => {});
+    const turn = core.call("chat", [{ history: [], message: "hi", turnId: "t2" }, MOUNT]);
+    await expect(core.call("chatStop", [MOUNT, "t2"])).resolves.toBeUndefined();
+    await expect(turn).resolves.toMatchObject({ stopped: true });
+    void core.call("chatStop", [MOUNT, "t1"]).catch(() => {}); // the running one: sent first
+    send({ type: "result", id: 1, ok: true, value: "m" });
+    await tick();
+    expect(calls().slice(MAX_IN_FLIGHT).map((f) => f.op)).toEqual(["chatStop"]);
+    expect(calls().some((f) => f.op === "chat")).toBe(false);
+    core.detach();
+  });
+});
+
 describe("registerRemoteIpc — live handshake gating (#1531)", () => {
   const setup = (handshake: () => ReturnType<typeof buildHandshake> | undefined, shellVersion = "2.0.0") => {
     const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();

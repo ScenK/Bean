@@ -102,10 +102,13 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
   return {
     ok: true,
-    handshake: buildHandshake(v.core, v.platform, known, {
-      ...(ops ? { ops } : {}), ...(v.tz !== undefined ? { tz: v.tz as string } : {}),
-      ...(v.desktopNotify !== undefined ? { desktopNotify: v.desktopNotify as boolean } : {}),
-    }),
+    handshake: {
+      ...buildHandshake(v.core, v.platform, known, {
+        ...(ops ? { ops } : {}), ...(v.tz !== undefined ? { tz: v.tz as string } : {}),
+        ...(v.desktopNotify !== undefined ? { desktopNotify: v.desktopNotify as boolean } : {}),
+      }),
+      contract: v.contract,
+    },
   };
 }
 

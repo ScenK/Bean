@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CoreStatus } from "../../../channels.js";
 import { useCoreStatus } from "../../shared/core-status.js";
-import { isRemoteUnsupported, stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { coreTooOld, stripIpcPrefix } from "../../shared/remote-refusal.js";
 
 // A remote core's own update (#838), beside the shell's: check → (busy list) → apply → the core
 // restarts → on reattach the handshake says whether the new version is the one running.
@@ -22,7 +22,7 @@ type Phase =
   | { phase: "error"; message: string };
 
 /** An older core refuses an op it doesn't know. */
-const predates = isRemoteUnsupported;
+const predates = coreTooOld;
 const errorText = (err: unknown): string => (err instanceof Error ? stripIpcPrefix(err) : "The core didn't answer.");
 
 /** "delegate a", "delegate b", "sprout X" → "2 delegates, sprout X". */
