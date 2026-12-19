@@ -67,6 +67,13 @@ describe("schedule text in the core's zone", () => {
     expect(watchDashboardText(w, undefined, late, tokyoElsewhere)).toBe(`next check 09:00 devbox time (Asia/Tokyo) (${here(opens)} here) · not checked yet`);
     expect(watchStatusLine(w, undefined, late, tokyoElsewhere).text).toContain(`(${here(opens)} here)`);
   });
+  it("a window opening that spring-forward skips reads as when polling really resumes, on both clocks", () => {
+    // New York 2026-03-08: 02:30 doesn't exist; the 02:30–04:00 window opens at 03:00 EDT = 07:00Z.
+    const ny = scheduleZone({ host: "devbox", tz: "America/New_York" }, "Not/This");
+    const w: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "02:30", to: "04:00" } }, steps: [], sinks: {} };
+    expect(watchDashboardText(w, undefined, new Date("2026-03-08T05:00:00Z"), ny))
+      .toBe(`next check 03:00 devbox time (America/New_York) (${here(new Date("2026-03-08T07:00:00Z"))} here) · not checked yet`);
+  });
   it("a window judged on this computer's clock (unknown core zone) says so, inside the window too", () => {
     const unknown = scheduleZone({ host: "devbox", tz: undefined });
     const always: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "00:00" } }, steps: [], sinks: {} };

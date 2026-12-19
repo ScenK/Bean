@@ -100,18 +100,21 @@ export function nextRun(expr: string, from: Date, timeZone?: string): Date {
     const fmt = new Intl.DateTimeFormat("en-US", {
       timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
     });
-    let ms = from.getTime() - (from.getTime() % 60_000);
-    let offset = zoneOffset(fmt, ms);
+    const start = from.getTime() - (from.getTime() % 60_000);
     // The wall clock only moves forward, as the local scan's does: a fall-back's repeated hour is
-    // skipped once seen, so this predicts the scheduler (a local scan on the core) exactly.
+    // skipped once seen — so the scan starts an hour back (the longest repeat), and from inside a
+    // repeat the hour's first pass already counts as seen. Matches only count after `from`.
+    let ms = start - 3_600_000;
+    let offset = zoneOffset(fmt, ms);
     let latestWall = ms + offset;
-    for (let i = 0; i < limit; i++) {
+    for (let i = 0; i < limit + 60; i++) {
       ms += 60_000;
       // Zone offsets only change on a quarter-hour boundary, so re-read the zone just there.
       if (ms % 900_000 === 0) offset = zoneOffset(fmt, ms);
       const wall = ms + offset;
       if (wall <= latestWall) continue;
       latestWall = wall;
+      if (ms <= start) continue;
       const w = new Date(wall);
       const clock = { minute: w.getUTCMinutes(), hour: w.getUTCHours(), date: w.getUTCDate(), month: w.getUTCMonth() + 1, weekday: w.getUTCDay() };
       if (matches(spec, clock)) return new Date(ms);

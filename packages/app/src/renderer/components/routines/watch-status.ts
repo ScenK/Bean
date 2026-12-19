@@ -1,11 +1,14 @@
 import type { Routine } from "@bean/core";
 import { inWatchWindow, nextWindowStart, watchWindowMinutes, watchWindowText, type WatchWindow } from "@bean/core/watch-window";
 import type { RoutineStateView } from "@bean/host";
-import { hereSuffix, UNKNOWN_TZ, zoneTail, type ScheduleZone } from "./core-zone.js";
+import { hereSuffix, UNKNOWN_TZ, wallClock, zoneTail, type ScheduleZone } from "./core-zone.js";
 
-/** The window's next opening on the core's clock, with this computer's equivalent when the zones differ. */
-const openingText = (w: WatchWindow, now: Date, zone: ScheduleZone | undefined): string =>
-  `${w.from}${zoneTail(zone)}${zone ? hereSuffix(nextWindowStart(w, now, zone.timeZone), zone) : ""}`;
+/** The window's next opening on the core's clock, with this computer's equivalent when the zones differ —
+ * both read off the same instant, so a start that DST skips (02:30 on spring-forward) shows when polling really resumes. */
+const openingText = (w: WatchWindow, now: Date, zone: ScheduleZone | undefined): string => {
+  const at = nextWindowStart(w, now, zone?.timeZone);
+  return `${wallClock(at, zone?.timeZone).hhmm}${zoneTail(zone)}${zone ? hereSuffix(at, zone) : ""}`;
+};
 
 /** A window judged on this computer's clock because the core didn't say its zone: say so. */
 const unknownWindowNote = (w: WatchWindow | undefined, zone: ScheduleZone | undefined): string =>

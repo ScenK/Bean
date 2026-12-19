@@ -76,6 +76,10 @@ describe("nextRun in a given time zone", () => {
   it("skips the repeated fall-back hour once seen, as the core's local scan does", () => {
     // From 01:45 EDT, 01:30 comes round again in EST — the scheduler doesn't fire it, so neither does this.
     expect(nextRun("30 1 * * *", utc("2026-11-01T05:45:00Z"), "America/New_York")).toEqual(utc("2026-11-02T06:30:00Z"));
+    // …and from inside the repeat (01:15 EST, after the 01:30 EDT run) it still isn't due again.
+    expect(nextRun("30 1 * * *", utc("2026-11-01T06:15:00Z"), "America/New_York")).toEqual(utc("2026-11-02T06:30:00Z"));
+    // Past the repeat, nothing is skipped.
+    expect(nextRun("0 2 * * *", utc("2026-11-01T06:15:00Z"), "America/New_York")).toEqual(utc("2026-11-01T07:00:00Z"));
   });
   it("matches the local scan when the zone is the process's own", () => {
     const saved = process.env.TZ;
