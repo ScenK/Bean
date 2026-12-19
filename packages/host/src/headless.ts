@@ -22,7 +22,7 @@ export async function seedChatopsEnabled(dir: string, log: (line: string) => voi
   if (!exists(file)) return saveChatopsEnabled(file, configuredBots(dir, exists));
   let enabled: unknown;
   try { enabled = (JSON.parse(readFileSync(file, "utf8")) as { enabled?: unknown } | null)?.enabled; } catch { /* reported below */ }
-  if (!Array.isArray(enabled)) log(`bean-core: ${file} is malformed — no chat bot autostarts; Start one from Settings to rewrite it.`);
+  if (!Array.isArray(enabled) || enabled.some((b) => !CHATOPS_BOTS.includes(b as ChatopsBot))) log(`bean-core: ${file} is malformed — only the bots it lists as "discord" or "teams" autostart; Start or Stop one from Settings to rewrite it.`);
 }
 
 /** cron matches in local time, so an unset TZ silently fires in whatever the machine defaults to. */

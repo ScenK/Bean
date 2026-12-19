@@ -165,7 +165,7 @@ describe("seedChatopsEnabled (#1538)", () => {
   it("reports a malformed set and leaves it alone", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bean-seed-"));
     writeFileSync(join(dir, "discord.json"), "{}");
-    for (const bad of ["{not json", "null", JSON.stringify({ enabled: "discord" })]) {
+    for (const bad of ["{not json", "null", JSON.stringify({ enabled: "discord" }), JSON.stringify({ enabled: ["discord", "slack"] })]) {
       writeFileSync(chatopsEnabledFile(dir), bad);
       const log = vi.fn();
       await seedChatopsEnabled(dir, log);

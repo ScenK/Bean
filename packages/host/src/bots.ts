@@ -46,6 +46,9 @@ export async function startBots(deps: BotsDeps) {
   // Conversations with a live session running, from the bots' `live` activity (its id is the conversation id).
   const liveConvs: Record<ChatopsBot, Set<string>> = { discord: new Set(), teams: new Set() };
   let save: Promise<void> = Promise.resolve();
+  // The boot replay re-enables exactly what the file already says: writing it back one bot at a time
+  // could leave a partial set on disk if a later write failed (#1538).
+  let replaying = true;
   const servers = createChatopsServers({
     repoRoot: deps.root,
     resolvedPath: deps.resolvedPath,
@@ -73,11 +76,12 @@ export async function startBots(deps: BotsDeps) {
       if (!event.running) clearBotJobs(taskStatus, event.bot);
       deps.onEvent(event);
     },
-    // Chained, not fire-and-forget: replaying two bots at boot (or a fast toggle) would otherwise put
+    // Chained, not fire-and-forget: a fast toggle would otherwise put
     // two writes on the same path in flight, where an older subset can land last.
     // A failed write rejects `save` until flush() hands it to the toggle awaiting it; the next write
     // chains past the failure, so one bad write never poisons the ones after it.
     onEnabledChange: (bots) => {
+      if (replaying) return;
       save = save.catch(() => {}).then(() => saveChatopsEnabled(enabledFile, bots));
       save.catch((err: unknown) => console.error("bean: couldn't save chatops-enabled.json", err));
     },
@@ -87,13 +91,13 @@ export async function startBots(deps: BotsDeps) {
   deps.onQuit(() => servers.stopAll());
   // Every restart path lands here (quit, dev relaunch, update install), so the bots don't quietly stay off.
   for (const bot of await loadChatopsEnabled(enabledFile)) servers.start(bot);
+  replaying = false;
   /** Waits for the enabled-set writes queued so far; rejects (once) with a failed write's error. */
   const flush = (): Promise<void> => {
     const pending = save;
     save = pending.catch(() => {});
     return pending;
   };
-  await flush().catch(() => {}); // the replay's own enabled-set writes have landed before the host reports booted
   return {
     ...servers,
     flush,

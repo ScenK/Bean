@@ -84,3 +84,18 @@ it("flush() hands a failed enabled-set write to the toggle awaiting it, and the 
   expect(await loadChatopsEnabled(chatopsEnabledFile(dir))).toEqual(["teams"]);
   errors.mockRestore();
 });
+
+it("the boot replay doesn't rewrite the enabled set it just read (#1538)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-bots-"));
+  await saveChatopsEnabled(chatopsEnabledFile(dir), ["discord", "teams"]);
+  // Any write during boot would fail here (the temp path is a directory) and get logged.
+  mkdirSync(`${chatopsEnabledFile(dir)}.tmp`);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { bots, spawned } = boot(dir);
+  const b = await bots;
+  await b.flush();
+  expect(spawned).toHaveLength(2);
+  expect(errors).not.toHaveBeenCalled();
+  expect(await loadChatopsEnabled(chatopsEnabledFile(dir))).toEqual(["discord", "teams"]);
+  errors.mockRestore();
+});
