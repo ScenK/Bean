@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { cardHead, cardStatus } from "./CardBubble.js";
+import { blockedLine, cardHead, cardStatus, mayHaveGoneThrough } from "./CardBubble.js";
 import type { ChatopsSurface, SendCard as SendProposal } from "@bean/core";
 
 const PLATFORM: Record<ChatopsSurface, string> = { discord: "Discord", teams: "Teams" };
@@ -10,11 +10,14 @@ const PLATFORM: Record<ChatopsSurface, string> = { discord: "Discord", teams: "T
 export function SendCard({
   card,
   state,
+  blocked,
   onSend,
   onDismiss,
 }: {
   card: SendProposal;
-  state: "pending" | "sending" | "sent" | "dismissed" | "expired";
+  state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired";
+  /** Why Send is off: this core can't post (`sendToDestination` unsupported). */
+  blocked?: string;
   onSend: (optionId: string) => void;
   onDismiss: () => void;
 }) {
@@ -37,8 +40,9 @@ export function SendCard({
         "Send a message",
         undefined,
         open ? null : state === "sending" ? cardStatus("Sending", "running")
-          : cardStatus(state === "sent" ? "Queued" : state === "dismissed" ? "Cancelled" : "Expired", state === "sent" ? "done" : "idle"),
+          : cardStatus(state === "sent" ? "Queued" : state === "unknown" ? "Outcome unknown" : state === "dismissed" ? "Cancelled" : "Expired", state === "sent" ? "done" : "idle"),
       )}
+      {state === "unknown" ? mayHaveGoneThrough("the channel") : null}
       {open ? <label class="bean-send-pick">
         <span class="bean-offer-ask">{`To "${card.destination}"`}</span>
         <select
@@ -69,8 +73,9 @@ export function SendCard({
           {chosen && botOn[chosen.surface] === false && (
             <div class="bean-offer-ask" role="note">{`The ${PLATFORM[chosen.surface]} bot is off — this posts when it starts.`}</div>
           )}
+          {blockedLine(blocked)}
           <div class="bean-card-actions">
-            <button type="button" class="bean-btn" disabled={!chosen} onClick={() => onSend(pick)}>Send</button>
+            <button type="button" class="bean-btn" disabled={!chosen || blocked !== undefined} onClick={() => onSend(pick)}>Send</button>
             <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
           </div>
           <div class="bean-offer-ask bean-send-footer">Missing one? Name it in Settings → ChatOps.</div>

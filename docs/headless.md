@@ -208,9 +208,11 @@ One shell is attached at a time: attaching from a second machine takes over, and
 shows "Attached from another machine" with a Take back button. A dropped connection keeps the
 core's delegates and live sessions running for 30 minutes and replays their output on reconnect.
 
-The socket refuses everything outside a small allowlist (chat turns, agent sessions, delegates,
-read-only catalogs, and Settings with the API key write-only). Path opens, terminals, Mac control
-and the Terminal.app hand-off are never reachable remotely, so the shell hides them. If another
+The socket refuses everything outside an allowlist: everything the core does — chats and their
+history, agent sessions, delegates, Sprouts, Skills, Persona and memories, Notes (images included),
+Dashboard, Settings with the API key write-only — but nothing that needs the core machine's desktop.
+Path opens, terminals, Mac control and the Terminal.app hand-off are never reachable remotely, so the
+shell hides them. An older core runs fewer of these; the shell says "needs a newer core" for the rest. If another
 `bean-core` is already serving the same data directory, the second one logs
 `bean-core: remote attach is off — …` and keeps running without a socket.
 

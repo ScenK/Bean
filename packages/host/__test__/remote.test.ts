@@ -5,9 +5,9 @@ import { createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
-import { buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
+import { argsOk, buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, boundAttempts, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, boundAttempts, decodeNoteImage, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -201,6 +201,137 @@ describe("chat bot Start/Stop over a remote attach (#1538)", () => {
       await remote.run({ handlers: h } as RemoteDeps, "c" as never, "teams");
       expect(fn).toHaveBeenCalledWith("teams");
     }
+  });
+});
+
+describe("chat history, model preferences, mount-owned cards and staging over a remote attach (#1539)", () => {
+  const ok = (op: string, ...args: unknown[]): boolean =>
+    REMOTE_OPS[op]!.args.length === args.length && REMOTE_OPS[op]!.args.every((g, i) => g(args[i]));
+  const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
+    if (!ok(op, ...args)) throw new Error(`Malformed arguments for ${op}.`);
+    return REMOTE_OPS[op]!.run({ handlers: h } as RemoteDeps, -1 as never, ...args);
+  };
+
+  it("routes the mount-owned ops to the chat sessions with this client and the mount id last on the wire", async () => {
+    const chat = { sendToDestination: vi.fn(), routineDraftSave: vi.fn(), planGraduate: vi.fn(), stageImage: vi.fn() };
+    const h = { chat } as unknown as HostHandlers;
+    await run(h, "sendToDestination", "p1", "0", "m1");
+    await run(h, "routineDraftSave", "d1", "m1");
+    await run(h, "planGraduate", "plan", "Nightly", "m1");
+    await run(h, "chatStageImage", "aGk=", "image/png", "m1");
+    expect(chat.sendToDestination).toHaveBeenCalledWith(-1, "m1", "p1", "0");
+    expect(chat.routineDraftSave).toHaveBeenCalledWith(-1, "m1", "d1");
+    expect(chat.planGraduate).toHaveBeenCalledWith(-1, "m1", "plan", "Nightly");
+    expect(chat.stageImage).toHaveBeenCalledWith(-1, "m1", "aGk=", "image/png");
+    expect(ok("sendToDestination", "p1", "0")).toBe(false);
+    expect(ok("routineDraftSave", "d1")).toBe(false);
+  });
+
+  it("the history sidebar goes through the host's chat-window check", async () => {
+    const threads = { list: vi.fn(), search: vi.fn(), delete: vi.fn(), star: vi.fn(), rename: vi.fn(), group: vi.fn(), groupRename: vi.fn() };
+    const history = vi.fn(() => threads);
+    const h = { chat: { history } } as unknown as HostHandlers;
+    await run(h, "chatThreadList");
+    await run(h, "chatThreadGroup", ["t1"], null);
+    await run(h, "chatThreadStar", "t1", true);
+    expect(history).toHaveBeenCalledWith(-1);
+    expect(threads.group).toHaveBeenCalledWith(["t1"], null);
+    expect(ok("chatThreadGroup", ["t1"], 3)).toBe(false);
+    expect(ok("chatThreadStar", "t1", "yes")).toBe(false);
+  });
+
+  it("model memory: bounded keys and values, and a remembered agent folder must be on the core", async () => {
+    const root = mkdtempSync(join(tmpdir(), "bean-remote-mm-"));
+    const modelMemory = { get: vi.fn(async () => "m"), set: vi.fn(async () => {}) };
+    const h = { modelMemory, listProjects: async () => [{ name: "p", path: "/saved/elsewhere" }] } as unknown as HostHandlers;
+    expect(await run(h, "getModelMemory", "fix")).toBe("m");
+    await run(h, "setModelMemory", "live:model:claude", "opus");
+    await run(h, "setModelMemory", "desktop:live:project:claude", root);
+    await run(h, "setModelMemory", "desktop:live:project:claude", "/saved/elsewhere"); // registered: passes even if gone
+    await run(h, "setModelMemory", "desktop:live:project:claude", "");
+    expect(modelMemory.set).toHaveBeenCalledTimes(4);
+    await expect(run(h, "setModelMemory", "desktop:live:project:claude", "/no/such/dir")).rejects.toThrow(/No folder/);
+    await expect(run(h, "setModelMemory", "desktop:live:project:claude", "relative")).rejects.toThrow(/No folder/);
+    await expect(run(h, "getModelMemory", "x".repeat(257))).rejects.toThrow(/malformed/);
+    await expect(run(h, "setModelMemory", "", "m")).rejects.toThrow(/malformed/);
+    await expect(run(h, "setModelMemory", "__proto__", "m")).rejects.toThrow(/malformed/);
+    await expect(run(h, "setModelMemory", "fix", "m".repeat(4097))).rejects.toThrow(/too long/);
+    expect(modelMemory.set).toHaveBeenCalledTimes(4);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("Persona, memories and notes over a remote attach (#1541)", () => {
+  const ok = (op: string, ...args: unknown[]): boolean => argsOk(REMOTE_OPS[op]!.args, args);
+  const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
+    if (!ok(op, ...args)) throw new Error(`Malformed arguments for ${op}.`);
+    return REMOTE_OPS[op]!.run({ handlers: h } as RemoteDeps, -1 as never, ...args);
+  };
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it("routes all 22 ops to the same handlers as the local IPC", async () => {
+    const memory = Object.fromEntries(["list", "append", "update", "delete", "updateCategory", "renameCategory", "ownerIds", "batch",
+      "undoBatch", "lastDream", "undoLastDream", "dreamDetails"].map((k) => [k, vi.fn(async () => k)]));
+    const notes = Object.fromEntries(["list", "save", "archive", "restore", "purge", "star", "history", "saveImage", "image"]
+      .map((k) => [k, vi.fn(async () => k)]));
+    const persona = { get: vi.fn(), save: vi.fn(async () => {}) };
+    const h = { memory, notes, persona } as unknown as HostHandlers;
+    await run(h, "savePersona", { name: "Pip", tags: ["calm"] });
+    expect(persona.save).toHaveBeenCalledWith({ name: "Pip", tags: ["calm"] });
+    // Undo re-adds a deleted row with its optional fields: shape() lets them through untouched.
+    const row = { id: "m1", text: "t", createdAt: "2026-01-01", kind: "fact", expiresAt: "2027-01-01", context: "c", evidence: ["e"] };
+    await run(h, "appendMemories", [row]);
+    expect(memory.append).toHaveBeenCalledWith([row]);
+    await run(h, "updateMemory", "m1", "new");
+    await run(h, "deleteMemories", ["m1"]);
+    await run(h, "updateMemoryCategory", "m1", null);
+    await run(h, "renameMemoryCategory", "a", "b");
+    for (const k of ["listMemories", "memoryOwnerIds", "getMemoryBatch", "undoMemoryBatch", "getLastDream", "undoLastDream", "dreamDetails"]) await run(h, k);
+    for (const fn of Object.values(memory)) expect(fn).toHaveBeenCalledTimes(1);
+    const draft = { title: "T", body: "B", slug: "s1", expectedVersion: 3, source: "manual" };
+    await run(h, "listNotes", { includeArchived: true });
+    await run(h, "saveNote", draft);
+    expect(notes.save).toHaveBeenCalledWith(draft, undefined);
+    await run(h, "archiveNote", "s1");
+    await run(h, "restoreNote", "s1");
+    await run(h, "purgeNote", "s1");
+    await run(h, "starNote", "s1", true);
+    await run(h, "noteHistory", "s1");
+    await run(h, "noteImage", "id");
+    await run(h, "saveNoteImage", PNG.toString("base64"));
+    expect(notes.saveImage).toHaveBeenCalledWith(PNG);
+    for (const fn of Object.values(notes)) expect(fn).toHaveBeenCalledTimes(1);
+    expect(ok("savePersona", { name: "Pip" })).toBe(false);
+    expect(ok("starNote", "s1", "yes")).toBe(false);
+    expect(ok("saveNote", { ...draft, expectedVersion: "3" })).toBe(false);
+    expect(ok("saveNoteImage", new Uint8Array(PNG))).toBe(false);
+  });
+
+  it("chatThreadSave links and unlinks for a noteLink shell; an older v9 shell keeps the saved link", async () => {
+    const threadSave = vi.fn();
+    const h = { chat: { threadSave } } as unknown as HostHandlers;
+    const req = { id: "t1", title: "T", items: [] };
+    for (const linked of [true, false]) {
+      const d = { handlers: h, attachments: { hasFeature: (_c: unknown, f: string) => linked && f === "noteLink" } } as unknown as RemoteDeps;
+      await REMOTE_OPS.chatThreadSave!.run(d, -1 as never, req, "m1");
+      expect(threadSave).toHaveBeenLastCalledWith(-1, "m1", req, { keepNote: !linked });
+    }
+  });
+
+  it("saveNoteImage takes only canonical padded base64 of 1..10 MiB, checked in one linear pass", () => {
+    expect(decodeNoteImage(PNG.toString("base64"))).toEqual(PNG);
+    const max = Buffer.alloc(10 * 1024 * 1024, 1);
+    expect(NOTE_IMAGE_B64_MAX).toBe(13_981_016);
+    expect(decodeNoteImage(max.toString("base64")).length).toBe(max.length);
+    const bad = [
+      "", "QQ", "QQ=", "QQ==QQ==", "QR==", "Q===", "QUJD\n", "QUJ-", "QUJ_", " QUJD", "QUJD=", "=QUJ",
+      Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64"), "A".repeat(NOTE_IMAGE_B64_MAX + 4),
+    ];
+    for (const s of bad) expect(() => decodeNoteImage(s), s.slice(0, 20)).toThrow(/canonical base64/);
+    // A long run of near-valid input stays linear (no regex backtracking): well under a second.
+    const t = Date.now();
+    expect(() => decodeNoteImage(`${"A".repeat(NOTE_IMAGE_B64_MAX - 4)}A=A=`)).toThrow();
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 });
 
@@ -560,7 +691,7 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("chatThreadGet", "home", "m1")).toMatchObject({ ok: true, value: { home: { log: true } } });
     const turns = [{ key: "r1", role: "assistant", content: "[card: note — saved]" }];
     expect(await shell.call("chatThreadSave", { id: "home-id", title: "Home", items: [], turns }, "m1")).toMatchObject({ ok: true, value: { home: true } });
-    expect(saved).toEqual([expect.objectContaining({ turns, opts: { keepNote: true } })]); // no notes over SSH: never unlinks
+    expect(saved).toEqual([expect.objectContaining({ turns, opts: { keepNote: true } })]); // an older v9 shell: never unlinks
     expect(await shell.call("chatThreadSave", { id: "home-id", title: "Home", items: [], turns: [{ key: "x", role: "system", content: "" }] }, "m1"))
       .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
     // Another client's mount is refused by the handler, never served.

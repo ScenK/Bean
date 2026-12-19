@@ -42,6 +42,9 @@ export interface ChatHandlerDeps {
   liveSessionAvailable?: (clientId: ClientId, mountId: string) => boolean;
   /** Offer propose_plan in this chat (#1454/#1455): a task chat, never Home. Absent = off. */
   planAvailable?: (mountId: string) => boolean;
+  /** Whether this client saves notes and keeps a chat's note link (#1541): local windows, and a remote
+   * shell that announced `noteLink`. Absent = local windows only. */
+  noteLink?: (clientId: ClientId) => boolean;
   /** Config `webSearch`, read per chat request so a Settings toggle applies without restart. */
   webSearch?: () => boolean;
   /** Its scratch workspace hosts delegates that aren't about a project (main.ts creates it). */
@@ -60,13 +63,14 @@ export interface ChatHandlerDeps {
   };
   /** A routine's pending todos: a todo card's "N ahead in queue" (#923). */
   todoAhead?: (routine: string) => number;
-  /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap. */
-  proposeSend?: (destination: string, body: string) => SendCard;
+  /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap
+   * of the chat (mount key) that asked. */
+  proposeSend?: (destination: string, body: string, owner: string) => SendCard;
   /** Enables propose_routine (#982) for a chat whose client can save it (else undefined): the
    * tool's names (`authoring`, from every sprout) and the card that keeps the draft for its Save. */
   routineDrafts?: (clientId: ClientId) => {
     authoring: (routines: Routine[]) => RoutineAuthoring;
-    propose: (proposal: ProposedRoutine) => Promise<RoutineDraftCard>;
+    propose: (proposal: ProposedRoutine, owner: string) => Promise<RoutineDraftCard>;
   } | undefined;
   /** Enables the generate_image action tool. getModel (not a value): imageModel may live
    * behind runtime config someday; onStart drives the 🎨 working indicator of the chat (mount) that asked. */
@@ -180,7 +184,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     ]);
     // Archived sprouts (#980) are out of the run catalog and the todo picker (a draft may still reuse a name).
     const routines = allRoutines.filter((r) => !isArchived(r, new Date()));
-    const drafts = clientId === undefined ? undefined : deps.routineDrafts?.(clientId);
+    // Both cards are confirmed in the chat (mount) that asked: no chat, no card.
+    const drafts = clientId === undefined || mountId === undefined ? undefined : deps.routineDrafts?.(clientId);
     const enabled = skills.filter((s) => s.enabled !== false);
     const todoRoutines = routines.filter((r) => r.todoDriven).map((r) => r.name);
     // Per-request (not shared) so `paths` collects only this turn's generated files.
@@ -309,8 +314,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       droppedUrl: req.droppedUrl,
       actions,
       linkedNote: req.linkedNote,
-      // Update a note Bean read this turn (#1428) — local windows only: a remote shell (negative id) has no saveNote.
-      noteUpdateAvailable: (clientId ?? 0) >= 0,
+      // Update a note Bean read this turn (#1428): a client that saves notes and keeps the link (#1541).
+      noteUpdateAvailable: clientId === undefined || (deps.noteLink?.(clientId) ?? clientId >= 0),
       delegateAvailable: deps.delegateAvailable?.() ?? false,
       availableClis: deps.availableClis?.() ?? [],
       scratchPath: deps.beanDirPath ? scratchDir(deps.beanDirPath) : undefined,
@@ -320,7 +325,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       todoRoutines,
       sproutCatalog: deps.sproutFacts ? routines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],
       webSearch: deps.webSearch?.() ?? false,
-      sendAvailable: deps.proposeSend !== undefined,
+      sendAvailable: deps.proposeSend !== undefined && mountId !== undefined,
       ...(drafts ? { routineAuthoring: drafts.authoring(allRoutines) } : {}),
       ...(active ? { activeSession: {
         ...active, projectName: projects.find((p) => p.path === active.projectPath)?.name ?? (basename(active.projectPath) || "scratch"),
@@ -330,12 +335,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     });
     if (newSummary) result.summary = newSummary;
     if (gapMarker) result.gapMarker = gapMarker;
-    if (result.proposedSend && deps.proposeSend) {
-      result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text);
+    if (result.proposedSend && deps.proposeSend && mountId !== undefined) {
+      result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, mountId);
       delete result.proposedSend;
     }
-    if (result.proposedRoutine && drafts) {
-      result.routineDraft = await drafts.propose(result.proposedRoutine);
+    if (result.proposedRoutine && drafts && mountId !== undefined) {
+      result.routineDraft = await drafts.propose(result.proposedRoutine, mountId);
       delete result.proposedRoutine;
     }
     if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()));

@@ -1,4 +1,4 @@
-import { coreSocketFile, describeStepError, describeWatchError, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
+import { coreSocketFile, describeStepError, describeWatchError, MAX_NOTE_IMAGE_BYTES, PROACTIVITY_LEVELS, type RoutineWatch } from "@bean/core";
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { connect, createServer, type Socket } from "node:net";
@@ -39,7 +39,7 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // beyond `force` (no URL, path or key), the new core must speak this contract, and an "updated"
 // answer is flushed before the core exits.
 //
-// Only the operations in REMOTE_OPS run (default deny): core channels a remote shell needs, never raw
+// Only the operations in REMOTE_OPS run (default deny): every non-push `core` channel since #1541, never raw
 // config / API-key reads, path opens, pty or the Terminal hand-off. Settings (#812) reads the config
 // with the key blanked and saves a patch — the key is write-only from here.
 
@@ -101,7 +101,7 @@ export function frameReader(onFrame: (msg: unknown) => void, onError: (why: stri
 
 // Argument guards, in the same order as the IPC channels of the same name (app/src/channel-contract.ts;
 // its test checks every op here is a `core` channel with the same arity).
-const { str, num, bool, obj, arr, opt, oneOf, shape } = g;
+const { str, num, bool, obj, arr, opt, oneOf, shape, nullable } = g;
 const turn = shape({ role: oneOf("user", "assistant", "system"), content: str, id: opt(str) });
 const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: str });
 const chatRequest = shape({
@@ -132,6 +132,33 @@ const configPatch = shape({
   proactivity: opt(oneOf(...PROACTIVITY_LEVELS)),
 });
 const project = shape({ name: str, path: str, skills: opt(arr(str)) });
+// Persona, memories and notes (#1541): the same shapes as the IPC contract; the handlers check contents.
+const persona = shape({ name: str, tags: arr(str) });
+const memory = shape({
+  id: str, text: str, createdAt: str, projectPath: opt(str), subjectId: opt(str), category: opt(str),
+  sourceId: opt(str), sourceTitle: opt(str),
+});
+const noteDraft = shape({ title: str, body: str, project: opt(str), source: opt(oneOf("chat", "manual")), slug: opt(str), expectedVersion: opt(num) });
+const image = shape({ data: str, mimeType: str });
+
+/** The longest base64 a note image may be: MAX_NOTE_IMAGE_BYTES, padded (13 981 016 chars). */
+export const NOTE_IMAGE_B64_MAX = Math.ceil(MAX_NOTE_IMAGE_BYTES / 3) * 4;
+// A-Z a-z 0-9 + /
+const b64 = (c: number): boolean => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47;
+
+/** saveNoteImage's wire codec (#1541): the IPC channel takes bytes, which JSON can't carry, so a remote shell
+ * sends canonical standard padded base64. One linear pass over the alphabet (no regex over the untrusted
+ * string), then a round-trip that refuses any other spelling of the same bytes; 1..MAX_NOTE_IMAGE_BYTES decoded.
+ * The format (raster magic bytes) is the core's own check, as for a local paste. */
+export function decodeNoteImage(s: string): Buffer {
+  const bad = (): never => { throw new Error("note image must be canonical base64 of at most 10 MB"); };
+  if (s.length === 0 || s.length > NOTE_IMAGE_B64_MAX || s.length % 4 !== 0) bad();
+  const pad = s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0;
+  for (let i = 0; i < s.length - pad; i++) if (!b64(s.charCodeAt(i))) bad();
+  const buf = Buffer.from(s, "base64");
+  if (buf.length === 0 || buf.length > MAX_NOTE_IMAGE_BYTES || buf.toString("base64") !== s) bad();
+  return buf;
+}
 
 /** A remote shell types a project's path (it has no folder picker on this machine): a new or changed
  * path must be an absolute directory here. Paths already saved pass, so a moved repo can't block an
@@ -176,6 +203,16 @@ async function checkRemoteBrief(
   });
   await checkRemoteStepProjects(h, brief.name, brief.steps);
 }
+
+/** Model-memory keys are skill names and `live:`/`effort:` tags; values are model ids, efforts or a folder. */
+const MODEL_MEMORY_KEY_MAX = 256;
+const MODEL_MEMORY_VALUE_MAX = 4096;
+// The renderer's liveProjectKey(cli): the agent's last folder.
+const LIVE_PROJECT_KEY = "desktop:live:project:";
+const boundedMemoryKey = (key: string): string => {
+  if (!key || key.length > MODEL_MEMORY_KEY_MAX || key === "__proto__") throw new Error("malformed model-memory key");
+  return key;
+};
 
 /** What routinesAttempts may put on the wire (#1534): with the result envelope, well under MAX_FRAME_BYTES. */
 export const ATTEMPTS_BUDGET_BYTES = 12 * 1024 * 1024;
@@ -232,8 +269,12 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatStop: op((h, c, mountId, turnId) => h.chat.stop(c, mountId, turnId), str, str),
   chatIncognito: op((h, c, on, mountId) => h.chat.incognito(c, mountId, on), bool, str),
   // Mount-checked like every chat op: a chat's thread pin and Home's drain are the host's, per mount.
-  // keepNote: a remote shell has no notes to link (no listNotes here), so its save never unlinks one.
-  chatThreadSave: op((h, c, req, mountId) => h.chat.threadSave(c, mountId, req, { keepNote: true }), threadSave, str),
+  // keepNote: an older v9 shell can't look notes up, so its save never unlinks one; a `noteLink` shell (#1541)
+  // links and unlinks like a local window.
+  chatThreadSave: {
+    args: [threadSave, str],
+    run: (d, c, req, mountId) => d.handlers.chat.threadSave(c, mountId, req, { keepNote: !d.attachments.hasFeature(c, "noteLink") }),
+  },
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
@@ -254,11 +295,24 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
-  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home. Saving one as
-  // a Sprout (planGraduate) stays local-only.
+  // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
   planControl: op((h, c, planId, action, generation, stepId, mountId) => h.chat.planControl(c, mountId, planId, action, generation, stepId),
     str, oneOf(...PLAN_CONTROLS), num, str, str),
+  // Mount-owned cards and staging (#1539): each checks the chat is attached to this client, and a card only
+  // confirms in the chat whose turn built it (claimed before any await; dropped with the chat's release).
+  planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
+  sendToDestination: op((h, c, proposalId, optionId, mountId) => h.chat.sendToDestination(c, mountId, proposalId, optionId), str, str, str),
+  routineDraftSave: op((h, c, id, mountId) => h.chat.routineDraftSave(c, mountId, id), str, str),
+  chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
+  // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
+  chatThreadList: op((h, c) => h.chat.history(c).list()),
+  chatThreadSearch: op((h, c, query) => h.chat.history(c).search(query), str),
+  chatThreadDelete: op((h, c, id) => h.chat.history(c).delete(id), str),
+  chatThreadStar: op((h, c, id, starred) => h.chat.history(c).star(id, starred), str, bool),
+  chatThreadRename: op((h, c, id, title) => h.chat.history(c).rename(id, title), str, str),
+  chatThreadGroup: op((h, c, ids, name) => h.chat.history(c).group(ids, name), arr(str), nullable(str)),
+  chatThreadGroupRename: op((h, c, from, to) => h.chat.history(c).groupRename(from, to), str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
@@ -279,8 +333,43 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   syncedChatSend: op((h, c, surface, id, text, mountId) => h.chat.syncedSend(c, mountId, surface, id, text), botSurface, str, str, str),
   syncedChatResume: op((h, c, surface, id, mountId) => h.chat.syncedResume(c, mountId, surface, id), botSurface, str, str),
   getModel: op((h) => h.getModel()),
-  // Read-only (#1001): the main conversation and the Home bubble are named after the persona.
+  // A skill's / agent's last model, effort and folder pick (#1539): bounded, and a remembered folder must be on the core.
+  getModelMemory: op((h, _c, key) => h.modelMemory.get(boundedMemoryKey(key)), str),
+  setModelMemory: op(async (h, _c, key, value) => {
+    boundedMemoryKey(key);
+    if (value.length > MODEL_MEMORY_VALUE_MAX) throw new Error("That value is too long.");
+    if (key.startsWith(LIVE_PROJECT_KEY) && value) await checkRemoteProjects(h, [{ path: value }]);
+    return h.modelMemory.set(key, value);
+  }, str, str),
+  // The main conversation and the Home bubble are named after the persona (#1001); the shell re-broadcasts a save (#1541).
   getPersona: op((h) => h.persona.get()),
+  savePersona: op((h, _c, p) => h.persona.save(p), persona),
+  // Persona's memories and Dashboard's Remembered (#1541): the same handlers as the local IPC — insert-only
+  // appends (Undo re-adds a row with its optional fields), per-row edits, the latest batch / dream and their undo.
+  listMemories: op((h) => h.memory.list()),
+  appendMemories: op((h, _c, additions) => h.memory.append(additions), arr(memory)),
+  updateMemory: op((h, _c, id, text) => h.memory.update(id, text), str, str),
+  deleteMemories: op((h, _c, ids) => h.memory.delete(ids), arr(str)),
+  updateMemoryCategory: op((h, _c, id, category) => h.memory.updateCategory(id, category), str, nullable(str)),
+  renameMemoryCategory: op((h, _c, from, to) => h.memory.renameCategory(from, to), str, str),
+  memoryOwnerIds: op((h) => h.memory.ownerIds()),
+  getMemoryBatch: op((h) => h.memory.batch()),
+  undoMemoryBatch: op((h) => h.memory.undoBatch()),
+  getLastDream: op((h) => h.memory.lastDream()),
+  undoLastDream: op((h) => h.memory.undoLastDream()),
+  dreamDetails: op((h) => h.memory.dreamDetails()),
+  // Notes (#1541): slugs, versions (`expectedVersion`) and image limits are the handlers'. A shell sends a note's
+  // images one saveNoteImage at a time and refs in the body, so a multi-image save never nears the frame cap.
+  listNotes: op((h, _c, opts) => h.notes.list(opts), opt(shape({ includeArchived: opt(bool) }))),
+  saveNote: op((h, _c, draft, images) => h.notes.save(draft, images), noteDraft, opt(arr(image))),
+  archiveNote: op((h, _c, slug) => h.notes.archive(slug), str),
+  restoreNote: op((h, _c, slug) => h.notes.restore(slug), str),
+  purgeNote: op((h, _c, slug) => h.notes.purge(slug), str),
+  starNote: op((h, _c, slug, starred) => h.notes.star(slug, starred), str, bool),
+  noteHistory: op((h, _c, slug) => h.notes.history(slug), str),
+  // `bytes` locally, base64 here (decodeNoteImage) — the one op whose guard differs from its channel's.
+  saveNoteImage: op((h, _c, data) => h.notes.saveImage(decodeNoteImage(data)), str),
+  noteImage: op((h, _c, id) => h.notes.image(id), str),
   // A count only (#961): the remote shell's Home bubble and dot.
   homePending: op((h) => h.homePending()),
   // A bubble's Translate (#1322): text in, text out — no data-dir access; the host caps it in flight.

@@ -48,7 +48,7 @@ import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
-import { buildRoutineDraftHandlers } from "./routine-drafts.js";
+import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { createHomeBubble } from "./home-bubble.js";
@@ -578,6 +578,8 @@ export async function createHost(deps: HostDeps) {
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
     // propose_plan (#1454, the PlanCard #1456): task chats only, never Home.
     planAvailable: (mountId) => threads.pinnedOf(mountId) !== HOME_THREAD_ID,
+    // update_note (#1541): local windows, and remote shells that keep the chat's note link.
+    noteLink: (clientId) => !attachments.isClient(clientId) || attachments.hasFeature(clientId, "noteLink"),
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
@@ -585,8 +587,8 @@ export async function createHost(deps: HostDeps) {
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },
     proposeSend: sends.propose,
-    // Local chats only: a remote shell has no Sprouts panel to save or edit into.
-    routineDrafts: (clientId) => (attachments.isClient(clientId) ? undefined : routineDrafts),
+    // Local chats, and remote shells that render the card (#1539): an older v9 shell gets no propose_routine.
+    routineDrafts: (clientId) => (canSaveDrafts(attachments, clientId) ? routineDrafts : undefined),
     imageGen: {
       generate: (a) => makeOpenAIImageGen(runtime.getApiKey())(a),
       // ponytail: imageModel read at boot; move into runtime-config if a Settings field ever exists
@@ -650,7 +652,7 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
   });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({
@@ -709,6 +711,7 @@ export async function createHost(deps: HostDeps) {
     },
   });
 
+  deps.onQuit(sessions.dropAllStaged);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
 

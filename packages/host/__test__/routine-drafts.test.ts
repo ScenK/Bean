@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import type { ProposedRoutine, Routine } from "@bean/core";
-import { buildRoutineDraftHandlers } from "../src/routine-drafts.js";
+import { createAttachments } from "../src/attachments.js";
+import { buildRoutineDraftHandlers, canSaveDrafts } from "../src/routine-drafts.js";
 
 const check = { kind: "chat" as const, id: "check", instruction: "Is it out?",
   route: { paths: [{ when: "found", goto: "done" }, { when: "nothing", goto: "quiet" }] } };
@@ -25,8 +26,9 @@ function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: (
     cliModels: () => [], destinations: () => [], newId: () => `d${++n}`, now: () => now, ...extra,
   });
   const propose = (routine: Routine, problem?: string) =>
-    h.propose({ routine, updating: false, ...(problem ? { problem } : {}) } as ProposedRoutine);
-  return { h, store, save, enableWatch, propose };
+    h.propose({ routine, updating: false, ...(problem ? { problem } : {}) } as ProposedRoutine, "m1");
+  const confirm = (id: string) => h.save(id, "m1", () => true);
+  return { h, store, save, enableWatch, propose, confirm };
 }
 
 describe("desktop sprout drafts (#982)", () => {
@@ -34,9 +36,9 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup();
     const card = await s.propose(cron);
     expect(card).toMatchObject({ id: "d1", name: "album", stops: "Dec 20, 2026, or sooner if found", tellYou: ["Seeds & check-ins (your chat with Bean)"] });
-    expect(await s.h.save("d1")).toEqual({ ok: true, name: "album" });
+    expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
     expect(s.store).toEqual([cron]);
-    expect(await s.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
   });
 
   test("notify is offered and shown only with desktop notifications; no until reads as running until off; check-ins off is said (#1222)", async () => {
@@ -58,7 +60,7 @@ describe("desktop sprout drafts (#982)", () => {
   test("a feed watch saves off, then is seeded from now and turned on", async () => {
     const s = setup();
     await s.propose(feed);
-    expect(await s.h.save("d1")).toEqual({ ok: true, name: "album" });
+    expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
     expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false });
     expect(s.enableWatch).toHaveBeenCalledWith("album", "2026-12-20");
     expect(s.store[0]).toMatchObject({ enabled: true, until: "2026-12-20", feedBrain: true, sinks: {} });
@@ -67,7 +69,7 @@ describe("desktop sprout drafts (#982)", () => {
   test("replacing an ended watch saves it off with its old end; the seed commits the new one (#983)", async () => {
     const s = setup([{ ...feed, enabled: false, until: "2026-10-01" }]);
     await s.propose(feed);
-    expect(await s.h.save("d1")).toEqual({ ok: true, name: "album" });
+    expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
     expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false, until: "2026-10-01" });
     expect(s.enableWatch).toHaveBeenCalledWith("album", "2026-12-20");
     expect(s.store[0]).toMatchObject({ enabled: true, until: "2026-12-20" });
@@ -77,7 +79,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup();
     s.enableWatch.mockRejectedValueOnce(new Error("feed down"));
     await s.propose(feed);
-    expect(await s.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/switched off — couldn't check its feed: feed down/) });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/switched off — couldn't check its feed: feed down/) });
     expect(s.store[0]?.enabled).toBe(false);
   });
 
@@ -85,7 +87,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup([{ ...cron, enabled: true }]);
     expect((await s.propose({ ...cron, cron: "0 8 * * *" })).replaces).toBe("live");
     s.store[0] = { ...cron, enabled: true, sinks: { note: true } }; // edited in Sprouts meanwhile
-    expect(await s.h.save("d1")).toEqual({ ok: false, error: '"album" changed since this card — ask me again.' });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: '"album" changed since this card — ask me again.' });
     expect(s.save).not.toHaveBeenCalled();
   });
 
@@ -93,7 +95,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup([{ ...cron, enabled: false, until: "2026-10-01", projects: ["/p/app"] }]);
     expect((await s.propose(cron)).replaces).toBe("archived");
     expect((await s.propose({ ...cron, name: "Album" })).problem).toMatch(/"album" already exists/);
-    expect(await s.h.save("d1")).toMatchObject({ ok: true });
+    expect(await s.confirm("d1")).toMatchObject({ ok: true });
     expect(s.store).toEqual([{ ...cron, projects: ["/p/app"] }]);
   });
 
@@ -102,7 +104,7 @@ describe("desktop sprout drafts (#982)", () => {
     const { feedBrain: _omitted, ...drafted } = cron; // the model never writes it
     const card = await s.propose(drafted);
     expect(card.tellYou).toEqual(["Seeds & check-ins (your chat with Bean)"]);
-    expect(await s.h.save("d1")).toMatchObject({ ok: true });
+    expect(await s.confirm("d1")).toMatchObject({ ok: true });
     expect(s.store).toEqual([{ ...cron, sinks: {}, feedBrain: true }]);
   });
 
@@ -110,21 +112,47 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup();
     await s.propose(cron);
     s.store.push({ ...cron, enabled: true });
-    expect(await s.h.save("d1")).toEqual({ ok: false, error: '"album" changed since this card — ask me again.' });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: '"album" changed since this card — ask me again.' });
     const late = setup();
     await late.propose({ ...cron, until: "2026-11-19" });
-    expect(await late.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/end date has passed/) });
+    expect(await late.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/end date has passed/) });
     const bad = setup();
     await bad.propose({ ...cron, sinks: { chatops: [{ transport: "discord", user: "x" }] } });
-    expect(await bad.h.save("d1")).toEqual({ ok: false, error: expect.stringMatching(/only to named chat destinations/) });
+    expect(await bad.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/only to named chat destinations/) });
     expect(bad.save).not.toHaveBeenCalled();
   });
 
   test("a draft that failed validation never saves", async () => {
     const s = setup();
     expect((await s.propose(cron, "bad cron")).problem).toBe("bad cron");
-    expect(await s.h.save("d1")).toEqual({ ok: false, error: "bad cron" });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: "bad cron" });
     expect(s.save).not.toHaveBeenCalled();
+  });
+
+  test("only the chat that built the card saves it, once — a double tap saves once (#1539)", async () => {
+    const s = setup();
+    await s.propose(cron);
+    expect(await s.h.save("d1", "m2", () => true)).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
+    const [a, b] = await Promise.all([s.confirm("d1"), s.confirm("d1")]);
+    expect([a, b]).toEqual([{ ok: true, name: "album" }, { ok: false, error: expect.stringMatching(/expired/) }]);
+    expect(s.save).toHaveBeenCalledTimes(1);
+  });
+
+  test("a refused Save keeps the card only while its chat is attached; a release drops it (#1539)", async () => {
+    const s = setup();
+    await s.propose(cron);
+    s.store.push({ ...cron, enabled: true });
+    expect(await s.h.save("d1", "m1", () => false)).toMatchObject({ ok: false, error: expect.stringMatching(/changed since/) });
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/expired/) }); // released mid-save: not given back
+    const t = setup();
+    await t.propose(cron);
+    t.save.mockRejectedValueOnce(new Error("disk full"));
+    expect(await t.confirm("d1")).toEqual({ ok: false, error: "disk full" });
+    t.h.release("m2");
+    expect(await t.confirm("d1")).toEqual({ ok: true, name: "album" }); // given back to its live chat; another chat's release kept it
+    await t.propose({ ...cron, name: "two" });
+    t.h.release("m1");
+    expect(await t.confirm("d2")).toEqual({ ok: false, error: expect.stringMatching(/expired/) });
   });
 
   test("the tool's names: every sprout, the live and archived lists sorted", () => {
@@ -133,4 +161,15 @@ describe("desktop sprout drafts (#982)", () => {
       transport: "desktop", existing: ["a", "b", "old"], listed: { live: ["a", "b"], archived: ["old"] },
     });
   });
+});
+
+test("propose_routine reaches local windows and only the remote shells that announce routineDrafts (#1539)", () => {
+  const a = createAttachments({ holder: () => undefined, ofClient: () => [], abortTurn: () => {}, expire: () => {}, release: () => {}, working: () => false });
+  expect(canSaveDrafts(a, 1)).toBe(true);
+  const old = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {});
+  if (!old.ok) throw new Error("busy");
+  expect(canSaveDrafts(a, old.clientId)).toBe(false);
+  const fresh = a.attach("3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b", () => {}, { features: new Set(["routineDrafts"] as const) });
+  if (!fresh.ok) throw new Error("busy");
+  expect(canSaveDrafts(a, fresh.clientId)).toBe(true);
 });

@@ -20,12 +20,27 @@ describe("service contract (#807)", () => {
       expect(c?.owner === "core" ? c.args.length : -1, name).toBe(op.args.length);
     }
     for (const denied of ["launch", "terminalStart", "chatOpenPath", "revealInFinder", "pickProjectFolder"]) expect(Object.hasOwn(REMOTE_OPS, denied)).toBe(false);
-    // The persona is read over the wire (#1001: the main conversation's name), never written.
-    expect(Object.hasOwn(REMOTE_OPS, "getPersona")).toBe(true);
-    expect(Object.hasOwn(REMOTE_OPS, "savePersona")).toBe(false);
-    // Plans (#1455): controls go over the wire; saving one as a Sprout is local-only, like every sprout write.
+    // Same guards both sides, except saveNoteImage (#1541): bytes locally, canonical base64 over the wire.
+    expect(argsOk(REMOTE_OPS.saveNoteImage!.args, ["aGk="])).toBe(true);
+    expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
+  });
+
+  it("every non-push, non-special core channel is a remote op (#1541: 125); host-bound and shell ones never are", () => {
+    // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
+    const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged", "chatImageProgress",
+      "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
+    const SPECIAL = new Set(["handshake", "dismissTask"]);
+    const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
+    expect(core).toHaveLength(125);
+    expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
+    expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
+    for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
+    // Never config's raw key: getConfig over the wire blanks it.
+    expect(REMOTE_OPS.getConfig!.run({ handlers: { getConfig: () => ({ openaiApiKey: "sk-secret" }) } } as never, -1 as never))
+      .toEqual({ openaiApiKey: "" });
+    // Plans (#1455): controls go over the wire; saving one as a Sprout too since #1539 (mount-checked).
     for (const k of ["planStart", "planControl"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
-    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(false);
+    expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(true);
   });
 
   it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
@@ -42,7 +57,7 @@ describe("service contract (#807)", () => {
     expect(sprouts).toHaveLength(24);
     for (const key of sprouts) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(true);
     expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
-      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineStop", ...sprouts].sort());
+      .toEqual(["chatSproutRun", "chatTodoDispatch", "routineDraftSave", "routineStop", ...sprouts].sort());
     const remoteOk = (k: string, ...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
     const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
     expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);

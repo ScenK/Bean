@@ -52,6 +52,23 @@
 - **Bot Start/Stop are remote invokes (#1538):** `chatopsStart`/`chatopsStop` (`host.handlers`, local too) settle after
   `bots.flush()` — a failed `chatops-enabled.json` write rejects that click once, the save chain recovers. Start is
   refused while the update latch is closed; Stop never is.
+- **Chat history, model preferences, mount-owned cards and staging are remote (#1539):** the 7 `chatThread*` sidebar
+  ops go through `sessions.history(client)` (chat window only, local IPC too); `sendToDestination`/`routineDraftSave`
+  carry a trailing `mountId` locally as well — a pending card belongs to the chat (mount key) whose turn built it, is
+  claimed before any `await` (a double tap posts/saves once), given back on failure only while that chat is still
+  attached, and dropped with its release. `chatStageImage` writes under `<stageDir>/<mountId>/` (mount ids are UUIDs),
+  removed on release, a write that finishes after a release is deleted, the whole dir at quit. `propose_routine` reaches
+  a remote shell only if it announced the `routineDrafts` feature (`canSaveDrafts`). `setModelMemory` bounds key/value
+  and checks a `desktop:live:project:*` folder like `saveProjects`. All 11 chat ops are in `CHAT_WINDOW_OPS`.
+- **Persona, memories and notes are remote (#1541) — every non-push core channel is now (125, held by
+  `channel-contract.test.ts`):** the 22 ops route to the local IPC's handlers. `saveNoteImage` is the one op whose guard
+  differs from its channel: bytes locally, canonical padded base64 over the wire (`decodeNoteImage`: linear alphabet scan,
+  round-trip, 1..10 MiB; the shell adapter encodes a ≤10 MiB `Uint8Array`). A note card's chat images are stored one
+  `saveNoteImage` at a time before the save (`uploadNoteImages`, ids cached per card so a retry never stores twice), so
+  `saveNote` carries refs, never ~53 MiB of base64. The `noteLink` feature: a shell that announces it gets `update_note`
+  turns and `chatThreadSave` without `keepNote` (it links/unlinks); an older v9 shell keeps `keepNote: true`. A restored
+  chat whose `listNotes` failed keeps sending its saved `noteSlug` (`unresolvedNoteSlugRef`) — a failed read isn't
+  "the note is gone". `savePersona`'s `personaChanged` broadcast is the shell adapter's (`onPersonaSaved`), not the core's.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

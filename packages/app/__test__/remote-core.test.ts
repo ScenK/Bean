@@ -371,6 +371,34 @@ describe("a delegate start whose reply a drop lost (#811 review)", () => {
 });
 
 describe("registerRemoteIpc", () => {
+  it("saveNoteImage goes as canonical base64 (#1541); a persona save re-labels the windows", async () => {
+    const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
+    const call = vi.fn(async (op: string) => (op === "saveNoteImage" ? "img-1" : undefined));
+    const onPersonaSaved = vi.fn();
+    registerRemoteIpc(
+      { handle: (c, f) => { handles.set(c, f); }, on: () => {} },
+      { core: { call, handshake: () => undefined }, mounts: new Map(), onPersonaSaved, isChatClient: () => false },
+    );
+    const e = { sender: { id: 3 } };
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff]);
+    // A view into a larger buffer: only its own bytes go.
+    const view = new Uint8Array([9, 9, ...png, 9]).subarray(2, 2 + png.length);
+    expect(await handles.get(IPC.saveNoteImage)!(e, view)).toBe("img-1");
+    expect(call).toHaveBeenLastCalledWith("saveNoteImage", [Buffer.from(png).toString("base64")]);
+    await expect(Promise.resolve().then(() => handles.get(IPC.saveNoteImage)!(e, new Uint8Array(10 * 1024 * 1024 + 1))))
+      .rejects.toThrow(/larger than 10 MB/);
+    await expect(Promise.resolve().then(() => handles.get(IPC.saveNoteImage)!(e, "aGk="))).rejects.toThrow(/refused/);
+    expect(call).toHaveBeenCalledTimes(1);
+    await handles.get(IPC.savePersona)!(e, { name: "  Pip ", tags: [] });
+    expect(call).toHaveBeenLastCalledWith("savePersona", [{ name: "  Pip ", tags: [] }]);
+    expect(onPersonaSaved).toHaveBeenLastCalledWith("Pip");
+    await handles.get(IPC.savePersona)!(e, { name: " ", tags: [] });
+    expect(onPersonaSaved).toHaveBeenLastCalledWith("Bean");
+    call.mockRejectedValueOnce(new Error("disk full"));
+    await expect(Promise.resolve().then(() => handles.get(IPC.savePersona)!(e, { name: "X", tags: [] }))).rejects.toThrow(/disk full/);
+    expect(onPersonaSaved).toHaveBeenCalledTimes(2);
+  });
+
   it("sends remote-safe ops over the wire, tracks chat mounts, and refuses the rest", async () => {
     const handles = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
     const ons = new Map<string, (e: { sender: { id: number } }, ...a: unknown[]) => unknown>();
@@ -396,7 +424,7 @@ describe("registerRemoteIpc", () => {
     expect(onConfigSaved).toHaveBeenCalledTimes(1);
     ons.get(IPC.chatAttach)!(e, MOUNT);
     expect(mounts.get(MOUNT)).toBe(7);
-    await expect(Promise.resolve().then(() => handles.get(IPC.listNotes)!(e))).rejects.toThrow(/remote core/);
+    await expect(Promise.resolve().then(() => handles.get(IPC.revealInFinder)!(e, "/tmp"))).rejects.toThrow(/pathOpen/); // host-bound: never over the wire
     await expect(Promise.resolve().then(() => handles.get(IPC.handshake)!(e))).rejects.toThrow(/reconnecting/);
     // Host-bound channels fail the contract (no capabilities), before anything is sent.
     await expect(Promise.resolve().then(() => handles.get(IPC.chatOpenPath)!(e, "/x", MOUNT))).rejects.toThrow(/capability/);
@@ -441,6 +469,27 @@ describe("registerRemoteIpc — chat window ops, Bean turns, local dismiss (#144
     // Other windows' ops still go through.
     await handles.get(IPC.getModel)!(other);
     expect(call).toHaveBeenCalledWith("getModel", []);
+  });
+
+  it("refuses the 11 chat-only ops of #1539 (history sidebar, mount-owned cards, staging) from any other window", async () => {
+    const call = vi.fn(async () => undefined);
+    const { handles } = setup(call);
+    const other = { sender: { id: 9 } };
+    const cases = [
+      [IPC.chatThreadList, []], [IPC.chatThreadSearch, ["q"]], [IPC.chatThreadDelete, ["t"]], [IPC.chatThreadStar, ["t", true]],
+      [IPC.chatThreadRename, ["t", "x"]], [IPC.chatThreadGroup, [["t"], null]], [IPC.chatThreadGroupRename, ["a", "b"]],
+      [IPC.sendToDestination, ["p", "0", MOUNT]], [IPC.routineDraftSave, ["d", MOUNT]], [IPC.planGraduate, ["p", "n", MOUNT]],
+      [IPC.chatStageImage, ["aGk=", "image/png", MOUNT]],
+    ] as const;
+    for (const [ch, args] of cases) {
+      await expect(Promise.resolve().then(() => handles.get(ch)!(other, ...args)), ch).rejects.toThrow(/only for the chat window/);
+    }
+    expect(call).not.toHaveBeenCalled();
+    for (const [ch, args] of cases) await handles.get(ch)!({ sender: { id: 7 } }, ...args);
+    expect(call).toHaveBeenCalledTimes(cases.length);
+    // Model preferences are any window's.
+    await handles.get(IPC.getModelMemory)!(other, "skill");
+    expect(call).toHaveBeenLastCalledWith("getModelMemory", ["skill"]);
   });
 
   it("a Bean turn has a bubble while in flight; the reply's error or a failed call ends it with that error", async () => {
@@ -750,7 +799,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     core.takeOver();
     await tick();
-    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7, features: [] });
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7, features: ["routineDrafts", "noteLink"] });
     kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
     await tick();
     expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });

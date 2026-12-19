@@ -59,11 +59,13 @@ export function stepWord(step: PlanStep, s: { status: PlanStepStatus; rounds: nu
 /** Bean's propose_plan (#1456): a compact numbered checklist — never StepFlow — that updates in place
  * while the host runs it. Edits go through a reply to Bean (a new card), so there is no inline editor.
  * Commands show in full, verbatim: they run exactly as shown. */
-export function PlanCard({ item, projectName, local, onStart, onCancel, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
+export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart, onCancel, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
   item: PlanItem;
   projectName: string;
-  /** A local core: Save as Sprout and the note's Open are offered (a remote shell has neither). */
-  local: boolean;
+  /** The core lists notes, so the note receipt offers Open. */
+  canOpenNote: boolean;
+  /** The core runs `planGraduate`, so a finished plan offers Save as Sprout. */
+  canGraduate: boolean;
   onStart: () => void;
   onCancel: () => void;
   onUndoNote: () => void;
@@ -122,7 +124,7 @@ export function PlanCard({ item, projectName, local, onStart, onCancel, onUndoNo
       {run?.note ? (
         <div class="bean-status bean-status--done bean-plan-receipt">
           Note saved
-          {local ? <>{" · "}<button type="button" class="bean-status-action" onClick={onOpenNote}>Open</button></> : null}
+          {canOpenNote ? <>{" · "}<button type="button" class="bean-status-action" onClick={onOpenNote}>Open</button></> : null}
           {item.planId ? <>{" · "}<button type="button" class="bean-status-action" onClick={onUndoNote}>Undo</button></> : null}
         </div>
       ) : null}
@@ -139,11 +141,11 @@ export function PlanCard({ item, projectName, local, onStart, onCancel, onUndoNo
           Saved as the sprout "{item.sprout}" — on demand until you pick a schedule
           {" · "}<button type="button" class="bean-status-action" onClick={onSetSchedule}>Set a schedule…</button>
         </div>
-      ) : done && local && saving === undefined ? (
+      ) : done && canGraduate && saving === undefined ? (
         <div class="bean-card-actions">
           <button type="button" class="bean-btn bean-btn--ghost" onClick={() => setSaving("ask")}>Save as Sprout</button>
         </div>
-      ) : done && local ? (
+      ) : done && canGraduate ? (
         <div class="bean-plan-graduate">
           <div class="bean-offer-ask">
             {sproutDisclosure(plan)}

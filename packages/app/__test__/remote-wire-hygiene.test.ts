@@ -29,7 +29,7 @@ async function attachedCore() {
 describe("remote call wire hygiene (#1531)", () => {
   it("announces its features on attach", async () => {
     const { frames, core } = await attachedCore();
-    expect(frames[0]).toMatchObject({ type: "attach", features: [] });
+    expect(frames[0]).toMatchObject({ type: "attach", features: ["routineDrafts", "noteLink"] });
     core.detach();
   });
 
@@ -120,8 +120,9 @@ describe("registerRemoteIpc — live handshake gating (#1531)", () => {
   it("a send on a channel remote cores lack is logged, not silently dropped", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { ons } = setup(() => undefined);
-    ons.get(IPC.listNotes)!({ sender: { id: 7 } });
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/listNotes isn't available on remote cores yet/));
+    // Every core channel is remote since #1541: a host-bound one is what a remote core lacks.
+    ons.get(IPC.revealInFinder)!({ sender: { id: 7 } }, "/tmp");
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/dropped — .*revealInFinder|dropped — .*pathOpen/));
     warn.mockRestore();
   });
 });
