@@ -102,7 +102,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
   const pending = new Map<number, Settle & { start?: Start }>();
   /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers
    * free slots — stop/cancel controls first (`urgent`), each lane in order. */
-  type Queued = { op: string; args: unknown[]; send: () => void; resolve: (v: unknown) => void; reject: (e: Error) => void };
+  type Queued = { op: string; args: unknown[]; send: () => void; reject: (e: Error) => void };
   const urgent: Queued[] = [];
   const queued: Queued[] = [];
   const pump = (): void => {
@@ -346,17 +346,6 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           : `Not connected to ${deps.label} — reconnecting.`;
         return Promise.reject(new Error(why));
       }
-      // A Stop for a turn still waiting for a slot: that turn never reaches the core — it ends here as the
-      // core would end it (`stopped`), and the Stop has nothing left to do. A Stop jumping the queue would
-      // otherwise land before its turn, be ignored, and the turn would run.
-      if (op === "chatStop") {
-        const [mountId, turnId] = args;
-        const i = queued.findIndex((q) => q.op === "chat" && q.args[1] === mountId && isObj(q.args[0]) && q.args[0].turnId === turnId);
-        if (i >= 0) {
-          queued.splice(i, 1)[0]!.resolve({ reply: "", model: "", stopped: true });
-          return Promise.resolve(undefined);
-        }
-      }
       const start = startOf(op, args);
       return new Promise((resolve, reject) => {
         const send = (): void => {
@@ -367,10 +356,15 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
             reject(new Error("That request is too large to send to the core."));
           }
         };
-        const lane = isStopCall(op, args) ? urgent : queued;
+        // A Stop whose own turn still waits for a slot queues behind it: jumping ahead, it would reach the
+        // core first and be ignored, then the turn would run. Sent in order, the core stops the turn it
+        // registered (and still takes in its history, unlike a turn ended here unsent).
+        const ownTurnQueued = op === "chatStop"
+          && queued.some((q) => q.op === "chat" && q.args[1] === args[0] && isObj(q.args[0]) && q.args[0].turnId === args[1]);
+        const lane = isStopCall(op, args) && !ownTurnQueued ? urgent : queued;
         // Never ahead of an earlier call in its own lane, nor a normal call ahead of a waiting stop.
         if (pending.size < MAX_IN_FLIGHT && urgent.length === 0 && lane.length === 0) send();
-        else lane.push({ op, args, send, resolve, reject });
+        else lane.push({ op, args, send, reject });
       });
     },
     /** "Take back" after a takeover, "Check again" while busy: a safe attach — the core gives it the

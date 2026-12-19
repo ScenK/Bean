@@ -27,8 +27,8 @@
   attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
 - **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
   them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
-  calls under `MAX_IN_FLIGHT` — except a `chatStop` whose `chat` is still queued: that turn is settled
-  locally as `stopped` and neither is sent (a Stop overtaking its own turn would be ignored, then the turn run).
+  calls under `MAX_IN_FLIGHT` — except a `chatStop` whose `chat` is still queued, which waits behind it (a
+  Stop overtaking its turn is ignored, then the turn runs; a turn ended locally unsent loses Home's delta).
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

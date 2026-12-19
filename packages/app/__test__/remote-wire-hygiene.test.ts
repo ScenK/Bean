@@ -63,17 +63,16 @@ describe("remote call wire hygiene (#1531)", () => {
 });
 
 describe("a Stop for a turn still queued (#1531 review)", () => {
-  it("ends that turn here as stopped and never sends either; a Stop for a running turn still jumps the queue", async () => {
+  it("waits behind its own turn, so the core gets the turn (and its history) before the Stop; a running turn's Stop still jumps", async () => {
     const { core, calls, send } = await attachedCore();
     for (let i = 0; i < MAX_IN_FLIGHT; i++) void core.call("getModel", []).catch(() => {});
-    const turn = core.call("chat", [{ history: [], message: "hi", turnId: "t2" }, MOUNT]);
-    await expect(core.call("chatStop", [MOUNT, "t2"])).resolves.toBeUndefined();
-    await expect(turn).resolves.toMatchObject({ stopped: true });
-    void core.call("chatStop", [MOUNT, "t1"]).catch(() => {}); // the running one: sent first
-    send({ type: "result", id: 1, ok: true, value: "m" });
+    void core.call("chat", [{ history: [], message: "hi", turnId: "t2", delta: [{ key: "k1", role: "user", content: "x" }] }, MOUNT]).catch(() => {});
+    void core.call("chatStop", [MOUNT, "t2"]).catch(() => {});
+    void core.call("chatStop", [MOUNT, "t1"]).catch(() => {}); // the running one
+    for (let id = 1; id <= 3; id++) send({ type: "result", id, ok: true, value: "m" });
     await tick();
-    expect(calls().slice(MAX_IN_FLIGHT).map((f) => f.op)).toEqual(["chatStop"]);
-    expect(calls().some((f) => f.op === "chat")).toBe(false);
+    expect(calls().slice(MAX_IN_FLIGHT).map((f) => [f.op, f.op === "chatStop" ? (f.args as unknown[])[1] : undefined]))
+      .toEqual([["chatStop", "t1"], ["chat", undefined], ["chatStop", "t2"]]);
     core.detach();
   });
 });
