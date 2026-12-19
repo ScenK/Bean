@@ -68,7 +68,12 @@ export function NotesPanel() {
   // #1533: the #1529 notice only when the core doesn't run notes; while it's away the list and any open
   // editor stay up with writes disabled, and the list is read again on reattach.
   const support = useCapabilities().support("listNotes");
-  const away = coreAwayText(useCoreStatus());
+  const core = useCoreStatus();
+  const away = coreAwayText(core);
+  // The version an edit started from (#1541), taken when editing begins: a focus refresh under an open editor
+  // can't move it, so a save over someone else's newer version is refused instead of silently replacing it.
+  const [baseVersion, setBaseVersion] = useState<number | undefined>(undefined);
+  const [conflict, setConflict] = useState(false);
   const canWrite = support === "yes" && !away;
   /** The list read: undefined until the first answer, then the last failure's message (or ""). */
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
@@ -94,7 +99,9 @@ export function NotesPanel() {
     const list = await refresh().catch(() => undefined);
     const now = list?.find((n) => n.slug === slug);
     setSaveError(
-      list && !now ? `This note was deleted elsewhere${mode === "edit" ? " — Save keeps your text as a new note" : ""}.`
+      // core NoteChangedError (#1541): a write based on a version that's no longer the latest — the list now shows it.
+      stripIpcPrefix(err).includes("changed since") ? "This note changed meanwhile — it now shows the latest; try again."
+      : list && !now ? `This note was deleted elsewhere${mode === "edit" ? " — Save keeps your text as a new note" : ""}.`
         : now?.archivedAt ? "This note was archived elsewhere — restore it to edit."
           : err instanceof Error ? err.message : String(err),
     );
@@ -193,7 +200,7 @@ export function NotesPanel() {
 
   const select = (slug: string): void => {
     draftGen.current += 1;
-    setSelectedSlug(slug); setMode("view"); setSaveError(undefined);
+    setSelectedSlug(slug); setMode("view"); setSaveError(undefined); setConflict(false);
     setHistory(undefined); setViewVersion(undefined);
   };
 
@@ -215,6 +222,7 @@ export function NotesPanel() {
       // Rollback = save the old content as a new version; nothing is destroyed.
       await window.bean.saveNote({
         title: v.title, body: v.body, project: selected.project, slug: selected.slug, source: selected.source,
+        expectedVersion: selected.version,
       });
       setHistory(undefined);
       setViewVersion(undefined);
@@ -230,7 +238,9 @@ export function NotesPanel() {
     draftGen.current += 1;
     setDraftTitle(selected.title);
     setDraftBody(selected.body);
+    setBaseVersion(selected.version);
     setSaveError(undefined);
+    setConflict(false);
     setMode("edit");
   };
 
@@ -240,24 +250,59 @@ export function NotesPanel() {
     setDraftTitle("");
     setDraftBody("");
     setSaveError(undefined);
+    setConflict(false);
     setMode("add");
   };
   useNewShortcut(startAdd);
 
+  /** A finished write: the editor closes even if the list read after it fails (that read says so with Retry). */
+  const saved = (slug: string): void => {
+    setSelectedSlug(slug);
+    setMode("view");
+    setSaveError(undefined);
+    setConflict(false);
+    setHistory(undefined); setViewVersion(undefined); // Save as new: the old note's history isn't this one's
+    load();
+  };
+
   const save = async (): Promise<void> => {
+    let slug: string;
     try {
-      const slug = await window.bean.saveNote(
+      slug = await window.bean.saveNote(
         mode === "edit" && selected
-          ? { title: draftTitle, body: draftBody, project: selected.project, slug: selected.slug, source: selected.source }
+          ? { title: draftTitle, body: draftBody, project: selected.project, slug: selected.slug, source: selected.source,
+            ...(baseVersion !== undefined ? { expectedVersion: baseVersion } : {}) }
           : { title: draftTitle, body: draftBody, source: "manual" },
       );
-      await refresh();
-      setSelectedSlug(slug);
-      setMode("view");
-      setSaveError(undefined);
     } catch (err) {
+      // core NoteChangedError: someone saved a newer version since this edit began.
+      if (mode === "edit" && selected && stripIpcPrefix(err).includes("changed since")) { setSaveError(undefined); setConflict(true); return; }
       if (mode === "edit" && selected) await reportWriteError(selected.slug, err);
       else setSaveError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    saved(slug);
+  };
+
+  // The conflict banner's ways out: take the newer version into the editor (the draft is dropped), or keep the
+  // draft as a new note beside it.
+  const reloadDraft = async (): Promise<void> => {
+    const gen = draftGen.current;
+    const now = (await refresh().catch(() => undefined))?.find((n) => n.slug === selectedSlug);
+    if (gen !== draftGen.current) return; // the editor moved on (another note, a new draft) meanwhile
+    if (!now) { setSaveError("Couldn't reload this note — try again."); return; }
+    draftGen.current += 1;
+    setDraftTitle(now.title);
+    setDraftBody(now.body);
+    setBaseVersion(now.version);
+    setConflict(false);
+    setSaveError(undefined);
+  };
+  const saveAsNew = async (): Promise<void> => {
+    try {
+      saved(await window.bean.saveNote({ title: draftTitle, body: draftBody, project: selected?.project, source: "manual" }));
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -304,6 +349,7 @@ export function NotesPanel() {
     try {
       await window.bean.saveNote({
         title: selected.title, body: selected.body, project: path, slug: selected.slug, source: selected.source,
+        expectedVersion: selected.version, // #1541: a list still loading after a save can't write the old body back
       });
       await refresh();
     } catch (err) {
@@ -324,6 +370,7 @@ export function NotesPanel() {
     try {
       const slug = await window.bean.saveNote({
         title: selected.title, body: lines.join("\n"), project: selected.project, slug: selected.slug, source: selected.source,
+        expectedVersion: selected.version,
       });
       await refresh();
       setSelectedSlug(slug);
@@ -443,14 +490,21 @@ export function NotesPanel() {
         }}
       />
       {saveError ? <div class="bean-status bean-status--error">{saveError}</div> : null}
+      {conflict ? (
+        <div class="bean-status bean-status--error bean-notes-conflict">
+          Changed {core.kind === "remote" ? `on ${core.host}` : "elsewhere"} — Reload or Save as new.{" "}
+          <button type="button" class="bean-btn bean-btn--ghost" disabled={!canWrite} onClick={() => void reloadDraft()}>Reload</button>
+          <button type="button" class="bean-btn bean-btn--ghost" disabled={!canWrite} onClick={() => void saveAsNew()}>Save as new</button>
+        </div>
+      ) : null}
       <div class="bean-card-actions">
         <button type="button" class="bean-btn" onClick={() => void save()}>Save</button>
-        <button type="button" class="bean-btn bean-btn--ghost" onClick={() => { draftGen.current += 1; setMode("view"); setSaveError(undefined); }}>Cancel</button>
+        <button type="button" class="bean-btn bean-btn--ghost" onClick={() => { draftGen.current += 1; setMode("view"); setSaveError(undefined); setConflict(false); }}>Cancel</button>
       </div>
     </>
   );
 
-  // `listNotes` isn't a remote op: an empty list would read as "your notes are gone".
+  // An older remote core without `listNotes`: an empty list would read as "your notes are gone".
   if (support === "no") return <PanelEmptyState message="Notes stay on the core's machine — open them there." />;
 
   return (

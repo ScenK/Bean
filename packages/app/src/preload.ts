@@ -264,11 +264,11 @@ contextBridge.exposeInMainWorld("bean", {
   channelProjectsList: (): Promise<ChannelScopeView[]> => ipcRenderer.invoke(IPC.channelProjectsList),
   channelProjectsSet: (surface: "discord" | "teams", scopeId: string, projectPaths: string[]): Promise<ChannelScopeView[]> =>
     ipcRenderer.invoke(IPC.channelProjectsSet, surface, scopeId, projectPaths),
-  sendToDestination: (proposalId: string, optionId: string): Promise<SendResult> =>
-    ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId),
-  routineDraftSave: (id: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id),
-  chatopsStart: (bot: ChatopsBot): void => ipcRenderer.send(IPC.chatopsStart, bot),
-  chatopsStop: (bot: ChatopsBot): void => ipcRenderer.send(IPC.chatopsStop, bot),
+  sendToDestination: (proposalId: string, optionId: string, mountId: string): Promise<SendResult> =>
+    ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId, mountId),
+  routineDraftSave: (id: string, mountId: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id, mountId),
+  chatopsStart: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStart, bot),
+  chatopsStop: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStop, bot),
   onChatopsEvent: (cb: (e: ChatopsEvent) => void) =>
     ipcRenderer.on(IPC.chatopsEvent, (_e, ev: ChatopsEvent) => cb(ev)),
 });

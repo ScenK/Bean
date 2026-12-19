@@ -256,15 +256,15 @@ export function buildThemeHandlers(deps: ThemeHandlerDeps) {
 
 export interface ChatopsHandlerDeps {
   chatopsStatus: () => Record<ChatopsBot, ChatopsState>;
-  chatopsStart: (bot: ChatopsBot) => void;
-  chatopsStop: (bot: ChatopsBot) => void;
+  chatopsStart: (bot: ChatopsBot) => Promise<void>;
+  chatopsStop: (bot: ChatopsBot) => Promise<void>;
 }
 
 export function buildChatopsHandlers(deps: ChatopsHandlerDeps) {
   return {
     status: (): Record<ChatopsBot, ChatopsState> => deps.chatopsStatus(),
-    start: (bot: ChatopsBot): void => deps.chatopsStart(bot),
-    stop: (bot: ChatopsBot): void => deps.chatopsStop(bot),
+    start: (bot: ChatopsBot): Promise<void> => deps.chatopsStart(bot),
+    stop: (bot: ChatopsBot): Promise<void> => deps.chatopsStop(bot),
   };
 }
 
@@ -444,25 +444,19 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.renameMemoryCategory, (_e, from: string, to: string) => memory.renameCategory(from, to));
   ipcMain.handle(IPC.memoryOwnerIds, () => memory.ownerIds());
   ipcMain.on(IPC.chatIncognito, (e, on: unknown, mountId: unknown) => chats.incognito(e.sender.id, mountId, on));
-  const notChat = (): never => { throw new Error("Chat history is for the chat window."); };
-  const threads = host.threads;
   ipcMain.handle(IPC.chatThreadSave, (e, req: unknown, mountId: unknown) => chats.threadSave(e.sender.id, mountId, req));
   ipcMain.handle(IPC.chatThreadGet, (e, id: unknown, mountId: unknown) => chats.threadGet(e.sender.id, mountId, id));
   ipcMain.handle(IPC.chatMainSince, (e, cursor: unknown, mountId: unknown) => chats.mainSince(e.sender.id, mountId, cursor));
   ipcMain.handle(IPC.chatGatherContext, (e, anchor: unknown, mountId: unknown) => chats.gatherContext(e.sender.id, mountId, anchor));
   ipcMain.handle(IPC.chatReact, (e, req: unknown, mountId: unknown) => chats.react(e.sender.id, mountId, req));
-  ipcMain.handle(IPC.chatThreadList, (e) => deps.isChatClient(e.sender.id) ? threads.list() : notChat());
-  ipcMain.handle(IPC.chatThreadSearch, (e, query: unknown) => deps.isChatClient(e.sender.id) ? threads.search(query) : notChat());
-  ipcMain.handle(IPC.chatThreadDelete, (e, id: unknown) =>
-    deps.isChatClient(e.sender.id) ? threads.delete(id) : notChat());
-  ipcMain.handle(IPC.chatThreadStar, (e, id: unknown, starred: unknown) =>
-    deps.isChatClient(e.sender.id) ? threads.star(id, starred) : notChat());
-  ipcMain.handle(IPC.chatThreadRename, (e, id: unknown, title: unknown) =>
-    deps.isChatClient(e.sender.id) ? threads.rename(id, title) : notChat());
-  ipcMain.handle(IPC.chatThreadGroup, (e, ids: unknown, name: unknown) =>
-    deps.isChatClient(e.sender.id) ? threads.group(ids, name) : notChat());
-  ipcMain.handle(IPC.chatThreadGroupRename, (e, from: unknown, to: unknown) =>
-    deps.isChatClient(e.sender.id) ? threads.groupRename(from, to) : notChat());
+  // The history sidebar: the host refuses any client but the chat window (same path as over SSH, #1539).
+  ipcMain.handle(IPC.chatThreadList, (e) => chats.history(e.sender.id).list());
+  ipcMain.handle(IPC.chatThreadSearch, (e, query: unknown) => chats.history(e.sender.id).search(query));
+  ipcMain.handle(IPC.chatThreadDelete, (e, id: unknown) => chats.history(e.sender.id).delete(id));
+  ipcMain.handle(IPC.chatThreadStar, (e, id: unknown, starred: unknown) => chats.history(e.sender.id).star(id, starred));
+  ipcMain.handle(IPC.chatThreadRename, (e, id: unknown, title: unknown) => chats.history(e.sender.id).rename(id, title));
+  ipcMain.handle(IPC.chatThreadGroup, (e, ids: unknown, name: unknown) => chats.history(e.sender.id).group(ids, name));
+  ipcMain.handle(IPC.chatThreadGroupRename, (e, from: unknown, to: unknown) => chats.history(e.sender.id).groupRename(from, to));
   // Synced chats: the host checks the chat window / mount and the owner's catalog (same as over SSH).
   ipcMain.handle(IPC.syncedChatList, (e) => chats.syncedList(e.sender.id));
   ipcMain.handle(IPC.syncedChatGet, (e, surface: unknown, conversationId: unknown, mountId: unknown) =>
@@ -505,8 +499,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
 
   const chatopsHandlers = buildChatopsHandlers(deps);
   ipcMain.handle(IPC.chatopsStatus, () => chatopsHandlers.status());
-  ipcMain.on(IPC.chatopsStart, (_e, bot: ChatopsBot) => chatopsHandlers.start(bot));
-  ipcMain.on(IPC.chatopsStop, (_e, bot: ChatopsBot) => chatopsHandlers.stop(bot));
+  ipcMain.handle(IPC.chatopsStart, (_e, bot: ChatopsBot) => chatopsHandlers.start(bot));
+  ipcMain.handle(IPC.chatopsStop, (_e, bot: ChatopsBot) => chatopsHandlers.stop(bot));
   const destinations = host.destinations;
   ipcMain.handle(IPC.destinationsList, () => destinations.list());
   ipcMain.handle(IPC.destinationsName, (_e, surface: unknown, conversationId: unknown, alias: unknown) =>
@@ -518,14 +512,10 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.channelProjectsList, () => host.channelProjects.list());
   ipcMain.handle(IPC.channelProjectsSet, (_e, surface: unknown, scopeId: unknown, projectPaths: unknown) =>
     host.channelProjects.set(surface, scopeId, projectPaths));
-  ipcMain.handle(IPC.sendToDestination, (e, proposalId: unknown, optionId: unknown) => {
-    if (!deps.isChatClient(e.sender.id)) throw new Error("Sends are confirmed in the chat window.");
-    return host.sends.send(proposalId, optionId);
-  });
-  ipcMain.handle(IPC.routineDraftSave, (e, id: unknown) => {
-    if (!deps.isChatClient(e.sender.id)) throw new Error("Sprout drafts are saved in the chat window.");
-    return host.routineDrafts.save(id);
-  });
+  // Mount-owned cards (#1539): the host checks the chat window, the mount and the card's owning chat.
+  ipcMain.handle(IPC.sendToDestination, (e, proposalId: unknown, optionId: unknown, mountId: unknown) =>
+    chats.sendToDestination(e.sender.id, mountId, proposalId, optionId));
+  ipcMain.handle(IPC.routineDraftSave, (e, id: unknown, mountId: unknown) => chats.routineDraftSave(e.sender.id, mountId, id));
   ipcMain.handle(IPC.destinationsRetarget, (_e, alias: unknown, surface: unknown, conversationId: unknown) =>
     destinations.retarget(alias, surface, conversationId));
 

@@ -32,10 +32,10 @@ const ev = (over: Partial<PlanStateEvent> = {}): PlanStateEvent => ({
 const runOf = ({ mountId: _m, planId: _p, command: _c, ...run }: PlanStateEvent): PlanItem["run"] => run;
 const card = (over: Partial<PlanItem> = {}): PlanItem => ({ kind: "plan", id: "c1", plan, state: "pending", ...over });
 const noop = (): void => {};
-const mount = (item: PlanItem, local = true): HTMLElement => {
+const mount = (item: PlanItem, can = { canOpenNote: true, canGraduate: true }): HTMLElement => {
   const root = document.createElement("div");
   act(() => render(h(PlanCard, {
-    item, projectName: "bean", local, onStart: noop, onCancel: noop, onUndoNote: noop, onOpenNote: noop,
+    item, projectName: "bean", ...can, onStart: noop, onCancel: noop, onUndoNote: noop, onOpenNote: noop,
     onGraduate: async () => undefined, onSetSchedule: noop,
   }), root));
   return root;
@@ -66,12 +66,15 @@ describe("PlanCard (#1456)", () => {
     expect(buttons(root)).toEqual([]);
   });
 
-  it("finished: the note receipt, and Save as Sprout on a local core only", () => {
+  it("finished: the note receipt; Open and Save as Sprout each gated on their own op (#1540)", () => {
     const done = card({ state: "started", planId: "p1", run: runOf(ev({ state: "done", stepIndex: null, note: { slug: "n", title: "Parser run", version: 1 } })) });
     const local = mount(done);
     expect(local.textContent).toContain("Note saved");
     expect(buttons(local)).toEqual(["Open", "Undo", "Save as Sprout"]);
-    expect(buttons(mount(done, false))).toEqual(["Undo"]);
+    // A remote core mid-stack: planGraduate runs there, listNotes doesn't yet.
+    expect(buttons(mount(done, { canOpenNote: false, canGraduate: true }))).toEqual(["Undo", "Save as Sprout"]);
+    expect(buttons(mount(done, { canOpenNote: true, canGraduate: false }))).toEqual(["Open", "Undo"]);
+    expect(buttons(mount(done, { canOpenNote: false, canGraduate: false }))).toEqual(["Undo"]);
     // A restored card (no grant) controls nothing.
     expect(buttons(mount({ ...done, planId: undefined }))).toEqual(["Open"]);
   });

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
+import { SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 
 // #1428: Bean drafts an update to a note it read this turn — the card names the note and the version
 // change and lists the changed lines; saving never links an unlinked chat (Home included).
@@ -33,6 +34,9 @@ describe("note update card", () => {
     version = 3;
     bean = {
       getModel: vi.fn(async () => "m"),
+      // A local core with its handshake in: the confirm cards' ops are known to run (#1540).
+      coreStatus: vi.fn(async () => ({ kind: "local" })),
+      handshake: vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] })),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude"]),
@@ -105,5 +109,23 @@ describe("note update card", () => {
     await ask();
     await click(button("Update note"));
     expect(chip()).toContain("v4");
+  });
+
+  // #1541: an older core keeps a chat's note link on every save (keepNote), so its chip offers no ✕.
+  it("the linked-note chip's ✕ shows only where the core runs listNotes", async () => {
+    for (const [ops, unlink] of [[SHELL_REMOTE_OPS, true], [SHELL_REMOTE_OPS.filter((o) => o !== "listNotes"), false]] as const) {
+      bean.coreStatus = vi.fn(async () => ({ kind: "remote", state: "attached", host: "me@box" }));
+      bean.handshake = vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [], ops }));
+      vi.resetModules(); // the capabilities module keeps the last handshake
+      const { ChatWindow: Fresh } = await import("../src/renderer/components/chat/ChatWindow.js");
+      await act(async () => { render(h(Fresh, {}), root); });
+      await flush();
+      const row = [...root.querySelectorAll(".bean-chat-sidebar-row")].find((r) => r.textContent?.includes("trip planning"));
+      await click(row?.querySelector(".bean-chat-sidebar-open"));
+      await flush();
+      expect(chip(), String(unlink)).toContain("v3");
+      expect(shown().querySelector(".bean-chat-unlink") !== null, String(unlink)).toBe(unlink);
+      render(null, root);
+    }
   });
 });

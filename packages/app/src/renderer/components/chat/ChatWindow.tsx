@@ -438,7 +438,7 @@ export function ChatWindow() {
     if (under.length === 0) return;
     for (const el of under) el.inert = true;
     const swallow = (e: KeyboardEvent): void => {
-      if (e.metaKey && e.key.toLowerCase() === "q") return;
+      if (modKey(e) && e.key.toLowerCase() === "q") return;
       e.preventDefault();
       e.stopImmediatePropagation();
     };
