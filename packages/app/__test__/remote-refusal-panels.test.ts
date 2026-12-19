@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import type { Routine } from "@bean/core";
+import type { SkillProposalView, StepAttemptView } from "@bean/host";
+import { RoutinesPanel } from "../src/renderer/components/routines/RoutinesPanel.js";
+import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
+import { ProposalsInbox } from "../src/renderer/components/skills/ProposalsInbox.js";
+
+// #1532: a failed or refused core read never leaves a panel stuck, empty-looking or misfiled.
+// Generic, offline fixtures only.
+
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
+const flush = async (): Promise<void> => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+const ipcError = (m: string): Error => new Error(`Error invoking remote method 'x': Error: ${m}`);
+const button = (root: HTMLElement, text: string): HTMLButtonElement | undefined =>
+  [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
+
+/** `window.bean` from a table of answers: a function is called, anything else is resolved. */
+const stub = (answers: Record<string, unknown>): void => {
+  const own = { availableClis: async () => [], availableModels: async () => [] };
+  (window as unknown as { bean: unknown }).bean = new Proxy(own, {
+    get: (t, key: string) => {
+      if (key in t) return t[key as keyof typeof t];
+      const a = answers[key];
+      if (typeof a === "function") return a;
+      if (key.startsWith("on")) return () => () => {};
+      return async () => a;
+    },
+  });
+};
+const mount = async (vnode: ReturnType<typeof h>): Promise<HTMLElement> => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  act(() => render(vnode, root));
+  await flush();
+  return root;
+};
+afterEach(() => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; });
+
+const local = { coreStatus: { kind: "local" }, handshake: { contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] } };
+
+describe("RoutinesPanel", () => {
+  const sprout: Routine = { name: "nightly", enabled: true, cron: "0 6 * * *", sinks: { note: true }, steps: [{ kind: "command", command: "true", project: "/srv/app" }] };
+  const base = { ...local, routinesList: [sprout], routinesBuilds: [], listSkills: [], getConfig: {}, destinationsList: [], todosList: [], routinesSinkRecipients: {} };
+
+  it("a refused Stop comes back as Stop with the reason, never stuck on Stopping…", async () => {
+    stub({
+      ...base, listProjects: [{ name: "app", path: "/srv/app" }],
+      routinesState: { nightly: { history: [], running: true, runningCount: 1 } },
+      routineStop: async () => { throw ipcError("routineStop isn't available on remote cores yet."); },
+    });
+    const root = await mount(h(RoutinesPanel, null));
+    act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.textContent!.includes("nightly"))!.click());
+    await flush();
+    await act(async () => { button(root, "Stop")!.click(); });
+    await flush();
+    expect(button(root, "Stopping…")).toBeUndefined();
+    expect(button(root, "Stop")!.disabled).toBe(false);
+    expect(root.querySelector(".bean-status--error")!.textContent).toBe("routineStop isn't available on remote cores yet.");
+  });
+
+  it("a failed project read says so with Retry instead of filing healthy sprouts under Needs fixing", async () => {
+    let fail = true;
+    stub({
+      ...base, routinesState: {},
+      listProjects: async () => { if (fail) throw ipcError("registry unreadable"); return [{ name: "app", path: "/srv/app" }]; },
+    });
+    const root = await mount(h(RoutinesPanel, null));
+    const sections = (): string[] => [...root.querySelectorAll<HTMLElement>(".bean-routines-section")].map((s) => s.dataset.section ?? "");
+    expect(sections()).toEqual(["!unchecked"]);
+    expect(root.querySelector(".bean-routines-catalog-error")!.textContent).toContain("registry unreadable");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(sections()).toEqual(["/srv/app"]);
+    expect(root.querySelector(".bean-routines-catalog-error")).toBeNull();
+  });
+});
+
+describe("DashboardPanel full output", () => {
+  const started = new Date(Date.now() - 60_000).toISOString();
+  const record = { id: "rec-1", startedAt: started, finishedAt: started, status: "ok", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }] };
+  const attempt: StepAttemptView = { runId: "rec-1", stepIndex: 0, round: 1, kind: "chat", ok: true, output: "the whole output" } as StepAttemptView;
+
+  it("a failed attempts read shows the error with Retry — never cached as no output kept", async () => {
+    let fail = true;
+    stub({
+      ...local, routinesList: [{ name: "Nightly", enabled: false, steps: [] }], routinesState: { Nightly: { history: [record] } },
+      listMemories: [], memoryOwnerIds: [], getPendingDashboardTarget: undefined,
+      routinesAttempts: async () => { if (fail) throw ipcError("database is locked"); return [attempt]; },
+    });
+    const root = await mount(h(DashboardPanel, {}));
+    const head = [...root.querySelectorAll<HTMLButtonElement>(".bean-dash-digest-head")].find((b) => b.textContent!.includes("FULL OUTPUT"))!;
+    await act(async () => { head.click(); });
+    await flush();
+    expect(root.textContent).not.toContain("No step output was kept");
+    expect(root.querySelector(".bean-dash-output-error")!.textContent).toContain("database is locked");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-dash-output-error")).toBeNull();
+    expect(root.querySelector(".bean-dash-attempt-out")!.textContent).toBe("the whole output");
+  });
+});
+
+describe("ProposalsInbox evidence", () => {
+  const proposal = { id: "p1", skill: "tidy", routine: "retro", createdAt: new Date().toISOString(), rationale: "why", evidence: ["run-12345678"], body: "new", current: "old", stale: false } as unknown as SkillProposalView;
+
+  it("a failed evidence read clears Loading… and Retry reads it again", async () => {
+    let fail = true;
+    stub({ ...local, routinesAttempts: async () => { if (fail) throw ipcError("database is locked"); return [{ stepIndex: 0, round: 1, kind: "chat", ok: true, output: "did it" }]; } });
+    const root = await mount(h(ProposalsInbox, { proposals: { pending: [proposal], applied: [] }, onChanged: async () => {} }));
+    await act(async () => { root.querySelector<HTMLButtonElement>(".bean-proposal-evidence")!.click(); });
+    await flush();
+    expect(root.textContent).not.toContain("Loading…");
+    expect(root.querySelector(".bean-proposal-evidence-error")!.textContent).toContain("database is locked");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-proposal-evidence-error")).toBeNull();
+    expect(root.textContent).toContain("did it");
+  });
+
+  it("an older core's refusal reads as unsupported, with no Retry; a stale draft offers no Regenerate it can't run", async () => {
+    stub({
+      ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      routinesAttempts: async () => { throw ipcError("routinesAttempts is not allowed over a remote attach."); },
+    });
+    vi.resetModules(); // the core status is read once per window: a fresh one for a remote core
+    const { ProposalsInbox: RemoteInbox } = await import("../src/renderer/components/skills/ProposalsInbox.js");
+    const root = await mount(h(RemoteInbox, { proposals: { pending: [{ ...proposal, stale: true }], applied: [] }, onChanged: async () => {} }));
+    await act(async () => { root.querySelector<HTMLButtonElement>(".bean-proposal-evidence")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-proposal-evidence-error")!.textContent).toMatch(/update it in About|isn't available on remote cores yet/);
+    expect(button(root, "Retry")).toBeUndefined();
+    expect(button(root, "Regenerate")).toBeUndefined();
+    expect(button(root, "Reject")).toBeDefined();
+  });
+});

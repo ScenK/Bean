@@ -8,6 +8,9 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { useCapabilities } from "../../shared/capabilities.js";
+import { coreAwayText, useCoreRead, useOnAttached } from "../../shared/core-read.js";
+import { useCoreStatus } from "../../shared/core-status.js";
+import { stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/host";
 import { StepsEditor } from "./StepsEditor.js";
@@ -15,7 +18,7 @@ import { chatTargets, cleanChatSinks, isDmSink } from "./chat-sinks.js";
 import { DestinationPicker } from "./DestinationPicker.js";
 import { FINAL_STEP_HINT, stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
-import { ARCHIVED, NEEDS_FIXING, derivedSectionLabel, folderName, isListedUnder, sproutSections, toggleListedUnder, type SproutRow } from "./sprout-sections.js";
+import { ARCHIVED, NEEDS_FIXING, derivedSectionLabel, folderName, isListedUnder, sproutSections, toggleListedUnder, uncheckedSections, type SproutRow } from "./sprout-sections.js";
 import { everyMinutes, failureCount, intervalText, needsReview, WATCH_MINUTES, watchRowSub, watchStatusLine, windowTooShortNote } from "./watch-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 
@@ -248,12 +251,14 @@ export function RoutinesPanel() {
   // Settings' per-bot "DM me check-ins" (#1067); undefined = unknown, so the hint stays out.
   const [homeDms, setHomeDms] = useState<HomeDms | undefined>(undefined);
   const [proactivity, setProactivity] = useState<Proactivity>("medium");
-  const reloadDestinations = async (): Promise<void> => {
-    setChatDestinations(await window.bean.destinationsList().catch(() => []));
-  };
+  // A failed read keeps the last list: an empty one would flag every named sink "unknown".
+  const reloadDestinations = (): Promise<void> => window.bean.destinationsList().then(setChatDestinations, () => {});
   const { clis, models } = useCliAvailability();
-  // A remote core lends this list read-only (its writes stay local), so no Restore there.
-  const remoteCore = useCapabilities().host !== undefined;
+  const caps = useCapabilities();
+  // An op the core doesn't run (an older or remote core) offers no control for it (#1532).
+  const can = (op: string): boolean => caps.support(op) !== "no";
+  // A remote core that's away: open editors stay up, writes wait for it.
+  const away = coreAwayText(useCoreStatus());
   const [triggering, setTriggering] = useState(false);
   // The sprout whose Stop was clicked; "Stopping…" until its runs are gone.
   const [stopping, setStopping] = useState<string | undefined>(undefined);
@@ -274,35 +279,70 @@ export function RoutinesPanel() {
   const [pickFor, setPickFor] = useState<string | undefined>(undefined);
   // Restore on an ended sprout: once its editor is up, the draft turns back on with no end date.
   const [restoreFor, setRestoreFor] = useState<string | undefined>(undefined);
+  // A failed list read: said in the rail with Retry, the last lists kept (never a fake empty one).
+  const [listError, setListError] = useState("");
+  // Each chat sink row's identity (#1532): carried onto its edited copy, so a picker's naming state
+  // stays with its sink when a row above it is removed — never with the array index.
+  const sinkIds = useRef(new WeakMap<RoutineChatopsSink, number>());
+  const nextSinkId = useRef(0);
+  const sinkId = (c: RoutineChatopsSink): number => {
+    let id = sinkIds.current.get(c);
+    if (id === undefined) { id = ++nextSinkId.current; sinkIds.current.set(c, id); }
+    return id;
+  };
+  const sameSink = (from: RoutineChatopsSink, to: RoutineChatopsSink): RoutineChatopsSink => {
+    sinkIds.current.set(to, sinkId(from));
+    return to;
+  };
+  const [todosError, setTodosError] = useState("");
 
   const endedKey = useRef("");
   const refresh = async (): Promise<void> => {
-    const [list, st, bs] = await Promise.all([window.bean.routinesList(), window.bean.routinesState(), window.bean.routinesBuilds()]);
-    setRoutines(list);
-    endedKey.current = endedKeyOf(st);
-    setStates(st);
-    setBuilds(bs);
+    try {
+      const [list, st, bs] = await Promise.all([window.bean.routinesList(), window.bean.routinesState(), window.bean.routinesBuilds()]);
+      setRoutines(list);
+      endedKey.current = endedKeyOf(st);
+      setStates(st);
+      setBuilds(bs);
+      setListError("");
+    } catch (e) {
+      setListError(stripIpcPrefix(e));
+    }
   };
 
+  const todosSupported = can("todosList");
   const refreshTodos = async (): Promise<void> => {
-    setTodos(selected && draft.todoDriven ? await window.bean.todosList(selected) : []);
+    if (!(selected && draft.todoDriven && todosSupported)) { setTodos([]); setTodosError(""); return; }
+    try {
+      setTodos(await window.bean.todosList(selected));
+      setTodosError("");
+    } catch (e) {
+      setTodosError(stripIpcPrefix(e));
+    }
   };
+
+  // Skills and projects back Needs fixing: until both answer, no sprout is judged against them.
+  const catalog = useCoreRead("listProjects", () => Promise.all([window.bean.listSkills(), window.bean.listProjects()]));
+  const catalogValue = catalog.state === "ready" ? catalog.value : undefined;
+  useEffect(() => {
+    if (catalogValue) { setSkills(catalogValue[0]); setProjects(catalogValue[1]); }
+  }, [catalogValue]);
 
   useEffect(() => { void refresh(); void reloadDestinations(); }, []);
+  useOnAttached(() => { void refresh(); void reloadDestinations(); void refreshTodos(); });
   useEffect(() => {
     // Re-read on focus: a skill switched off in the Skills window must show here before a resume.
     const load = (): void => {
-      void Promise.all([window.bean.listSkills(), window.bean.listProjects().catch(() => [])])
-        .then(([sk, pr]) => { setSkills(sk); setProjects(pr); });
       // Also re-read on focus: a dial or bot set up meanwhile shows here straight away.
       void window.bean.getConfig().then((c) => setProactivity(c.proactivity ?? "medium"), () => {});
       // Check-ins reach every reachable owner DM (#1184); unknown over SSH (not a remote op) = no line.
       void window.bean.routinesSinkRecipients()
         .then((r) => setHomeDms({ discord: (r.discord ?? 0) > 0, teams: (r.teams ?? 0) > 0 }), () => {});
     };
+    const onFocus = (): void => { catalog.reload(); load(); }; // the catalog's first read is its own
     load();
-    window.addEventListener("focus", load);
-    return () => window.removeEventListener("focus", load);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, []);
   useEffect(() => {
     // Piggyback on the same 5s poll so "running now" chips update live while a todo-driven
@@ -314,11 +354,11 @@ export function RoutinesPanel() {
         // open editor isn't holding the pre-ending copy (Save would send its old `enabled`/`until`).
         const key = endedKeyOf(st);
         if (key !== endedKey.current) { endedKey.current = key; void refresh(); }
-      });
-      void refreshTodos();
+      }, () => {}); // a missed poll: the next one (or the reattach) reads again
+      if (todosSupported) void refreshTodos();
     }, 5000);
     return () => clearInterval(t);
-  }, [selected, draft.todoDriven]);
+  }, [selected, draft.todoDriven, todosSupported]);
   // A Stop's "Stopping…" ends once that sprout has no live runs left.
   useEffect(() => {
     if (stopping && !states[stopping]?.runningCount) setStopping(undefined);
@@ -331,7 +371,7 @@ export function RoutinesPanel() {
       void window.bean.routinesBuilds().then((bs) => {
         setBuilds(bs);
         if (bs.length !== builds.length || bs.some((b, i) => b.status !== builds[i]?.status)) void refresh();
-      });
+      }, () => {});
     }, 1500);
     return () => clearInterval(t);
   }, [anyBuilding, builds]);
@@ -377,7 +417,7 @@ export function RoutinesPanel() {
     const { until: _until, ...rest } = draft.name === selected ? draft : saved;
     setDraft({ ...rest, enabled: true });
   }, [restoreFor, selected, savedJson]);
-  useEffect(() => { void refreshTodos(); }, [selected, draft.todoDriven]);
+  useEffect(() => { void refreshTodos(); }, [selected, draft.todoDriven, todosSupported]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -394,12 +434,17 @@ export function RoutinesPanel() {
   const disabledSkills = useMemo(() => new Set(skills.filter((s) => s.enabled === false).map((s) => s.name)), [skills]);
   // Sink problems are the core's call too (#1221): it knows the owners and DM destinations.
   const brokenSinksKey = Object.keys(states).filter((n) => states[n]?.sinkProblems?.length).sort().join("\n");
+  const catalogReady = catalogValue !== undefined;
   const sections = useMemo(
-    () => sproutSections(
-      filtered, projects, new Set(skills.map((s) => s.name)), new Set(archivedKey ? archivedKey.split("\n") : []), disabledSkills,
-      new Set(brokenSinksKey ? brokenSinksKey.split("\n") : []),
-    ),
-    [filtered, projects, skills, archivedKey, disabledSkills, brokenSinksKey],
+    () => {
+      const archived = new Set(archivedKey ? archivedKey.split("\n") : []);
+      if (!catalogReady) return uncheckedSections(filtered, archived);
+      return sproutSections(
+        filtered, projects, new Set(skills.map((s) => s.name)), archived, disabledSkills,
+        new Set(brokenSinksKey ? brokenSinksKey.split("\n") : []),
+      );
+    },
+    [filtered, projects, skills, archivedKey, disabledSkills, brokenSinksKey, catalogReady],
   );
   const setSectionFolded = (key: string, folded: boolean): void => {
     setFoldedSections((prev) => {
@@ -463,6 +508,8 @@ export function RoutinesPanel() {
       setNotice(r.error ? "" : r.newItems > 0 ? `${r.newItems} new` : "nothing new");
       if (r.error && !r.error.includes("fail")) setError(r.error);
       await refresh();
+    } catch (e) {
+      setError(stripIpcPrefix(e));
     } finally {
       setChecking(false);
     }
@@ -580,6 +627,8 @@ export function RoutinesPanel() {
       const { started, reason } = await window.bean.routinesRunNow(selected);
       setError(started ? "" : (reason ?? "couldn't start run"));
       await refresh();
+    } catch (e) {
+      setError(stripIpcPrefix(e));
     } finally {
       // The scheduler's isRunning() flag is set synchronously on start, so by the time refresh()
       // resolves the polled state already reflects it — safe to drop the optimistic flag here
@@ -591,14 +640,24 @@ export function RoutinesPanel() {
   const stopRuns = async (): Promise<void> => {
     if (!selected) return;
     setStopping(selected);
-    await window.bean.routineStop(selected);
+    try {
+      await window.bean.routineStop(selected);
+    } catch (e) {
+      setStopping(undefined); // a refused Stop: the button comes back, never stuck on "Stopping…"
+      setError(stripIpcPrefix(e));
+    }
     await refresh();
   };
 
   const remove = async (): Promise<void> => {
     if (!selected) return;
     if (!confirm(`${needsReview(draft, states[selected]) ? "Discard" : "Delete"} sprout "${selected}"?`)) return;
-    await window.bean.routinesDelete(selected);
+    try {
+      await window.bean.routinesDelete(selected);
+    } catch (e) {
+      setError(stripIpcPrefix(e));
+      return;
+    }
     setSelected(undefined);
     await refresh();
   };
@@ -658,7 +717,7 @@ export function RoutinesPanel() {
         <div class="bean-skills-row-name">{r.name}</div>
         {r.description ? <div class="bean-routines-row-sub" title={r.description}>{r.description}</div> : null}
         <div class="bean-routines-row-sub">{states[r.name]?.ended?.text}</div>
-        {remoteCore ? null : (
+        {!can("routinesSave") ? null : (
           <div class="bean-routines-fix">
             <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={(e) => { e.stopPropagation(); restore(r.name); }}>Restore</button>
           </div>
@@ -795,6 +854,19 @@ export function RoutinesPanel() {
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
         </div>
+        {away ? <div class="bean-routines-section-note" role="status">{away}</div> : null}
+        {listError ? (
+          <div class="bean-routines-section-note bean-routines-list-error" role="alert">
+            Couldn&apos;t read the sprouts: {listError}{" "}
+            <button type="button" class="bean-routines-todo-link" onClick={() => void refresh()}>Retry</button>
+          </div>
+        ) : null}
+        {catalog.state === "error" ? (
+          <div class="bean-routines-section-note bean-routines-catalog-error" role="alert">
+            Couldn&apos;t read projects and skills, so nothing is checked for fixes: {catalog.message}{" "}
+            <button type="button" class="bean-routines-todo-link" onClick={catalog.retry}>Retry</button>
+          </div>
+        ) : null}
         <div class="bean-skills-list-label">Your sprouts · {routines.length}</div>
         {describing ? (
           <div class="bean-skills-row bean-routines-row bean-routines-row--build bean-skills-row--selected">
@@ -858,13 +930,15 @@ export function RoutinesPanel() {
         ) : buildView ? (
           <BuildPane
             build={buildView}
-            onCancel={() => void window.bean.routinesCancelBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); })}
+            onCancel={() => void window.bean.routinesCancelBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); },
+              (e) => setError(stripIpcPrefix(e)))}
             onEditBrief={(brief) => void window.bean.routinesDismissBuild(buildView.name).then(() => {
               setSelectedBuild(undefined); setBriefSeed(brief); setDescribing(true); void refresh();
-            })}
+            }, (e) => setError(stripIpcPrefix(e)))}
             onRetry={(brief) => void window.bean.routinesBuild(brief).then(refresh)
               .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't restart the build"))}
-            onDismiss={() => void window.bean.routinesDismissBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); })}
+            onDismiss={() => void window.bean.routinesDismissBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); },
+              (e) => setError(stripIpcPrefix(e)))}
           />
         ) : reviewing && savedRoutine ? (
           <ReviewPane
@@ -955,7 +1029,7 @@ export function RoutinesPanel() {
                 {ended && savedRoutine && !draft.enabled ? (
                   <>
                     <span class="bean-routines-section-note">{ended.text}</span>
-                    {remoteCore ? null : <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={() => restore(savedRoutine.name)}>Restore</button>}
+                    {can("routinesSave") ? <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={() => restore(savedRoutine.name)}>Restore</button> : null}
                   </>
                 ) : (
                   <span class="bean-routines-section-note">
@@ -1214,9 +1288,12 @@ export function RoutinesPanel() {
                   : "a backlog you fill — each pending item runs through the steps below"}
               </span>
             </div>
+            {!todosSupported ? <span class="bean-routines-section-note">{unsupportedCopy(caps)}</span> : (
+            <>
             <div class="bean-routines-queue-meta">
               {pendingCount} pending{runningCount > 0 ? ` · ${slotsText}` : ""}{draft.watch ? "" : " · gates this sprout"}
             </div>
+            {todosError ? <div class="bean-routines-section-note" role="alert">{todosError}</div> : null}
             {(() => {
               // Reorder targets: pending items already arrive order-ASC from todosList, so this
               // is the drag-drop sequence as-is — no re-sort.
@@ -1331,6 +1408,8 @@ export function RoutinesPanel() {
                   .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't clear finished todos")); }}
               >Clear finished</button>
             ) : null}
+            </>
+            )}
           </div>
         ) : null}
 
@@ -1475,17 +1554,17 @@ export function RoutinesPanel() {
                   </div>
                 ) : (
                   <DestinationPicker
-                    // Per sprout: naming state must never follow the row index into another draft.
-                    key={`${creating ? "new" : selected ?? ""}:${i}`}
+                    // Per sprout and per sink: naming state never follows a row index into another sink.
+                    key={`${creating ? "new" : selected ?? ""}:${sinkId(c)}`}
                     sink={c}
                     label={label}
                     room={room}
                     destinations={chatDestinations}
                     routines={routines}
-                    onChange={(next) => setChatops(all.map((x, j) => (j === i ? next : x)))}
+                    onChange={(next) => setChatops(all.map((x, j) => (j === i ? sameSink(x, next) : x)))}
                     onRemove={() => setChatops(all.filter((_, j) => j !== i))}
                     onNamedRaw={(id, alias) => {
-                      setChatops(all.map((x) => (x.transport === transport && x.channel?.trim() === id ? { transport, alias } : x)));
+                      setChatops(all.map((x) => (x.transport === transport && x.channel?.trim() === id ? sameSink(x, { transport, alias }) : x)));
                       void refresh();
                       void reloadDestinations();
                     }}
@@ -1552,25 +1631,25 @@ export function RoutinesPanel() {
               <button
                 type="button"
                 class="bean-btn bean-btn--ghost"
-                disabled={isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
+                disabled={Boolean(away) || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
                 onClick={() => void (checkInsteadOfRun ? checkNow() : runNow())}
               >
                 {checking ? "Checking…" : isRunningSelected ? "Running…" : "Run now"}
               </button>
               {runningCount > 0 ? (
-                <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping} onClick={() => void stopRuns()}>
+                <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || Boolean(away)} onClick={() => void stopRuns()}>
                   {isStopping ? "Stopping…" : runningCount > 1 ? `Stop all ${runningCount} runs` : "Stop"}
                 </button>
               ) : null}
               {runNowNote ? <span class="bean-routines-section-note">{runNowNote}</span> : null}
             </>
           ) : null}
-          <button type="button" class="bean-btn" disabled={saving} onClick={() => void save()}>
+          <button type="button" class="bean-btn" disabled={saving || Boolean(away)} onClick={() => void save()}>
             {saving ? "Saving…" : justSaved ? "Saved ✓" : "Save sprout"}
           </button>
         </div>
         {selected ? (
-          <button type="button" class="bean-skills-delete-link bean-routines-delete" onClick={() => void remove()}>Delete sprout…</button>
+          <button type="button" class="bean-skills-delete-link bean-routines-delete" disabled={Boolean(away)} onClick={() => void remove()}>Delete sprout…</button>
         ) : null}
 
         {selected && selectedState && selectedState.history.length > 0 ? (

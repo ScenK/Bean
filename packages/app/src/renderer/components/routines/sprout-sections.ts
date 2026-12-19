@@ -11,6 +11,8 @@ export const NEEDS_FIXING = "!needs-fixing";
 export const SCRATCH = "";
 /** Folded by default, so its fold key in localStorage marks it *open*. */
 export const ARCHIVED = "!archived";
+/** The one section before the catalogs answer (`uncheckedSections`). */
+export const UNCHECKED = "!unchecked";
 
 export interface SproutRow { routine: Routine; also: string[]; problems: SproutProblem[] }
 export interface SproutSection { key: string; label: string; rows: SproutRow[] }
@@ -45,6 +47,16 @@ export function sproutSections(routines: readonly Routine[], projects: readonly 
     if (homes.length === 0 && !broken) byKey.get(SCRATCH)!.rows.push({ routine, also: [], problems });
   }
   return sections.filter((s) => s.rows.length > 0);
+}
+
+/** The list before the skill and project catalogs answer (#1532): nothing judged, so no Needs fixing —
+ * one plain section, Archived (the core's call) apart. */
+export function uncheckedSections(routines: readonly Routine[], archived: ReadonlySet<string>): SproutSection[] {
+  const row = (routine: Routine): SproutRow => ({ routine, also: [], problems: [] });
+  return [
+    { key: UNCHECKED, label: "Sprouts", rows: routines.filter((r) => !archived.has(r.name)).map(row) },
+    { key: ARCHIVED, label: "Archived", rows: routines.filter((r) => archived.has(r.name)).map(row) },
+  ].filter((s) => s.rows.length > 0);
 }
 
 /** Where a sprout with no Listed under goes — the editor's "Follows its steps → …" hint. */

@@ -21,10 +21,12 @@ function start(): void {
   window.bean?.coreStatus?.().then(set, () => {});
 }
 
-/** Every status as it lands, batched renders or not (#1531: capabilities re-read the handshake per attach). */
-export function onCoreStatusChange(fn: (s: CoreStatus) => void): void {
+/** Every status as it lands, batched renders or not (#1531: capabilities re-read the handshake per attach).
+ * Returns the unsubscribe. */
+export function onCoreStatusChange(fn: (s: CoreStatus) => void): () => void {
   subs.add(fn);
   start();
+  return () => { subs.delete(fn); };
 }
 
 export function useCoreStatus(): CoreStatus {

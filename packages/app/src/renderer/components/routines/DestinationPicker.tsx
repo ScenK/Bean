@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { Routine, RoutineChatopsSink } from "@bean/core";
 import type { DestinationView } from "@bean/host";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 
 // No "dm" group: a sprout can't post to a DM destination (#1221).
 const KIND_GROUP = { channel: "Channels", thread: "Threads", group: "Group chats", meeting: "Meetings" } as const;
@@ -53,20 +54,24 @@ export function DestinationPicker(p: DestinationPickerProps) {
     if (value.startsWith("alias:")) { p.onChange({ transport, alias: value.slice("alias:".length) }); return; }
     const row = mine.find((d) => `row:${d.conversationId}` === value);
     if (!row?.label) return;
-    // Named after its label; a clash with another row's name gets " 2", " 3"….
-    for (let n = 1; n <= 5; n++) {
-      const alias = n === 1 ? row.label : `${row.label} ${n}`;
-      const r = await window.bean.destinationsName(transport, row.conversationId, alias);
-      if (r.ok) {
-        await p.reloadDestinations();
-        p.onChange({ transport, alias: tidy(alias) });
-        setFresh({ conversationId: row.conversationId, alias: tidy(alias) });
-        setName(tidy(alias));
-        return;
+    try {
+      // Named after its label; a clash with another row's name gets " 2", " 3"….
+      for (let n = 1; n <= 5; n++) {
+        const alias = n === 1 ? row.label : `${row.label} ${n}`;
+        const r = await window.bean.destinationsName(transport, row.conversationId, alias);
+        if (r.ok) {
+          await p.reloadDestinations();
+          p.onChange({ transport, alias: tidy(alias) });
+          setFresh({ conversationId: row.conversationId, alias: tidy(alias) });
+          setName(tidy(alias));
+          return;
+        }
+        if (!r.error.includes("already")) { setError(r.error); return; }
       }
-      if (!r.error.includes("already")) { setError(r.error); return; }
+      setError(`Couldn't find a free name for "${row.label}" — name it in Settings → ChatOps.`);
+    } catch (e) {
+      setError(stripIpcPrefix(e));
     }
-    setError(`Couldn't find a free name for "${row.label}" — name it in Settings → ChatOps.`);
   };
 
   // Only for the alias this picker just created and the sink still shows — never another row's.
@@ -76,20 +81,28 @@ export function DestinationPicker(p: DestinationPickerProps) {
   const renameFresh = async (): Promise<void> => {
     const next = tidy(name);
     if (!fresh || !ownsAlias || next === sink.alias) return;
-    const r = await window.bean.destinationsName(transport, fresh.conversationId, next);
-    if (!r.ok) { setError(r.error); return; }
-    setError("");
-    setFresh({ ...fresh, alias: next });
-    p.onChange({ transport, alias: next });
-    await p.reloadDestinations();
+    try {
+      const r = await window.bean.destinationsName(transport, fresh.conversationId, next);
+      if (!r.ok) { setError(r.error); return; }
+      setError("");
+      setFresh({ ...fresh, alias: next });
+      p.onChange({ transport, alias: next });
+      await p.reloadDestinations();
+    } catch (e) {
+      setError(stripIpcPrefix(e));
+    }
   };
 
   const nameRaw = async (): Promise<void> => {
-    const r = await window.bean.destinationsNameRaw(transport, rawId, name);
-    if (!r.ok) { setError(r.error); return; }
-    setError("");
-    setNaming(undefined);
-    p.onNamedRaw(rawId, r.alias);
+    try {
+      const r = await window.bean.destinationsNameRaw(transport, rawId, name);
+      if (!r.ok) { setError(r.error); return; }
+      setError("");
+      setNaming(undefined);
+      p.onNamedRaw(rawId, r.alias);
+    } catch (e) {
+      setError(stripIpcPrefix(e));
+    }
   };
 
   const groups = (Object.keys(KIND_GROUP) as (keyof typeof KIND_GROUP)[])

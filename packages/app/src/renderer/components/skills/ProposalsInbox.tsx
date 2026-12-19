@@ -2,6 +2,8 @@ import { useState } from "preact/hooks";
 import type { ProposalOutcome } from "@bean/core";
 import type { SkillProposalView, StepAttemptView } from "@bean/host";
 import { lineDiff } from "./line-diff.js";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 
 export interface ProposalLists {
   pending: SkillProposalView[];
@@ -19,14 +21,26 @@ const REFUSED: Record<Exclude<ProposalOutcome, { ok: true }>["reason"], string> 
 export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLists; onChanged: () => Promise<void> }) {
   const [notice, setNotice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | undefined>(undefined);
-  // The evidence run opened inline (proposal id + run id) and its recorded step attempts.
-  const [evidence, setEvidence] = useState<{ key: string; attempts?: StepAttemptView[] } | undefined>(undefined);
+  const caps = useCapabilities();
+  // Regenerate rejects, then re-runs the retro sprout: both ops or no button (#1532).
+  const canRegenerate = caps.support("skillProposalsReject") === "yes" && caps.support("routinesRunNow") === "yes";
+  // The evidence run opened inline (proposal id + run id) and its recorded step attempts, or why not.
+  const [evidence, setEvidence] = useState<{ key: string; runId: string; attempts?: StepAttemptView[]; error?: string; retryable?: boolean } | undefined>(undefined);
 
-  const toggleEvidence = async (key: string, runId: string): Promise<void> => {
-    if (evidence?.key === key) { setEvidence(undefined); return; }
-    setEvidence({ key });
-    const attempts = await window.bean.routinesAttempts(runId);
-    setEvidence((e) => (e?.key === key ? { key, attempts } : e));
+  const loadEvidence = async (key: string, runId: string): Promise<void> => {
+    setEvidence({ key, runId });
+    try {
+      const attempts = await window.bean.routinesAttempts(runId);
+      setEvidence((e) => (e?.key === key ? { key, runId, attempts } : e));
+    } catch (err) {
+      const unsupported = isRemoteUnsupported(err);
+      const error = unsupported ? unsupportedCopy(caps) : stripIpcPrefix(err);
+      setEvidence((e) => (e?.key === key ? { key, runId, error, retryable: !unsupported } : e));
+    }
+  };
+  const toggleEvidence = (key: string, runId: string): Promise<void> => {
+    if (evidence?.key === key) { setEvidence(undefined); return Promise.resolve(); }
+    return loadEvidence(key, runId);
   };
 
   const act = async (id: string, run: () => Promise<ProposalOutcome>, done?: string): Promise<void> => {
@@ -38,7 +52,7 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
       setNotice((n) => ({ ...n, [id]: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusy(undefined);
-      await onChanged();
+      await onChanged().catch(() => {}); // a failed reload keeps the lists shown; the notice says what happened
     }
   };
 
@@ -80,7 +94,14 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
               </button>
             ))}
           </div>
-          {evidence?.key.startsWith(`${p.id}:`) ? (
+          {evidence?.key.startsWith(`${p.id}:`) && evidence.error !== undefined ? (
+            <div class="bean-skills-error bean-proposal-evidence-error" role="alert">
+              Couldn&apos;t read that run: {evidence.error}
+              {evidence.retryable ? (
+                <button type="button" class="bean-skills-delete-link" onClick={() => void loadEvidence(evidence.key, evidence.runId)}>Retry</button>
+              ) : null}
+            </div>
+          ) : evidence?.key.startsWith(`${p.id}:`) ? (
             <pre class="bean-proposal-diff">
               {!evidence.attempts ? "Loading…"
                 : evidence.attempts.length === 0 ? "No step records left for this run."
@@ -100,7 +121,7 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
           {notice[p.id] ? <div class="bean-skills-error">{notice[p.id]}</div> : null}
           <div class="bean-card-actions">
             {p.stale ? (
-              <button type="button" class="bean-btn" disabled={busy === p.id} onClick={() => void regenerate(p)}>Regenerate</button>
+              canRegenerate ? <button type="button" class="bean-btn" disabled={busy === p.id} onClick={() => void regenerate(p)}>Regenerate</button> : null
             ) : (
               <button type="button" class="bean-btn" disabled={busy === p.id} onClick={() => void act(p.id, () => window.bean.skillProposalsApprove(p.id))}>
                 Approve

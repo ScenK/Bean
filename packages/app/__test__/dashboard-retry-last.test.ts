@@ -33,6 +33,8 @@ const mount = async (state: Partial<RoutineStateView>, retry = vi.fn()): Promise
     routinesRetryLast: retry,
     onCoreStatus: (fn: (s: CoreStatus) => void) => { pushStatus = fn; },
     coreStatus: async () => ({ kind: "local" }),
+    // #1532: the controls follow the core's op support, which needs its handshake.
+    handshake: async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] }),
   };
   const root = document.createElement("div");
   document.body.append(root);
@@ -79,10 +81,10 @@ test("without the core's flag only Run from the start shows; a todo card keeps R
   expect(buttons(todo.root)).toEqual(["Ask Bean", "Retry todo"]);
 });
 
-test("a remote core never shows Retry last step", async () => {
+test("a remote core never shows Retry last step — nor Run from the start, which it doesn't run yet (#1532)", async () => {
   const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" });
   await act(async () => { pushStatus?.({ kind: "remote", host: "me@box", state: "attached" } as CoreStatus); });
-  expect(buttons(root)).toEqual(["Ask Bean", "Run from the start"]);
+  expect(buttons(root)).toEqual(["Ask Bean"]);
 });
 
 test("reused steps read Reused from <time> in the resolved list", async () => {

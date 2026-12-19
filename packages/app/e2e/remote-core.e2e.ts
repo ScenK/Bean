@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTRACT_VERSION } from "@bean/host";
+import { LEGACY_V9_OPS } from "@bean/host/legacy-ops";
 import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 
@@ -19,12 +20,17 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
 // `clis` = the core's enabled CLIs. A live start whose ask begins "orphan" (#1514) is started on the core but
 // never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
+// #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
+// core advertises its ops in the handshake; mode "old" omits them (the shell assumes the v9 set) and runs
+// that set minus the update ops it predates.
 const fakeSsh = (log: string): string => `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const orphanFile = ${JSON.stringify(log)} + ".orphans";
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 const coreFile = ${JSON.stringify(log)} + ".core";
 const core = () => { try { return JSON.parse(readFileSync(coreFile, "utf8")); } catch { return {}; } };
+const OPS = ${JSON.stringify(LEGACY_V9_OPS)};
+const runs = (op) => OPS.includes(op) && !(core().mode === "old" && op.startsWith("coreUpdate"));
 if (core().down) process.exit(1);
 const send = (m, then) => { const b = Buffer.from(JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(b.length); process.stdout.write(Buffer.concat([h, b]), then); };
 let buf = Buffer.alloc(0);
@@ -43,7 +49,7 @@ process.stdin.on("data", (d) => {
       if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => process.exit(0)); continue; }
       if (other) { const c = core(); delete c.other; writeFileSync(coreFile, JSON.stringify(c)); }
     }
-    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [] }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
+    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
     if (m.type === "detach") process.exit(0);
     if (m.type === "resume") {
       let starts = [];
@@ -58,9 +64,9 @@ process.stdin.on("data", (d) => {
     }
     if (m.type !== "call") continue;
     appendFileSync(${JSON.stringify(log)} + ".calls", JSON.stringify({ op: m.op, args: m.args }) + "\\n");
+    if (!runs(m.op)) { send({ type: "result", id: m.id, ok: false, error: m.op + " is not allowed over a remote attach." }); continue; }
     if (m.op === "coreUpdateStatus" || m.op === "coreUpdateApply") {
       const c = core();
-      if (c.mode === "old") { send({ type: "result", id: m.id, ok: false, error: m.op + " is not allowed over a remote attach." }); continue; }
       const busy = c.busy ?? [];
       if (m.op === "coreUpdateStatus") { send({ type: "result", id: m.id, ok: true, value: { current: c.version, latest: c.latest, busy } }); continue; }
       if (busy.length > 0 && !m.args[0]) { send({ type: "result", id: m.id, ok: true, value: { status: "busy", version: c.latest, busy } }); continue; }
@@ -510,10 +516,30 @@ test("remote core: update the core from About", async () => {
   await setCore({ version: "1.0.0", mode: "old" });
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
+  const errors: string[] = [];
+  app.on("window", (p) => { p.on("pageerror", (e) => errors.push(`${p.url()}: ${e.message}`)); });
   try {
     const avatar = await app.firstWindow();
     await whenAttached(avatar);
     await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pip on me@box");
+    const open = async (kind: string): Promise<Page> => {
+      const [w] = await Promise.all([app.waitForEvent("window"), avatar.evaluate((k) => (window as unknown as Bean).bean.openComponent(k), kind)]);
+      await w.waitForLoadState("domcontentloaded");
+      return w;
+    };
+
+    // #1532: an older core (no `ops` in its handshake): Sprouts and Dashboard read what it runs, say what
+    // it doesn't, and the shell never sends it an op outside the v9 set — no unhandled refusal anywhere.
+    const sprouts = await open("routines");
+    await expect(sprouts.locator('.bean-routines-section[data-section="!archived"]')).toBeVisible();
+    await expect(sprouts.locator(".bean-routines-catalog-error, .bean-routines-list-error")).toHaveCount(0);
+    const dashboard = await open("dashboard");
+    await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
+    await expect(dashboard.locator(".bean-dash-remembered-unavailable")).toHaveText("This core is too old for that — update it in About.");
+    const sent = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => (JSON.parse(l) as { op: string }).op);
+    expect(sent.filter((op) => !LEGACY_V9_OPS.includes(op))).toEqual([]);
+    expect(errors).toEqual([]);
+
     const [about] = await Promise.all([
       app.waitForEvent("window"),
       avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("about")),
