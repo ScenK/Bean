@@ -38,12 +38,13 @@
 - **Sprouts authoring is remote (#1535):** every `routines*`/`todos*` op runs over the wire. The definition
   guards (`watchGuard`/`routineGuard`/`briefGuard`) live in `@bean/host` `contract.ts` and `CHANNEL_CONTRACT`
   imports them — never redefine them app-side. A typed step folder is checked like `saveProjects`
-  (`checkRemoteStepProjects`: new/changed delegate/command `project` = registered or an absolute dir on the core;
-  Scratch and unchanged legacy paths pass); a watch is `describeWatchError`-checked before it's polled. A plain
+  (`checkRemoteStepProjects`: a new/changed delegate/command `project` = registered or an absolute dir on the core;
+  Scratch and a step keeping its own saved folder, by id else position, pass); a build's agent may only keep the
+  brief's folders (`parseBuildResult`); a watch is `describeWatchError`-checked before it's polled. A plain
   `enableWatch` (no `until`/`expect`) is idempotent — `{ count: 0, alreadyEnabled: true }` when already on and seeded —
-  so a retry after a dropped link never double-queues; restore/extend are never short-circuited. Builder dirs live in
-  `workspace/.builds/<name>` (never the Scratch top level, where a project-less run's own `build-*` files may be) and
-  crashed ones are swept at boot only past the agent's timeout by mtime (each build starts in a fresh dir).
+  so a retry after a dropped link never double-queues; restore/extend are never short-circuited. Builder dirs are
+  one `mkdtemp` per build in Bean's own `~/.bean/builds` (`buildsDir`, never Scratch, where a project-less run's files
+  live); the boot sweep removes only builder-named dirs past the agent's timeout by mtime, never through a symlink.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

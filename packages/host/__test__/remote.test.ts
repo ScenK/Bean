@@ -153,8 +153,9 @@ describe("Sprouts authoring over a remote attach (#1535)", () => {
     for (const bad of ["/no/such/dir", "relative/dir"]) {
       await expect(t.run("routinesSave", routine(step(bad, "command")))).rejects.toThrow(/No folder at/);
     }
-    // Another sprout doesn't inherit nightly's legacy folder.
+    // Another sprout doesn't inherit nightly's legacy folder, nor does another step of nightly's.
     await expect(t.run("routinesSave", { ...routine(step(legacy)), name: "other" })).rejects.toThrow(/No folder at/);
+    await expect(t.run("routinesSave", routine(step(), step(legacy, "command")))).rejects.toThrow(/No folder at/);
     // A chat step's stray project isn't a folder anything runs in.
     await t.run("routinesSave", routine({ kind: "chat", instruction: "hi", project: "/no/such/dir" }));
     expect(t.save).toHaveBeenCalledTimes(2);
@@ -170,7 +171,9 @@ describe("Sprouts authoring over a remote attach (#1535)", () => {
     await expect(t.run("routinesBuild", brief({ steps: [step("/no/such/dir")] }))).rejects.toThrow(/No folder at/);
     await expect(t.run("routinesBuild", brief({ steps: [{ kind: "delegate" }] }))).rejects.toThrow(/step 1/);
     await expect(t.run("routinesBuild", brief({ sourceKind: "shell" }))).rejects.toThrow(/Malformed/);
-    expect(t.build).toHaveBeenCalledTimes(1);
+    // Notify-only drops its steps (briefToRoutine): hidden leftovers from "Run steps" aren't checked.
+    await t.run("routinesBuild", brief({ notifyOnly: true, steps: [{ kind: "delegate" }, step("/no/such/dir")] }));
+    expect(t.build).toHaveBeenCalledTimes(2);
   });
 
   it("routinesPreviewWatch validates the watch before it's polled", async () => {

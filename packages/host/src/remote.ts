@@ -146,27 +146,30 @@ export async function checkRemoteProjects(h: Pick<HostHandlers, "listProjects">,
   }
 }
 
-/** A remote shell types a step's folder too (#1535): each new or changed executable step `project` (one the
- * saved sprout `name` doesn't already run in) must be a registered project or an absolute directory on the
- * core — `checkRemoteProjects`. Empty or omitted = Scratch; an unchanged legacy path passes. */
+/** A remote shell types a step's folder too (#1535): each new or changed executable step `project` must be a
+ * registered project or an absolute directory on the core — `checkRemoteProjects`. Empty or omitted = Scratch;
+ * a step keeping its own saved folder (matched by `id`, else position) passes even if that folder is gone. */
 export async function checkRemoteStepProjects(
   h: Pick<HostHandlers, "listProjects" | "routines">, name: string, steps: readonly unknown[],
 ): Promise<void> {
   // Wire data: anything but a non-empty string project on a delegate/command step is the handler's to refuse.
   const folder = (s: { kind?: unknown; project?: unknown }): string | undefined =>
     (s.kind === "delegate" || s.kind === "command") && typeof s.project === "string" && s.project ? s.project : undefined;
-  const prior = (await h.routines.list()).find((r) => r.name === name);
-  const kept = new Set(prior?.steps.map(folder) ?? []);
-  const fresh = (steps as { kind?: unknown; project?: unknown }[]).flatMap((s) => {
+  const prior = (await h.routines.list()).find((r) => r.name === name)?.steps ?? [];
+  const fresh = (steps as { kind?: unknown; project?: unknown; id?: unknown }[]).flatMap((s, i) => {
     const path = folder(s);
-    return path && !kept.has(path) ? [{ path }] : [];
+    const was = (typeof s.id === "string" && s.id ? prior.find((p) => p.id === s.id) : undefined) ?? prior[i];
+    return path && (!was || folder(was) !== path) ? [{ path }] : [];
   });
   if (fresh.length > 0) await checkRemoteProjects(h, fresh);
 }
 
 /** A remote build's brief (#1535): its steps — the generated ones the build saves — must be valid and run in
  * folders on the core; the builder itself refuses a `sourceKind` that isn't feed or command. */
-async function checkRemoteBrief(h: Pick<HostHandlers, "listProjects" | "routines">, brief: { name: string; steps: unknown[] }): Promise<void> {
+async function checkRemoteBrief(
+  h: Pick<HostHandlers, "listProjects" | "routines">, brief: { name: string; steps: unknown[]; notifyOnly?: boolean },
+): Promise<void> {
+  if (brief.notifyOnly === true) return; // its steps are dropped (briefToRoutine), hidden leftovers included
   brief.steps.forEach((s, i) => {
     const error = describeStepError(s, i);
     if (error) throw new Error(error);
