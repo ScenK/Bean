@@ -26,6 +26,9 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   // Sprouts authoring, watches and the builder (#1535).
   "routinesSave", "routinesDelete", "routinesCheckNow", "routinesPreviewWatch", "routinesEnableWatch", "routinesSinkRecipients",
   "routinesDraftBrief", "routinesBuild", "routinesCancelBuild", "routinesDismissBuild",
+  // Skills, proposals and Settings destinations (#1537).
+  "saveSkill", "deleteSkill", "skillProposalsList", "skillProposalsApprove", "skillProposalsReject", "skillProposalsUndo",
+  "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

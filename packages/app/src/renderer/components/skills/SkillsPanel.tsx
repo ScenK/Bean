@@ -80,7 +80,7 @@ const loadSkills = async (): Promise<SkillsView> => {
   const [skills, projects, proposals] = await Promise.all([
     window.bean.listSkills(),
     window.bean.listProjects().catch(() => []), // a broken registry still lists skills
-    // A remote core has no proposals op (it rejects) — the list still loads, the inbox stays hidden.
+    // An older remote core has no proposals op (it rejects) — the list still loads, the inbox stays hidden.
     window.bean.skillProposalsList().catch(() => NO_PROPOSALS),
   ]);
   return { skills, projects, proposals };
@@ -386,7 +386,7 @@ export function SkillsPanel() {
         )}
         <span class="bean-skills-spacer" />
         <button type="button" class="bean-btn" disabled={!canSave} title={writeTitle} onClick={startAdd}>+ Add skill</button>
-        <div class="bean-skills-path">.bean/skills/*.md (built-in) + ~/.bean/skills/*.md (yours, wins)</div>
+        <div class="bean-skills-path">{caps.host ? `Skills on ${caps.host}` : ".bean/skills/*.md (built-in) + ~/.bean/skills/*.md (yours, wins)"}</div>
       </div>
       <div class="bean-skills-detail">
         {selectedSkill && mode === "view" ? (

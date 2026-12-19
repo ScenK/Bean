@@ -18,7 +18,7 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331);
 // `other` ({generation, working, idleS}) is another machine on the core (#1379): an attach that doesn't name
 // its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
-// `clis` = the core's enabled CLIs. A live start whose ask begins "orphan" (#1514) is started on the core but
+// `dests` lists that channel in Settings without running the bot (#1537). `clis` = the core's enabled CLIs. A live start whose ask begins "orphan" (#1514) is started on the core but
 // never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
 // #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
 // core advertises its ops in the handshake; mode "old" omits them (the shell assumes the v9 set) and runs
@@ -140,7 +140,10 @@ process.stdin.on("data", (d) => {
       : m.op === "getPersona" ? { name: "Pip", tags: ["Warm"] }
       // #1330: the core's bots and its known conversations; #1331: the thread a Continue opened.
       : m.op === "chatopsStatus" ? { discord: { running: !!core().discord, enabled: !!core().discord }, teams: { running: false, enabled: false } }
-      : m.op === "destinationsList" && core().discord ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
+      // #1537: one retro proposal on a new core; Settings' known conversation with "dests" too; name/approve answer ok.
+      : m.op === "skillProposalsList" ? { pending: [{ id: "p1", routine: "retro", skill: "remote-skill", baseHash: "h", body: "Do it twice.", rationale: "It kept stopping early.", evidence: [], createdAt: ago, current: "Do it.", stale: false }], applied: [] }
+      : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
+      : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
       : m.op === "deskContinue" ? { ok: true, threadId: "th-1" }
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
@@ -323,7 +326,7 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
 
 // #812: a Linux core — no terminal pane, no system controls or Terminal/Editor apps in Settings, and a
 // Settings save is a patch that never carries (so never clears) the API key.
-// #876: the Skills list loads though the core has no proposals op.
+// #1537: Skills edit/save, the Proposals inbox's Approve and Settings' destination naming run on the core.
 // #1440: the core's live session and delegate show as avatar bubbles (with the agent badge); a tucked
 // chat comes back on its bubble's click, on that chat; a failed turn's bubble dismisses locally; a
 // takeover clears the work bubbles without a dialog.
@@ -334,6 +337,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
   const log = join(bin, "ssh.log");
   await writeFile(join(bin, "ssh"), fakeSsh(log));
   await chmod(join(bin, "ssh"), 0o755);
+  await writeFile(`${log}.core`, JSON.stringify({ dests: true }));
   await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
   const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
   try {
@@ -348,6 +352,8 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
       await w.waitForLoadState("domcontentloaded");
       return w;
     };
+    const callsOf = async (op: string): Promise<unknown[][]> => (await readFile(`${log}.calls`, "utf8")).trim().split("\n")
+      .map((l) => JSON.parse(l) as { op: string; args: unknown[] }).filter((c) => c.op === op).map((c) => c.args);
 
     const chat = await open("chat");
     await expect(chat.locator(".bean-chat-host")).toHaveText("me@box");
@@ -355,10 +361,17 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await chat.keyboard.press("Control+`");
     await expect(chat.locator(".bean-term")).toHaveCount(0);
 
-    // #876: no remote skillProposals* op — the proposals call fails, the skill list still loads.
+    // #1537: the skills live on the core — edit/save goes over the wire, and its retro proposal approves there.
     const skills = await open("skills");
-    await expect(skills.locator(".bean-skills-row-name", { hasText: "remote-skill" })).toBeVisible();
-    await expect(skills.locator(".bean-skills-proposals-tab")).toHaveCount(0);
+    await expect(skills.locator(".bean-skills-path")).toHaveText("Skills on me@box");
+    await skills.locator(".bean-skills-row-name", { hasText: "remote-skill" }).click();
+    await skills.getByRole("button", { name: "Edit .md" }).click();
+    await skills.locator(".bean-skills-editor").fill("---\ntarget: chat\n---\nDo it, then check.");
+    await skills.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => callsOf("saveSkill")).toEqual([["remote-skill", "---\ntarget: chat\n---\nDo it, then check."]]);
+    await skills.locator(".bean-skills-proposals-tab").click();
+    await skills.getByRole("button", { name: "Approve" }).click();
+    await expect.poll(() => callsOf("skillProposalsApprove")).toEqual([["p1"]]);
 
     // Only getPersona is a remote op: the persona shows read-only, without the memory reads.
     const persona = await open("persona");
@@ -411,6 +424,12 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(settings.locator(".bean-settings-home-dm")).toHaveCount(0);
     // #1533: a v9 core has no chatopsStart — the bot buttons say so instead of clicking into nothing.
     await expect(settings.getByRole("button", { name: "Start" }).first()).toBeDisabled();
+    // #1537: naming a known conversation runs on the core.
+    const general = settings.locator('[data-destination="discord:c1"]');
+    await general.getByRole("button", { name: "Name" }).click();
+    await general.getByRole("textbox", { name: "Destination name" }).fill("Team chat");
+    await general.getByRole("textbox", { name: "Destination name" }).press("Enter");
+    await expect.poll(() => callsOf("destinationsName")).toEqual([["discord", "c1", "Team chat"]]);
     // Save patches only what was edited here: a field changed on the core meanwhile keeps its value.
     await settings.locator('input[placeholder="gpt-4o-mini"]').fill("gpt-remote-2");
     await settings.getByRole("button", { name: "Save" }).click();
@@ -572,6 +591,10 @@ test("remote core: update the core from About", async () => {
     const dashboard = await open("dashboard");
     await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
     await expect(dashboard.locator(".bean-dash-remembered-unavailable")).toHaveText("This core is too old for that — update it in About.");
+    // #1537: no proposals op on an older core — the skill list loads, the inbox tab stays hidden.
+    const skills = await open("skills");
+    await expect(skills.locator(".bean-skills-row-name", { hasText: "remote-skill" })).toBeVisible();
+    await expect(skills.locator(".bean-skills-proposals-tab")).toHaveCount(0);
     const sent = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => (JSON.parse(l) as { op: string }).op);
     expect(sent.filter((op) => !LEGACY_V9_OPS.includes(op))).toEqual([]);
     expect(errors).toEqual([]);

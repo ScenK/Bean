@@ -45,6 +45,10 @@
   so a retry after a dropped link never double-queues; restore/extend are never short-circuited. Builder dirs are
   one `mkdtemp` per build in Bean's own `~/.bean/builds` (`buildsDir`, never Scratch, where a project-less run's files
   live); the boot sweep removes only builder-named dirs past the agent's timeout by mtime, never through a symlink.
+- **Skills, proposals and Settings destinations are remote (#1537):** `saveSkill`/`deleteSkill`, `skillProposals*` and
+  `destinations{Name,Clear,Retarget,NameRaw}` route straight to the host handlers — the name/traversal check, built-in
+  protection (delete touches only the user layer), stale-hash and `toKey`/alias/owner-DM rules all live there, so the
+  op adds only the arity guard. `destinationsRetarget` is `(alias, surface, conversationId)`, unlike its siblings.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

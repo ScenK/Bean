@@ -264,6 +264,11 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
   chatopsStatus: op((h) => h.chatopsStatus()),
   destinationsList: op((h) => h.destinations.list()),
+  // Settings destinations (#1537): the handlers check the surface (`toKey`), alias uniqueness and the owner-DM ban.
+  destinationsName: op((h, _c, surface, conversationId, alias) => h.destinations.name(surface, conversationId, alias), str, str, str),
+  destinationsClear: op((h, _c, surface, conversationId) => h.destinations.clear(surface, conversationId), str, str),
+  destinationsRetarget: op((h, _c, alias, surface, conversationId) => h.destinations.retarget(alias, surface, conversationId), str, str, str),
+  destinationsNameRaw: op((h, _c, surface, conversationId, alias) => h.destinations.nameRaw(surface, conversationId, alias), str, str, str),
   // Synced chats (#1331): the owner's Discord/Teams sidebar rows — the list for the chat window, the
   // rest mount-checked; the host scopes every id to the current owner's catalog, as for a local window.
   syncedChatList: op((h, c) => h.chat.syncedList(c)),
@@ -282,6 +287,14 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   saveConfig: op((h, _c, patch) => h.applyConfig(patch), configPatch),
   detectedClis: op((h) => h.detectedClis()),
   listSkills: op((h) => h.listSkills()),
+  // Skills and retro proposals (#1537): the name check, built-in protection (delete touches only the user layer),
+  // serialized writes and the proposals' stale-hash checks are the handlers', same as the local IPC.
+  saveSkill: op((h, _c, name, body) => h.saveSkill(name, body), str, str),
+  deleteSkill: op((h, _c, name) => h.deleteSkill(name), str),
+  skillProposalsList: op((h) => h.skillProposals.list()),
+  skillProposalsApprove: op((h, _c, id) => h.skillProposals.approve(id), str),
+  skillProposalsReject: op((h, _c, id) => h.skillProposals.reject(id), str),
+  skillProposalsUndo: op((h, _c, id) => h.skillProposals.undo(id), str),
   listProjects: op((h) => h.listProjects()),
   saveProjects: op(async (h, _c, projects) => {
     await checkRemoteProjects(h, projects);

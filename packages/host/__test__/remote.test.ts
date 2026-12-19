@@ -10,7 +10,10 @@ import type { HostHandlers } from "../src/host.js";
 import { attachStdio, boundAttempts, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
-import { buildListSkillsHandler } from "../src/handlers.js";
+import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
+import { buildDestinationHandlers } from "../src/destinations.js";
+import { deleteSkill, saveSkill } from "@bean/core";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const SHELL = "3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 const OTHER = "4e2d3c5b-6e7f-4a81-9b0c-1d2e3f4a5b6c";
@@ -183,6 +186,81 @@ describe("Sprouts authoring over a remote attach (#1535)", () => {
     await expect(t.run("routinesPreviewWatch", { kind: "command", command: "  " })).rejects.toThrow(/command to run/);
     await expect(t.run("routinesPreviewWatch", { kind: "command", command: "ls", everyMinutes: 0.5 })).rejects.toThrow(/whole number/);
     expect(t.previewWatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Skills, proposals and Settings destinations over a remote attach (#1537)", () => {
+  const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
+    const remote = REMOTE_OPS[op]!;
+    if (!remote.args.every((g, i) => g(args[i]))) throw new Error(`Malformed arguments for ${op}.`);
+    return remote.run({ handlers: h } as RemoteDeps, "c" as never, ...args);
+  };
+
+  it("saveSkill / deleteSkill: the user layer only — traversal refused, a built-in never deleted", async () => {
+    const root = mkdtempSync(join(tmpdir(), "bean-remote-skills-"));
+    const user = join(root, "user");
+    const builtin = join(root, "builtin");
+    mkdirSync(user);
+    mkdirSync(builtin);
+    writeFileSync(join(builtin, "fix.md"), "# Fix\n");
+    const h = {
+      saveSkill: buildSaveSkillHandler({ saveSkill, skillsDir: user, projectSkillsDir: builtin }),
+      deleteSkill: buildDeleteSkillHandler({ deleteSkill, skillsDir: user }),
+    } as unknown as HostHandlers;
+    await run(h, "saveSkill", "mine", "# Mine\n");
+    expect(readFileSync(join(user, "mine.md"), "utf8")).toContain("# Mine");
+    for (const bad of ["../escape", "a/b", "..\\x"]) {
+      await expect(run(h, "saveSkill", bad, "# x\n")).rejects.toThrow(/invalid skill name/);
+      await expect(run(h, "deleteSkill", bad)).rejects.toThrow(/invalid skill name/);
+    }
+    expect(existsSync(join(root, "escape.md"))).toBe(false);
+    await run(h, "deleteSkill", "fix");
+    expect(existsSync(join(builtin, "fix.md"))).toBe(true);
+    await run(h, "deleteSkill", "mine");
+    expect(existsSync(join(user, "mine.md"))).toBe(false);
+    await expect(run(h, "saveSkill", "mine")).rejects.toThrow(/Malformed/);
+    await expect(run(h, "deleteSkill", 1)).rejects.toThrow(/Malformed/);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("skillProposals*: ids pass through to the handlers, anything else is refused at the guard", async () => {
+    const outcome = { ok: true };
+    const skillProposals = { list: vi.fn(async () => ({ pending: [], applied: [] })), approve: vi.fn(async () => outcome), reject: vi.fn(async () => outcome), undo: vi.fn(async () => outcome) };
+    const h = { skillProposals } as unknown as HostHandlers;
+    expect(await run(h, "skillProposalsList")).toEqual({ pending: [], applied: [] });
+    for (const [op, fn] of [["skillProposalsApprove", skillProposals.approve], ["skillProposalsReject", skillProposals.reject], ["skillProposalsUndo", skillProposals.undo]] as const) {
+      expect(await run(h, op, "p1")).toBe(outcome);
+      expect(fn).toHaveBeenCalledWith("p1");
+      await expect(run(h, op, { id: "p1" })).rejects.toThrow(/Malformed/);
+    }
+  });
+
+  it("destinations*: Retarget keeps (alias, surface, conversationId); the surface is checked; non-strings refused", async () => {
+    const ok = { ok: true } as const;
+    const setAlias = vi.fn(() => ok);
+    const clearAlias = vi.fn(() => ok);
+    const retargetAlias = vi.fn(() => ok);
+    const destinations = buildDestinationHandlers({
+      dbFile: "db", loadRoutines: async () => [], saveRoutine: async () => {}, owners: async () => [],
+      listDestinations: () => [{ surface: "discord", conversationId: "c1", kind: "channel", alias: "ops", lastSeen: "" }] as never,
+      destinationLabel: () => undefined, ambientSpeakers: () => [], setAlias, clearAlias, retargetAlias,
+    });
+    const h = { destinations } as unknown as HostHandlers;
+    const key = { surface: "discord", conversationId: "c1" };
+    await run(h, "destinationsRetarget", "ops", "discord", "c1");
+    expect(retargetAlias).toHaveBeenCalledWith("db", "ops", key, expect.any(Function));
+    await run(h, "destinationsName", "discord", "c1", "ops");
+    expect(setAlias).toHaveBeenCalledWith("db", key, "ops", expect.any(Function));
+    await run(h, "destinationsClear", "discord", "c1");
+    expect(clearAlias).toHaveBeenCalledWith("db", key, expect.any(Function));
+    expect(await run(h, "destinationsNameRaw", "discord", "c1", "ops")).toEqual({ ok: true, alias: "ops", sprouts: [] });
+    // Swapped order: "ops" isn't a surface.
+    await expect(run(h, "destinationsRetarget", "discord", "c1", "ops")).rejects.toThrow(/malformed destination/);
+    await expect(run(h, "destinationsName", "slack", "c1", "ops")).rejects.toThrow(/malformed destination/);
+    await expect(run(h, "destinationsClear", "discord", "")).rejects.toThrow(/malformed destination/);
+    await expect(run(h, "destinationsName", "discord", "c1", 5)).rejects.toThrow(/Malformed/);
+    await expect(run(h, "destinationsRetarget", "ops", "discord")).rejects.toThrow(/Malformed/);
+    expect(retargetAlias).toHaveBeenCalledTimes(1);
   });
 });
 
