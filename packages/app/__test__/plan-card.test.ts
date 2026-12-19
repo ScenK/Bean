@@ -11,7 +11,7 @@ import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
 import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
-import { planNotice, createPlanNotices } from "../src/plan-notices.js";
+import { planNotice, createPlanNotices, delegateNotice, createDelegateNotices } from "../src/plan-notices.js";
 
 type PlanItem = Extract<ChatItem, { kind: "plan" }>;
 
@@ -193,6 +193,29 @@ describe("plan notifications", () => {
     focused = false;
     observe(ev({ state: "done", stepIndex: null }));
     expect(shown).toEqual(["Plan paused at step 2", "Plan waiting for approval at step 3"]);
+  });
+
+  it("a delegate run notifies only when it ended on its own, with fixed output-free wording", () => {
+    const m = "m1";
+    expect(delegateNotice({ mountId: m, taskId: "t", type: "done", result: "secret output /Users/x" })?.body).toBe("Agent run finished");
+    expect(delegateNotice({ mountId: m, taskId: "t", type: "failed", message: "secret error /Users/x" })?.body).toBe("Agent run failed");
+    expect(delegateNotice({ mountId: m, taskId: "t", type: "started", projectPath: "/p", instruction: "i" })).toBeUndefined();
+    expect(delegateNotice({ mountId: m, taskId: "t", type: "output", line: "l" })).toBeUndefined();
+    expect(delegateNotice({ mountId: m, taskId: "t", type: "cancelled" })).toBeUndefined();
+  });
+
+  it("a delegate run notifies once per taskId across a replay; silent while the chat is focused", () => {
+    const shown: [string, string][] = [];
+    let focused = false;
+    const observe = createDelegateNotices({ focused: () => focused, show: (mountId, body) => shown.push([mountId, body]) });
+    observe({ mountId: "m1", taskId: "t1", type: "done", result: "r" });
+    observe({ mountId: "m1", taskId: "t1", type: "done", result: "r" }); // a remote reconnect's replay
+    observe({ mountId: "m2", taskId: "t2", type: "cancelled" });
+    focused = true;
+    observe({ mountId: "m2", taskId: "t3", type: "failed", message: "x" });
+    focused = false;
+    observe({ mountId: "m2", taskId: "t4", type: "failed", message: "x" });
+    expect(shown).toEqual([["m1", "Agent run finished"], ["m2", "Agent run failed"]]);
   });
 
   it("AgentPill preserves an unrecognized project path instead of labeling it scratch", () => {

@@ -32,7 +32,7 @@ import {
 import { sendToWindow, trackComponentWindow } from "./component-window-registry.js";
 import { createChatClose, type ChatClose } from "./chat-close.js";
 import { createPush, hostPush, HOST_PUSH_CHANNELS } from "./push.js";
-import { createPlanNotices } from "./plan-notices.js";
+import { createDelegateNotices, createPlanNotices } from "./plan-notices.js";
 import { createTerminalTasks, type PtyFactory, type TerminalTasks } from "./terminal-tasks.js";
 import { createShellOps } from "./shell-ops.js";
 import { createKeepAwake, keepAwakeFile, keepAwakeTooltip, loadKeepAwake, saveKeepAwake, type KeepAwakeState } from "./keep-awake.js";
@@ -698,12 +698,13 @@ app.whenReady().then(async () => {
       n.show();
     },
   };
-  // A chat plan's finish / unasked pause (#1456): raised here from its mount's `plan` push (local or
-  // remote), fixed wording, only while the chat window isn't focused; a click shows that chat.
+  // A chat plan's finish / unasked pause (#1456) or a chat delegate run's end (#1561): raised here from
+  // its mount's `plan` / `delegate` push (local or remote), fixed wording, only while the chat window
+  // isn't focused; a click shows that chat.
   // shortcut: "focused" = the chat window, not the chat shown in it; ask the renderer if a hidden chat ever needs it.
-  const planNotices = createPlanNotices({
+  const chatNoticeDeps = {
     focused: () => componentWindows.get("chat")?.isFocused() === true,
-    show: (mountId, body) => {
+    show: (mountId: string, body: string) => {
       if (!Notification.isSupported()) return;
       const n = new Notification({ title: personaTitle(), body });
       const release = (): void => { shownNotifications.delete(n); };
@@ -713,7 +714,9 @@ app.whenReady().then(async () => {
       if (shownNotifications.size > 20) shownNotifications.delete(shownNotifications.values().next().value!);
       n.show();
     },
-  });
+  };
+  const planNotices = createPlanNotices(chatNoticeDeps);
+  const delegateNotices = createDelegateNotices(chatNoticeDeps);
   // Request macOS's notification permission on first launch instead of waiting for it to
   // fire implicitly on the first reminder. Electron has no Notification.requestPermission() —
   // the OS prompt only appears the first time a Notification is actually constructed/shown —
@@ -741,6 +744,7 @@ app.whenReady().then(async () => {
         builtinDir: projectDir,
         push: (mountId, kind, payload) => {
           if (kind === "plan") planNotices(payload);
+          if (kind === "delegate") delegateNotices(payload);
           hostPush(push)(mountId, kind, payload);
         },
         onJobs: (jobs) => {
@@ -836,6 +840,7 @@ app.whenReady().then(async () => {
           // A chat this shell already released gets no bubble: nothing would ever end it.
           if (remoteMounts.has(mountId)) jobs.onPush(mountId, kind, payload);
           if (remoteMounts.has(mountId) && kind === "plan") planNotices(payload);
+          if (remoteMounts.has(mountId) && kind === "delegate") delegateNotices(payload);
           if (Object.hasOwn(HOST_PUSH_CHANNELS, kind)) push.send(mountId, HOST_PUSH_CHANNELS[kind], payload);
         },
         // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's
