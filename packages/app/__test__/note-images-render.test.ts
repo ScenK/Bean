@@ -59,6 +59,8 @@ test("uploadNoteImages checks the whole batch first, uploads in order and reuses
   const big = { mimeType: "image/png", data: "A".repeat(Math.ceil((10 * 1024 * 1024) / 3) * 4 + 4) };
   const none: string[] = [];
   await expect(uploadNoteImages([img([1]), big], none, save)).rejects.toThrow(/10 MB/);
+  // 10 MiB + 1 byte encodes within the padded cap: still refused, before image 1 goes.
+  await expect(uploadNoteImages([img([1]), img(Array.from({ length: 10 * 1024 * 1024 + 1 }, () => 0))], none, save)).rejects.toThrow(/10 MB/);
   await expect(uploadNoteImages([img([1]), img([1]), img([1]), img([1]), img([1])], none, save)).rejects.toThrow(/at most 4/);
   expect(none).toEqual([]); // refused before the first upload
 });

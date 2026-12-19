@@ -103,13 +103,15 @@ const NOTE_IMAGES_MAX = 4;
 
 /** A note card's chat images, stored one saveNoteImage at a time (#1541) so the save itself carries only refs — a
  * remote save of four 10 MB images would be far over the wire's frame cap. The whole batch is checked before the
- * first upload; `uploaded` (kept per card by the caller) holds each stored id by position, so a retry after a
- * failure reuses them and never stores the same image twice. Returns the ids in order. */
+ * first upload; `uploaded` (kept per card by the caller) holds each acknowledged id by position, so a retry after a
+ * failure reuses them (an upload whose reply was lost is stored again). Returns the ids in order. */
 export async function uploadNoteImages(
   images: readonly ImageAttachment[], uploaded: string[], save: (bytes: Uint8Array) => Promise<string>,
 ): Promise<string[]> {
   if (images.length > NOTE_IMAGES_MAX) throw new Error(`at most ${NOTE_IMAGES_MAX} images per note save`);
-  if (images.some((img) => img.data.length > Math.ceil(NOTE_IMAGE_MAX_BYTES / 3) * 4)) throw new Error("image is larger than 10 MB");
+  // Decoded size from the padded base64 length: the encoded cap alone admits up to 2 bytes over.
+  const bytes = (b64: string): number => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  if (images.some((img) => bytes(img.data) > NOTE_IMAGE_MAX_BYTES)) throw new Error("image is larger than 10 MB");
   for (const [i, img] of images.entries()) {
     uploaded[i] ??= await save(Uint8Array.from(atob(img.data), (c) => c.charCodeAt(0)));
   }

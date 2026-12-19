@@ -99,7 +99,9 @@ export function NotesPanel() {
     const list = await refresh().catch(() => undefined);
     const now = list?.find((n) => n.slug === slug);
     setSaveError(
-      list && !now ? `This note was deleted elsewhere${mode === "edit" ? " — Save keeps your text as a new note" : ""}.`
+      // core NoteChangedError (#1541): a write based on a version that's no longer the latest — the list now shows it.
+      stripIpcPrefix(err).includes("changed since") ? "This note changed meanwhile — it now shows the latest; try again."
+      : list && !now ? `This note was deleted elsewhere${mode === "edit" ? " — Save keeps your text as a new note" : ""}.`
         : now?.archivedAt ? "This note was archived elsewhere — restore it to edit."
           : err instanceof Error ? err.message : String(err),
     );
@@ -220,6 +222,7 @@ export function NotesPanel() {
       // Rollback = save the old content as a new version; nothing is destroyed.
       await window.bean.saveNote({
         title: v.title, body: v.body, project: selected.project, slug: selected.slug, source: selected.source,
+        expectedVersion: selected.version,
       });
       setHistory(undefined);
       setViewVersion(undefined);
@@ -247,6 +250,7 @@ export function NotesPanel() {
     setDraftTitle("");
     setDraftBody("");
     setSaveError(undefined);
+    setConflict(false);
     setMode("add");
   };
   useNewShortcut(startAdd);
@@ -257,6 +261,7 @@ export function NotesPanel() {
     setMode("view");
     setSaveError(undefined);
     setConflict(false);
+    setHistory(undefined); setViewVersion(undefined); // Save as new: the old note's history isn't this one's
     load();
   };
 
@@ -282,7 +287,9 @@ export function NotesPanel() {
   // The conflict banner's ways out: take the newer version into the editor (the draft is dropped), or keep the
   // draft as a new note beside it.
   const reloadDraft = async (): Promise<void> => {
+    const gen = draftGen.current;
     const now = (await refresh().catch(() => undefined))?.find((n) => n.slug === selectedSlug);
+    if (gen !== draftGen.current) return; // the editor moved on (another note, a new draft) meanwhile
     if (!now) { setSaveError("Couldn't reload this note — try again."); return; }
     draftGen.current += 1;
     setDraftTitle(now.title);
@@ -342,6 +349,7 @@ export function NotesPanel() {
     try {
       await window.bean.saveNote({
         title: selected.title, body: selected.body, project: path, slug: selected.slug, source: selected.source,
+        expectedVersion: selected.version, // #1541: a list still loading after a save can't write the old body back
       });
       await refresh();
     } catch (err) {
@@ -362,6 +370,7 @@ export function NotesPanel() {
     try {
       const slug = await window.bean.saveNote({
         title: selected.title, body: lines.join("\n"), project: selected.project, slug: selected.slug, source: selected.source,
+        expectedVersion: selected.version,
       });
       await refresh();
       setSelectedSlug(slug);

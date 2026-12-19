@@ -313,6 +313,43 @@ describe("NotesPanel", () => {
     expect(root.querySelector("textarea")).toBeNull(); // saved: back to the note
   });
 
+  it("an in-place write while the list still loads after a save sends the version it saw (#1541 review)", async () => {
+    let stored: ReturnType<typeof note> & { project?: string } = note(1, "one");
+    let release: (() => void) | undefined;
+    let holdNext = false;
+    const saves: Record<string, unknown>[] = [];
+    stub({
+      ...local, listProjects: [{ name: "Trip", path: "/p/trip" }],
+      listNotes: async () => {
+        if (holdNext) { holdNext = false; await new Promise<void>((r) => { release = r; }); }
+        return [stored];
+      },
+      saveNote: async (d: Record<string, unknown>) => {
+        saves.push(d);
+        if (d.expectedVersion !== stored.version) throw ipcError("note n1 changed since Bean read it");
+        stored = { ...stored, body: d.body as string, project: d.project as string | undefined, version: stored.version + 1 };
+        holdNext = true;
+        return "n1";
+      },
+    });
+    const { NotesPanel } = await import("../src/renderer/components/notes/NotesPanel.js");
+    const root = await mount(NotesPanel);
+    await act(async () => { (root.querySelector(".bean-notes-idx") as HTMLElement).click(); });
+    await act(async () => { button(root, "Edit note")!.click(); });
+    const area = root.querySelector("textarea") as HTMLTextAreaElement;
+    await act(async () => { area.value = "two"; area.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    // The list read after the save is still out: the view shows v1's body. A project chip writes against v1.
+    await act(async () => { (root.querySelector(".bean-skills-project-chip") as HTMLElement).click(); });
+    await flush();
+    expect(saves[1]).toMatchObject({ slug: "n1", project: "/p/trip", expectedVersion: 1 });
+    expect(stored).toMatchObject({ body: "two", version: 2 }); // the edit survives: no old body written back
+    expect(root.querySelector(".bean-status--error")?.textContent).toContain("changed meanwhile");
+    release?.();
+    await flush();
+  });
+
   it("a write that went through closes the editor even when the list read after it fails", async () => {
     let fail = false;
     stub({

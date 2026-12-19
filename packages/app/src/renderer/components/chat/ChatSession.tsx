@@ -2626,7 +2626,9 @@ export function ChatSession({
     let sent = false; // a connection lost while only images were stored saved no note: the card stays offered
     try {
       const attachments = (images ?? []).map(dataUrlToAttachment).filter((a): a is ImageAttachment => a !== undefined);
-      // Stored one at a time first (#1541): the save carries refs, never the images. A retry reuses this card's ids.
+      if (attachments.length > 0 && caps.support("saveNoteImage") !== "yes") throw new Error("this core can't store note images — uncheck them to save the text");
+      // Stored one at a time first (#1541): the save carries refs, never the images. A retry reuses this card's
+      // acknowledged ids (an upload whose reply was lost is stored again).
       const uploaded = noteUploadsRef.current.get(id) ?? [];
       noteUploadsRef.current.set(id, uploaded);
       const ids = await uploadNoteImages(attachments, uploaded, (bytes) => window.bean.saveNoteImage(bytes));
