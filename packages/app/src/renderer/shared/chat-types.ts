@@ -21,7 +21,7 @@ export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 /** A PDF pinned to a chat (`path` = its file on disk, "" when it has none): re-sent with every Bean turn until removed, replaced, unpinned or closed. */
 export interface PinnedPdf { data: string; filename: string; size: number; path: string }
 /** Agent mode: a PDF the agent can't read because it has no file on disk (a paste, a browser drag). */
-export const PDF_NO_PATH = "That PDF has no file path — drop it from Finder to hand it to the agent.";
+export const PDF_NO_PATH = "That PDF has no file path the agent can open — attach it for Bean instead.";
 /** Error message for PDFs that can't be attached, or null. `count` = PDFs in this one drop/paste. */
 export function pdfFileGuard(size: number, count = 1): string | null {
   if (count > 1) return "Only one PDF can be attached per chat.";
@@ -145,9 +145,11 @@ export type ChatItem =
   // leaves the settled card as it is and adds a new pending card.
   // A propose_note draft awaiting confirmation — notes are never saved silently.
   // `images` = the latest chat turn's attached images (data URLs), offered for the saved note.
-  | { kind: "note"; id: string; note: ProposedNote; state: "pending" | "saved" | "dismissed" | "expired"; images?: string[] }
+  // "saving" = the tap in flight; "unknown" = the connection dropped after it went out (#1540): it
+  // may have saved, so it is never offered again (send/routine cards alike).
+  | { kind: "note"; id: string; note: ProposedNote; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired"; images?: string[] }
   // A propose_skill draft awaiting confirmation — skills are never written silently.
-  | { kind: "skill"; id: string; skill: ProposedSkill; state: "pending" | "saved" | "dismissed" | "expired" }
+  | { kind: "skill"; id: string; skill: ProposedSkill; state: "pending" | "saving" | "saved" | "unknown" | "dismissed" | "expired" }
   // Bean's offer to hand the chat over to a live agent (propose_live_session) — Start runs the
   // same handoff as /claude; Not now leaves Bean in charge.
   | { kind: "offer"; id: string; offer: ProposedLiveSession; state: "pending" | "started" | "dismissed" | "expired" }
@@ -162,9 +164,9 @@ export type ChatItem =
   // `failed`: a check that errored or never answered (its history record says failed, not checked).
   | { kind: "sprout"; id: string; plan: SproutRunPlan; state: "pending" | "running" | "done" | "dismissed" | "expired"; result?: string; jobId?: string; failed?: boolean }
   // A propose_send card: main holds the body and rows (`card.id`); Send hands back the picked option.
-  | { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "dismissed" | "expired" }
+  | { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired" }
   // A propose_routine card (#982): main holds the draft (`card.id`); Save / Open in editor hand back the id.
-  | { kind: "routine"; id: string; card: RoutineDraftCard; state: "pending" | "sending" | "saved" | "dismissed" | "expired" }
+  | { kind: "routine"; id: string; card: RoutineDraftCard; state: "pending" | "sending" | "saved" | "unknown" | "dismissed" | "expired" }
   // `details` expand under the row (e.g. the messages handed over to an agent). `receipt`: an ended
   // live session's CLI session, offered as Continue live; `exiting` = Bean's id for that session
   // while its child is still stopping (the button waits for its `ended` event).

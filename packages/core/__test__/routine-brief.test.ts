@@ -111,6 +111,17 @@ describe("parseBuildResult", () => {
     expect(r.skills.map((s) => s.name)).toEqual(["pr-notes"]);
   });
 
+  it("refuses agent steps that run in a folder the brief didn't name (#1535); the brief's own folders pass", () => {
+    const named = { ...brief, steps: [{ kind: "delegate" as const, skill: "code-review", project: "/w/app", instruction: "Review" }] };
+    const built = (steps: object[]) => "```json\n" + JSON.stringify({ routine: { watch: { kind: "command", command: "c" }, steps } }) + "\n```";
+    for (const project of ["missing/relative", "/etc"]) {
+      expect(() => parseBuildResult(built([{ kind: "command", command: "ls", project }]), named)).toThrow(/folder the brief didn't name/);
+    }
+    expect(parseBuildResult(built([{ kind: "delegate", skill: "code-review", project: "/w/app", instruction: "Review it" }]), named).routine?.steps)
+      .toMatchObject([{ project: "/w/app" }]);
+    expect(parseBuildResult(built([{ kind: "chat", instruction: "Sum up" }]), named).routine?.steps).toHaveLength(1); // Scratch/chat need no folder
+  });
+
   it("survives a drafted skill whose markdown contains its own ```json fence, and trailing prose", () => {
     const skills = [{ name: "notes", markdown: "Output:\n```json\n{}\n```" }];
     const text = "done\n```json\n" + JSON.stringify({ routine: { watch: { kind: "command", command: "c" } }, skills }) + "\n```\nAll set {ok}.";

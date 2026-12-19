@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { DelegateUnconfirmedError } from "../src/delegate.js";
-import { runsDir } from "../src/config.js";
+import { runsDir, scratchDir } from "../src/config.js";
 import { makeRoutineSteps } from "../src/routine-steps.js";
 
 const tmp = (p: string): string => mkdtempSync(join(tmpdir(), p));
@@ -35,6 +35,22 @@ describe("makeRoutineSteps delegate adapter", () => {
     await delegateStep({ projectPath: project, instruction: "x", priorOutputs: "" }).catch(() => {});
     expect(recorded).toBe(childPid);
     expect(records(dir)).toEqual([]);
+  });
+
+  it("an empty project runs in Scratch, as validation allows (#1535)", async () => {
+    const dir = tmp("bean-steps-");
+    let ran: string | undefined;
+    const { delegateStep } = makeRoutineSteps({
+      dir, path: process.env.PATH ?? "",
+      selectCli: () => ({ cli: "claude" }),
+      spawnFn: (_cmd, _args, cwd) => {
+        ran = cwd;
+        return spawn(process.execPath, ["-e", ""], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+      },
+    });
+    mkdirSync(scratchDir(dir), { recursive: true });
+    await delegateStep({ projectPath: "", instruction: "x", priorOutputs: "" }).catch(() => {});
+    expect(ran).toBe(scratchDir(dir));
   });
 
   it("frames earlier outputs in the delegate prompt as data, not instructions", async () => {

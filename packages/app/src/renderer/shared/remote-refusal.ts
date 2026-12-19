@@ -15,3 +15,7 @@ export const coreTooOld = (err: unknown): boolean => isRemoteUnsupported(err) &&
 /** What to tell the user about a feature the core doesn't run: update it when it's the older one. */
 export const unsupportedCopy = (caps: { coreBehind: boolean }): string =>
   (caps.coreBehind ? "This core is too old for that — update it in About." : "That isn't available on remote cores yet.");
+
+/** The connection dropped with the call already out (remote-core.ts `failPending`): it may have run on
+ * the core, so a confirm card says "may have gone through" rather than offering the tap again (#1540). */
+export const isConnectionLost = (err: unknown): boolean => /^Lost the connection to /.test(stripIpcPrefix(err));

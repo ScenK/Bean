@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { Memory, Routine } from "@bean/core";
-import { nextRun } from "@bean/core/cron";
 import { memorySource } from "@bean/core/memory";
 import { Markdown } from "../../shared/Markdown.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
@@ -15,9 +14,11 @@ import {
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 import type { DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
+import { nextRunShort, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
+import { sshCommand } from "../../shared/ssh-command.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
@@ -81,15 +82,16 @@ const stepTitle = (step: DashStep): string => {
   return step.todo ? `Failed on todo: ${step.todo}` : "Failed on a queued todo";
 };
 
-function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined): string {
+/** `zone`: the core's (scheduleZone) — schedules run on its clock (#1536). */
+export function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined, zone: ScheduleZone, now = new Date()): string {
   if (!routine) return "sprout deleted — history kept";
   // An ended sprout reads like a paused one, with how it ended (the core's words, core time).
   if (state?.ended) return `${state.ended.archived ? "archived · " : ""}${state.ended.text}`;
   if (!routine.enabled) return routine.watch ? "paused — won't run again until you enable it" : "on demand — runs only when you start it";
   // A watch has no "next run" — say what it's waiting for instead.
-  if (routine.watch) return watchDashboardText(routine, state, new Date());
+  if (routine.watch) return watchDashboardText(routine, state, now, zone);
   try {
-    return `next run ${clock(nextRun(routine.cron ?? "", new Date()).toISOString())}`;
+    return nextRunShort(routine.cron ?? "", now, zone);
   } catch {
     return "invalid cron — won't be scheduled";
   }
@@ -100,16 +102,22 @@ function nextRunText(routine: Routine | undefined, state: RoutineStateView | und
 // rail row whose runs the spine reads in order — and the only thing a run can genuinely ask of
 // you is a failed step, so failures become the numbered NEEDS YOU cards (numbered across the
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
+const STARTED = "Started — running in background";
+
 export function DashboardPanel() {
   const beanName = usePersonaName();
   const caps = useCapabilities();
-  // A control only for an op the core runs (#1532): Retry last step is local-only today (#1500).
+  const zone = scheduleZone(caps);
+  // A control only for an op the core runs (#1532): an older remote core has no run ops (#1534).
   const canRetryLast = caps.support("routinesRetryLast") === "yes";
   const canRetryTodo = caps.support("routinesAttempts") === "yes" && caps.support("todosRetry") === "yes";
   const canRunNow = caps.support("routinesRunNow") !== "no";
   const attemptsSupport = caps.support("routinesAttempts");
   const memoriesSupported = caps.support("listMemories") !== "no";
-  const away = coreAwayText(useCoreStatus());
+  const core = useCoreStatus();
+  const away = coreAwayText(core);
+  // A remote core's resume commands run on its machine (#1534): labelled, and copyable as one ssh line.
+  const remoteTarget = core.kind === "remote" ? core.target : undefined;
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.dashboard.listFolded");
   const [states, setStates] = useState<Record<string, RoutineStateView>>({});
@@ -250,6 +258,10 @@ export function DashboardPanel() {
   };
 
   const bucket: RunBucket | undefined = buckets.find((b) => b.key === selectedKey);
+  // A run of it is going: Run again / Retry last step wait for it (a todo's Retry only re-queues).
+  const sproutRunning = Boolean(bucket && states[bucket.routine]?.running);
+  // The run it started has ended: its notice goes (a refusal's reason stays).
+  useEffect(() => { if (!sproutRunning) setNotice((n) => (n === STARTED ? "" : n)); }, [sproutRunning]);
   const rememberedDay: RememberedDay | undefined = remembered.find((d) => d.key === selectedKey);
   const routine = routines.find((r) => r.name === bucket?.routine);
   const now = new Date();
@@ -334,10 +346,11 @@ export function DashboardPanel() {
     setNotice("");
     setNoticeAt(at);
     try {
-      const { started, reason } = recordId
+      const admitted = recordId
         ? await window.bean.routinesRetryLast(bucket.routine, recordId)
         : await window.bean.routinesRunNow(bucket.routine);
-      setNotice(started ? "" : (reason ?? "couldn't start the run"));
+      // Admission only (#1534): the run goes on in the core; the 5 s poll shows it.
+      setNotice(admitted.started ? STARTED : admitted.reason || "couldn't start the run");
       await refresh();
     } catch (err) {
       setNotice(stripIpcPrefix(err));
@@ -513,7 +526,7 @@ export function DashboardPanel() {
               ) : null}
               <div class="bean-dash-card-actions">
                 {(attention.step?.todo !== undefined ? canRetryTodo : canRunNow) ? (
-                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
+                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
                     {rerunning ? "Starting…" : "Retry"}
                   </button>
                 ) : null}
@@ -579,7 +592,7 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning || Boolean(away)}
+                  disabled={rerunning || Boolean(away) || sproutRunning}
                   onClick={() => void rerun(`${run.id}-need-${s.index}`, run.recordId)}
                 >
                   {rerunning ? "Starting…" : "Retry last step"}
@@ -589,7 +602,7 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning || Boolean(away)}
+                  disabled={rerunning || Boolean(away) || (sproutRunning && s.todo === undefined)}
                   onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
                 >
                   {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
@@ -641,15 +654,22 @@ export function DashboardPanel() {
                             {a.cli ? ` · ${a.cli}` : ""} · {stepPassed(a) ? "✓" : "✗"}{a.verdict ? ` ${a.verdict}` : ""}
                             {marks.length ? ` · ↻ ${marks.join(", ")}` : ""}
                           </span>
+                          {a.truncated ? <div class="bean-dash-meta">Output truncated for remote view — the start was cut.</div> : null}
                           <pre class="bean-dash-attempt-out">{a.output}</pre>
                           {following ? <div class="bean-dash-meta">↻ continued in {attemptName(following)}</div> : null}
                           {/* One resume block per session: on its last attempt, where it carries on from. */}
                           {a.resume && last ? (
                             <div class="bean-dash-resume">
+                              {remoteTarget ? <span class="bean-dash-meta">On {core.kind === "remote" ? core.host : ""}:</span> : null}
                               <code>{a.resume}</code>
                               <button type="button" class="bean-btn bean-btn--ghost" onClick={() => copyResume(a.resume!)}>
                                 {copied === a.resume ? "Copied" : "Copy"}
                               </button>
+                              {remoteTarget ? (
+                                <button type="button" class="bean-btn bean-btn--ghost" onClick={() => copyResume(sshCommand(remoteTarget, a.resume!))}>
+                                  {copied === sshCommand(remoteTarget, a.resume) ? "Copied" : "Copy as ssh command"}
+                                </button>
+                              ) : null}
                             </div>
                           ) : null}
                         </div>
@@ -763,7 +783,7 @@ export function DashboardPanel() {
             <div class="bean-dash-health-text">
               {plural(health.length, "run")}, {health.filter((h) => h.status === "failed").length} failed
               {health.some((h) => h.status === "needs-attention") ? `, ${health.filter((h) => h.status === "needs-attention").length} need attention` : ""}
-              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined)}
+              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined, zone)}
             </div>
             <button type="button" class="bean-dash-link" onClick={() => void window.bean.openComponent("routines")}>
               Open sprouts →
@@ -818,7 +838,7 @@ export function DashboardPanel() {
             </div>
 
             <div class="bean-dash-footer">
-              <span>{nextRunText(routine, routine ? states[routine.name] : undefined)} — anything here stays until the history rolls over.</span>
+              <span>{nextRunText(routine, routine ? states[routine.name] : undefined, zone)} — anything here stays until the history rolls over.</span>
             </div>
           </>
         )}

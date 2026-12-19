@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ProposalOutcome } from "@bean/core";
 import type { SkillProposalView, StepAttemptView } from "@bean/host";
 import { lineDiff } from "./line-diff.js";
@@ -21,6 +21,10 @@ const REFUSED: Record<Exclude<ProposalOutcome, { ok: true }>["reason"], string> 
 export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLists; onChanged: () => Promise<void> }) {
   const [notice, setNotice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | undefined>(undefined);
+  // A Regenerate's rejected draft leaves the list, so its notice lives here until the re-run ends.
+  const [regenerating, setRegenerating] = useState<string | undefined>(undefined);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const caps = useCapabilities();
   // Regenerate rejects, then re-runs the retro sprout: both ops or no button (#1532).
   const canRegenerate = caps.support("skillProposalsReject") === "yes" && caps.support("routinesRunNow") === "yes";
@@ -56,22 +60,39 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
     }
   };
 
-  // Regenerate = archive this draft and re-run the retro routine against the current skill.
-  const regenerate = (p: SkillProposalView): Promise<void> => act(p.id, async () => {
-    const outcome = await window.bean.skillProposalsReject(p.id);
-    if (outcome.ok) {
-      const run = await window.bean.routinesRunNow(p.routine);
-      if (!run.started) throw new Error(`Rejected, but couldn't re-run "${p.routine}": ${run.reason ?? "unknown reason"}`);
+  // Regenerate = archive this draft and re-run the retro routine against the current skill. Run now
+  // answers on admission (#1534), so the run's end is polled, then the lists reload with the new draft.
+  const regenerate = async (p: SkillProposalView): Promise<void> => {
+    let started = false;
+    await act(p.id, async () => {
+      const outcome = await window.bean.skillProposalsReject(p.id);
+      if (outcome.ok) {
+        const run = await window.bean.routinesRunNow(p.routine);
+        if (!run.started) throw new Error(`Rejected, but couldn't re-run "${p.routine}": ${run.reason}`);
+        started = true;
+      }
+      return outcome;
+    });
+    if (!started) return;
+    setRegenerating(`Rejected — regenerating ${p.skill} in background.`);
+    while (mounted.current) {
+      await new Promise((r) => setTimeout(r, 5000));
+      const states = await window.bean.routinesState().catch(() => undefined); // a missed poll just polls again
+      if (states && !states[p.routine]?.running) break;
     }
-    return outcome;
-  });
+    if (!mounted.current) return;
+    setRegenerating(undefined);
+    await onChanged().catch(() => {});
+  };
 
+  const regenNotice = regenerating ? <div class="bean-skills-notice" role="status">{regenerating}</div> : null;
   if (proposals.pending.length === 0 && proposals.applied.length === 0) {
-    return <div class="bean-panel-empty">No skill proposals. A retro sprout drafts them from recent runs.</div>;
+    return regenNotice ?? <div class="bean-panel-empty">No skill proposals. A retro sprout drafts them from recent runs.</div>;
   }
 
   return (
     <div class="bean-proposals">
+      {regenNotice}
       <div class="bean-launch-label">SKILL PROPOSALS · {proposals.pending.length}</div>
       {proposals.pending.map((p) => (
         <div key={p.id} class="bean-proposal">
@@ -107,7 +128,7 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
                 : evidence.attempts.length === 0 ? "No step records left for this run."
                 : evidence.attempts.map((a) =>
                   `step ${a.stepId ?? a.stepIndex + 1} round ${a.round} · ${a.kind}${a.cli ? ` · ${a.cli}` : ""} · ${a.ok ? "ok" : "ERROR"}` +
-                  `${a.verdict ? ` · VERDICT ${a.verdict}` : ""}\n${a.output.slice(-600)}\n`).join("\n")}
+                  `${a.verdict ? ` · VERDICT ${a.verdict}` : ""}${a.truncated ? " · output truncated for remote view" : ""}\n${a.output.slice(-600)}\n`).join("\n")}
             </pre>
           ) : null}
           <pre class="bean-proposal-diff" aria-label={`Changes to ${p.skill}.md`}>

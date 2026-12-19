@@ -43,6 +43,16 @@ export function outcomeStatus(outcome: CardRecordState, result?: string): { stat
   return { status: cardStatus(label, tone, detail), ...(detail ? { detail } : {}) };
 }
 
+/** A confirm card's tap whose connection dropped after it went out (#1540): it may have run, so the
+ * card never offers it again — it points at where to look instead. */
+export const mayHaveGoneThrough = (where: string): JSX.Element => (
+  <div class="bean-offer-ask" role="note">{`May have gone through — check ${where}.`}</div>
+);
+
+/** Why a confirm card's action is off: its op isn't on this core (`blocked`), said once under the card. */
+export const blockedLine = (blocked: string | undefined): JSX.Element | null =>
+  blocked ? <div class="bean-offer-ask" role="note">{blocked}</div> : null;
+
 /** The one header line every chat card shares: title · meta, then its status once settled. It
  * wraps rather than ellipsizes — the title is often the only copy of what a tap acts on. */
 export const cardHead = (title: ComponentChildren, meta?: ComponentChildren, status?: JSX.Element | null): JSX.Element => (

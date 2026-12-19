@@ -49,4 +49,7 @@ key); selecting one boots `remote-core.ts` instead of the local core.
   renderer, or a Stop & close stuck on a disconnected core).
 - Renderer windows re-run their mount-time pulls (sidebar lists, Home restore + DM pull, `/` catalogs, Skills) on every
   transition to `attached` (#1095): a window opened while connecting had them refused. Local cores never see `attached`.
+- The tray menu is built synchronously on a click, so a remote core's rows (Chat Bots, `n Skill Proposals Waiting`) read
+  `remote-tray.ts`'s cache (#1542): seeded on `attached`, bots fenced by generation + per-bot event seq, proposals polled
+  60 s and hidden past 2 min, cleared on any non-attached status. Away rows are local-DB only — never on a remote core.
 - e2e `remote-core.e2e.ts` puts a fake `ssh` on PATH that speaks the wire — use it for new remote UI.

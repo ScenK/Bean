@@ -119,7 +119,8 @@ export interface SendHandlerDeps {
   newId: () => string;
 }
 
-interface PendingSend { body: string; rows: Map<string, DestinationKey> }
+/** `owner` = the chat (mount key) whose turn built the card: only it may Send, and its release drops the card. */
+interface PendingSend { body: string; rows: Map<string, DestinationKey>; owner: string }
 
 /** Unconfirmed cards kept in main; the oldest is dropped past this (its Send then says so). */
 const PENDING_SENDS_MAX = 50;
@@ -139,7 +140,7 @@ export function buildSendHandlers(deps: SendHandlerDeps) {
   return {
     /** Builds the card for a propose_send: every labelled destination (the name's candidates
      * first), pre-picked only on a confident match. */
-    propose: (destination: string, body: string): SendCard => {
+    propose: (destination: string, body: string, owner: string): SendCard => {
       const all = labelled();
       const { pick, candidates } = deps.matchDestination(destination, all.map((e) => e.row));
       const rank = (r: Destination): number => {
@@ -155,24 +156,34 @@ export function buildSendHandlers(deps: SendHandlerDeps) {
         const detail = [row.platformName, row.parentName, KIND_TEXT[row.kind]].filter(Boolean).join(" · ");
         return { id: optionId, surface: row.surface, label, detail };
       });
-      pending.set(id, { body, rows });
+      pending.set(id, { body, rows, owner });
       while (pending.size > PENDING_SENDS_MAX) pending.delete(pending.keys().next().value!);
       const picked = pick ? options.find((o) => same(rows.get(o.id)!, pick)) : undefined;
       return { id, destination, body, ...(picked ? { pick: picked.id } : {}), options };
     },
     /** Queues the card's frozen body to the picked row, re-resolved now (it may have been
-     * forgotten since). One-shot: a sent card can't post again. */
-    send: async (proposalId: unknown, optionId: unknown): Promise<SendResult> => {
+     * forgotten since). One-shot: the card is claimed before the await, so a double tap posts once;
+     * a failed queue gives it back only while its chat (`live`) still holds it. */
+    send: async (proposalId: unknown, optionId: unknown, owner: string, live: () => boolean): Promise<SendResult> => {
       const p = typeof proposalId === "string" ? pending.get(proposalId) : undefined;
-      if (!p) return { ok: false, error: "This card has expired — ask again." };
+      if (!p || p.owner !== owner) return { ok: false, error: "This card has expired — ask again." };
       if (typeof optionId !== "string" || !optionId) return { ok: false, error: "Pick a destination first." };
       const key = p.rows.get(optionId);
       if (!key) return { ok: false, error: "That destination wasn't on this card." };
       const now = labelled().find((e) => same(e.row, key));
       if (!now) return { ok: false, error: "That conversation isn't known any more." };
       pending.delete(proposalId as string);
-      await deps.enqueue({ transport: key.surface, channel: key.conversationId, body: p.body });
+      try {
+        await deps.enqueue({ transport: key.surface, channel: key.conversationId, body: p.body });
+      } catch (err) {
+        if (live()) pending.set(proposalId as string, p);
+        throw err;
+      }
       return { ok: true, label: now.label };
+    },
+    /** A chat (mount key) was released: its unconfirmed cards go with it. */
+    release: (owner: string): void => {
+      for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);
     },
   };
 }

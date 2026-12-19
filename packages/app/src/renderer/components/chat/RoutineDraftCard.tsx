@@ -1,7 +1,7 @@
 import type { RoutineDraftCard as RoutineDraft } from "@bean/core";
-import { cardHead, cardStatus } from "./CardBubble.js";
+import { blockedLine, cardHead, cardStatus, mayHaveGoneThrough } from "./CardBubble.js";
 
-export type RoutineDraftState = "pending" | "sending" | "saved" | "dismissed" | "expired";
+export type RoutineDraftState = "pending" | "sending" | "saved" | "unknown" | "dismissed" | "expired";
 
 /** The header line for what Save does to an existing sprout of the same name. */
 export function draftReplaceLine(card: Pick<RoutineDraft, "name" | "replaces">): string | undefined {
@@ -16,11 +16,14 @@ export function draftReplaceLine(card: Pick<RoutineDraft, "name" | "replaces">):
 export function RoutineDraftCard({
   card,
   state,
+  blocked,
   onSave,
   onDismiss,
 }: {
   card: RoutineDraft;
   state: RoutineDraftState;
+  /** Why Save is off: this core can't save drafts (`routineDraftSave` unsupported). */
+  blocked?: string;
   onSave: () => void;
   onDismiss: () => void;
 }) {
@@ -38,8 +41,9 @@ export function RoutineDraftCard({
         `Sprout "${card.name}"`,
         "draft",
         open ? null : state === "sending" ? cardStatus("Saving", "running")
-          : cardStatus(state === "saved" ? "Saved" : state === "dismissed" ? "Cancelled" : "Expired", state === "saved" ? "done" : "idle"),
+          : cardStatus(state === "saved" ? "Saved" : state === "unknown" ? "Outcome unknown" : state === "dismissed" ? "Cancelled" : "Expired", state === "saved" ? "done" : "idle"),
       )}
+      {state === "unknown" ? mayHaveGoneThrough("Sprouts") : null}
       {replace && <div class="bean-offer-ask" role="note">{replace}</div>}
       {card.problem
         ? <div class="bean-offer-ask" role="alert">{`Can't save: ${card.problem}`}</div>
@@ -53,9 +57,10 @@ export function RoutineDraftCard({
             ))}
           </dl>
         )}
+      {open ? blockedLine(blocked) : null}
       {open ? (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled={card.problem !== undefined} onClick={onSave}>Save</button>
+          <button type="button" class="bean-btn" disabled={card.problem !== undefined || blocked !== undefined} onClick={onSave}>Save</button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
         </div>
       ) : null}
