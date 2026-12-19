@@ -119,6 +119,36 @@ describe("RoutinesPanel queue and writes", () => {
   });
 });
 
+describe("RoutinesPanel review and build panes on a v9 core", () => {
+  it("Enable, Discard, Retry build, Edit brief and Dismiss are disabled; nothing is sent", async () => {
+    const sent: string[] = [];
+    const write = (op: string) => async () => { sent.push(op); return { count: 0 }; };
+    const watch: Routine = { name: "feed", enabled: false, watch: { kind: "command", command: "true", everyMinutes: 15 }, sinks: { note: true }, steps: [] };
+    const brief = { name: "broken", trigger: "schedule", cron: "0 8 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: { note: true } };
+    stub({
+      ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      routinesList: [watch], routinesState: { feed: { history: [], seeded: false } },
+      routinesBuilds: [{ name: "broken", brief, status: "failed", stage: "drafting", startedAt: new Date().toISOString(), error: "boom" }],
+      listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], routinesSinkRecipients: {}, todosList: [], routinesPreviewWatch: [],
+      routinesEnableWatch: write("routinesEnableWatch"), routinesDelete: write("routinesDelete"),
+      routinesBuild: write("routinesBuild"), routinesDismissBuild: write("routinesDismissBuild"),
+    });
+    vi.resetModules(); // a fresh core status for a remote core
+    const { RoutinesPanel: RemotePanel } = await import("../src/renderer/components/routines/RoutinesPanel.js");
+    const root = await mount(h(RemotePanel, null));
+    const row = (name: string): HTMLElement => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.querySelector(".bean-skills-row-name")!.textContent === name)!;
+    act(() => row("feed").click());
+    await flush();
+    for (const text of ["Enable", "Discard"]) expect(button(root, text)?.disabled, text).toBe(true);
+    act(() => row("broken").click());
+    await flush();
+    for (const text of ["Retry build", "Edit brief", "Dismiss"]) expect(button(root, text)?.disabled, text).toBe(true);
+    for (const text of ["Enable", "Discard", "Retry build", "Edit brief", "Dismiss"]) act(() => button(root, text)?.click());
+    await flush();
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("DashboardPanel full output", () => {
   const started = new Date(Date.now() - 60_000).toISOString();
   const record = { id: "rec-1", startedAt: started, finishedAt: started, status: "ok", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }] };

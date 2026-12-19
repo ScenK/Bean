@@ -477,6 +477,7 @@ export function RoutinesPanel() {
   // Re-read the registry right before appending, so a project added elsewhere since this window
   // loaded isn't overwritten.
   const registerFolder = async (folder: string): Promise<void> => {
+    if (!canWrite("saveProjects")) return;
     if (!confirm(`Register ${folder} as a project?\n\nChat members who can start runs will be able to start runs in this folder.`)) return;
     try {
       const fresh = await window.bean.listProjects();
@@ -785,7 +786,7 @@ export function RoutinesPanel() {
               <div key={p.folder} class="bean-routines-fix-line">
                 <span class="bean-routines-fix-text">Starts in <code>{p.folder}</code> — not a project</span>
                 {p.kind === "unregistered-folder" ? (
-                  <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={(e) => { e.stopPropagation(); void registerFolder(p.folder); }}>Register folder</button>
+                  <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" disabled={!canWrite("saveProjects")} onClick={(e) => { e.stopPropagation(); void registerFolder(p.folder); }}>Register folder</button>
                 ) : null}
               </div>
             ))}
@@ -936,12 +937,14 @@ export function RoutinesPanel() {
             onBuild={startBuild}
             onOpenEditor={openDraftInEditor}
             onDrafting={setDrafting}
+            canWrite={canWrite}
           />
         ) : buildView ? (
           <>
           {error ? <div class="bean-status bean-status--error">{error}</div> : null}
           <BuildPane
             build={buildView}
+            canWrite={canWrite}
             onCancel={() => void window.bean.routinesCancelBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); },
               (e) => setError(stripIpcPrefix(e)))}
             onEditBrief={(brief) => void window.bean.routinesDismissBuild(buildView.name).then(() => {
@@ -964,6 +967,7 @@ export function RoutinesPanel() {
             onDiscard={() => void remove()}
             onOpenEditor={() => setEditorFor(savedRoutine.name)}
             onEnabled={(note) => { void refresh().then(() => { setEditorFor(savedRoutine.name); setNotice(note); }); }}
+            canWrite={canWrite}
           />
         ) : !selected && !creating ? (
           <PanelEmptyState message="Select a sprout to view it, or set up a new one.">

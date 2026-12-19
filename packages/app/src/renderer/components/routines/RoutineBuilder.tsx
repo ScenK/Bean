@@ -61,6 +61,8 @@ export function DescribePane(props: CatalogProps & {
   onBuild: (brief: RoutineBrief) => Promise<void>;
   onOpenEditor: (routine: Routine) => void;
   onDrafting: (drafting: boolean) => void;
+  /** Whether a write op works now (#1532: the core is here and runs it); absent = every write works. */
+  canWrite?: (op: string) => boolean;
 }) {
   const beanName = usePersonaName();
   const [sentence, setSentence] = useState("");
@@ -386,7 +388,7 @@ export function DescribePane(props: CatalogProps & {
             </span>
             <span class="bean-skills-spacer" />
             <button type="button" class="bean-btn bean-btn--ghost" onClick={props.onCancel}>Cancel</button>
-            <button type="button" class="bean-btn" disabled={building || (watch && !feed && props.clis.length === 0)} onClick={() => void build()}>
+            <button type="button" class="bean-btn" disabled={building || !(props.canWrite?.("routinesBuild") ?? true) || (watch && !feed && props.clis.length === 0)} onClick={() => void build()}>
               {watch ? (building ? "Starting…" : "Build it") : "Open in editor"}
             </button>
           </div>
@@ -425,8 +427,11 @@ export function BuildPane(props: {
   onEditBrief: (brief: RoutineBrief) => void;
   onRetry: (brief: RoutineBrief) => void;
   onDismiss: () => void;
+  /** Whether a write op works now (#1532: the core is here and runs it); absent = every write works. */
+  canWrite?: (op: string) => boolean;
 }) {
   const { build } = props;
+  const can = (op: string): boolean => props.canWrite?.(op) ?? true;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (build.status !== "building") return;
@@ -445,10 +450,10 @@ export function BuildPane(props: {
           <pre class="bean-rb-fail-error">{build.error}{build.exitCode !== undefined ? `\nexit ${build.exitCode}` : ""}</pre>
           <div class="bean-routines-section-note">Nothing was saved. Fix what the error says (often a CLI login in a terminal), then retry.</div>
           <div class="bean-routines-footer">
-            <button type="button" class="bean-skills-delete-link" onClick={props.onDismiss}>Dismiss</button>
+            <button type="button" class="bean-skills-delete-link" disabled={!can("routinesDismissBuild")} onClick={props.onDismiss}>Dismiss</button>
             <span class="bean-skills-spacer" />
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => props.onEditBrief(build.brief)}>Edit brief</button>
-            <button type="button" class="bean-btn" onClick={() => props.onRetry(build.brief)}>Retry build</button>
+            <button type="button" class="bean-btn bean-btn--ghost" disabled={!can("routinesDismissBuild")} onClick={() => props.onEditBrief(build.brief)}>Edit brief</button>
+            <button type="button" class="bean-btn" disabled={!can("routinesBuild")} onClick={() => props.onRetry(build.brief)}>Retry build</button>
           </div>
         </div>
       </div>
@@ -497,7 +502,7 @@ export function BuildPane(props: {
       <div class="bean-routines-footer">
         <span class="bean-routines-section-note">Nothing is saved yet. Close anytime — it stays in your list as <b>building…</b></span>
         <span class="bean-skills-spacer" />
-        <button type="button" class="bean-btn bean-btn--ghost" onClick={props.onCancel}>Cancel build</button>
+        <button type="button" class="bean-btn bean-btn--ghost" disabled={!can("routinesCancelBuild")} onClick={props.onCancel}>Cancel build</button>
       </div>
     </div>
   );
@@ -516,8 +521,11 @@ export function ReviewPane(props: {
   onDiscard: () => void;
   onOpenEditor: () => void;
   onEnabled: (note: string) => void;
+  /** Whether a write op works now (#1532: the core is here and runs it); absent = every write works. */
+  canWrite?: (op: string) => boolean;
 }) {
   const { routine } = props;
+  const can = (op: string): boolean => props.canWrite?.(op) ?? true;
   const beanName = usePersonaName();
   const [preview, setPreview] = useState<{ items?: WatchItem[]; error?: string }>({});
   const [queueExisting, setQueueExisting] = useState(false);
@@ -642,10 +650,10 @@ export function ReviewPane(props: {
       {error ? <div class="bean-status bean-status--error">{error}</div> : null}
       <div class="bean-routines-divider" />
       <div class="bean-routines-footer">
-        <button type="button" class="bean-skills-delete-link" onClick={props.onDiscard}>Discard</button>
+        <button type="button" class="bean-skills-delete-link" disabled={!can("routinesDelete")} onClick={props.onDiscard}>Discard</button>
         <span class="bean-skills-spacer" />
         <button type="button" class="bean-btn bean-btn--ghost" onClick={props.onOpenEditor}>Open in editor</button>
-        <button type="button" class="bean-btn" disabled={enabling} onClick={() => void enable()}>{enabling ? "Checking…" : "Enable"}</button>
+        <button type="button" class="bean-btn" disabled={enabling || !can("routinesEnableWatch")} onClick={() => void enable()}>{enabling ? "Checking…" : "Enable"}</button>
       </div>
     </div>
   );
