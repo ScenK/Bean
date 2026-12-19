@@ -4,6 +4,7 @@ import type { DreamDigest, Memory, Project } from "@bean/core";
 import { memorySections, OWNER_CATEGORY, OWNER_PIN_LIMIT } from "@bean/core/memory";
 import { projectsByName } from "@bean/core/project-select";
 import type { MemoryBatch } from "@bean/host";
+import { coreOffline, coreStatusNow, useCoreStatus } from "../../shared/core-status.js";
 
 const ago = (iso: string): string => {
   const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -36,7 +37,13 @@ export function PersonaPanel() {
   const justRef = useRef<HTMLDivElement>(null);
   const addedIds = useRef(new Set<string>());
 
+  const core = useCoreStatus();
+  const remote = core.kind === "remote";
+  const offline = coreOffline(core);
+
   const refresh = async (): Promise<void> => {
+    // A remote core serves only `getPersona` (REMOTE_OPS) — the memory reads would reject the whole load.
+    if (coreStatusNow().kind === "remote") { setPersona(await window.bean.getPersona()); return; }
     const [p, mem, projs, b, d, owners] = await Promise.all([
       window.bean.getPersona(),
       window.bean.listMemories(),
@@ -55,12 +62,13 @@ export function PersonaPanel() {
 
   // Automatic memory saves silently (#1214) — this is its receipt: refetch on focus so a
   // batch that landed while it was open shows up, then bring "Just remembered" into view.
+  // Re-read when the core status lands or a remote core (re)attaches: a read before that fails.
   useEffect(() => {
-    void refresh();
-    const onFocus = (): void => { void refresh(); };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
+    const load = (): void => { refresh().catch(() => {}); };
+    if (!offline) load();
+    window.addEventListener("focus", load);
+    return () => window.removeEventListener("focus", load);
+  }, [remote, offline]);
   useEffect(() => { if (batch) justRef.current?.scrollIntoView({ block: "nearest" }); }, [batch?.at]);
 
   const startEdit = (): void => {
@@ -265,116 +273,122 @@ export function PersonaPanel() {
 
       {saveError ? <div class="bean-persona-error">Save failed: {saveError}</div> : null}
 
-      <div class="bean-card-actions">
-        {mode === "view" ? (
-          <button type="button" class="bean-btn" onClick={startEdit}>Edit</button>
-        ) : (
-          <>
-            <button type="button" class="bean-btn" onClick={() => void save()}>Save</button>
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={cancelEdit}>Cancel</button>
-          </>
-        )}
-      </div>
-
-      <div class="bean-persona-label">MEMORY</div>
-      {memError ? <div class="bean-persona-error">Save failed: {memError}</div> : null}
-      <input
-        type="search"
-        class="bean-input bean-input--boxed bean-memory-search"
-        placeholder="Search memories"
-        aria-label="Search memories"
-        value={query}
-        onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-      />
-
-      {batch && justRemembered.length > 0 ? (
-        <div class="bean-memory-just" ref={justRef}>
-          <div class="bean-memory-just-head">
-            <span class="bean-memory-group-label">Just remembered · {ago(batch.at)}</span>
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={undoBatch}>Undo</button>
-          </div>
-          {justRemembered.map(ownerRow)}
-        </div>
-      ) : null}
-
-      {dream && !dream.undone ? (
-        <div class="bean-memory-just">
-          <div class="bean-memory-just-head">
-            <span class="bean-memory-group-label">
-              Last dream · {new Date(dream.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {dreamSummary}
-            </span>
-            <span>
-              <button type="button" class="bean-btn bean-btn--ghost" onClick={undoDream}>Undo</button>
-              <button type="button" class="bean-btn bean-btn--ghost" aria-expanded={dreamDetails !== undefined} onClick={toggleDreamDetails}>
-                Details {dreamDetails ? "▾" : "▸"}
-              </button>
-            </span>
-          </div>
-          {dreamDetails?.map((g, i) => (
-            <div key={i} class="bean-memory-dream-row">
-              {g.before.join(" · ")} → {g.after ?? <em>removed</em>}
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {dreamNote ? <div class="bean-memory-empty">{dreamNote}</div> : null}
-
-      <datalist id="bean-memory-categories">
-        {[OWNER_CATEGORY, ...categories.filter((c) => c !== OWNER_CATEGORY)].map((c) => <option key={c} value={c} />)}
-      </datalist>
-      {flat ? (
-        <>
-          <div class="bean-memory-group-label">About you</div>
-          {ownerGroups.length === 0 ? (
-            <div class="bean-memory-empty">{needle ? "No matches." : "Nothing yet."}</div>
-          ) : (
-            ownerGroups.flatMap((g) => g.rows).sort(newestFirst).map(ownerRow)
-          )}
-        </>
+      {remote ? (
+        <div class="bean-memory-empty">The persona and memories can be edited only on the core's machine.</div>
       ) : (
         <>
-          {hasYou ? null : (
+        <div class="bean-card-actions">
+          {mode === "view" ? (
+            <button type="button" class="bean-btn" onClick={startEdit}>Edit</button>
+          ) : (
             <>
-              {heading(OWNER_CATEGORY)}
-              <div class="bean-memory-empty">
-                {needle ? "No matches." : `Facts here go into every chat — move the ones ${persona?.name.trim() || "Bean"} should always know here`}
-              </div>
+              <button type="button" class="bean-btn" onClick={() => void save()}>Save</button>
+              <button type="button" class="bean-btn bean-btn--ghost" onClick={cancelEdit}>Cancel</button>
             </>
           )}
-          {ownerGroups.map((g) => (
-            <div key={g.category || "-"} class="bean-memory-section">
-              {heading(g.category)}
-              {g.rows.map(ownerRow)}
+        </div>
+
+        <div class="bean-persona-label">MEMORY</div>
+        {memError ? <div class="bean-persona-error">Save failed: {memError}</div> : null}
+        <input
+          type="search"
+          class="bean-input bean-input--boxed bean-memory-search"
+          placeholder="Search memories"
+          aria-label="Search memories"
+          value={query}
+          onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+        />
+
+        {batch && justRemembered.length > 0 ? (
+          <div class="bean-memory-just" ref={justRef}>
+            <div class="bean-memory-just-head">
+              <span class="bean-memory-group-label">Just remembered · {ago(batch.at)}</span>
+              <button type="button" class="bean-btn bean-btn--ghost" onClick={undoBatch}>Undo</button>
             </div>
-          ))}
+            {justRemembered.map(ownerRow)}
+          </div>
+        ) : null}
+
+        {dream && !dream.undone ? (
+          <div class="bean-memory-just">
+            <div class="bean-memory-just-head">
+              <span class="bean-memory-group-label">
+                Last dream · {new Date(dream.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {dreamSummary}
+              </span>
+              <span>
+                <button type="button" class="bean-btn bean-btn--ghost" onClick={undoDream}>Undo</button>
+                <button type="button" class="bean-btn bean-btn--ghost" aria-expanded={dreamDetails !== undefined} onClick={toggleDreamDetails}>
+                  Details {dreamDetails ? "▾" : "▸"}
+                </button>
+              </span>
+            </div>
+            {dreamDetails?.map((g, i) => (
+              <div key={i} class="bean-memory-dream-row">
+                {g.before.join(" · ")} → {g.after ?? <em>removed</em>}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {dreamNote ? <div class="bean-memory-empty">{dreamNote}</div> : null}
+
+        <datalist id="bean-memory-categories">
+          {[OWNER_CATEGORY, ...categories.filter((c) => c !== OWNER_CATEGORY)].map((c) => <option key={c} value={c} />)}
+        </datalist>
+        {flat ? (
+          <>
+            <div class="bean-memory-group-label">About you</div>
+            {ownerGroups.length === 0 ? (
+              <div class="bean-memory-empty">{needle ? "No matches." : "Nothing yet."}</div>
+            ) : (
+              ownerGroups.flatMap((g) => g.rows).sort(newestFirst).map(ownerRow)
+            )}
+          </>
+        ) : (
+          <>
+            {hasYou ? null : (
+              <>
+                {heading(OWNER_CATEGORY)}
+                <div class="bean-memory-empty">
+                  {needle ? "No matches." : `Facts here go into every chat — move the ones ${persona?.name.trim() || "Bean"} should always know here`}
+                </div>
+              </>
+            )}
+            {ownerGroups.map((g) => (
+              <div key={g.category || "-"} class="bean-memory-section">
+                {heading(g.category)}
+                {g.rows.map(ownerRow)}
+              </div>
+            ))}
+          </>
+        )}
+        <button type="button" class="bean-btn bean-btn--ghost" onClick={() => addMemory(undefined)}>+ Add about you</button>
+
+        {sections.channels.length > 0 ? <div class="bean-memory-group-label">Channels</div> : null}
+        {sections.channels.map((ch) => (
+          <details key={ch.sourceId} class="bean-memory-channel">
+            <summary>{ch.title} · {ch.rows.length}</summary>
+            {ch.rows.map((m) => row(m))}
+            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => forget(memories.filter((m) => m.sourceId === ch.sourceId).map((m) => m.id))}>
+              Forget all from here
+            </button>
+          </details>
+        ))}
+
+        {sections.others.length > 0 ? (
+          <>
+            <div class="bean-memory-group-label">Others</div>
+            {sections.others.map((m) => row(m))}
+          </>
+        ) : null}
+
+        {projectsByName(projects).filter((p) => sections.projects.some((m) => m.projectPath === p.path)).map((p) => (
+          <div key={p.path}>
+            <div class="bean-memory-group-label">{p.name}</div>
+            {sections.projects.filter((m) => m.projectPath === p.path).map((m) => row(m))}
+          </div>
+        ))}
         </>
       )}
-      <button type="button" class="bean-btn bean-btn--ghost" onClick={() => addMemory(undefined)}>+ Add about you</button>
-
-      {sections.channels.length > 0 ? <div class="bean-memory-group-label">Channels</div> : null}
-      {sections.channels.map((ch) => (
-        <details key={ch.sourceId} class="bean-memory-channel">
-          <summary>{ch.title} · {ch.rows.length}</summary>
-          {ch.rows.map((m) => row(m))}
-          <button type="button" class="bean-btn bean-btn--ghost" onClick={() => forget(memories.filter((m) => m.sourceId === ch.sourceId).map((m) => m.id))}>
-            Forget all from here
-          </button>
-        </details>
-      ))}
-
-      {sections.others.length > 0 ? (
-        <>
-          <div class="bean-memory-group-label">Others</div>
-          {sections.others.map((m) => row(m))}
-        </>
-      ) : null}
-
-      {projectsByName(projects).filter((p) => sections.projects.some((m) => m.projectPath === p.path)).map((p) => (
-        <div key={p.path}>
-          <div class="bean-memory-group-label">{p.name}</div>
-          {sections.projects.filter((m) => m.projectPath === p.path).map((m) => row(m))}
-        </div>
-      ))}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import type { Note, Project } from "@bean/core";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
+import { useCoreStatus } from "../../shared/core-status.js";
 
 type Mode = "view" | "edit" | "add";
 
@@ -60,6 +61,7 @@ export function NotesPanel() {
   // Bumped whenever the editor switches drafts, so an image upload that finishes after the
   // user moved on can't splice its ref into a different note at stale offsets.
   const draftGen = useRef(0);
+  const remote = useCoreStatus().kind === "remote";
 
   const refresh = async (): Promise<Note[]> => {
     const [nextNotes, nextProjects] = await Promise.all([
@@ -85,10 +87,10 @@ export function NotesPanel() {
   };
 
   useEffect(() => {
-    void refresh();
     // A chat (Continue in chat), bot or sprout can update a note while the window sits open;
     // catch up on focus. Drafts live in their own state, so an open editor is untouched.
-    const onFocus = (): void => { void refresh(); };
+    const onFocus = (): void => { refresh().catch(() => {}); };
+    onFocus();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
@@ -429,6 +431,9 @@ export function NotesPanel() {
       </div>
     </>
   );
+
+  // `listNotes` isn't a remote op: an empty list would read as "your notes are gone".
+  if (remote) return <PanelEmptyState message="Notes stay on the core's machine — open them there." />;
 
   return (
     <div class={listFolded ? "bean-skills bean-skills--folded" : "bean-skills"}>
