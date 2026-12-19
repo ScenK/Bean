@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import type { Routine } from "@bean/core";
+import { nextRunShort, nextRunView, scheduleZone, UNKNOWN_TZ, whenLabel } from "../src/renderer/components/routines/core-zone.js";
+import { watchDashboardText, watchStatusLine } from "../src/renderer/components/routines/watch-status.js";
+import { canDesktopNotify, destinations } from "../src/renderer/components/routines/chat-sinks.js";
+import { nextRunText } from "../src/renderer/components/dashboard/DashboardPanel.js";
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+const here = (d: Date): string => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+describe("scheduleZone", () => {
+  it("a local core reads as local time, whatever its handshake says", () => {
+    expect(scheduleZone({ host: undefined, tz: "Asia/Tokyo" }, "UTC")).toEqual({ timeZone: undefined, label: "local time", unknown: false, differs: false });
+  });
+  it("a remote core computes in its own zone, named by host", () => {
+    expect(scheduleZone({ host: "me@devbox", tz: "Asia/Tokyo" }, "America/New_York"))
+      .toEqual({ timeZone: "Asia/Tokyo", label: "me@devbox time (Asia/Tokyo)", unknown: false, differs: true });
+    expect(scheduleZone({ host: "me@devbox", tz: "UTC" }, "UTC").differs).toBe(false);
+  });
+  it("an older remote core without tz falls back to this computer's clock, saying so", () => {
+    expect(scheduleZone({ host: "me@devbox", tz: undefined }, "UTC")).toEqual({ timeZone: undefined, label: "this computer's time", unknown: true, differs: false });
+  });
+});
+
+describe("schedule text in the core's zone", () => {
+  // 2026-07-10 01:00 UTC = 10:00 Tokyo (Fri); "0 9 * * *" next fires Sat 09:00 Tokyo = 00:00 UTC.
+  const now = new Date("2026-07-10T01:00:00Z");
+  const next = new Date("2026-07-11T00:00:00Z");
+  const tokyo = scheduleZone({ host: "devbox", tz: "Asia/Tokyo" }, "Not/This");
+
+  it("the Sprouts editor line names the core's clock and the local equivalent", () => {
+    expect(nextRunView("0 9 * * *", now, tokyo)).toEqual({ ok: true, text: `Next run in 23h · tomorrow 09:00 devbox time (Asia/Tokyo) (${here(next)} here)` });
+    expect(nextRunView("nope", now, tokyo).ok).toBe(false);
+  });
+  it("days are counted on the core's calendar", () => {
+    // 2026-07-12 23:30 UTC is already Monday 08:30 in Tokyo: a Monday 09:00 run is "today" there.
+    expect(whenLabel(new Date("2026-07-13T00:00:00Z"), new Date("2026-07-12T23:30:00Z"), "Asia/Tokyo")).toBe("today 09:00");
+    expect(whenLabel(new Date("2026-07-15T00:00:00Z"), new Date("2026-07-12T23:30:00Z"), "Asia/Tokyo")).toBe("Wed 09:00");
+  });
+  it("the Dashboard's nextRunText uses it too", () => {
+    const r: Routine = { name: "r", enabled: true, cron: "0 9 * * *", steps: [], sinks: {} };
+    expect(nextRunText(r, undefined, tokyo, now)).toBe(`next run 09:00 devbox time (Asia/Tokyo) (${here(next)} here)`);
+    expect(nextRunShort("0 9 * * *", now, { ...tokyo, differs: false })).toBe("next run 09:00 devbox time (Asia/Tokyo)");
+  });
+  it("an unknown core zone says it's showing this computer's time", () => {
+    const unknown = scheduleZone({ host: "devbox", tz: undefined });
+    const r: Routine = { name: "r", enabled: true, cron: "0 9 * * *", steps: [], sinks: {} };
+    expect(nextRunText(r, undefined, unknown, now)).toBe(`next run 09:00 (${UNKNOWN_TZ})`);
+    expect(nextRunView("0 9 * * *", now, unknown).text).toContain(UNKNOWN_TZ);
+  });
+  it("a local core keeps the plain local wording", () => {
+    const local = scheduleZone({ host: undefined, tz: undefined });
+    expect(nextRunShort("0 9 * * *", now, local)).toMatch(/^next run 09:00$/);
+  });
+  it("a watch window is judged on the core's clock", () => {
+    // 01:00 UTC = 10:00 Tokyo: inside a 09:00–17:00 window there, whatever this computer's clock says.
+    const w: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "09:00", to: "17:00" } }, steps: [], sinks: {} };
+    expect(watchDashboardText(w, undefined, now, tokyo)).toBe("watching for new items · not checked yet");
+    // 12:00 UTC = 21:00 Tokyo: outside, and the opening time is labelled with the core's clock.
+    const late = new Date("2026-07-10T12:00:00Z");
+    expect(watchDashboardText(w, undefined, late, tokyo)).toBe("next check 09:00 devbox time (Asia/Tokyo) · not checked yet");
+    expect(watchStatusLine(w, undefined, late, tokyo).text).toContain("next check 09:00 devbox time (Asia/Tokyo)");
+  });
+});
+
+describe("desktop notification sinks on a headless core", () => {
+  it("only a local core (or one that says so) can raise one", () => {
+    expect(canDesktopNotify({ host: undefined, desktopNotify: undefined })).toBe(true);
+    expect(canDesktopNotify({ host: undefined, desktopNotify: true })).toBe(true);
+    expect(canDesktopNotify({ host: "devbox", desktopNotify: false })).toBe(false);
+    expect(canDesktopNotify({ host: "devbox", desktopNotify: undefined })).toBe(false);
+  });
+  it("the review list doesn't offer it, and names a saved one as unreachable", () => {
+    expect(destinations({}, false, "Bean", false).off).not.toContain("no desktop notification");
+    expect(destinations({ notify: true }, false, "Bean", false).on).toEqual(["Desktop notification — this core can't raise one; uncheck it in the editor"]);
+    expect(destinations({ notify: true }).on).toEqual(["Desktop notification"]);
+  });
+});

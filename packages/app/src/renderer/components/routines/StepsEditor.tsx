@@ -6,6 +6,7 @@ import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ModelEffortMenu } from "../../shared/ModelEffortMenu.js";
 import { StepFlow } from "../../shared/StepFlow.js";
 import { usePersonaName } from "../../shared/persona-name.js";
+import { useCapabilities } from "../../shared/capabilities.js";
 import { duplicateStep, moveStep, readOnlyCli, removeStep, setStepAlongside, setStepContinues, setStepNext, setStepRoute, switchStepKind, withStepIds } from "./step-ids.js";
 
 const HARNESSES: CliName[] = ["claude", "codex", "opencode", "agy"];
@@ -28,6 +29,8 @@ export function StepsEditor(props: {
   addHint?: string;
 }) {
   const beanName = usePersonaName();
+  // Steps run on the core's machine: on a remote core, name it instead of "this Mac".
+  const machine = useCapabilities().host ?? "this Mac";
   const { steps, skills: allSkills, projects, clis, models } = props;
   // A disabled skill stays assigned to a step that already names it; it just can't be newly picked.
   const skills = allSkills.filter((s) => s.enabled !== false);
@@ -301,7 +304,9 @@ export function StepsEditor(props: {
                 {step.kind !== "chat" ? (
                   <ChipMenu
                     chipClass={step.project ? undefined : "bean-chip-menu-trigger--dashed"}
-                    chipLabel={<span class="bean-routines-chip-label">{step.project ? `📁 ${projName ?? step.project}` : "no project"}</span>}
+                    chipLabel={<span class="bean-routines-chip-label">{step.project ? `📁 ${projName ?? step.project}` : "no project"}
+                      {/* As with skills, an empty catalog reads as still loading. */}
+                      {step.project && !projName && projects.length > 0 ? <span class="bean-routines-chip-unregistered"> — Not a registered project on {machine}</span> : null}</span>}
                   >
                     {(close) => (
                       <div class="bean-chip-menu-list">
@@ -353,7 +358,7 @@ export function StepsEditor(props: {
                             >
                               <span class="bean-chip-menu-row-title">{cli === h ? "✓ " : ""}{h}</span>
                               {locked ? <span class="bean-chip-menu-caption">can't run read-only</span>
-                                : clis.includes(h) ? null : <span class="bean-chip-menu-caption">not enabled on this Mac</span>}
+                                : clis.includes(h) ? null : <span class="bean-chip-menu-caption">not enabled on {machine}</span>}
                             </button>
                           );
                         })}

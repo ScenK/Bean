@@ -1,6 +1,7 @@
 import type { Routine } from "@bean/core";
 import { inWatchWindow, nextWindowStart, watchWindowMinutes, watchWindowText } from "@bean/core/watch-window";
 import type { RoutineStateView } from "@bean/host";
+import { zoneTail, type ScheduleZone } from "./core-zone.js";
 
 // Wording for watch routines, shared by the Routines panel (2d) and the Dashboard (2e). Pure so
 // it's unit-tested; the panels only render it.
@@ -62,7 +63,9 @@ export interface WatchStatus { tone: "ok" | "warn" | "bad" | "off"; text: string
 
 /** The panel's status line (takes the "next run" slot). Shows the error from the FIRST failure,
  * with the next retry; turns red once the 3-in-a-row alarm has fired. */
-export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now: Date): WatchStatus {
+/** `zone`: the core's (scheduleZone) — the window is on the core's clock. */
+export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now: Date, zone?: ScheduleZone): WatchStatus {
+  const timeZone = zone?.timeZone;
   const every = `Checks ${everyText(r)}`;
   if (!r.enabled) return { tone: "off", text: needsReview(r, s) ? "Not checking yet — Enable to start" : "Paused — won't check until you enable it" };
   const fails = failureCount(s);
@@ -72,7 +75,7 @@ export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now
   if (fails > 0) {
     const dueAt = s?.lastPoll ? new Date(s.lastPoll).getTime() + everyMinutes(r) * 60_000 : now.getTime();
     // Outside the window the retry waits for it to open.
-    const retryAt = nextWindowStart(r.watch?.window, new Date(Math.max(dueAt, now.getTime()))).getTime();
+    const retryAt = nextWindowStart(r.watch?.window, new Date(Math.max(dueAt, now.getTime())), timeZone).getTime();
     const retryIn = Math.max(0, Math.round((retryAt - now.getTime()) / 60000));
     return {
       tone: "warn",
@@ -81,8 +84,8 @@ export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now
     };
   }
   const w = r.watch?.window;
-  if (w && !inWatchWindow(w, now)) {
-    return { tone: "ok", text: `${every} · next check ${w.from} · ${s?.lastPoll ? `last checked ${agoText(s.lastPoll, now)}` : "not checked yet"}` };
+  if (w && !inWatchWindow(w, now, timeZone)) {
+    return { tone: "ok", text: `${every} · next check ${w.from}${zoneTail(zone)} · ${s?.lastPoll ? `last checked ${agoText(s.lastPoll, now)}` : "not checked yet"}` };
   }
   if (!s?.lastPoll) return { tone: "ok", text: `${every} · not checked yet` };
   const checked = `last checked ${agoText(s.lastPoll, now)}`;
@@ -105,7 +108,8 @@ export function watchRowSub(r: Routine, s: RoutineStateView | undefined): { text
 
 /** Dashboard nextRunText for a watch (2e): what it's waiting for, the queue while it works, and
  * the error only once the 3-failure alarm has fired. */
-export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, now: Date): string {
+export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, now: Date, zone?: ScheduleZone): string {
+  const timeZone = zone?.timeZone;
   if (failureCount(s) >= ALARM_AFTER) {
     return `can't check the ${r.watch?.kind === "feed" ? "feed" : "source"} · failing since ${agoText(s?.lastPoll, now)}`;
   }
@@ -114,6 +118,6 @@ export function watchDashboardText(r: Routine, s: RoutineStateView | undefined, 
     return `running ${runningItems} item${runningItems === 1 ? "" : "s"} now · ${s?.queue?.pending ?? 0} queued`;
   }
   const w = r.watch?.window;
-  if (w && !inWatchWindow(w, now)) return `next check ${w.from} · ${s?.lastPoll ? `checked ${agoText(s.lastPoll, now)}` : "not checked yet"}`;
+  if (w && !inWatchWindow(w, now, timeZone)) return `next check ${w.from}${zoneTail(zone)} · ${s?.lastPoll ? `checked ${agoText(s.lastPoll, now)}` : "not checked yet"}`;
   return s?.lastPoll ? `watching for new items · checked ${agoText(s.lastPoll, now)}` : "watching for new items · not checked yet";
 }
