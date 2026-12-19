@@ -1,7 +1,9 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ProposalOutcome } from "@bean/core";
 import type { SkillProposalView, StepAttemptView } from "@bean/host";
 import { lineDiff } from "./line-diff.js";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 
 export interface ProposalLists {
   pending: SkillProposalView[];
@@ -19,14 +21,30 @@ const REFUSED: Record<Exclude<ProposalOutcome, { ok: true }>["reason"], string> 
 export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLists; onChanged: () => Promise<void> }) {
   const [notice, setNotice] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | undefined>(undefined);
-  // The evidence run opened inline (proposal id + run id) and its recorded step attempts.
-  const [evidence, setEvidence] = useState<{ key: string; attempts?: StepAttemptView[] } | undefined>(undefined);
+  // A Regenerate's rejected draft leaves the list, so its notice lives here until the re-run ends.
+  const [regenerating, setRegenerating] = useState<string | undefined>(undefined);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const caps = useCapabilities();
+  // Regenerate rejects, then re-runs the retro sprout: both ops or no button (#1532).
+  const canRegenerate = caps.support("skillProposalsReject") === "yes" && caps.support("routinesRunNow") === "yes";
+  // The evidence run opened inline (proposal id + run id) and its recorded step attempts, or why not.
+  const [evidence, setEvidence] = useState<{ key: string; runId: string; attempts?: StepAttemptView[]; error?: string; retryable?: boolean } | undefined>(undefined);
 
-  const toggleEvidence = async (key: string, runId: string): Promise<void> => {
-    if (evidence?.key === key) { setEvidence(undefined); return; }
-    setEvidence({ key });
-    const attempts = await window.bean.routinesAttempts(runId);
-    setEvidence((e) => (e?.key === key ? { key, attempts } : e));
+  const loadEvidence = async (key: string, runId: string): Promise<void> => {
+    setEvidence({ key, runId });
+    try {
+      const attempts = await window.bean.routinesAttempts(runId);
+      setEvidence((e) => (e?.key === key ? { key, runId, attempts } : e));
+    } catch (err) {
+      const unsupported = isRemoteUnsupported(err);
+      const error = unsupported ? unsupportedCopy(caps) : stripIpcPrefix(err);
+      setEvidence((e) => (e?.key === key ? { key, runId, error, retryable: !unsupported } : e));
+    }
+  };
+  const toggleEvidence = (key: string, runId: string): Promise<void> => {
+    if (evidence?.key === key) { setEvidence(undefined); return Promise.resolve(); }
+    return loadEvidence(key, runId);
   };
 
   const act = async (id: string, run: () => Promise<ProposalOutcome>, done?: string): Promise<void> => {
@@ -38,26 +56,43 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
       setNotice((n) => ({ ...n, [id]: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusy(undefined);
-      await onChanged();
+      await onChanged().catch(() => {}); // a failed reload keeps the lists shown; the notice says what happened
     }
   };
 
-  // Regenerate = archive this draft and re-run the retro routine against the current skill.
-  const regenerate = (p: SkillProposalView): Promise<void> => act(p.id, async () => {
-    const outcome = await window.bean.skillProposalsReject(p.id);
-    if (outcome.ok) {
-      const run = await window.bean.routinesRunNow(p.routine);
-      if (!run.started) throw new Error(`Rejected, but couldn't re-run "${p.routine}": ${run.reason ?? "unknown reason"}`);
+  // Regenerate = archive this draft and re-run the retro routine against the current skill. Run now
+  // answers on admission (#1534), so the run's end is polled, then the lists reload with the new draft.
+  const regenerate = async (p: SkillProposalView): Promise<void> => {
+    let started = false;
+    await act(p.id, async () => {
+      const outcome = await window.bean.skillProposalsReject(p.id);
+      if (outcome.ok) {
+        const run = await window.bean.routinesRunNow(p.routine);
+        if (!run.started) throw new Error(`Rejected, but couldn't re-run "${p.routine}": ${run.reason}`);
+        started = true;
+      }
+      return outcome;
+    });
+    if (!started) return;
+    setRegenerating(`Rejected — regenerating ${p.skill} in background.`);
+    while (mounted.current) {
+      await new Promise((r) => setTimeout(r, 5000));
+      const states = await window.bean.routinesState().catch(() => undefined); // a missed poll just polls again
+      if (states && !states[p.routine]?.running) break;
     }
-    return outcome;
-  });
+    if (!mounted.current) return;
+    setRegenerating(undefined);
+    await onChanged().catch(() => {});
+  };
 
+  const regenNotice = regenerating ? <div class="bean-skills-notice" role="status">{regenerating}</div> : null;
   if (proposals.pending.length === 0 && proposals.applied.length === 0) {
-    return <div class="bean-panel-empty">No skill proposals. A retro sprout drafts them from recent runs.</div>;
+    return regenNotice ?? <div class="bean-panel-empty">No skill proposals. A retro sprout drafts them from recent runs.</div>;
   }
 
   return (
     <div class="bean-proposals">
+      {regenNotice}
       <div class="bean-launch-label">SKILL PROPOSALS · {proposals.pending.length}</div>
       {proposals.pending.map((p) => (
         <div key={p.id} class="bean-proposal">
@@ -80,13 +115,20 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
               </button>
             ))}
           </div>
-          {evidence?.key.startsWith(`${p.id}:`) ? (
+          {evidence?.key.startsWith(`${p.id}:`) && evidence.error !== undefined ? (
+            <div class="bean-skills-error bean-proposal-evidence-error" role="alert">
+              Couldn&apos;t read that run: {evidence.error}
+              {evidence.retryable ? (
+                <button type="button" class="bean-skills-delete-link" onClick={() => void loadEvidence(evidence.key, evidence.runId)}>Retry</button>
+              ) : null}
+            </div>
+          ) : evidence?.key.startsWith(`${p.id}:`) ? (
             <pre class="bean-proposal-diff">
               {!evidence.attempts ? "Loading…"
                 : evidence.attempts.length === 0 ? "No step records left for this run."
                 : evidence.attempts.map((a) =>
                   `step ${a.stepId ?? a.stepIndex + 1} round ${a.round} · ${a.kind}${a.cli ? ` · ${a.cli}` : ""} · ${a.ok ? "ok" : "ERROR"}` +
-                  `${a.verdict ? ` · VERDICT ${a.verdict}` : ""}\n${a.output.slice(-600)}\n`).join("\n")}
+                  `${a.verdict ? ` · VERDICT ${a.verdict}` : ""}${a.truncated ? " · output truncated for remote view" : ""}\n${a.output.slice(-600)}\n`).join("\n")}
             </pre>
           ) : null}
           <pre class="bean-proposal-diff" aria-label={`Changes to ${p.skill}.md`}>
@@ -100,7 +142,7 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
           {notice[p.id] ? <div class="bean-skills-error">{notice[p.id]}</div> : null}
           <div class="bean-card-actions">
             {p.stale ? (
-              <button type="button" class="bean-btn" disabled={busy === p.id} onClick={() => void regenerate(p)}>Regenerate</button>
+              canRegenerate ? <button type="button" class="bean-btn" disabled={busy === p.id} onClick={() => void regenerate(p)}>Regenerate</button> : null
             ) : (
               <button type="button" class="bean-btn" disabled={busy === p.id} onClick={() => void act(p.id, () => window.bean.skillProposalsApprove(p.id))}>
                 Approve

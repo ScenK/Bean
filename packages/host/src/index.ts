@@ -11,6 +11,7 @@ export type { ChannelScopeView } from "./channel-projects.js";
 export * from "./chatops-servers.js";
 export * from "./config.js";
 export * from "./contract.js";
+export * from "./legacy-ops.js";
 export type { CoreUpdateStatus } from "./core-update.js";
 export * from "./delegate-tasks.js";
 export * from "./desk-continue.js";

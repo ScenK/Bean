@@ -23,9 +23,10 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
 ## What `bean-core` does
 
 - Runs the host (`@bean/host`, `packages/host/dist/bean-core.js`) under plain Node. No Electron.
-- Starts the Discord bot when `~/.bean/discord.json` exists and the Teams bot when
-  `~/.bean/teams.json` exists. Neither is required. With no bot, it still runs sprouts and
-  reminders.
+- On its first boot, starts the Discord bot when `~/.bean/discord.json` exists and the Teams bot
+  when `~/.bean/teams.json` exists, and records that set in `~/.bean/chatops-enabled.json`. Later
+  boots start what that file lists, so a bot stopped from a shell's Settings stays stopped. Delete
+  the file to re-seed it. Neither bot is required. With no bot, it still runs sprouts and reminders.
 - Holds the scheduler lease in `bean.db`. One data directory runs one scheduler. A second
   `bean-core` (or the desktop app) on the same `~/.bean` stands by and logs
   `bean-core: Sprouts failed: Sprouts and reminders paused: another Bean is scheduling — …`. It
@@ -207,9 +208,11 @@ One shell is attached at a time: attaching from a second machine takes over, and
 shows "Attached from another machine" with a Take back button. A dropped connection keeps the
 core's delegates and live sessions running for 30 minutes and replays their output on reconnect.
 
-The socket refuses everything outside a small allowlist (chat turns, agent sessions, delegates,
-read-only catalogs, and Settings with the API key write-only). Path opens, terminals, Mac control
-and the Terminal.app hand-off are never reachable remotely, so the shell hides them. If another
+The socket refuses everything outside an allowlist: everything the core does — chats and their
+history, agent sessions, delegates, Sprouts, Skills, Persona and memories, Notes (images included),
+Dashboard, Settings with the API key write-only — but nothing that needs the core machine's desktop.
+Path opens, terminals, Mac control and the Terminal.app hand-off are never reachable remotely, so the
+shell hides them. An older core runs fewer of these; the shell says "needs a newer core" for the rest. If another
 `bean-core` is already serving the same data directory, the second one logs
 `bean-core: remote attach is off — …` and keeps running without a socket.
 
@@ -229,7 +232,8 @@ container on the same volume before first start); `~/.bean` is `/data/.bean` the
    covers delegates only. Boot error when it is missing:
    `bean-core: no config — create …/.bean/config.json with { "openaiApiKey": "sk-..." }.`
 
-3. **Bots (optional).** Each bot starts only when its file exists. Files are read at startup only:
+3. **Bots (optional).** Each bot starts only when its file exists (and, after the first boot, it
+   isn't stopped in `chatops-enabled.json`; a bot added later is started from Settings). Files are read at startup only:
    **restart `bean-core` after changing one** (`docker restart bean`).
    - `~/.bean/discord.json`: bot token, owner, and members.
      `{ "botToken": "...", "ownerId": "<your id>", "ownerName": "<your name>", "memberIds": ["<id>", "<id>"] }`.

@@ -50,6 +50,8 @@ describe("chat Translate (#1323)", () => {
   it("maps failures to fixed copy, never the raw error", () => {
     const cases: Array<[string, string, boolean]> = [
       ["Error invoking remote method 'bean:translate': Error: translate is not allowed over a remote attach.", "This core is too old to translate — update it.", false],
+      ["translate needs a newer core — update the core in About.", "This core is too old to translate — update it.", false],
+      ["translate isn't available on remote cores yet.", "Translate isn't available on this core.", false],
       ["Too long to translate (20,000 character limit).", "Too long to translate (20,000 character limit).", false],
       ["Not connected to mini — reconnecting.", "Offline — reconnect to translate.", true],
       ["Too many translations running — try again in a moment.", "Too many translations running — try again in a moment.", true],

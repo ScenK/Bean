@@ -1,7 +1,8 @@
-import { dbFile, enqueueOutbox, outboxDir, queryRunAudit, type AuditQuery, type AuditRow, type CliName, type Transport } from "@bean/core";
+import { chatopsEnabledFile, dbFile, enqueueOutbox, outboxDir, queryRunAudit, type AuditQuery, type AuditRow, type CliName, type Transport } from "@bean/core";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { saveChatopsEnabled } from "./chatops-enabled-store.js";
 import type { ChatopsBot, ChatopsEvent } from "./chatops-servers.js";
 import type { TaskJob } from "./task-status.js";
 
@@ -9,9 +10,20 @@ import type { TaskJob } from "./task-status.js";
 
 export const CHATOPS_BOTS: readonly ChatopsBot[] = ["discord", "teams"];
 
-/** The bots this data directory is set up for: a bot runs exactly when its config file exists. */
+/** The bots this data directory is set up for (a config file each): what a first boot switches on. */
 export const configuredBots = (dir: string, exists: (p: string) => boolean = existsSync): ChatopsBot[] =>
   CHATOPS_BOTS.filter((bot) => exists(join(dir, `${bot}.json`)));
+
+/** Before the host boots (#1538): with no `chatops-enabled.json` yet, the configured bots become the
+ * enabled set (even `[]`), which the host replays; from then on the file is the user's intent, so an
+ * explicit Stop survives a restart. A malformed file is reported, never re-seeded (no bot autostarts). */
+export async function seedChatopsEnabled(dir: string, log: (line: string) => void = console.error, exists: (p: string) => boolean = existsSync): Promise<void> {
+  const file = chatopsEnabledFile(dir);
+  if (!exists(file)) return saveChatopsEnabled(file, configuredBots(dir, exists));
+  let enabled: unknown;
+  try { enabled = (JSON.parse(readFileSync(file, "utf8")) as { enabled?: unknown } | null)?.enabled; } catch { /* reported below */ }
+  if (!Array.isArray(enabled) || enabled.some((b) => !CHATOPS_BOTS.includes(b as ChatopsBot))) log(`bean-core: ${file} is malformed — only the bots it lists as "discord" or "teams" autostart; Start or Stop one from Settings to rewrite it.`);
+}
 
 /** cron matches in local time, so an unset TZ silently fires in whatever the machine defaults to. */
 export const tzProblem = (env: NodeJS.ProcessEnv): string | undefined =>

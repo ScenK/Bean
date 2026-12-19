@@ -1,6 +1,8 @@
 import type { Readable, Writable } from "node:stream";
+import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
-  checkHandshake, CONTRACT_VERSION, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS, type Handshake, type MountPushKind,
+  checkHandshake, CONTRACT_VERSION, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
+  type Handshake, type MountPushKind, type ShellFeature,
 } from "@bean/host";
 import { IPC, type CoreStatus } from "./channels.js";
 import { CHANNEL_CONTRACT, guardIpc, type IpcLike } from "./channel-contract.js";
@@ -42,6 +44,8 @@ export interface RemoteCoreDeps {
   /** Runs `bean-core` on the core's machine from a terminal here (core-store.ts `coreCli`): a contract
    * mismatch offers `<cli> update --yes`, About its rollback. */
   cli?: string;
+  /** The core's ssh host and container, for the renderer's copyable ssh commands (#1534). */
+  target?: { host: string; container?: string };
   onPush: (mountId: string, kind: MountPushKind, payload: unknown) => void;
   /** A core-wide event (#1330: a bot started/stopped) — not per chat, never replayed. */
   onEvent?: (kind: string, payload: unknown) => void;
@@ -50,6 +54,21 @@ export interface RemoteCoreDeps {
   idleSeconds?: () => number | undefined;
   /** Reconnect backoff (tests shorten it). */
   retryMs?: readonly number[];
+}
+
+/** What this shell announces on `attach` (#1531): grows as the features it names land. */
+export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink"];
+
+/** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
+const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
+export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
+  STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"));
+
+/** JSON turns a trailing `undefined` into `null`, which an `opt(...)` guard refuses: drop them (an explicit `null` stays). */
+export function trimTrailingUndefined(args: readonly unknown[]): unknown[] {
+  let n = args.length;
+  while (n > 0 && args[n - 1] === undefined) n--;
+  return args.slice(0, n);
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -83,10 +102,13 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     | { kind: "live"; mountId: string; requestId: string; handedOver?: number };
   type Settle = { resolve: (v: unknown) => void; reject: (e: Error) => void };
   const pending = new Map<number, Settle & { start?: Start }>();
-  /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers free slots. */
-  const queued: Array<{ send: () => void; reject: (e: Error) => void }> = [];
+  /** Calls past the core's MAX_IN_FLIGHT wait here (a window opening fires dozens at once); sent as answers
+   * free slots — stop/cancel controls first (`urgent`), each lane in order. */
+  type Queued = { op: string; args: unknown[]; send: () => void; reject: (e: Error) => void };
+  const urgent: Queued[] = [];
+  const queued: Queued[] = [];
   const pump = (): void => {
-    while (pending.size < MAX_IN_FLIGHT && queued.length > 0) queued.shift()!.send();
+    while (pending.size < MAX_IN_FLIGHT && (urgent.length > 0 || queued.length > 0)) (urgent.shift() ?? queued.shift())!.send();
   };
   // The renderer learns a delegate's task id (a sprout run's job id) only from its start's reply. A drop
   // can lose that reply after the core started it, so an in-flight start isn't failed: it waits
@@ -107,6 +129,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery.
     ...(state === "mismatch" && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
     ...(deps.cli ? { cli: deps.cli } : {}),
+    ...(deps.target ? { target: deps.target } : {}),
     ...(state === "busy" ? busyInfo : {}),
   });
   const setState = (next: State, msg?: string): void => {
@@ -165,7 +188,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
       else p.reject(new Error(why));
     }
     pending.clear();
-    for (const q of queued.splice(0)) q.reject(new Error(why)); // never sent, so never run
+    for (const q of [...urgent.splice(0), ...queued.splice(0)]) q.reject(new Error(why)); // never sent, so never run
     matchOrphans();
   };
   /** Ends the current child: its late frames and exit are ignored from here on. */
@@ -308,7 +331,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     c.stdin.on("error", () => {}); // EPIPE when ssh dies; its close handles the rest
     c.on("error", (err) => lost(c, `${stderr}\n${err.message}`));
     c.on("close", () => lost(c, stderr));
-    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_VERSION, ...how });
+    write(c, { type: "attach", shellId: deps.shellId, contract: CONTRACT_VERSION, ...how, features: SHELL_ATTACH_FEATURES });
   }
 
   return {
@@ -316,7 +339,8 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     status,
     handshake: (): Handshake | undefined => (generation === undefined ? undefined : handshake),
     /** One remote-safe operation; rejects at once while not attached (the composer is read-only then). */
-    call: (op: string, args: unknown[]): Promise<unknown> => {
+    call: (op: string, rawArgs: unknown[]): Promise<unknown> => {
+      const args = trimTrailingUndefined(rawArgs);
       const c = child;
       if (!c || generation === undefined) {
         const why = state === "busy" ? `Another machine is using ${deps.label}.`
@@ -324,6 +348,16 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           : state === "mismatch" ? message ?? `${deps.label} runs a different contract version.`
           : `Not connected to ${deps.label} — reconnecting.`;
         return Promise.reject(new Error(why));
+      }
+      // A Stop for a turn still waiting for a slot: that turn is dropped unsent and fails like any unsent
+      // call (so its history stays unacknowledged for the next turn), and the Stop has nothing to send.
+      // Queued behind its turn, the Stop would arrive only after that turn had run.
+      if (op === "chatStop") {
+        const i = queued.findIndex((q) => q.op === "chat" && q.args[1] === args[0] && isObj(q.args[0]) && q.args[0].turnId === args[1]);
+        if (i >= 0) {
+          queued.splice(i, 1)[0]!.reject(new Error("Stopped before it was sent."));
+          return Promise.resolve(undefined);
+        }
       }
       const start = startOf(op, args);
       return new Promise((resolve, reject) => {
@@ -335,8 +369,10 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
             reject(new Error("That request is too large to send to the core."));
           }
         };
-        if (pending.size < MAX_IN_FLIGHT && queued.length === 0) send();
-        else queued.push({ send, reject });
+        const lane = isStopCall(op, args) ? urgent : queued;
+        // Never ahead of an earlier call in its own lane, nor a normal call ahead of a waiting stop.
+        if (pending.size < MAX_IN_FLIGHT && urgent.length === 0 && lane.length === 0) send();
+        else lane.push({ op, args, send, reject });
       });
     },
     /** "Take back" after a takeover, "Check again" while busy: a safe attach — the core gives it the
@@ -407,6 +443,8 @@ export function createRemoteHomePoll(deps: {
   };
 }
 
+const SHELL_OPS: ReadonlySet<string> = new Set(Object.keys(REMOTE_OPS));
+
 /** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
  * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
 const CHAT_WINDOW_OPS = new Set([
@@ -414,6 +452,9 @@ const CHAT_WINDOW_OPS = new Set([
   "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
   "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue", "planStart", "planControl",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
+  // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
+  "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
+  "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat
@@ -423,12 +464,16 @@ const CHAT_WINDOW_OPS = new Set([
  * remote op (whichever the preload uses is the one that fires); a send's failure is only logged. */
 export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   core: Pick<RemoteCore, "call" | "handshake">;
+  /** This shell's version: a refusal suggests updating the core only when the core is older. */
+  shellVersion?: string;
   /** mount id → the webContents id that attached it. */
   mounts: Map<string, number>;
   /** A Settings save went through on the core. */
   onConfigSaved?: () => void;
   /** A transcript save went through: it may have drained Home posts (#961). */
   onThreadSaved?: () => void;
+  /** A persona save went through (#1541): the saved name, for the windows' `personaChanged` and the Home bubble. */
+  onPersonaSaved?: (name: string) => void;
   /** Whether a client is the chat window: the only one that may make chat ops. */
   isChatClient: (clientId: number) => boolean;
   /** A Bean turn went to the core: its bubble, ended with the turn's error (if any) when it settles. */
@@ -441,6 +486,13 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   const ipc = guardIpc(electronIpc, []);
   const call = (key: string, sender: number, args: unknown[]): Promise<unknown> => {
     if (CHAT_WINDOW_OPS.has(key) && !deps.isChatClient(sender)) return Promise.reject(new Error(`${key} is only for the chat window.`));
+    // The live handshake (#1531): not attached = the call's own offline/busy/revoked error wins (and a
+    // chat's mount is still recorded for the reattach); attached to a core without the op = refused here.
+    const h = deps.core.handshake();
+    if (h !== undefined && !coreSupportsOp(h, key, SHELL_OPS)) {
+      const behind = deps.shellVersion !== undefined && compareVersions(h.core, deps.shellVersion) < 0;
+      return Promise.reject(new Error(behind ? `${key} needs a newer core — update the core in About.` : `${key} isn't available on remote cores yet.`));
+    }
     if (key === "chat" && typeof args[1] === "string" && deps.onChatTurn) {
       const end = deps.onChatTurn(args[1]);
       const done = deps.core.call(key, args);
@@ -455,7 +507,17 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       deps.mounts.delete(mountId);
       deps.onRelease?.(mountId);
     }
+    // saveNoteImage (#1541): the channel's bytes can't ride JSON, so they go as canonical base64 (the core decodes and re-checks).
+    if (key === "saveNoteImage") {
+      const bytes = args[0];
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_NOTE_IMAGE_BYTES) return Promise.reject(new Error("image is larger than 10 MB"));
+      return deps.core.call(key, [Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")]);
+    }
     const done = deps.core.call(key, args);
+    if (key === "savePersona") {
+      const name = isObj(args[0]) && typeof args[0].name === "string" ? args[0].name.trim() : "";
+      return done.then((v) => { deps.onPersonaSaved?.(name || "Bean"); return v; });
+    }
     const after = key === "saveConfig" ? deps.onConfigSaved : key === "chatThreadSave" ? deps.onThreadSaved : undefined;
     return after ? done.then((v) => { after(); return v; }) : done;
   };
@@ -476,7 +538,9 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
         call(key, e.sender.id, args).catch((err: unknown) => console.warn(`bean: ${key} on the remote core failed —`, err instanceof Error ? err.message : err));
       });
     } else {
-      ipc.handle(channel, () => { throw new Error(`${key} isn't available on a remote core yet.`); });
+      ipc.handle(channel, () => { throw new Error(`${key} isn't available on remote cores yet.`); });
+      // A send-style call would otherwise vanish without a trace.
+      ipc.on(channel, () => { console.warn(`bean: ${key} isn't available on remote cores yet — dropped.`); });
     }
   }
   return {

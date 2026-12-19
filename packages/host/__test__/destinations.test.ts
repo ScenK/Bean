@@ -103,37 +103,65 @@ function sendSetup() {
     dbFile: file, listDestinations: (f) => listDestinations(f), destinationLabel, matchDestination,
     enqueue: async (m) => { queued.push(m); }, newId: () => `p${++n}`,
   });
-  return { file, h, queued };
+  const propose = (destination: string, body: string) => h.propose(destination, body, "m1");
+  const send = (id: string, optionId: string | undefined) => h.send(id, optionId, "m1", () => true);
+  return { file, h, queued, propose, send };
 }
 
 test("propose offers every labelled row, candidates first, and pre-picks a typo's confident match", () => {
-  const { h } = sendSetup();
-  const card = h.propose("deplys", "Deploy done.");
+  const { propose } = sendSetup();
+  const card = propose("deplys", "Deploy done.");
   expect(card.options[0]?.label).toBe("deploys");
   expect(card.options.map((o) => o.label).sort()).toEqual(["Family", "deploys", "general"]);
   const picked = card.options.find((o) => o.id === card.pick);
   expect(picked).toMatchObject({ surface: "discord", label: "deploys", detail: "deploys · Guild · channel" });
-  expect(h.propose("zzzz", "x").pick).toBeUndefined();
+  expect(propose("zzzz", "x").pick).toBeUndefined();
 });
 
 test("send refuses no pick, an unknown option and an unknown card; the queued message has the resolved id and exact body", async () => {
-  const { h, queued } = sendSetup();
-  const card = h.propose("Family", "  Dinner at 7.\n");
-  expect(await h.send(card.id, "")).toMatchObject({ ok: false, error: expect.stringContaining("Pick") });
-  expect(await h.send(card.id, "99")).toMatchObject({ ok: false });
-  expect(await h.send("nope", card.pick)).toMatchObject({ ok: false, error: expect.stringContaining("expired") });
+  const { propose, send, queued } = sendSetup();
+  const card = propose("Family", "  Dinner at 7.\n");
+  expect(await send(card.id, "")).toMatchObject({ ok: false, error: expect.stringContaining("Pick") });
+  expect(await send(card.id, "99")).toMatchObject({ ok: false });
+  expect(await send("nope", card.pick)).toMatchObject({ ok: false, error: expect.stringContaining("expired") });
   expect(queued).toEqual([]);
-  expect(await h.send(card.id, card.pick)).toEqual({ ok: true, label: "Family" });
+  expect(await send(card.id, card.pick)).toEqual({ ok: true, label: "Family" });
   expect(queued).toEqual([{ transport: "teams", channel: "t1", body: "  Dinner at 7.\n" }]);
   // One-shot: the same card can't post twice.
-  expect(await h.send(card.id, card.pick)).toMatchObject({ ok: false });
+  expect(await send(card.id, card.pick)).toMatchObject({ ok: false });
   expect(queued).toHaveLength(1);
 });
 
 test("send re-resolves the row: a conversation forgotten since the card was shown is refused", async () => {
-  const { file, h, queued } = sendSetup();
-  const card = h.propose("general", "hi");
+  const { file, propose, send, queued } = sendSetup();
+  const card = propose("general", "hi");
   forgetDestination(file, { surface: "discord", conversationId: "d2" });
-  expect(await h.send(card.id, card.pick)).toMatchObject({ ok: false, error: expect.stringContaining("isn't known") });
+  expect(await send(card.id, card.pick)).toMatchObject({ ok: false, error: expect.stringContaining("isn't known") });
   expect(queued).toEqual([]);
+});
+
+test("only the chat that built a send card posts it, once; a failed queue gives it back only to its live chat; a release drops it (#1539)", async () => {
+  const { h, propose, send, queued } = sendSetup();
+  const card = propose("Family", "hi");
+  expect(await h.send(card.id, card.pick, "m2", () => true)).toMatchObject({ ok: false, error: expect.stringContaining("expired") });
+  const [a, b] = await Promise.all([send(card.id, card.pick), send(card.id, card.pick)]);
+  expect([a, b]).toEqual([{ ok: true, label: "Family" }, { ok: false, error: expect.stringContaining("expired") }]);
+  expect(queued).toHaveLength(1);
+
+  let fail = true;
+  const flaky = buildSendHandlers({
+    dbFile: sendSetup().file, listDestinations: (f) => listDestinations(f), destinationLabel, matchDestination,
+    enqueue: async () => { if (fail) throw new Error("outbox locked"); }, newId: () => "f1",
+  });
+  const c = flaky.propose("Family", "hi", "m1");
+  await expect(flaky.send(c.id, c.pick, "m1", () => false)).rejects.toThrow("outbox locked");
+  expect(await flaky.send(c.id, c.pick, "m1", () => true)).toMatchObject({ ok: false, error: expect.stringContaining("expired") });
+  const d = flaky.propose("Family", "hi", "m1");
+  await expect(flaky.send(d.id, d.pick, "m1", () => true)).rejects.toThrow("outbox locked");
+  fail = false;
+  flaky.release("m2");
+  expect(await flaky.send(d.id, d.pick, "m1", () => true)).toEqual({ ok: true, label: "Family" });
+  const e = flaky.propose("Family", "hi", "m1");
+  flaky.release("m1");
+  expect(await flaky.send(e.id, e.pick, "m1", () => true)).toMatchObject({ ok: false, error: expect.stringContaining("expired") });
 });

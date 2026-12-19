@@ -7,9 +7,11 @@ import { ROUTINE_EXAMPLES, exampleRoutine } from "@bean/core/routine-examples";
 import { StepsEditor } from "./StepsEditor.js";
 import { FINAL_STEP_HINT, remapStepMissing, stepProblemsText, withStepIds } from "./step-ids.js";
 import { intervalText, WATCH_MINUTES } from "./watch-status.js";
-import { destinations } from "./chat-sinks.js";
+import { canDesktopNotify, destinations } from "./chat-sinks.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { scheduleZone, UNKNOWN_TZ } from "./core-zone.js";
 
 // The describe-it builder: 2a (sentence → editable brief), 2b (building, cancellable), 2c
 // (review before enabling). The manual editor stays one link away ("Start from a blank form").
@@ -27,6 +29,8 @@ const cliLabel = (cli: string | undefined): string => (cli ? CLI_LABEL[cli] ?? c
 interface CatalogProps {
   skills: Skill[];
   projects: Project[];
+  /** The project catalog loaded (so an empty one means none registered). */
+  projectsReady?: boolean;
   clis: CliName[];
   models: AvailableModel[];
 }
@@ -61,8 +65,13 @@ export function DescribePane(props: CatalogProps & {
   onBuild: (brief: RoutineBrief) => Promise<void>;
   onOpenEditor: (routine: Routine) => void;
   onDrafting: (drafting: boolean) => void;
+  /** Whether a write op works now (#1532: the core is here and runs it); absent = every write works. */
+  canWrite?: (op: string) => boolean;
 }) {
   const beanName = usePersonaName();
+  const caps = useCapabilities();
+  const zone = scheduleZone(caps);
+  const canNotify = canDesktopNotify(caps);
   const [sentence, setSentence] = useState("");
   const [brief, setBrief] = useState<RoutineBrief | undefined>(props.initial && withIds(props.initial));
   const [tools, setTools] = useState<string[]>([]);
@@ -71,6 +80,13 @@ export function DescribePane(props: CatalogProps & {
   const [error, setError] = useState("");
 
   useEffect(() => props.onDrafting(drafting), [drafting]);
+  // A headless core can't raise a desktop notification (#1536): a new brief drops one the drafter
+  // (or a seeded brief) put in, so Build re-checks the destinations that are left.
+  useEffect(() => {
+    if (canNotify || !brief?.sinks.notify) return;
+    const { notify: _n, ...sinks } = brief.sinks;
+    setBrief({ ...brief, sinks });
+  }, [canNotify, brief]);
 
   const draft = async (text: string): Promise<void> => {
     if (!text.trim() || drafting) return;
@@ -243,7 +259,7 @@ export function DescribePane(props: CatalogProps & {
                       }}
                     />
                     <span class="bean-rb-caption">
-                      {feed ? "a feed · Bean finds it" : brief.via ? <>via <b>{brief.via}</b> · {viaInstalled ? <span class="bean-rb-ok">installed ✓</span> : <span class="bean-rb-warn">not found on PATH</span>}</> : null}
+                      {feed ? "a feed · Bean finds it" : brief.via ? <>via <b>{brief.via}</b> · {viaInstalled ? <span class="bean-rb-ok">installed ✓</span> : <span class="bean-rb-warn">{caps.host ? `not found on ${caps.host}'s PATH` : "not found on PATH"}</span>}</> : null}
                     </span>
                   </div>
                 </div>
@@ -286,7 +302,7 @@ export function DescribePane(props: CatalogProps & {
                     value={brief.cron ?? ""}
                     onInput={(e) => patch({ cron: (e.target as HTMLInputElement).value }, ["cron"])}
                   />
-                  <span class="bean-rb-caption">local time · fine-tune it in the editor</span>
+                  <span class="bean-rb-caption">{zone.unknown ? UNKNOWN_TZ : zone.label} · fine-tune it in the editor</span>
                 </div>
               </div>
             )}
@@ -299,6 +315,7 @@ export function DescribePane(props: CatalogProps & {
                     onSteps={(steps: RoutineStep[]) => setBrief({ ...brief, steps, missing: remapStepMissing(brief.missing, brief.steps, steps) })}
                     skills={props.skills}
                     projects={props.projects}
+                    projectsReady={props.projectsReady}
                     clis={props.clis}
                     models={props.models}
                     note={(i) => missingFor(`steps.${i}`)}
@@ -328,7 +345,7 @@ export function DescribePane(props: CatalogProps & {
                   ["teams", "Teams", hasChatops("teams")],
                   ["note", "Save as note", brief.sinks.note === true],
                   ["notify", "Desktop notification", brief.sinks.notify === true],
-                ] as const).map(([key, label, on]) => (
+                ] as const).filter(([key]) => key !== "notify" || canNotify).map(([key, label, on]) => (
                   <button key={key} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} onClick={() => setSink(key, !on)}>
                     {on ? "✓ " : ""}{label}
                   </button>
@@ -386,7 +403,7 @@ export function DescribePane(props: CatalogProps & {
             </span>
             <span class="bean-skills-spacer" />
             <button type="button" class="bean-btn bean-btn--ghost" onClick={props.onCancel}>Cancel</button>
-            <button type="button" class="bean-btn" disabled={building || (watch && !feed && props.clis.length === 0)} onClick={() => void build()}>
+            <button type="button" class="bean-btn" disabled={building || !(props.canWrite?.("routinesBuild") ?? true) || (watch && !feed && props.clis.length === 0)} onClick={() => void build()}>
               {watch ? (building ? "Starting…" : "Build it") : "Open in editor"}
             </button>
           </div>
@@ -425,8 +442,11 @@ export function BuildPane(props: {
   onEditBrief: (brief: RoutineBrief) => void;
   onRetry: (brief: RoutineBrief) => void;
   onDismiss: () => void;
+  /** Whether a write op works now (#1532: the core is here and runs it); absent = every write works. */
+  canWrite?: (op: string) => boolean;
 }) {
   const { build } = props;
+  const can = (op: string): boolean => props.canWrite?.(op) ?? true;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (build.status !== "building") return;
@@ -445,10 +465,10 @@ export function BuildPane(props: {
           <pre class="bean-rb-fail-error">{build.error}{build.exitCode !== undefined ? `\nexit ${build.exitCode}` : ""}</pre>
           <div class="bean-routines-section-note">Nothing was saved. Fix what the error says (often a CLI login in a terminal), then retry.</div>
           <div class="bean-routines-footer">
-            <button type="button" class="bean-skills-delete-link" onClick={props.onDismiss}>Dismiss</button>
+            <button type="button" class="bean-skills-delete-link" disabled={!can("routinesDismissBuild")} onClick={props.onDismiss}>Dismiss</button>
             <span class="bean-skills-spacer" />
-            <button type="button" class="bean-btn bean-btn--ghost" onClick={() => props.onEditBrief(build.brief)}>Edit brief</button>
-            <button type="button" class="bean-btn" onClick={() => props.onRetry(build.brief)}>Retry build</button>
+            <button type="button" class="bean-btn bean-btn--ghost" disabled={!can("routinesDismissBuild")} onClick={() => props.onEditBrief(build.brief)}>Edit brief</button>
+            <button type="button" class="bean-btn" disabled={!can("routinesBuild")} onClick={() => props.onRetry(build.brief)}>Retry build</button>
           </div>
         </div>
       </div>
@@ -497,7 +517,7 @@ export function BuildPane(props: {
       <div class="bean-routines-footer">
         <span class="bean-routines-section-note">Nothing is saved yet. Close anytime — it stays in your list as <b>building…</b></span>
         <span class="bean-skills-spacer" />
-        <button type="button" class="bean-btn bean-btn--ghost" onClick={props.onCancel}>Cancel build</button>
+        <button type="button" class="bean-btn bean-btn--ghost" disabled={!can("routinesCancelBuild")} onClick={props.onCancel}>Cancel build</button>
       </div>
     </div>
   );
@@ -516,9 +536,13 @@ export function ReviewPane(props: {
   onDiscard: () => void;
   onOpenEditor: () => void;
   onEnabled: (note: string) => void;
+  /** Whether a write op works now (#1532: the core is here and runs it); absent = every write works. */
+  canWrite?: (op: string) => boolean;
 }) {
   const { routine } = props;
+  const can = (op: string): boolean => props.canWrite?.(op) ?? true;
   const beanName = usePersonaName();
+  const caps = useCapabilities();
   const [preview, setPreview] = useState<{ items?: WatchItem[]; error?: string }>({});
   const [queueExisting, setQueueExisting] = useState(false);
   const [enabling, setEnabling] = useState(false);
@@ -537,9 +561,10 @@ export function ReviewPane(props: {
     setEnabling(true);
     setError("");
     try {
-      const { count } = await window.bean.routinesEnableWatch(routine.name, todo && queueExisting);
+      const { count, alreadyEnabled } = await window.bean.routinesEnableWatch(routine.name, todo && queueExisting);
       const before = preview.items?.length;
-      props.onEnabled(before !== undefined && before !== count
+      // A retried Enable whose first answer was lost (#1535): the first one already queued and seeded.
+      props.onEnabled(alreadyEnabled ? "Already enabled." : before !== undefined && before !== count
         ? `Enabled — the source had ${count} item${count === 1 ? "" : "s"} when Enable checked (${before} at preview)${todo && queueExisting ? ", all queued" : ", all skipped"}.`
         : `Enabled — ${count} existing item${count === 1 ? "" : "s"} ${todo && queueExisting ? "queued" : "skipped"}.`);
     } catch (e) {
@@ -551,7 +576,7 @@ export function ReviewPane(props: {
 
   const every = watch.everyMinutes ?? 15;
   const items = preview.items ?? [];
-  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName);
+  const dest = destinations(routine.sinks, routine.feedBrain === true, beanName, canDesktopNotify(caps));
   const stepProblems = stepProblemsText(routine.steps, props.clis, props.models, props.disabledSkills);
 
   return (
@@ -568,7 +593,7 @@ export function ReviewPane(props: {
         <div class="bean-routines-section-head">
           <div class="bean-field-label">1 · WATCHES</div>
           <span class="bean-routines-section-note">
-            {watch.kind === "command" ? <>runs this exact command every <b>{intervalText(every)}</b> — no model involved</> : <>reads this feed every <b>{intervalText(every)}</b> — no model involved</>}
+            {watch.kind === "command" ? <>{caps.host ? <>Runs on <b>{caps.host}</b> — this</> : "runs this"} exact command every <b>{intervalText(every)}</b> — no model involved</> : <>reads this feed every <b>{intervalText(every)}</b> — no model involved</>}
           </span>
         </div>
         <pre class="bean-rb-command">{watch.kind === "command" ? watch.command : watch.url}</pre>
@@ -642,10 +667,10 @@ export function ReviewPane(props: {
       {error ? <div class="bean-status bean-status--error">{error}</div> : null}
       <div class="bean-routines-divider" />
       <div class="bean-routines-footer">
-        <button type="button" class="bean-skills-delete-link" onClick={props.onDiscard}>Discard</button>
+        <button type="button" class="bean-skills-delete-link" disabled={!can("routinesDelete")} onClick={props.onDiscard}>Discard</button>
         <span class="bean-skills-spacer" />
         <button type="button" class="bean-btn bean-btn--ghost" onClick={props.onOpenEditor}>Open in editor</button>
-        <button type="button" class="bean-btn" disabled={enabling} onClick={() => void enable()}>{enabling ? "Checking…" : "Enable"}</button>
+        <button type="button" class="bean-btn" disabled={enabling || !can("routinesEnableWatch")} onClick={() => void enable()}>{enabling ? "Checking…" : "Enable"}</button>
       </div>
     </div>
   );

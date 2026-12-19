@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import type { ShellFeature } from "./contract.js";
 import type { ClientId, HostPush, MountPushKind } from "./shell-ops.js";
 
 // The attachment lifecycle of a remote shell (#808). One shell is attached per core; a second attach
@@ -50,6 +51,8 @@ export interface AttachOptions {
   takeoverGeneration?: number;
   /** Closes this connection's socket when the same install replaces it (no `revoked`). */
   close?: () => void;
+  /** The features this connection's shell announced (#1531); none when omitted. */
+  features?: ReadonlySet<ShellFeature>;
 }
 
 /** The core is held by another shell: who, and why it wasn't taken over. */
@@ -76,6 +79,9 @@ interface Shell {
   /** The attached connection; undefined while disconnected (in grace) or revoked. */
   conn?: {
     generation: number; send: (m: AttachmentMessage) => void; close?: () => void; resumed: boolean; beat: ReturnType<typeof setTimeout>;
+    /** What the shell announced on this attach: replaced on every attach, so an upgraded or downgraded
+     * shell never keeps its previous build's features. */
+    features: ReadonlySet<ShellFeature>;
     /** OS idle seconds from the last heartbeat; undefined = unknown (active). Never extrapolated. */
     idleS?: number;
   };
@@ -159,7 +165,10 @@ export function createAttachments(deps: AttachmentsDeps) {
       clearTimeout(shell.grace);
       shell.grace = undefined;
       generation += 1;
-      shell.conn = { generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell) };
+      shell.conn = {
+        generation, send, ...(opts.close ? { close: opts.close } : {}), resumed: false, beat: watchdog(shell),
+        features: new Set(opts.features ?? []),
+      };
       current = shell;
       return { ok: true, generation, clientId: shell.clientId };
     },
@@ -200,6 +209,8 @@ export function createAttachments(deps: AttachmentsDeps) {
       deps.release(shell.clientId);
       sweep();
     },
+    /** Whether a client's current connection announced `feature`; false while it isn't connected. */
+    hasFeature: (clientId: ClientId, feature: ShellFeature): boolean => shellOf(clientId)?.conn?.features.has(feature) === true,
     /** Whether a client is an attached (or disconnected, in-grace) remote shell. */
     isClient: (clientId: ClientId): boolean => shellOf(clientId) !== undefined,
     /** A core-wide event to the attached shell, if any (dropped while none is: it re-reads on attach). */

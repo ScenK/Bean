@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
-  scratchDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
+  scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox,
@@ -19,7 +19,7 @@ import {
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
-  type RoutineTriggerAnswer, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
+  type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -27,6 +27,7 @@ import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, bu
 import { createChatSessions } from "./chat-sessions.js";
 import { buildChatReact } from "./chat-react.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
+import type { ChatopsBot } from "./chatops-servers.js";
 import { createDelegateTasks, resolvedPathSpawnFn } from "./delegate-tasks.js";
 import { buildChannelProjectHandlers } from "./channel-projects.js";
 import { buildDestinationHandlers, buildSendHandlers } from "./destinations.js";
@@ -45,9 +46,9 @@ import { startMemoryDigest } from "./memory-digest.js";
 import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
-import { createRoutineBuilder } from "./routine-builder.js";
-import { buildRoutineHandlers } from "./routines.js";
-import { buildRoutineDraftHandlers } from "./routine-drafts.js";
+import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
+import { buildRoutineHandlers, type Admission } from "./routines.js";
+import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { createHomeBubble } from "./home-bubble.js";
@@ -133,6 +134,16 @@ export async function createHost(deps: HostDeps) {
   const track = <T>(start: Promise<T>): Promise<T> => {
     pendingStarts++;
     return start.finally(() => { pendingStarts--; });
+  };
+  /** A run-now/retry (#1534): answers on admission, never the run's end (an SSH call would hold its
+   * slot for the whole run, then fail on a reconnect). `track` spans admission through the end so a
+   * core update waits for it; the background end never rejects unhandled. */
+  const admit = async (start: () => Promise<SchedulerAdmission>): Promise<Admission> => {
+    if (updating) return { started: false, reason: UPDATING };
+    const admission = start();
+    void track(admission.then((a) => (a.started ? a.done : undefined))).catch(() => {});
+    const a = await admission;
+    return a.started ? { started: true } : { started: false, reason: a.reason };
   };
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
@@ -401,6 +412,7 @@ export async function createHost(deps: HostDeps) {
   // A desktop chat's sprout card (#921): the same recorded dispatch, its origin the chat thread.
   const chatSproutTrigger = withDispatch(triggerSprout, { file: db, surface: "desktop", deliver: routines.deliverDispatches });
   const tools = detectTools(resolvedPath);
+  const builds = buildsDir(dir);
   const routineBuilder = createRoutineBuilder({
     loadRoutines: () => loadRoutines(routinesPath),
     saveRoutine: (r) => saveKnownSinks(r),
@@ -416,8 +428,10 @@ export async function createHost(deps: HostDeps) {
       const choice = resolveDelegateSelection(cliModels, enabledClis(), brief.builder?.cli ?? runtime.getDelegateCli(), brief.builder?.model);
       if (!choice) return { done: Promise.reject(new Error("No enabled delegate CLI found — enable one in Settings.")), cancel: () => {} };
       const wire = resolveWireModel(cliModels, choice.cli, choice.model, choice.effort);
-      const cwd = join(scratchDir(dir), `build-${brief.name}`); // name validated kebab-case in builder.start
-      mkdirSync(cwd, { recursive: true });
+      // Its own fresh dir (name validated kebab-case in builder.start): a same-name build elsewhere never shares
+      // or removes it, and the boot sweep (sweepStaleBuildDirs) can age it by mtime.
+      mkdirSync(builds, { recursive: true, mode: 0o700 });
+      const cwd = mkdtempSync(join(builds, `${brief.name}-`));
       let cancel = (): void => {};
       // Busy until the agent's process is gone (no status job of its own) — a cancel never settles `done`.
       let untrack = (): void => {};
@@ -439,6 +453,8 @@ export async function createHost(deps: HostDeps) {
     },
   });
   deps.onQuit(() => routineBuilder.cancelAll());
+  // A crash leaves its build dir behind; a live one (any host's) is younger than its agent's timeout.
+  sweepStaleBuildDirs(builds, ROUTINE_STEP_TIMEOUT_MS + 10 * 60_000);
   // Started by whichever comes second: this line, or the lease being acquired (standby). Only
   // the lease holder recovers todos: anything stuck `running` was interrupted by the previous
   // holder (quit/crash) — fail it visibly (retryable). A standby host must not touch them: the
@@ -562,6 +578,8 @@ export async function createHost(deps: HostDeps) {
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
     // propose_plan (#1454, the PlanCard #1456): task chats only, never Home.
     planAvailable: (mountId) => threads.pinnedOf(mountId) !== HOME_THREAD_ID,
+    // update_note (#1541): local windows, and remote shells that keep the chat's note link.
+    noteLink: (clientId) => !attachments.isClient(clientId) || attachments.hasFeature(clientId, "noteLink"),
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
@@ -569,8 +587,8 @@ export async function createHost(deps: HostDeps) {
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },
     proposeSend: sends.propose,
-    // Local chats only: a remote shell has no Sprouts panel to save or edit into.
-    routineDrafts: (clientId) => (attachments.isClient(clientId) ? undefined : routineDrafts),
+    // Local chats, and remote shells that render the card (#1539): an older v9 shell gets no propose_routine.
+    routineDrafts: (clientId) => (canSaveDrafts(attachments, clientId) ? routineDrafts : undefined),
     imageGen: {
       generate: (a) => makeOpenAIImageGen(runtime.getApiKey())(a),
       // ponytail: imageModel read at boot; move into runtime-config if a Settings field ever exists
@@ -634,7 +652,7 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
   });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({
@@ -693,6 +711,7 @@ export async function createHost(deps: HostDeps) {
     },
   });
 
+  deps.onQuit(sessions.dropAllStaged);
   deliverDesktopSprout = sessions.deliverSprout;
   threadsOfChat = sessions.threadsOf;
 
@@ -756,8 +775,8 @@ export async function createHost(deps: HostDeps) {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
       },
-      runNow: (name) => (updating ? Promise.resolve({ started: false, reason: UPDATING }) : track(routineScheduler.runNow(name))),
-      retryLast: (name, runId) => (updating ? Promise.resolve({ started: false, reason: UPDATING }) : track(routineScheduler.retryLast(name, runId))),
+      runNow: (name) => admit(() => routineScheduler.startRunNow(name)),
+      retryLast: (name, runId) => admit(() => routineScheduler.startRetryLast(name, runId)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
       stopRuns: (name) => {
         routineBubbles.stopping(name);
@@ -830,6 +849,18 @@ export async function createHost(deps: HostDeps) {
     liveProjectOf: liveTasks.projectOf,
     /** Whether each bot runs (#1330: a remote shell's Continue in Discord asks this). */
     chatopsStatus: () => bots.status(),
+    /** Settings' bot Start/Stop (#1538): settle once the enabled set is on disk, so a failed write
+     * reaches the click. Start is refused while a core update is closing the door; Stop never is. */
+    chatopsStart: async (bot: ChatopsBot): Promise<void> => {
+      const refused = refuseStart();
+      if (refused) throw new Error(refused);
+      bots.start(bot);
+      await bots.flush();
+    },
+    chatopsStop: async (bot: ChatopsBot): Promise<void> => {
+      bots.stop(bot);
+      await bots.flush();
+    },
   };
 
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.

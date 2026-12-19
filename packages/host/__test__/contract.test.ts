@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { argsOk, buildHandshake, checkHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
+import { coreSupportsOp, LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "../src/legacy-ops.js";
+import { REMOTE_OPS } from "../src/remote.js";
 
 describe("handshake (#807)", () => {
   it("round-trips a host's handshake", () => {
@@ -31,5 +33,50 @@ describe("handshake (#807)", () => {
     expect(argsOk([num], [Number.NaN])).toBe(false);
     expect(argsOk([arr(str), nullable(str)], [["a"], null])).toBe(true);
     expect(argsOk([arr(str)], [["a", 1]])).toBe(false);
+  });
+});
+
+describe("additive v9 handshake fields (#1531)", () => {
+  const base = buildHandshake("1", "linux", []);
+  const check = (extra: Record<string, unknown>) => checkHandshake({ ...base, ...extra });
+
+  it("omits absent fields and keeps the present ones through the wire", () => {
+    expect(buildHandshake("1", "linux", [], {})).toEqual(base);
+    const h = buildHandshake("1", "linux", [], { ops: ["getModel"], tz: "America/Chicago", desktopNotify: false });
+    expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
+    expect(check({})).toEqual({ ok: true, handshake: base });
+    // The contract checked against is the one kept, not this build's.
+    expect(checkHandshake({ ...base, contract: 7 }, 7)).toMatchObject({ ok: true, handshake: { contract: 7 } });
+  });
+
+  it("dedupes ops, keeps an explicit [] and refuses out-of-bounds lists", () => {
+    expect(check({ ops: ["a", "b", "a"] })).toMatchObject({ ok: true, handshake: { ops: ["a", "b"] } });
+    expect(check({ ops: [] })).toMatchObject({ ok: true, handshake: { ops: [] } });
+    for (const ops of ["a", [""], ["x".repeat(65)], [1], Array.from({ length: 513 }, (_, i) => `op${i}`)]) {
+      expect(check({ ops })).toMatchObject({ ok: false, reason: "malformed" });
+    }
+    expect(check({ ops: Array.from({ length: 512 }, (_, i) => `op${i}`) })).toMatchObject({ ok: true });
+  });
+
+  it("validates tz as a real zone and desktopNotify as a boolean", () => {
+    expect(check({ tz: "Europe/London" })).toMatchObject({ ok: true, handshake: { tz: "Europe/London" } });
+    for (const tz of ["Not/AZone", "", "x".repeat(129), 5]) expect(check({ tz })).toMatchObject({ ok: false, reason: "malformed" });
+    expect(check({ desktopNotify: true })).toMatchObject({ ok: true, handshake: { desktopNotify: true } });
+    expect(check({ desktopNotify: "yes" })).toMatchObject({ ok: false, reason: "malformed" });
+  });
+
+  it("coreSupportsOp: advertised ops, else the legacy v9 set; [] grants none; the shell's allowlist narrows", () => {
+    expect(coreSupportsOp(undefined, "getModel")).toBe(false);
+    expect(coreSupportsOp(base, "translate")).toBe(true);
+    expect(coreSupportsOp(base, "futureOp")).toBe(false);
+    expect(coreSupportsOp({ ...base, ops: [] }, "getModel")).toBe(false);
+    expect(coreSupportsOp({ ...base, ops: ["futureOp"] }, "futureOp")).toBe(true);
+    expect(coreSupportsOp({ ...base, ops: ["futureOp"] }, "futureOp", new Set(["getModel"]))).toBe(false);
+  });
+
+  it("the shell's op list is exactly this build's REMOTE_OPS; the legacy set is the 56 v9 ops", () => {
+    expect([...SHELL_REMOTE_OPS].sort()).toEqual(Object.keys(REMOTE_OPS).sort());
+    expect(LEGACY_V9_OPS).toHaveLength(56);
+    expect(Object.isFrozen(LEGACY_V9_OPS)).toBe(true);
   });
 });

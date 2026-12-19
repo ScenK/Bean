@@ -25,6 +25,10 @@
       "types": "./dist/routine-examples.d.ts",
       "default": "./dist/routine-examples.js"
     },
+    "./version": {
+      "types": "./dist/version.d.ts",
+      "default": "./dist/version.js"
+    },
     "./models": {
       "types": "./dist/models.d.ts",
       "default": "./dist/models.js"

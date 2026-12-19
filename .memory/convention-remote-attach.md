@@ -19,7 +19,56 @@
   `launch`. Settings (#812) is the one config path: `getConfig` blanks `openaiApiKey` (`apiKeySet` says
   if one is saved) and `saveConfig` is a patch, so the key is write-only; `saveProjects` checks a new
   typed path is an absolute directory on the core. A new remote op = one entry + its guards (same order
-  as the IPC channel).
+  as the IPC channel) — and its name in `legacy-ops.ts` `SHELL_REMOTE_OPS` (a test holds them equal).
+- **Additive discovery, still v9 (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
+  `desktopNotify`; `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
+  every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
+  `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
+  attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
+- **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
+  them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
+  calls under `MAX_IN_FLIGHT`. A `chatStop` whose `chat` is still queued drops that turn unsent and rejects
+  it (a failure, so Home's delta stays unacked); never resolve it as `stopped` — that acks history the core
+  never got — and never queue the Stop behind it — the turn would run first.
+- **Long work answers on admission, big reads are bounded (#1534):** an op never awaits a run — `routinesRunNow` /
+  `routinesRetryLast` return `{ started }` (host `admit()`: `track()` spans admission through the run's end so a core
+  update still waits) and the panels poll `routinesState`; an awaited run holds a call slot for its whole length and
+  fails with the attachment on any reconnect. A read that can outgrow `MAX_FRAME_BYTES` is cut to a budget in the op
+  (`boundAttempts`: 12 MiB, only `output`, tails kept, rows marked `truncated`), never left to the bare frame-cap error.
+- **Sprouts authoring is remote (#1535):** every `routines*`/`todos*` op runs over the wire. The definition
+  guards (`watchGuard`/`routineGuard`/`briefGuard`) live in `@bean/host` `contract.ts` and `CHANNEL_CONTRACT`
+  imports them — never redefine them app-side. A typed step folder is checked like `saveProjects`
+  (`checkRemoteStepProjects`: a new/changed delegate/command `project` = registered or an absolute dir on the core;
+  Scratch and a step keeping its own saved folder, by id else position, pass); a build's agent may only keep the
+  brief's folders (`parseBuildResult`); a watch is `describeWatchError`-checked before it's polled. A plain
+  `enableWatch` (no `until`/`expect`) is idempotent — `{ count: 0, alreadyEnabled: true }` when already on and seeded —
+  so a retry after a dropped link never double-queues; restore/extend are never short-circuited. Builder dirs are
+  one `mkdtemp` per build in Bean's own `~/.bean/builds` (`buildsDir`, never Scratch, where a project-less run's files
+  live); the boot sweep removes only builder-named dirs past the agent's timeout by mtime, never through a symlink.
+- **Skills, proposals and Settings destinations are remote (#1537):** `saveSkill`/`deleteSkill`, `skillProposals*` and
+  `destinations{Name,Clear,Retarget,NameRaw}` route straight to the host handlers — the name/traversal check, built-in
+  protection (delete touches only the user layer), stale-hash and `toKey`/alias/owner-DM rules all live there, so the
+  op adds only the arity guard. `destinationsRetarget` is `(alias, surface, conversationId)`, unlike its siblings.
+- **Bot Start/Stop are remote invokes (#1538):** `chatopsStart`/`chatopsStop` (`host.handlers`, local too) settle after
+  `bots.flush()` — a failed `chatops-enabled.json` write rejects that click once, the save chain recovers. Start is
+  refused while the update latch is closed; Stop never is.
+- **Chat history, model preferences, mount-owned cards and staging are remote (#1539):** the 7 `chatThread*` sidebar
+  ops go through `sessions.history(client)` (chat window only, local IPC too); `sendToDestination`/`routineDraftSave`
+  carry a trailing `mountId` locally as well — a pending card belongs to the chat (mount key) whose turn built it, is
+  claimed before any `await` (a double tap posts/saves once), given back on failure only while that chat is still
+  attached, and dropped with its release. `chatStageImage` writes under `<stageDir>/<mountId>/` (mount ids are UUIDs),
+  removed on release, a write that finishes after a release is deleted, the whole dir at quit. `propose_routine` reaches
+  a remote shell only if it announced the `routineDrafts` feature (`canSaveDrafts`). `setModelMemory` bounds key/value
+  and checks a `desktop:live:project:*` folder like `saveProjects`. All 11 chat ops are in `CHAT_WINDOW_OPS`.
+- **Persona, memories and notes are remote (#1541) — every non-push core channel is now (125, held by
+  `channel-contract.test.ts`):** the 22 ops route to the local IPC's handlers. `saveNoteImage` is the one op whose guard
+  differs from its channel: bytes locally, canonical padded base64 over the wire (`decodeNoteImage`: linear alphabet scan,
+  round-trip, 1..10 MiB; the shell adapter encodes a ≤10 MiB `Uint8Array`). A note card's chat images are stored one
+  `saveNoteImage` at a time before the save (`uploadNoteImages`, ids cached per card so a retry never stores twice), so
+  `saveNote` carries refs, never ~53 MiB of base64. The `noteLink` feature: a shell that announces it gets `update_note`
+  turns and `chatThreadSave` without `keepNote` (it links/unlinks); an older v9 shell keeps `keepNote: true`. A restored
+  chat whose `listNotes` failed keeps sending its saved `noteSlug` (`unresolvedNoteSlugRef`) — a failed read isn't
+  "the note is gone". `savePersona`'s `personaChanged` broadcast is the shell adapter's (`onPersonaSaved`), not the core's.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

@@ -6,6 +6,7 @@ import type { RunRecord } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import type { CoreStatus } from "../src/channels.js";
 import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
+import { sshCommand } from "../src/renderer/shared/ssh-command.js";
 
 const started = new Date(Date.now() - 60_000).toISOString();
 const run = (summary3: string, extra: Partial<RunRecord> = {}): RunRecord => ({
@@ -33,6 +34,8 @@ const mount = async (state: Partial<RoutineStateView>, retry = vi.fn()): Promise
     routinesRetryLast: retry,
     onCoreStatus: (fn: (s: CoreStatus) => void) => { pushStatus = fn; },
     coreStatus: async () => ({ kind: "local" }),
+    // #1532: the controls follow the core's op support, which needs its handshake.
+    handshake: async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] }),
   };
   const root = document.createElement("div");
   document.body.append(root);
@@ -58,7 +61,25 @@ test("a run the core flags gets Retry last step beside Run from the start, busy 
   expect([...root.querySelectorAll<HTMLButtonElement>(".bean-dash-card-actions .bean-btn--ghost")].every((b) => b.disabled)).toBe(true);
   await act(async () => { finish({ started: true }); await new Promise((r) => setTimeout(r, 0)); });
   expect(buttons(root)).toContain("Retry last step");
+  // #1534: the answer is the admission — the run goes on in the core.
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Started — running in background");
 });
+
+test("local: once the polled state says the sprout runs, Retry last step and Run from the start wait for it (#1534)", async () => {
+  const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" });
+  const bean = (window as unknown as { bean: { routinesState: () => Promise<unknown> } }).bean;
+  bean.routinesState = async () => ({ Nightly: { history: [run("boom")], retryLast: "rec-1", running: true, runningCount: 1 } });
+  const btn = [...root.querySelectorAll("button")].find((b) => b.textContent === "Run from the start")!;
+  await act(async () => { btn.click(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Started — running in background");
+  const ghosts = [...root.querySelectorAll<HTMLButtonElement>(".bean-dash-card-actions .bean-btn--ghost")];
+  expect(ghosts.map((b) => [b.textContent, b.disabled])).toEqual([["Retry last step", true], ["Run from the start", true]]);
+  // The run ends: the next poll gives the buttons back.
+  bean.routinesState = async () => ({ Nightly: { history: [run("boom")], retryLast: "rec-1", running: false, runningCount: 0 } });
+  await act(async () => { await new Promise((r) => setTimeout(r, 5100)); });
+  expect([...root.querySelectorAll<HTMLButtonElement>(".bean-dash-card-actions .bean-btn--ghost")].every((b) => !b.disabled)).toBe(true);
+  expect(root.querySelector(".bean-dash-notice")).toBeNull(); // the run it started ended: its notice goes
+}, 10_000);
 
 test("a refused retry says why on the card", async () => {
   const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" }, vi.fn(async () => ({ started: false, reason: "the sprout's steps changed since that run" })));
@@ -79,10 +100,10 @@ test("without the core's flag only Run from the start shows; a todo card keeps R
   expect(buttons(todo.root)).toEqual(["Ask Bean", "Retry todo"]);
 });
 
-test("a remote core never shows Retry last step", async () => {
+test("an older remote core (no ops in its handshake) never shows Retry last step — nor Run from the start (#1532)", async () => {
   const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" });
   await act(async () => { pushStatus?.({ kind: "remote", host: "me@box", state: "attached" } as CoreStatus); });
-  expect(buttons(root)).toEqual(["Ask Bean", "Run from the start"]);
+  expect(buttons(root)).toEqual(["Ask Bean"]);
 });
 
 test("reused steps read Reused from <time> in the resolved list", async () => {
@@ -95,4 +116,33 @@ test("reused steps read Reused from <time> in the resolved list", async () => {
   const items = [...root.querySelectorAll(".bean-dash-resolved-item .bean-dash-meta")].map((e) => e.textContent ?? "");
   expect(items[0]).toMatch(/Reused from .*2.* 09:05$/); // not today: the date rides along
   expect(items[1]).not.toContain("Reused");
+});
+
+// Last in the file: it swaps the window's cached handshake for a new core's.
+test("a new remote core runs both, with truncated output marked and resume commands copyable as ssh (#1534)", async () => {
+  const { root, retry } = await mount({ history: [run("boom")], retryLast: "rec-1" }, vi.fn(async () => ({ started: true })));
+  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  bean.handshake = async () => ({ contract: 9, core: "1.0.0", platform: "linux", capabilities: [], ops: ["routinesRunNow", "routinesRetryLast", "routinesAttempts", "todosRetry"] });
+  bean.routinesAttempts = async () => [
+    { stepIndex: 0, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…tail", truncated: true, resume: "claude --resume abc" },
+  ];
+  const target = { host: "me@box", container: "bean" };
+  await act(async () => { pushStatus?.({ kind: "remote", host: "me@box · bean", state: "reconnecting" } as CoreStatus); });
+  await act(async () => { pushStatus?.({ kind: "remote", host: "me@box · bean", state: "attached", target } as CoreStatus); await new Promise((r) => setTimeout(r, 0)); });
+  expect(buttons(root)).toEqual(["Ask Bean", "Retry last step", "Run from the start"]);
+  const btn = [...root.querySelectorAll("button")].find((b) => b.textContent === "Retry last step")!;
+  await act(async () => { btn.click(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(retry).toHaveBeenCalledWith("Nightly", "rec-1");
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Started — running in background");
+
+  const head = [...root.querySelectorAll<HTMLButtonElement>(".bean-dash-digest-head")].find((b) => /FULL OUTPUT/.test(b.textContent ?? ""))!;
+  await act(async () => { head.click(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(root.textContent).toContain("Output truncated for remote view");
+  const resume = root.querySelector(".bean-dash-resume")!;
+  expect(resume.textContent).toContain("On me@box · bean:");
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const copySsh = [...resume.querySelectorAll("button")].find((b) => b.textContent === "Copy as ssh command")!;
+  await act(async () => { copySsh.click(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(writeText).toHaveBeenCalledWith(sshCommand(target, "claude --resume abc"));
 });

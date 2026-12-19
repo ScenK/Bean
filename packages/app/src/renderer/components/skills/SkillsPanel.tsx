@@ -6,6 +6,10 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { ProposalsInbox, type ProposalLists } from "./ProposalsInbox.js";
 import { useCoreStatus } from "../../shared/core-status.js";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { coreAwayText, useCoreRead } from "../../shared/core-read.js";
+import { stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 
@@ -70,11 +74,21 @@ function loadOpenSections(): SkillSection[] {
 export const openSkillInChat = (skill: Skill): Promise<void> =>
   window.bean.openComponent("chat", { kind: "skill", skill: skill.name });
 
+interface SkillsView { skills: Skill[]; projects: Project[]; proposals: ProposalLists }
+const NO_PROPOSALS: ProposalLists = { pending: [], applied: [] };
+const loadSkills = async (): Promise<SkillsView> => {
+  const [skills, projects, proposals] = await Promise.all([
+    window.bean.listSkills(),
+    window.bean.listProjects().catch(() => []), // a broken registry still lists skills
+    // An older remote core has no proposals op (it rejects) — the list still loads, the inbox stays hidden.
+    window.bean.skillProposalsList().catch(() => NO_PROPOSALS),
+  ]);
+  return { skills, projects, proposals };
+};
+
 export function SkillsPanel() {
   const beanName = usePersonaName();
-  const [skills, setSkills] = useState<Skill[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.skills.listFolded");
-  const [projects, setProjects] = useState<Project[]>([]);
   const [selectedName, setSelectedName] = useState<string | undefined>(undefined);
   const [mode, setMode] = useState<Mode>("view");
   const [query, setQuery] = useState("");
@@ -82,34 +96,38 @@ export function SkillsPanel() {
   const [draftName, setDraftName] = useState("");
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [openSections, setOpenSections] = useState<SkillSection[]>(loadOpenSections);
-  const [proposals, setProposals] = useState<ProposalLists>({ pending: [], applied: [] });
+  /** A toggle that failed — said above the list, where a row pill's click lands (#1533). */
+  const [flagError, setFlagError] = useState<string | undefined>(undefined);
 
-  const refresh = async (): Promise<void> => {
-    const [nextSkills, nextProjects, nextProposals] = await Promise.all([
-      window.bean.listSkills(),
-      window.bean.listProjects().catch(() => []), // a broken registry still lists skills
-      // A remote core has no proposals op (it rejects) — the list still loads, the inbox stays hidden.
-      window.bean.skillProposalsList().catch((): ProposalLists => ({ pending: [], applied: [] })),
-    ]);
-    setSkills(nextSkills);
-    setProjects(nextProjects);
-    setProposals(nextProposals);
-    setSelectedName((prev) => (prev && nextSkills.some((s) => s.name === prev) ? prev : undefined));
-  };
+  // #1533: the list read again on every reattach (a window opened while a remote core was connecting
+  // got a refused first read, #1095), the last list kept through a failed refresh, "No skills yet"
+  // only on a read that answered empty, and writes only where the core runs them.
+  const caps = useCapabilities();
+  const away = coreAwayText(useCoreStatus());
+  const canSave = caps.support("saveSkill") === "yes" && !away;
+  const canDelete = caps.support("deleteSkill") === "yes" && !away;
+  const canAssign = caps.support("saveProjects") === "yes" && !away;
+  const writeTitle = away ?? (caps.support("saveSkill") === "no" ? unsupportedCopy(caps) : undefined);
+  const read = useCoreRead("listSkills", loadSkills);
+  const last = useRef<SkillsView | undefined>(undefined);
+  if (read.state === "ready") last.current = read.value;
+  const { skills, projects, proposals } = last.current ?? { skills: [], projects: [], proposals: NO_PROPOSALS };
+  const refresh = (): Promise<void> => read.reload();
 
   useEffect(() => {
-    void refresh();
     // A retro routine can draft proposals while the window sits open; catch up on focus.
-    const onFocus = (): void => { void refresh(); };
+    const onFocus = (): void => { if (!away) void refresh(); };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, []);
-  // A window opened while a remote core was connecting (#1095) got a refused first read.
-  const core = useCoreStatus();
-  const attached = core.kind === "remote" && core.state === "attached";
-  useEffect(() => { if (attached) refresh().catch(() => {}); }, [attached]);
+  });
 
   const selectedSkill = skills.find((s) => s.name === selectedName);
+  // A refresh that dropped the skill being edited keeps the editor (and the draft); out of edit, the
+  // selection just goes.
+  const removedWhileEditing = mode === "edit" && selectedName !== undefined && !selectedSkill && last.current !== undefined;
+  useEffect(() => {
+    if (selectedName && !selectedSkill && mode !== "edit" && last.current) setSelectedName(undefined);
+  }, [selectedName, selectedSkill, mode]);
   const filteredSkills = useMemo(() => {
     const q = query.trim().toLowerCase();
     return q ? skills.filter((s) => s.name.toLowerCase().includes(q)) : skills;
@@ -152,7 +170,8 @@ export function SkillsPanel() {
           role="switch"
           aria-checked={s.enabled !== false}
           class={`bean-skills-pill${s.enabled !== false ? " bean-skills-pill--on" : ""}`}
-          title={s.enabled === false ? "Disabled everywhere — click to enable" : "Enabled — click to disable everywhere"}
+          disabled={!canSave}
+          title={writeTitle ?? (s.enabled === false ? "Disabled everywhere — click to enable" : "Enabled — click to disable everywhere")}
           onClick={(e) => { e.stopPropagation(); void setFlag(s, "enabled", s.enabled === false); }}
         >
           <span class="bean-skills-pill-knob" />
@@ -192,11 +211,11 @@ export function SkillsPanel() {
   };
 
   const save = async (): Promise<void> => {
-    if (!selectedSkill) return;
+    if (!selectedName) return;
     const targetProblem = targetHintFor(draft);
     if (targetProblem) { setSaveError(targetProblem); return; }
     try {
-      await window.bean.saveSkill(selectedSkill.name, draft);
+      await window.bean.saveSkill(selectedName, draft);
       await refresh();
       setMode("view");
       setSaveError(undefined);
@@ -279,9 +298,10 @@ export function SkillsPanel() {
   const setFlag = async (skill: Skill, key: "enabled" | "quick-launch", on: boolean): Promise<void> => {
     try {
       await window.bean.saveSkill(skill.name, setFrontmatter(skill.body, key, on ? undefined : "false"));
+      setFlagError(undefined);
       await refresh();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      setFlagError(`Couldn't switch ${skill.name}: ${stripIpcPrefix(err)}`);
     }
   };
 
@@ -326,8 +346,14 @@ export function SkillsPanel() {
             {proposals.pending.length > 0 ? <span class="bean-skills-badge bean-skills-badge--yours">{proposals.pending.length}</span> : null}
           </button>
         ) : null}
+        {away ? <div class="bean-skills-description" role="status">{away}</div> : null}
+        {flagError ? <div class="bean-status bean-status--error bean-skills-flag-error" role="alert">{flagError}</div> : null}
+        {read.state === "error" ? <ReadFailed message={read.message} retry={read.retry} /> : null}
         <div class="bean-skills-list-label">All skills · {skills.length}</div>
-        {skills.length === 0 ? (
+        {!last.current ? (
+          read.state === "unsupported" ? <div class="bean-panel-empty">{read.message}</div>
+            : read.state === "error" ? null : <div class="bean-panel-empty">Loading skills…</div>
+        ) : skills.length === 0 ? (
           <div class="bean-panel-empty">No skills yet — add one below.</div>
         ) : filteredSkills.length === 0 ? (
           <div class="bean-panel-empty">No skills match "{query}".</div>
@@ -359,8 +385,8 @@ export function SkillsPanel() {
           })
         )}
         <span class="bean-skills-spacer" />
-        <button type="button" class="bean-btn" onClick={startAdd}>+ Add skill</button>
-        <div class="bean-skills-path">.bean/skills/*.md (built-in) + ~/.bean/skills/*.md (yours, wins)</div>
+        <button type="button" class="bean-btn" disabled={!canSave} title={writeTitle} onClick={startAdd}>+ Add skill</button>
+        <div class="bean-skills-path">{caps.host ? `Skills on ${caps.host}` : ".bean/skills/*.md (built-in) + ~/.bean/skills/*.md (yours, wins)"}</div>
       </div>
       <div class="bean-skills-detail">
         {selectedSkill && mode === "view" ? (
@@ -382,6 +408,7 @@ export function SkillsPanel() {
                     role="switch"
                     aria-checked={selectedSkill.enabled !== false}
                     class={`bean-skills-toggle${selectedSkill.enabled !== false ? " bean-skills-toggle--on" : ""}`}
+                    disabled={!canSave}
                     title="Off switches the skill off everywhere — chat, chatops, sprouts and quick-launch"
                     onClick={() => void setFlag(selectedSkill, "enabled", selectedSkill.enabled === false)}
                   >
@@ -398,7 +425,7 @@ export function SkillsPanel() {
                     type="button"
                     role="switch"
                     aria-checked={selectedSkill.enabled !== false && selectedSkill.quickLaunch !== false}
-                    disabled={selectedSkill.enabled === false}
+                    disabled={selectedSkill.enabled === false || !canSave}
                     class={`bean-skills-toggle${selectedSkill.enabled !== false && selectedSkill.quickLaunch !== false ? " bean-skills-toggle--on" : ""}`}
                     title="Off hides the skill from the drag-onto-avatar petals; chat and chatops still use it"
                     onClick={() => void setFlag(selectedSkill, "quick-launch", selectedSkill.quickLaunch === false)}
@@ -431,6 +458,7 @@ export function SkillsPanel() {
                           key={p.path}
                           type="button"
                           class={`bean-skills-project-chip${assigned ? " bean-skills-project-chip--on" : ""}`}
+                          disabled={!canAssign}
                           onClick={() => void toggleAssignment(p, !assigned)}
                         >
                           {assigned ? "✓ " : ""}{p.name}
@@ -449,7 +477,7 @@ export function SkillsPanel() {
             <div class="bean-skills-preview-box">
               <div class="bean-skills-preview-header">
                 <span>{selectedSkill.name}.md</span>
-                <button type="button" class="bean-skills-preview-open" onClick={startEdit}>Open in editor ↗</button>
+                <button type="button" class="bean-skills-preview-open" disabled={!canSave} title={writeTitle} onClick={startEdit}>Open in editor ↗</button>
               </div>
               <div class="bean-skills-preview-body">{selectedSkill.body.split("\n").slice(0, 12).join("\n")}</div>
               <div class="bean-skills-preview-fade" />
@@ -466,15 +494,15 @@ export function SkillsPanel() {
               >
                 Open in new chat
               </button>
-              <button type="button" class="bean-btn bean-btn--ghost" onClick={startEdit}>
+              <button type="button" class="bean-btn bean-btn--ghost" disabled={!canSave} title={writeTitle} onClick={startEdit}>
                 Edit .md
               </button>
               <span class="bean-skills-spacer" />
               <button
                 type="button"
                 class="bean-skills-delete-link"
-                disabled={selectedSkill.source === "project"}
-                title={selectedSkill.source === "project" ? "Built-in skill — edit it to make your own copy, then you can delete that copy" : selectedSkill.overridesBuiltIn ? "Discard your edits and go back to the built-in version" : undefined}
+                disabled={selectedSkill.source === "project" || !canDelete}
+                title={!canDelete ? writeTitle : selectedSkill.source === "project" ? "Built-in skill — edit it to make your own copy, then you can delete that copy" : selectedSkill.overridesBuiltIn ? "Discard your edits and go back to the built-in version" : undefined}
                 onClick={() => void deleteSkill()}
               >
                 {selectedSkill.overridesBuiltIn ? "Reset…" : "Delete…"}
@@ -482,8 +510,11 @@ export function SkillsPanel() {
             </div>
           </>
         ) : null}
-        {selectedSkill && mode === "edit" ? (
+        {selectedName && mode === "edit" && (selectedSkill || removedWhileEditing) ? (
           <>
+            {removedWhileEditing ? (
+              <div class="bean-skills-notice" role="status">This skill was removed on {caps.host ?? "the core"} — Save recreates it</div>
+            ) : null}
             <textarea
               class="bean-skills-editor"
               value={draft}
@@ -491,7 +522,7 @@ export function SkillsPanel() {
             />
             {saveError ? <div class="bean-skills-notice">{saveError}</div> : null}
             <div class="bean-card-actions">
-              <button type="button" class="bean-btn" onClick={() => void save()}>Save</button>
+              <button type="button" class="bean-btn" disabled={!canSave} title={writeTitle} onClick={() => void save()}>Save</button>
               <button type="button" class="bean-btn bean-btn--ghost" onClick={cancelEdit}>Cancel</button>
             </div>
           </>
@@ -517,13 +548,13 @@ export function SkillsPanel() {
             />
             {saveError ? <div class="bean-skills-notice">{saveError}</div> : null}
             <div class="bean-card-actions">
-              <button type="button" class="bean-btn" onClick={() => void saveNew()}>Save</button>
+              <button type="button" class="bean-btn" disabled={!canSave} title={writeTitle} onClick={() => void saveNew()}>Save</button>
               <button type="button" class="bean-btn bean-btn--ghost" onClick={cancelAdd}>Cancel</button>
             </div>
           </>
         ) : null}
         {mode === "proposals" ? <ProposalsInbox proposals={proposals} onChanged={refresh} /> : null}
-        {!selectedSkill && mode !== "add" && mode !== "proposals" ? (
+        {!selectedSkill && !removedWhileEditing && mode !== "add" && mode !== "proposals" ? (
           <PanelEmptyState message="Select a skill to view it, or add a new one." />
         ) : null}
       </div>

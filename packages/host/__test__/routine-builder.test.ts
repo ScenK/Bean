@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRoutineBuilder, type RoutineBuilderDeps } from "../src/routine-builder.js";
+import { mkdirSync, mkdtempSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRoutineBuilder, sweepStaleBuildDirs, type RoutineBuilderDeps } from "../src/routine-builder.js";
 import type { Routine, RoutineBrief, Skill } from "@bean/core";
 
 const skill: Skill = { name: "build-routine", description: "", body: "# Build", hidden: true } as Skill;
@@ -108,5 +111,50 @@ describe("routine builder", () => {
     const t = setup(ok);
     await expect(t.builder.start(brief({ name: "x/../.." }))).rejects.toThrow(/lowercase/);
     expect(t.deps.startAgent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a brief whose sourceKind isn't feed or command — never builds a command watch by default (#1535)", async () => {
+    const t = setup(ok);
+    await expect(t.builder.start(brief({ sourceKind: undefined }))).rejects.toThrow(/feed or a command/);
+    await expect(t.builder.start(brief({ sourceKind: "shell" as "command" }))).rejects.toThrow(/feed or a command/);
+    expect(t.deps.startAgent).not.toHaveBeenCalled();
+    expect(t.builder.list()).toEqual([]);
+  });
+});
+
+describe("sweepStaleBuildDirs (#1535)", () => {
+  it("removes only builder-made dirs past the agent's timeout — never a live one, other names, files or symlinks", () => {
+    const root = mkdtempSync(join(tmpdir(), "bean-builds-"));
+    const builds = join(root, "builds");
+    mkdirSync(builds);
+    const now = Date.now();
+    const old = (path: string): void => utimesSync(path, (now - 60 * 60_000) / 1000, (now - 60 * 60_000) / 1000);
+    const dir = (name: string, stale = true): void => {
+      mkdirSync(join(builds, name));
+      writeFileSync(join(builds, name, "f"), "x");
+      if (stale) old(join(builds, name));
+    };
+    dir("review-queue-Ab12Cd");
+    dir("yt-xY9zQ1", false); // live: younger than the timeout
+    dir("My Output"); // not a builder-made name
+    writeFileSync(join(builds, "stray-Ab12Cd"), "x");
+    old(join(builds, "stray-Ab12Cd"));
+    const outside = join(root, "outside-Zz99Zz");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "keep"), "x");
+    old(outside);
+    symlinkSync(outside, join(builds, "linked-Zz99Zz"));
+    expect(sweepStaleBuildDirs(builds, 25 * 60_000, now)).toEqual(["review-queue-Ab12Cd"]);
+    expect(readdirSync(builds).sort()).toEqual(["My Output", "linked-Zz99Zz", "stray-Ab12Cd", "yt-xY9zQ1"]);
+    expect(readdirSync(outside)).toEqual(["keep"]);
+    // A symlinked root is refused outright.
+    const linkedRoot = join(root, "builds-link");
+    symlinkSync(join(root, "elsewhere"), linkedRoot);
+    mkdirSync(join(root, "elsewhere"));
+    mkdirSync(join(root, "elsewhere", "old-Ab12Cd"));
+    old(join(root, "elsewhere", "old-Ab12Cd"));
+    expect(sweepStaleBuildDirs(linkedRoot, 25 * 60_000, now)).toEqual([]);
+    expect(readdirSync(join(root, "elsewhere"))).toEqual(["old-Ab12Cd"]);
+    expect(sweepStaleBuildDirs(join(root, "missing"), 0, now)).toEqual([]);
   });
 });

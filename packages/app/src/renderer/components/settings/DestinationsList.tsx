@@ -1,4 +1,6 @@
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
+import { useCoreRead } from "../../shared/core-read.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 import type { AliasResult } from "@bean/core";
 import type { DestinationView } from "@bean/host";
 
@@ -18,12 +20,12 @@ const details = (r: DestinationView): string =>
 type Mode = { kind: "name"; key: string; draft: string } | { kind: "move"; key: string } | undefined;
 
 export function DestinationsList() {
-  const [rows, setRows] = useState<DestinationView[] | undefined>(undefined);
+  // Read again on every reattach (#1533); a failed read says so with Retry, never "No conversations yet".
+  const read = useCoreRead("destinationsList", () => window.bean.destinationsList());
   const [mode, setMode] = useState<Mode>(undefined);
   const [error, setError] = useState<{ key: string; text: string } | undefined>(undefined);
 
-  const refresh = (): Promise<void> => window.bean.destinationsList().then(setRows, () => setRows([]));
-  useEffect(() => { void refresh(); }, []);
+  const refresh = read.reload;
 
   const run = async (key: string, op: () => Promise<AliasResult>): Promise<void> => {
     try {
@@ -37,7 +39,10 @@ export function DestinationsList() {
     }
   };
 
-  if (!rows) return null;
+  if (read.state === "loading") return null;
+  if (read.state === "error") return <ReadFailed message={read.message} retry={read.retry} />;
+  if (read.state === "unsupported") return <div class="bean-dest-empty">{read.message}</div>;
+  const rows = read.value;
   if (!rows.length) {
     return <div class="bean-dest-empty">No conversations yet. Mention Bean in a channel or chat once and it shows up here.</div>;
   }

@@ -10,6 +10,7 @@ import { kindChip, SURFACE_NAMES, syncedKey } from "./SyncedChat.js";
 import { MOD_LABEL, modKey } from "../../shared/mod-key.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { homeSubLabel, useSeeds } from "./seeds.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 
 /** Below this window width the sidebar is an overlay (always opening collapsed). */
 export const SIDEBAR_INLINE_MIN = 640;
@@ -53,8 +54,12 @@ export function mergeRows(threads: DesktopChatListing[], synced: SyncedChatListi
   ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/** The saved-chats read when it hasn't answered (#1533): said instead of "No saved chats yet." */
+export type ThreadsProblem = { kind: "loading" } | { kind: "unsupported"; message: string } | { kind: "error"; message: string; retry: () => void };
+
 interface Props {
   threads: DesktopChatListing[];
+  threadsProblem?: ThreadsProblem;
   /** The owner's Discord/Teams conversations — opened read/continue, never deleted from here. */
   synced: SyncedChatListing[];
   activeId: string | undefined;
@@ -190,7 +195,7 @@ export function rowTime(iso: string, now: Date): string {
   return agoText(iso, now).replace("just now", "now").replace(" ago", "");
 }
 
-export function ChatSidebar({ threads, synced, activeId, busy, working, unread, awaiting = new Set(), live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
+export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, working, unread, awaiting = new Set(), live, terminal, overlay, homeActive, homePending = false, parked, onNew, onOpen, onSearch, onDelete, onStar, onRename, onGroup, onRenameGroup }: Props) {
   const now = new Date();
   const beanName = usePersonaName(); // the main conversation's name (#1001)
   const seeds = useSeeds(); // the Home row's "Watching N seeds" (#1159)
@@ -455,7 +460,9 @@ export function ChatSidebar({ threads, synced, activeId, busy, working, unread, 
         />
       </div>
       <div class="bean-chat-sidebar-list" ref={listRef}>
-        {rows.length === 0 ? <div class="bean-chat-sidebar-empty">No saved chats yet.</div>
+        {threadsProblem?.kind === "error" ? <ReadFailed message={`Couldn't load saved chats: ${threadsProblem.message}`} retry={threadsProblem.retry} />
+          : rows.length === 0 && threadsProblem ? <div class="bean-chat-sidebar-empty">{threadsProblem.kind === "loading" ? "Loading chats…" : threadsProblem.message}</div>
+          : rows.length === 0 ? <div class="bean-chat-sidebar-empty">No saved chats yet.</div>
           : sections.length === 0 && homeHit === undefined ? <div class="bean-chat-sidebar-empty">No chats match "{query.trim()}".</div> : null}
         {sections.map((g) => {
           const header = drafts[`header:${g.label}`];

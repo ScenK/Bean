@@ -50,3 +50,51 @@ describe("nextRun", () => {
     expect(nextRun("0 8 * 12 *", d(2026, 6, 10))).toEqual(d(2026, 11, 1, 8, 0));
   });
 });
+
+describe("nextRun in a given time zone", () => {
+  const utc = (iso: string) => new Date(iso);
+  it("computes the fire time in that zone, whatever the local one", () => {
+    // 09:00 Tokyo (UTC+9) = 00:00 UTC; from 2026-07-10 01:00 UTC the next is the 11th.
+    expect(nextRun("0 9 * * *", utc("2026-07-10T01:00:00Z"), "Asia/Tokyo")).toEqual(utc("2026-07-11T00:00:00Z"));
+    // Weekdays 06:30 New York (EDT, UTC-4): Fri 2026-07-10 11:00 UTC is past it → Mon 10:30 UTC.
+    expect(nextRun("30 6 * * 1-5", utc("2026-07-10T11:00:00Z"), "America/New_York")).toEqual(utc("2026-07-13T10:30:00Z"));
+    // Day-of-week is the zone's: 23:30 UTC Sunday is already Monday 08:30 in Tokyo.
+    expect(nextRun("0 9 * * 1", utc("2026-07-12T23:30:00Z"), "Asia/Tokyo")).toEqual(utc("2026-07-13T00:00:00Z"));
+    // Quarter-hour offsets (Nepal, UTC+5:45).
+    expect(nextRun("0 9 * * *", utc("2026-07-10T00:00:00Z"), "Asia/Kathmandu")).toEqual(utc("2026-07-10T03:15:00Z"));
+  });
+  it("follows DST transitions", () => {
+    // US spring-forward 2026-03-08: 09:00 is EST (UTC-5) on the 7th and EDT (UTC-4) on the 8th.
+    expect(nextRun("0 9 * * *", utc("2026-03-07T15:00:00Z"), "America/New_York")).toEqual(utc("2026-03-08T13:00:00Z"));
+    // 02:30 doesn't exist on the spring-forward day — the next one is the 9th.
+    expect(nextRun("30 2 * * *", utc("2026-03-08T05:00:00Z"), "America/New_York")).toEqual(utc("2026-03-09T06:30:00Z"));
+    // Fall-back 2026-11-01: 09:00 EDT on Oct 31, EST on Nov 1.
+    expect(nextRun("0 9 * * *", utc("2026-10-31T14:00:00Z"), "America/New_York")).toEqual(utc("2026-11-01T14:00:00Z"));
+    // 01:30 happens twice on the fall-back day: the first (EDT) is the one picked.
+    expect(nextRun("30 1 * * *", utc("2026-11-01T04:00:00Z"), "America/New_York")).toEqual(utc("2026-11-01T05:30:00Z"));
+  });
+  it("skips the repeated fall-back hour once seen, as the core's local scan does", () => {
+    // From 01:45 EDT, 01:30 comes round again in EST — the scheduler doesn't fire it, so neither does this.
+    expect(nextRun("30 1 * * *", utc("2026-11-01T05:45:00Z"), "America/New_York")).toEqual(utc("2026-11-02T06:30:00Z"));
+    // …and from inside the repeat (01:15 EST, after the 01:30 EDT run) it still isn't due again.
+    expect(nextRun("30 1 * * *", utc("2026-11-01T06:15:00Z"), "America/New_York")).toEqual(utc("2026-11-02T06:30:00Z"));
+    // Past the repeat, nothing is skipped.
+    expect(nextRun("0 2 * * *", utc("2026-11-01T06:15:00Z"), "America/New_York")).toEqual(utc("2026-11-01T07:00:00Z"));
+  });
+  it("matches the local scan when the zone is the process's own", () => {
+    const saved = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      for (const expr of ["30 1 * * *", "0 2 * * *", "30 2 * * *", "*/20 0-3 * * *", "0 9 * * 1-5"]) {
+        for (const iso of ["2026-03-08T05:45:00Z", "2026-03-08T06:59:00Z", "2026-11-01T04:30:00Z", "2026-11-01T05:45:00Z", "2026-07-10T12:00:00Z"]) {
+          expect(nextRun(expr, utc(iso), "America/New_York"), `${expr} from ${iso}`).toEqual(nextRun(expr, utc(iso)));
+        }
+      }
+    } finally {
+      if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
+    }
+  });
+  it("throws on an unknown zone", () => {
+    expect(() => nextRun("0 9 * * *", new Date(), "Not/AZone")).toThrow();
+  });
+});
