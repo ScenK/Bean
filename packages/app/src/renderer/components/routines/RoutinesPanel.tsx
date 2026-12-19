@@ -633,8 +633,8 @@ export function RoutinesPanel() {
     if (!selected) return;
     setTriggering(true);
     try {
-      const { started, reason } = await window.bean.routinesRunNow(selected);
-      setError(started ? "" : (reason ?? "couldn't start run"));
+      const admitted = await window.bean.routinesRunNow(selected);
+      setError(admitted.started ? "" : admitted.reason || "couldn't start run");
       await refresh();
     } catch (e) {
       setError(stripIpcPrefix(e));
@@ -831,8 +831,7 @@ export function RoutinesPanel() {
   const slots = savedRoutine?.todoDriven ? savedRoutine.maxParallel ?? 1 : 1;
   const runningCount = selectedState?.runningCount ?? 0;
   // Parallel sprouts take Run now until every slot is busy; one-at-a-time ones while anything runs.
-  // Not `triggering` for parallel: routinesRunNow resolves only when its drain ends, and a click
-  // at full just comes back "N/N running".
+  // Not `triggering` for parallel: a click at full just comes back "N/N running".
   const isRunningSelected = slots > 1 ? runningCount >= slots : triggering || Boolean(selectedState?.running);
   const slotsText = `${runningCount}/${slots} running`;
   const isStopping = stopping !== undefined && stopping === selected && runningCount > 0;
@@ -1332,9 +1331,16 @@ export function RoutinesPanel() {
                 const [moved] = reordered.splice(fromIdx, 1);
                 reordered.splice(toIdx, 0, moved!);
                 const orderValues = pendingOrdered.map((t) => t.order); // already ascending
-                void Promise.all(reordered.map((id, idx) => window.bean.todosReorder(id, orderValues[idx]!)))
-                  .then(refreshTodos)
-                  .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't reorder the queue"));
+                // One write at a time (#1534): a dropped remote call stops the rest, and the queue is read
+                // back either way, so a partial reorder shows as it is.
+                void (async () => {
+                  try {
+                    for (const [idx, id] of reordered.entries()) await window.bean.todosReorder(id, orderValues[idx]!);
+                  } catch (e) {
+                    setError(ipcErrorMessage(e) ?? "couldn't reorder the queue");
+                  }
+                  await refreshTodos();
+                })();
               };
               return [...todos]
                 .sort((a, b) => Number(a.status === "done" || a.status === "failed") - Number(b.status === "done" || b.status === "failed"))

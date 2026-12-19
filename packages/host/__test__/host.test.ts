@@ -167,11 +167,18 @@ test("a headless host never sends a sprout's notify sink through the owner notic
     try {
       await vi.waitFor(() => expect(host.schedulerLease.held()).toBe(true));
       const state = await host.handlers.routines.state();
-      const run = await host.handlers.routines.runNow("ping");
+      // #1534: answers on admission; the core stays busy (an update waits) until the run ends.
+      host.coreUpdate.close();
+      expect(await host.handlers.routines.runNow("ping")).toEqual({ started: false, reason: expect.stringMatching(/updat/i) });
+      host.coreUpdate.open();
+      expect(await host.handlers.routines.runNow("ping")).toEqual({ started: true });
+      expect(host.coreUpdate.busy().length).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(host.coreUpdate.busy()).toEqual([]));
+      const run = (await host.handlers.routines.state()).ping?.history[0];
       const sprout = send.mock.calls.filter((c) => /Sprout: ping/.test(JSON.stringify(c)));
       if (headless) {
         expect(state.ping?.sinkProblems).toEqual([expect.stringMatching(/desktop notification skipped/)]);
-        expect(run.status).toBe("needs-attention");
+        expect(run?.status).toBe("needs-attention");
         expect(sprout).toEqual([]);
       } else {
         expect(state.ping).not.toHaveProperty("sinkProblems");

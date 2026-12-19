@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, boundAttempts, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildListSkillsHandler } from "../src/handlers.js";
 
@@ -78,6 +79,47 @@ function shellOverBridge(path: string) {
     closed,
   };
 }
+
+describe("routinesAttempts over the wire (#1534)", () => {
+  const row = (i: number, output: string, extra: Partial<StepAttemptView> = {}): StepAttemptView =>
+    ({ stepIndex: i, round: 0, kind: "delegate", ok: true, output, ...extra });
+  const size = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
+
+  it("leaves a list under the budget untouched", () => {
+    const list = [row(0, "short"), row(1, "also short")];
+    expect(boundAttempts(list, 4096)).toBe(list);
+  });
+
+  it("cuts only outputs, largest first, to their tails — every row, todoId and resume kept", () => {
+    const big = `${"a".repeat(20_000)}THE-END`;
+    const list = [row(0, "keep me", { todoId: "t-0" }), row(1, big, { todoId: "t-1", resume: "claude --resume abc" }), row(2, "é".repeat(9_000), { stepId: "s" })];
+    const out = boundAttempts(list, 16_000);
+    expect(size(out) + 1024).toBeLessThanOrEqual(16_000);
+    expect(out.map((a) => [a.stepIndex, a.todoId, a.resume, a.stepId])).toEqual(list.map((a) => [a.stepIndex, a.todoId, a.resume, a.stepId]));
+    expect(out[0]).toEqual(list[0]); // the small one isn't touched
+    expect(out[1]).toMatchObject({ truncated: true, output: expect.stringMatching(/THE-END$/) });
+    expect(out[1]!.output.length).toBeLessThan(big.length);
+  });
+
+  it("the real 12 MiB cap: a run past the frame cap still answers, under MAX_FRAME_BYTES", () => {
+    const list = [row(0, "x".repeat(10 * 1024 * 1024), { todoId: "t" }), row(1, "y".repeat(10 * 1024 * 1024))];
+    const out = boundAttempts(list);
+    expect(encodeFrame({ type: "result", id: "x".repeat(64), ok: true, value: out })).toBeDefined();
+    expect(out.every((a) => a.truncated)).toBe(true);
+    expect(out[0]!.todoId).toBe("t");
+  });
+
+  it("rows alone over the budget fail with a reason", () => {
+    const list = Array.from({ length: 50 }, (_, i) => row(i, "z", { verdict: "v".repeat(200) }));
+    expect(() => boundAttempts(list, 4096)).toThrow(/too many steps/);
+  });
+
+  it("the op bounds the handler's list", async () => {
+    const h = { routines: { attempts: () => [row(0, "q".repeat(13 * 1024 * 1024))] } } as unknown as HostHandlers;
+    const value = await REMOTE_OPS.routinesAttempts!.run({ handlers: h } as RemoteDeps, "c" as never, "run-1") as StepAttemptView[];
+    expect(value[0]!.truncated).toBe(true);
+  });
+});
 
 describe("remote attach over the unix socket", () => {
   let dir: string;

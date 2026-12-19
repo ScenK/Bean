@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTRACT_VERSION } from "@bean/host";
-import { LEGACY_V9_OPS } from "@bean/host/legacy-ops";
+import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 
@@ -29,8 +29,13 @@ const orphanFile = ${JSON.stringify(log)} + ".orphans";
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 const coreFile = ${JSON.stringify(log)} + ".core";
 const core = () => { try { return JSON.parse(readFileSync(coreFile, "utf8")); } catch { return {}; } };
-const OPS = ${JSON.stringify(LEGACY_V9_OPS)};
-const runs = (op) => OPS.includes(op) && !(core().mode === "old" && op.startsWith("coreUpdate"));
+const OPS = ${JSON.stringify(SHELL_REMOTE_OPS)};
+const LEGACY = ${JSON.stringify(LEGACY_V9_OPS)};
+const runs = (op) => (core().mode === "old" ? LEGACY : OPS).includes(op) && !(core().mode === "old" && op.startsWith("coreUpdate"));
+// #1534: a new core's sprout with a failed run whose last step can retry; an old core has only old-ask.
+const ago = new Date(Date.now() - 60000).toISOString();
+const nightly = { name: "nightly", enabled: false, cron: "0 3 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "a" }, { kind: "delegate", instruction: "b" }] };
+const nightlyRun = { id: "rec-1", startedAt: ago, finishedAt: ago, status: "failed", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }, { kind: "delegate", ok: false, summary: "boom" }] };
 if (core().down) process.exit(1);
 const send = (m, then) => { const b = Buffer.from(JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(b.length); process.stdout.write(Buffer.concat([h, b]), then); };
 let buf = Buffer.alloc(0);
@@ -126,8 +131,11 @@ process.stdin.on("data", (d) => {
     };
     const value = m.op === "getModel" ? "gpt-remote" : m.op === "getConfig" ? config
       : m.op === "listSkills" ? [{ name: "remote-skill", description: "On the core.", body: "Do it." }]
-      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }]
-      : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } } }
+      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly])]
+      : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } },
+        ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
+      : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
+      : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? { name: "Pip", tags: ["Warm"] }
       // #1330: the core's bots and its known conversations; #1331: the thread a Continue opened.
@@ -365,6 +373,22 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await archived.locator(".bean-notes-group").click();
     await expect(archived.locator(".bean-routines-row", { hasText: "old-ask" })).toContainText("Nothing by Jan 2");
     await expect(archived.getByRole("button", { name: "Restore" })).toHaveCount(0); // writes stay local
+
+    // #1534: a new core runs its sprouts from the Dashboard — answered on admission — and a run's output
+    // reads with its remote truncation marked and its resume command for the core's machine.
+    const dashboard = await open("dashboard");
+    await dashboard.getByRole("button", { name: "Retry last step" }).click();
+    await expect(dashboard.locator(".bean-dash-notice")).toHaveText("Started — running in background");
+    await dashboard.getByRole("button", { name: "Run from the start" }).click();
+    await expect(dashboard.locator(".bean-dash-notice")).toHaveText("Started — running in background");
+    await dashboard.locator(".bean-dash-digest-head", { hasText: "FULL OUTPUT" }).click();
+    await expect(dashboard.locator(".bean-dash-attempt")).toContainText("Output truncated for remote view");
+    await expect(dashboard.locator(".bean-dash-resume")).toContainText("On me@box:");
+    await expect(dashboard.getByRole("button", { name: "Copy as ssh command" })).toBeVisible();
+    const runCalls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
+    expect(runCalls.filter((c) => c.op === "routinesRetryLast").map((c) => c.args)).toEqual([["nightly", "rec-1"]]);
+    expect(runCalls.filter((c) => c.op === "routinesRunNow").map((c) => c.args)).toEqual([["nightly"]]);
+    expect(runCalls.some((c) => c.op === "routinesAttempts" && c.args[0] === "rec-1")).toBe(true);
 
     const settings = await open("settings");
     const key = settings.locator('input[type="password"]');

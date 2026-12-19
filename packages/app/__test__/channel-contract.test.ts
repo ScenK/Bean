@@ -35,12 +35,22 @@ describe("service contract (#807)", () => {
     }
   });
 
-  it("a remote shell reaches the chat's sprout dispatch (#922) and only the Sprouts list's reads (#983)", () => {
+  it("a remote shell reaches the chat's sprout dispatch (#922), the Sprouts list's reads (#983), runs and todo queues (#1534)", () => {
     expect(Object.hasOwn(REMOTE_OPS, "chatSproutRun")).toBe(true);
     const reads = ["routinesList", "routinesState", "routinesBuilds"];
-    expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op))).toEqual(["chatSproutRun", "chatTodoDispatch", ...reads]);
-    for (const key of Object.keys(IPC).filter((k) => k.startsWith("routines") && !reads.includes(k))) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(false);
-    expect(Object.hasOwn(REMOTE_OPS, "routinesRetryLast")).toBe(false); // retry from the last step is local-only (#1499)
+    const runs = ["routinesRunNow", "routinesRetryLast", "routineStop", "routinesAttempts"];
+    const todos = ["todosList", "todosListAll", "todosAdd", "todosEdit", "todosDelete", "todosReorder", "todosClearFinished", "todosRetry"];
+    expect(Object.keys(REMOTE_OPS).filter((op) => /^routine|sprout|todo/i.test(op)).sort())
+      .toEqual(["chatSproutRun", "chatTodoDispatch", ...reads, ...runs, ...todos].sort());
+    // Definition writes (save, delete, builder, watch enable) stay local-only.
+    for (const key of Object.keys(IPC).filter((k) => k.startsWith("routines") && ![...reads, ...runs].includes(k))) expect(Object.hasOwn(REMOTE_OPS, key), key).toBe(false);
+    const remoteOk = (k: string, ...args: unknown[]): boolean => args.length === REMOTE_OPS[k]!.args.length && REMOTE_OPS[k]!.args.every((g, i) => g(args[i]));
+    expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);
+    expect(remoteOk("routinesRetryLast", "Nightly", 1)).toBe(false);
+    expect(remoteOk("todosReorder", "t1", 3)).toBe(true);
+    expect(remoteOk("todosReorder", "t1", "3")).toBe(false);
+    expect(remoteOk("todosListAll")).toBe(true);
+    expect(remoteOk("todosAdd", "Nightly", { text: "x" })).toBe(false);
   });
 
   it("Seeds reach a remote shell (#1235) and the dial only takes its four levels", () => {

@@ -120,7 +120,22 @@ export function withSinkProblems(result: RoutineRunResult, problems: string[]): 
 }
 
 /** What one admission's runs ended with: one outcome per run, and whether a Stop cut one short. */
-interface FillResult { runs: RunOutcome[]; stopped: boolean }
+export interface FillResult { runs: RunOutcome[]; stopped: boolean }
+
+/** A run-now/retry admission: `done` (the runs' end) stays nested so a lane or an `await` of the
+ * admission never waits on the run itself. */
+export type SchedulerAdmission = { started: true; done: Promise<FillResult> } | { started: false; reason: string };
+
+/** An admission awaited to its end — what the full-await `runNow`/`retryLast` answer. */
+async function finished(a: SchedulerAdmission): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
+  if (!a.started) return { started: false, reason: a.reason };
+  const ran = await a.done; // outside the lane: the run's own commit takes it
+  return {
+    started: true,
+    ...(ran.runs.length ? { status: triggerOutcome(ran.runs).status, runs: ran.runs } : {}),
+    ...(ran.stopped ? { stopped: true as const } : {}),
+  };
+}
 
 /** Delivers an unstopped run and, when asked, keeps its capped brief on `run`. */
 async function deliver(deps: RoutineSchedulerDeps, routine: Routine, result: RoutineRunResult, run: RunOutcome, opts: RunOpts): Promise<void> {
@@ -689,6 +704,40 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     return result;
   }
 
+  /** Admits a run now (refused only when every slot is taken) and resolves on admission; `done` is
+   * the runs' end. Nested in an object so the lane never awaits it. */
+  async function startRunNow(name: string, opts: { brief?: boolean } = {}): Promise<SchedulerAdmission> {
+    const admitted = await withSprout(name, async () => {
+      const routine = await find(name);
+      if (!routine) return { reason: noSuch(name) };
+      const reason = refuseRun(routine);
+      if (reason) return { reason };
+      checking.delete(name); // an in-flight tick's due decision for it is now stale
+      return { run: fill(routine, opts) }; // no await between the check above and fill's synchronous slot grab
+    });
+    return admitted.run ? { started: true, done: admitted.run } : { started: false, reason: admitted.reason };
+  }
+
+  /** Admits a run from a failed run's last step (#1499): the sprout's newest run, re-checked here
+   * against the current definition and saved attempts (`retryLastEligible`). A normal run otherwise —
+   * new record, usual sinks. Resolves on admission, like `startRunNow`. */
+  async function startRetryLast(name: string, runId: string): Promise<SchedulerAdmission> {
+    const admitted = await withSprout(name, async () => {
+      const routine = await find(name);
+      if (!routine) return { reason: noSuch(name) };
+      const newest = (await deps.loadStates())[name]?.history?.[0];
+      if (!newest?.id || newest.id !== runId) return { reason: "only the sprout's latest run can retry its last step" };
+      if (!deps.stepAttempts) return { reason: "retries aren't available here" };
+      const check = retryLastEligible(routine, newest, deps.stepAttempts(runId));
+      if (!check.ok) return { reason: check.reason };
+      const reason = refuseRun(routine); // after the awaits: nothing may take the slot before fill
+      if (reason) return { reason };
+      checking.delete(name);
+      return { run: fill(routine, { retry: check.seed }) }; // no await between the checks above and fill's slot grab
+    });
+    return admitted.run ? { started: true, done: admitted.run } : { started: false, reason: admitted.reason };
+  }
+
   return {
     start(): void {
       const sweep: Promise<void> = sweepMissed()
@@ -730,47 +779,16 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     /** Refuses only when every slot is taken; otherwise fills the free ones and resolves once
      * they finish, with their worst status and each run's outcome (none when no run happened) and
      * whether one was stopped. `brief` = each outcome carries its run's brief. */
+    startRunNow,
+    startRetryLast,
+    /** `startRunNow`, resolving once its runs finish: their worst status, each run's outcome (none when
+     * no run happened) and whether one was stopped. `brief` = each outcome carries its run's brief. */
     async runNow(name: string, opts: { brief?: boolean } = {}): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
-      const admitted = await withSprout(name, async () => {
-        const routine = await find(name);
-        if (!routine) return { reason: noSuch(name) };
-        const reason = refuseRun(routine);
-        if (reason) return { reason };
-        checking.delete(name); // an in-flight tick's due decision for it is now stale
-        return { run: fill(routine, opts) }; // no await between the check above and fill's synchronous slot grab
-      });
-      if (!admitted.run) return { started: false, reason: admitted.reason };
-      const ran = await admitted.run; // outside the lane: the run's own commit takes it
-      return {
-        started: true,
-        ...(ran.runs.length ? { status: triggerOutcome(ran.runs).status, runs: ran.runs } : {}),
-        ...(ran.stopped ? { stopped: true as const } : {}),
-      };
+      return finished(await startRunNow(name, opts));
     },
-    /** Run now from a failed run's last step (#1499): the sprout's newest run, re-checked here
-     * against the current definition and saved attempts (`retryLastEligible`). A normal run otherwise —
-     * new record, usual sinks. */
+    /** `startRetryLast`, resolving once the run ends (as `runNow`). */
     async retryLast(name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
-      const admitted = await withSprout(name, async () => {
-        const routine = await find(name);
-        if (!routine) return { reason: noSuch(name) };
-        const newest = (await deps.loadStates())[name]?.history?.[0];
-        if (!newest?.id || newest.id !== runId) return { reason: "only the sprout's latest run can retry its last step" };
-        if (!deps.stepAttempts) return { reason: "retries aren't available here" };
-        const check = retryLastEligible(routine, newest, deps.stepAttempts(runId));
-        if (!check.ok) return { reason: check.reason };
-        const reason = refuseRun(routine); // after the awaits: nothing may take the slot before fill
-        if (reason) return { reason };
-        checking.delete(name);
-        return { run: fill(routine, { retry: check.seed }) }; // no await between the checks above and fill's slot grab
-      });
-      if (!admitted.run) return { started: false, reason: admitted.reason };
-      const ran = await admitted.run;
-      return {
-        started: true,
-        ...(ran.runs.length ? { status: triggerOutcome(ran.runs).status, runs: ran.runs } : {}),
-        ...(ran.stopped ? { stopped: true as const } : {}),
-      };
+      return finished(await startRetryLast(name, runId));
     },
     /** Poll a watch right now, ignoring its window (runNow doesn't poll). New todo-driven items
      * drain via a tick. */

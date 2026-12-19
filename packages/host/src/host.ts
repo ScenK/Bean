@@ -19,7 +19,7 @@ import {
   saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
-  type RoutineTriggerAnswer, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
+  type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -46,7 +46,7 @@ import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder } from "./routine-builder.js";
-import { buildRoutineHandlers } from "./routines.js";
+import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
 import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
@@ -133,6 +133,16 @@ export async function createHost(deps: HostDeps) {
   const track = <T>(start: Promise<T>): Promise<T> => {
     pendingStarts++;
     return start.finally(() => { pendingStarts--; });
+  };
+  /** A run-now/retry (#1534): answers on admission, never the run's end (an SSH call would hold its
+   * slot for the whole run, then fail on a reconnect). `track` spans admission through the end so a
+   * core update waits for it; the background end never rejects unhandled. */
+  const admit = async (start: () => Promise<SchedulerAdmission>): Promise<Admission> => {
+    if (updating) return { started: false, reason: UPDATING };
+    const admission = start();
+    void track(admission.then((a) => (a.started ? a.done : undefined))).catch(() => {});
+    const a = await admission;
+    return a.started ? { started: true } : { started: false, reason: a.reason };
   };
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
@@ -756,8 +766,8 @@ export async function createHost(deps: HostDeps) {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
       },
-      runNow: (name) => (updating ? Promise.resolve({ started: false, reason: UPDATING }) : track(routineScheduler.runNow(name))),
-      retryLast: (name, runId) => (updating ? Promise.resolve({ started: false, reason: UPDATING }) : track(routineScheduler.retryLast(name, runId))),
+      runNow: (name) => admit(() => routineScheduler.startRunNow(name)),
+      retryLast: (name, runId) => admit(() => routineScheduler.startRetryLast(name, runId)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
       stopRuns: (name) => {
         routineBubbles.stopping(name);

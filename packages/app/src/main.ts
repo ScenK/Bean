@@ -795,6 +795,7 @@ app.whenReady().then(async () => {
         shellId: shellClientId(join(userData, "shell-id")),
         setupCommand: oneTimeCommand(remoteTarget),
         cli: coreCli(remoteTarget),
+        target: { host: remoteTarget.host, ...(remoteTarget.container ? { container: remoteTarget.container } : {}) },
         // The core's safe attach asks how long this machine's user has been away.
         idleSeconds: () => { try { return powerMonitor.getSystemIdleTime(); } catch { return undefined; } },
         onPush: (mountId, kind, payload) => {

@@ -9,6 +9,7 @@ import {
   argsOk, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, SHELL_FEATURES, type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
+import type { StepAttemptView } from "./routines.js";
 import type { ClientId } from "./shell-ops.js";
 import { PLAN_CONTROLS } from "./plan-tasks.js";
 
@@ -144,6 +145,32 @@ export async function checkRemoteProjects(h: Pick<HostHandlers, "listProjects">,
   }
 }
 
+/** What routinesAttempts may put on the wire (#1534): with the result envelope, well under MAX_FRAME_BYTES. */
+export const ATTEMPTS_BUDGET_BYTES = 12 * 1024 * 1024;
+// The `{type:"result", id, ok, value}` around the list.
+const ENVELOPE_BYTES = 1024;
+
+/** A run's step attempts sized for a remote frame: over `budget` (UTF-8 JSON), only `output` is cut —
+ * the largest first, down to one shared cap, each keeping its tail and marked `truncated` — so every row,
+ * its order, `todoId` and `resume` arrive. Rows alone over the budget fail with a reason, never a bare cap error. */
+export function boundAttempts(list: StepAttemptView[], budget = ATTEMPTS_BUDGET_BYTES): StepAttemptView[] {
+  const json = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
+  if (json(list) + ENVELOPE_BYTES <= budget) return list;
+  const fixed = json(list.map((a) => ({ ...a, output: "", truncated: true }))) + ENVELOPE_BYTES;
+  if (fixed > budget) throw new Error("This run has too many steps to show from a remote core.");
+  const full = list.map((a) => json(a.output) - 2);
+  const tail = (s: string, cap: number): string => s.slice(s.length - cap);
+  const fits = (cap: number): boolean =>
+    fixed + list.reduce((n, a, i) => n + (a.output.length > cap ? json(tail(a.output, cap)) - 2 : full[i]!), 0) <= budget;
+  let lo = 0;
+  let hi = Math.max(...list.map((a) => a.output.length));
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid; else hi = mid - 1;
+  }
+  return list.map((a) => (a.output.length > lo ? { ...a, output: tail(a.output, lo), truncated: true as const } : a));
+}
+
 // `any[]`: the arguments have passed `args` by the time these run; the handlers check contents.
 type Run = (h: HostHandlers, client: ClientId, ...args: any[]) => unknown;
 interface RemoteOp {
@@ -229,11 +256,25 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     return h.saveProjects(projects);
   }, arr(project)),
   availableClis: op((h) => h.availableClis()),
-  // The Sprouts list, read-only (#983): its sections — Archived included — are the core's. Every
-  // sprout write stays local-only.
+  // The Sprouts list (#983): its sections — Archived included — are the core's.
   routinesList: op((h) => h.routines.list()),
   routinesState: op((h) => h.routines.state()),
   routinesBuilds: op((h) => h.routines.builds()),
+  // Sprouts execution and todo queues (#1534). Run now / Retry last step answer on admission (the panels
+  // poll routinesState), so a long run never holds a call slot or fails on a reconnect. A run's step
+  // outputs are cut to fit a frame (boundAttempts). Definition writes (save, delete, builder) stay local-only.
+  routinesRunNow: op((h, _c, name) => h.routines.runNow(name), str),
+  routinesRetryLast: op((h, _c, name, runId) => h.routines.retryLast(name, runId), str, str),
+  routineStop: op((h, _c, name) => h.routines.stop(name), str),
+  routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
+  todosList: op((h, _c, routine) => h.todos.list(routine), str),
+  todosListAll: op((h) => h.todos.listAll()),
+  todosAdd: op((h, _c, routine, text) => h.todos.add(routine, text), str, str),
+  todosEdit: op((h, _c, id, text) => h.todos.edit(id, text), str, str),
+  todosDelete: op((h, _c, id) => h.todos.remove(id), str),
+  todosReorder: op((h, _c, id, order) => h.todos.reorder(id, order), str, num),
+  todosClearFinished: op((h, _c, routine) => h.todos.clearFinished(routine), str),
+  todosRetry: op((h, _c, id) => h.todos.retry(id), str),
   availableModels: op((h) => h.models()),
   // Channel project grants (#1255): the owner's Settings list and per-channel toggles; the handler
   // checks the channel is known and every path is in the core's registry.

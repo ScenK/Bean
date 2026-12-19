@@ -44,6 +44,8 @@ export interface RemoteCoreDeps {
   /** Runs `bean-core` on the core's machine from a terminal here (core-store.ts `coreCli`): a contract
    * mismatch offers `<cli> update --yes`, About its rollback. */
   cli?: string;
+  /** The core's ssh host and container, for the renderer's copyable ssh commands (#1534). */
+  target?: { host: string; container?: string };
   onPush: (mountId: string, kind: MountPushKind, payload: unknown) => void;
   /** A core-wide event (#1330: a bot started/stopped) — not per chat, never replayed. */
   onEvent?: (kind: string, payload: unknown) => void;
@@ -127,6 +129,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
     // A mismatch: the box's own update needs no attach (and takes any contract) — the recovery.
     ...(state === "mismatch" && deps.cli ? { command: `${deps.cli} update --yes` } : {}),
     ...(deps.cli ? { cli: deps.cli } : {}),
+    ...(deps.target ? { target: deps.target } : {}),
     ...(state === "busy" ? busyInfo : {}),
   });
   const setState = (next: State, msg?: string): void => {

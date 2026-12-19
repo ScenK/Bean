@@ -18,7 +18,12 @@ export const LEGACY_V9_OPS: readonly string[] = Object.freeze([
 
 /** The ops this build's shell can dispatch: exactly the keys of this build's REMOTE_OPS (a test holds
  * them equal), so a new op goes in both. */
-export const SHELL_REMOTE_OPS: readonly string[] = LEGACY_V9_OPS;
+export const SHELL_REMOTE_OPS: readonly string[] = [
+  ...LEGACY_V9_OPS,
+  // Sprouts execution and todo queues (#1534).
+  "routinesRunNow", "routinesRetryLast", "routineStop", "routinesAttempts", "todosList", "todosListAll", "todosAdd",
+  "todosEdit", "todosDelete", "todosReorder", "todosClearFinished", "todosRetry",
+];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with
  * `shellAllowlist`, whether this shell can dispatch it too. No handshake (not attached) = no. */

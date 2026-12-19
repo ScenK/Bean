@@ -18,6 +18,7 @@ import { watchDashboardText } from "../routines/watch-status.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
+import { sshCommand } from "../../shared/ssh-command.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
@@ -103,13 +104,16 @@ function nextRunText(routine: Routine | undefined, state: RoutineStateView | und
 export function DashboardPanel() {
   const beanName = usePersonaName();
   const caps = useCapabilities();
-  // A control only for an op the core runs (#1532): Retry last step is local-only today (#1500).
+  // A control only for an op the core runs (#1532): an older remote core has no run ops (#1534).
   const canRetryLast = caps.support("routinesRetryLast") === "yes";
   const canRetryTodo = caps.support("routinesAttempts") === "yes" && caps.support("todosRetry") === "yes";
   const canRunNow = caps.support("routinesRunNow") !== "no";
   const attemptsSupport = caps.support("routinesAttempts");
   const memoriesSupported = caps.support("listMemories") !== "no";
-  const away = coreAwayText(useCoreStatus());
+  const core = useCoreStatus();
+  const away = coreAwayText(core);
+  // A remote core's resume commands run on its machine (#1534): labelled, and copyable as one ssh line.
+  const remoteTarget = core.kind === "remote" ? core.target : undefined;
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.dashboard.listFolded");
   const [states, setStates] = useState<Record<string, RoutineStateView>>({});
@@ -250,6 +254,8 @@ export function DashboardPanel() {
   };
 
   const bucket: RunBucket | undefined = buckets.find((b) => b.key === selectedKey);
+  // A run of it is going: Run again / Retry last step wait for it (a todo's Retry only re-queues).
+  const sproutRunning = Boolean(bucket && states[bucket.routine]?.running);
   const rememberedDay: RememberedDay | undefined = remembered.find((d) => d.key === selectedKey);
   const routine = routines.find((r) => r.name === bucket?.routine);
   const now = new Date();
@@ -334,10 +340,11 @@ export function DashboardPanel() {
     setNotice("");
     setNoticeAt(at);
     try {
-      const { started, reason } = recordId
+      const admitted = recordId
         ? await window.bean.routinesRetryLast(bucket.routine, recordId)
         : await window.bean.routinesRunNow(bucket.routine);
-      setNotice(started ? "" : (reason ?? "couldn't start the run"));
+      // Admission only (#1534): the run goes on in the core; the 5 s poll shows it.
+      setNotice(admitted.started ? "Started — running in background" : admitted.reason || "couldn't start the run");
       await refresh();
     } catch (err) {
       setNotice(stripIpcPrefix(err));
@@ -513,7 +520,7 @@ export function DashboardPanel() {
               ) : null}
               <div class="bean-dash-card-actions">
                 {(attention.step?.todo !== undefined ? canRetryTodo : canRunNow) ? (
-                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
+                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
                     {rerunning ? "Starting…" : "Retry"}
                   </button>
                 ) : null}
@@ -579,7 +586,7 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning || Boolean(away)}
+                  disabled={rerunning || Boolean(away) || sproutRunning}
                   onClick={() => void rerun(`${run.id}-need-${s.index}`, run.recordId)}
                 >
                   {rerunning ? "Starting…" : "Retry last step"}
@@ -589,7 +596,7 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning || Boolean(away)}
+                  disabled={rerunning || Boolean(away) || (sproutRunning && s.todo === undefined)}
                   onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
                 >
                   {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
@@ -641,15 +648,22 @@ export function DashboardPanel() {
                             {a.cli ? ` · ${a.cli}` : ""} · {stepPassed(a) ? "✓" : "✗"}{a.verdict ? ` ${a.verdict}` : ""}
                             {marks.length ? ` · ↻ ${marks.join(", ")}` : ""}
                           </span>
+                          {a.truncated ? <div class="bean-dash-meta">Output truncated for remote view — the start was cut.</div> : null}
                           <pre class="bean-dash-attempt-out">{a.output}</pre>
                           {following ? <div class="bean-dash-meta">↻ continued in {attemptName(following)}</div> : null}
                           {/* One resume block per session: on its last attempt, where it carries on from. */}
                           {a.resume && last ? (
                             <div class="bean-dash-resume">
+                              {remoteTarget ? <span class="bean-dash-meta">On {core.kind === "remote" ? core.host : ""}:</span> : null}
                               <code>{a.resume}</code>
                               <button type="button" class="bean-btn bean-btn--ghost" onClick={() => copyResume(a.resume!)}>
                                 {copied === a.resume ? "Copied" : "Copy"}
                               </button>
+                              {remoteTarget ? (
+                                <button type="button" class="bean-btn bean-btn--ghost" onClick={() => copyResume(sshCommand(remoteTarget, a.resume!))}>
+                                  {copied === sshCommand(remoteTarget, a.resume) ? "Copied" : "Copy as ssh command"}
+                                </button>
+                              ) : null}
                             </div>
                           ) : null}
                         </div>

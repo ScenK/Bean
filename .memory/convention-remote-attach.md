@@ -30,6 +30,11 @@
   calls under `MAX_IN_FLIGHT`. A `chatStop` whose `chat` is still queued drops that turn unsent and rejects
   it (a failure, so Home's delta stays unacked); never resolve it as `stopped` — that acks history the core
   never got — and never queue the Stop behind it — the turn would run first.
+- **Long work answers on admission, big reads are bounded (#1534):** an op never awaits a run — `routinesRunNow` /
+  `routinesRetryLast` return `{ started }` (host `admit()`: `track()` spans admission through the run's end so a core
+  update still waits) and the panels poll `routinesState`; an awaited run holds a call slot for its whole length and
+  fails with the attachment on any reconnect. A read that can outgrow `MAX_FRAME_BYTES` is cut to a budget in the op
+  (`boundAttempts`: 12 MiB, only `output`, tails kept, rows marked `truncated`), never left to the bare frame-cap error.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace
