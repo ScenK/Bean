@@ -346,6 +346,16 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
           : `Not connected to ${deps.label} — reconnecting.`;
         return Promise.reject(new Error(why));
       }
+      // A Stop for a turn still waiting for a slot: that turn is dropped unsent and fails like any unsent
+      // call (so its history stays unacknowledged for the next turn), and the Stop has nothing to send.
+      // Queued behind its turn, the Stop would arrive only after that turn had run.
+      if (op === "chatStop") {
+        const i = queued.findIndex((q) => q.op === "chat" && q.args[1] === args[0] && isObj(q.args[0]) && q.args[0].turnId === args[1]);
+        if (i >= 0) {
+          queued.splice(i, 1)[0]!.reject(new Error("Stopped before it was sent."));
+          return Promise.resolve(undefined);
+        }
+      }
       const start = startOf(op, args);
       return new Promise((resolve, reject) => {
         const send = (): void => {
@@ -356,12 +366,7 @@ export function createRemoteCore(deps: RemoteCoreDeps) {
             reject(new Error("That request is too large to send to the core."));
           }
         };
-        // A Stop whose own turn still waits for a slot queues behind it: jumping ahead, it would reach the
-        // core first and be ignored, then the turn would run. Sent in order, the core stops the turn it
-        // registered (and still takes in its history, unlike a turn ended here unsent).
-        const ownTurnQueued = op === "chatStop"
-          && queued.some((q) => q.op === "chat" && q.args[1] === args[0] && isObj(q.args[0]) && q.args[0].turnId === args[1]);
-        const lane = isStopCall(op, args) && !ownTurnQueued ? urgent : queued;
+        const lane = isStopCall(op, args) ? urgent : queued;
         // Never ahead of an earlier call in its own lane, nor a normal call ahead of a waiting stop.
         if (pending.size < MAX_IN_FLIGHT && urgent.length === 0 && lane.length === 0) send();
         else lane.push({ op, args, send, reject });
