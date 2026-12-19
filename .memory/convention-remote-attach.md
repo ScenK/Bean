@@ -19,7 +19,15 @@
   `launch`. Settings (#812) is the one config path: `getConfig` blanks `openaiApiKey` (`apiKeySet` says
   if one is saved) and `saveConfig` is a patch, so the key is write-only; `saveProjects` checks a new
   typed path is an absolute directory on the core. A new remote op = one entry + its guards (same order
-  as the IPC channel).
+  as the IPC channel) — and its name in `legacy-ops.ts` `SHELL_REMOTE_OPS` (a test holds them equal).
+- **Additive discovery, still v9 (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
+  `desktopNotify`; `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
+  every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
+  `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
+  attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
+- **Shell wire hygiene (#1531):** `createRemoteCore.call` drops trailing `undefined` args (JSON would make
+  them `null`, which `opt(...)` refuses) and sends stop/cancel controls (`isStopCall`) ahead of queued
+  calls under `MAX_IN_FLIGHT`.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.
 - **A socket close is not a detach:** the heartbeat watchdog disconnects and the chats get the grace

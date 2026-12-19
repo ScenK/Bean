@@ -18,7 +18,7 @@ import { buildHandshake, CONTRACT_VERSION } from "./contract.js";
 import { busyWork, coreUpdateStatus, installRoot, updateCore, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
 import { auditCommand, botLogger, cliAuthPresent, configuredBots, jobLogger, ownerNotices, tzProblem } from "./headless.js";
-import { attachStdio, listenRemote, requestUpdate } from "./remote.js";
+import { attachStdio, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
 
 // Set by the esbuild bundle (the app's version, so a shell and a core from one release match).
 const version = process.env.BEAN_CORE_VERSION ?? "dev";
@@ -152,7 +152,11 @@ const update = async (force: boolean, contract?: number): Promise<CoreUpdateResu
 try {
   const remote = await listenRemote(dir, {
     // No host capabilities headless (no Terminal.app, pty or path opens).
-    handshake: buildHandshake(version, process.platform, []),
+    // `ops` (#1531): what this core runs, so a newer shell hides what it doesn't. `Intl` already honors
+    // `TZ`, POSIX strings like EST5EDT included.
+    handshake: buildHandshake(version, process.platform, [], {
+      ops: Object.keys(REMOTE_OPS), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: false,
+    }),
     attachments: host.attachments,
     handlers: host.handlers,
     update,

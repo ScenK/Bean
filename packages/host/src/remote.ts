@@ -5,7 +5,9 @@ import { connect, createServer, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
-import { argsOk, coRecipientsGuard, CONTRACT_VERSION, guard as g, type Guard, type Handshake } from "./contract.js";
+import {
+  argsOk, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, SHELL_FEATURES, type Guard, type Handshake, type ShellFeature,
+} from "./contract.js";
 import type { HostHandlers } from "./host.js";
 import type { ClientId } from "./shell-ops.js";
 import { PLAN_CONTROLS } from "./plan-tasks.js";
@@ -15,10 +17,13 @@ import { PLAN_CONTROLS } from "./plan-tasks.js";
 // piping stdio to that socket (`ssh <host> bean-core attach`, or `… docker exec -i <c> bean-core
 // attach`). The wire is length-prefixed JSON frames (4-byte big-endian length, then UTF-8 JSON):
 //
-//   shell → core: {type:"attach", shellId, contract, ifFree?, takeoverGeneration?} first, then
+//   shell → core: {type:"attach", shellId, contract, ifFree?, takeoverGeneration?, features?} first, then
 //                 {type:"call", id, op, args}, {type:"heartbeat", acks?, idleS?}, {type:"resume", acks}, {type:"detach"}
 //   core → shell: {type:"attached", handshake, generation, clientId}, {type:"result", id, ok, value|error},
 //                 the attachment's {type:"push"…} / {type:"revoked"}, and {type:"error", message} before a close
+//
+// `features` (#1531, still v9): what the shell can do beyond the base contract (SHELL_FEATURES; unknown
+// names ignored), kept per connection. The handshake's `ops` lists what this core runs.
 //
 // Safe attach (#1378, still contract 6 — both fields optional): `ifFree: true` takes the core only from
 // a shell with no running work that reported `idleS` ≥ IDLE_TAKEOVER_S; otherwise the core answers
@@ -252,7 +257,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
 
 export interface RemoteDeps {
   handshake: Handshake;
-  attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach">;
+  attachments: Pick<Attachments, "attach" | "run" | "heartbeat" | "resume" | "detach" | "hasFeature">;
   handlers: HostHandlers;
   /** The core self-update (`bean-core update`, and a shell's coreUpdateApply with its `contract`);
    * absent = refused like any unknown first frame. */
@@ -311,12 +316,19 @@ export function serveConnection(sock: Socket, deps: RemoteDeps): void {
     if ((ifFree === true && takeoverGeneration !== undefined) || (ifFree === false && takeoverGeneration === undefined)) {
       return fail("ifFree and takeoverGeneration don't go together that way");
     }
+    // Checked before the attach can displace anyone; a name this core doesn't know is ignored.
+    const announced = msg.features === undefined ? [] : nameList(msg.features, 32);
+    if (!announced) return fail("malformed features");
+    const features = new Set(announced.filter((f): f is ShellFeature => (SHELL_FEATURES as readonly string[]).includes(f)));
     let result;
     try {
       result = deps.attachments.attach(msg.shellId, (m) => {
         send(m);
         if (m.type === "revoked") close(); // displaced: its later requests would be stale anyway
-      }, { ...(ifFree !== undefined ? { ifFree } : {}), ...(takeoverGeneration !== undefined ? { takeoverGeneration: takeoverGeneration as number } : {}), close });
+      }, {
+        ...(ifFree !== undefined ? { ifFree } : {}), ...(takeoverGeneration !== undefined ? { takeoverGeneration: takeoverGeneration as number } : {}),
+        close, features,
+      });
     } catch (err) { return fail(message(err)); }
     if (!result.ok) {
       send({ type: "busy", ...result.busy });

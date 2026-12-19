@@ -12,6 +12,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./legacy-ops": {
+      "types": "./dist/legacy-ops.d.ts",
+      "default": "./dist/legacy-ops.js"
+    },
     "./task-status": {
       "types": "./dist/task-status.d.ts",
       "default": "./dist/task-status.js"

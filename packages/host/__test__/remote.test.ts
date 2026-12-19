@@ -219,6 +219,43 @@ describe("remote attach over the unix socket", () => {
     await a2.closed;
   });
 
+  // #1531: `attach.features` — checked before anyone is displaced, replaced on every attach.
+  it("attach features: validated before the attach, replaced on every reattach, untouched by a busy attempt", async () => {
+    const { path, attachments } = await serve();
+    const a1 = shellOverBridge(path);
+    a1.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, features: ["routineDrafts", "teleport", "routineDrafts"] });
+    const hello = await a1.next((m) => m.type === "attached");
+    const client = hello.clientId as number;
+    expect(attachments.hasFeature(client, "routineDrafts")).toBe(true);
+    expect(attachments.hasFeature(client, "noteLink")).toBe(false);
+    for (const bad of ["routineDrafts", [""], ["x".repeat(65)], Array.from({ length: 33 }, (_, i) => `f${i}`), [7]]) {
+      const x = shellOverBridge(path);
+      x.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, features: bad });
+      expect(await x.next((m) => m.type === "error")).toMatchObject({ message: "malformed features" });
+      await x.closed;
+    }
+    // A busy contender changes nothing.
+    const busy = shellOverBridge(path);
+    busy.send({ type: "attach", shellId: OTHER, contract: CONTRACT_VERSION, ifFree: true, features: ["noteLink"] });
+    await busy.next((m) => m.type === "busy");
+    await busy.closed;
+    expect(attachments.hasFeature(client, "routineDrafts")).toBe(true);
+    // The same install upgraded, then downgraded: each attach's own list wins.
+    const a2 = shellOverBridge(path);
+    a2.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, ifFree: true, features: ["noteLink"] });
+    expect((await a2.next((m) => m.type === "attached")).clientId).toBe(client);
+    await a1.closed;
+    expect(attachments.hasFeature(client, "routineDrafts")).toBe(false);
+    expect(attachments.hasFeature(client, "noteLink")).toBe(true);
+    const a3 = shellOverBridge(path);
+    a3.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION, ifFree: true });
+    await a3.next((m) => m.type === "attached");
+    await a2.closed;
+    expect(attachments.hasFeature(client, "noteLink")).toBe(false);
+    a3.end();
+    await a3.closed;
+  });
+
   // #837: `bean-core update` asks the running core, which answers before it exits.
   it("answers one update request without attaching, and exits only after an \"updated\" answer is out", async () => {
     dir = mkdtempSync(join(tmpdir(), "bean-remote-"));

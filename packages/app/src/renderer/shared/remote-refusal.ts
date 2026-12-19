@@ -1,0 +1,13 @@
+// A remote core refusing an op it doesn't run (#1531): the core's own "<op> is not allowed over a
+// remote attach" (an older core), or this shell's refusal from the live handshake (remote-core.ts).
+const UNSUPPORTED = /is not allowed over a remote attach|isn't available on remote cores yet|needs a newer core/;
+
+/** The message without Electron's "Error invoking remote method '…': Error: " wrapper. */
+export const stripIpcPrefix = (err: unknown): string =>
+  (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']*': (Error: )?/, "");
+
+export const isRemoteUnsupported = (err: unknown): boolean => UNSUPPORTED.test(stripIpcPrefix(err));
+
+/** What to tell the user about a feature the core doesn't run: update it when it's the older one. */
+export const unsupportedCopy = (caps: { coreBehind: boolean }): string =>
+  (caps.coreBehind ? "This core is too old for that — update it in About." : "That isn't available on remote cores yet.");

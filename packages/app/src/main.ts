@@ -761,7 +761,8 @@ app.whenReady().then(async () => {
         push,
         // In-process host on this Mac: everything; off macOS there's no Terminal.app or system controls.
         handshake: buildHandshake(pkg.version, process.platform, process.platform === "darwin"
-          ? ["systemControls", "terminalHandoff", "pty", "pathOpen"] : ["pty", "pathOpen"]),
+          ? ["systemControls", "terminalHandoff", "pty", "pathOpen"] : ["pty", "pathOpen"],
+        { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: true }),
         shell: shellOps,
         terminalTasks: terminals,
         isChatClient,
@@ -836,7 +837,7 @@ app.whenReady().then(async () => {
         },
       });
       remoteIpc = registerRemoteIpc(ipcMain, {
-        core: r, mounts: remoteMounts,
+        core: r, mounts: remoteMounts, shellVersion: pkg.version,
         isChatClient,
         onChatTurn: jobs.chatTurn,
         dismissTask: jobs.dismiss,

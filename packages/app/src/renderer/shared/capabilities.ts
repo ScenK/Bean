@@ -1,27 +1,56 @@
 import { useEffect, useState } from "preact/hooks";
+import { compareVersions } from "@bean/core/version";
 import type { Capability, Handshake } from "@bean/host";
-import { useCoreStatus } from "./core-status.js";
+import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
+import { coreStatusKnown, useCoreStatus } from "./core-status.js";
 
-// What the attached core's machine can do for this shell (#812), from its handshake — fetched once per
-// window, again after a reconnect if it hadn't answered. A remote core never offers a host-bound control
-// here (the remote adapter refuses every one: no pty, path opens or Terminal hand-off across machines);
-// until a local core answers, it is assumed to have them all.
+// What the attached core's machine can do for this shell (#812), from its handshake — fetched per window
+// on every attach (#1531: a core updated mid-session answers with its new ops), the last one kept through a
+// brief reconnect. A remote core never offers a host-bound control here (the remote adapter refuses every
+// one: no pty, path opens or Terminal hand-off across machines); until a local core answers, it is
+// assumed to have them all.
 let handshake: Handshake | undefined;
-let loading = false;
+let shellVersion: string | undefined;
+/** Bumped per fetch: only the latest one's answer is kept. */
+let seq = 0;
+/** The status a fetch was last started for: one fetch per transition, however many hooks see it. */
+let fetchedFor: string | undefined;
 const subs = new Set<() => void>();
-function load(): void {
-  if (handshake || loading || typeof window.bean.handshake !== "function") return;
-  loading = true;
-  window.bean.handshake().then(
-    (h) => { handshake = h; for (const fn of subs) fn(); },
-    () => {},
-  ).finally(() => { loading = false; });
+const notify = (): void => { for (const fn of subs) fn(); };
+function load(state: string): void {
+  if (state === fetchedFor) return;
+  fetchedFor = state;
+  if (state !== "attached" && state !== "local") return;
+  if (typeof window.bean.handshake !== "function") return;
+  const mine = ++seq;
+  window.bean.handshake().then((h) => {
+    if (mine !== seq || !h) return;
+    handshake = h;
+    notify();
+  }, () => {});
+  if (shellVersion === undefined && typeof window.bean.getAppInfo === "function") {
+    window.bean.getAppInfo().then((i) => { shellVersion = i?.version; notify(); }, () => {});
+  }
 }
+
+const SHELL_OPS: ReadonlySet<string> = new Set(SHELL_REMOTE_OPS);
+
+/** Whether the core runs a remote op: "unknown" until the status and its handshake are in. */
+export type Support = "yes" | "no" | "unknown";
 
 export interface Capabilities {
   has: (c: Capability) => boolean;
+  /** Whether a remote op works here: a local core runs everything; a remote one what its handshake lists
+   * (or the legacy v9 set) that this shell can also send. */
+  support: (op: string) => Support;
+  /** The core is an older build than this shell (an update in About may bring a missing op). */
+  coreBehind: boolean;
   /** The core machine's `process.platform`, once its handshake answered. */
   platform: string | undefined;
+  /** The core machine's time zone, when its handshake says. */
+  tz: string | undefined;
+  /** Whether the core raises desktop notifications on this machine (a local core). */
+  desktopNotify: boolean | undefined;
   /** The remote core's host (`user@host`); undefined for a local core. */
   host: string | undefined;
 }
@@ -34,12 +63,22 @@ export function useCapabilities(): Capabilities {
     subs.add(fn);
     return () => { subs.delete(fn); };
   }, []);
-  const state = core.kind === "remote" ? core.state : core.kind;
-  useEffect(load, [state]);
+  const known = coreStatusKnown();
+  const state = !known ? "unknown" : core.kind === "remote" ? core.state : core.kind;
+  useEffect(() => load(state), [state]);
   const remote = core.kind === "remote";
   return {
     has: (c) => !remote && (handshake ? handshake.capabilities.includes(c) : core.kind === "local"),
+    support: (op) => {
+      if (!known) return "unknown";
+      if (!remote) return "yes";
+      if (!handshake) return "unknown";
+      return coreSupportsOp(handshake, op, SHELL_OPS) ? "yes" : "no";
+    },
+    coreBehind: remote && handshake !== undefined && shellVersion !== undefined && compareVersions(handshake.core, shellVersion) < 0,
     platform: handshake?.platform,
+    tz: handshake?.tz,
+    desktopNotify: handshake?.desktopNotify,
     host: remote ? core.host : undefined,
   };
 }

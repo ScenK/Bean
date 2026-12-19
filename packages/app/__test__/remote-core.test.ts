@@ -745,7 +745,7 @@ describe("safe attach: busy, Check again, Take over (#1379)", () => {
     await tick();
     core.takeOver();
     await tick();
-    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7 });
+    expect(attachOf(kids[2]!)).toEqual({ type: "attach", shellId: SHELL_A, contract: expect.any(Number), ifFree: false, takeoverGeneration: 7, features: [] });
     kids[2]!.send({ type: "busy", generation: 8, working: true }); // the other machine changed meanwhile
     await tick();
     expect(core.status()).toMatchObject({ state: "busy", working: true, staleTakeover: true });

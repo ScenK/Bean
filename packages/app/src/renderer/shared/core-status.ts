@@ -4,11 +4,14 @@ import type { CoreStatus } from "../../channels.js";
 // The shell's attachment state (#811), shared by every component in a window: pulled once, then pushed.
 // The preload's bridges can't unsubscribe, so one listener per window feeds every hook.
 let current: CoreStatus = { kind: "local" };
+/** False until the first real status lands (#1531): before it, `current` is only a placeholder. */
+let known = false;
 const subs = new Set<(s: CoreStatus) => void>();
 let started = false;
 const set = (s: CoreStatus | undefined): void => {
   if (typeof s !== "object" || s === null) return; // a window with no answer stays as it was
   current = s;
+  known = true;
   for (const fn of subs) fn(s);
 };
 function start(): void {
@@ -28,6 +31,9 @@ export function useCoreStatus(): CoreStatus {
   }, []);
   return s;
 }
+
+/** Whether a real status has landed yet (the initial `local` is a placeholder until then). */
+export const coreStatusKnown = (): boolean => known;
 
 /** The latest status, read synchronously (a hook's copy lags until its next render). */
 export const coreStatusNow = (): CoreStatus => current;

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "preact/hooks";
 import type { ChatItem } from "../../shared/chat-types.js";
 import type { SyncedChatRow } from "@bean/core";
+import { isRemoteUnsupported } from "../../shared/remote-refusal.js";
 
 /** A bubble's Translate (#1323): transient renderer state only. Translations live outside `ChatItem`,
  * so `normalizeForSave` never saves them and `chatTurns` never sends them to the model. */
@@ -37,7 +38,7 @@ export type Translation =
 /** User-facing copy for a failed translate — never the raw provider error. */
 export function translateError(err: unknown): { error: string; retry: boolean } {
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("not allowed over a remote attach")) return { error: "This core is too old to translate — update it.", retry: false };
+  if (isRemoteUnsupported(err)) return { error: "This core is too old to translate — update it.", retry: false };
   if (msg.includes("20,000")) return { error: "Too long to translate (20,000 character limit).", retry: false };
   if (msg.includes("Not connected to")) return { error: "Offline — reconnect to translate.", retry: true };
   if (msg.includes("Too many translations")) return { error: "Too many translations running — try again in a moment.", retry: true };

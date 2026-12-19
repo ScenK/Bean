@@ -1,0 +1,29 @@
+import type { Handshake } from "./contract.js";
+
+// Renderer-safe (no node or @bean/core imports): the shell's windows read it through the
+// `@bean/host/legacy-ops` subpath to tell which remote ops the attached core runs (#1531).
+
+/** The REMOTE_OPS every v9 core ran before handshakes listed their `ops`: what a core that omits
+ * `ops` is assumed to run. Frozen — never edit it; a new op is advertised in the handshake instead. */
+export const LEGACY_V9_OPS: readonly string[] = Object.freeze([
+  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince",
+  "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
+  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "planStart",
+  "planControl", "deskContinue", "chatopsStatus", "destinationsList", "syncedChatList", "syncedChatGet", "syncedChatSend",
+  "syncedChatResume", "getModel", "getPersona", "homePending", "translate", "getConfig", "saveConfig", "detectedClis",
+  "listSkills", "listProjects", "saveProjects", "availableClis", "routinesList", "routinesState", "routinesBuilds",
+  "availableModels", "channelProjectsList", "channelProjectsSet", "listSeeds", "resolveSeed", "undoSeed", "editSeed",
+  "listReminders", "cancelReminder", "coreUpdateStatus", "coreUpdateApply",
+]);
+
+/** The ops this build's shell can dispatch: exactly the keys of this build's REMOTE_OPS (a test holds
+ * them equal), so a new op goes in both. */
+export const SHELL_REMOTE_OPS: readonly string[] = LEGACY_V9_OPS;
+
+/** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with
+ * `shellAllowlist`, whether this shell can dispatch it too. No handshake (not attached) = no. */
+export function coreSupportsOp(handshake: Handshake | undefined, op: string, shellAllowlist?: ReadonlySet<string>): boolean {
+  if (!handshake) return false;
+  if (shellAllowlist && !shellAllowlist.has(op)) return false;
+  return (handshake.ops ?? LEGACY_V9_OPS).includes(op);
+}

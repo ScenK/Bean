@@ -32,7 +32,22 @@ export const CONTRACT_VERSION = 9;
 export const CAPABILITIES = ["systemControls", "terminalHandoff", "pty", "pathOpen"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
-export interface Handshake {
+/** Optional features a shell announces on `attach` (`features`, #1531); the core keeps them per
+ * connection. A name this core doesn't know is ignored. */
+export const SHELL_FEATURES = ["routineDrafts", "noteLink"] as const;
+export type ShellFeature = (typeof SHELL_FEATURES)[number];
+
+/** Additive v9 fields (#1531): a v9 peer that predates them ignores them, so no contract bump. */
+export interface HandshakeExtra {
+  /** The REMOTE_OPS this core runs; absent = an older v9 core (LEGACY_V9_OPS), `[]` = none. */
+  ops?: string[];
+  /** The core machine's IANA time zone. */
+  tz?: string;
+  /** Whether the core can raise a desktop notification on the shell's own machine (a local core). */
+  desktopNotify?: boolean;
+}
+
+export interface Handshake extends HandshakeExtra {
   contract: number;
   /** The core build's version. */
   core: string;
@@ -40,8 +55,23 @@ export interface Handshake {
   capabilities: Capability[];
 }
 
-export const buildHandshake = (core: string, platform: string, capabilities: Capability[]): Handshake =>
-  ({ contract: CONTRACT_VERSION, core, platform, capabilities });
+export const buildHandshake = (core: string, platform: string, capabilities: Capability[], extra: HandshakeExtra = {}): Handshake => ({
+  contract: CONTRACT_VERSION, core, platform, capabilities,
+  ...(extra.ops !== undefined ? { ops: [...extra.ops] } : {}),
+  ...(extra.tz !== undefined ? { tz: extra.tz } : {}),
+  ...(extra.desktopNotify !== undefined ? { desktopNotify: extra.desktopNotify } : {}),
+});
+
+/** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
+export function nameList(v: unknown, max: number): string[] | undefined {
+  if (!Array.isArray(v) || v.length > max || !v.every((s) => typeof s === "string" && s.length >= 1 && s.length <= 64)) return undefined;
+  return [...new Set(v as string[])];
+}
+
+const validTz = (tz: string): boolean => {
+  if (tz.length === 0 || tz.length > 128) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; }
+};
 
 export type HandshakeCheck =
   | { ok: true; handshake: Handshake }
@@ -63,8 +93,20 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
     || !caps.every((c) => typeof c === "string")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
+  // The additive fields (#1531): absent stays absent, a malformed one fails the whole handshake.
+  const ops = v.ops === undefined ? undefined : nameList(v.ops, 512);
+  if ((v.ops !== undefined && !ops) || (v.tz !== undefined && !(typeof v.tz === "string" && validTz(v.tz)))
+    || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")) {
+    return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
+  }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
-  return { ok: true, handshake: { contract: v.contract, core: v.core, platform: v.platform, capabilities: known } };
+  return {
+    ok: true,
+    handshake: buildHandshake(v.core, v.platform, known, {
+      ...(ops ? { ops } : {}), ...(v.tz !== undefined ? { tz: v.tz as string } : {}),
+      ...(v.desktopNotify !== undefined ? { desktopNotify: v.desktopNotify as boolean } : {}),
+    }),
+  };
 }
 
 // Hand-written guards (no schema dependency). Shallow on purpose: they check what crosses the wire

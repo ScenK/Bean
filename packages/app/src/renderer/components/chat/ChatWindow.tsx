@@ -13,6 +13,7 @@ import type { ChatDrop } from "../../../channels.js";
 import type { SyncedChatListing } from "@bean/host";
 import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
+import { isRemoteUnsupported } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { FindBar } from "./FindBar.js";
@@ -265,8 +266,8 @@ export function ChatWindow() {
       setBotsRefused(false);
       if (st) setBots({ discord: st.discord.running, teams: st.teams.running });
     }, (err: unknown) => {
-      // An older core refusing it: its REMOTE_OPS refusal text (host remote.ts).
-      if (err instanceof Error && /not allowed over a remote attach/.test(err.message)) setBotsRefused(true);
+      // An older core refusing it.
+      if (isRemoteUnsupported(err)) setBotsRefused(true);
     });
     window.bean.homePending().then((n) => setHomePending(n > 0), () => {});
   };

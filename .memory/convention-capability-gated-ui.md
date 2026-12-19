@@ -1,7 +1,9 @@
 # The UI follows the core's capabilities (#812)
 
-`renderer/shared/capabilities.ts` `useCapabilities()` reads the handshake once per window: `has(cap)`,
-the core's `platform`, and the remote `host`. A remote core never `has` a host-bound capability (the
+`renderer/shared/capabilities.ts` `useCapabilities()` reads the handshake on every attach (the last one
+kept through a reconnect): `has(cap)`, the core's `platform`, `tz`, `desktopNotify`, the remote `host`,
+and (#1531) `support(op)` — `"unknown"` until the status and handshake land, else whether the core runs
+the op and this shell can send it — plus `coreBehind`. Refusal copy: `shared/remote-refusal.ts`. A remote core never `has` a host-bound capability (the
 remote adapter refuses them all — a path, pty or Terminal on another machine means nothing here); a
 local core is assumed to have them until its handshake answers.
 
