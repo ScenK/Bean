@@ -143,6 +143,8 @@ export const routineGuard: Guard = shape({
   name: str, description: opt(str), enabled: bool, cron: opt(str), watch: opt(watchGuard), todoDriven: opt(bool),
   maxParallel: opt(num), webSearch: opt(bool), projects: opt(arr(str)), steps: arr(anObj), sinks: anObj,
 });
+// A dated pause (#1565): the handler takes exactly one of these (`parsePauseRequest`).
+export const pauseGuard: Guard = shape({ resumeOn: opt(str), skipNext: opt(bool), resume: opt(bool) });
 export const briefGuard: Guard = shape({
   name: str, description: opt(str), trigger: oneOf("schedule", "watch"), cron: opt(str), source: opt(str),
   sourceKind: opt(oneOf("feed", "command")), everyMinutes: opt(num), notifyOnly: opt(bool), steps: arr(anObj), sinks: anObj,

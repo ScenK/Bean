@@ -46,12 +46,80 @@ export async function setSproutEnabled(
 /** Why a conversational end date (#1236) is refused, or undefined: a real `YYYY-MM-DD` day after today
  * in the core's local calendar, at most a year out. Clearing `until` stays a Sprouts panel action. */
 export function extendUntilProblem(until: unknown, now: Date): string | undefined {
-  const d = typeof until === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(until) : null;
-  if (!d || untilTime(until as string) === undefined) return "the new end date must be a day as YYYY-MM-DD";
+  return dayProblem(until, now, "the new end date");
+}
+
+/** Why a pause's resume day (#1565) is refused, or undefined — the same rule as an end date. */
+export function resumeOnProblem(resumeOn: unknown, now: Date): string | undefined {
+  return dayProblem(resumeOn, now, "the resume day");
+}
+
+function dayProblem(v: unknown, now: Date, what: string): string | undefined {
+  const d = typeof v === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(v) : null;
+  if (!d || untilTime(v as string) === undefined) return `${what} must be a day as YYYY-MM-DD`;
   const day = new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3])).getTime();
-  if (day <= new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) return "the new end date must be after today";
-  if (day > new Date(now.getFullYear() + 1, now.getMonth(), now.getDate()).getTime()) return "the new end date can be at most a year out";
+  if (day <= new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) return `${what} must be after today`;
+  if (day > new Date(now.getFullYear() + 1, now.getMonth(), now.getDate()).getTime()) return `${what} can be at most a year out`;
   return undefined;
+}
+
+/** A dated pause (#1565) from Home or an owner DM: `resumeOn` = a core-local YYYY-MM-DD (no run
+ * before that day starts), `skipNext` = just the next slot, `resume` = clear it now. */
+export type SproutPauseRequest = { resumeOn: string } | { skipNext: true } | { resume: true };
+
+/** A renderer/bridge payload as a pause request — exactly one form — or undefined. */
+export function parsePauseRequest(v: unknown): SproutPauseRequest | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const o = v as Record<string, unknown>;
+  const keys = Object.keys(o).filter((k) => o[k] !== undefined);
+  if (keys.length !== 1) return undefined;
+  if (typeof o.resumeOn === "string") return { resumeOn: o.resumeOn };
+  if (o.skipNext === true) return { skipNext: true };
+  if (o.resume === true) return { resume: true };
+  return undefined;
+}
+
+/** Why the scheduler host refused a pause (#1565) — a fixed set the bots word themselves. */
+export const SPROUT_PAUSE_REFUSALS = ["missing", "invalid", "standby", "failed", "unavailable", "watch", "off", "ended", "unscheduled", "unpaused"] as const;
+export type SproutPauseRefusal = (typeof SPROUT_PAUSE_REFUSALS)[number];
+/** `until` = the ISO time runs pick up from; `skipped` = the skipped slot's ISO time. */
+export type SproutPauseResult =
+  | { status: "paused"; name: string; until: string; skipped?: string }
+  | { status: "resumed"; name: string }
+  | { status: "refused"; reason: SproutPauseRefusal; detail?: string };
+
+/** "Monday, Dec 22" for a pause starting a local day, else "Monday, Dec 22, 8:00 AM". */
+export function pauseLabel(iso: string): string {
+  const t = new Date(iso);
+  const day = t.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+  return t.getHours() === 0 && t.getMinutes() === 0 ? day : `${day}, ${slotTime(t)}`;
+}
+const slotLabel = (iso: string): string => {
+  const t = new Date(iso);
+  return `${t.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}, ${slotTime(t)}`;
+};
+const slotTime = (t: Date): string => t.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+
+const PAUSE_REFUSAL_TEXT: Record<SproutPauseRefusal, (name: string) => string> = {
+  missing: (name) => `No sprout named "${name}".`,
+  invalid: () => "That resume day isn't allowed — pick a day after today, at most a year out.",
+  standby: () => "Sprouts are paused on this Bean — another Bean process runs them for this data directory.",
+  failed: (name) => `I couldn't change "${name}"'s schedule just now — try again.`,
+  unavailable: () => "Bean's sprout scheduler isn't reachable from here — change this sprout's schedule from Home.",
+  watch: (name) => `"${name}" runs when new items arrive, not on a schedule — it can only be turned off.`,
+  off: (name) => `"${name}" is off — it has no scheduled runs to pause.`,
+  ended: (name) => `"${name}" has ended — it has no scheduled runs to pause.`,
+  unscheduled: (name) => `"${name}": ${SCHEDULE_PENDING_TEXT}.`,
+  unpaused: (name) => `"${name}" isn't paused.`,
+};
+
+/** The owner-facing line for a pause, naming the day (or the skipped slot) and that it resumes by itself. */
+export function pauseText(asked: string, r: SproutPauseResult): string {
+  if (r.status === "refused") return r.detail ? `Couldn't pause "${asked}": ${r.detail}.` : PAUSE_REFUSAL_TEXT[r.reason](asked);
+  if (r.status === "resumed") return `Resumed "${r.name}" — its schedule restarts from now.`;
+  return r.skipped !== undefined
+    ? `Skipped "${r.name}"'s next run (${slotLabel(r.skipped)}) — it picks up on schedule after that.`
+    : `Paused "${r.name}" until ${pauseLabel(r.until)} — it picks up on schedule after that.`;
 }
 
 /** Why the scheduler host refused an extension (#1236) — a fixed set the bots word themselves. */
@@ -91,6 +159,8 @@ export function setSproutEnabledTool(
     load: () => Promise<Routine[]>; save: (r: Routine) => Promise<void>;
     /** A new end date (#1236), committed by the scheduler-owning host. Absent = refused as unavailable. */
     extend?: (name: string, until: string) => Promise<SproutExtendResult>;
+    /** A dated pause / skip / resume (#1565), committed by the scheduler-owning host. Absent = refused as unavailable. */
+    pause?: (name: string, req: SproutPauseRequest) => Promise<SproutPauseResult>;
   },
   now: () => Date = () => new Date(),
 ): ActionTool | undefined {
@@ -103,21 +173,40 @@ export function setSproutEnabledTool(
         "stop, pause, turn off, resume or turn back on an existing one. Pausing keeps its end date and queue. " +
         "To give one a later end date (extend it — e.g. answering \"Nothing by <date> — extend?\"), pass enabled: true " +
         "with until; that also turns a paused or ended one back on. Pass until only when the owner named a date or a " +
-        "span in their latest message; to a bare \"yes\" ask \"until when?\" instead — never pick a date yourself.",
+        "span in their latest message; to a bare \"yes\" ask \"until when?\" instead — never pick a date yourself. " +
+        "To pause a scheduled one until a day (it then picks up by itself), pass enabled: false with resumeOn — only a day " +
+        "the owner named; to skip just its next run, enabled: false with skipNext: true.",
       parameters: {
         type: "object",
         properties: {
           name: { type: "string", enum: live, description: "the sprout's exact name" },
           enabled: { type: "boolean", description: "false = pause, true = resume" },
           until: { type: "string", description: "the new last day, YYYY-MM-DD, after today and at most a year out — only a day the owner named" },
+          resumeOn: { type: "string", description: "with enabled: false — the day it picks up again, YYYY-MM-DD, after today and at most a year out — only a day the owner named" },
+          skipNext: { type: "boolean", description: "with enabled: false — skip only the next scheduled run" },
         },
         required: ["name", "enabled"],
       },
     },
     run: async (args, ctx) => {
-      const { name, enabled, until } = (args ?? {}) as { name?: unknown; enabled?: unknown; until?: unknown };
+      const { name, enabled, until, resumeOn, skipNext } = (args ?? {}) as { name?: unknown; enabled?: unknown; until?: unknown; resumeOn?: unknown; skipNext?: unknown };
       if (typeof name !== "string" || !name || typeof enabled !== "boolean") return "error: set_sprout_enabled needs { name, enabled }";
       if (ctx?.signal?.aborted) return "error: turn stopped";
+      const pause = io.pause ?? (async (): Promise<SproutPauseResult> => ({ status: "refused", reason: "unavailable" }));
+      if (resumeOn !== undefined || (skipNext !== undefined && skipNext !== false)) {
+        if (enabled || until !== undefined) return "error: resumeOn and skipNext go with enabled: false and no until";
+        if (resumeOn !== undefined && skipNext !== undefined && skipNext !== false) return "error: pass resumeOn or skipNext, not both";
+        if (skipNext !== undefined && skipNext !== true) return "error: skipNext must be true";
+        const problem = resumeOn !== undefined ? resumeOnProblem(resumeOn, now()) : undefined;
+        if (problem) return `error: ${problem}`;
+        return pauseText(name, await pause(name, resumeOn !== undefined ? { resumeOn: resumeOn as string } : { skipNext: true }));
+      }
+      if (enabled && until === undefined && io.pause && findLiveSprout(await io.load(), name, now())?.enabled) {
+        // Still on but maybe paused until a day: resuming clears that. Anything else reads as "already on" below.
+        const r = await io.pause(name, { resume: true });
+        // Only "nothing to resume" (or a refusal the switch words itself) falls through; a host that couldn't answer says so.
+        if (r.status !== "refused" || ["standby", "unavailable", "failed"].includes(r.reason)) return pauseText(name, r);
+      }
       if (until !== undefined) {
         if (!enabled) return "error: until goes with enabled: true (extending turns the sprout on)";
         const problem = extendUntilProblem(until, now());

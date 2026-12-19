@@ -140,6 +140,11 @@ describe("routineListText sections (#885)", () => {
     expect(out.split("\n").slice(0, 2)).toEqual(["**App**", "• **nightly** — on — Weekdays at 7:00 AM · ⚠ step 1 skill fix is switched off"]);
   });
 
+  test("a paused cron sprout reads `paused until <day>` instead of on (#1565)", () => {
+    const until = new Date(2026, 11, 22).toISOString();
+    expect(routineListText([base], [], skills, "UTC", false, new Set(), { r: until }).split("\n")[1]).toBe("• **r** — paused until Tuesday, Dec 22 — Weekdays at 7:00 AM");
+  });
+
   test("no projects: everything under Scratch", () => {
     expect(routineListText([base], [], skills, "UTC").split("\n").slice(0, 2)).toEqual(["**Scratch**", "• **r** — on — Weekdays at 7:00 AM"]);
   });

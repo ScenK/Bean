@@ -1,6 +1,6 @@
-import { endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved } from "@bean/core";
+import { endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
 import type {
-  SproutExtendResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
+  SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 
 /** One in-flight (or failed) build, as the Routines list and the 2b screen show it. A successful
@@ -28,6 +28,8 @@ export interface RoutineStateView {
   seeded?: boolean;
   /** Ended (off, past its `until`), in core time (#983): `archived` = the panel's Archived section. */
   ended?: { archived: boolean; text: string };
+  /** In-force dated pause (#1565), ISO: no run before it. */
+  pausedUntil?: string;
   /** The id of the newest run when its last step alone can be retried (#1499, `retryLastEligible`). */
   retryLast?: string;
   /** Sinks that won't deliver (#1221: a retired owner-DM or Home sink, a DM or unknown destination,
@@ -98,6 +100,8 @@ export interface RoutineHandlerDeps {
   withSprout?: <T>(name: string, fn: () => Promise<T>) => Promise<T>;
   /** Restarts a restored cron sprout's schedule from now (the scheduler's `rebase`). */
   rebase?: (name: string) => Promise<void>;
+  /** A dated pause's state change (#1565): the scheduler's `pause`, called in the sprout's lane. */
+  pause?: (routine: Routine, req: SchedulerPause) => Promise<SchedulerPauseOutcome>;
   /** This host holds the scheduler lease: a conversational extension (#1236) commits only here. Absent = yes. */
   held?: () => boolean;
 }
@@ -181,6 +185,42 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         return { status: "refused", reason: "failed", detail: err instanceof Error ? err.message : String(err) };
       }
     },
+    /** A dated pause / skip-next / resume (#1565) — Home, the shell, and over the sprout bridge the owner's
+     * DMs. Cron sprouts that are on only; the definition never changes (the pause is runtime state). */
+    pause: async (name: unknown, opts: unknown): Promise<SproutPauseResult> => {
+      const req = parsePauseRequest(opts);
+      if (typeof name !== "string" || !name || !req) return { status: "refused", reason: "invalid", detail: "pass a sprout name and one of resumeOn, skipNext or resume" };
+      if ("resumeOn" in req) {
+        const invalid = resumeOnProblem(req.resumeOn, new Date());
+        if (invalid) return { status: "refused", reason: "invalid", detail: invalid };
+      }
+      const standby: SproutPauseResult = { status: "refused", reason: "standby" };
+      if (deps.held && !deps.held()) return standby;
+      if (!deps.pause) return { status: "refused", reason: "unavailable" };
+      const pause = deps.pause;
+      const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
+      try {
+        // The lane is per canonical name: resolve the owner's spelling first, then re-check inside.
+        const canonical = findLiveSprout(await deps.loadRoutines(), name, new Date())?.name ?? name;
+        return await lane(canonical, async (): Promise<SproutPauseResult> => {
+          const now = new Date();
+          const cur = findLiveSprout(await deps.loadRoutines(), canonical, now);
+          if (!cur) return { status: "refused", reason: "missing" };
+          if (deps.held && !deps.held()) return standby;
+          if (cur.watch) return { status: "refused", reason: "watch" };
+          if (hasEnded(cur, now)) return { status: "refused", reason: "ended" };
+          if (cur.schedulePending) return { status: "refused", reason: "unscheduled" };
+          if (!cur.enabled || !cur.cron) return { status: "refused", reason: "off" };
+          const [y, m, d] = "resumeOn" in req ? req.resumeOn.split("-").map(Number) : [];
+          const out = await pause(cur, "resumeOn" in req ? { until: new Date(y!, m! - 1, d!) } : req);
+          if ("notPaused" in out) return { status: "refused", reason: "unpaused" };
+          if ("resumed" in out) return { status: "resumed", name: cur.name };
+          return { status: "paused", name: cur.name, until: out.pausedUntil, ...(out.skipped !== undefined ? { skipped: out.skipped } : {}) };
+        });
+      } catch (err) {
+        return { status: "refused", reason: "failed", detail: err instanceof Error ? err.message : String(err) };
+      }
+    },
     remove: async (name: string): Promise<void> => {
       await deps.deleteRoutine(name);
       await deps.onRoutineDeleted?.(name);
@@ -199,6 +239,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         out[r.name] = {
           ...(retryLast ? { retryLast } : {}),
           ...(ended ? { ended } : {}),
+          ...(s?.pausedUntil && Date.parse(s.pausedUntil) > now.getTime() ? { pausedUntil: s.pausedUntil } : {}),
           ...(sinkProblems.length > 0 ? { sinkProblems } : {}),
           lastRun: s?.lastRun, missed: s?.missed, history: s?.history ?? [],
           running: deps.isRunning(r.name), runningCount: deps.runningCount(r.name),

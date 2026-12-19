@@ -5,6 +5,7 @@ import { parseCron } from "../cron.js";
 import { DEFAULT_PERSONA } from "../persona.js";
 import { isArchived, memberTodoEligible, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
 import { clock, weekdaysLabel } from "../schedule-words.js";
+import { pauseLabel } from "../sprout-switch.js";
 import { homeDestination } from "../sprout-trigger.js";
 import type { Project } from "../types.js";
 import { isFolderProblem, sproutProblems, sproutProjects, type SproutProblem } from "../usage-sections.js";
@@ -296,10 +297,12 @@ function problemText(p: SproutProblem): string {
  * Needs fixing if a step folder needs fixing, else its first project in registry order (`· also`
  * names the rest), else Scratch. `skillNames` must be the full catalog (hidden skills included);
  * `disabledSkills` its `enabled: false` names (flagged, never Needs fixing).
- * `runnable` = this bot can run a sprout on request (headless): the list says so. */
+ * `runnable` = this bot can run a sprout on request (headless): the list says so. `pausedUntil` = in-force
+ * dated pauses (#1565) by name. */
 export function routineListText(
   routines: Routine[], projects: readonly Project[], skillNames: ReadonlySet<string>,
   tz: string = localTimeZone(), runnable = false, disabledSkills: ReadonlySet<string> = new Set(),
+  pausedUntil: Readonly<Record<string, string>> = {},
 ): string {
   if (routines.length === 0) return "No sprouts yet — describe one and I'll draft it.";
   const sorted = [...projects].sort((a, b) => a.name.localeCompare(b.name));
@@ -314,7 +317,9 @@ export function routineListText(
     const homes = sproutProjects(r, projects);
     const needsFixing = problems.some(isFolderProblem);
     const also = (needsFixing ? homes : homes.slice(1)).map((p) => inert(p.name));
-    let line = `• **${r.name}** — ${r.enabled ? "on" : r.watch ? "off" : "on demand"} — ${describeSchedule(r, tz).replace(` (${tz})`, "")}`;
+    const paused = r.enabled && r.cron ? pausedUntil[r.name] : undefined;
+    const status = paused ? `paused until ${pauseLabel(paused)}` : r.enabled ? "on" : r.watch ? "off" : "on demand";
+    let line = `• **${r.name}** — ${status} — ${describeSchedule(r, tz).replace(` (${tz})`, "")}`;
     if (also.length > 0) line += ` · also ${also.join(", ")}`;
     if (problems.length > 0) line += ` · ⚠ ${problems.map(problemText).join("; ")}`;
     sections[needsFixing ? 0 : at(homes[0])]!.lines.push(line);

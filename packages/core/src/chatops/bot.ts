@@ -15,15 +15,15 @@ import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine,
+  chatRoutineProblem, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
 import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
-import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult } from "../sprout-switch.js";
+import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
-import type { SproutExtendClient, SproutTriggerClient } from "./sprout-bridge.js";
+import type { SproutExtendClient, SproutPauseClient, SproutTriggerClient } from "./sprout-bridge.js";
 import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
 import { CARD_LEAD, cardRecord, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
@@ -377,6 +377,10 @@ export interface TeamsBotDeps {
      * commits it over the sprout bridge (`parentSproutExtend`, fails closed when unreachable). Absent =
      * refused, "set a later end date in Home". */
     extend?: SproutExtendClient;
+    /** A dated pause / skip / resume from the owner's 1:1 (#1565), committed like `extend` (`parentSproutPause`). Absent = refused, "pause it from Home". */
+    pause?: SproutPauseClient;
+    /** `.state.json`, for the `sprouts` list's `paused until <day>` (#1565). Absent = never shown. */
+    loadStates?: () => Promise<Record<string, RoutineState>>;
     /** Run or check a sprout now (#636) — where this process owns the scheduler (headless
      * Discord) or asks the app that spawned it over IPC (#637, `parentSproutTrigger`). `trigger`
      * answers at admission; the scheduler host records the dispatch and posts the finish reply to
@@ -2064,7 +2068,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const [projects, skills] = await Promise.all([scope ? scope.registry : deps.loadProjects(), deps.loadSkills()]);
       const disabled = new Set(skills.filter((s) => s.enabled === false).map((s) => s.name));
       // Running one now stays the owner's (runRoutines), so an admin's list doesn't offer it.
-      return routineListText(all, projects, new Set(skills.map((s) => s.name)), undefined, !scope && r.sprouts !== undefined, disabled);
+      const states = await r.loadStates?.().catch(() => undefined);
+      const paused = Object.fromEntries(Object.entries(states ?? {}).flatMap(([n, st]) =>
+        st.pausedUntil && Date.parse(st.pausedUntil) > nowT.getTime() ? [[n, st.pausedUntil]] : []));
+      return routineListText(all, projects, new Set(skills.map((s) => s.name)), undefined, !scope && r.sprouts !== undefined, disabled, paused);
     }
     const target = c.kind === "enable" && scope ? findLiveSprout(all, c.name, nowT) : undefined;
     if (target?.needsOwnerApproval) return ownerApprovalRefusal(target.name, deps.roles);
@@ -3076,8 +3083,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           if (out.status === "extended") seedLines.push(`[sprout extended: ${out.name} → ${out.until}]`);
           return out;
         });
+        const pauseClient = deps.routines?.pause;
+        const pause = pauseClient && (async (name: string, req: SproutPauseRequest): Promise<SproutPauseResult> => {
+          const out = await pauseClient(name, req, { actor: msg.fromId });
+          if (out.status === "paused") seedLines.push(out.skipped !== undefined ? `[sprout next run skipped: ${out.name}]` : `[sprout paused: ${out.name} → ${out.until}]`);
+          if (out.status === "resumed") seedLines.push(`[sprout resumed: ${out.name}]`);
+          return out;
+        });
         const switchTool = ownerDm && deps.routines
-          ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save, ...(extend ? { extend } : {}) })
+          ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save, ...(extend ? { extend } : {}), ...(pause ? { pause } : {}) })
           : undefined;
         const result = await converse({
           ...converseBase,

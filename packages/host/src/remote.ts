@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, routineGuard, SHELL_FEATURES, watchGuard,
+  argsOk, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -402,6 +402,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // outputs are cut to fit a frame (boundAttempts).
   routinesRunNow: op((h, _c, name) => h.routines.runNow(name), str),
   routinesRetryLast: op((h, _c, name, runId) => h.routines.retryLast(name, runId), str, str),
+  // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
+  routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
   routineStop: op((h, _c, name) => h.routines.stop(name), str),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
   // Sprouts authoring, watches and the builder (#1535). A typed step folder is checked on the core
