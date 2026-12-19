@@ -259,12 +259,15 @@ export function RoutinesPanel() {
   const can = (op: string): boolean => caps.support(op) !== "no";
   // A remote core that's away: open editors stay up, writes wait for it.
   const away = coreAwayText(useCoreStatus());
+  // A write control works only while the core is here and runs its op (#1532).
+  const canWrite = (op: string): boolean => !away && can(op);
   const [triggering, setTriggering] = useState(false);
   // The sprout whose Stop was clicked; "Stopping…" until its runs are gone.
   const [stopping, setStopping] = useState<string | undefined>(undefined);
   // The todo queue for a todo-driven routine — only loaded when there's a saved routine
   // selected and it's todo-driven; empty otherwise (mirrors refreshTodos()'s own guard).
-  const [todos, setTodos] = useState<TodoItem[]>([]);
+  // Tagged with the sprout they were read for: only the selected one's queue shows or acts (#1532).
+  const [todoList, setTodoList] = useState<{ name?: string; items: TodoItem[] }>({ items: [] });
   const [newTodo, setNewTodo] = useState("");
   // Inline edit is pending-items-only; editingId gates which row (if any) shows the input
   // in place of its static text.
@@ -281,6 +284,7 @@ export function RoutinesPanel() {
   const [restoreFor, setRestoreFor] = useState<string | undefined>(undefined);
   // A failed list read: said in the rail with Retry, the last lists kept (never a fake empty one).
   const [listError, setListError] = useState("");
+  const [listLoaded, setListLoaded] = useState(false);
   // Each chat sink row's identity (#1532): carried onto its edited copy, so a picker's naming state
   // stays with its sink when a row above it is removed — never with the array index.
   const sinkIds = useRef(new WeakMap<RoutineChatopsSink, number>());
@@ -305,6 +309,7 @@ export function RoutinesPanel() {
       setStates(st);
       setBuilds(bs);
       setListError("");
+      setListLoaded(true);
     } catch (e) {
       setListError(stripIpcPrefix(e));
     }
@@ -312,11 +317,14 @@ export function RoutinesPanel() {
 
   const todosSupported = can("todosList");
   const refreshTodos = async (): Promise<void> => {
-    if (!(selected && draft.todoDriven && todosSupported)) { setTodos([]); setTodosError(""); return; }
+    if (!(selected && draft.todoDriven && todosSupported)) { setTodoList({ items: [] }); setTodosError(""); return; }
     try {
-      setTodos(await window.bean.todosList(selected));
+      const items = await window.bean.todosList(selected);
+      setTodoList({ name: selected, items });
       setTodosError("");
     } catch (e) {
+      // Another sprout's rows never stand in for this one's; this one's last read stays through a missed poll.
+      setTodoList((prev) => (prev.name === selected ? prev : { items: [] }));
       setTodosError(stripIpcPrefix(e));
     }
   };
@@ -480,7 +488,7 @@ export function RoutinesPanel() {
     }
   };
   const selectBuild = (name: string): void => {
-    setSelectedBuild(name); setSelected(undefined); setCreating(false); setDescribing(false);
+    setSelectedBuild(name); setSelected(undefined); setCreating(false); setDescribing(false); setError("");
   };
   const startNew = (): void => {
     setSelected(undefined); setSelectedBuild(undefined); setCreating(false); setBriefSeed(undefined); setDescribing(true); setError("");
@@ -650,7 +658,7 @@ export function RoutinesPanel() {
   };
 
   const remove = async (): Promise<void> => {
-    if (!selected) return;
+    if (!selected || !canWrite("routinesDelete")) return;
     if (!confirm(`${needsReview(draft, states[selected]) ? "Discard" : "Delete"} sprout "${selected}"?`)) return;
     try {
       await window.bean.routinesDelete(selected);
@@ -742,6 +750,7 @@ export function RoutinesPanel() {
           else if (needsReview(r, states[r.name])) select(r.name);
           else void toggleEnabled(r);
         }}
+        disabled={!canWrite("routinesSave")}
       >
         <span class="bean-skills-pill-knob" />
       </button>
@@ -826,6 +835,7 @@ export function RoutinesPanel() {
   const isRunningSelected = slots > 1 ? runningCount >= slots : triggering || Boolean(selectedState?.running);
   const slotsText = `${runningCount}/${slots} running`;
   const isStopping = stopping !== undefined && stopping === selected && runningCount > 0;
+  const todos = todoList.name !== undefined && todoList.name === selected ? todoList.items : [];
   const pendingCount = todos.filter((t) => t.status === "pending").length;
   const emptyTodoQueue = Boolean(draft.todoDriven) && pendingCount === 0;
   // A saved watch with steps and nothing queued: Run now checks the watch instead (ignoring
@@ -878,7 +888,7 @@ export function RoutinesPanel() {
           </div>
         ) : null}
         {builds.map(buildRow)}
-        {routines.length === 0 && builds.length === 0 && !describing ? (
+        {!listLoaded ? null : routines.length === 0 && builds.length === 0 && !describing ? (
           <div class="bean-panel-empty">No sprouts yet — set up something Bean should run on its own.</div>
         ) : filtered.length === 0 ? (
           <div class="bean-panel-empty">No sprouts match "{query}".</div>
@@ -928,6 +938,8 @@ export function RoutinesPanel() {
             onDrafting={setDrafting}
           />
         ) : buildView ? (
+          <>
+          {error ? <div class="bean-status bean-status--error">{error}</div> : null}
           <BuildPane
             build={buildView}
             onCancel={() => void window.bean.routinesCancelBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); },
@@ -940,6 +952,7 @@ export function RoutinesPanel() {
             onDismiss={() => void window.bean.routinesDismissBuild(buildView.name).then(() => { setSelectedBuild(undefined); void refresh(); },
               (e) => setError(stripIpcPrefix(e)))}
           />
+          </>
         ) : reviewing && savedRoutine ? (
           <ReviewPane
             routine={savedRoutine}
@@ -1045,6 +1058,7 @@ export function RoutinesPanel() {
               role="switch"
               aria-checked={draft.enabled}
               class={`bean-skills-toggle${draft.enabled ? " bean-skills-toggle--on" : ""}`}
+              disabled={Boolean(selected) && !canWrite("routinesSave")}
               onClick={() => void toggleDraftEnabled()}
             >
               <span class="bean-skills-toggle-knob" />
@@ -1138,7 +1152,7 @@ export function RoutinesPanel() {
                     <span class="bean-routines-next-dot" />{status.text}
                   </span>
                   {savedRoutine?.watch && savedRoutine.enabled ? (
-                    <button type="button" class="bean-btn bean-btn--ghost bean-routines-check" disabled={checking} onClick={() => void checkNow()}>
+                    <button type="button" class="bean-btn bean-btn--ghost bean-routines-check" disabled={checking || !canWrite("routinesCheckNow")} onClick={() => void checkNow()}>
                       {checking ? "Checking…" : "Check now"}
                     </button>
                   ) : null}
@@ -1227,11 +1241,13 @@ export function RoutinesPanel() {
               <button
                 type="button"
                 class={`bean-btn bean-btn--ghost bean-routines-type-btn${draft.todoDriven ? "" : " bean-routines-type-btn--on"}`}
+                disabled={Boolean(selected) && !canWrite("routinesSave")}
                 onClick={() => void setTodoDriven(false)}
               >Always runs</button>
               <button
                 type="button"
                 class={`bean-btn bean-btn--ghost bean-routines-type-btn${draft.todoDriven ? " bean-routines-type-btn--on" : ""}`}
+                disabled={Boolean(selected) && !canWrite("routinesSave")}
                 onClick={() => void setTodoDriven(true)}
               >⚡ Todo-driven</button>
             </div>
@@ -1388,6 +1404,7 @@ export function RoutinesPanel() {
             <div class="bean-routines-todo-add">
               <input
                 class="bean-input bean-routines-todo-add-input"
+                disabled={!canWrite("todosAdd")}
                 placeholder="+ Queue a todo"
                 value={newTodo}
                 onInput={(e) => setNewTodo((e.target as HTMLInputElement).value)}
@@ -1569,6 +1586,7 @@ export function RoutinesPanel() {
                       void reloadDestinations();
                     }}
                     reloadDestinations={reloadDestinations}
+                    canName={canWrite("destinationsName")}
                   />
                 ))}
                 <button
@@ -1631,25 +1649,25 @@ export function RoutinesPanel() {
               <button
                 type="button"
                 class="bean-btn bean-btn--ghost"
-                disabled={Boolean(away) || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
+                disabled={!canWrite(checkInsteadOfRun ? "routinesCheckNow" : "routinesRunNow") || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
                 onClick={() => void (checkInsteadOfRun ? checkNow() : runNow())}
               >
                 {checking ? "Checking…" : isRunningSelected ? "Running…" : "Run now"}
               </button>
               {runningCount > 0 ? (
-                <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || Boolean(away)} onClick={() => void stopRuns()}>
+                <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || !canWrite("routineStop")} onClick={() => void stopRuns()}>
                   {isStopping ? "Stopping…" : runningCount > 1 ? `Stop all ${runningCount} runs` : "Stop"}
                 </button>
               ) : null}
               {runNowNote ? <span class="bean-routines-section-note">{runNowNote}</span> : null}
             </>
           ) : null}
-          <button type="button" class="bean-btn" disabled={saving || Boolean(away)} onClick={() => void save()}>
+          <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
             {saving ? "Saving…" : justSaved ? "Saved ✓" : "Save sprout"}
           </button>
         </div>
         {selected ? (
-          <button type="button" class="bean-skills-delete-link bean-routines-delete" disabled={Boolean(away)} onClick={() => void remove()}>Delete sprout…</button>
+          <button type="button" class="bean-skills-delete-link bean-routines-delete" disabled={!canWrite("routinesDelete")} onClick={() => void remove()}>Delete sprout…</button>
         ) : null}
 
         {selected && selectedState && selectedState.history.length > 0 ? (

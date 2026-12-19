@@ -209,10 +209,12 @@ export function DashboardPanel() {
   // Remembered day empties when its last row is forgotten, so the selection can roll out from
   // under us; fall back to the default rather than leaving the detail pane blank.
   useEffect(() => {
+    // Not before the runs read answers: memories landing first would otherwise win the default (#1532).
+    if (!loaded && !loadError) return;
     const fallback = buckets[0]?.key ?? remembered[0]?.key;
     const live = buckets.some((b) => b.key === selectedKey) || remembered.some((d) => d.key === selectedKey);
     if (!pending && fallback && !live) setSelectedKey(fallback);
-  }, [buckets, remembered, selectedKey, pending]);
+  }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
   useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
 
   // Bucket-level landing: the target's day for that routine, whose newest run reads on top with its

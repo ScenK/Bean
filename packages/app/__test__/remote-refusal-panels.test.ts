@@ -79,6 +79,46 @@ describe("RoutinesPanel", () => {
   });
 });
 
+describe("RoutinesPanel queue and writes", () => {
+  const todoSprout = (name: string): Routine => ({ name, enabled: false, cron: "0 6 * * *", todoDriven: true, sinks: { note: true }, steps: [{ kind: "chat", instruction: "do it" }] });
+  const base = { routinesBuilds: [], listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], routinesSinkRecipients: {}, routinesState: {} };
+  const openRow = async (root: HTMLElement, name: string): Promise<void> => {
+    act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.querySelector(".bean-skills-row-name")!.textContent === name)!.click());
+    await flush();
+  };
+
+  it("a failed queue read for another sprout never shows (or acts on) the last sprout's todos", async () => {
+    const removed: string[] = [];
+    stub({
+      ...local, ...base, routinesList: [todoSprout("alpha"), todoSprout("beta")],
+      todosList: async (name: string) => {
+        if (name === "beta") throw ipcError("database is locked");
+        return [{ id: "todo-a", routine: "alpha", text: "alpha's job", status: "pending", order: 1 }];
+      },
+      todosDelete: async (id: string) => { removed.push(id); },
+    });
+    const root = await mount(h(RoutinesPanel, null));
+    await openRow(root, "alpha");
+    expect(root.textContent).toContain("alpha's job");
+    await openRow(root, "beta");
+    expect(root.textContent).not.toContain("alpha's job");
+    expect(root.querySelectorAll(".bean-routines-todo")).toHaveLength(0); // no row, so no Remove to submit alpha's id
+    expect(root.textContent).toContain("database is locked");
+    expect(removed).toEqual([]);
+  });
+
+  it("an attached v9 core that doesn't run the writes leaves Save, Run now, Delete and the toggles disabled", async () => {
+    stub({ ...local, ...base, coreStatus: { kind: "remote", host: "me@box", state: "attached" }, routinesList: [todoSprout("alpha")], todosList: [] });
+    vi.resetModules(); // a fresh core status for a remote core
+    const { RoutinesPanel: RemotePanel } = await import("../src/renderer/components/routines/RoutinesPanel.js");
+    const root = await mount(h(RemotePanel, null));
+    await openRow(root, "alpha");
+    for (const text of ["Save sprout", "Run now", "Delete sprout…", "Always runs", "⚡ Todo-driven"]) expect(button(root, text)?.disabled, text).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>(".bean-routines-row .bean-skills-pill")!.disabled).toBe(true);
+  });
+});
+
 describe("DashboardPanel full output", () => {
   const started = new Date(Date.now() - 60_000).toISOString();
   const record = { id: "rec-1", startedAt: started, finishedAt: started, status: "ok", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }] };
