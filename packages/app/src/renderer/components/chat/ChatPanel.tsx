@@ -318,7 +318,8 @@ export function ChatPanel({
   onRetryDelivery: (id: string) => void;
   onContinueLive: (id: string) => void;
   onSaveToNotes: () => void;
-  onUnlink: () => void;
+  /** Absent: the core can't drop a chat's note link (an older remote core), so no ✕. */
+  onUnlink?: () => void;
   // Off the record: nothing from this chat is remembered at close.
   incognito: boolean;
   onToggleIncognito: () => void;
@@ -1053,7 +1054,7 @@ export function ChatPanel({
         {linkedNote ? (
           <span class="bean-chat-notechip" title={`Saving from this chat updates "${linkedNote.title}" in place`}>
             <span class="bean-chat-notechip-title">{linkedNote.title}</span> · v{linkedNote.version}
-            <button type="button" class="bean-chat-unlink" aria-label="Unlink note" onClick={onUnlink}>✕</button>
+            {onUnlink ? <button type="button" class="bean-chat-unlink" aria-label="Unlink note" onClick={onUnlink}>✕</button> : null}
           </span>
         ) : (
           <span class="bean-chat-model">

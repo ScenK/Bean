@@ -3429,7 +3429,8 @@ export function ChatSession({
         onRetryDelivery={retryDelivery}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
-        onUnlink={() => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); }}
+        // An older core keeps the link on every save (keepNote) — no ✕ that wouldn't stick (#1541).
+        onUnlink={canOpenNote ? () => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); } : undefined}
         incognito={incognito}
         onToggleIncognito={toggleIncognito}
         home={home}
