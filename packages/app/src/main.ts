@@ -23,6 +23,8 @@ import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
 import { createRemoteCore, createRemoteHomePoll, registerRemoteIpc, type RemoteCore } from "./remote-core.js";
 import { createRemoteJobs, remoteWorking, type RemoteJobs } from "./remote-jobs.js";
+import { createRemoteTray, type RemoteBotRow, type RemoteTray } from "./remote-tray.js";
+import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { saveTheme, themeFile } from "./theme-store.js";
 import {
   hasRequestedNotificationPermission, markNotificationPermissionRequested, notificationPermissionFile,
@@ -214,6 +216,8 @@ app.whenReady().then(async () => {
   // (#1440) — the core sends a shell no job feed.
   let homeCount = 0;
   let remoteJobs: RemoteJobs | undefined;
+  // A remote core's tray rows (#1542): the menu is built synchronously, so it reads this cache.
+  let remoteTray: RemoteTray | undefined;
   const broadcastJobs = (jobs: TaskJob[] = host?.taskStatus.list() ?? remoteJobs?.list() ?? []): void => push.broadcast(IPC.taskStatus, jobs);
   const isChatClient = (clientId: number): boolean => componentWindows.get("chat")?.webContents.id === clientId;
   const push = createPush({
@@ -282,6 +286,25 @@ app.whenReady().then(async () => {
   // row per bot. Mirrors SettingsWindow.tsx's own Start/Stop toggle — same host bot
   // supervisor, so both surfaces stay in sync. Rebuilt fresh in buildTrayMenu() below (not just
   // once here) so the checkbox/dot state is current every time the tray menu opens.
+  const botItems = (status: Record<ChatopsBot, RemoteBotRow>, toggle: (bot: ChatopsBot, start: boolean) => void,
+    canToggle: (start: boolean) => boolean): MenuItemConstructorOptions[] => {
+    const items: MenuItemConstructorOptions[] = [];
+    for (const row of chatopsMenuRows(status)) {
+      const pending = status[row.bot].pending;
+      items.push({
+        label: `${row.dot} ${row.label}${pending ? ` — ${pending}` : ""}`,
+        type: "checkbox",
+        checked: row.checked,
+        enabled: !pending && canToggle(!row.checked),
+        click: () => {
+          shell.beep();
+          toggle(row.bot, !row.checked);
+        },
+      });
+      if (row.error) items.push({ label: `⚠️ ${row.error}`, enabled: false });
+    }
+    return items;
+  };
   const buildChatopsSubmenu = (): MenuItemConstructorOptions[] => {
     const rawStatus = host?.bots.status() ?? { discord: { running: false, enabled: false }, teams: { running: false, enabled: false } };
     // Drop an error once it's past CHATOPS_ERROR_DISPLAY_MS old — see chatopsErrorSince above.
@@ -294,19 +317,7 @@ app.whenReady().then(async () => {
       discord: displayState("discord", rawStatus.discord),
       teams: displayState("teams", rawStatus.teams),
     };
-    const items: MenuItemConstructorOptions[] = [];
-    for (const row of chatopsMenuRows(status)) {
-      items.push({
-        label: `${row.dot} ${row.label}`,
-        type: "checkbox",
-        checked: row.checked,
-        click: () => {
-          shell.beep();
-          row.checked ? host?.bots.stop(row.bot) : host?.bots.start(row.bot);
-        },
-      });
-      if (row.error) items.push({ label: `⚠️ ${row.error}`, enabled: false });
-    }
+    const items = botItems(status, (bot, start) => (start ? host?.bots.start(bot) : host?.bots.stop(bot)), () => true);
     // Away mode per bot (#906): bean.db state, read fresh here so a DM `away on|off` shows on the
     // next open; independent of the bot process above. Off sends the summary to the owner's DM.
     items.push({ type: "separator" });
@@ -369,14 +380,15 @@ app.whenReady().then(async () => {
     }).then(() => { keepAwakeSaved = state; }, (e: unknown) => {
       // Back to what's on disk — only fields whose save never landed actually change.
       if (rev === keepAwakeRev) { keepAwake.setAlwaysOn(keepAwakeSaved.alwaysOn); keepAwake.setDisplay(keepAwakeSaved.display); }
-      dialog.showErrorBox(field === "alwaysOn" ? "Keep Mac Awake" : "Keep Display On", `Couldn't save the setting: ${e instanceof Error ? e.message : String(e)}`);
+      dialog.showErrorBox(field === "alwaysOn" ? (IS_MAC ? "Keep Mac Awake" : "Keep PC Awake") : "Keep Display On", `Couldn't save the setting: ${e instanceof Error ? e.message : String(e)}`);
     });
   };
   // Retro drafts waiting for review (#263) — shown only when there are some.
   const proposalRows = (): MenuItemConstructorOptions[] => {
-    if (!localCore) return [];
-    let n = 0;
-    try { n = listSkillProposals(dbFile(dir)).length; } catch (err) { console.error("skill proposals count failed:", err); }
+    let n = remoteTray?.proposalCount() ?? 0;
+    if (localCore) {
+      try { n = listSkillProposals(dbFile(dir)).length; } catch (err) { console.error("skill proposals count failed:", err); }
+    }
     return n ? [{ label: `${n} Skill Proposal${n === 1 ? "" : "s"} Waiting`, icon: symbol("sparkles"), click: () => openComponent("skills") }] : [];
   };
   // The core list (#811): this Mac (macOS only), the saved remote cores, and Add Core… A pick restarts Bean
@@ -389,12 +401,27 @@ app.whenReady().then(async () => {
     { label: "Add Core…", click: () => openComponent("cores") },
   ];
   const coreRowLabel = (): string => (remoteTarget ? `Core: ${coreLabel(remoteTarget)}` : localCore ? "Core: This Mac" : "Core: None");
-  const buildTrayMenu = (): Menu => Menu.buildFromTemplate([
+  // A remote core's Chat Bots (#1542): status and Start/Stop from the cache, never the local Away rows.
+  const chatBotsRow = (): MenuItemConstructorOptions[] => {
+    if (localCore) return [{ label: "Chat Bots", icon: symbol("message"), submenu: buildChatopsSubmenu() }];
+    const rows = remoteTray?.botRows();
+    const t = remoteTray;
+    return rows && t ? [{ label: "Chat Bots", icon: symbol("message"), submenu: botItems(rows, t.toggle, t.canToggle) }] : [];
+  };
+  // A Start/Stop error lands after the menu closed: said as a notification then (the next open shows its row).
+  let trayMenuOpen = false;
+  const buildTrayMenu = (): Menu => {
+    const menu = buildTrayMenuTemplate();
+    menu.on("menu-will-show", () => { trayMenuOpen = true; });
+    menu.on("menu-will-close", () => { trayMenuOpen = false; });
+    return menu;
+  };
+  const buildTrayMenuTemplate = (): Menu => Menu.buildFromTemplate([
     { label: "Bring Bean Back", icon: symbol("location"), click: () => avatarControls.bringBack() },
     { label: coreRowLabel(), icon: symbol("server.rack"), submenu: buildCoreSubmenu() },
     ...proposalRows(),
     { label: "Settings", icon: symbol("gearshape"), accelerator: "CmdOrCtrl+,", click: () => openComponent("settings") },
-    ...(localCore ? [{ label: "Chat Bots", icon: symbol("message"), submenu: buildChatopsSubmenu() }] : []),
+    ...chatBotsRow(),
     { label: IS_MAC ? "Keep Mac Awake" : "Keep PC Awake", icon: symbol("cup.and.saucer"), type: "checkbox", checked: keepAwake.alwaysOn(), click: (item) => toggleKeepAwake("alwaysOn", item.checked) },
     // Greyed (no click, no beep) while Keep Mac Awake is off; the remembered choice still shows.
     { label: "Keep Display On", icon: symbol("display"), type: "checkbox", checked: keepAwake.display(), enabled: keepAwake.alwaysOn(), click: (item) => toggleKeepAwake("display", item.checked) },
@@ -415,14 +442,18 @@ app.whenReady().then(async () => {
   });
   // A hidden avatar (tucked away by Cmd+W) is re-summoned by the first tray click; when the
   // bean is already visible, the click pops the menu as usual.
-  tray.on("click", () => {
+  const onTrayClick = (): void => {
     if (!avatar.isDestroyed() && !avatar.isVisible()) {
       avatarControls.reveal();
       return;
     }
     trayMenu = buildTrayMenu();
     tray?.popUpContextMenu(trayMenu);
-  });
+    remoteTray?.refresh(); // for the next open; this one shows the cache
+  };
+  tray.on("click", onTrayClick);
+  // Windows opens a tray icon's menu on right-click; there's no context menu set, so wire it here.
+  if (IS_WIN) tray.on("right-click", onTrayClick);
   // Menu-bar app: no Dock icon; the tray is the persistent presence. Packaged builds are
   // already dock-less via LSUIElement (package.json build.mac.extendInfo), so this is only a
   // dev-run flip — and it stays AFTER Tray creation, and skipped entirely in dev: macOS 26.5
@@ -807,14 +838,17 @@ app.whenReady().then(async () => {
         // The core's bots started/stopped (#1330), a synced chat's row changed (#1331); the push's
         // contract check drops a malformed one.
         onEvent: (kind, payload) => {
-          if (kind === "chatops") push.broadcast(IPC.chatopsEvent, payload);
+          if (kind === "chatops") {
+            push.broadcast(IPC.chatopsEvent, payload);
+            remoteTray?.onChatopsEvent(payload);
+          }
           else if (kind === "synced") push.broadcast(IPC.syncedChatEvent, payload);
         },
         onStatus: (status) => {
           push.broadcast(IPC.coreStatusChanged, status);
           jobs.onStatus(status);
-          if (status.kind === "remote" && status.state === "attached") homePoll.attached();
-          else homePoll.detached();
+          if (status.kind === "remote" && status.state === "attached") { homePoll.attached(); remoteTray?.attached(); }
+          else { homePoll.detached(); remoteTray?.detached(); }
           if (status.kind === "remote" && status.state === "attached") {
             remoteIpc?.reattach();
             // A window that asked for the CLI catalog before the core was reachable refetches it now.
@@ -835,6 +869,14 @@ app.whenReady().then(async () => {
             const since = jobs.list().find((j) => j.id === HOME_JOB_ID)?.startedAt;
             jobs.setHome(n > 0 ? homeJob(n, typeof name === "string" && name ? name : "Bean", since) : undefined);
           });
+        },
+      });
+      const remoteOps = new Set(SHELL_REMOTE_OPS);
+      remoteTray = createRemoteTray({
+        call: (op, args) => r.call(op, args),
+        supports: (op) => coreSupportsOp(r.handshake(), op, remoteOps),
+        onToggleError: (bot, message) => {
+          if (!trayMenuOpen) new Notification({ title: "Chat Bots", body: `${botLabel(bot)}: ${message}` }).show();
         },
       });
       remoteIpc = registerRemoteIpc(ipcMain, {
