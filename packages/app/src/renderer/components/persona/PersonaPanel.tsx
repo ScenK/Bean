@@ -58,7 +58,7 @@ export function PersonaPanel() {
   const caps = useCapabilities();
   const away = coreAwayText(useCoreStatus());
   // #1529's notice only when the core doesn't run the edits; "unknown" (cold start) shows neither it
-  // nor the local-only controls, and a core that's away keeps what's open with writes disabled.
+  // nor the memory controls, and a core that's away keeps what's open with writes disabled.
   const editSupport = caps.support("savePersona");
   const memSupport = caps.support("listMemories");
   const readOnly = editSupport === "no";
@@ -335,7 +335,7 @@ export function PersonaPanel() {
         </div>
       )}
 
-      {memSupport !== "yes" ? null // "unknown" is a cold start: no local-only controls until the core says
+      {memSupport !== "yes" ? null // "unknown" is a cold start: no memory controls until the core says
         : memRead.state === "error" && !memView ? <ReadFailed message={memRead.message} retry={memRead.retry} />
         : !memView ? <div class="bean-memory-empty">Loading memories…</div>
         : (

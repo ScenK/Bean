@@ -328,7 +328,7 @@ export function RoutinesPanel() {
     const load = (): void => {
       // Also re-read on focus: a dial or bot set up meanwhile shows here straight away.
       void window.bean.getConfig().then((c) => setProactivity(c.proactivity ?? "medium"), () => {});
-      // Check-ins reach every reachable owner DM (#1184); unknown over SSH (not a remote op) = no line.
+      // Check-ins reach every reachable owner DM (#1184); unknown (an older core without the op) = no line.
       void window.bean.routinesSinkRecipients()
         .then((r) => setHomeDms({ discord: (r.discord ?? 0) > 0, teams: (r.teams ?? 0) > 0 }), () => {});
     };

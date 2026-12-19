@@ -35,6 +35,6 @@ describe("keyedTurns", () => {
     expect(out[2]!.content.length).toBeLessThan(long.length); // the model view stays capped
     const huge = keyedTurns([{ kind: "reply", id: "r4", text: "z".repeat(30_000), agent: "codex" } as ChatItem]);
     expect(huge[0]!.display!.length).toBe(20_000);
-    expect(huge[0]!.display).toMatch(/…\(full text on your Mac\)$/);
+    expect(huge[0]!.display).toMatch(/…\(full text in Bean's chat\)$/);
   });
 });

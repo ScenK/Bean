@@ -40,6 +40,18 @@ if (core().down) process.exit(1);
 const send = (m, then) => { const b = Buffer.from(JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(b.length); process.stdout.write(Buffer.concat([h, b]), then); };
 let buf = Buffer.alloc(0);
 let pulls = 0, pushSeq = 0;
+// #1541: a new core's persona, memories and notes, edited over the wire (in-process: one ssh child per session).
+let persona = { name: "Pip", tags: ["Warm"] };
+const notes = [{ slug: "n1", title: "Trip plan", body: "Pack the passport.", version: 1, created: ago, updated: ago, source: "manual" }];
+const images = {};
+const noteSave = (d) => {
+  const n = d.slug && notes.find((x) => x.slug === d.slug);
+  if (d.slug && !n) throw new Error("note " + d.slug + " not found");
+  if (n && d.expectedVersion !== undefined && d.expectedVersion !== n.version) throw new Error("note " + n.slug + " changed since Bean read it");
+  if (n) { Object.assign(n, { title: d.title, body: d.body, version: n.version + 1, updated: new Date().toISOString() }); return n.slug; }
+  notes.push({ slug: "n" + (notes.length + 1), title: d.title, body: d.body, version: 1, created: ago, updated: ago, source: d.source ?? "manual" });
+  return notes[notes.length - 1].slug;
+};
 // #1000: Home on the core's main log; the owner's DMs arrive by pull, a bot's write by a text-free ping.
 const dm = (seq, via, role, text) => ({ seq, via, row: { role, text } });
 process.stdin.on("data", (d) => {
@@ -110,6 +122,10 @@ process.stdin.on("data", (d) => {
       }, 1_500);
       continue;
     }
+    if (m.op === "saveNote") {
+      try { send({ type: "result", id: m.id, ok: true, value: noteSave(m.args[0]) }); } catch (e) { send({ type: "result", id: m.id, ok: false, error: e.message }); }
+      continue;
+    }
     if (m.op === "chatThreadGet" && m.args[0] === "home") {
       send({ type: "result", id: m.id, ok: true, value: { id: "4f1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6b", title: "Home", items: [], noteSlug: null, home: { posts: [], log: true, cursor: 0 } } });
       continue;
@@ -137,7 +153,13 @@ process.stdin.on("data", (d) => {
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
       : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
       : m.op === "routinesBuilds" ? []
-      : m.op === "getPersona" ? { name: "Pip", tags: ["Warm"] }
+      : m.op === "getPersona" ? persona
+      : m.op === "savePersona" ? void (persona = m.args[0])
+      : m.op === "listMemories" ? [{ id: "m1", text: "Likes tea", createdAt: ago }]
+      : m.op === "memoryOwnerIds" ? []
+      : m.op === "listNotes" ? notes
+      : m.op === "saveNoteImage" ? ((id) => { images[id] = m.args[0]; return id; })("11111111-1111-4111-8111-11111111111" + Object.keys(images).length)
+      : m.op === "noteImage" ? (images[m.args[0]] ? "data:image/png;base64," + images[m.args[0]] : undefined)
       // #1330: the core's bots and its known conversations; #1331: the thread a Continue opened.
       : m.op === "chatopsStatus" ? { discord: { running: !!core().discord, enabled: !!core().discord }, teams: { running: false, enabled: false } }
       // #1537: one retro proposal on a new core; Settings' known conversation with "dests" too; name/approve answer ok.
@@ -157,6 +179,9 @@ process.stdin.on("data", (d) => {
 });
 process.stdin.on("end", () => process.exit(0));
 `;
+
+// A 1×1 PNG: what a pasted note image carries.
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 // Opens a window only once the core is attached, so the spec doesn't depend on how fast the fake `ssh`
 // starts (its first exec on macOS can take most of a second, #1095).
@@ -373,12 +398,41 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await skills.getByRole("button", { name: "Approve" }).click();
     await expect.poll(() => callsOf("skillProposalsApprove")).toEqual([["p1"]]);
 
-    // Only getPersona is a remote op: the persona shows read-only, without the memory reads.
+    // #1541: the shell announced it keeps note links; Persona, memories and Notes are edited on the core.
+    const attaches = (await readFile(`${log}.attach`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { features?: string[] });
+    expect(attaches.at(-1)!.features).toContain("noteLink");
     const persona = await open("persona");
     await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
-    await expect(persona.locator(".bean-memory-search")).toHaveCount(0);
+    const memory = persona.locator('[data-memory-id="m1"] .bean-memory-input');
+    await expect(memory).toHaveValue("Likes tea");
+    await memory.fill("Likes green tea");
+    await memory.blur();
+    await expect.poll(() => callsOf("updateMemory")).toEqual([["m1", "Likes green tea"]]);
+    await persona.getByRole("button", { name: "Edit", exact: true }).click();
+    await persona.locator(".bean-persona-name-input").fill("Pix");
+    await persona.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => callsOf("savePersona")).toEqual([[expect.objectContaining({ name: "Pix" })]]);
+    await expect(avatar.locator("#bean")).toHaveAttribute("title", "Pix on me@box"); // personaChanged
     const notes = await open("notes");
-    await expect(notes.locator(".bean-panel-empty-text")).toHaveText(/core's machine/);
+    await notes.locator(".bean-notes-idx", { hasText: "Trip plan" }).click();
+    await notes.getByRole("button", { name: "Edit note" }).click();
+    // A pasted image goes to the core as base64, its ref lands in the draft, and the saved note renders it.
+    const editor = notes.locator(".bean-skills-editor");
+    await editor.evaluate((el, b64) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, PNG_1PX);
+    await expect(editor).toHaveValue(/!\[image\]\(bean-image:11111111-1111-4111-8111-111111111110\)/);
+    expect(await callsOf("saveNoteImage")).toEqual([[PNG_1PX]]);
+    await notes.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => callsOf("saveNote")).toEqual([[expect.objectContaining({ slug: "n1", expectedVersion: 1 })]]);
+    await expect(notes.locator(".bean-notes-detail img")).toHaveAttribute("src", /^data:image\/png;base64,/);
+    // Continue in chat links the chat to the note on the core: its saves carry the slug.
+    await notes.getByRole("button", { name: /Continue in chat/ }).click();
+    await expect(chat.locator(".bean-chat:not([hidden]) .bean-chat-notechip-title")).toHaveText("Trip plan");
+    await expect.poll(async () => (await callsOf("chatThreadSave")).some((a) => (a[0] as { noteSlug?: string }).noteSlug === "n1"), { timeout: 10_000 }).toBe(true);
+    await chat.locator(".bean-chat-sidebar-home").click(); // back on Home for the task chat below
 
     // #983: the Sprouts list reads over the wire; Archived is the core's call, not the shell clock's.
     const sprouts = await open("routines");
@@ -422,8 +476,11 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     }
     // No reachability hint over SSH (not a remote op), and no DM toggles anywhere (#1184).
     await expect(settings.locator(".bean-settings-home-dm")).toHaveCount(0);
-    // #1533: a v9 core has no chatopsStart — the bot buttons say so instead of clicking into nothing.
-    await expect(settings.getByRole("button", { name: "Start" }).first()).toBeDisabled();
+    // #1538: a new core runs bot Start — the click is an invoke on the core, and the button comes back once it settles.
+    const start = settings.getByRole("button", { name: "Start" }).first();
+    await start.click();
+    await expect.poll(() => callsOf("chatopsStart")).toEqual([["discord"]]);
+    await expect(start).toBeEnabled();
     // #1537: naming a known conversation runs on the core.
     const general = settings.locator('[data-destination="discord:c1"]');
     await general.getByRole("button", { name: "Name" }).click();
@@ -595,6 +652,13 @@ test("remote core: update the core from About", async () => {
     const skills = await open("skills");
     await expect(skills.locator(".bean-skills-row-name", { hasText: "remote-skill" })).toBeVisible();
     await expect(skills.locator(".bean-skills-proposals-tab")).toHaveCount(0);
+    // #1529: an older core runs only getPersona — the persona shows read-only, without the memory reads; Notes say where they are.
+    const persona = await open("persona");
+    await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
+    await expect(persona.locator(".bean-memory-search")).toHaveCount(0);
+    await expect(persona.locator("body")).toContainText("The persona and memories can be edited only on the core's machine.");
+    const notes = await open("notes");
+    await expect(notes.locator(".bean-panel-empty-text")).toHaveText(/core's machine/);
     const sent = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => (JSON.parse(l) as { op: string }).op);
     expect(sent.filter((op) => !LEGACY_V9_OPS.includes(op))).toEqual([]);
     expect(errors).toEqual([]);

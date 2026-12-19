@@ -73,7 +73,7 @@ export function fanBlocker(input: {
     if (skill.browser && live.includes("opencode")) return `"${skill.name}" needs the browser; opencode can't — leave @opencode out.`;
     if (input.images) return "Send /skills without images — attach them in the next message.";
   }
-  if (input.pdfNoPath) return `That PDF has no file path — drop it from Finder to hand it to ${names(live)} too, or message ${AGENT_NAMES.bean} on its own.`;
+  if (input.pdfNoPath) return `That PDF has no file path ${names(live)} can open — message ${AGENT_NAMES.bean} on its own.`;
   return liveBlocker({ to: live, exiting: input.exiting, askFor: input.askFor });
 }
 

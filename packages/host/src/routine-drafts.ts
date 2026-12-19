@@ -2,12 +2,19 @@ import {
   chatRoutineProblem, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
   type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
+import type { ClientId } from "./shell-ops.js";
 
 // propose_routine on the desktop (#982): the card is the owner's one-tap confirm of a sprout Bean
 // drafted. The host keeps each draft (as checked when the card was built) and the saved definition
 // it would replace; the renderer hands back only the card id, so it can't change what gets saved.
 
 export type RoutineDraftResult = { ok: true; name: string } | { ok: false; error: string };
+
+/** Who gets propose_routine (#1539): local windows, and a remote shell that announced it renders the card —
+ * an older v9 shell would show nothing to Save. */
+export const canSaveDrafts = (
+  attachments: { isClient: (c: ClientId) => boolean; hasFeature: (c: ClientId, f: "routineDrafts") => boolean }, clientId: ClientId,
+): boolean => !attachments.isClient(clientId) || attachments.hasFeature(clientId, "routineDrafts");
 
 export interface RoutineDraftDeps {
   loadRoutines: () => Promise<Routine[]>;
@@ -30,8 +37,9 @@ export interface RoutineDraftDeps {
   now?: () => Date;
 }
 
-/** `prior` = the replaced sprout's definition when the card was built: Save refuses once it changed. */
-interface PendingDraft { routine: Routine; replaces: DraftReplaces | undefined; prior: string | undefined; problem?: string }
+/** `prior` = the replaced sprout's definition when the card was built: Save refuses once it changed.
+ * `owner` = the chat (mount key) whose turn built the card: only it may Save, and its release drops the card. */
+interface PendingDraft { routine: Routine; replaces: DraftReplaces | undefined; prior: string | undefined; owner: string; problem?: string }
 
 const snapshot = (name: string, routines: Routine[]): string | undefined => {
   const r = routines.find((x) => x.name === name);
@@ -62,7 +70,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       };
     },
     /** Builds the card and keeps the draft for its Save. */
-    propose: async (proposal: ProposedRoutine): Promise<RoutineDraftCard> => {
+    propose: async (proposal: ProposedRoutine, owner: string): Promise<RoutineDraftCard> => {
       const routines = await deps.loadRoutines();
       const name = String(proposal.routine.name);
       const other = proposal.problem ? undefined : clash(name, routines);
@@ -77,7 +85,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       };
       const shown = checked.problem ? checked : { ...checked, routine: inherited };
       const id = deps.newId();
-      pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), ...(shown.problem ? { problem: shown.problem } : {}) });
+      pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), owner, ...(shown.problem ? { problem: shown.problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
       const context = {
         ...(shown.routine.feedBrain && deps.proactivity?.() === "off" ? { checkInsOff: true } : {}),
@@ -86,21 +94,28 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()), context);
     },
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
-     * the draft, its end date, and the sprout it replaces (its state and its whole definition). */
-    save: async (id: unknown): Promise<RoutineDraftResult> => {
+     * the draft, its end date, and the sprout it replaces (its state and its whole definition).
+     * The card is claimed before the first await, so a double tap saves once; a refusal or a failed
+     * save gives it back only while its chat (`live`) still holds it. */
+    save: async (id: unknown, owner: string, live: () => boolean): Promise<RoutineDraftResult> => {
       const p = typeof id === "string" ? pending.get(id) : undefined;
-      if (!p) return { ok: false, error: EXPIRED };
+      if (!p || p.owner !== owner) return { ok: false, error: EXPIRED };
       if (p.problem) return { ok: false, error: p.problem };
+      pending.delete(id as string);
+      const giveBack = (error: string): RoutineDraftResult => {
+        if (live()) pending.set(id as string, p);
+        return { ok: false, error };
+      };
       const name = p.routine.name;
-      const routines = await deps.loadRoutines();
+      let routines: Routine[];
+      try { routines = await deps.loadRoutines(); } catch (err) { return giveBack(err instanceof Error ? err.message : String(err)); }
       const at = now();
       const problem = problemOf(p.routine);
-      if (problem) return { ok: false, error: problem };
+      if (problem) return giveBack(problem);
       const other = clash(name, routines);
-      if (other) return { ok: false, error: `a sprout named "${other}" already exists — pick another name` };
-      if (draftReplaces(name, routines, at) !== p.replaces || snapshot(name, routines) !== p.prior) return { ok: false, error: `"${name}" changed since this card — ask me again.` };
-      if (hasEnded(p.routine, at)) return { ok: false, error: "Its end date has passed — ask me again with a later one." };
-      pending.delete(id as string);
+      if (other) return giveBack(`a sprout named "${other}" already exists — pick another name`);
+      if (draftReplaces(name, routines, at) !== p.replaces || snapshot(name, routines) !== p.prior) return giveBack(`"${name}" changed since this card — ask me again.`);
+      if (hasEnded(p.routine, at)) return giveBack("Its end date has passed — ask me again with a later one.");
       // A replacement keeps its display-only "Listed under" (as chatops does), and the owner's
       // Seeds opt-in (#1158) — the model never writes it, so a rewrite would silently drop it.
       const prior = routines.find((r) => r.name === name);
@@ -123,10 +138,13 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
           await deps.save({ ...draft, enabled: true });
         }
       } catch (err) {
-        pending.set(id as string, p); // nothing was saved: the card can try again
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        return giveBack(err instanceof Error ? err.message : String(err)); // nothing was saved: the card can try again
       }
       return { ok: true, name };
+    },
+    /** A chat (mount key) was released: its unconfirmed cards go with it. */
+    release: (owner: string): void => {
+      for (const [id, p] of pending) if (p.owner === owner) pending.delete(id);
     },
   };
 }
