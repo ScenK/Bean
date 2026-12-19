@@ -138,7 +138,7 @@ process.stdin.on("data", (d) => {
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
       : m.op === "syncedChatSend" ? { ok: true }
       : m.op === "availableClis" ? core().clis ?? []
-      : ["listProjects", "availableClis", "availableModels", "detectedClis", "destinationsList"].includes(m.op) ? [] : undefined;
+      : ["listProjects", "availableClis", "availableModels", "detectedClis", "destinationsList", "channelProjectsList"].includes(m.op) ? [] : undefined;
     send({ type: "result", id: m.id, ok: true, value });
     // The bot saved the desk turn: the core's synced-chat event, which re-reads the shown thread.
     if (m.op === "syncedChatSend") setTimeout(() => send({ type: "event", kind: "synced", payload: { surface: "discord", conversationId: "th-1", saved: true } }), 100);
@@ -376,13 +376,16 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     }
     // No reachability hint over SSH (not a remote op), and no DM toggles anywhere (#1184).
     await expect(settings.locator(".bean-settings-home-dm")).toHaveCount(0);
+    // #1533: a v9 core has no chatopsStart — the bot buttons say so instead of clicking into nothing.
+    await expect(settings.getByRole("button", { name: "Start" }).first()).toBeDisabled();
+    // Save patches only what was edited here: a field changed on the core meanwhile keeps its value.
+    await settings.locator('input[placeholder="gpt-4o-mini"]').fill("gpt-remote-2");
     await settings.getByRole("button", { name: "Save" }).click();
     await expect(settings.getByRole("button", { name: "Saved ✓" })).toBeVisible();
     const calls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
     const saves = calls.filter((c) => c.op === "saveConfig");
     expect(saves).toHaveLength(1);
-    expect(saves[0]!.args[0]).toMatchObject({ model: "gpt-remote" });
-    for (const k of ["openaiApiKey", "terminalApp", "editorApp", "systemControls"]) expect(saves[0]!.args[0]).not.toHaveProperty(k);
+    expect(saves[0]!.args[0]).toEqual({ model: "gpt-remote-2" });
 
     // #1440: work on the core in a task chat → its bubbles on the avatar.
     const chatVisible = (): Promise<boolean | undefined> => app.evaluate(({ BrowserWindow }) =>

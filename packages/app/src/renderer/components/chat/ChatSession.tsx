@@ -7,6 +7,7 @@ import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactio
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
@@ -34,7 +35,7 @@ import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/c
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages } from "../../shared/note-images.js";
 import type {
-  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource,
+  AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource,
 } from "@bean/core";
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
@@ -1111,7 +1112,15 @@ export function ChatSession({
       // Default listNotes() hides archived notes, so an archived note is never linked. Looked up
       // first: the recipient and busy state below are read after it, so a session ended or a turn
       // started meanwhile is seen.
-      const note = p.noteSlug ? (await window.bean.listNotes()).find((n) => n.slug === p.noteSlug) : undefined;
+      // A failed lookup (#1533) stops here with the reason: never an unlinked note prompt sent anyway.
+      let note: Note | undefined;
+      if (p.noteSlug) {
+        try { note = (await window.bean.listNotes()).find((n) => n.slug === p.noteSlug); }
+        catch (err) {
+          addStatus(`Couldn't open the note for "${p.label}": ${stripIpcPrefix(err)}`, "error");
+          return;
+        }
+      }
       if (isLiveAgent(modeRef.current) && !p.here) switchMode("bean");
       // Refused, not queued: a queued turn would read whichever note is linked when it drains.
       const beanBusy = (): boolean => {
@@ -2499,11 +2508,11 @@ export function ChatSession({
     const { projectPath, model, effort, cli } = choice;
     const { skillName } = item.proposal;
     if (skillName && model) {
-      void window.bean.setModelMemory(skillName, model);
+      window.bean.setModelMemory(skillName, model).catch((err: unknown) => console.error("couldn't remember the model:", err));
       setLastUsedModels((prev) => ({ ...prev, [skillName]: model }));
     }
     if (skillName && effort) {
-      void window.bean.setModelMemory(`effort:${skillName}`, effort);
+      window.bean.setModelMemory(`effort:${skillName}`, effort).catch((err: unknown) => console.error("couldn't remember the effort:", err));
       setLastUsedEfforts((prev) => ({ ...prev, [skillName]: effort }));
     }
     // The card shows (and a restore keeps) what the run committed to. itemsRef too: the
@@ -2605,7 +2614,7 @@ export function ChatSession({
       // Keep the linked chip current after an in-place update (v3 → v4) — only when this chat was
       // already linked to that note: saving never links Home or an unlinked task chat (#1428).
       if (!asNew && edited.slug !== undefined && linkedNoteRef.current?.slug === edited.slug) {
-        const fresh = (await window.bean.listNotes()).find((n) => n.slug === slug);
+        const fresh = (await window.bean.listNotes().catch(() => [])).find((n) => n.slug === slug); // saved either way
         if (fresh) setLinkedNote({ slug: fresh.slug, title: fresh.title, version: fresh.version, body: fresh.body });
       }
       setItems((prev) => [

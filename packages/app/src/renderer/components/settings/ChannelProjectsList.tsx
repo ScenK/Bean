@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
+import { useCoreRead } from "../../shared/core-read.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 import type { Project } from "@bean/core";
 import type { ChannelScopeView } from "@bean/host";
 
@@ -10,22 +12,25 @@ import type { ChannelScopeView } from "@bean/host";
 const keyOf = (s: ChannelScopeView): string => `${s.surface}:${s.scopeId}`;
 
 export function ChannelProjectsList() {
-  const [scopes, setScopes] = useState<ChannelScopeView[] | undefined>(undefined);
-  const [projects, setProjects] = useState<Project[]>([]);
+  // Both lists required (#1533): a failed read says so with Retry instead of "No channels yet" or
+  // "No projects registered yet"; read again on every reattach.
+  const read = useCoreRead("channelProjectsList", async (): Promise<{ scopes: ChannelScopeView[]; projects: Project[] }> => {
+    const [scopes, projects] = await Promise.all([window.bean.channelProjectsList(), window.bean.listProjects()]);
+    return { scopes, projects };
+  });
+  /** A save's answer, newer than the read until the next one lands. */
+  const [saved, setSaved] = useState<{ from: unknown; scopes: ChannelScopeView[] } | undefined>(undefined);
   const [error, setError] = useState<{ key: string; text: string } | undefined>(undefined);
   // One save at a time: each sends a scope's whole list, so overlapping saves built from the same
   // stale row would land out of order and could re-grant a project just unticked.
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    void Promise.all([
-      window.bean.channelProjectsList().catch(() => []),
-      window.bean.listProjects().catch(() => []),
-    ]).then(([s, p]) => { setScopes(s); setProjects(p); });
-  }, []);
-
-  if (!scopes) return null;
+  if (read.state === "loading") return null;
+  if (read.state === "error") return <ReadFailed message={read.message} retry={read.retry} />;
+  if (read.state === "unsupported") return <div class="bean-dest-empty">{read.message}</div>;
+  const { projects } = read.value;
+  const scopes = saved?.from === read.value ? saved.scopes : read.value.scopes;
   if (!scopes.length) {
     return <div class="bean-dest-empty">No channels yet. Mention Bean in a Discord channel or Teams chat once and it shows up here.</div>;
   }
@@ -37,7 +42,7 @@ export function ChannelProjectsList() {
     setBusy(true);
     const next = on ? [...s.projectPaths, path] : s.projectPaths.filter((p) => p !== path);
     try {
-      setScopes(await window.bean.channelProjectsSet(s.surface, s.scopeId, next));
+      setSaved({ from: read.value, scopes: await window.bean.channelProjectsSet(s.surface, s.scopeId, next) });
       setError(undefined);
     } catch (err) {
       setError({ key: keyOf(s), text: err instanceof Error ? err.message : String(err) });

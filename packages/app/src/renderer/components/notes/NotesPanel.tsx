@@ -7,7 +7,11 @@ import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import type { Note, Project } from "@bean/core";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
-import { useCoreStatus } from "../../shared/core-status.js";
+import { coreOffline, coreStatusNow, useCoreStatus } from "../../shared/core-status.js";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 
 type Mode = "view" | "edit" | "add";
 
@@ -61,18 +65,27 @@ export function NotesPanel() {
   // Bumped whenever the editor switches drafts, so an image upload that finishes after the
   // user moved on can't splice its ref into a different note at stale offsets.
   const draftGen = useRef(0);
-  const remote = useCoreStatus().kind === "remote";
+  // #1533: the #1529 notice only when the core doesn't run notes; while it's away the list and any open
+  // editor stay up with writes disabled, and the list is read again on reattach.
+  const support = useCapabilities().support("listNotes");
+  const away = coreAwayText(useCoreStatus());
+  /** The list read: undefined until the first answer, then the last failure's message (or ""). */
+  const [loadError, setLoadError] = useState<string | undefined>(undefined);
 
   const refresh = async (): Promise<Note[]> => {
     const [nextNotes, nextProjects] = await Promise.all([
       window.bean.listNotes({ includeArchived: true }),
       window.bean.listProjects().catch(() => []), // a broken registry still lists notes
     ]);
+    setLoadError("");
     setNotes(nextNotes);
     setProjects(nextProjects);
     setSelectedSlug((prev) => (prev && nextNotes.some((n) => n.slug === prev) ? prev : undefined));
     return nextNotes;
   };
+
+  /** A list read whose failure is said with Retry, never shown as "No notes yet". */
+  const load = (): void => { refresh().catch((err: unknown) => setLoadError(stripIpcPrefix(err) || "Couldn't load notes.")); };
 
   // A write to a note archived or deleted elsewhere (a bot, another window) fails in core;
   // re-sync the list and say what happened instead of showing the raw IPC error.
@@ -89,11 +102,13 @@ export function NotesPanel() {
   useEffect(() => {
     // A chat (Continue in chat), bot or sprout can update a note while the window sits open;
     // catch up on focus. Drafts live in their own state, so an open editor is untouched.
-    const onFocus = (): void => { refresh().catch(() => {}); };
+    const onFocus = (): void => { if (!coreOffline(coreStatusNow())) load(); };
     onFocus();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
+
+  useOnAttached(() => load());
 
   const selected = notes.find((n) => n.slug === selectedSlug);
   const projectName = (path?: string): string | undefined =>
@@ -433,7 +448,7 @@ export function NotesPanel() {
   );
 
   // `listNotes` isn't a remote op: an empty list would read as "your notes are gone".
-  if (remote) return <PanelEmptyState message="Notes stay on the core's machine — open them there." />;
+  if (support === "no") return <PanelEmptyState message="Notes stay on the core's machine — open them there." />;
 
   return (
     <div class={listFolded ? "bean-skills bean-skills--folded" : "bean-skills"}>
@@ -449,7 +464,11 @@ export function NotesPanel() {
           />
         </div>
         <div class="bean-skills-list-label">All notes · {notes.filter((n) => !n.archivedAt).length}</div>
-        {notes.length === 0 ? (
+        {away ? <div class="bean-skills-description" role="status">{away}</div> : null}
+        {loadError ? <ReadFailed message={loadError} retry={load} /> : null}
+        {notes.length === 0 && loadError !== "" ? (
+          loadError ? null : <div class="bean-panel-empty">Loading notes…</div>
+        ) : notes.length === 0 ? (
           <div class="bean-panel-empty">No notes yet — save a talk from chat, or add one below.</div>
         ) : filtered.length === 0 ? (
           <div class="bean-panel-empty">No notes match "{query}".</div>
@@ -481,10 +500,10 @@ export function NotesPanel() {
           })
         )}
         <span class="bean-skills-spacer" />
-        <button type="button" class="bean-btn" onClick={startAdd}>+ New note</button>
+        <button type="button" class="bean-btn" disabled={!!away} onClick={startAdd}>+ New note</button>
         <div class="bean-skills-path">Stored in ~/.bean/bean.db — searchable, yours to edit</div>
       </div>
-      <div class="bean-skills-detail">
+      <fieldset class="bean-skills-detail bean-notes-detail" disabled={!!away}>
         {mode === "add" ? editor : null}
         {/* No `selected` check: a note deleted elsewhere mid-edit keeps the draft (Save makes a new note). */}
         {mode === "edit" ? editor : null}
@@ -628,7 +647,7 @@ export function NotesPanel() {
         {mode === "view" && !selected ? (
           <PanelEmptyState message="Select a note to view it, or add a new one." />
         ) : null}
-      </div>
+      </fieldset>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ImageAttachment } from "@bean/core";
+import { useOnAttached } from "./core-read.js";
 
 // Renderer side of note images (core note-images.ts): a note body references a stored image as
 // `![alt](bean-image:<uuid>)`. Before rendering, each ref is swapped for the data: URL main
@@ -48,10 +49,15 @@ export async function labelNoteImages(
 const cache = new Map<string, Promise<string | undefined>>();
 // ponytail: unbounded per-window cache of data URLs; rows are immutable so it never goes stale —
 // add LRU eviction if people browse hundreds of image-heavy notes in one window.
-const lookupCached = (id: string): Promise<string | undefined> => {
+/** Only a resolved URL stays cached (#1533): a failed or empty lookup (offline, a refusing core) is
+ * evicted so the next render after a reconnect asks again. */
+export const lookupCached = (id: string): Promise<string | undefined> => {
   let p = cache.get(id);
   if (!p) {
-    p = window.bean.noteImage(id).catch(() => undefined);
+    p = window.bean.noteImage(id).then((url) => {
+      if (typeof url !== "string") cache.delete(id);
+      return url;
+    }, () => { cache.delete(id); return undefined; });
     cache.set(id, p);
   }
   return p;
@@ -60,12 +66,14 @@ const lookupCached = (id: string): Promise<string | undefined> => {
 /** `body` with its bean-image refs resolved; the raw body until resolution finishes. */
 export function useResolvedNoteBody(body: string): string {
   const [resolved, setResolved] = useState(body);
+  const [attach, setAttach] = useState(0);
+  useOnAttached(() => setAttach((n) => n + 1)); // a lookup that failed while away is asked again
   useEffect(() => {
     let live = true;
     setResolved(body);
     if (body.includes(NEEDLE)) void resolveNoteImages(body, lookupCached).then((b) => { if (live) setResolved(b); });
     return () => { live = false; };
-  }, [body]);
+  }, [body, attach]);
   return resolved;
 }
 

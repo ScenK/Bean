@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { h, render, type ComponentType } from "preact";
+import { act } from "preact/test-utils";
+
+// #1533: Persona, Settings and note images never hang, fake an empty answer or overwrite the core when
+// a read fails, the core is unknown yet, or it doesn't run an op. Generic, offline fixtures only.
+
+const flush = async (): Promise<void> => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+const ipcError = (m: string): Error => new Error(`Error invoking remote method 'x': Error: ${m}`);
+const button = (root: HTMLElement, text: string): HTMLButtonElement | undefined =>
+  [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
+
+/** `window.bean` from a table of answers: a function is called, anything else is resolved. */
+const stub = (answers: Record<string, unknown>): Record<string, unknown> => {
+  (window as unknown as { bean: unknown }).bean = new Proxy({}, {
+    get: (_t, key: string) => {
+      const a = answers[key];
+      if (typeof a === "function") return a;
+      if (key.startsWith("on")) return () => () => {};
+      return async () => a;
+    },
+  });
+  return answers;
+};
+const mount = async (C: ComponentType): Promise<HTMLElement> => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  act(() => render(h(C, null), root));
+  await flush();
+  return root;
+};
+beforeEach(() => { vi.resetModules(); });
+afterEach(() => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; });
+
+const local = { coreStatus: { kind: "local" }, handshake: { contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] }, getAppInfo: { version: "1.0.0" } };
+const persona = { name: "Pip", tags: ["Warm"] };
+
+describe("PersonaPanel", () => {
+  it("shows the persona when the memory read fails, with the reason and Retry", async () => {
+    let fail = true;
+    stub({ ...local, getPersona: persona, listMemories: async () => { if (fail) throw ipcError("db locked"); return []; } });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    expect(root.querySelector(".bean-persona-name")!.textContent).toBe("Pip");
+    expect(root.querySelector(".bean-read-failed")!.textContent).toContain("db locked");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-read-failed")).toBeNull();
+    expect(root.querySelector(".bean-memory-search")).not.toBeNull();
+  });
+
+  it("a cold start (status not in yet) shows neither the local-only controls nor the read-only notice", async () => {
+    stub({ ...local, coreStatus: () => new Promise(() => {}), getPersona: persona, listMemories: [] });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    expect(root.querySelector(".bean-persona-name")!.textContent).toBe("Pip");
+    expect(button(root, "Edit")).toBeUndefined();
+    expect(root.querySelector(".bean-memory-search")).toBeNull();
+    expect(root.textContent).not.toContain("core's machine");
+  });
+
+  it("a remote core without the memory ops keeps #1529's read-only notice", async () => {
+    stub({ ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" }, getPersona: persona });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    expect(root.textContent).toContain("The persona and memories can be edited only on the core's machine.");
+    expect(root.querySelector(".bean-memory-search")).toBeNull();
+  });
+});
+
+describe("SettingsWindow", () => {
+  const config = {
+    openaiApiKey: "", apiKeySet: true, model: "m1", terminalApp: "", editorApp: "", delegateCli: "claude", systemControls: false,
+    webSearch: false, autoMemory: true, disabledClis: [], gitName: "", gitEmail: "", proactivity: "medium",
+    paths: { config: "/c", skills: "/s", projects: "/p", persona: "/q" },
+  };
+  const base = { ...local, getTheme: "hearth", detectedClis: [], routinesSinkRecipients: {}, destinationsList: [], channelProjectsList: [], listProjects: [], chatopsStatus: { discord: { running: false, enabled: false }, teams: { running: false, enabled: false } } };
+
+  it("Save sends only the fields edited here", async () => {
+    const saveConfig = vi.fn(async () => {});
+    stub({ ...base, getConfig: config, saveConfig });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    const model = root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!;
+    act(() => { model.value = "m2"; model.dispatchEvent(new Event("input")); });
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(saveConfig).toHaveBeenCalledWith({ model: "m2" });
+  });
+
+  it("a failed config read says which core with Retry, never an endless Loading", async () => {
+    let fail = true;
+    stub({ ...base, coreStatus: { kind: "remote", host: "me@box", state: "attached" }, getConfig: async () => { if (fail) throw ipcError("timed out"); return config; } });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    expect(root.querySelector(".bean-read-failed")!.textContent).toContain("Couldn't reach me@box: timed out");
+    fail = false;
+    await act(async () => { button(root, "Retry")!.click(); });
+    await flush();
+    expect(root.querySelector(".bean-read-failed")).toBeNull();
+    expect(button(root, "Save")!.disabled).toBe(false);
+  });
+
+  it("bot Start is disabled with the reason on a core that doesn't run it; status unknown until read", async () => {
+    stub({
+      ...base, coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      handshake: { ...local.handshake, core: "0.9.0", ops: ["getConfig"] }, getConfig: config,
+      chatopsStatus: async () => { throw ipcError("chatopsStatus is not allowed over a remote attach."); },
+    });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    const labels = [...root.querySelectorAll(".bean-chatops-label")].map((l) => l.textContent);
+    expect(labels).toContain("Discord — unknown");
+    const start = button(root, "Start")!;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe("This core is too old for that — update it in About.");
+  });
+});
+
+describe("note image lookups", () => {
+  it("a failed lookup isn't cached: the next ask (after a reconnect) gets the image", async () => {
+    let fail = true;
+    const noteImage = vi.fn(async () => { if (fail) throw ipcError("offline"); return "data:image/png;base64,AAAA"; });
+    stub({ noteImage });
+    const { lookupCached } = await import("../src/renderer/shared/note-images.js");
+    expect(await lookupCached("a")).toBeUndefined();
+    fail = false;
+    expect(await lookupCached("a")).toBe("data:image/png;base64,AAAA");
+    expect(await lookupCached("a")).toBe("data:image/png;base64,AAAA");
+    expect(noteImage).toHaveBeenCalledTimes(2); // the resolved URL is cached
+  });
+});

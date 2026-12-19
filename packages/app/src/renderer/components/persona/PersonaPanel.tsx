@@ -4,7 +4,10 @@ import type { DreamDigest, Memory, Project } from "@bean/core";
 import { memorySections, OWNER_CATEGORY, OWNER_PIN_LIMIT } from "@bean/core/memory";
 import { projectsByName } from "@bean/core/project-select";
 import type { MemoryBatch } from "@bean/host";
+import { useCapabilities } from "../../shared/capabilities.js";
+import { coreAwayText, useCoreRead } from "../../shared/core-read.js";
 import { coreOffline, coreStatusNow, useCoreStatus } from "../../shared/core-status.js";
+import { ReadFailed } from "../../shared/ReadFailed.js";
 
 const ago = (iso: string): string => {
   const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -18,57 +21,76 @@ const SAMPLE_VOICE = "“Done — left two notes on the retry loop. Want me to o
 
 type Mode = "view" | "edit";
 
+interface MemoryView { mem: Memory[]; projs: Project[]; batch?: MemoryBatch; dream?: DreamDigest; owners: string[] }
+
+/** The memory reads (#1533): only `listMemories` is required — a failed optional read shows less, never
+ * holds the panel on "Loading". */
+const loadMemory = async (): Promise<MemoryView> => {
+  const [mem, projs, batch, dream, owners] = await Promise.all([
+    window.bean.listMemories(),
+    window.bean.listProjects().catch(() => [] as Project[]), // a broken registry still shows the rest
+    window.bean.getMemoryBatch().catch(() => undefined),
+    window.bean.getLastDream().catch(() => undefined),
+    window.bean.memoryOwnerIds().catch(() => undefined),
+  ]);
+  return { mem, projs, batch, dream, owners: owners ?? [] };
+};
+
 export function PersonaPanel() {
-  const [persona, setPersona] = useState<Persona | undefined>(undefined);
   const [mode, setMode] = useState<Mode>("view");
   const [draftName, setDraftName] = useState("");
   const [draftTags, setDraftTags] = useState<PersonaTag[]>([]);
   const [saveError, setSaveError] = useState<string | undefined>(undefined);
   const [memories, setMemories] = useState<Memory[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [ownerIds, setOwnerIds] = useState<string[]>([]);
   const [catDraft, setCatDraft] = useState<{ id: string; value: string } | undefined>(undefined);
   const [memError, setMemError] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState("");
-  const [batch, setBatch] = useState<MemoryBatch | undefined>(undefined);
-  const [dream, setDream] = useState<DreamDigest | undefined>(undefined);
   const [dreamDetails, setDreamDetails] = useState<{ before: string[]; after?: string }[] | undefined>(undefined);
   const [dreamNote, setDreamNote] = useState<string | undefined>(undefined);
   const justRef = useRef<HTMLDivElement>(null);
   const addedIds = useRef(new Set<string>());
+  /** Rows added here whose append hasn't answered yet: a refresh mustn't drop them. */
+  const pendingAdds = useRef(new Map<string, Memory>());
 
-  const core = useCoreStatus();
-  const remote = core.kind === "remote";
-  const offline = coreOffline(core);
+  const caps = useCapabilities();
+  const away = coreAwayText(useCoreStatus());
+  // #1529's notice only when the core doesn't run the edits; "unknown" (cold start) shows neither it
+  // nor the local-only controls, and a core that's away keeps what's open with writes disabled.
+  const editSupport = caps.support("savePersona");
+  const memSupport = caps.support("listMemories");
+  const readOnly = editSupport === "no";
+  const canEdit = editSupport === "yes" && !away;
+  const canWriteMem = memSupport === "yes" && !away;
 
+  const personaRead = useCoreRead("getPersona", () => window.bean.getPersona());
+  const memRead = useCoreRead("listMemories", loadMemory);
+  const persona = personaRead.state === "ready" ? personaRead.value : undefined;
+  const memView = memRead.state === "ready" ? memRead.value : undefined;
+  const projects = memView?.projs ?? [];
+  const ownerIds = memView?.owners ?? [];
+  const batch = memView?.batch;
+  const dream = memView?.dream;
+  useEffect(() => {
+    if (!memView) return;
+    const pending = [...pendingAdds.current.values()].filter((m) => !memView.mem.some((x) => x.id === m.id));
+    setMemories([...memView.mem, ...pending]);
+  }, [memView]);
   const refresh = async (): Promise<void> => {
-    // A remote core serves only `getPersona` (REMOTE_OPS) — the memory reads would reject the whole load.
-    if (coreStatusNow().kind === "remote") { setPersona(await window.bean.getPersona()); return; }
-    const [p, mem, projs, b, d, owners] = await Promise.all([
-      window.bean.getPersona(),
-      window.bean.listMemories(),
-      window.bean.listProjects().catch(() => []), // a broken registry still shows the persona
-      window.bean.getMemoryBatch(),
-      window.bean.getLastDream(),
-      window.bean.memoryOwnerIds(),
-    ]);
-    setOwnerIds(owners);
-    setDream(d);
-    setPersona(p);
-    setMemories(mem);
-    setProjects(projs);
-    setBatch(b);
+    if (coreOffline(coreStatusNow())) return; // the reattach reads again
+    personaRead.reload();
+    if (memSupport !== "no") memRead.reload();
   };
 
   // Automatic memory saves silently (#1214) — this is its receipt: refetch on focus so a
   // batch that landed while it was open shows up, then bring "Just remembered" into view.
-  // Re-read when the core status lands or a remote core (re)attaches: a read before that fails.
+  // useCoreRead reads again on every reattach.
+  const reloads = useRef(refresh);
+  reloads.current = refresh;
   useEffect(() => {
-    const load = (): void => { refresh().catch(() => {}); };
-    if (!offline) load();
+    const load = (): void => { void reloads.current(); };
     window.addEventListener("focus", load);
     return () => window.removeEventListener("focus", load);
-  }, [remote, offline]);
+  }, []);
   useEffect(() => { if (batch) justRef.current?.scrollIntoView({ block: "nearest" }); }, [batch?.at]);
 
   const startEdit = (): void => {
@@ -134,9 +156,10 @@ export function PersonaPanel() {
   const addMemory = (projectPath?: string): void => {
     const entry: Memory = { id: crypto.randomUUID(), text: "", projectPath, createdAt: new Date().toISOString() };
     addedIds.current.add(entry.id);
+    pendingAdds.current.set(entry.id, entry);
     setMemories((prev) => [...prev, entry]);
     setQuery(""); // the new row is empty — a live filter would hide it
-    void run(() => window.bean.appendMemories([entry]));
+    void run(() => window.bean.appendMemories([entry])).finally(() => pendingAdds.current.delete(entry.id));
   };
   const undoBatch = (): void => {
     void run(async () => { await window.bean.undoMemoryBatch(); await refresh(); });
@@ -230,8 +253,9 @@ export function PersonaPanel() {
   const hasYou = ownerGroups.some((g) => g.category === OWNER_CATEGORY);
 
   if (!persona) {
+    if (personaRead.state === "error") return <div class="bean-persona"><ReadFailed message={personaRead.message} retry={personaRead.retry} /></div>;
     return (
-      <div class="bean-panel-empty">Loading persona…</div>
+      <div class="bean-panel-empty">{personaRead.state === "unsupported" ? personaRead.message : away ?? "Loading persona…"}</div>
     );
   }
 
@@ -272,22 +296,28 @@ export function PersonaPanel() {
       ) : null}
 
       {saveError ? <div class="bean-persona-error">Save failed: {saveError}</div> : null}
+      {away ? <div class="bean-memory-empty" role="status">{away}</div> : null}
 
-      {remote ? (
+      {readOnly ? (
         <div class="bean-memory-empty">The persona and memories can be edited only on the core's machine.</div>
-      ) : (
-        <>
+      ) : editSupport === "unknown" && mode === "view" ? null : (
         <div class="bean-card-actions">
           {mode === "view" ? (
-            <button type="button" class="bean-btn" onClick={startEdit}>Edit</button>
+            <button type="button" class="bean-btn" disabled={!canEdit} onClick={startEdit}>Edit</button>
           ) : (
             <>
-              <button type="button" class="bean-btn" onClick={() => void save()}>Save</button>
+              <button type="button" class="bean-btn" disabled={!canEdit} onClick={() => void save()}>Save</button>
               <button type="button" class="bean-btn bean-btn--ghost" onClick={cancelEdit}>Cancel</button>
             </>
           )}
         </div>
+      )}
 
+      {memSupport !== "yes" ? null // "unknown" is a cold start: no local-only controls until the core says
+        : memRead.state === "error" && !memView ? <ReadFailed message={memRead.message} retry={memRead.retry} />
+        : !memView ? <div class="bean-memory-empty">Loading memories…</div>
+        : (
+        <fieldset class="bean-memory-fieldset" disabled={!canWriteMem}>
         <div class="bean-persona-label">MEMORY</div>
         {memError ? <div class="bean-persona-error">Save failed: {memError}</div> : null}
         <input
@@ -387,7 +417,7 @@ export function PersonaPanel() {
             {sections.projects.filter((m) => m.projectPath === p.path).map((m) => row(m))}
           </div>
         ))}
-        </>
+        </fieldset>
       )}
     </div>
   );

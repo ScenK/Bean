@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ChatSession, commandList, type ChatPrompt, type ChatSessionApi, type ChatTasks, type SpinOff } from "./ChatSession.js";
 import type { ChatQuote } from "../../shared/chat-types.js";
 import type { TaskContext } from "@bean/core";
-import { ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY } from "./ChatSidebar.js";
+import { ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY, type ThreadsProblem } from "./ChatSidebar.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { ListFoldToggle } from "../../shared/ListFold.js";
@@ -13,7 +13,7 @@ import type { ChatDrop } from "../../../channels.js";
 import type { SyncedChatListing } from "@bean/host";
 import type { ChatCloseRequest, CoreStatus } from "../../../channels.js";
 import { otherMachineText, useCoreStatus } from "../../shared/core-status.js";
-import { coreTooOld } from "../../shared/remote-refusal.js";
+import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { FindBar } from "./FindBar.js";
@@ -135,6 +135,7 @@ export function ChatWindow() {
   // History sidebar: the list loads on mount and the active row follows each save ack. `busy` is the
   // shown chat's switch-away save.
   const [threads, setThreads] = useState<DesktopChatListing[]>([]);
+  const [threadsProblem, setThreadsProblem] = useState<ThreadsProblem | undefined>({ kind: "loading" });
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [homeActive, setHomeActive] = useState(false);
   // Home posts waiting (#961): the avatar's Home bubble, from the job feed every window gets.
@@ -260,7 +261,12 @@ export function ChatWindow() {
   };
   const refreshSynced = (): void => { window.bean.syncedChatList().then((c) => takeSynced(c ?? []), () => {}); };
   const pullLists = (): void => {
-    window.bean.chatThreadList().then((t) => setThreads(t ?? []), () => {});
+    window.bean.chatThreadList().then((t) => { setThreads(t ?? []); setThreadsProblem(undefined); }, (err: unknown) => {
+      // The last list stays; a never-loaded one says why instead of "No saved chats yet." (#1533).
+      setThreadsProblem(isRemoteUnsupported(err)
+        ? { kind: "unsupported", message: unsupportedCopy({ coreBehind: coreTooOld(err) }) }
+        : { kind: "error", message: stripIpcPrefix(err), retry: pullLists });
+    });
     refreshSynced();
     window.bean.chatopsStatus().then((st) => {
       setBotsRefused(false);
@@ -648,6 +654,7 @@ export function ChatWindow() {
       {sidebarOpen ? (
         <ChatSidebar
           threads={threads}
+          threadsProblem={threadsProblem}
           synced={synced}
           activeId={syncedListing ? syncedShown : activeId}
           homeActive={homeActive && !syncedListing}

@@ -31,3 +31,9 @@ local core is assumed to have them until its handshake answers.
   caught; a control for an op the core doesn't run is hidden (`support(op) === "no"`, or `=== "yes"`
   where a wrong offer costs more, e.g. Retry last step). `remote-core.e2e.ts`'s `fakeSsh` refuses ops it
   doesn't run and `mode: "old"` omits `Handshake.ops` — add a new op's new-core and old-core case there.
+- **Shell panels (#1533):** gate writes and read-only notices on `support(op)` (never `core.kind === "remote"`):
+  `"no"` → the notice, `"unknown"` (cold start) → neither notice nor local-only controls, away
+  (`coreAwayText`) → open editors stay mounted with writes disabled. Failed reads render `shared/ReadFailed`
+  (reason + Retry). Settings re-reads its config on reattach only while the form is clean and Save sends only
+  fields changed since the core's answer. Outside components use `supportNow(op)`. Never cache a failed lookup
+  (`note-images.ts` keeps resolved URLs only).

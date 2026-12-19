@@ -2,6 +2,7 @@ import { createOrb } from "./orb.js";
 import { createTaskBubbles, liveBadgeAgent } from "./task-bubbles.js";
 import { h, render } from "preact";
 import { AgentAvatar } from "./shared/AgentAvatar.js";
+import { supportNow } from "./shared/capabilities.js";
 import { isNoCore, type AvatarMode, type ComponentKind, type CoreStatus, type DroppedImage } from "../channels.js";
 import { PDF_MIME, imageFileGuard, pdfFileGuard, readImageFile } from "./shared/chat-types.js";
 import { createDragPreparationGate } from "../drag-preparation.js";
@@ -338,11 +339,14 @@ if (el && orbSlot && hint && bloom && bubbles) {
         ${tileInner(ICONS[a.kind] ?? "", a.name, a.desc, color(i))}
       </button>`;
     }).join("") + "</div></div>";
-    // Notes tile badge: total saved note count. Patched in async after the menu paints.
-    void window.bean.listNotes().then((notes) => {
-      const tile = menu.querySelector('.bean-petal--menu[data-kind="notes"]');
-      if (notes.length > 0 && tile) tile.insertAdjacentHTML("beforeend", `<span class="bean-petal-badge bean-petal-badge--end">${notes.length}</span>`);
-    }, () => {}); // no remote listNotes op: no badge
+    // Notes tile badge: total saved note count. Patched in async after the menu paints. Only where the
+    // core runs listNotes (#1533): not yet known, or a remote core without it, shows no badge.
+    if (supportNow("listNotes") === "yes") {
+      window.bean.listNotes().then((notes) => {
+        const tile = menu.querySelector('.bean-petal--menu[data-kind="notes"]');
+        if (notes.length > 0 && tile) tile.insertAdjacentHTML("beforeend", `<span class="bean-petal-badge bean-petal-badge--end">${notes.length}</span>`);
+      }, () => {});
+    }
     // Sprouts tile badge: every sprout but archived ones — on-demand sprouts are off yet still in
     // use. Archived is the core's call (core time), as in the Sprouts panel. States carry run
     // history and can fail (a remote frame cap): then count archived ones too rather than nothing.
@@ -351,7 +355,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
       const live = routines.filter((r) => !states?.[r.name]?.ended?.archived).length;
       const tile = menu.querySelector('.bean-petal--menu[data-kind="routines"]');
       if (live > 0 && tile) tile.insertAdjacentHTML("beforeend", `<span class="bean-petal-badge bean-petal-badge--end">${live}</span>`);
-    });
+    }, () => {}); // offline or refused: no badge
   };
 
   menu?.addEventListener("click", (e) => {

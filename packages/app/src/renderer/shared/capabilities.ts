@@ -66,6 +66,21 @@ export interface Capabilities {
   host: string | undefined;
 }
 
+/** `support(op)` for `core` from the last handshake — shared by the hook and `supportNow`. */
+function supportFor(core: CoreStatus, op: string): Support {
+  if (!coreStatusKnown()) return "unknown";
+  if (core.kind === "none") return "no";
+  if (!handshake) return "unknown";
+  if (core.kind !== "remote") return "yes"; // the local core runs every core channel
+  return coreSupportsOp(handshake, op, SHELL_OPS) ? "yes" : "no";
+}
+
+/** `support(op)` outside a component (the avatar's plain-DOM menu): what's known right now. */
+export function supportNow(op: string): Support {
+  listen();
+  return supportFor(coreStatusNow(), op);
+}
+
 export function useCapabilities(): Capabilities {
   const core = useCoreStatus();
   const [, rerender] = useState(0);
@@ -75,17 +90,10 @@ export function useCapabilities(): Capabilities {
     return () => { subs.delete(fn); };
   }, []);
   useEffect(listen, []);
-  const known = coreStatusKnown();
   const remote = core.kind === "remote";
   return {
     has: (c) => !remote && (handshake ? handshake.capabilities.includes(c) : core.kind === "local"),
-    support: (op) => {
-      if (!known) return "unknown";
-      if (core.kind === "none") return "no";
-      if (!handshake) return "unknown";
-      if (!remote) return "yes"; // the local core runs every core channel
-      return coreSupportsOp(handshake, op, SHELL_OPS) ? "yes" : "no";
-    },
+    support: (op) => supportFor(core, op),
     coreBehind: remote && handshake !== undefined && shellVersion !== undefined && compareVersions(handshake.core, shellVersion) < 0,
     platform: handshake?.platform,
     tz: handshake?.tz,
