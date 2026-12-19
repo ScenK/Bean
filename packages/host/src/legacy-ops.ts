@@ -26,6 +26,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   // Sprouts authoring, watches and the builder (#1535).
   "routinesSave", "routinesDelete", "routinesCheckNow", "routinesPreviewWatch", "routinesEnableWatch", "routinesSinkRecipients",
   "routinesDraftBrief", "routinesBuild", "routinesCancelBuild", "routinesDismissBuild",
+  // Dated sprout pause (#1565).
+  "routinesPause",
   // Skills, proposals and Settings destinations (#1537).
   "saveSkill", "deleteSkill", "skillProposalsList", "skillProposalsApprove", "skillProposalsReject", "skillProposalsUndo",
   "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",

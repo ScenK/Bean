@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { extendText, extendUntilProblem, setSproutEnabled, setSproutEnabledTool } from "../src/sprout-switch.js";
+import { extendText, extendUntilProblem, parsePauseRequest, pauseText, resumeOnProblem, setSproutEnabled, setSproutEnabledTool, type SproutPauseRequest } from "../src/sprout-switch.js";
 import type { Routine } from "../src/routine-store.js";
 
 const now = new Date(2026, 11, 1, 12);
@@ -116,5 +116,65 @@ describe("schedule-pending sprouts (#1454)", () => {
     expect(on).toMatchObject({ outcome: "unscheduled" });
     expect(on.text).toMatch(/no schedule yet/);
     expect(s.saved).toEqual([]);
+  });
+});
+
+describe("pausing a sprout until a day or skipping its next run (#1565)", () => {
+  it("resumeOn is refused today, in the past, more than a year out or malformed", () => {
+    expect(resumeOnProblem("2026-12-02", now)).toBeUndefined();
+    expect(resumeOnProblem("2027-12-01", now)).toBeUndefined();
+    for (const bad of [null, "", 20261212, "Monday", "2026-02-30", "2026-12-12T00:00:00Z"]) expect(resumeOnProblem(bad, now)).toMatch(/resume day must be a day as YYYY-MM-DD/);
+    expect(resumeOnProblem("2026-12-01", now)).toMatch(/after today/);
+    expect(resumeOnProblem("2026-11-30", now)).toMatch(/after today/);
+    expect(resumeOnProblem("2027-12-02", now)).toMatch(/at most a year/);
+  });
+
+  it("a request is exactly one of resumeOn, skipNext: true or resume: true", () => {
+    expect(parsePauseRequest({ resumeOn: "2026-12-22" })).toEqual({ resumeOn: "2026-12-22" });
+    expect(parsePauseRequest({ skipNext: true, resume: undefined })).toEqual({ skipNext: true });
+    expect(parsePauseRequest({ resume: true })).toEqual({ resume: true });
+    for (const bad of [null, "x", {}, { skipNext: false }, { resume: "yes" }, { resumeOn: 1 }, { resumeOn: "2026-12-22", skipNext: true }]) {
+      expect(parsePauseRequest(bad)).toBeUndefined();
+    }
+  });
+
+  it("the reply names the day or the skipped slot and that it picks up by itself", () => {
+    expect(pauseText("x", { status: "paused", name: "Morning brief", until: new Date(2026, 11, 22).toISOString() }))
+      .toBe('Paused "Morning brief" until Tuesday, Dec 22 — it picks up on schedule after that.');
+    expect(pauseText("x", { status: "paused", name: "m", until: new Date(2026, 11, 2, 8, 0, 0, 1).toISOString(), skipped: new Date(2026, 11, 2, 8).toISOString() }))
+      .toBe('Skipped "m"\'s next run (Wednesday, Dec 2, 8:00 AM) — it picks up on schedule after that.');
+    expect(pauseText("x", { status: "resumed", name: "m" })).toBe('Resumed "m" — its schedule restarts from now.');
+    expect(pauseText("w", { status: "refused", reason: "watch" })).toMatch(/can only be turned off/);
+    expect(pauseText("x", { status: "refused", reason: "invalid", detail: "the resume day must be after today" })).toBe('Couldn\'t pause "x": the resume day must be after today.');
+  });
+
+  it("the tool sends a named day or a skip to the host with enabled: false, and refuses everything else before it", async () => {
+    const s = store([sprout("brief")]);
+    const pause = vi.fn(async (name: string, req: SproutPauseRequest) => "resumeOn" in req
+      ? { status: "paused" as const, name, until: new Date(2026, 11, 22).toISOString() }
+      : { status: "refused" as const, reason: "unpaused" as const });
+    const tool = setSproutEnabledTool(s.list, { load: async () => s.list, save: s.save, pause }, () => now)!;
+    const props = (tool.spec.parameters as { properties: Record<string, unknown> }).properties;
+    expect(props).toHaveProperty("resumeOn");
+    expect(props).toHaveProperty("skipNext");
+    expect(await tool.run({ name: "brief", enabled: false, resumeOn: "2026-12-22" })).toMatch(/^Paused "brief" until Tuesday, Dec 22/);
+    expect(pause).toHaveBeenLastCalledWith("brief", { resumeOn: "2026-12-22" });
+    await tool.run({ name: "brief", enabled: false, skipNext: true });
+    expect(pause).toHaveBeenLastCalledWith("brief", { skipNext: true });
+    expect(await tool.run({ name: "brief", enabled: true, resumeOn: "2026-12-22" })).toMatch(/^error: resumeOn and skipNext go with enabled: false/);
+    expect(await tool.run({ name: "brief", enabled: false, resumeOn: "2026-12-22", skipNext: true })).toMatch(/not both/);
+    for (const resumeOn of ["", "2026-12-01", "2028-01-01"]) expect(await tool.run({ name: "brief", enabled: false, resumeOn })).toMatch(/^error: /);
+    expect(pause).toHaveBeenCalledTimes(2);
+    // Resume: an on sprout asks the host to clear a pause; with none it's "already on".
+    expect(await tool.run({ name: "brief", enabled: true })).toBe('"brief" is already on.');
+    expect(pause).toHaveBeenLastCalledWith("brief", { resume: true });
+    const noHost = setSproutEnabledTool(s.list, { load: async () => s.list, save: s.save }, () => now)!;
+    expect(await noHost.run({ name: "brief", enabled: false, skipNext: true })).toMatch(/isn't reachable from here/);
+    // A resume the host couldn't answer says so instead of "already on".
+    for (const reason of ["standby", "unavailable", "failed"] as const) {
+      const down = setSproutEnabledTool(s.list, { load: async () => s.list, save: s.save, pause: async () => ({ status: "refused" as const, reason }) }, () => now)!;
+      expect(await down.run({ name: "brief", enabled: true })).not.toMatch(/already on/);
+    }
+    expect(s.saved).toEqual([]); // a dated pause never writes the definition
   });
 });

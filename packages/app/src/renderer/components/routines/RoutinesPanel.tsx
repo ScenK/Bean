@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, TodoItem, WatchWindow } from "@bean/core";
+import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, TodoItem, WatchWindow } from "@bean/core";
 import { parseCron } from "@bean/core/cron";
 import { watchWindowText } from "@bean/core/watch-window";
 import { isFolderProblem } from "@bean/core/usage-sections";
@@ -21,7 +21,7 @@ import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErr
 import { ARCHIVED, NEEDS_FIXING, derivedSectionLabel, folderName, isListedUnder, sproutSections, toggleListedUnder, uncheckedSections, type SproutRow } from "./sprout-sections.js";
 import { everyMinutes, failureCount, intervalText, needsReview, WATCH_MINUTES, watchRowSub, watchStatusLine, windowTooShortNote } from "./watch-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
-import { nextRunView, scheduleZone, UNKNOWN_TZ } from "./core-zone.js";
+import { nextRunView, pauseDayRange, pausedText, scheduleZone, UNKNOWN_TZ } from "./core-zone.js";
 
 const DOW_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const pad2 = (n: number): string => String(n).padStart(2, "0");
@@ -120,12 +120,13 @@ export const BUILD_INTERRUPTED = "Build interrupted (core restarted)";
 const NO_NOTIFY = (host: string | undefined): string =>
   `${host ?? "this core"} can't raise a desktop notification — uncheck it`;
 
-type DotKind = "running" | "failed" | "enabled" | "demand" | "off" | "review";
+type DotKind = "running" | "failed" | "enabled" | "paused" | "demand" | "off" | "review";
 
 // Enabled = green, running = glowing green, failed/missed = red, paused = grey — a paused watch
 // never reads as healthy. An on-demand sprout (schedule, auto off) is in use, not off: it shows its
 // run health like any other, and a hollow ring instead of green when idle (green = runs by itself).
-function dotKind(r: Routine, state: RoutineStateView | undefined): DotKind {
+// A dated pause (#1566) is half green: still on, but not running until its day.
+export function dotKind(r: Routine, state: RoutineStateView | undefined): DotKind {
   if (needsReview(r, state)) return "review";
   if (!r.enabled && (r.watch || state?.ended)) return "off";
   if (r.watch && failureCount(state) > 0) return "failed"; // matches the row's "check failing"
@@ -133,8 +134,14 @@ function dotKind(r: Routine, state: RoutineStateView | undefined): DotKind {
   const last = state?.history[0]?.status;
   // `missed` is a schedule's flag: an on-demand sprout keeps a stale one from before it went on demand.
   if ((r.enabled && state?.missed) || (last && last !== "ok")) return "failed"; // needs-attention reds too
+  if (r.enabled && state?.pausedUntil) return "paused";
   return r.enabled ? "enabled" : "demand";
 }
+
+// The refusals a panel click can meet; the rest say their code (the host's detail wins when it has one).
+const pauseRefusalText = (r: Extract<SproutPauseResult, { status: "refused" }>): string =>
+  r.detail ?? (r.reason === "standby" ? "another Bean process runs sprouts for this data directory"
+    : r.reason === "unpaused" ? "it isn't paused" : `refused (${r.reason})`);
 
 function statusText(state: RoutineStateView | undefined): string {
   if (!state) return "not run yet";
@@ -281,6 +288,8 @@ export function RoutinesPanel() {
     return to;
   };
   const [todosError, setTodosError] = useState("");
+  // Pause… → Pick a day… (#1566): which control's date picker is open, "row:<name>" or "head:<name>".
+  const [pickDayAt, setPickDayAt] = useState<string | undefined>(undefined);
 
   const endedKey = useRef("");
   /** Resolves with the builds it read; undefined when the read failed. */
@@ -571,6 +580,78 @@ export function RoutinesPanel() {
     await refresh();
   };
 
+  // A dated pause / skip / resume (#1566): a refusal shows like the toggle's error.
+  const pause = async (name: string, req: SproutPauseRequest): Promise<void> => {
+    setPickDayAt(undefined);
+    let failed: string | undefined;
+    try {
+      const r = await window.bean.routinesPause(name, req);
+      if (r.status === "refused") failed = pauseRefusalText(r);
+    } catch (e) {
+      failed = ipcErrorMessage(e) ?? "couldn't change it";
+    }
+    // Selecting a sprout resets its editor's error, so the error lands after the re-read.
+    if (failed) select(name);
+    await refresh();
+    if (failed) setError(`Couldn't ${"resume" in req ? "resume" : "pause"} it: ${failed}`);
+  };
+  // Only a scheduled sprout that's on has runs to pause; watch, on-demand and ended ones don't.
+  const canPause = (r: Routine): boolean =>
+    r.enabled && Boolean(r.cron) && !r.watch && !r.schedulePending && !states[r.name]?.ended && can("routinesPause");
+  const pauseMenu = (r: Routine, at: "row" | "head") => {
+    const key = `${at}:${r.name}`;
+    const range = pauseDayRange(new Date(), zone.timeZone);
+    return (
+      <span class="bean-routines-pause" onClick={(e) => e.stopPropagation()}>
+        <select
+          class="bean-routines-chip-select"
+          aria-label={`Pause ${r.name}`}
+          value=""
+          disabled={!canWrite("routinesPause")}
+          onChange={(e) => {
+            const v = (e.target as HTMLSelectElement).value;
+            (e.target as HTMLSelectElement).value = "";
+            if (v === "skip") void pause(r.name, { skipNext: true });
+            else if (v === "tomorrow") void pause(r.name, { resumeOn: range.min });
+            else if (v === "pick") setPickDayAt(key);
+          }}
+        >
+          <option value="" disabled>Pause…</option>
+          <option value="skip">Skip next run</option>
+          <option value="tomorrow">Until tomorrow</option>
+          <option value="pick">Pick a day…</option>
+        </select>
+        {pickDayAt === key ? (
+          <input
+            type="date"
+            class="bean-routines-chip-select"
+            aria-label={`Resume ${r.name} on`}
+            min={range.min}
+            max={range.max}
+            onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) void pause(r.name, { resumeOn: v }); }}
+          />
+        ) : null}
+      </span>
+    );
+  };
+  // "Paused until Mon, Dec 22 · Resume now" — the host only reports a pause still in force.
+  const pausedLine = (r: Routine) => {
+    const until = r.enabled ? states[r.name]?.pausedUntil : undefined;
+    if (!until) return null;
+    return (
+      <div class="bean-routines-row-sub bean-routines-paused">
+        {pausedText(until, new Date(), zone)}
+        {can("routinesPause") ? (
+          <>
+            {" · "}
+            <button type="button" class="bean-routines-todo-link" disabled={!canWrite("routinesPause")}
+              onClick={(e) => { e.stopPropagation(); void pause(r.name, { resume: true }); }}>Resume now</button>
+          </>
+        ) : null}
+      </div>
+    );
+  };
+
   // The detail header's toggle mirrors the list-row pill, but for an existing routine it must
   // persist right away too — otherwise the next poll's refresh() overwrites the local draft
   // with the still-disabled saved copy and the flip silently reverts.
@@ -777,6 +858,8 @@ export function RoutinesPanel() {
             <span key={`off${p.step}`} class="bean-routines-row-note"> · step {p.step} skill switched off</span>
           ))}
         </div>
+        {pausedLine(r)}
+        {canPause(r) ? pauseMenu(r, "row") : null}
         {also.length > 0 ? <div class="bean-routines-row-sub bean-routines-row-note">also: {also.join(", ")}</div> : null}
         {sectionKey === NEEDS_FIXING ? (
           <div class="bean-routines-fix">
@@ -1085,6 +1168,8 @@ export function RoutinesPanel() {
               <span class="bean-skills-toggle-knob" />
             </button>
             <span class="bean-skills-toggle-label">{draft.enabled ? "Runs automatically" : draft.watch ? "Paused" : "On demand — runs only when you start it"}</span>
+            {savedRoutine && !restoring ? pausedLine(savedRoutine) : null}
+            {savedRoutine && !restoring && canPause(savedRoutine) ? pauseMenu(savedRoutine, "head") : null}
             {draft.enabled && stepProblems ? (
               <span class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</span>
             ) : null}

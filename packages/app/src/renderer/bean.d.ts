@@ -2,7 +2,7 @@ import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
-  TaskAnchor, TaskContext,
+  TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
@@ -190,6 +190,7 @@ declare global {
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
       routinesRunNow(name: string): Promise<Admission>;
       routinesRetryLast(name: string, runId: string): Promise<Admission>;
+      routinesPause(name: string, opts: SproutPauseRequest): Promise<SproutPauseResult>;
       routineStop(name: string): Promise<void>;
       routinesCheckNow(name: string): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;

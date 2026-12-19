@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerRoutineTrigger, parentSproutExtend, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
+  answerRoutineTrigger, parentSproutExtend, parentSproutPause, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
 import type { Routine } from "../src/routine-store.js";
@@ -211,5 +211,71 @@ describe("extend (#1236)", () => {
     connected = false;
     await expect(extend("parcel", "2026-12-12", {})).resolves.toEqual({ status: "refused", reason: "unavailable" });
     expect(sent).toHaveLength(3);
+  });
+});
+
+describe("pause (#1565)", () => {
+  const base = { type: "routine-trigger", requestId: "q", name: "brief", origin: { actor: "u1" } };
+
+  it("the wire carries only a validated day, skip or resume; the answer only fixed codes and times", () => {
+    for (const pause of ["2026-12-22", "skip", "resume"]) expect(parseRoutineTrigger({ ...base, action: "pause", pause })).toEqual({ ...base, action: "pause", pause });
+    for (const bad of [
+      { ...base, action: "pause" }, { ...base, action: "pause", pause: "monday" }, { ...base, action: "pause", pause: "2026-02-30" },
+      { ...base, action: "run", pause: "skip" }, { ...base, action: "extend", until: "2026-12-12", pause: "skip" },
+    ]) expect(parseRoutineTrigger(bad)).toBeUndefined();
+    const r = { type: "routine-trigger-result", requestId: "q" };
+    const until = new Date(2026, 11, 22).toISOString();
+    expect(parseRoutineTriggerResult({ ...r, status: "paused", name: "brief", until, skipped: until })).toEqual({ ...r, status: "paused", name: "brief", until, skipped: until });
+    expect(parseRoutineTriggerResult({ ...r, status: "resumed", name: "brief" })).toEqual({ ...r, status: "resumed", name: "brief" });
+    expect(parseRoutineTriggerResult({ ...r, status: "paused", name: "brief", until: "soon" })).toBeUndefined();
+    expect(parseRoutineTriggerResult({ ...r, status: "refused", reason: "watch" })).toEqual({ ...r, status: "refused", reason: "watch" });
+  });
+
+  it("the host answers through its pause seam; standby or no seam refuses; the host's detail never crosses", async () => {
+    const d = { load: async () => [], facts: async () => ({ pending: 0, seeded: true }), trigger: vi.fn(), held: () => true, file: "x", runTodo: vi.fn() };
+    const until = new Date(2026, 11, 22).toISOString();
+    const pause = vi.fn(async () => ({ status: "paused" as const, name: "brief", until }));
+    expect(await answerRoutineTrigger(parseRoutineTrigger({ ...base, action: "pause", pause: "2026-12-22" })!, { ...d, pause })).toEqual({ status: "paused", name: "brief", until });
+    expect(pause).toHaveBeenLastCalledWith("brief", { resumeOn: "2026-12-22" });
+    const skip = parseRoutineTrigger({ ...base, action: "pause", pause: "skip" })!;
+    await answerRoutineTrigger(skip, { ...d, pause });
+    expect(pause).toHaveBeenLastCalledWith("brief", { skipNext: true });
+    await answerRoutineTrigger(parseRoutineTrigger({ ...base, action: "pause", pause: "resume" })!, { ...d, pause });
+    expect(pause).toHaveBeenLastCalledWith("brief", { resume: true });
+    const failed = vi.fn(async () => ({ status: "refused" as const, reason: "failed" as const, detail: "disk at /private full" }));
+    expect(await answerRoutineTrigger(skip, { ...d, pause: failed })).toEqual({ status: "refused", reason: "failed" });
+    expect(await answerRoutineTrigger(skip, { ...d, held: () => false, pause })).toEqual({ status: "refused", reason: "standby" });
+    expect(await answerRoutineTrigger(skip, d)).toEqual({ status: "refused", reason: "unavailable" });
+    expect(pause).toHaveBeenCalledTimes(3);
+  });
+
+  it("the bot side asks the host and fails closed when disconnected or gone", async () => {
+    const sent: unknown[] = [];
+    let onMessage: (raw: unknown) => void = () => {};
+    let onDisconnect: () => void = () => {};
+    let connected = true;
+    const port: ParentPort = {
+      connected: () => connected, send: (m) => { sent.push(m); },
+      onMessage: (cb) => { onMessage = cb; }, onDisconnect: (cb) => { onDisconnect = cb; },
+    };
+    let n = 0;
+    const pause = parentSproutPause(port, 1_000, () => `r${++n}`);
+    const until = new Date(2026, 11, 22).toISOString();
+    const ok = pause("brief", { resumeOn: "2026-12-22" }, { actor: "u1" });
+    expect(sent).toEqual([{ type: "routine-trigger", requestId: "r1", name: "brief", action: "pause", origin: { actor: "u1" }, pause: "2026-12-22" }]);
+    onMessage({ type: "routine-trigger-result", requestId: "r1", status: "paused", name: "brief", until });
+    await expect(ok).resolves.toEqual({ status: "paused", name: "brief", until });
+    const watch = pause("brief", { skipNext: true }, {});
+    expect(sent[1]).toMatchObject({ action: "pause", pause: "skip" });
+    onMessage({ type: "routine-trigger-result", requestId: "r2", status: "refused", reason: "watch" });
+    await expect(watch).resolves.toEqual({ status: "refused", reason: "watch" });
+    const odd = pause("brief", { resume: true }, {});
+    onMessage({ type: "routine-trigger-result", requestId: "r3", status: "refused", reason: "busy" });
+    await expect(odd).resolves.toEqual({ status: "refused", reason: "failed" });
+    const gone = pause("brief", { resume: true }, {});
+    onDisconnect();
+    await expect(gone).resolves.toEqual({ status: "refused", reason: "unavailable" });
+    connected = false;
+    await expect(pause("brief", { resume: true }, {})).resolves.toEqual({ status: "refused", reason: "unavailable" });
   });
 });

@@ -403,6 +403,7 @@ export async function createHost(deps: HostDeps) {
     file: db,
     runTodo: runTodoNow,
     extend: (name, until) => handlers.routines.extend(name, until),
+    pause: (name, req) => handlers.routines.pause(name, req),
   });
   // background_work's live counts (#924), for desktop chats and the bots: none on a standby host,
   // whose scheduler isn't the one running sprouts.
@@ -568,8 +569,10 @@ export async function createHost(deps: HostDeps) {
     remindersFile: remindersFile(dir),
     // set_sprout_enabled (#1234): Home only, through the Sprouts panel's own save (per-sprout lane, restore rules).
     // A new end date (#1236) commits through routines.extend: the scheduler's lane, enableWatch, rebase.
+    // A dated pause (#1565) through routines.pause: the same lane and lease check.
     sproutSwitch: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID
-      ? { save: (r) => handlers.routines.save(r), extend: (name, until) => handlers.routines.extend(name, until) } : undefined),
+      ? { save: (r) => handlers.routines.save(r), extend: (name, until) => handlers.routines.extend(name, until),
+        pause: (name, req) => handlers.routines.pause(name, req) } : undefined),
     beanDirPath: dir,
     delegateAvailable: () => enabledClis().length > 0,
     availableClis: enabledClis,
@@ -770,6 +773,7 @@ export async function createHost(deps: HostDeps) {
       runningCount: (name) => routineScheduler.runningCount(name),
       withSprout: routineScheduler.withSprout,
       rebase: (name) => routineScheduler.rebase(name),
+      pause: (r, req) => routineScheduler.pause(r, req),
       held: () => schedulerLease.held(),
       queueCounts: async (name) => {
         const todos = await listTodos(db, name);

@@ -68,6 +68,10 @@ export interface RoutineSchedulerDeps {
 
 /** A sprout that missed a slot while Bean was closed: `at` = its first missed slot (ISO). */
 export interface MissedSprout { name: string; at: string }
+/** A dated pause's change (#1565): see the scheduler's `pause`. */
+export type SchedulerPause = { until: Date } | { skipNext: true } | { resume: true };
+/** ISO times; `notPaused` = a resume found no pause in force and changed nothing. */
+export type SchedulerPauseOutcome = { pausedUntil: string; skipped?: string } | { resumed: true } | { notPaused: true };
 
 export interface WatchCheckResult { newItems: number; error?: string }
 
@@ -202,6 +206,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   // lastRun) lands on a past due time, so without this a tick would run the missed slot. A move
   // that failed to save keeps them here — skipped for this session rather than caught up.
   const missedNames = new Set<string>();
+  // Cron sprouts a tick saw paused → when that tick ran (#1564). Every path that turns one back on
+  // (panel, Home, a bot's own save) lands in the definitions, so the next tick notices the flip and
+  // restarts its schedule from there: a slot that passed while it was off is never caught up.
+  const seenOff = new Map<string, Date>();
   // Ticks wait for start()'s missed sweep, so none can fire a missed sprout before its move lands.
   // Undefined once it's done, so a tick flags its candidates synchronously (isRunning) as before.
   let sweeping: Promise<void> | undefined;
@@ -231,8 +239,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     withSinkProblems(result, (await deps.sinkProblems?.(routine)) ?? []);
 
   const scheduleBase = (state: RoutineState | undefined): Date => {
-    const last = state?.lastRun ? new Date(state.lastRun) : undefined;
-    return last ?? startedAt;
+    const last = state?.lastRun ? new Date(state.lastRun) : startedAt;
+    // A pause (#1565): the next slot is the first at or after pausedUntil (nextRun is strictly after
+    // its base, so 1 ms back) — every slot inside it is consumed with no run, notice or catch-up.
+    const resume = state?.pausedUntil ? new Date(Date.parse(state.pausedUntil) - 1) : undefined;
+    return resume && resume > last ? resume : last;
   };
 
   // Every .state.json write goes through one chain: ticks overlap (a long run keeps one tick
@@ -560,6 +571,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     // Flag candidates right after the routines load (before the states await) so an isRunning()
     // check made while a tick is still in flight sees them.
     const routines = await deps.loadRoutines();
+    const seenAt = now();
+    for (const r of routines) if (!r.enabled && r.cron) seenOff.set(r.name, seenAt);
     // A running watch still polls (and may fill free slots); a running cron routine waits — its
     // own run/workers already drain the queue. Past its `until`: never polled or run again —
     // still on = expired, which ends it below once idle (#980).
@@ -619,6 +632,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       }
       // A missed slot whose move didn't save is never caught up (stamp() — a Run now — clears it).
       if (missedNames.has(routine.name)) return;
+      const offAt = seenOff.get(routine.name);
+      if (offAt) {
+        // Turned back on: restart from now, like rebase() — unless a run or a restore's rebase
+        // already did since the off sighting. Dropped only once saved: a failed write retries next tick.
+        await updateState(routine.name, (s) => s?.lastRun && new Date(s.lastRun) >= offAt ? s
+          : { ...(s ?? { history: [] }), lastRun: nowT.toISOString(), missed: undefined, pausedUntil: undefined }); // the tick's time: a slow poll before this mustn't skip a slot
+        seenOff.delete(routine.name);
+        return;
+      }
       let dueAt: Date;
       try {
         dueAt = nextRun(routine.cron ?? "", scheduleBase(state));
@@ -662,6 +684,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     const routines = await deps.loadRoutines();
     const moved: string[] = [];
     const missed: MissedSprout[] = [];
+    // Paused at start counts as seen off (#1564): a resume before the first tick restarts from then too.
+    for (const r of routines) if (!r.enabled && r.cron) seenOff.set(r.name, startedAt);
     const states = await deps.loadStates();
     for (const routine of routines) {
       const state = states[routine.name];
@@ -669,7 +693,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       if (!routine.enabled || !routine.cron || !state?.lastRun || ended(routine)) continue;
       let at: Date;
       try {
-        at = nextRun(routine.cron, new Date(state.lastRun));
+        at = nextRun(routine.cron, scheduleBase(state)); // a pause (#1565) moves the base past it
       } catch { continue; } // bad cron — ignore
       if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
       // Every missed slot moves (a todo landing before the first tick mustn't catch it up); only
@@ -764,8 +788,41 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     /** A cron sprout restored after it ended (#980): its schedule restarts from now — the next slot
      * fires, a slot that passed while it was ended is not caught up, and a stale missed flag goes. */
     async rebase(name: string): Promise<void> {
-      await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined }));
+      await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined, pausedUntil: undefined }));
       missedNames.delete(name);
+    },
+    /** A cron sprout's dated pause (#1565), state only — the host checks the definition, in its lane.
+     * `until` = no run before it; `skipNext` = until just past the next slot (a pause's first slot
+     * when paused); `resume` = clear it and restart from now like rebase(), so no stale slot runs. */
+    async pause(routine: Routine, req: SchedulerPause): Promise<SchedulerPauseOutcome> {
+      let out = { resumed: true } as SchedulerPauseOutcome; // assigned in the callback below
+      await withStates((all) => {
+        const s = all[routine.name];
+        const base = s ?? { history: [] };
+        if ("resume" in req) {
+          if (!s?.pausedUntil || Date.parse(s.pausedUntil) <= now().getTime()) { out = { notPaused: true }; return undefined; }
+          return { ...all, [routine.name]: { ...base, lastRun: now().toISOString(), missed: undefined, pausedUntil: undefined } };
+        }
+        let pausedUntil: string;
+        if ("skipNext" in req) {
+          // From now at the earliest: a slot already due (a run still going, a tick not yet here) isn't "next".
+          const base = scheduleBase(s);
+          const slot = nextRun(routine.cron ?? "", base > now() ? base : now());
+          pausedUntil = new Date(slot.getTime() + 1).toISOString();
+          out = { pausedUntil, skipped: slot.toISOString() };
+        } else {
+          pausedUntil = req.until.toISOString();
+          out = { pausedUntil };
+        }
+        return { ...all, [routine.name]: { ...base, missed: undefined, pausedUntil } };
+      });
+      if ("notPaused" in out) return out;
+      if ("resumed" in out) missedNames.delete(routine.name);
+      // Like startRunNow: an in-flight tick's due decision (made before this) is stale — it mustn't
+      // admit a slot the pause just covered. A pending re-enable sighting would clear the new pause.
+      checking.delete(routine.name);
+      seenOff.delete(routine.name);
+      return out;
     },
     /** Resolves once every queued .state.json write has landed (shutdown: stop(), then await this). */
     settle: (): Promise<void> => stateChain.then(() => {}),
