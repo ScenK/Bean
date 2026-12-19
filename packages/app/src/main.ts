@@ -442,18 +442,21 @@ app.whenReady().then(async () => {
   });
   // A hidden avatar (tucked away by Cmd+W) is re-summoned by the first tray click; when the
   // bean is already visible, the click pops the menu as usual.
-  const onTrayClick = (): void => {
-    if (!avatar.isDestroyed() && !avatar.isVisible()) {
-      avatarControls.reveal();
-      return;
-    }
+  const popTrayMenu = (): void => {
     trayMenu = buildTrayMenu();
     tray?.popUpContextMenu(trayMenu);
     remoteTray?.refresh(); // for the next open; this one shows the cache
   };
-  tray.on("click", onTrayClick);
-  // Windows opens a tray icon's menu on right-click; there's no context menu set, so wire it here.
-  if (IS_WIN) tray.on("right-click", onTrayClick);
+  tray.on("click", () => {
+    if (!avatar.isDestroyed() && !avatar.isVisible()) {
+      avatarControls.reveal();
+      return;
+    }
+    popTrayMenu();
+  });
+  // Windows opens a tray icon's menu on right-click (always the menu, even with the bean hidden); there's
+  // no context menu set, so wire it here.
+  if (IS_WIN) tray.on("right-click", popTrayMenu);
   // Menu-bar app: no Dock icon; the tray is the persistent presence. Packaged builds are
   // already dock-less via LSUIElement (package.json build.mac.extendInfo), so this is only a
   // dev-run flip — and it stays AFTER Tray creation, and skipped entirely in dev: macOS 26.5

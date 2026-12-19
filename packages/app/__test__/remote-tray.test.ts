@@ -35,7 +35,7 @@ describe("remote tray cache (#1542)", () => {
     expect(tray.proposalCount()).toBe(0);
     tray.attached();
     last("chatopsStatus").d.resolve({ discord: on, teams: off });
-    last("skillProposalsList").d.resolve([{}, {}]);
+    last("skillProposalsList").d.resolve({ pending: [{}, {}], applied: [{}] });
     await flush();
     expect(tray.botRows()).toEqual({ discord: on, teams: off });
     expect(tray.proposalCount()).toBe(2);
@@ -48,7 +48,7 @@ describe("remote tray cache (#1542)", () => {
     tray.detached();
     tray.attached();
     status!.d.resolve({ discord: on, teams: on });
-    list!.d.resolve([{}]);
+    list!.d.resolve({ pending: [{}], applied: [] });
     await flush();
     expect(tray.botRows()).toBeUndefined();
     expect(tray.proposalCount()).toBe(0);
@@ -67,7 +67,7 @@ describe("remote tray cache (#1542)", () => {
     const { tray, calls, last } = setup();
     tray.attached();
     last("chatopsStatus").d.resolve({ discord: on, teams: off });
-    last("skillProposalsList").d.resolve([{}]);
+    last("skillProposalsList").d.resolve({ pending: [{}], applied: [] });
     await flush();
     tray.detached();
     expect(tray.botRows()).toBeUndefined();
@@ -82,7 +82,7 @@ describe("remote tray cache (#1542)", () => {
   it("polls proposals every minute and hides a count older than two minutes", async () => {
     const { tray, calls, last } = setup();
     tray.attached();
-    last("skillProposalsList").d.resolve([{}, {}, {}]);
+    last("skillProposalsList").d.resolve({ pending: [{}, {}, {}], applied: [] });
     await flush();
     vi.advanceTimersByTime(PROPOSALS_POLL_MS);
     expect(calls.filter((c) => c.op === "skillProposalsList")).toHaveLength(2);
@@ -96,9 +96,9 @@ describe("remote tray cache (#1542)", () => {
     tray.attached();
     tray.refresh();
     const lists = calls.filter((c) => c.op === "skillProposalsList");
-    lists[1]!.d.resolve([{}]);
+    lists[1]!.d.resolve({ pending: [{}], applied: [] });
     await flush();
-    lists[0]!.d.resolve([{}, {}, {}, {}]);
+    lists[0]!.d.resolve({ pending: [{}, {}, {}, {}], applied: [] });
     await flush();
     expect(tray.proposalCount()).toBe(1);
   });
@@ -151,5 +151,18 @@ describe("remote tray cache (#1542)", () => {
     expect(tray.botRows()!.teams).toEqual({ ...off, error: "Updating" });
     vi.advanceTimersByTime(CHATOPS_ERROR_DISPLAY_MS + 1);
     expect(tray.botRows()!.teams).toEqual(off);
+  });
+
+  it("a Start the core accepted but whose bot failed to launch is reported once", async () => {
+    const { tray, last, errors } = setup();
+    tray.attached();
+    last("chatopsStatus").d.resolve({ discord: off, teams: off });
+    await flush();
+    tray.toggle("discord", true);
+    last("chatopsStart").d.resolve(undefined);
+    await flush();
+    tray.onChatopsEvent({ bot: "discord", running: false, enabled: true, error: "No discord.json" });
+    tray.onChatopsEvent({ bot: "discord", running: false, enabled: true, error: "No discord.json" }); // not pending: silent
+    expect(errors).toEqual(["discord: No discord.json"]);
   });
 });

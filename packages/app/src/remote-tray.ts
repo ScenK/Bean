@@ -74,7 +74,9 @@ export function createRemoteTray(deps: {
     if (!attached || !deps.supports("skillProposalsList")) return;
     const g = generation;
     const mine = ++proposalsRead;
-    deps.call("skillProposalsList", []).then((list) => {
+    // The host answers `{ pending, applied }`; only the pending ones wait for review.
+    deps.call("skillProposalsList", []).then((reply) => {
+      const list = typeof reply === "object" && reply !== null ? (reply as { pending?: unknown }).pending : undefined;
       if (g === generation && mine === proposalsRead && Array.isArray(list)) proposals = { count: list.length, updatedAt: now() };
     }, () => {});
   };
@@ -109,8 +111,11 @@ export function createRemoteTray(deps: {
       const bot = (e as { bot?: unknown }).bot;
       if ((bot !== "discord" && bot !== "teams") || !isState(e)) return;
       seq[bot]++;
+      const waiting = pending[bot] !== undefined;
       clearPending(bot);
       setBot(bot, e);
+      // A Start the core accepted can still fail to launch (no bot config): that error comes as this event.
+      if (waiting && bots[bot]!.error) deps.onToggleError(bot, bots[bot]!.error!);
     },
     /** `n Skill Proposals Waiting` — 0 (no row) unless attached with a fresh count. */
     proposalCount(): number {
