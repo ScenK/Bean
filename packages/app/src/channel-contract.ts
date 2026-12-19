@@ -95,7 +95,6 @@ export const CHANNEL_CONTRACT = {
   liveEvent: core(liveEvent),
   planStart: core(obj, str),
   planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
-  // Local core only: not a remote op — a remote shell has no Sprouts panel to save into.
   planGraduate: core(str, str, str),
   planState: core(planState),
   terminalStart: bound("pty", str, num, num, str, str),
@@ -129,7 +128,7 @@ export const CHANNEL_CONTRACT = {
   deleteSkill: core(str),
   getPersona: core(),
   savePersona: core(persona),
-  // Local core only (`savePersona` isn't a remote op); remote shells re-read `getPersona` on attach/focus.
+  // A remote shell broadcasts it itself after its own savePersona (#1541); another machine's rename shows on focus.
   personaChanged: core(str),
   getModel: core(),
   getTheme: shell,
@@ -175,6 +174,7 @@ export const CHANNEL_CONTRACT = {
   purgeNote: core(str),
   starNote: core(str, bool),
   noteHistory: core(str),
+  // Bytes here; base64 over a remote attach (#1541, REMOTE_OPS decodeNoteImage) — the one guard that differs.
   saveNoteImage: core(bytes),
   noteImage: core(str),
   listMemories: core(),
@@ -196,7 +196,6 @@ export const CHANNEL_CONTRACT = {
   chatReact: core(reaction, str),
   chatMainChanged: core(str),
   chatThreadList: core(),
-  // Local core only (#1352): not in REMOTE_OPS, so a remote shell keeps title search.
   chatThreadSearch: core(str),
   chatThreadDelete: core(str),
   chatThreadStar: core(str, bool),
@@ -240,7 +239,6 @@ export const CHANNEL_CONTRACT = {
   routinesSave: core(routine),
   routinesDelete: core(str),
   routinesRunNow: core(str),
-  // Local core only (#1499): sprout writes stay out of REMOTE_OPS.
   routinesRetryLast: core(str, str),
   routineStop: core(str),
   routinesState: core(),

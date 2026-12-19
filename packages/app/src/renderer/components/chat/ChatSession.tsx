@@ -7,7 +7,7 @@ import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactio
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
-import { stripIpcPrefix } from "../../shared/remote-refusal.js";
+import { isConnectionLost, stripIpcPrefix } from "../../shared/remote-refusal.js";
 import {
   CARRY_ITEMS, chatTurns, keyedTurns, modelHistory, placeSummary, sinceSummary, handoffItems, lastExchange, liveHandoff, ensureStreaming, applyLiveEvent, consumeLive, isLiveAgent, offerAgent,
   agentDelta, agentStates, commitTurn, cursorOf, resumableReceipt, stopWho,
@@ -33,7 +33,7 @@ import { sproutCheckText } from "@bean/core/sprout-trigger";
 import { CARD_LEAD } from "@bean/core/card-record";
 import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
 import { beanEfforts } from "@bean/core/models";
-import { dataUrlToAttachment, labelNoteImages } from "../../shared/note-images.js";
+import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
 import type {
   AvailableModel, CliName, DesktopChatListing, ImageAttachment, KeyedTurn, LiveCli, LinkedNote, Note, Project, ProposedDelegate, ProposedNote, ProposedSkill, RouteSuggestion, Skill, TaskContext, TurnSource,
 } from "@bean/core";
@@ -837,6 +837,9 @@ export function ChatSession({
   // ref too — state alone would be a stale closure there.
   const linkedNoteRef = useRef<LinkedNote | undefined>(undefined);
   linkedNoteRef.current = linkedNote;
+  /** A restored chat's saved note link whose lookup failed (#1541): sent on every save until a link replaces it or ✕ drops it. */
+  const unresolvedNoteSlugRef = useRef<string | undefined>(undefined);
+  useEffect(() => { if (linkedNote) unresolvedNoteSlugRef.current = undefined; }, [linkedNote]);
   // The chat's pinned PDF (#731): its bytes ride on every Bean turn (core re-sends documents each
   // turn) and never on a ChatItem, so no save carries them. `sent` = a turn already attached it.
   const [pdf, setPdfState] = useState<(PinnedPdf & { sent: boolean }) | undefined>(undefined);
@@ -865,7 +868,7 @@ export function ChatSession({
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
   const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow) => Promise<void>>(async () => {});
 
-  const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? null, logRef.current ? mainCursorRef.current : null]);
+  const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null, logRef.current ? mainCursorRef.current : null]);
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
   // whether the current snapshot is saved (true when there's nothing to save).
   const saveThread = (): Promise<boolean> => {
@@ -1024,8 +1027,11 @@ export function ChatSession({
         addStatus("That chat is no longer in history — it was deleted, or not opened for 90 days.", "info");
         return;
       }
-      const note = t.noteSlug ? (await window.bean.listNotes().catch(() => [])).find((n) => n.slug === t.noteSlug) : undefined;
+      const notes = t.noteSlug ? await window.bean.listNotes().catch(() => undefined) : undefined;
+      const note = notes?.find((n) => n.slug === t.noteSlug);
       if (goneRef.current) return;
+      // A lookup that failed (#1541: a core still connecting) is not "that note is gone": saves keep the link.
+      unresolvedNoteSlugRef.current = t.noteSlug && !notes ? t.noteSlug : undefined;
       restoringRef.current = false;
       if (note) {
         const linked = { slug: note.slug, title: note.title, version: note.version, body: note.body };
@@ -2601,18 +2607,42 @@ export function ChatSession({
     if (taskId) window.bean.delegateCancel(taskId);
   };
 
+  // A confirm card's tap (#1540): "saving" holds it to one tap; a refusal puts it back to pending; a connection
+  // lost after the call went out may have saved, so the card settles "unknown" and is never offered again.
+  // itemsRef too, at once: a second tap before the next render must already see the first.
+  const setCard = (kind: "note" | "skill" | "send" | "routine", id: string, state: "pending" | "saving" | "sending" | "unknown"): void => {
+    const patch = (xs: ChatItem[]): ChatItem[] => xs.map((it) => (it.id === id && it.kind === kind ? { ...it, state } as ChatItem : it));
+    itemsRef.current = patch(itemsRef.current);
+    setItems(patch);
+  };
+  const cardPending = (kind: "note" | "skill" | "send" | "routine", id: string): boolean =>
+    itemsRef.current.some((it) => it.id === id && it.kind === kind && it.state === "pending");
+
+  /** Note card id → the image ids already stored for it (uploadNoteImages), so a retried Save never stores them twice. */
+  const noteUploadsRef = useRef(new Map<string, string[]>());
   const saveNote = async (id: string, edited: ProposedNote, asNew: boolean, images?: string[]): Promise<void> => {
+    if (!cardPending("note", id)) return;
+    setCard("note", id, "saving");
+    let sent = false; // a connection lost while only images were stored saved no note: the card stays offered
     try {
       const attachments = (images ?? []).map(dataUrlToAttachment).filter((a): a is ImageAttachment => a !== undefined);
+      if (attachments.length > 0 && caps.support("saveNoteImage") !== "yes") throw new Error("this core can't store note images — uncheck them to save the text");
+      // Stored one at a time first (#1541): the save carries refs, never the images. A retry reuses this card's
+      // acknowledged ids (an upload whose reply was lost is stored again).
+      const uploaded = noteUploadsRef.current.get(id) ?? [];
+      noteUploadsRef.current.set(id, uploaded);
+      const ids = await uploadNoteImages(attachments, uploaded, (bytes) => window.bean.saveNoteImage(bytes));
+      sent = true;
       const slug = await window.bean.saveNote({
         title: edited.title,
-        body: edited.body,
+        body: withNoteImageRefs(edited.body, ids),
         project: edited.project,
         slug: asNew ? undefined : edited.slug,
         // A note Bean read this turn: refuse the save if it changed since (#1428).
         ...(!asNew && edited.baseVersion !== undefined ? { expectedVersion: edited.baseVersion } : {}),
         source: "chat",
-      }, attachments.length > 0 ? attachments : undefined);
+      });
+      noteUploadsRef.current.delete(id);
       // Keep the linked chip current after an in-place update (v3 → v4) — only when this chat was
       // already linked to that note: saving never links Home or an unlinked task chat (#1428).
       if (!asNew && edited.slug !== undefined && linkedNoteRef.current?.slug === edited.slug) {
@@ -2624,6 +2654,8 @@ export function ChatSession({
         { kind: "status", id: newId(), text: `✓ Saved to Notes — "${edited.title}"`, tone: "done" },
       ]);
     } catch (err) {
+      if (sent && isConnectionLost(err)) return setCard("note", id, "unknown");
+      setCard("note", id, "pending");
       const message = err instanceof Error ? err.message : String(err);
       let text = `Couldn't save the note: ${message}`;
       // A stale-version refusal (core NoteChangedError) changes no link.
@@ -2681,6 +2713,8 @@ export function ChatSession({
   };
 
   const saveSkill = async (id: string, edited: ProposedSkill): Promise<void> => {
+    if (!cardPending("skill", id)) return;
+    setCard("skill", id, "saving");
     try {
       await window.bean.saveSkill(edited.name, edited.body);
       setItems((prev) => [
@@ -2688,6 +2722,8 @@ export function ChatSession({
         { kind: "status", id: newId(), text: `✓ Saved skill — "${edited.name}"`, tone: "done" },
       ]);
     } catch (err) {
+      if (isConnectionLost(err)) return setCard("skill", id, "unknown");
+      setCard("skill", id, "pending");
       setItems((prev) => [...prev, { kind: "status", id: newId(), text: `Couldn't save the skill: ${err instanceof Error ? err.message : String(err)}`, tone: "error" }]);
     }
   };
@@ -2792,9 +2828,9 @@ export function ChatSession({
   const confirmSend = async (id: string, optionId: string): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "send" }> => it.kind === "send" && it.id === id);
     if (!item || item.state !== "pending") return;
-    const setState = (state: "pending" | "sending" | "sent"): void =>
+    const setState = (state: "pending" | "sending" | "sent" | "unknown"): void =>
       setItems((prev) => prev.map((it) => (it.id === id && it.kind === "send" ? { ...it, state } : it)));
-    setState("sending");
+    setCard("send", id, "sending");
     try {
       const res = await window.bean.sendToDestination(item.card.id, optionId, mountId);
       if (res.ok) {
@@ -2805,6 +2841,7 @@ export function ChatSession({
       setState("pending");
       setItems((prev) => [...prev, { kind: "status", id: newId(), text: `Couldn't send: ${res.error}`, tone: "error" }]);
     } catch (err) {
+      if (isConnectionLost(err)) return setState("unknown");
       setState("pending");
       setItems((prev) => [...prev, { kind: "status", id: newId(), text: `Couldn't send: ${err instanceof Error ? err.message : String(err)}`, tone: "error" }]);
     }
@@ -2814,19 +2851,20 @@ export function ChatSession({
   const saveRoutineDraft = async (id: string): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "routine" }> => it.kind === "routine" && it.id === id);
     if (!item || item.state !== "pending") return;
-    const setState = (state: "pending" | "sending" | "saved"): void =>
+    const setState = (state: "pending" | "sending" | "saved" | "unknown"): void =>
       setItems((prev) => prev.map((it) => (it.id === id && it.kind === "routine" ? { ...it, state } : it)));
     const fail = (error: string): void => {
       setState("pending");
       setItems((prev) => [...prev, { kind: "status", id: newId(), text: `Couldn't save the sprout: ${error}`, tone: "error" }]);
     };
-    setState("sending");
+    setCard("routine", id, "sending");
     try {
       const res = await window.bean.routineDraftSave(item.card.id, mountId);
       if (!res.ok) return fail(res.error);
       setState("saved");
       setItems((prev) => [...prev, { kind: "status", id: newId(), tone: "done", text: `Saved sprout "${res.name}" — it's on.` }]);
     } catch (err) {
+      if (isConnectionLost(err)) return setState("unknown");
       fail(err instanceof Error ? err.message : String(err));
     }
   };
@@ -2978,8 +3016,10 @@ export function ChatSession({
   // The addressed agent's session — the banner, chip and Stop are about it.
   const live = isLiveAgent(mode) ? lives[mode] : undefined;
   const plan = activePlan(items);
-  // Save as Sprout and the note's Open are local-core only (#1456).
-  const local = useCapabilities().host === undefined;
+  // The plan card's note Open needs Notes on this core, its Save as Sprout `planGraduate` (#1540).
+  const caps = useCapabilities();
+  const canOpenNote = caps.support("listNotes") === "yes";
+  const canGraduate = caps.support("planGraduate") === "yes";
   const working = busy || openNow.some((l) => l.busy) || hasActiveDelegates(items, 0) || hasRunningSprouts(items) || plan?.run?.state === "running";
   useEffect(() => onWorking(working ? threadRef.current?.id : undefined), [working]);
   const isLive = openNow.length > 0;
@@ -3210,7 +3250,7 @@ export function ChatSession({
     : !discordBot ? "Start the Discord bot in Settings first."
     : plan && plan.run?.state !== "paused" ? "Pause or end the plan first."
     : busy || evicting || openNow.some((l) => l.busy || awaitingTurn(l.agent)) || unread(items) ? "Wait for the current turn to finish."
-    : incognito ? "Off-the-record chats stay on this Mac."
+    : incognito ? "Off-the-record chats aren't saved, so they can't continue in Discord."
     : continued ? "Already continued in Discord."
     : logRef.current ? "This conversation already follows you to your DMs — start a task chat to continue in a channel."
     : openNow.some((l) => !l.sessionId) ? "The agent session is still starting."
@@ -3366,7 +3406,8 @@ export function ChatSession({
           <PlanCard
             item={it}
             projectName={projects.find((x) => x.path === it.plan.projectPath)?.name ?? it.plan.projectPath}
-            local={local}
+            canOpenNote={canOpenNote}
+            canGraduate={canGraduate}
             onStart={() => void startPlan(it.id)}
             onCancel={() => cancelPlan(it.id)}
             onUndoNote={() => void controlPlan(it.id, "undoNote")}
@@ -3390,7 +3431,8 @@ export function ChatSession({
         onRetryDelivery={retryDelivery}
         onContinueLive={(id) => void continueLive(id)}
         onSaveToNotes={saveToNotes}
-        onUnlink={() => setLinkedNote(undefined)}
+        // An older core keeps the link on every save (keepNote) — no ✕ that wouldn't stick (#1541).
+        onUnlink={canOpenNote ? () => { unresolvedNoteSlugRef.current = undefined; setLinkedNote(undefined); } : undefined}
         incognito={incognito}
         onToggleIncognito={toggleIncognito}
         home={home}

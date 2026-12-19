@@ -912,6 +912,31 @@ test("a local window's turn may update a note Bean read; a remote shell's may no
   expect(spec).not.toContain("updateRef");
 });
 
+test("a remote shell that keeps note links (#1541) may update a note Bean read; an older one may not", async () => {
+  let spec = "";
+  const retrieve = { spec: { name: "retrieve_note", description: "r", parameters: { type: "object", properties: {} } }, run: async () => "" };
+  const handler = buildChatHandler({
+    loadSkills: async () => [],
+    loadProjects: async () => [],
+    loadPersona: async () => ({ name: "Bean", tags: [] }),
+    converse: async ({ tools }) => { spec = JSON.stringify(tools.find((t) => t.name === "propose_note")); return { content: "ok", toolCalls: [] }; },
+    getModel: () => "m",
+    projectSkillsDir: "/b/project-skills",
+    skillsDir: "/b/skills",
+    projectsFile: "/b/projects.json",
+    personaFile: "/b/persona.json",
+    projectPersonaFile: "/b/project-persona.json",
+    loadMemories: async () => [],
+    dbFile: "/b/memory.json",
+    actions: [retrieve],
+    noteLink: (c) => c === -1,
+  });
+  await handler({ history: [], message: "add passport to my trip checklist" }, -1, "m1");
+  expect(spec).toContain("updateRef");
+  await handler({ history: [], message: "add passport to my trip checklist" }, -2, "m1");
+  expect(spec).not.toContain("updateRef");
+});
+
 // #1508: a mixed `@bean` fan-out names the live agents it also went to, as trailing system text only.
 test("coRecipients ride as a trailing 'also addressed' note; the message itself is untouched", async () => {
   const seen: { system: string; trailing: string; last: unknown }[] = [];

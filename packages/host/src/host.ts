@@ -578,6 +578,8 @@ export async function createHost(deps: HostDeps) {
       && enabledClis().some((cli) => isLiveCli(cli) && liveTasks.canStart({ clientId, mountId }, cli)),
     // propose_plan (#1454, the PlanCard #1456): task chats only, never Home.
     planAvailable: (mountId) => threads.pinnedOf(mountId) !== HOME_THREAD_ID,
+    // update_note (#1541): local windows, and remote shells that keep the chat's note link.
+    noteLink: (clientId) => !attachments.isClient(clientId) || attachments.hasFeature(clientId, "noteLink"),
     webSearch: () => runtime.getWebSearch(),
     loadRoutines: () => loadRoutines(routinesPath),
     sproutFacts: (r) => sproutRunFacts(db, r),
