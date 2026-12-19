@@ -101,6 +101,8 @@ function nextRunText(routine: Routine | undefined, state: RoutineStateView | und
 // rail row whose runs the spine reads in order — and the only thing a run can genuinely ask of
 // you is a failed step, so failures become the numbered NEEDS YOU cards (numbered across the
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
+const STARTED = "Started — running in background";
+
 export function DashboardPanel() {
   const beanName = usePersonaName();
   const caps = useCapabilities();
@@ -256,6 +258,8 @@ export function DashboardPanel() {
   const bucket: RunBucket | undefined = buckets.find((b) => b.key === selectedKey);
   // A run of it is going: Run again / Retry last step wait for it (a todo's Retry only re-queues).
   const sproutRunning = Boolean(bucket && states[bucket.routine]?.running);
+  // The run it started has ended: its notice goes (a refusal's reason stays).
+  useEffect(() => { if (!sproutRunning) setNotice((n) => (n === STARTED ? "" : n)); }, [sproutRunning]);
   const rememberedDay: RememberedDay | undefined = remembered.find((d) => d.key === selectedKey);
   const routine = routines.find((r) => r.name === bucket?.routine);
   const now = new Date();
@@ -344,7 +348,7 @@ export function DashboardPanel() {
         ? await window.bean.routinesRetryLast(bucket.routine, recordId)
         : await window.bean.routinesRunNow(bucket.routine);
       // Admission only (#1534): the run goes on in the core; the 5 s poll shows it.
-      setNotice(admitted.started ? "Started — running in background" : admitted.reason || "couldn't start the run");
+      setNotice(admitted.started ? STARTED : admitted.reason || "couldn't start the run");
       await refresh();
     } catch (err) {
       setNotice(stripIpcPrefix(err));

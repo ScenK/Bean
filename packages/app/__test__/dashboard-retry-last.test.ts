@@ -78,6 +78,7 @@ test("local: once the polled state says the sprout runs, Retry last step and Run
   bean.routinesState = async () => ({ Nightly: { history: [run("boom")], retryLast: "rec-1", running: false, runningCount: 0 } });
   await act(async () => { await new Promise((r) => setTimeout(r, 5100)); });
   expect([...root.querySelectorAll<HTMLButtonElement>(".bean-dash-card-actions .bean-btn--ghost")].every((b) => !b.disabled)).toBe(true);
+  expect(root.querySelector(".bean-dash-notice")).toBeNull(); // the run it started ended: its notice goes
 }, 10_000);
 
 test("a refused retry says why on the card", async () => {

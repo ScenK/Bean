@@ -1331,6 +1331,8 @@ export function RoutinesPanel() {
                 const [moved] = reordered.splice(fromIdx, 1);
                 reordered.splice(toIdx, 0, moved!);
                 const orderValues = pendingOrdered.map((t) => t.order); // already ascending
+                // A reorder cut short (#1534) can leave two equal values: spread them out from the lowest.
+                if (new Set(orderValues).size < orderValues.length) orderValues.forEach((_, i) => { orderValues[i] = orderValues[0]! + i; });
                 // One write at a time (#1534): a dropped remote call stops the rest, and the queue is read
                 // back either way, so a partial reorder shows as it is.
                 void (async () => {
