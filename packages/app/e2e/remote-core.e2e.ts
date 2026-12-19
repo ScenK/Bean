@@ -346,6 +346,13 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await expect(skills.locator(".bean-skills-row-name", { hasText: "remote-skill" })).toBeVisible();
     await expect(skills.locator(".bean-skills-proposals-tab")).toHaveCount(0);
 
+    // Only getPersona is a remote op: the persona shows read-only, without the memory reads.
+    const persona = await open("persona");
+    await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
+    await expect(persona.locator(".bean-memory-search")).toHaveCount(0);
+    const notes = await open("notes");
+    await expect(notes.locator(".bean-panel-empty-text")).toHaveText(/core's machine/);
+
     // #983: the Sprouts list reads over the wire; Archived is the core's call, not the shell clock's.
     const sprouts = await open("routines");
     const archived = sprouts.locator('.bean-routines-section[data-section="!archived"]');
