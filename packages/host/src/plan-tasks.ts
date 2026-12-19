@@ -1,6 +1,6 @@
 import {
   advancePlan, approveCheckpoint, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
-  isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, DEFAULT_PLAN_DISPATCHES, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
+  isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
   buildDelta, buildHandoff, TRUNCATED, type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
 } from "@bean/core";
@@ -34,7 +34,6 @@ export interface PlanStateEvent {
   steps: { id: string; status: PlanStepStatus; rounds: number }[];
   /** What's working now: an agent's turn, a command, Bean's review of a step, or the note finale. */
   active?: { kind: "delegate"; agent: LiveCli } | { kind: "command"; command: string } | { kind: "review" } | { kind: "note" };
-  budget: { used: number; max: number };
   note?: { slug: string; title: string; version: number };
   /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
   exhausted?: true;
@@ -141,7 +140,6 @@ const REFUSAL_TEXT: Record<PlanRefusal, string> = {
   actor: "Only you can do that.",
   step: "That isn't the step the plan is on.",
   transition: "That move isn't allowed from this step.",
-  budget: "The plan has used all its agent turns.",
   rounds: "That step has used all its rounds.",
   approved: "That step was already approved.",
 };
@@ -169,7 +167,6 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       stepIndex: ended || index < 0 ? null : index,
       steps: g.plan.steps.map((s) => ({ id: s.id, status: status(s), rounds: Object.hasOwn(g.settled, s.id) ? g.settled[s.id]! : 0 })),
       ...(e.active ? { active: e.active } : {}),
-      budget: { used: g.dispatches, max: g.plan.maxDispatches ?? DEFAULT_PLAN_DISPATCHES },
       ...(e.note ? { note: e.note } : {}),
       ...(command ? { command } : {}),
       ...(g.exhausted ? { exhausted: true as const } : {}),

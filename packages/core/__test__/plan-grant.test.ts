@@ -77,11 +77,10 @@ describe("describePlanError — the chat-runnable RoutineStep subset", () => {
     expect(describePlanError({ projectPath: P, steps: [{ kind: "command", id: "t", command: "pnpm build\n\tpnpm test" }] })).toBeNull();
   });
 
-  it("checks the note finale title and the dispatch budget", () => {
+  it("checks the note finale title", () => {
     expect(describePlanError(plan({ noteFinale: { title: "" } }))).toMatch(/title/);
     expect(describePlanError(plan({ noteFinale: { title: "a\nb" } }))).toMatch(/line breaks/);
-    expect(describePlanError(plan({ maxDispatches: 0 }))).toMatch(/maxDispatches/);
-    expect(describePlanError(plan({ noteFinale: { title: "Findings" }, maxDispatches: 8 }))).toBeNull();
+    expect(describePlanError(plan({ noteFinale: { title: "Findings" } }))).toBeNull();
   });
 });
 
@@ -133,12 +132,27 @@ describe("PlanGrant", () => {
     expect(g).toMatchObject({ state: "paused", current: "review", reason: "step review still failed after 2 rounds" });
   });
 
-  it("fails when the total dispatch budget runs out", () => {
-    const p = plan({ maxDispatches: 3 });
-    let g = step(step(grant(p), "implement:next"), "test:pass"); // implement, review = 2
-    g = step(g, "review:fail"); // implement again = 3
-    g = step(step(g, "implement:next"), "test:pass"); // review would be the 4th
-    expect(g).toMatchObject({ state: "failed", reason: "used all 3 agent turns" });
+  it("has no global agent-turn cap — multi-loop plans run until each gate passes or hits maxRounds", () => {
+    const twoLoops: InteractivePlan = {
+      projectPath: P,
+      steps: [
+        { kind: "delegate", id: "fix-1", cli: "claude", instruction: "fix #1" },
+        { kind: "delegate", id: "rev-1", cli: "codex", instruction: "review #1", gate: { onFail: { goto: "fix-1", maxRounds: 4 } } },
+        { kind: "delegate", id: "fix-2", cli: "claude", instruction: "fix #2" },
+        { kind: "delegate", id: "rev-2", cli: "codex", instruction: "review #2", gate: { onFail: { goto: "fix-2", maxRounds: 4 } } },
+      ],
+    };
+    let g = grant(twoLoops); // fix-1 (1)
+    g = step(g, "fix-1:next"); // rev-1 (2)
+    g = step(g, "rev-1:fail"); // fix-1 (3)
+    g = step(g, "fix-1:next"); // rev-1 (4)
+    g = step(g, "rev-1:pass"); // fix-2 (5)
+    g = step(g, "fix-2:next"); // rev-2 (6)
+    g = step(g, "rev-2:fail"); // fix-2 (7) — past the old 6-turn cap
+    expect(g).toMatchObject({ state: "running", current: "fix-2", dispatches: 7 });
+    g = step(g, "fix-2:next"); // rev-2 (8)
+    g = step(g, "rev-2:pass"); // done
+    expect(g).toMatchObject({ state: "done", current: null, dispatches: 8 });
   });
 
   it("stops at a push checkpoint and can't be advanced or approved past it without the user", () => {

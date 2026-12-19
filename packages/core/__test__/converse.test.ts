@@ -1912,6 +1912,53 @@ describe("interactive plans (#1454)", () => {
     expect(r2).toMatchObject({ reply: "fixed" });
     expect(String(sent[1]!.at(-1)!.content)).toMatch(/this plan can't run: agy isn't available here/);
   });
+
+  it("tells propose_plan to check existing sprouts first and only mentions propose_todo when offered", async () => {
+    const descs: string[] = [];
+    const deps: ConverseDeps = {
+      model: "m",
+      chat: async ({ tools }) => {
+        descs.push(tools.find((t) => t.name === "propose_plan")?.description ?? "");
+        return { content: "ok", toolCalls: [] };
+      },
+    };
+    await conv({ latestUserText: "fix #611", deps, ...desktop, planAvailable: true });
+    await conv({
+      latestUserText: "run brief", deps, ...desktop, planAvailable: true,
+      sproutCatalog: [{ name: "daily-brief", description: "Morning summary" }],
+    });
+    await conv({
+      latestUserText: "fix #611", deps, ...desktop, planAvailable: true,
+      todoRoutines: ["auto-dev"],
+      sproutCatalog: [{ name: "auto-dev", description: "Implement and review tickets", takesTask: true }],
+    });
+    expect(descs[0]).not.toContain("propose_sprout_run");
+    expect(descs[0]).not.toContain("propose_todo");
+    expect(descs[1]).toContain("check the existing sprouts in propose_sprout_run");
+    expect(descs[1]).not.toContain("propose_todo");
+    expect(descs[2]).toMatch(/check the existing sprouts in propose_sprout_run.*propose_todo.*propose_sprout_run/);
+  });
+
+  it("prefers a valid sprout proposal over a competing propose_plan in the same round, and falls back on an invalid one", async () => {
+    const sproutOpts = {
+      ...desktop, planAvailable: true, todoRoutines: ["auto-dev"],
+      sproutCatalog: [{ name: "auto-dev", description: "Implement and review tickets", takesTask: true }],
+    };
+    const todoCall = { name: "propose_todo", args: { routine: "auto-dev", text: "fix #611" } };
+    const runCall = { name: "propose_sprout_run", args: { routine: "auto-dev" } };
+    const r1 = await conv({ latestUserText: "fix #611", deps: depsReturning("Use auto-dev.", [{ name: "propose_plan", args: planArgs }, todoCall]), ...sproutOpts });
+    expect(r1.proposedTodo).toEqual({ routine: "auto-dev", text: "fix #611" });
+    expect(r1.proposedPlan).toBeUndefined();
+
+    const r2 = await conv({ latestUserText: "run auto-dev", deps: depsReturning("Running auto-dev.", [{ name: "propose_plan", args: planArgs }, runCall]), ...sproutOpts });
+    expect(r2.proposedSproutRun).toEqual({ routine: "auto-dev" });
+    expect(r2.proposedPlan).toBeUndefined();
+
+    const badTodo = { name: "propose_todo", args: { routine: "missing", text: "fix #611" } };
+    const r3 = await conv({ latestUserText: "fix #611", deps: depsReturning("Plan.", [badTodo, { name: "propose_plan", args: planArgs }]), ...sproutOpts });
+    expect(r3.proposedPlan).toEqual({ plan: { projectPath: "/dev/bean", steps: planArgs.steps } });
+    expect(r3.proposedTodo).toBeUndefined();
+  });
 });
 
 describe("plan evaluator and note summary turns (#1454)", async () => {

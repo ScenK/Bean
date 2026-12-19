@@ -13,7 +13,8 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
 - **The grant is the authority.** `PlanGrant` is frozen, memory-only, and moves only by transition
   id (`<step>:next|pass|fail`) from `allowedTransitions` — model text never rewrites a step. A fail that
   stops (any ungated command) or a gate past its `maxRounds` **pauses on that step** (#1456, new
-  generation): Resume retries it, Skip passes it, Stop ends — only a spent dispatch budget fails. `generation` bumps on every pause/resume/invalidation
+  generation): Resume retries it, One more runs one extra loop round, Skip passes it, Stop ends.
+  There is no global agent-turn cap — per-gate `maxRounds` (cumulative, never reset) bounds loops. `generation` bumps on every pause/resume/invalidation
   and every backward gate loop (a new pass over the same ids), so a decision computed earlier is
   `stale`. A push checkpoint approval is consumed once per `(generation, stepId)` and admits exactly
   one entry; a loop or Resume re-asks. Unapproved push instructions stay out of `planOutline`.
