@@ -33,6 +33,9 @@ describe("note update card", () => {
     version = 3;
     bean = {
       getModel: vi.fn(async () => "m"),
+      // A local core with its handshake in: the confirm cards' ops are known to run (#1540).
+      coreStatus: vi.fn(async () => ({ kind: "local" })),
+      handshake: vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] })),
       listProjects: vi.fn(async () => []),
       listSkills: vi.fn(async () => []),
       availableClis: vi.fn(async () => ["claude"]),

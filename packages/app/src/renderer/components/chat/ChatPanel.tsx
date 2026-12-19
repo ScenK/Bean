@@ -25,7 +25,7 @@ import { dividerLabel, isOutcomeTurn, timeDividers, TRIM_NOTICE, trimNoticeText 
 import { usePersonaName } from "../../shared/persona-name.js";
 import { mentionInsert, mentionMenu, mentionTokenAnywhere, routeOf, type MentionEntry } from "./mentions.js";
 import { retryWarning } from "./fan-out.js";
-import { SECTION_TITLES, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
+import { SECTION_TITLES, isLocalPath, legacyAgentSlash, resolveSlash, skillPrefill, slashInsert, slashMenu, slashPick, slashToken, type SlashEntry } from "./slash-commands.js";
 import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
@@ -397,9 +397,12 @@ export function ChatPanel({
   // A remote core (#812): no terminal pane, and this machine's file paths mean nothing there.
   const pty = caps.has("pty");
   const localPaths = caps.has("pathOpen");
-  // A confirm card whose op this core doesn't run (#1540): its button is off and says why. Not while
-  // "unknown" (status still loading): a tap then is refused before it's sent and the card stays pending.
-  const opBlocked = (op: string): string | undefined => (caps.support(op) === "no" ? unsupportedCopy(caps) : undefined);
+  // A confirm card's action runs only once the core is known to run its op (#1540): off and saying why
+  // otherwise — not on this core, or its handshake still loading.
+  const opBlocked = (op: string): string | undefined => {
+    const s = caps.support(op);
+    return s === "yes" ? undefined : s === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
+  };
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
@@ -724,8 +727,8 @@ export function ChatPanel({
       // The menu state of an earlier `/` would otherwise take Enter.
       setSlashText("");
     } else {
-      // A file dropped on the avatar arrives as its path; a URL still goes in.
-      if (!localPaths && !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl)) { setImageError(localPathHint); return; }
+      // A file dropped on the avatar arrives as its path (a Windows `C:\` one looks like a scheme); a URL still goes in.
+      if (!localPaths && (isLocalPath(prefillUrl) || !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl))) { setImageError(localPathHint); return; }
       text = `${prefillUrl} `;
     }
     // Prepend so a drop never clobbers whatever the user was already typing.

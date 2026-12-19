@@ -1112,6 +1112,10 @@ describe("ChatWindow agent mode", () => {
     await flush();
     expect(n.defaultPrevented).toBe(true);
     expect(composers()).toBe(before);
+    // The shell's own Quit (modKey: ⌘ here, Ctrl on Windows — mod-key.test.ts) still passes through (#1540).
+    const q = new KeyboardEvent("keydown", { key: "q", metaKey: true, bubbles: true, cancelable: true });
+    await act(async () => { document.body.dispatchEvent(q); });
+    expect(q.defaultPrevented).toBe(false);
     const chatWindow = root.querySelector(".bean-chat-window")!;
     const under = [...chatWindow.children].filter((el) => !el.classList.contains("bean-memory-review")) as HTMLElement[];
     expect(under.every((el) => el.inert)).toBe(true);
@@ -1765,6 +1769,12 @@ describe("ChatWindow agent mode", () => {
         await drop(png());
         await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
         expect(bean.chatStageImage).toHaveBeenCalledWith(expect.any(String), "image/png", expect.any(String));
+        // A Windows file dropped on the avatar arrives as its path — `C:` isn't a URL scheme.
+        composer().value = "";
+        await act(async () => { listeners.onComponentDroppedUrl!("C:\\Users\\me\\report.docx"); });
+        await flush();
+        expect(composer().value).toBe("");
+        expect(root.textContent).toContain("That's a file on this machine — me@box can't open it.");
       } finally {
         await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
       }

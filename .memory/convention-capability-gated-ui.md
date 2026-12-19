@@ -42,7 +42,7 @@ Chat confirm cards (#1540): Note/Skill/Send/RoutineDraft take one tap (`saving`/
 `itemsRef` at once); a call that dies with the remote adapter's "Lost the connection to …"
 (`isConnectionLost`, sent but unanswered) settles `unknown` — "May have gone through — check …", never
 offered again, and a restore maps an in-flight card to `unknown` too. Any other rejection was never run, so
-the card goes back to `pending`. A card's op with `support(op) === "no"` disables its action with
-`unsupportedCopy` (not on `"unknown"`). PlanCard gates Open on `listNotes` and Save as Sprout on
+the card goes back to `pending`. A card's action runs only on `support(op) === "yes"`: `"no"` disables it with
+`unsupportedCopy`, `"unknown"` with "Waiting for the core…" (test fixtures stub `coreStatus` + `handshake`). PlanCard gates Open on `listNotes` and Save as Sprout on
 `planGraduate` separately. A shell file path (dropped image/PDF) only reaches the core when `pathOpen`: on a
 remote shell images are staged as bytes (`chatStageImage`) and PDFs carry no path.
