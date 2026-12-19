@@ -89,3 +89,26 @@ export function nextRunShort(cron: string, now: Date, zone: ScheduleZone): strin
   const next = nextRun(cron, now, zone.timeZone);
   return `next run ${wallClock(next, zone.timeZone).hhmm}${zoneTail(zone)}${hereSuffix(next, zone)}`;
 }
+
+const ymd = (utcDay: number): string => new Date(utcDay * 86_400_000).toISOString().slice(0, 10);
+
+/** The days a pause may resume on (#1566), as `<input type="date">` bounds in the core's calendar:
+ * tomorrow up to the same date a year out — the host's `resumeOnProblem` rule. */
+export function pauseDayRange(now: Date, timeZone?: string): { min: string; max: string } {
+  const day = wallClock(now, timeZone).day;
+  const today = new Date(day * 86_400_000);
+  // Feb 29 rolls to Mar 1, like the host's `new Date(y + 1, m, d)`.
+  return { min: ymd(day + 1), max: ymd(Date.UTC(today.getUTCFullYear() + 1, today.getUTCMonth(), today.getUTCDate()) / 86_400_000) };
+}
+
+/** A paused row's line (#1566): "Paused until Mon, Dec 22", or for a skip "Skipping tomorrow 08:00". */
+export function pausedText(pausedUntil: string, now: Date, zone: ScheduleZone): string {
+  const t = Date.parse(pausedUntil);
+  // The scheduler stores a skip as its slot + 1 ms (slots are whole minutes; a dated pause is a midnight).
+  if (t % 60_000 === 1) {
+    const slot = new Date(t - 1);
+    return `Skipping ${whenLabel(slot, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(slot, zone)}`;
+  }
+  const day = new Date(t).toLocaleDateString("en-US", { timeZone: zone.timeZone, weekday: "short", month: "short", day: "numeric" });
+  return `Paused until ${day}${zoneTail(zone)}`;
+}

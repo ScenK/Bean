@@ -180,6 +180,8 @@ watch/off/ended/schedulePending refused with fixed codes) — skipNext = next sl
 + rebases (refused `unpaused` when none is in force). `rebase()` and the #1564 re-enable path clear it too.
 Chat: `set_sprout_enabled` `enabled: false` + `resumeOn`/`skipNext`; `enabled: true` on an on sprout tries a
 resume first. Bots: `parentSproutPause` → bridge `pause` action (`<day>`/`skip`/`resume`). Shell: `routinesPause`.
+Panel (#1566): Pause… select on an on, cron, non-ended row + its header; `pausedText` (core-zone) tells a skip by
+its +1 ms (slot + 1 ms) from a dated pause (core-local midnight); `dotKind` `paused` = half-green dot.
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in
 `describeGroupErrors`; turns on graph mode). The runner starts every member at once on ONE frozen
 prior block (the group's own earlier attempts left out) and one feedback string, awaits all, and
