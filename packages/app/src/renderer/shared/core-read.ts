@@ -37,20 +37,25 @@ export function coreAwayText(s: CoreStatus): string | undefined {
 
 /** Reads `op` through `read`: unsupported when the core doesn't run it (nothing sent), the last answer
  * kept through a reload and a reconnect, read again on every reattach and when `reload` is called. */
-/** `reload` settles (never rejects) once its answer is in state — a write can await the fresh list. */
-export function useCoreRead<T>(op: string, read: () => Promise<T>): CoreRead<T> & { reload: () => Promise<void> } {
+/** `reload` settles (never rejects) once its answer is in state — a write can await the fresh list.
+ * `refreshing` is true while a read is out (a reattach included): a write built from the shown list waits. */
+export function useCoreRead<T>(op: string, read: () => Promise<T>): CoreRead<T> & { reload: () => Promise<void>; refreshing: boolean } {
   const caps = useCapabilities();
   const support = caps.support(op);
   const [state, setState] = useState<CoreRead<T>>({ state: "loading" });
   const seq = useRef(0);
+  const [out, setOut] = useState(0);
   const latest = useRef({ read, caps });
   latest.current = { read, caps };
   const reload = (): Promise<void> => {
     const mine = ++seq.current;
+    setOut((n) => n + 1);
     setState((s) => (s.state === "ready" ? s : { state: "loading" }));
     return latest.current.read().then((value) => {
+      setOut((n) => n - 1);
       if (mine === seq.current) setState({ state: "ready", value });
     }, (err: unknown) => {
+      setOut((n) => n - 1);
       if (mine !== seq.current) return;
       setState(isRemoteUnsupported(err)
         ? { state: "unsupported", message: unsupportedCopy(latest.current.caps) }
@@ -59,6 +64,6 @@ export function useCoreRead<T>(op: string, read: () => Promise<T>): CoreRead<T> 
   };
   useEffect(() => { if (support !== "no") void reload(); }, [support === "no"]);
   useOnAttached(() => { if (latest.current.caps.support(op) !== "no") void reload(); });
-  if (support === "no") return { state: "unsupported", message: unsupportedCopy(caps), reload };
-  return { ...state, reload };
+  if (support === "no") return { state: "unsupported", message: unsupportedCopy(caps), reload, refreshing: false };
+  return { ...state, reload, refreshing: out > 0 };
 }

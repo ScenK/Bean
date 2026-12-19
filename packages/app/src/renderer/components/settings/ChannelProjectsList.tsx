@@ -67,7 +67,7 @@ export function ChannelProjectsList() {
                   <input
                     type="checkbox"
                     checked={s.projectPaths.includes(p.path)}
-                    disabled={busy}
+                    disabled={busy || read.refreshing} // a list about to change: tick it once it's in
                     onChange={(e) => void toggle(s, p.path, (e.target as HTMLInputElement).checked)}
                   />
                   <span class="bean-chatops-label">{p.name}</span>

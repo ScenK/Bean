@@ -255,6 +255,8 @@ export function SettingsWindow() {
       </div>
 
       <div class="bean-settings">
+        {/* The config fields wait for the core's first answer: an edit typed before it would be overwritten. */}
+        <fieldset class="bean-settings-config" disabled={!loaded}>
         <section id="model" class="bean-settings-card">
           <div class="bean-settings-card-header">MODEL</div>
           <div class="bean-settings-row">
@@ -421,6 +423,8 @@ export function SettingsWindow() {
             </div>
           </div> : null}
         </section>
+
+        </fieldset>
 
         <section id="chatbots" class="bean-settings-card">
           <div class="bean-settings-card-header">

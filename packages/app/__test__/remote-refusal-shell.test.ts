@@ -174,25 +174,87 @@ describe("review round 1 (#1533)", () => {
     appended();
   });
 
-  it("Channel projects: a reattach read answering after a save never restores the old grants", async () => {
+  it("Channel projects: a reattach read sent during a save never restores the old grants", async () => {
     const scope = (paths: string[]) => [{ surface: "discord", scopeId: "c1", label: "#general", detail: "", projectPaths: paths }];
     let stale!: (v: unknown) => void;
+    let saved!: () => void;
     let lists = 0;
     let current = ["/a"];
     stub({
       ...local, ...feed, listProjects: [{ name: "a", path: "/a" }, { name: "b", path: "/b" }],
       channelProjectsList: () => (++lists === 2 ? new Promise((r) => { stale = r; }) : Promise.resolve(scope(current))),
-      channelProjectsSet: async (_s: string, _id: string, next: string[]) => { current = next; return scope(next); },
+      channelProjectsSet: (_s: string, _id: string, next: string[]) => new Promise((r) => { current = next; saved = () => r(scope(next)); }),
     });
     const { ChannelProjectsList } = await import("../src/renderer/components/settings/ChannelProjectsList.js");
     const root = await mount(ChannelProjectsList);
     const box = (name: string): HTMLInputElement => [...root.querySelectorAll("label")].find((l) => l.textContent === name)!.querySelector("input")!;
-    await reattach(); // the slow read, still holding /a
-    await act(async () => { box("a").click(); }); // revoke /a
+    await act(async () => { box("a").click(); }); // revoke /a — the save is out
+    await reattach(); // a read that will answer late, still holding /a
+    await act(async () => { saved(); });
     await flush();
     await act(async () => { stale(scope(["/a"])); });
     await flush();
     expect(box("a").checked).toBe(false);
+  });
+
+  it("Settings: the config fields stay disabled until the core's first answer, so nothing typed is overwritten", async () => {
+    let answer!: (c: typeof config) => void;
+    stub({ ...settingsBase, ...feed, getConfig: () => new Promise((r) => { answer = r; }) });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    const model = root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!;
+    expect(model.closest("fieldset")!.disabled).toBe(true);
+    await act(async () => { answer(config); });
+    await flush();
+    expect(model.closest("fieldset")!.disabled).toBe(false);
+    expect(model.value).toBe("m1");
+  });
+
+  it("Persona: a refresh returning the stored (blank) copy of a row keeps the text typed into it", async () => {
+    stub({ ...local, getPersona: persona, listMemories: async () => [{ id: "m1", text: "", createdAt: "2026-01-01T00:00:00Z" }], updateMemory: () => new Promise(() => {}) });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    const input = root.querySelector<HTMLInputElement>(".bean-memory-input")!;
+    act(() => { input.value = "likes tea"; input.dispatchEvent(new Event("input")); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(root.querySelector<HTMLInputElement>(".bean-memory-input")!.value).toBe("likes tea");
+  });
+
+  it("Persona: a refresh sent before an add, answering after its append, doesn't drop the row", async () => {
+    let answerOld!: (v: unknown) => void;
+    let reads = 0;
+    stub({
+      ...local, getPersona: persona, appendMemories: async () => {},
+      listMemories: () => (++reads === 2 ? new Promise((r) => { answerOld = r; }) : Promise.resolve([])),
+    });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    await act(async () => { window.dispatchEvent(new Event("focus")); }); // the old read goes out
+    await act(async () => { button(root, "+ Add about you")!.click(); });
+    await flush(); // the append is acknowledged
+    await act(async () => { answerOld([]); });
+    await flush();
+    expect(root.querySelectorAll(".bean-memory-input")).toHaveLength(1);
+  });
+
+  it("Channel projects: ticks are locked while a reattach read is out", async () => {
+    let answer!: (v: unknown) => void;
+    let lists = 0;
+    const scope = [{ surface: "discord", scopeId: "c1", label: "#general", detail: "", projectPaths: ["/a"] }];
+    stub({
+      ...local, ...feed, listProjects: [{ name: "a", path: "/a" }, { name: "b", path: "/b" }],
+      channelProjectsList: () => (++lists === 2 ? new Promise((r) => { answer = r; }) : Promise.resolve(scope)),
+    });
+    const { ChannelProjectsList } = await import("../src/renderer/components/settings/ChannelProjectsList.js");
+    const root = await mount(ChannelProjectsList);
+    const boxes = (): HTMLInputElement[] => [...root.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes().every((b) => !b.disabled)).toBe(true);
+    await reattach();
+    expect(boxes().every((b) => b.disabled)).toBe(true);
+    await act(async () => { answer(scope); });
+    await flush();
+    expect(boxes().every((b) => !b.disabled)).toBe(true);
   });
 });
 

@@ -49,8 +49,11 @@ export function PersonaPanel() {
   const [dreamNote, setDreamNote] = useState<string | undefined>(undefined);
   const justRef = useRef<HTMLDivElement>(null);
   const addedIds = useRef(new Set<string>());
-  /** Rows added here whose append hasn't answered yet: a refresh mustn't drop them. */
+  /** Rows added here that no read has returned yet: a refresh (even one sent before the add) keeps them. */
   const pendingAdds = useRef(new Set<string>());
+  /** Rows with text typed here that isn't stored yet: a refresh keeps the typed text over the stored one. */
+  const drafts = useRef(new Set<string>());
+  const shownRows = useRef<Memory[]>([]);
 
   const caps = useCapabilities();
   const away = coreAwayText(useCoreStatus());
@@ -72,8 +75,14 @@ export function PersonaPanel() {
   const dream = memView?.dream;
   useEffect(() => {
     if (!memView) return;
-    // Kept as they are now — text typed into a pending row survives the refresh.
-    setMemories((prev) => [...memView.mem, ...prev.filter((m) => pendingAdds.current.has(m.id) && !memView.mem.some((x) => x.id === m.id))]);
+    for (const m of memView.mem) pendingAdds.current.delete(m.id); // stored: the reads have it from here
+    setMemories((prev) => {
+      const local = new Map(prev.filter((m) => drafts.current.has(m.id) || pendingAdds.current.has(m.id)).map((m) => [m.id, m]));
+      return [
+        ...memView.mem.map((m) => (drafts.current.has(m.id) ? local.get(m.id) ?? m : m)),
+        ...[...local.values()].filter((m) => pendingAdds.current.has(m.id)),
+      ];
+    });
   }, [memView]);
   const refresh = async (): Promise<void> => {
     if (coreOffline(coreStatusNow())) return; // the reattach reads again
@@ -130,9 +139,18 @@ export function PersonaPanel() {
     try { await op(); setMemError(undefined); }
     catch (err) { setMemError(err instanceof Error ? err.message : String(err)); }
   };
-  const editMemory = (id: string, text: string): void =>
+  shownRows.current = memories;
+  const editMemory = (id: string, text: string): void => {
+    drafts.current.add(id);
     setMemories((prev) => prev.map((m) => (m.id === id ? { ...m, text } : m)));
-  const commitMemory = (m: Memory): void => { void run(() => window.bean.updateMemory(m.id, m.text)); };
+  };
+  const commitMemory = (m: Memory): void => {
+    void run(async () => {
+      await window.bean.updateMemory(m.id, m.text);
+      // Stored: a refresh may show the core's copy again — unless more was typed since.
+      if (shownRows.current.find((x) => x.id === m.id)?.text === m.text) drafts.current.delete(m.id);
+    });
+  };
   const deleteMemory = (id: string): void => forget([id]);
   const forget = (ids: string[]): void => {
     setMemories((prev) => prev.filter((m) => !ids.includes(m.id)));
@@ -159,7 +177,11 @@ export function PersonaPanel() {
     pendingAdds.current.add(entry.id);
     setMemories((prev) => [...prev, entry]);
     setQuery(""); // the new row is empty — a live filter would hide it
-    void run(() => window.bean.appendMemories([entry])).finally(() => pendingAdds.current.delete(entry.id));
+    // Kept until a read returns it; a failed append lets the next refresh drop it (the error says why).
+    window.bean.appendMemories([entry]).then(() => setMemError(undefined), (err: unknown) => {
+      pendingAdds.current.delete(entry.id);
+      setMemError(err instanceof Error ? err.message : String(err));
+    });
   };
   const undoBatch = (): void => {
     void run(async () => { await window.bean.undoMemoryBatch(); await refresh(); });
