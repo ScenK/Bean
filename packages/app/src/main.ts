@@ -844,6 +844,11 @@ app.whenReady().then(async () => {
         dismissTask: jobs.dismiss,
         onRelease: jobs.releaseMount,
         onThreadSaved: () => homePoll.check(),
+        // As the local save does (#1541): every window re-labels, and the Home bubble re-reads the name.
+        onPersonaSaved: (name) => {
+          push.broadcast(IPC.personaChanged, name);
+          homePoll.check();
+        },
         // As the local save does: a CLI switched off in Settings leaves every picker.
         onConfigSaved: () => push.broadcast(IPC.cliAvailabilityChanged, undefined),
       });

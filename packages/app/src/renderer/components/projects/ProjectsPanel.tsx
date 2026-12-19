@@ -31,7 +31,7 @@ export function ProjectsPanel({
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
-  // `undefined` = the core can't list sprouts (a remote core): the SPROUTS section is omitted.
+  // `undefined` = the core can't list sprouts (an older remote core): the SPROUTS section is omitted.
   const [routines, setRoutines] = useState<Routine[] | undefined>(undefined);
   const { clis } = useCliAvailability();
   // A remote core (#812): no folder picker, Finder or Terminal hand-off across machines — the path is

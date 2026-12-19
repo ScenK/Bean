@@ -50,7 +50,7 @@ declare global {
       planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
       /** Pause / Resume / Retry / Skip / Stop / Approve (a push checkpoint, `stepId`) / Undo the note, on plan `planId`. */
       planControl(planId: string, action: PlanControl, generation: number, stepId: string, mountId: string): Promise<PlanAnswer>;
-      /** Save a finished plan as a disabled, schedule-pending Sprout (local core only). */
+      /** Save a finished plan as a disabled, schedule-pending Sprout. */
       planGraduate(planId: string, name: string, mountId: string): Promise<PlanAnswer>;
       onPlanState(cb: (e: PlanStateEvent) => void): void;
       /** A login shell in one of this chat's tabs (tabId: a renderer-made UUID; at most 4 per chat):
@@ -208,7 +208,7 @@ declare global {
       todosReorder(id: string, newOrder: number): Promise<void>;
       todosClearFinished(routine: string): Promise<void>;
       todosRetry(id: string): Promise<void>;
-      /** Seeds (#1158): active ones plus the ones closed in the last week. Local core only. */
+      /** Seeds (#1158): active ones plus the ones closed in the last week. */
       listSeeds(): Promise<MindItem[]>;
       /** Throws when the seed changed since `version`; undefined = it wasn't active. */
       resolveSeed(id: string, status: "done" | "dismissed", version: number, reason?: DismissReason): Promise<MindItem | undefined>;

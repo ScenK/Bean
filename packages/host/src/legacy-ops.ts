@@ -35,6 +35,10 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup",
   "chatThreadGroupRename", "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "getModelMemory",
   "setModelMemory",
+  // Persona, memories and notes (#1541).
+  "savePersona", "listMemories", "appendMemories", "updateMemory", "deleteMemories", "updateMemoryCategory",
+  "renameMemoryCategory", "memoryOwnerIds", "getMemoryBatch", "undoMemoryBatch", "getLastDream", "undoLastDream", "dreamDetails",
+  "listNotes", "saveNote", "archiveNote", "restoreNote", "purgeNote", "starNote", "noteHistory", "saveNoteImage", "noteImage",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

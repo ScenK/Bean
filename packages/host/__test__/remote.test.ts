@@ -5,9 +5,9 @@ import { createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAttachments, IDLE_TAKEOVER_S } from "../src/attachments.js";
-import { buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
+import { argsOk, buildHandshake, CONTRACT_VERSION, guard } from "../src/contract.js";
 import type { HostHandlers } from "../src/host.js";
-import { attachStdio, boundAttempts, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
+import { attachStdio, boundAttempts, decodeNoteImage, encodeFrame, frameReader, listenRemote, MAX_FRAME_BYTES, NOTE_IMAGE_B64_MAX, REMOTE_OPS, requestUpdate, type RemoteDeps } from "../src/remote.js";
 import type { StepAttemptView } from "../src/routines.js";
 import type { CoreUpdateResult } from "../src/core-update.js";
 import { buildDeleteSkillHandler, buildListSkillsHandler, buildSaveSkillHandler } from "../src/handlers.js";
@@ -258,6 +258,80 @@ describe("chat history, model preferences, mount-owned cards and staging over a 
     await expect(run(h, "setModelMemory", "fix", "m".repeat(4097))).rejects.toThrow(/too long/);
     expect(modelMemory.set).toHaveBeenCalledTimes(4);
     rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("Persona, memories and notes over a remote attach (#1541)", () => {
+  const ok = (op: string, ...args: unknown[]): boolean => argsOk(REMOTE_OPS[op]!.args, args);
+  const run = async (h: HostHandlers, op: string, ...args: unknown[]): Promise<unknown> => {
+    if (!ok(op, ...args)) throw new Error(`Malformed arguments for ${op}.`);
+    return REMOTE_OPS[op]!.run({ handlers: h } as RemoteDeps, -1 as never, ...args);
+  };
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+  it("routes all 22 ops to the same handlers as the local IPC", async () => {
+    const memory = Object.fromEntries(["list", "append", "update", "delete", "updateCategory", "renameCategory", "ownerIds", "batch",
+      "undoBatch", "lastDream", "undoLastDream", "dreamDetails"].map((k) => [k, vi.fn(async () => k)]));
+    const notes = Object.fromEntries(["list", "save", "archive", "restore", "purge", "star", "history", "saveImage", "image"]
+      .map((k) => [k, vi.fn(async () => k)]));
+    const persona = { get: vi.fn(), save: vi.fn(async () => {}) };
+    const h = { memory, notes, persona } as unknown as HostHandlers;
+    await run(h, "savePersona", { name: "Pip", tags: ["calm"] });
+    expect(persona.save).toHaveBeenCalledWith({ name: "Pip", tags: ["calm"] });
+    // Undo re-adds a deleted row with its optional fields: shape() lets them through untouched.
+    const row = { id: "m1", text: "t", createdAt: "2026-01-01", kind: "fact", expiresAt: "2027-01-01", context: "c", evidence: ["e"] };
+    await run(h, "appendMemories", [row]);
+    expect(memory.append).toHaveBeenCalledWith([row]);
+    await run(h, "updateMemory", "m1", "new");
+    await run(h, "deleteMemories", ["m1"]);
+    await run(h, "updateMemoryCategory", "m1", null);
+    await run(h, "renameMemoryCategory", "a", "b");
+    for (const k of ["listMemories", "memoryOwnerIds", "getMemoryBatch", "undoMemoryBatch", "getLastDream", "undoLastDream", "dreamDetails"]) await run(h, k);
+    for (const fn of Object.values(memory)) expect(fn).toHaveBeenCalledTimes(1);
+    const draft = { title: "T", body: "B", slug: "s1", expectedVersion: 3, source: "manual" };
+    await run(h, "listNotes", { includeArchived: true });
+    await run(h, "saveNote", draft);
+    expect(notes.save).toHaveBeenCalledWith(draft, undefined);
+    await run(h, "archiveNote", "s1");
+    await run(h, "restoreNote", "s1");
+    await run(h, "purgeNote", "s1");
+    await run(h, "starNote", "s1", true);
+    await run(h, "noteHistory", "s1");
+    await run(h, "noteImage", "id");
+    await run(h, "saveNoteImage", PNG.toString("base64"));
+    expect(notes.saveImage).toHaveBeenCalledWith(PNG);
+    for (const fn of Object.values(notes)) expect(fn).toHaveBeenCalledTimes(1);
+    expect(ok("savePersona", { name: "Pip" })).toBe(false);
+    expect(ok("starNote", "s1", "yes")).toBe(false);
+    expect(ok("saveNote", { ...draft, expectedVersion: "3" })).toBe(false);
+    expect(ok("saveNoteImage", new Uint8Array(PNG))).toBe(false);
+  });
+
+  it("chatThreadSave links and unlinks for a noteLink shell; an older v9 shell keeps the saved link", async () => {
+    const threadSave = vi.fn();
+    const h = { chat: { threadSave } } as unknown as HostHandlers;
+    const req = { id: "t1", title: "T", items: [] };
+    for (const linked of [true, false]) {
+      const d = { handlers: h, attachments: { hasFeature: (_c: unknown, f: string) => linked && f === "noteLink" } } as unknown as RemoteDeps;
+      await REMOTE_OPS.chatThreadSave!.run(d, -1 as never, req, "m1");
+      expect(threadSave).toHaveBeenLastCalledWith(-1, "m1", req, { keepNote: !linked });
+    }
+  });
+
+  it("saveNoteImage takes only canonical padded base64 of 1..10 MiB, checked in one linear pass", () => {
+    expect(decodeNoteImage(PNG.toString("base64"))).toEqual(PNG);
+    const max = Buffer.alloc(10 * 1024 * 1024, 1);
+    expect(NOTE_IMAGE_B64_MAX).toBe(13_981_016);
+    expect(decodeNoteImage(max.toString("base64")).length).toBe(max.length);
+    const bad = [
+      "", "QQ", "QQ=", "QQ==QQ==", "QR==", "Q===", "QUJD\n", "QUJ-", "QUJ_", " QUJD", "QUJD=", "=QUJ",
+      Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64"), "A".repeat(NOTE_IMAGE_B64_MAX + 4),
+    ];
+    for (const s of bad) expect(() => decodeNoteImage(s), s.slice(0, 20)).toThrow(/canonical base64/);
+    // A long run of near-valid input stays linear (no regex backtracking): well under a second.
+    const t = Date.now();
+    expect(() => decodeNoteImage(`${"A".repeat(NOTE_IMAGE_B64_MAX - 4)}A=A=`)).toThrow();
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 });
 
@@ -617,7 +691,7 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("chatThreadGet", "home", "m1")).toMatchObject({ ok: true, value: { home: { log: true } } });
     const turns = [{ key: "r1", role: "assistant", content: "[card: note — saved]" }];
     expect(await shell.call("chatThreadSave", { id: "home-id", title: "Home", items: [], turns }, "m1")).toMatchObject({ ok: true, value: { home: true } });
-    expect(saved).toEqual([expect.objectContaining({ turns, opts: { keepNote: true } })]); // no notes over SSH: never unlinks
+    expect(saved).toEqual([expect.objectContaining({ turns, opts: { keepNote: true } })]); // an older v9 shell: never unlinks
     expect(await shell.call("chatThreadSave", { id: "home-id", title: "Home", items: [], turns: [{ key: "x", role: "system", content: "" }] }, "m1"))
       .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
     // Another client's mount is refused by the handler, never served.

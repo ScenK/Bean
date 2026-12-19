@@ -97,6 +97,29 @@ export async function storeNoteImageFiles(
   return { refs, error };
 }
 
+// Renderer copies of core's MAX_NOTE_IMAGE_BYTES / MAX_IMAGES_PER_MESSAGE (node-free bundle rule).
+const NOTE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const NOTE_IMAGES_MAX = 4;
+
+/** A note card's chat images, stored one saveNoteImage at a time (#1541) so the save itself carries only refs — a
+ * remote save of four 10 MB images would be far over the wire's frame cap. The whole batch is checked before the
+ * first upload; `uploaded` (kept per card by the caller) holds each stored id by position, so a retry after a
+ * failure reuses them and never stores the same image twice. Returns the ids in order. */
+export async function uploadNoteImages(
+  images: readonly ImageAttachment[], uploaded: string[], save: (bytes: Uint8Array) => Promise<string>,
+): Promise<string[]> {
+  if (images.length > NOTE_IMAGES_MAX) throw new Error(`at most ${NOTE_IMAGES_MAX} images per note save`);
+  if (images.some((img) => img.data.length > Math.ceil(NOTE_IMAGE_MAX_BYTES / 3) * 4)) throw new Error("image is larger than 10 MB");
+  for (const [i, img] of images.entries()) {
+    uploaded[i] ??= await save(Uint8Array.from(atob(img.data), (c) => c.charCodeAt(0)));
+  }
+  return uploaded.slice(0, images.length);
+}
+
+/** Core's attachNoteImages layout: one `![image](bean-image:<id>)` line per stored image after the body. */
+export const withNoteImageRefs = (body: string, ids: readonly string[]): string =>
+  ids.length === 0 ? body : `${body.trimEnd()}\n\n${ids.map((id) => `![image](bean-image:${id})`).join("\n")}\n`;
+
 /** A chat thumbnail's `data:<mime>;base64,<data>` URL back into an attachment. */
 export function dataUrlToAttachment(url: string): ImageAttachment | undefined {
   const m = /^data:([^;,]+);base64,/.exec(url);

@@ -271,3 +271,63 @@ describe("note image lookups", () => {
     expect(noteImage).toHaveBeenCalledTimes(2); // the resolved URL is cached
   });
 });
+
+// #1541: an edit saves against the version it began from; a newer one says so instead of being overwritten.
+describe("NotesPanel", () => {
+  const note = (version: number, body: string) => ({ slug: "n1", title: "Trip", body, version, created: "2026-01-01", updated: "2026-01-02", source: "manual" });
+
+  it("captures the version when editing begins; a conflict offers Reload or Save as new", async () => {
+    let listed = note(1, "one");
+    const saves: Record<string, unknown>[] = [];
+    let conflict = true;
+    stub({
+      ...local, coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      handshake: { ...local.handshake, ops: ["listNotes", "saveNote", "listProjects"] },
+      listNotes: async () => [listed], listProjects: [],
+      saveNote: async (d: Record<string, unknown>) => {
+        saves.push(d);
+        if (d.slug && conflict) throw ipcError("note n1 changed since Bean read it");
+        return d.slug ?? "n2";
+      },
+    });
+    const { NotesPanel } = await import("../src/renderer/components/notes/NotesPanel.js");
+    const root = await mount(NotesPanel);
+    await act(async () => { (root.querySelector(".bean-notes-idx") as HTMLElement).click(); });
+    await act(async () => { button(root, "Edit note")!.click(); });
+    // Another machine saves v2; a focus refresh under the open editor doesn't move the base.
+    listed = note(2, "two");
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(saves[0]).toMatchObject({ slug: "n1", expectedVersion: 1 });
+    expect(root.querySelector(".bean-notes-conflict")!.textContent).toContain("Changed on me@box — Reload or Save as new");
+    await act(async () => { button(root, "Reload")!.click(); });
+    await flush();
+    expect((root.querySelector("textarea") as HTMLTextAreaElement).value).toBe("two");
+    expect(root.querySelector(".bean-notes-conflict")).toBeNull();
+    conflict = false;
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(saves[1]).toMatchObject({ slug: "n1", expectedVersion: 2 });
+    expect(root.querySelector("textarea")).toBeNull(); // saved: back to the note
+  });
+
+  it("a write that went through closes the editor even when the list read after it fails", async () => {
+    let fail = false;
+    stub({
+      ...local, listProjects: [],
+      listNotes: async () => { if (fail) throw ipcError("db locked"); return [note(1, "one")]; },
+      saveNote: async () => { fail = true; return "n1"; },
+    });
+    const { NotesPanel } = await import("../src/renderer/components/notes/NotesPanel.js");
+    const root = await mount(NotesPanel);
+    await act(async () => { (root.querySelector(".bean-notes-idx") as HTMLElement).click(); });
+    await act(async () => { button(root, "Edit note")!.click(); });
+    await act(async () => { button(root, "Save")!.click(); });
+    await flush();
+    expect(root.querySelector("textarea")).toBeNull();
+    // The failed read says so with Retry; nothing reads as a failed save.
+    expect(root.querySelector(".bean-status--error")?.textContent).toBe("db locked Retry");
+  });
+});
