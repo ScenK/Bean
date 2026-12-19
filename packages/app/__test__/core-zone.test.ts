@@ -58,8 +58,23 @@ describe("schedule text in the core's zone", () => {
     expect(watchDashboardText(w, undefined, now, tokyo)).toBe("watching for new items · not checked yet");
     // 12:00 UTC = 21:00 Tokyo: outside, and the opening time is labelled with the core's clock.
     const late = new Date("2026-07-10T12:00:00Z");
-    expect(watchDashboardText(w, undefined, late, tokyo)).toBe("next check 09:00 devbox time (Asia/Tokyo) · not checked yet");
-    expect(watchStatusLine(w, undefined, late, tokyo).text).toContain("next check 09:00 devbox time (Asia/Tokyo)");
+    const sameZone = { ...tokyo, differs: false };
+    expect(watchDashboardText(w, undefined, late, sameZone)).toBe("next check 09:00 devbox time (Asia/Tokyo) · not checked yet");
+    expect(watchStatusLine(w, undefined, late, sameZone).text).toContain("next check 09:00 devbox time (Asia/Tokyo) · ");
+    // With the zones differing, the opening also reads in this computer's time.
+    const opens = new Date("2026-07-11T00:00:00Z");
+    const tokyoElsewhere = tokyo; // this computer isn't in Tokyo ("Not/This")
+    expect(watchDashboardText(w, undefined, late, tokyoElsewhere)).toBe(`next check 09:00 devbox time (Asia/Tokyo) (${here(opens)} here) · not checked yet`);
+    expect(watchStatusLine(w, undefined, late, tokyoElsewhere).text).toContain(`(${here(opens)} here)`);
+  });
+  it("a window judged on this computer's clock (unknown core zone) says so, inside the window too", () => {
+    const unknown = scheduleZone({ host: "devbox", tz: undefined });
+    const always: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x", window: { from: "00:00" } }, steps: [], sinks: {} };
+    expect(watchDashboardText(always, undefined, now, unknown)).toBe(`watching for new items · not checked yet · ${UNKNOWN_TZ}`);
+    expect(watchStatusLine(always, undefined, now, unknown).text).toContain(UNKNOWN_TZ);
+    // No window, nothing judged on any clock: no notice.
+    const plain: Routine = { ...always, watch: { kind: "command", command: "x" } };
+    expect(watchDashboardText(plain, undefined, now, unknown)).not.toContain(UNKNOWN_TZ);
   });
 });
 

@@ -933,6 +933,7 @@ export function RoutinesPanel() {
             taken={routines.map((r) => r.name)}
             skills={skills}
             projects={projects}
+            projectsReady={catalogReady}
             clis={clis}
             models={models}
             onCancel={() => { setDescribing(false); setBriefSeed(undefined); }}
@@ -1477,6 +1478,7 @@ export function RoutinesPanel() {
             onSteps={(steps) => setDraft({ ...draft, steps })}
             skills={skills}
             projects={projects}
+            projectsReady={catalogReady}
             clis={clis}
             models={models}
             {...(draft.watch ? { addHint: "— runs on each new item, in order" } : {})}

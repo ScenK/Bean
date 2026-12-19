@@ -73,6 +73,23 @@ describe("nextRun in a given time zone", () => {
     // 01:30 happens twice on the fall-back day: the first (EDT) is the one picked.
     expect(nextRun("30 1 * * *", utc("2026-11-01T04:00:00Z"), "America/New_York")).toEqual(utc("2026-11-01T05:30:00Z"));
   });
+  it("skips the repeated fall-back hour once seen, as the core's local scan does", () => {
+    // From 01:45 EDT, 01:30 comes round again in EST — the scheduler doesn't fire it, so neither does this.
+    expect(nextRun("30 1 * * *", utc("2026-11-01T05:45:00Z"), "America/New_York")).toEqual(utc("2026-11-02T06:30:00Z"));
+  });
+  it("matches the local scan when the zone is the process's own", () => {
+    const saved = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      for (const expr of ["30 1 * * *", "0 2 * * *", "30 2 * * *", "*/20 0-3 * * *", "0 9 * * 1-5"]) {
+        for (const iso of ["2026-03-08T05:45:00Z", "2026-03-08T06:59:00Z", "2026-11-01T04:30:00Z", "2026-11-01T05:45:00Z", "2026-07-10T12:00:00Z"]) {
+          expect(nextRun(expr, utc(iso), "America/New_York"), `${expr} from ${iso}`).toEqual(nextRun(expr, utc(iso)));
+        }
+      }
+    } finally {
+      if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
+    }
+  });
   it("throws on an unknown zone", () => {
     expect(() => nextRun("0 9 * * *", new Date(), "Not/AZone")).toThrow();
   });

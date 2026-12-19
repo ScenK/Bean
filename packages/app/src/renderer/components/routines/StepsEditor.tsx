@@ -22,6 +22,8 @@ export function StepsEditor(props: {
    * naming a skill outside this list reads "not found". */
   skills: Skill[];
   projects: Project[];
+  /** The project catalog loaded; absent = it did once it has any project. */
+  projectsReady?: boolean;
   clis: CliName[];
   models: AvailableModel[];
   /** A question under step i (the brief's missing fields). */
@@ -32,6 +34,7 @@ export function StepsEditor(props: {
   // Steps run on the core's machine: on a remote core, name it instead of "this Mac".
   const machine = useCapabilities().host ?? "this Mac";
   const { steps, skills: allSkills, projects, clis, models } = props;
+  const projectsReady = props.projectsReady ?? projects.length > 0;
   // A disabled skill stays assigned to a step that already names it; it just can't be newly picked.
   const skills = allSkills.filter((s) => s.enabled !== false);
   // ponytail: an empty catalog reads as "still loading", so nothing is flagged until skills arrive.
@@ -305,8 +308,7 @@ export function StepsEditor(props: {
                   <ChipMenu
                     chipClass={step.project ? undefined : "bean-chip-menu-trigger--dashed"}
                     chipLabel={<span class="bean-routines-chip-label">{step.project ? `📁 ${projName ?? step.project}` : "no project"}
-                      {/* As with skills, an empty catalog reads as still loading. */}
-                      {step.project && !projName && projects.length > 0 ? <span class="bean-routines-chip-unregistered"> — Not a registered project on {machine}</span> : null}</span>}
+                      {step.project && !projName && projectsReady ? <span class="bean-routines-chip-unregistered"> — Not a registered project on {machine}</span> : null}</span>}
                   >
                     {(close) => (
                       <div class="bean-chip-menu-list">

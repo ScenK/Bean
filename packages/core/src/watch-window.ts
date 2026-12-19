@@ -46,8 +46,8 @@ export function nextWindowStart(w: WatchWindow | undefined, at: Date, timeZone?:
   if (inWatchWindow(w, at, timeZone)) return at;
   // Walk forward a minute at a time with the same test the scheduler uses, so DST jumps and
   // repeated hours can't make this disagree with when polling actually resumes.
-  const d = new Date(at);
-  d.setSeconds(0, 0);
+  // Floor in absolute time: a local setSeconds can rewind across a fall-back hour.
+  const d = new Date(at.getTime() - (at.getTime() % 60_000));
   for (let i = 0; i < 2 * 1440; i++) {
     d.setTime(d.getTime() + 60_000);
     if (inWatchWindow(w, d, timeZone)) return d;

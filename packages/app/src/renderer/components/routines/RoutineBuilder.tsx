@@ -29,6 +29,8 @@ const cliLabel = (cli: string | undefined): string => (cli ? CLI_LABEL[cli] ?? c
 interface CatalogProps {
   skills: Skill[];
   projects: Project[];
+  /** The project catalog loaded (so an empty one means none registered). */
+  projectsReady?: boolean;
   clis: CliName[];
   models: AvailableModel[];
 }
@@ -78,6 +80,13 @@ export function DescribePane(props: CatalogProps & {
   const [error, setError] = useState("");
 
   useEffect(() => props.onDrafting(drafting), [drafting]);
+  // A headless core can't raise a desktop notification (#1536): a new brief drops one the drafter
+  // (or a seeded brief) put in, so Build re-checks the destinations that are left.
+  useEffect(() => {
+    if (canNotify || !brief?.sinks.notify) return;
+    const { notify: _n, ...sinks } = brief.sinks;
+    setBrief({ ...brief, sinks });
+  }, [canNotify, brief]);
 
   const draft = async (text: string): Promise<void> => {
     if (!text.trim() || drafting) return;
@@ -306,6 +315,7 @@ export function DescribePane(props: CatalogProps & {
                     onSteps={(steps: RoutineStep[]) => setBrief({ ...brief, steps, missing: remapStepMissing(brief.missing, brief.steps, steps) })}
                     skills={props.skills}
                     projects={props.projects}
+                    projectsReady={props.projectsReady}
                     clis={props.clis}
                     models={props.models}
                     note={(i) => missingFor(`steps.${i}`)}
@@ -335,7 +345,7 @@ export function DescribePane(props: CatalogProps & {
                   ["teams", "Teams", hasChatops("teams")],
                   ["note", "Save as note", brief.sinks.note === true],
                   ["notify", "Desktop notification", brief.sinks.notify === true],
-                ] as const).filter(([key, , on]) => key !== "notify" || canNotify || on).map(([key, label, on]) => (
+                ] as const).filter(([key]) => key !== "notify" || canNotify).map(([key, label, on]) => (
                   <button key={key} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} onClick={() => setSink(key, !on)}>
                     {on ? "✓ " : ""}{label}
                   </button>

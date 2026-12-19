@@ -102,11 +102,17 @@ export function nextRun(expr: string, from: Date, timeZone?: string): Date {
     });
     let ms = from.getTime() - (from.getTime() % 60_000);
     let offset = zoneOffset(fmt, ms);
+    // The wall clock only moves forward, as the local scan's does: a fall-back's repeated hour is
+    // skipped once seen, so this predicts the scheduler (a local scan on the core) exactly.
+    let latestWall = ms + offset;
     for (let i = 0; i < limit; i++) {
       ms += 60_000;
       // Zone offsets only change on a quarter-hour boundary, so re-read the zone just there.
       if (ms % 900_000 === 0) offset = zoneOffset(fmt, ms);
-      const w = new Date(ms + offset);
+      const wall = ms + offset;
+      if (wall <= latestWall) continue;
+      latestWall = wall;
+      const w = new Date(wall);
       const clock = { minute: w.getUTCMinutes(), hour: w.getUTCHours(), date: w.getUTCDate(), month: w.getUTCMonth() + 1, weekday: w.getUTCDay() };
       if (matches(spec, clock)) return new Date(ms);
     }
