@@ -1755,6 +1755,21 @@ describe("ChatWindow agent mode", () => {
       expect(bean.chat).not.toHaveBeenCalled();
     });
 
+    it("a remote shell (#1540): a dropped file's own path means nothing to the core, so the image is staged", async () => {
+      await mount();
+      await send("@claude");
+      try {
+        await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+        await flush();
+        bean.getPathForFile!.mockReturnValueOnce("C:\\Users\\me\\shot.png");
+        await drop(png());
+        await vi.waitFor(() => expect(composer().value).toBe("[Image #1] "));
+        expect(bean.chatStageImage).toHaveBeenCalledWith(expect.any(String), "image/png", expect.any(String));
+      } finally {
+        await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+      }
+    });
+
     it("a quoted message's [Image #N] label never expands in a multi-@ leg (#1513)", async () => {
       bean.availableClis!.mockResolvedValue(["claude", "codex"]);
       await mount();
@@ -1903,6 +1918,23 @@ describe("ChatWindow agent mode", () => {
         expect(bean.chat).not.toHaveBeenCalled();
         expect(bean.liveStart).not.toHaveBeenCalled();
         expect(root.querySelector(".bean-chat-pending-file")).toBeNull();
+      });
+
+      it("a remote shell's avatar-dropped PDF (#1540): named from a Windows path, its path never handed to an agent", async () => {
+        await mount();
+        try {
+          await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+          await flush();
+          await act(async () => { listeners.onComponentDroppedUrl!([{ path: "C:\\Users\\me\\report.pdf", mimeType: "application/pdf", size: 15, data: "JVBERi0xLjQK" }]); });
+          await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-file")?.textContent).toContain("report.pdf"));
+          expect(root.querySelector(".bean-chat-pending-file")?.textContent).not.toContain("C:");
+        } finally {
+          await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+        }
+        await send("@claude look");
+        await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalled());
+        expect((bean.liveStart!.mock.calls[0]![0] as { ask: string }).ask).not.toContain("report.pdf");
+        expect(root.textContent).toContain(PDF_NO_PATH);
       });
 
       it("@claude <ask> is measured with the pending PDF's path: too long holds the draft and keeps the PDF (#1512)", async () => {

@@ -30,6 +30,7 @@ import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
+import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
 import type { AvailableModel, CliName, ImageAttachment, LiveCli, LinkedNote, MindItem, Project, ProposedNote, ProposedSkill, RouteSuggestion, Skill } from "@bean/core";
@@ -396,6 +397,9 @@ export function ChatPanel({
   // A remote core (#812): no terminal pane, and this machine's file paths mean nothing there.
   const pty = caps.has("pty");
   const localPaths = caps.has("pathOpen");
+  // A confirm card whose op this core doesn't run (#1540): its button is off and says why. Not while
+  // "unknown" (status still loading): a tap then is refused before it's sent and the card stays pending.
+  const opBlocked = (op: string): string | undefined => (caps.support(op) === "no" ? unsupportedCopy(caps) : undefined);
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
@@ -564,7 +568,7 @@ export function ChatPanel({
     else setImageError(null);
     if (agentMode) { insertPdfPaths(pdfs.map((d) => d.path)); return; }
     attachPdfs(pdfs.map((d) => ({
-      size: d.size, filename: d.path.split("/").pop() ?? "", path: d.path,
+      size: d.size, filename: d.path.split(/[/\\]/).pop() ?? "", path: d.path,
       read: () => (d.data === undefined ? Promise.reject(new Error("not read")) : Promise.resolve(d.data)),
     })));
   };
@@ -598,7 +602,7 @@ export function ChatPanel({
       // A Finder file is labeled with its own path at once — nothing is copied. It is read only for
       // the chip's preview, which lands later; a failed read leaves the label with no thumbnail.
       // A paste or a browser drag has no path, so it is staged first.
-      if (agent && src.path) {
+      if (agent && src.path && localPaths) {
         const n = imageLabelNumbers(insertImageLabel(src.path, agent) ?? "")[0];
         if (n !== undefined) {
           void src.read().then((img) => {
@@ -634,7 +638,8 @@ export function ChatPanel({
     void src.read()
       .then((data) => {
         setPicker(null); // a new attachment, even one of the same name, voids a held pick
-        onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: src.path });
+        // A shell path means nothing to a remote core's agents: no path, so a handoff gets the notice.
+        onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: localPaths ? src.path : "" });
       })
       .catch(() => setImageError("Couldn't read that PDF."))
       .finally(() => setImageReadsInFlight((n) => n - 1));
@@ -1355,6 +1360,7 @@ export function ChatPanel({
                   state={it.state}
                   linkedVersion={it.note.slug !== undefined && it.note.slug === linkedNote?.slug ? linkedNote.version : undefined}
                   images={it.images}
+                  blocked={opBlocked("saveNote")}
                   onSave={(edited, asNew, images) => onNoteSave(it.id, edited, asNew, images)}
                   onDismiss={() => onNoteDismiss(it.id)}
                 />
@@ -1368,6 +1374,7 @@ export function ChatPanel({
                   skill={it.skill}
                   skills={skills}
                   state={it.state}
+                  blocked={opBlocked("saveSkill")}
                   onSave={(edited) => onSkillSave(it.id, edited)}
                   onDismiss={() => onSkillDismiss(it.id)}
                 />
@@ -1395,6 +1402,7 @@ export function ChatPanel({
                 <SendCard
                   card={it.card}
                   state={it.state}
+                  blocked={opBlocked("sendToDestination")}
                   onSend={(optionId) => onSendConfirm(it.id, optionId)}
                   onDismiss={() => onSendDismiss(it.id)}
                 />
@@ -1407,6 +1415,7 @@ export function ChatPanel({
                 <RoutineDraftCard
                   card={it.card}
                   state={it.state}
+                  blocked={opBlocked("routineDraftSave")}
                   onSave={() => onRoutineDraftSave(it.id)}
                   onDismiss={() => onRoutineDraftDismiss(it.id)}
                 />

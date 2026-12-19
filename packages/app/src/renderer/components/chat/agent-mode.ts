@@ -362,7 +362,7 @@ export { postTurn };
 
 /** Renderer copy of core's MAX_DISPLAY_CHARS (a longer `display` is dropped host-side). */
 const DM_DISPLAY_CHARS = 20_000;
-const DM_CUT = "\n…(full text on your Mac)";
+const DM_CUT = "\n…(full text in Bean's chat)";
 
 /** What the owner's DMs show for a Home item once it lands on the main log (#1187): a live agent's
  * final in full under its name, a card's outcome line (not while it waits on a tap). Typed turns and
@@ -418,9 +418,9 @@ export function cardItemRecord(it: ChatItem): string | undefined {
     case "delegate":
       return cardRecord("delegate", it.state === "done" ? "finished" : it.state, it.proposal.skillName);
     case "note":
-      return cardRecord("note", it.state);
+      return cardRecord("note", it.state === "saving" ? "sending" : it.state); // core's record has no "saving"
     case "skill":
-      return cardRecord("skill", it.state, it.skill.name);
+      return cardRecord("skill", it.state === "saving" ? "sending" : it.state, it.skill.name);
     case "offer":
       return cardRecord("live session", it.state);
     case "plan":
