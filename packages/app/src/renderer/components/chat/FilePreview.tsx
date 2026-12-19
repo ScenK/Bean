@@ -13,7 +13,7 @@ const rangeLabel = (r: ChatFileLineRange): string =>
   r.start === r.end ? `L${r.start}` : `L${r.start}\u2013${r.end}`;
 
 const binaryMessage = (reason: "binary" | "too-large" | "dir" | "other", size: number): string => {
-  if (reason === "dir") return "This link points to a folder — open it in Finder to browse.";
+  if (reason === "dir") return "This link points to a folder — it can't be previewed here.";
   if (reason === "too-large") return `This image is too large to preview inline (${formatSize(size)}).`;
   if (reason === "binary") return `Binary file (${formatSize(size)}) — can't be previewed as text.`;
   return "This path can't be previewed inline.";

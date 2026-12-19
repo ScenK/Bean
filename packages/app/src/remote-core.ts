@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { compareVersions } from "@bean/core";
+import { compareVersions, MAX_NOTE_IMAGE_BYTES } from "@bean/core";
 import {
   checkHandshake, CONTRACT_VERSION, coreSupportsOp, encodeFrame, frameReader, MAX_IN_FLIGHT, REMOTE_OPS,
   type Handshake, type MountPushKind, type ShellFeature,
@@ -57,10 +57,10 @@ export interface RemoteCoreDeps {
 }
 
 /** What this shell announces on `attach` (#1531): grows as the features it names land. */
-export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = [];
+export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink"];
 
 /** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
-const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild"]);
+const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
 export const isStopCall = (op: string, args: readonly unknown[]): boolean =>
   STOP_OPS.has(op) || (op === "planControl" && (args[1] === "cancel" || args[1] === "stop"));
 
@@ -452,6 +452,9 @@ const CHAT_WINDOW_OPS = new Set([
   "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
   "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue", "planStart", "planControl",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
+  // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
+  "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
+  "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat
@@ -469,6 +472,8 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
   onConfigSaved?: () => void;
   /** A transcript save went through: it may have drained Home posts (#961). */
   onThreadSaved?: () => void;
+  /** A persona save went through (#1541): the saved name, for the windows' `personaChanged` and the Home bubble. */
+  onPersonaSaved?: (name: string) => void;
   /** Whether a client is the chat window: the only one that may make chat ops. */
   isChatClient: (clientId: number) => boolean;
   /** A Bean turn went to the core: its bubble, ended with the turn's error (if any) when it settles. */
@@ -502,7 +507,17 @@ export function registerRemoteIpc(electronIpc: IpcLike, deps: {
       deps.mounts.delete(mountId);
       deps.onRelease?.(mountId);
     }
+    // saveNoteImage (#1541): the channel's bytes can't ride JSON, so they go as canonical base64 (the core decodes and re-checks).
+    if (key === "saveNoteImage") {
+      const bytes = args[0];
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_NOTE_IMAGE_BYTES) return Promise.reject(new Error("image is larger than 10 MB"));
+      return deps.core.call(key, [Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")]);
+    }
     const done = deps.core.call(key, args);
+    if (key === "savePersona") {
+      const name = isObj(args[0]) && typeof args[0].name === "string" ? args[0].name.trim() : "";
+      return done.then((v) => { deps.onPersonaSaved?.(name || "Bean"); return v; });
+    }
     const after = key === "saveConfig" ? deps.onConfigSaved : key === "chatThreadSave" ? deps.onThreadSaved : undefined;
     return after ? done.then((v) => { after(); return v; }) : done;
   };

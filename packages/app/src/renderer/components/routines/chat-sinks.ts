@@ -51,14 +51,21 @@ export function dmProblem(transport: "discord" | "teams", recipients: SinkRecipi
   return undefined;
 }
 
+/** Whether the core raises a desktop notification on this machine: a local one does; a headless one (or an
+ * older remote whose handshake doesn't say) can't (#1536). */
+export const canDesktopNotify = (caps: { desktopNotify: boolean | undefined; host: string | undefined }): boolean =>
+  caps.desktopNotify ?? caps.host === undefined;
+
 /** The builder review's destination list — "for you" first, then every chat entry (not just the
  * first per transport). */
-export function destinations(sinks: RoutineSinks, feedBrain = false, beanName = "Bean"): { on: string[]; off: string[] } {
+export function destinations(sinks: RoutineSinks, feedBrain = false, beanName = "Bean", desktopNotify = true): { on: string[]; off: string[] } {
   const on: string[] = [];
   const off: string[] = [];
   if (feedBrain) on.push(`${beanName} watches what this finds — Seeds & check-ins`);
   if (sinks.note) on.push("Saved as a note on your Daily Dashboard"); else off.push("no note");
-  if (sinks.notify) on.push("Desktop notification"); else off.push("no desktop notification");
+  // A headless core can't raise one (#1536): a saved one is named as unreachable, an absent one not offered.
+  if (sinks.notify) on.push(desktopNotify ? "Desktop notification" : "Desktop notification — this core can't raise one; uncheck it in the editor");
+  else if (desktopNotify) off.push("no desktop notification");
   for (const transport of ["discord", "teams"] as const) {
     const label = LABEL[transport];
     const entries = (sinks.chatops ?? []).filter((c) => c.transport === transport);

@@ -17,7 +17,7 @@ import { dirname } from "node:path";
 import { buildHandshake, CONTRACT_VERSION } from "./contract.js";
 import { busyWork, coreUpdateStatus, installRoot, updateCore, type CoreUpdateResult } from "./core-update.js";
 import { createHost } from "./host.js";
-import { auditCommand, botLogger, cliAuthPresent, configuredBots, jobLogger, ownerNotices, tzProblem } from "./headless.js";
+import { auditCommand, botLogger, CHATOPS_BOTS, cliAuthPresent, jobLogger, ownerNotices, seedChatopsEnabled, tzProblem } from "./headless.js";
 import { attachStdio, listenRemote, REMOTE_OPS, requestUpdate } from "./remote.js";
 
 // Set by the esbuild bundle (the app's version, so a shell and a core from one release match).
@@ -112,6 +112,9 @@ const shutdown = (code: number): void => {
 process.on("SIGTERM", () => shutdown(0));
 process.on("SIGINT", () => shutdown(0));
 
+// The host replays chatops-enabled.json; seeded here once so a Stop isn't undone by the next boot.
+await seedChatopsEnabled(dir);
+
 const host = await createHost({
   dir,
   builtinDir,
@@ -168,8 +171,8 @@ try {
   console.error(`bean-core: remote attach is off — ${(err as Error).message}`);
 }
 
-const bots = configuredBots(dir);
-for (const bot of bots) host.bots.start(bot);
+const status = host.bots.status();
+const bots = CHATOPS_BOTS.filter((b) => status[b].enabled);
 
 const clis = host.enabledClis();
 const authWord = (v: boolean | undefined): string => (v === undefined ? "unknown" : v ? "yes" : "no");

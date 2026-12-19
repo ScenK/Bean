@@ -101,6 +101,9 @@ export function SettingsWindow() {
   const [activeSection, setActiveSection] = useState("model");
   // Unknown until the core answers (#1533): never shown as "stopped" on a failed read.
   const [chatops, setChatops] = useState<Partial<Record<ChatopsBot, ChatopsState>>>({});
+  // A Start/Stop in flight, and the last one's refusal (#1538): the click settles once the core saved it.
+  const [botBusy, setBotBusy] = useState<Partial<Record<ChatopsBot, boolean>>>({});
+  const [botError, setBotError] = useState<Partial<Record<ChatopsBot, string>>>({});
 
   // A chatops error (e.g. "not built") stays informative for a few seconds, then clears itself
   // so a stale row doesn't sit red forever — the underlying process state is already gone by then.
@@ -194,9 +197,16 @@ export function SettingsWindow() {
 
   // Start/Stop only where the core runs it (#1533): a click that would be refused says why instead.
   const botsSupported = caps.support("chatopsStart") === "yes";
-  // A send, not an invoke: nothing to catch — the outcome comes back as a chatops event.
+  // The process outcome still arrives as chatops events; the invoke reports a refusal or a failed save.
   const toggleBot = (bot: ChatopsBot, enabled: boolean): void => {
-    if (enabled) window.bean.chatopsStop(bot); else window.bean.chatopsStart(bot);
+    setBotBusy((p) => ({ ...p, [bot]: true }));
+    setBotError((p) => ({ ...p, [bot]: undefined }));
+    (enabled ? window.bean.chatopsStop(bot) : window.bean.chatopsStart(bot))
+      .catch((err: unknown) => setBotError((p) => ({ ...p, [bot]: stripIpcPrefix(err) })))
+      .finally(() => {
+        setBotBusy((p) => ({ ...p, [bot]: false }));
+        loadChatops();
+      });
   };
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
@@ -448,7 +458,7 @@ export function SettingsWindow() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={!botsSupported || !s}
+                  disabled={!botsSupported || !s || botBusy[key] === true}
                   title={botsSupported ? undefined : unsupportedCopy(caps)}
                   onClick={() => { if (s) toggleBot(key, s.enabled); }}
                 >
@@ -458,6 +468,11 @@ export function SettingsWindow() {
               !botsSupported && caps.support("chatopsStart") === "no" && key === CHATOPS_BOTS[0]!.key ? (
                 <div key="bots-unsupported" class="bean-settings-row">
                   <span class="bean-routines-sink-hint">{unsupportedCopy(caps)}</span>
+                </div>
+              ) : null,
+              botError[key] ? (
+                <div key={`${key}-toggle-error`} class="bean-settings-row">
+                  <span class="bean-dest-error" role="alert">{botError[key]}</span>
                 </div>
               ) : null,
               s?.running && s.endpoint ? <EndpointRow key={`${key}-endpoint`} endpoint={s.endpoint} /> : null,
