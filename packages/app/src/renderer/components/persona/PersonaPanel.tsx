@@ -50,7 +50,7 @@ export function PersonaPanel() {
   const justRef = useRef<HTMLDivElement>(null);
   const addedIds = useRef(new Set<string>());
   /** Rows added here whose append hasn't answered yet: a refresh mustn't drop them. */
-  const pendingAdds = useRef(new Map<string, Memory>());
+  const pendingAdds = useRef(new Set<string>());
 
   const caps = useCapabilities();
   const away = coreAwayText(useCoreStatus());
@@ -72,8 +72,8 @@ export function PersonaPanel() {
   const dream = memView?.dream;
   useEffect(() => {
     if (!memView) return;
-    const pending = [...pendingAdds.current.values()].filter((m) => !memView.mem.some((x) => x.id === m.id));
-    setMemories([...memView.mem, ...pending]);
+    // Kept as they are now — text typed into a pending row survives the refresh.
+    setMemories((prev) => [...memView.mem, ...prev.filter((m) => pendingAdds.current.has(m.id) && !memView.mem.some((x) => x.id === m.id))]);
   }, [memView]);
   const refresh = async (): Promise<void> => {
     if (coreOffline(coreStatusNow())) return; // the reattach reads again
@@ -156,7 +156,7 @@ export function PersonaPanel() {
   const addMemory = (projectPath?: string): void => {
     const entry: Memory = { id: crypto.randomUUID(), text: "", projectPath, createdAt: new Date().toISOString() };
     addedIds.current.add(entry.id);
-    pendingAdds.current.set(entry.id, entry);
+    pendingAdds.current.add(entry.id);
     setMemories((prev) => [...prev, entry]);
     setQuery(""); // the new row is empty — a live filter would hide it
     void run(() => window.bean.appendMemories([entry])).finally(() => pendingAdds.current.delete(entry.id));

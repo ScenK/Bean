@@ -18,8 +18,6 @@ export function ChannelProjectsList() {
     const [scopes, projects] = await Promise.all([window.bean.channelProjectsList(), window.bean.listProjects()]);
     return { scopes, projects };
   });
-  /** A save's answer, newer than the read until the next one lands. */
-  const [saved, setSaved] = useState<{ from: unknown; scopes: ChannelScopeView[] } | undefined>(undefined);
   const [error, setError] = useState<{ key: string; text: string } | undefined>(undefined);
   // One save at a time: each sends a scope's whole list, so overlapping saves built from the same
   // stale row would land out of order and could re-grant a project just unticked.
@@ -30,7 +28,7 @@ export function ChannelProjectsList() {
   if (read.state === "error") return <ReadFailed message={read.message} retry={read.retry} />;
   if (read.state === "unsupported") return <div class="bean-dest-empty">{read.message}</div>;
   const { projects } = read.value;
-  const scopes = saved?.from === read.value ? saved.scopes : read.value.scopes;
+  const { scopes } = read.value;
   if (!scopes.length) {
     return <div class="bean-dest-empty">No channels yet. Mention Bean in a Discord channel or Teams chat once and it shows up here.</div>;
   }
@@ -42,7 +40,10 @@ export function ChannelProjectsList() {
     setBusy(true);
     const next = on ? [...s.projectPaths, path] : s.projectPaths.filter((p) => p !== path);
     try {
-      setSaved({ from: read.value, scopes: await window.bean.channelProjectsSet(s.surface, s.scopeId, next) });
+      await window.bean.channelProjectsSet(s.surface, s.scopeId, next);
+      // A fresh read after the save: it supersedes a reconnect read still in flight (useCoreRead keeps
+      // only the latest), so a stale list can't land over this change. Ticks stay locked until it does.
+      await read.reload();
       setError(undefined);
     } catch (err) {
       setError({ key: keyOf(s), text: err instanceof Error ? err.message : String(err) });

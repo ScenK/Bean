@@ -1120,6 +1120,8 @@ export function ChatSession({
           addStatus(`Couldn't open the note for "${p.label}": ${stripIpcPrefix(err)}`, "error");
           return;
         }
+        // Archived or deleted since the click: say so rather than send the ask without its note.
+        if (!note) { addStatus(`That note is archived or gone — "${p.label}" wasn't sent.`, "error"); return; }
       }
       if (isLiveAgent(modeRef.current) && !p.here) switchMode("bean");
       // Refused, not queued: a queued turn would read whichever note is linked when it drains.

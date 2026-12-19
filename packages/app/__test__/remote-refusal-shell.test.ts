@@ -119,6 +119,83 @@ describe("SettingsWindow", () => {
   });
 });
 
+describe("review round 1 (#1533)", () => {
+  const config = {
+    openaiApiKey: "", apiKeySet: true, model: "m1", terminalApp: "", editorApp: "", delegateCli: "claude", systemControls: false,
+    webSearch: false, autoMemory: true, disabledClis: [], gitName: "", gitEmail: "", proactivity: "medium",
+    paths: { config: "/c", skills: "/s", projects: "/p", persona: "/q" },
+  };
+  const settingsBase = { ...local, getTheme: "hearth", detectedClis: [], routinesSinkRecipients: {}, destinationsList: [], channelProjectsList: [], listProjects: [], chatopsStatus: {} };
+
+  /** A status feed the test drives: a drop then a reattach fires every useOnAttached. */
+  let statusCb: (st: unknown) => void = () => {};
+  const feed = { onCoreStatus: (cb: (st: unknown) => void) => { statusCb = cb; } };
+  const reattach = async (): Promise<void> => {
+    await act(async () => { statusCb({ kind: "remote", host: "me@box", state: "reconnecting" }); });
+    await act(async () => { statusCb({ kind: "remote", host: "me@box", state: "attached" }); });
+  };
+
+  it("Settings: a reattach read answering after an edit doesn't overwrite it", async () => {
+    let answer!: (c: typeof config) => void;
+    let reads = 0;
+    stub({ ...settingsBase, ...feed, getConfig: () => { reads++; return reads === 1 ? Promise.resolve(config) : new Promise((r) => { answer = r; }); } });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    await reattach();
+    expect(reads).toBe(2); // clean form: the reattach reads again
+    const model = root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!;
+    act(() => { model.value = "typed"; model.dispatchEvent(new Event("input")); });
+    await act(async () => { answer({ ...config, model: "from-core" }); });
+    await flush();
+    expect(model.value).toBe("typed");
+  });
+
+  it("Settings: a form whose first read failed is clean — the reattach reads it", async () => {
+    let reads = 0;
+    stub({ ...settingsBase, ...feed, getConfig: async () => { if (++reads === 1) throw ipcError("offline"); return config; } });
+    const { SettingsWindow } = await import("../src/renderer/components/settings/SettingsWindow.js");
+    const root = await mount(SettingsWindow);
+    await reattach();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('input[placeholder="gpt-4o-mini"]')!.value).toBe("m1");
+  });
+
+  it("Persona: text typed into a row whose append is pending survives a refresh", async () => {
+    let appended!: () => void;
+    stub({ ...local, getPersona: persona, listMemories: [], appendMemories: () => new Promise<void>((r) => { appended = r; }) });
+    const { PersonaPanel } = await import("../src/renderer/components/persona/PersonaPanel.js");
+    const root = await mount(PersonaPanel);
+    await act(async () => { button(root, "+ Add about you")!.click(); });
+    const input = root.querySelector<HTMLInputElement>(".bean-memory-input")!;
+    act(() => { input.value = "likes tea"; input.dispatchEvent(new Event("input")); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(root.querySelector<HTMLInputElement>(".bean-memory-input")!.value).toBe("likes tea");
+    appended();
+  });
+
+  it("Channel projects: a reattach read answering after a save never restores the old grants", async () => {
+    const scope = (paths: string[]) => [{ surface: "discord", scopeId: "c1", label: "#general", detail: "", projectPaths: paths }];
+    let stale!: (v: unknown) => void;
+    let lists = 0;
+    let current = ["/a"];
+    stub({
+      ...local, ...feed, listProjects: [{ name: "a", path: "/a" }, { name: "b", path: "/b" }],
+      channelProjectsList: () => (++lists === 2 ? new Promise((r) => { stale = r; }) : Promise.resolve(scope(current))),
+      channelProjectsSet: async (_s: string, _id: string, next: string[]) => { current = next; return scope(next); },
+    });
+    const { ChannelProjectsList } = await import("../src/renderer/components/settings/ChannelProjectsList.js");
+    const root = await mount(ChannelProjectsList);
+    const box = (name: string): HTMLInputElement => [...root.querySelectorAll("label")].find((l) => l.textContent === name)!.querySelector("input")!;
+    await reattach(); // the slow read, still holding /a
+    await act(async () => { box("a").click(); }); // revoke /a
+    await flush();
+    await act(async () => { stale(scope(["/a"])); });
+    await flush();
+    expect(box("a").checked).toBe(false);
+  });
+});
+
 describe("note image lookups", () => {
   it("a failed lookup isn't cached: the next ask (after a reconnect) gets the image", async () => {
     let fail = true;

@@ -131,12 +131,14 @@ export function SettingsWindow() {
   const shown = (k: keyof Form): boolean =>
     (k === "terminalApp" || k === "editorApp" ? handoff : k === "systemControls" ? macCore : true);
   const changedKeys = (Object.keys(form) as (keyof Form)[]).filter((k) => shown(k) && !same(form[k], base.current?.[k]));
-  const dirty = apiKeyEdited || changedKeys.length > 0;
+  // Nothing loaded yet = nothing to keep: the form only shows defaults until the core answers.
+  const dirty = base.current !== undefined && (apiKeyEdited || changedKeys.length > 0);
 
   const loadConfig = (): void => {
     window.bean.detectedClis().then(setDetectedClis, () => {});
     window.bean.routinesSinkRecipients().then(setRecipients, () => {});
     window.bean.getConfig().then((c: ConfigView) => {
+      if (dirtyNow.current) return; // edited while this read was out: the edits win (Save patches them)
       setApiKey(c.openaiApiKey);
       setApiKeySet(c.apiKeySet);
       setApiKeyEdited(false);

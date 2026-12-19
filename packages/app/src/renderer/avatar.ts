@@ -150,6 +150,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
   };
   window.bean.onCoreStatus(showCore);
   window.bean.coreStatus().then(showCore, () => {});
+  supportNow("listNotes"); // starts capability discovery now, so the first menu already knows (#1533)
 
   // Avatar mode: "normal" (collapsed bean) | "hover" (proximity box, no tiles) | "menu"
   // (quick-action tiles) | "drag" (skill/quick-action tiles).
@@ -569,6 +570,8 @@ if (el && orbSlot && hint && bloom && bubbles) {
         // Grow into drag mode; the main process replies with the bean's anchored position
         // (onAvatarDragLayout above), which is when we actually place the box and open the bloom.
         setMode("drag");
+      } catch {
+        // Offline or refused: no tiles, so no drag mode (#1533).
       } finally {
         dragPreparation.end();
       }

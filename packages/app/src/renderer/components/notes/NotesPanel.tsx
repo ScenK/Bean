@@ -69,6 +69,7 @@ export function NotesPanel() {
   // editor stay up with writes disabled, and the list is read again on reattach.
   const support = useCapabilities().support("listNotes");
   const away = coreAwayText(useCoreStatus());
+  const canWrite = support === "yes" && !away;
   /** The list read: undefined until the first answer, then the last failure's message (or ""). */
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
 
@@ -234,6 +235,7 @@ export function NotesPanel() {
   };
 
   const startAdd = (): void => {
+    if (!canWrite) return; // the New shortcut too
     draftGen.current += 1;
     setDraftTitle("");
     setDraftBody("");
@@ -364,6 +366,7 @@ export function NotesPanel() {
             class={`bean-notes-star bean-notes-idx-star${n.starred ? " bean-notes-star--on" : ""}`}
             title={n.starred ? "Unstar note" : "Star note"}
             aria-pressed={n.starred}
+            disabled={!canWrite}
             onClick={(e) => { e.stopPropagation(); void toggleStar(n); }}
           >
             {"\u2605"}
@@ -500,10 +503,10 @@ export function NotesPanel() {
           })
         )}
         <span class="bean-skills-spacer" />
-        <button type="button" class="bean-btn" disabled={!!away} onClick={startAdd}>+ New note</button>
+        <button type="button" class="bean-btn" disabled={!canWrite} onClick={startAdd}>+ New note</button>
         <div class="bean-skills-path">Stored in ~/.bean/bean.db — searchable, yours to edit</div>
       </div>
-      <fieldset class="bean-skills-detail bean-notes-detail" disabled={!!away}>
+      <fieldset class="bean-skills-detail bean-notes-detail" disabled={!canWrite}>
         {mode === "add" ? editor : null}
         {/* No `selected` check: a note deleted elsewhere mid-edit keeps the draft (Save makes a new note). */}
         {mode === "edit" ? editor : null}
