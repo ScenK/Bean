@@ -42,6 +42,9 @@ export interface ChatHandlerDeps {
   liveSessionAvailable?: (clientId: ClientId, mountId: string) => boolean;
   /** Offer propose_plan in this chat (#1454/#1455): a task chat, never Home. Absent = off. */
   planAvailable?: (mountId: string) => boolean;
+  /** Whether this client saves notes and keeps a chat's note link (#1541): local windows, and a remote
+   * shell that announced `noteLink`. Absent = local windows only. */
+  noteLink?: (clientId: ClientId) => boolean;
   /** Config `webSearch`, read per chat request so a Settings toggle applies without restart. */
   webSearch?: () => boolean;
   /** Its scratch workspace hosts delegates that aren't about a project (main.ts creates it). */
@@ -311,8 +314,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       droppedUrl: req.droppedUrl,
       actions,
       linkedNote: req.linkedNote,
-      // Update a note Bean read this turn (#1428) — local windows only: a remote shell (negative id) has no saveNote.
-      noteUpdateAvailable: (clientId ?? 0) >= 0,
+      // Update a note Bean read this turn (#1428): a client that saves notes and keeps the link (#1541).
+      noteUpdateAvailable: clientId === undefined || (deps.noteLink?.(clientId) ?? clientId >= 0),
       delegateAvailable: deps.delegateAvailable?.() ?? false,
       availableClis: deps.availableClis?.() ?? [],
       scratchPath: deps.beanDirPath ? scratchDir(deps.beanDirPath) : undefined,
