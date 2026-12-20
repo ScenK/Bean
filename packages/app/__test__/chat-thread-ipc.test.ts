@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getDesktopChat, saveDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, DESKTOP_CHAT_MAX_BYTES } from "@bean/core";
 import {
-  buildChatHandler, buildChatThreadHandlers, buildHandshake, buildMemoryHandlers, CAPABILITIES, createChatSessions,
-  type ChatHandlerDeps, type HostHandlers, type MemoryHandlerDeps,
+  buildChatHandler, buildChatThreadHandlers, buildHandshake, buildMemoryHandlers, CAPABILITIES, createChatSessions, createLiveTasks,
+  type ChatHandlerDeps, type HostHandlers, type LiveBoundSnapshot, type MemoryHandlerDeps,
 } from "@bean/host";
 import { registerIpc, type RegisterDeps } from "../src/ipc.js";
 import { IPC } from "../src/channels.js";
@@ -204,7 +204,8 @@ type BrainDeps = ChatHandlerDeps & MemoryHandlerDeps & { onChatTurn: (mountId: s
 const fallback = <T extends object>(given: Partial<T>): T =>
   new Proxy(given, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) }) as T;
 
-function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}) {
+// `live` = a real live-tasks registry over the chat threads, in place of the mock (#1582).
+function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}, live?: (threads: ReturnType<typeof setup>["handlers"]) => Parameters<typeof createChatSessions>[0]["liveTasks"]) {
   const handles = new Map<string, (e: unknown, ...args: unknown[]) => unknown>();
   const ons = new Map<string, (e: unknown, ...args: unknown[]) => unknown>();
   const ipcMain = {
@@ -214,7 +215,13 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}) {
   const { handlers, row } = setup();
   const chat = { id: 1, isDestroyed: () => false, send: vi.fn() }, other = { id: 2, isDestroyed: () => false, send: vi.fn() };
   const delegateTasks = { start: vi.fn(async () => "t1"), cancel: vi.fn(), cancelMount: vi.fn() };
-  const liveTasks = { start: vi.fn(async () => ({ sessionId: "s1", handedOver: 0 })), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(() => true), resume: vi.fn(), stopMount: vi.fn(), projectOf: vi.fn((): string | undefined => undefined) };
+  // stopMount records the thread its chat still pins: a linked chat's binding is read there (#1582).
+  const liveTasks = {
+    start: vi.fn(async () => ({ sessionId: "s1", handedOver: 0 })), send: vi.fn(), stop: vi.fn(), interrupt: vi.fn(() => true), resume: vi.fn(),
+    stopMount: vi.fn((k: string) => handlers.pinnedOf(k)), projectOf: vi.fn((): string | undefined => undefined),
+    attachBound: vi.fn((): LiveBoundSnapshot => ({ sessions: [] })),
+    selectBound: vi.fn(() => ({ threadAgent: { sessionId: "s1", cli: "claude" as const } })),
+  };
   const terminalTasks = { start: vi.fn(async () => ({ cwd: "/scratch" })), write: vi.fn(), resize: vi.fn(), ack: vi.fn(), stop: vi.fn(async () => {}), stopMount: vi.fn(async () => {}), runningCommand: vi.fn(async () => ["pnpm"]) };
   const isChatClient = (id: number): boolean => id === chat.id;
   // The real adapter over fake clients, so mount-tagged pushes route through the host's mount table.
@@ -224,7 +231,7 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}) {
   const brain = fallback<BrainDeps>(given);
   const memory = buildMemoryHandlers(brain);
   const sessions = createChatSessions({
-    isChatClient, chat: buildChatHandler(brain), memory, threads: handlers, delegateTasks, liveTasks, push: hostPush(push),
+    isChatClient, chat: buildChatHandler(brain), memory, threads: handlers, delegateTasks, liveTasks: live?.(handlers) ?? liveTasks, push: hostPush(push),
     ...(given.onChatTurn ? { onChatTurn: given.onChatTurn } : {}),
     onRelease: (m) => { void terminalTasks.stopMount(m); },
   });
@@ -235,7 +242,7 @@ function ipcHarness(given: Partial<RegisterDeps> & Partial<BrainDeps> = {}) {
   const releaseChatClient = sessions.releaseClient;
   const invoke = (ch: string, sender: unknown, ...args: unknown[]): unknown => handles.get(ch)!({ sender }, ...args);
   const emit = (ch: string, sender: unknown, ...args: unknown[]): unknown => ons.get(ch)!({ sender }, ...args);
-  return { handlers, row, chat, other, delegateTasks, liveTasks, terminalTasks, releaseChatClient, invoke, emit };
+  return { handlers, row, chat, other, delegateTasks, liveTasks, terminalTasks, releaseChatClient, expireClient: sessions.expireClient, invoke, emit };
 }
 
 describe("chat thread IPC", () => {
@@ -369,11 +376,21 @@ describe("chat thread IPC", () => {
     expect(invoke(IPC.liveInterrupt, chat, "s1", "not-a-uuid", 0)).toBe(false);
     expect(invoke(IPC.liveInterrupt, chat, "s1", B, 2)).toBe(true);
     expect(liveTasks.interrupt.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }, "s1", 2]]);
-    // Release: A's tasks stop, its id is never re-attachable, and a stray release is ignored.
+    // liveBoundAttach (#1582): the same ownership gate; a refused mount never reaches live-tasks.
+    expect(invoke(IPC.liveBoundAttach, other, B)).toEqual({ sessions: [] });
+    expect(invoke(IPC.liveBoundAttach, chat, B)).toEqual({ sessions: [] });
+    expect(liveTasks.attachBound.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }]]);
+    // liveBoundSelect (#1583): the same gate; live-tasks checks the generation and the session.
+    expect(invoke(IPC.liveBoundSelect, other, "s1", "g1", B)).toEqual({ error: expect.stringMatching(/chat window/) });
+    expect(invoke(IPC.liveBoundSelect, chat, "s1", "g1", B)).toEqual({ threadAgent: { sessionId: "s1", cli: "claude" } });
+    expect(liveTasks.selectBound.mock.calls).toEqual([[{ clientId: chat.id, mountId: B }, "s1", "g1"]]);
+    // Release: A's tasks stop, its id is never re-attachable, and a stray release is ignored. live-tasks
+    // hears it while the chat still pins its thread, so a linked chat's sessions outlive it (#1582).
     emit(IPC.chatRelease, chat, A);
     emit(IPC.chatRelease, chat, A);
     expect(delegateTasks.cancelMount.mock.calls).toEqual([[A]]);
     expect(liveTasks.stopMount.mock.calls).toEqual([[A]]);
+    expect(liveTasks.stopMount.mock.results[0]!.value).toBe(ID);
     emit(IPC.chatAttach, chat, A);
     expect(() => invoke(IPC.chatThreadSave, chat, save(), A)).toThrow(/unknown chat session/);
     // The window closing releases the rest — B's thread may then be deleted.
@@ -381,6 +398,36 @@ describe("chat thread IPC", () => {
     expect(delegateTasks.cancelMount.mock.calls).toEqual([[A], [B]]);
     invoke(IPC.chatThreadDelete, chat, OTHER);
     expect(row(OTHER)).toBeUndefined();
+  });
+
+  it("#1582: a lost shell's grace expiry detaches a linked chat's session; a fresh mount of its thread takes it back, an unlinked chat's stops", async () => {
+    const stops: string[] = [];
+    let n = 0;
+    const { chat, invoke, emit, expireClient } = ipcHarness({}, (threads) => createLiveTasks({
+      dir: mkdtempSync(join(tmpdir(), "bean-live-")), enabledClis: () => ["claude"], cliModels: () => [], projectAllowed: async () => true,
+      send: () => {}, newId: () => `s${++n}`,
+      engine: (req) => ({ pid: undefined, send: () => true, interrupt: () => true, stop: () => { stops.push(req.prompt); } }),
+      // ID's chat is linked; OTHER's isn't.
+      boundOf: (k) => (threads.pinnedOf(k) === ID ? { desktopId: ID, generation: "g1" } : undefined),
+      bindingActive: () => true,
+    }));
+    const C = "c0000000-0000-4000-8000-000000000003";
+    emit(IPC.chatAttach, chat, A);
+    emit(IPC.chatAttach, chat, B);
+    invoke(IPC.chatThreadSave, chat, save(), A);
+    invoke(IPC.chatThreadSave, chat, save([], OTHER), B);
+    expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "linked" }, A)).toMatchObject({ sessionId: "s1" });
+    expect(await invoke(IPC.liveStart, chat, { agent: "claude", projectPath: "", ask: "plain" }, B)).toMatchObject({ sessionId: "s2" });
+    expireClient(chat.id);
+    expect(stops).toEqual([expect.stringContaining("plain")]); // the linked one runs on
+    // The shell's old mount id is gone for good: re-attaching it is refused, its thread can't be read there.
+    emit(IPC.chatAttach, chat, A);
+    expect(() => invoke(IPC.chatThreadGet, chat, ID, A)).toThrow(/unknown chat session/);
+    // The renderer reopens the thread in a fresh mount, which takes the session back.
+    emit(IPC.chatAttach, chat, C);
+    invoke(IPC.chatThreadGet, chat, ID, C);
+    expect(invoke(IPC.liveBoundAttach, chat, C)).toEqual({ sessions: [expect.objectContaining({ sessionId: "s1", cli: "claude" })], threadAgent: { sessionId: "s1", cli: "claude" } });
+    expect(invoke(IPC.liveSend, chat, "s1", "still there?", C)).toEqual({ caughtUp: 0, truncated: false });
   });
 
   it("a chat quiet for 10 minutes writes one episode silently (#1214: no chat row); a new turn restarts the wait", async () => {

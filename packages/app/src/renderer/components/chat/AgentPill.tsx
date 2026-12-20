@@ -74,7 +74,9 @@ export function AgentPill({
   const agentMode = isLiveAgent(mode);
   const models = agentMode ? agentModels(runModels, mode) : [];
   const shownProjectPath = live?.projectPath ?? agentProject;
-  const projectName = projects.find((p) => p.path === shownProjectPath)?.name ?? (shownProjectPath || "scratch");
+  // A path outside projects.json (an adopted Discord session's, #1588) says so instead of showing in full.
+  const projectName = projects.find((p) => p.path === shownProjectPath)?.name
+    ?? (shownProjectPath ? `${shownProjectPath.split(/[\\/]/).filter(Boolean).pop() ?? shownProjectPath} (not in your projects)` : "scratch");
   const modelLabel = model ? (runModels.find((m) => m.id === model)?.label ?? model) : undefined;
   const hasModelSegment = agentMode ? models.length > 0 || !!modelLabel : beanEfforts.length > 0;
 

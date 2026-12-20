@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import type { ChatopsActivitySink } from "./activity.js";
 import {
   startLiveSession,
-  RESUME_REJECTED, type LiveCli, type LiveSessionCallbacks, type LiveSessionHandle, type LiveSessionRequest, type LiveSessionSpawnFn, type TurnSummary,
+  RESUME_REJECTED, type LiveCli, type LiveSessionCallbacks, type LiveSessionHandle, type LiveSessionRequest, type LiveSessionSpawnFn,
 } from "../live-session.js";
 import { codexTurnAdapter } from "../codex-live-session.js";
 import { opencodeTurnAdapter } from "../opencode-live-session.js";
@@ -14,27 +14,9 @@ import { dbFile } from "../config.js";
 import { isLiveSessionId, recordDelegateSession } from "../delegate-runs.js";
 import { markAuditInterrupted, recordAuditEnd, recordAuditSession, recordAuditStart, type AuditStart } from "../run-audit.js";
 import { killPendingGroups, killTree } from "../kill-tree.js";
+import { createLiveRenderer, type LiveRenderer, type LiveSessionSink } from "./live-render.js";
 
-/** Surface-agnostic "post or edit a plain text message". Chatops builds this on top of
- * BotEffects: post = postCard({content}), edit = updateCard(id, {content}). */
-export interface LiveSessionSink {
-  post: (text: string) => Promise<string>;
-  edit: (id: string, text: string) => Promise<void>;
-  /** Optional "typing…" ping. The registry calls it when a turn begins and repeats it on an
-   * interval until that turn completes — so the surface shows a live indicator during the
-   * agent's think/stream gap. Surfaces that omit it simply get no indicator. */
-  typing?: () => void;
-  /** Upload a local file (an agent-generated image). Absent = the saved path is posted instead. */
-  sendFile?: (path: string) => Promise<void>;
-}
-
-/** One image out, the same on every chatops path: an upload where the surface has one (Discord),
- * else the saved path as text (Teams — no file hosting, see project-image-support). */
-export function deliverImage(
-  out: { sendFile?: (path: string) => Promise<void>; post: (text: string) => Promise<unknown> }, path: string,
-): Promise<unknown> {
-  return out.sendFile ? out.sendFile(path) : out.post(`(image saved to ${path} — this surface can't display it)`);
-}
+export { deliverImage, type LiveSessionSink } from "./live-render.js";
 
 /** Who may steer an active session:
  * - `"open"` — war-room: anyone who can post in the channel sends the agent a turn.
@@ -96,58 +78,6 @@ export const startLiveEngine: StartFn = (req, cbs, spawnFn, idleTimeoutMs) =>
 // Ended notices shown as-is, not as "Live session died: …".
 const VERBATIM_END = new Set([RESUME_REJECTED, ...Object.values(TURN_ADAPTERS).flatMap((a) => a.endMessages)]);
 
-// Headroom under Discord's 2000-char message cap (embeds/formatting stay clear of the edge).
-const MSG_LIMIT = 1900;
-const DEFAULT_THROTTLE_MS = 1500;
-// A surface typing indicator (Teams' lasts only a few seconds) needs re-pinging to stay lit
-// across a long agent turn.
-const TYPING_PING_MS = 4000;
-
-/** Drops a delivered `buf` prefix (plus the one separator newline after it) and rebases every
- * remaining seal by what was removed. Called only after the send succeeds — a failed send
- * leaves buf/seals untouched for the retry, and a delivered chunk is never resent. */
-function consumePrefix(s: ActiveSession, n: number): string[] {
-  const removed = s.buf[n] === "\n" ? n + 1 : n;
-  s.buf = s.buf.slice(removed);
-  s.seals = s.seals.filter((x) => x > n).map((x) => x - removed);
-  // A turn's images are due once its sealed text has been delivered; taken out of state before the
-  // upload, so a failed one is never retried into a duplicate.
-  const due = s.turnImages.filter((t) => t.seal <= n).flatMap((t) => t.paths);
-  s.turnImages = s.turnImages.filter((t) => t.seal > n).map((t) => ({ ...t, seal: t.seal - removed }));
-  return due;
-}
-
-const pipeLed = (line: string): boolean => line.trimStart().startsWith("|");
-const isDelimiterRow = (line: string): boolean =>
-  line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").every((c) => /^\s*:?-+:?\s*$/.test(c));
-
-/** Where a rollover at the newline `at` should cut instead: the newline before the table block
- * (consecutive `|`-led lines including a delimiter row) that `at` falls inside, so the table's
- * tail isn't stranded without its header. Unchanged when `at` isn't inside a table or the table
- * starts the message (nothing earlier to cut at). */
-function rolloverCut(buf: string, at: number): number {
-  if (buf[at] !== "\n") return at;
-  const lines = buf.split("\n");
-  let k = 0; // the line ending at `at`
-  for (let off = 0; off + (lines[k] ?? "").length < at; k++) off += (lines[k] ?? "").length + 1;
-  if (!pipeLed(lines[k] ?? "") || !pipeLed(lines[k + 1] ?? "")) return at;
-  let first = k;
-  while (first > 0 && pipeLed(lines[first - 1] ?? "")) first--;
-  let last = k + 1;
-  while (last + 1 < lines.length && pipeLed(lines[last + 1] ?? "")) last++;
-  const head = lines.slice(0, first).join("\n");
-  // A blank head would post an empty message (Discord rejects it): treat it as offset 0.
-  return head.trim() && lines.slice(first, last + 1).some(isDelimiterRow) ? head.length : at;
-}
-
-function turnFooter(s: TurnSummary): string {
-  if (s.failed !== undefined) return `— turn failed: ${s.failed}`;
-  const parts: string[] = [];
-  if (s.durationMs !== undefined) parts.push(`${(s.durationMs / 1000).toFixed(1)}s`);
-  if (s.costUsd !== undefined) parts.push(`$${s.costUsd.toFixed(4)}`);
-  return `— turn done${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
-}
-
 interface ActiveSession {
   handle: LiveSessionHandle;
   /** This session's run record (run-queue.ts), for crash cleanup. */
@@ -160,32 +90,14 @@ interface ActiveSession {
   steering: SteeringMode;
   /** Extra user-ids the starter has granted steering to (restricted mode only). */
   coDrivers: Set<string>;
-  sink: LiveSessionSink;
   /** Images steered so far: `[Image #N]` labels keep counting for the session's life. */
   images: number;
-  timer: ReturnType<typeof setInterval>;
-  /** Current turn's text not yet finalized into a full message — the source of truth;
-   * a failed post/edit just leaves it dirty for the next tick. */
-  buf: string;
-  msgId: string | undefined;
-  /** The text last delivered to `msgId` — a seal or rollover whose text is unchanged skips its edit. */
-  sent: string;
-  dirty: boolean;
-  rendering: boolean;
-  /** The currently in-flight flushSession() run, if any — teardown awaits this before its
-   * own final flush so an in-progress send isn't silently dropped by the rendering guard. */
-  inFlight?: Promise<void>;
-  /** Strictly increasing offsets into `buf`, each the end of a finished message: a completed turn
-   * (pushed the moment the turn ends, so the next turn's output can never be edited into it), or
-   * in proseOnly mode the previous agent message when the next one arrives. Rebased by
-   * consumePrefix whenever a delivered prefix leaves `buf`. */
-  seals: number[];
-  /** Agent-generated images of a completed or failed turn, keyed by that turn's seal (rebased with
-   * the seals) — posted right after the turn's text, never before it. */
-  turnImages: { seal: number; paths: string[] }[];
-  /** Repeats sink.typing() while a turn is in flight; cleared on turn complete / teardown. */
-  typingTimer?: ReturnType<typeof setInterval>;
+  render: LiveRenderer;
   onEnded?: (notice: string) => void;
+  /** A turn is running (from its start or a send until its `result`) — a hand-over waits for idle (#1589). */
+  busy: boolean;
+  /** release()'s waiters, settled once the process has exited (teardown). */
+  exited: (() => void)[];
 }
 
 export interface LiveSessionRegistryOptions {
@@ -287,17 +199,13 @@ export class LiveSessionRegistry {
       // downgrade to open — the surface didn't supply an identity to gate on.
       steering: input.steering === "restricted" && !input.starterId ? "open" : (input.steering ?? "open"),
       coDrivers: new Set(),
-      sink: input.sink,
       images: 0,
-      timer: setInterval(() => void this.flush(input.channelId), this.opts.throttleMs ?? DEFAULT_THROTTLE_MS),
-      buf: "", msgId: undefined, sent: "", dirty: false, rendering: false, seals: [], turnImages: [],
+      render: createLiveRenderer(input.sink, { throttleMs: this.opts.throttleMs }),
       onEnded: input.onEnded,
+      busy: !!input.instruction,
+      exited: [],
     };
     this.byChannel.set(input.channelId, s);
-    const append = (line: string): void => {
-      s.buf += (s.buf ? "\n" : "") + line;
-      s.dirty = true;
-    };
     // One session per channel, so the channel id doubles as the session's activity id.
     this.opts.onActivity?.({ type: "live", phase: "start", id: input.channelId, name: basename(input.projectPath) || "live session" });
     s.handle = this.startFn(
@@ -305,25 +213,20 @@ export class LiveSessionRegistry {
       {
         onOutput: (line) => {
           if (this.opts.proseOnly) return;
-          append(line);
+          s.render.line(line);
           input.onAgentText?.(line);
         },
         onText: (text) => {
           if (!this.opts.proseOnly) return;
           input.onAgentText?.(text);
-          // One bubble per agent message: the previous message (if any is still unsealed) is final.
-          if (s.buf.length > (s.seals[s.seals.length - 1] ?? 0)) s.seals.push(s.buf.length);
-          append(text);
+          s.render.text(text);
         },
-        onTurnStart: () => this.startTyping(s),
+        onTurnStart: () => { s.busy = true; s.render.turnStart(); },
         onSessionId: (id) => this.recordSession(input, runId, id),
         onTurnComplete: (summary) => {
-          this.stopTyping(s);
+          s.busy = false;
+          s.render.turn(summary);
           if (summary.failed === undefined) input.onTurnResult?.(summary.result);
-          s.buf += (s.buf ? "\n" : "") + turnFooter(summary);
-          s.dirty = true;
-          s.seals.push(s.buf.length);
-          if (summary.images?.length) s.turnImages.push({ seal: s.buf.length, paths: summary.images });
         },
         onExit: (err) => this.teardown(input.channelId, err),
       },
@@ -331,7 +234,7 @@ export class LiveSessionRegistry {
       this.opts.idleTimeoutMs,
     );
     this.trackPid(s);
-    if (input.instruction) this.startTyping(s); // the opening instruction is already in flight
+    if (input.instruction) s.render.turnStart(); // the opening instruction is already in flight
     return "started";
   }
 
@@ -362,20 +265,6 @@ export class LiveSessionRegistry {
     if (ok) input.onSessionId?.(id);
   }
 
-  // Lit while a turn runs (start / send) until onTurnComplete or teardown clears it.
-  private startTyping(s: ActiveSession): void {
-    if (!s.sink.typing || s.typingTimer) return;
-    s.sink.typing();
-    s.typingTimer = setInterval(() => s.sink.typing?.(), TYPING_PING_MS);
-  }
-
-  private stopTyping(s: ActiveSession): void {
-    if (s.typingTimer) {
-      clearInterval(s.typingTimer);
-      s.typingTimer = undefined;
-    }
-  }
-
   /** The running session's identity (its run id), or undefined when the channel has none. A
    * caller that awaits between its checks and its send compares this to know it's still the same
    * session — a replacement session may have a different starter and co-drivers. */
@@ -400,8 +289,24 @@ export class LiveSessionRegistry {
     // A turn that failed to dispatch ended the session inside send() (onExit → teardown): no typing for it.
     if (this.byChannel.get(channelId) !== s) return true;
     this.trackPid(s);
-    this.startTyping(s);
+    s.busy = true;
+    s.render.turnStart();
     return true;
+  }
+
+  /** A turn is running (or a sent message is still owed its answer) in this channel's session. */
+  busy(channelId: string): boolean {
+    return this.byChannel.get(channelId)?.busy ?? false;
+  }
+
+  /** Stops the channel's session and resolves once its process has exited (true), or at once when there's
+   * none (false) — the hand-over (#1589) records it as the desk's only after this. */
+  release(channelId: string): Promise<boolean> {
+    const s = this.byChannel.get(channelId);
+    if (!s) return Promise.resolve(false);
+    const done = new Promise<boolean>((resolve) => s.exited.push(() => resolve(true)));
+    s.handle.stop();
+    return done;
   }
 
   stop(channelId: string): boolean {
@@ -435,105 +340,19 @@ export class LiveSessionRegistry {
   private teardown(channelId: string, err?: Error): void {
     const s = this.byChannel.get(channelId);
     if (!s) return;
-    clearInterval(s.timer);
-    this.stopTyping(s);
+    const delivery = s.render.ended(); // stops ticks + typing now; delivers what's left
     this.byChannel.delete(channelId);
+    for (const settle of s.exited.splice(0)) settle();
     // Safe to release here (not in forceKillAll — see its doc comment): teardown only ever
     // runs from onExit, i.e. once the child has actually confirmed dead, same as
     // RunRegistry's free()/cancel() reasoning.
     releaseRun(this.opts.dir, s.runId);
     if (this.opts.surface) recordAuditEnd(dbFile(this.opts.dir), s.runId, err ? "failed" : "done");
     this.opts.onActivity?.({ type: "live", phase: err ? "failed" : "end", id: channelId, name: basename(s.projectPath) || "live session" });
-    // Wait for any flush already in flight before the final flush — otherwise flushSession's
-    // own rendering guard makes this a no-op and content buffered during that window is lost.
-    const wait = s.inFlight ?? Promise.resolve();
-    void wait.then(async () => {
-      if (s.buf) s.dirty = true; // force a final flush of anything still unsent
-      const delivered = await this.finalFlush(s);
+    void delivery.then((delivered) => {
       const base = err && VERBATIM_END.has(err.message) ? err.message
         : err ? `Live session died: ${err.message}` : "Live session ended.";
       s.onEnded?.(delivered ? base : `${base} (last output may be incomplete — Discord kept rejecting it)`);
     });
-  }
-
-  // The interval is already cleared and the session already removed from byChannel by the
-  // time teardown calls this — there's no later tick left to retry a transient send failure
-  // on, so this is the only remaining chance to deliver the session's last output. Retries a
-  // bounded number of times rather than indefinitely: a genuinely broken sink (revoked token,
-  // deleted channel) must not hang teardown forever.
-  private async finalFlush(s: ActiveSession, attempts = 5, delayMs = 500): Promise<boolean> {
-    for (let i = 0; i < attempts; i++) {
-      await this.flushSession(s);
-      if (!s.dirty) return true;
-      if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-    return false;
-  }
-
-  private async flush(channelId: string): Promise<void> {
-    const s = this.byChannel.get(channelId);
-    if (s) await this.flushSession(s);
-  }
-
-  // Each upload caught on its own: one failure (logged) never stops the rest or re-posts the text.
-  private async sendImages(s: ActiveSession, paths: string[]): Promise<void> {
-    for (const p of paths) {
-      try {
-        await deliverImage(s.sink, p);
-      } catch (err) {
-        console.error(`[live] image upload failed (${p}): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-  }
-
-  private flushSession(s: ActiveSession): Promise<void> {
-    if (!s.dirty || s.rendering) return s.inFlight ?? Promise.resolve();
-    s.rendering = true;
-    s.dirty = false;
-    const run = (async () => {
-      try {
-        // Every bound is re-read from s.buf/s.seals before each send. Output and seals can be
-        // appended during any await, but only past the end — this flush is the one thing that
-        // removes a prefix — so offsets taken before an await still hold after it.
-        for (;;) {
-          const end = s.seals[0] ?? s.buf.length;
-          if (end > MSG_LIMIT) {
-            // Rollover: send the head of the current message, the rest starts a new one.
-            const cut = s.buf.lastIndexOf("\n", MSG_LIMIT);
-            const at = cut > 0 ? rolloverCut(s.buf, cut) : MSG_LIMIT;
-            const head = s.buf.slice(0, at);
-            if (s.msgId === undefined) await s.sink.post(head);
-            else if (head !== s.sent) await s.sink.edit(s.msgId, head);
-            s.msgId = undefined;
-            await this.sendImages(s, consumePrefix(s, at)); // none due: a rollover cuts before its seal
-          } else if (s.seals.length > 0) {
-            // A completed turn: deliver exactly its content as that message's final text.
-            const text = s.buf.slice(0, end);
-            if (s.msgId === undefined) {
-              if (text) await s.sink.post(text);
-            } else if (text !== s.sent) await s.sink.edit(s.msgId, text);
-            s.msgId = undefined;
-            await this.sendImages(s, consumePrefix(s, end));
-          } else {
-            // The turn still running: s.buf is the CURRENT message's full cumulative content,
-            // resent whole every tick (post the first time, edit thereafter) — never trimmed here.
-            const text = s.buf; // captured: output can append during the await
-            if (text) {
-              if (s.msgId !== undefined) await s.sink.edit(s.msgId, text);
-              else s.msgId = await s.sink.post(text);
-              s.sent = text;
-            }
-            break;
-          }
-        }
-      } catch {
-        // Rate limit or transient send failure: buffer is the source of truth — retry next tick.
-        s.dirty = true;
-      } finally {
-        s.rendering = false;
-      }
-    })();
-    s.inFlight = run;
-    return run;
   }
 }

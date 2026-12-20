@@ -60,6 +60,9 @@ const threadSave = shape({
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
+const deskContinueLink = shape({
+  channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str), threadAgent: opt(str),
+});
 const deskContinue = shape({
   channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
 });
@@ -94,7 +97,10 @@ export const CHANNEL_CONTRACT = {
   liveSend: core(str, str, str, opt(arr(handoffItem))),
   liveStop: core(str, str),
   liveInterrupt: core(str, str, num),
+  liveBotSteer: core(str, str),
   liveResume: core(str, str, opt(arr(handoffItem))),
+  liveBoundAttach: core(str),
+  liveBoundSelect: core(str, str, str),
   liveEvent: core(liveEvent),
   planStart: core(obj, str),
   planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),
@@ -196,6 +202,9 @@ export const CHANNEL_CONTRACT = {
   chatThreadGet: core(str, str),
   chatMainSince: core(num, str),
   chatBoundSince: core(num, str, str),
+  chatUnbind: core(str, str),
+  chatReconnect: core(str, str),
+  chatAdopt: core(str, str),
   chatGatherContext: core(taskAnchor, str),
   chatReact: core(reaction, str),
   chatMainChanged: core(str),
@@ -212,6 +221,8 @@ export const CHANNEL_CONTRACT = {
   syncedChatResume: core(str, str, str),
   syncedChatEvent: core(syncedChatEvent),
   deskContinue: core(deskContinue, str),
+  deskContinueLink: core(deskContinueLink, str),
+  deskContinueRelink: core(str),
   getMemoryBatch: core(),
   undoMemoryBatch: core(),
   getLastDream: core(),

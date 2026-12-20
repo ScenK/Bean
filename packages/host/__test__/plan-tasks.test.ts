@@ -194,6 +194,21 @@ describe("plan executor (#1455)", () => {
     expect(t.last().state).toBe("paused");
   });
 
+  it("a Discord steer pauses with its own reason; a Discord stop ends the plan (#1585)", async () => {
+    const t = setup();
+    await t.plans.start(K, multiHop);
+    await flush();
+    t.plans.steer(K, "Plan paused — you sent a message from Discord.");
+    expect(t.last()).toMatchObject({ state: "paused", cause: "user", reason: "Plan paused — you sent a message from Discord." });
+    t.plans.end(K, "Stopped from Discord."); // only a running plan ends: a paused one waits on the user
+    expect(t.last().state).toBe("paused");
+    const u = setup();
+    await u.plans.start(K, multiHop);
+    await flush();
+    u.plans.end(K, "Stopped from Discord.");
+    expect(u.last()).toMatchObject({ state: "stopped", cause: "user", reason: "Stopped from Discord." });
+  });
+
   it("an interrupted or failed turn pauses the plan instead of settling it", async () => {
     const t = setup();
     await t.plans.start(K, multiHop);
