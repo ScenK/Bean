@@ -158,7 +158,8 @@ shares these functions under its own id instead of `main`:
   the thread's log (same keyed flow as Home under the thread's id: delta, `boundMainLog`, `desktop:` keys,
   #1421 failed-turn rules); stale/missing → the shell's history, `result.unbound`. No DM mirror. A generation
   with no active binding behind it (`/new` tombstoned it) is stale too and keeps the channel-safe recall. The
-  binding is re-checked after `converse()`: a `/new` or owner change mid-turn keeps the exchange out of the reset log.
+  binding is re-read right before each synchronous log write — after the loaders (else the turn runs unbound, no
+  delta) and after every post-model await (else the exchange stays out): a `/new` mid-turn never lands in the reset log.
 - **Save:** `bindingGeneration` + `bindingCursor` flush `turns` and move the cursor (`setCursor`, forward only);
   stale/missing → the items still save, turns and cursor dropped, `ack.unbound` — never a refusal.
 - **Pull:** `chatBoundSince(cursor, generation, mountId)` (a new op, advertised in `ops`); stale generation,

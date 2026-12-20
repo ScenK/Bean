@@ -187,6 +187,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // A generation with no active binding behind it (a `/new` tombstoned it) is stale too: the shell
     // still thinks it's public in the channel, so recall stays the channel's and the turn runs unbound.
     const channelSafe = bound !== undefined || req.bindingGeneration !== undefined;
+    // Whether that binding is still the current one: re-read right before each (synchronous) log write,
+    // since a Discord `/new` or an owner change can land during any await of this turn.
+    const stillBound = (): boolean => {
+      const now = deps.boundLog?.(mountId);
+      return boundOk && !!now && !now.ownerChanged && now.binding.generation === bound?.binding.generation;
+    };
     const [skills, projects, persona, memories, allRoutines] = await Promise.all([
       deps.loadSkills(deps.projectSkillsDir, deps.skillsDir),
       deps.loadProjects(deps.projectsFile),
@@ -272,7 +278,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.
     // Home-only behavior (DM mirror, reply reactions) stays keyed on `home`.
-    const log = home ?? (boundOk ? new ConversationStore(deps.dbFile) : undefined);
+    // Checked again here, after the loaders: no await between this and the delta append below.
+    const boundLive = !home && stillBound();
+    const log = home ?? (boundLive ? new ConversationStore(deps.dbFile) : undefined);
     const logId = home ? MAIN_CONVERSATION_ID : bound?.binding.conversationId ?? MAIN_CONVERSATION_ID;
     let history: ChatTurn[];
     let gapMarker: string | undefined;
@@ -355,15 +363,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     });
     if (newSummary) result.summary = newSummary;
     if (gapMarker) result.gapMarker = gapMarker;
-    if (channelSafe && !boundOk) result.unbound = true;
-    // Re-checked after the model call (#1576): a `/new` or an owner change meanwhile means this exchange
-    // belongs to the old thread, never the reset one — it isn't logged, and the turn reads as unbound.
-    let lost = false;
-    if (boundOk) {
-      const now = deps.boundLog?.(mountId);
-      lost = !now || now.ownerChanged === true || now.binding.generation !== bound.binding.generation;
-      if (lost) result.unbound = true;
-    }
+    if (channelSafe && !boundLive) result.unbound = true;
     if (result.proposedSend && deps.proposeSend && mountId !== undefined) {
       result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, mountId);
       delete result.proposedSend;
@@ -388,6 +388,10 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // retry logs the question once); one that already ran an action tool keeps the user line, the
     // side effect's cause — never the error reply.
     const failed = result.error !== undefined && !result.stopped;
+    // Re-checked last, after every await of the turn (model call, cards, images): a `/new` or an owner
+    // change meanwhile means this exchange belongs to the old thread — never logged into the reset one.
+    const lost = boundLive && !stillBound();
+    if (lost) result.unbound = true;
     if (log && !lost && !(failed && !result.actionsRan)) {
       // This turn and its reply join the log, keyed by the shell's turn id: the shell's own copy of
       // the user turn (a later delta, a save) then appends nothing. The next turn bounds the log.

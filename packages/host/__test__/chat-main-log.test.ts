@@ -425,10 +425,11 @@ describe("a bound desk chat (#1576)", () => {
       renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile), discordOwner: () => owner.current,
     });
     const seen: ChatMessage[][] = [];
-    const during = { run: () => {} };
+    const during = { run: () => {}, load: () => {} };
     const chat = buildChatHandler({
       loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
-      loadMemories, appendMemories: async () => {}, deleteMemories: async () => [],
+      loadMemories: async (...a: Parameters<typeof loadMemories>) => { const out = await loadMemories(...a); during.load(); return out; },
+      appendMemories: async () => {}, deleteMemories: async () => [],
       converse: async ({ messages }) => { seen.push(messages); during.run(); return { content: "on it", toolCalls: [] }; },
       getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
       mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? new ConversationStore(dbFile) : undefined),
@@ -559,6 +560,17 @@ describe("a bound desk chat (#1576)", () => {
     expect(res.unbound).toBe(true);
     // The delta landed before the reset; the question and reply never do.
     expect(turns(CONV)).toEqual(["[card: note — saved]"]);
+  });
+
+  it("a `/new` while the turn loads keeps even its delta out of the reset thread; the turn runs on the shell's history", async () => {
+    const { binding, threads, chat, seen, turns, during, tombstone } = bound();
+    threads.get("a", DESK);
+    during.load = tombstone;
+    const delta = [{ key: "c1", role: "assistant" as const, content: "[card: note — saved]" }];
+    const res = await chat({ history: [{ role: "user", content: "renderer" }], message: "hi", turnId: "t1", delta, bindingGeneration: binding.generation }, 1, "a");
+    expect(res.unbound).toBe(true);
+    expect(said(seen[0]!)).toContain("renderer");
+    expect(turns(CONV)).toEqual([]);
   });
 
   it("indexes the open chats bound to a conversation for the `saved` ping", () => {
