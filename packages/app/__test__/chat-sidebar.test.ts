@@ -141,3 +141,17 @@ test("groupColors: a stable palette entry per name, never shared with the group 
   const [first] = groupColors(["Work"]);
   expect(groupColors(["Work", "Work"])).toEqual([first, (first! % GROUP_COLORS) + 1]);
 });
+
+test("a save ack carries the row's link (#1580): linking sets `linkedTo`, unlinking or a reset clears it", () => {
+  const row = { id: "a", title: "A", updatedAt: "1", agents: [], starred: false, groupName: null };
+  const linked = withSaveAck([row], { id: "a", title: "A", updatedAt: "2", linkedTo: "Fix the build" }, []);
+  expect(linked[0]?.linkedTo).toBe("Fix the build");
+  const ended = withSaveAck(linked, { id: "a", title: "A", updatedAt: "3" }, []);
+  expect(ended[0]).not.toHaveProperty("linkedTo");
+});
+
+test("a Discord conversation linked to a desk chat lists only as that chat (#1588)", () => {
+  const desk = { ...t("desk", at(new Date(2026, 9, 29, 12))), linkedTo: "Fix CI" };
+  const row = (id: string, bound?: string) => ({ surface: "discord" as const, conversationId: id, kind: "thread" as const, title: id, updatedAt: at(new Date(2026, 9, 29, 11)), live: false, resumable: true, archived: false, adoptable: true, ...(bound ? { boundDesktopId: bound } : {}) });
+  expect(mergeRows([desk], [row("th1", "desk"), row("th2")]).map((r) => r.key)).toEqual(["desk", "discord:th2"]);
+});

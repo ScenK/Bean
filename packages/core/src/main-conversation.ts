@@ -4,6 +4,9 @@ import { mapSyncedTurn, type SyncedChatRow } from "./chatops/transcript.js";
 import { formatSummaryBlock } from "./chatops/compact.js";
 import { parseRepliedBlock } from "./chatops/ambient.js";
 import { parseFeedbackLine } from "./chatops/reactions.js";
+import type { LiveCli } from "./live-session.js";
+import { LIVE_AGENT_NAMES } from "./handoff.js";
+import { headTail } from "./prompt.js";
 
 // One conversation across the desktop and the owner's DMs (#995): its model history is one
 // chatops_turns log under a fixed id, shared by every surface. Dark until the cutover marker is
@@ -57,10 +60,29 @@ export const deliveryTurnKey = (deliveryId: string): string => `delivery:${deliv
 /** A drained Home post's idempotency key in the log. */
 export const postTurnKey = (postId: string): string => `post:${postId}`;
 
+/** A bound chat's agent session rows (#1583), appended by the host: each final under `live:<session>:<n>`
+ * (`n` = its `turn` event's count), the session's end under `live:<session>:end`. Bean's own id, not the CLI's. */
+export const liveTurnKey = (sessionId: string, n: number | "end"): string => `live:${sessionId}:${n}`;
+// The renderer's AGENT_FINAL_CHARS: the log holds an agent's final as the desk's own history would.
+const LIVE_FINAL_CHARS = 16_000;
+/** An agent's final as a bound log row — the renderer's `[Claude Code] …` history form. Undefined when blank. */
+export function liveFinalTurn(cli: LiveCli, text: string): string | undefined {
+  const t = text.trim();
+  return t ? `[${LIVE_AGENT_NAMES[cli]}] ${headTail(t, LIVE_FINAL_CHARS, (n) => `…[${n} chars omitted]`)}` : undefined;
+}
+/** A bound session's end (idle/exit, or a crash with its error) as a bound log row. */
+export const liveEndTurn = (cli: LiveCli, error?: string): string =>
+  `[${LIVE_AGENT_NAMES[cli]} ${error === undefined ? "session ended" : `stopped unexpectedly: ${error}`}]`;
+const LIVE_NAMED = new Map(Object.entries(LIVE_AGENT_NAMES).map(([cli, name]) => [name, cli as LiveCli]));
+
 /** One owner-DM log entry as a desktop display row (#1000): `seq` is its log identity (the shell
  * dedupes by it), `via` the surface that wrote it. `quote` (#1307): the message an owner line replied
  * to on its platform, read from the replied-to block saved just before it. */
-export interface MainDmRow { seq: number; via: "discord" | "teams"; row: SyncedChatRow; quote?: DmQuote }
+export interface MainDmRow {
+  seq: number; via: "discord" | "teams"; row: SyncedChatRow; quote?: DmQuote;
+  /** A bound log's `live:` row (#1575): its key, so the desk dedupes it against its own items. */
+  turnKey?: string;
+}
 
 /** A DM-native reply's quoted message, as the desktop captions it. */
 export interface DmQuote { from: "bean" | "user"; text: string }
@@ -78,12 +100,24 @@ export interface MainSince { rows: MainDmRow[]; cursor: number; trimmed: boolean
 const MAX_PULL = 200;
 const SUMMARY_PREFIX = formatSummaryBlock("");
 
+/** A Discord thread bound to a desktop chat (conversation-bindings.ts), as its pull reads it. */
+export interface BoundRef { conversationId: string; ownerName: string; liveCli?: LiveCli }
+
+/** A bound pull's extras: `hasMore` = rows past the returned cursor (pull again); `reset` = the cursor
+ * is past the log's newest seq (a `/new` restarted it): the caller resets its dedupe. */
+export type BoundSince = MainSince & { hasMore?: boolean; reset?: true };
+
+// Rows the desk wrote itself (or a drained post): never pulled back from a bound log.
+const DESK_KEY = "(turn_key GLOB 'desktop:*' OR turn_key GLOB 'post:*')";
+const LIVE_KEY = "turn_key GLOB 'live:*'";
+
 /** The owner's DM exchanges in the main log after `cursor`: only `discord`/`teams` entries — never a
  * desktop turn (the shell has those), a post, or a summary (no surface). Seqs only grow (MAX + 1;
  * compaction reuses the lowest freed one for its summary), so a seq missing past the cursor means
  * compaction took it. Counts in SQL, only the capped rows' bodies read; one read transaction, so the
- * counts and the rows agree. */
-export function mainSince(file: string, cursor: number): MainSince {
+ * counts and the rows agree. With `ref`, a bound thread's log instead (boundSince). */
+export function mainSince(file: string, cursor: number, ref?: BoundRef): BoundSince {
+  if (ref) return boundSince(file, cursor, ref);
   const db = openDb(file);
   const from = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
   const DM = "surface IN ('discord', 'teams')";
@@ -107,20 +141,8 @@ export function mainSince(file: string, cursor: number): MainSince {
     const before = db.prepare(
       "SELECT content FROM chatops_turns WHERE conversation_id = ? AND seq < ? AND surface = ? ORDER BY seq DESC LIMIT 1",
     );
-    const quoteFor = (seq: number, surface: string): DmQuote | undefined => {
-      const prev = before.get(MAIN_CONVERSATION_ID, seq, surface) as { content: string } | undefined;
-      const block = prev && parseRepliedBlock(prev.content);
-      if (!block) return undefined;
-      const text = block.truncated ? `${block.text}…` : block.text;
-      return { from: block.byBean ? "bean" : "user", text: text.length > DM_QUOTE_MAX ? `${text.slice(0, DM_QUOTE_MAX - 1)}…` : text };
-    };
-    // A 👍❤️👎 on a DM message (#1310) is display only here: a status row; the renderer adds the surface.
-    const display = (r: { role: string; content: string }): SyncedChatRow[] => {
-      const fb = r.role === "user" ? parseFeedbackLine(r.content) : undefined;
-      return fb ? [{ role: "status", text: `${fb.glyph} on “${fb.excerpt}”` }]
-        : mapSyncedTurn({ role: r.role as ChatTurn["role"], content: r.content }, { kind: "dm" }, "");
-    };
-    const rows = recent.reverse().flatMap((r) => display(r)
+    const quoteFor = (seq: number, surface: string): DmQuote | undefined => quoteOf(before.get(MAIN_CONVERSATION_ID, seq, surface));
+    const rows = recent.reverse().flatMap((r) => dmDisplay(r, { kind: "dm" }, "")
       .map((row): MainDmRow => {
         const quote = row.role === "user" ? quoteFor(r.seq, r.surface) : undefined;
         return { seq: r.seq, via: r.surface, row, ...(quote ? { quote } : {}) };
@@ -132,6 +154,74 @@ export function mainSince(file: string, cursor: number): MainSince {
     return {
       rows, cursor: newest, trimmed: newest - from > stats.n || stats.dms > MAX_PULL,
       ...(meta && line ? { cutoverAt: meta.value } : {}),
+    };
+  } finally {
+    db.exec("COMMIT");
+  }
+}
+
+/** A replied-to block (#1307) as the caption of the owner line saved right after it. */
+function quoteOf(prev: unknown): DmQuote | undefined {
+  const block = prev ? parseRepliedBlock((prev as { content: string }).content) : undefined;
+  if (!block) return undefined;
+  const text = block.truncated ? `${block.text}…` : block.text;
+  return { from: block.byBean ? "bean" : "user", text: text.length > DM_QUOTE_MAX ? `${text.slice(0, DM_QUOTE_MAX - 1)}…` : text };
+}
+
+// A 👍❤️👎 on a DM message (#1310) is display only here: a status row; the renderer adds the surface.
+function dmDisplay(r: { role: string; content: string }, place: Parameters<typeof mapSyncedTurn>[1], ownerName: string): SyncedChatRow[] {
+  const fb = r.role === "user" ? parseFeedbackLine(r.content) : undefined;
+  return fb ? [{ role: "status", text: `${fb.glyph} on “${fb.excerpt}”` }]
+    : mapSyncedTurn({ role: r.role as ChatTurn["role"], content: r.content }, place, ownerName);
+}
+
+/** A bound thread's log after `cursor`, ascending, ≤ MAX_PULL rows scanned per page (`cursor` = the
+ * last one scanned; `hasMore` = more past it). Desk rows (`desktop:`/`post:` keys) and summaries are
+ * left out; `live:` rows are the agent's, with their key; anything else — NULL-surface legacy rows
+ * too — is Discord's, attributed through mapSyncedTurn with `ref`. No Home cutover line. */
+function boundSince(file: string, cursor: number, ref: BoundRef): BoundSince {
+  const db = openDb(file);
+  const from = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
+  const id = ref.conversationId;
+  db.exec("BEGIN");
+  try {
+    const newest = (db.prepare("SELECT MAX(seq) AS newest FROM chatops_turns WHERE conversation_id = ?").get(id) as { newest: number | null }).newest ?? 0;
+    if (from > newest) return { rows: [], cursor: newest, trimmed: false, reset: true };
+    const page = db.prepare(
+      `SELECT seq, role, content, surface, turn_key, ${DESK_KEY} AS desk, ${LIVE_KEY} AS live FROM chatops_turns ` +
+        "WHERE conversation_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+    ).all(id, from, MAX_PULL) as unknown as Array<{ seq: number; role: string; content: string; surface: string | null; turn_key: string | null; desk: number | null; live: number | null }>;
+    const last = page[page.length - 1]?.seq ?? from;
+    // The replied-to block just before an owner line, among Discord's rows only — at any seq, so a
+    // quote saved on an earlier page still captions its line.
+    const before = db.prepare(
+      `SELECT content FROM chatops_turns WHERE conversation_id = ? AND seq < ? AND (turn_key IS NULL OR NOT (${DESK_KEY} OR ${LIVE_KEY})) ` +
+        "ORDER BY seq DESC LIMIT 1",
+    );
+    const place = { kind: "thread" as const, ...(ref.liveCli ? { liveCli: ref.liveCli } : {}) };
+    const summary = (r: { surface: string | null; content: string }): boolean => r.surface === null && r.content.startsWith(SUMMARY_PREFIX);
+    const rows = page.flatMap((r): MainDmRow[] => {
+      if (r.desk || summary(r)) return [];
+      if (r.live) {
+        // A desk session's end (#1583) is a status row; a final names its CLI (`[Claude Code] …`, liveFinalTurn);
+        // Discord's own finals carry `[live session] ` and the thread's CLI.
+        const named = /^\[([^\]]+?)\] /.exec(r.content);
+        const cli = named ? LIVE_NAMED.get(named[1]!) : undefined;
+        const text = mapSyncedTurn({ role: "assistant", content: r.content }, place, ref.ownerName)[0];
+        const row: SyncedChatRow = r.turn_key!.endsWith(":end") ? { role: "status", text: r.content.replace(/^\[|\]$/g, "") }
+          : cli ? { role: "agent", text: r.content.slice(named![0].length), agent: cli }
+          : text?.role === "agent" ? text
+          : { role: "agent", text: r.content, ...(ref.liveCli ? { agent: ref.liveCli } : {}) };
+        return [{ seq: r.seq, via: "discord", row, turnKey: r.turn_key! }];
+      }
+      return dmDisplay(r, place, ref.ownerName).map((row): MainDmRow => {
+        const quote = row.role === "user" ? quoteOf(before.get(id, r.seq)) : undefined;
+        return { seq: r.seq, via: "discord", row, ...(quote ? { quote } : {}) };
+      });
+    });
+    return {
+      rows, cursor: last, trimmed: last - from > page.length,
+      ...(last < newest ? { hasMore: true } : {}),
     };
   } finally {
     db.exec("COMMIT");

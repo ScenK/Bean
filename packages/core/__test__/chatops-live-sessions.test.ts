@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveSessionRegistry, startLiveEngine, type LiveSessionSink } from "../src/chatops/live-sessions.js";
+import { createLiveRenderer } from "../src/chatops/live-render.js";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { CODEX_SIGNED_OUT } from "../src/codex-live-session.js";
@@ -933,5 +934,110 @@ describe("LiveSessionRegistry session ids (delegate_runs)", () => {
     f.cbs().onSessionId?.("sess-1");
     expect(rows(dir)).toEqual([]);
     expect(onSessionId).not.toHaveBeenCalled();
+  });
+});
+
+// The renderer on its own (#1584): what a host-held session's Discord view reuses.
+describe("createLiveRenderer", () => {
+  function logSink(failUploads: string[] = []) {
+    const log: string[] = [];
+    let typings = 0;
+    const sink: LiveSessionSink = {
+      post: async (text) => { log.push(`post:${text}`); return `msg-${log.length}`; },
+      edit: async (id, text) => { log.push(`edit:${id}:${text}`); },
+      typing: () => { typings++; },
+      sendFile: async (path) => {
+        if (failUploads.includes(path)) throw new Error("upload rejected");
+        log.push(`file:${path}`);
+      },
+    };
+    return { sink, log, typings: () => typings };
+  }
+
+  it("throttles: nothing goes out before a tick, then one post and one edit per tick", async () => {
+    const s = logSink();
+    const r = createLiveRenderer(s.sink, { throttleMs: 1000 });
+    r.line("one");
+    r.line("two");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(s.log).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(s.log).toEqual(["post:one\ntwo"]);
+    r.line("three");
+    r.line("four");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.log).toEqual(["post:one\ntwo", "edit:msg-1:one\ntwo\nthree\nfour"]);
+    await vi.advanceTimersByTimeAsync(5000); // nothing new → no more sends
+    expect(s.log).toHaveLength(2);
+    await r.ended();
+  });
+
+  it("a finished turn gets its final edit with the footer; prose messages seal into their own bubbles", async () => {
+    const s = logSink();
+    const r = createLiveRenderer(s.sink, { throttleMs: 1000 });
+    r.text("Looking.");
+    await vi.advanceTimersByTimeAsync(1001);
+    r.text("Found it.");
+    r.turn({ result: "Found it.", durationMs: 2500, costUsd: 0.01 });
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(s.log).toEqual(["post:Looking.", "post:Found it.\n— turn done (2.5s, $0.0100)"]);
+    await r.ended();
+  });
+
+  it("ended() stops the ticks and delivers what's still buffered, waiting out a send in flight", async () => {
+    const s = logSink();
+    let release!: () => void;
+    const slow: LiveSessionSink = { ...s.sink, post: (text) => new Promise((res) => { release = () => res("msg-1"); s.log.push(`post:${text}`); }) };
+    const r = createLiveRenderer(slow, { throttleMs: 1000 });
+    r.line("first");
+    await vi.advanceTimersByTimeAsync(1001); // post in flight
+    r.line("second"); // arrives mid-send
+    const done = r.ended();
+    release();
+    await expect(done).resolves.toBe(true);
+    expect(s.log).toEqual(["post:first", "edit:msg-1:first\nsecond"]);
+    r.line("late");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(s.log).toHaveLength(2); // no ticks after ended()
+  });
+
+  it("ended() resolves false when the surface keeps rejecting the last output", async () => {
+    const r = createLiveRenderer({ post: async () => { throw new Error("429"); }, edit: async () => {} }, { throttleMs: 1000 });
+    r.line("lost");
+    const done = r.ended();
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(done).resolves.toBe(false);
+  });
+
+  it("typing: lit on turnStart, re-pinged while the turn runs, cleared by turn() and ended()", async () => {
+    const s = logSink();
+    const r = createLiveRenderer(s.sink, { throttleMs: 1000 });
+    r.turnStart();
+    r.turnStart(); // already lit: no double ping
+    expect(s.typings()).toBe(1);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(s.typings()).toBe(3);
+    r.turn({ result: "ok" });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(s.typings()).toBe(3);
+    r.turnStart();
+    expect(s.typings()).toBe(4);
+    await r.ended();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(s.typings()).toBe(4);
+  });
+
+  it("a turn's images go out after its text; a failed upload is logged and skipped", async () => {
+    const s = logSink(["/a.png"]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = createLiveRenderer(s.sink, { throttleMs: 1000 });
+    r.text("drew two");
+    r.turn({ result: "drew two", images: ["/a.png", "/b.png"] });
+    r.text("next turn");
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(s.log).toEqual(["post:drew two\n— turn done", "file:/b.png", "post:next turn"]);
+    expect(err).toHaveBeenCalledWith(expect.stringContaining("/a.png"));
+    err.mockRestore();
+    await r.ended();
   });
 });

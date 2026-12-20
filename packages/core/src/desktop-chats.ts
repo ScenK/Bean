@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
 
 /** A desktop chat thread as listed in the history picker — no transcript. */
@@ -17,6 +18,8 @@ export interface DesktopChatListing extends DesktopChatSummary {
   groupName: string | null;
   /** The Home thread (#960) — pinned in the sidebar, never in the dated list. Set by the host. */
   home?: true;
+  /** The Discord thread this chat is linked to (#1580), by title ("" = unknown): deleting it unlinks. */
+  linkedTo?: string;
 }
 
 export interface DesktopChat extends DesktopChatSummary {
@@ -88,19 +91,27 @@ const retentionCutoff = (now: Date): string => new Date(now.getTime() - DESKTOP_
  * rest newest first. */
 export function listDesktopChats(file: string, now: Date = new Date()): DesktopChatListing[] {
   const db = openDb(file);
-  db.prepare("DELETE FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ?").run(retentionCutoff(now), HOME_THREAD_ID);
+  const expired = "SELECT id FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ?";
+  const cutoff = retentionCutoff(now);
+  inTransaction(db, () => {
+    db.prepare(`DELETE FROM conversation_bindings WHERE desktop_id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
+    db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
+  });
   // Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
   return db
     .prepare(
       `SELECT id, title, updated_at AS updatedAt, starred, group_name AS groupName,
          (SELECT group_concat(agent) FROM (SELECT DISTINCT json_extract(j.value, '$.agent') AS agent
             FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
-            WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents
+            WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents,
+         (SELECT coalesce(c.title, '') FROM conversation_bindings b LEFT JOIN chatops_conversations c
+            ON c.conversation_id = b.conversation_id AND c.surface = b.surface
+            WHERE b.desktop_id = desktop_chats.id AND b.ended IS NULL) AS linkedTo
        FROM desktop_chats ORDER BY updated_at DESC, id`,
     )
     .all()
     .map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, agents: typeof r.agents === "string" ? r.agents.split(",") : [], starred: r.starred === 1,
-      groupName: typeof r.groupName === "string" ? r.groupName : null }) as DesktopChatListing);
+      groupName: typeof r.groupName === "string" ? r.groupName : null, ...(typeof r.linkedTo === "string" ? { linkedTo: r.linkedTo } : {}) }) as DesktopChatListing);
 }
 
 /** A thread whose shown messages contain a search query (#1352). */
@@ -206,8 +217,24 @@ export function getDesktopChat(file: string, id: string): DesktopChat | undefine
   return row ? ({ ...row } as unknown as DesktopChat) : undefined;
 }
 
-/** Idempotent: deleting a missing (or non-UUID) id is a no-op. */
+/** Idempotent: deleting a missing (or non-UUID) id is a no-op. Its conversation binding goes too. */
 export function deleteDesktopChat(file: string, id: string): void {
   if (!UUID.test(id)) return;
-  openDb(file).prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
+  const db = openDb(file);
+  inTransaction(db, () => {
+    db.prepare("DELETE FROM conversation_bindings WHERE desktop_id = ?").run(id);
+    db.prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
+  });
+}
+
+/** A chat and its binding go together or not at all. */
+function inTransaction(db: DatabaseSync, run: () => void): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    run();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }

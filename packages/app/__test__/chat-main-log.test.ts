@@ -37,4 +37,24 @@ describe("keyedTurns", () => {
     expect(huge[0]!.display!.length).toBe(20_000);
     expect(huge[0]!.display).toMatch(/…\(full text in Bean's chat\)$/);
   });
+
+  it("#1578: a bound chat's displays are its thread's — a card waiting on the desk, then its outcome; nothing else", () => {
+    const sprout = (state: string) => ({ kind: "sprout", id: "s1", plan: { routine: "pr-digest", action: "run" }, state });
+    const items = [
+      { kind: "user", id: "u1", text: "hi", source: "typed" },
+      { kind: "reply", id: "r1", text: "hello" },
+      { kind: "reply", id: "r2", text: "final", agent: "claude" },
+      sprout("pending"),
+      sprout("running"),
+      { kind: "note", id: "n1", note: { title: "Private title", body: "B" }, state: "saved" },
+      { kind: "note", id: "n2", note: { title: "T", body: "B" }, state: "dismissed" },
+    ] as ChatItem[];
+    expect(keyedTurns(items, true).map((t) => t.display)).toEqual([
+      undefined, undefined, undefined, '🖥 Waiting on the desk: sprout "pr-digest"', undefined, "✅ note (at the desk)", "✖ note (at the desk)",
+    ]);
+    // Home's displays are unchanged.
+    expect(keyedTurns(items).map((t) => t.display)).toEqual([
+      undefined, undefined, "**Claude Code**\nfinal", undefined, '[card: sprout "pr-digest" — running]', "[card: note — saved]", "[card: note — dismissed]",
+    ]);
+  });
 });

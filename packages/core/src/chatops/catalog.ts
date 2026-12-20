@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openDb } from "../db.js";
@@ -30,6 +31,8 @@ export interface ChatopsConversation {
   updatedAt: string;
   /** Set = an archive `/new` made of this conversation id's earlier history (read-only). */
   archivedFrom?: string;
+  /** Recall/permission scope: a Discord thread's parent channel (bot `scopeOf`). */
+  scopeId?: string;
 }
 
 /** Write side of `chatops_conversations` for one surface (see
@@ -39,22 +42,23 @@ export class ConversationCatalog {
   constructor(private file: string, readonly surface: ChatopsSurface, private now: () => Date = () => new Date()) {}
 
   /** Adds or refreshes a row. `live` set = bind that session (sessionId absent = unset until the
-   * CLI reports one); absent = keep the existing binding. */
+   * CLI reports one); absent = keep the existing binding. `scopeId` absent keeps the stored one. */
   upsert(row: {
     conversationId: string; place: ConversationPlace; ownerId: string; ownerAltId?: string;
-    live?: { cli: LiveCli; sessionId?: string };
+    live?: { cli: LiveCli; sessionId?: string }; scopeId?: string;
   }): void {
     const db = openDb(this.file);
     const at = this.now().toISOString();
     const live = row.live
       ? ", live_cli = excluded.live_cli, live_session_id = excluded.live_session_id" : "";
     db.prepare(
-      "INSERT INTO chatops_conversations (conversation_id, surface, kind, title, owner_id, owner_alt_id, live_cli, live_session_id, updated_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(conversation_id, surface) DO UPDATE SET " +
-        `kind = excluded.kind, title = excluded.title, owner_id = excluded.owner_id, owner_alt_id = excluded.owner_alt_id, updated_at = excluded.updated_at${live}`,
+      "INSERT INTO chatops_conversations (conversation_id, surface, kind, title, owner_id, owner_alt_id, live_cli, live_session_id, updated_at, scope_id) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(conversation_id, surface) DO UPDATE SET " +
+        "kind = excluded.kind, title = excluded.title, owner_id = excluded.owner_id, owner_alt_id = excluded.owner_alt_id, updated_at = excluded.updated_at, " +
+        `scope_id = coalesce(excluded.scope_id, chatops_conversations.scope_id)${live}`,
     ).run(
       row.conversationId, this.surface, row.place.kind, row.place.title, row.ownerId, row.ownerAltId ?? null,
-      row.live?.cli ?? null, row.live?.sessionId ?? null, at,
+      row.live?.cli ?? null, row.live?.sessionId ?? null, at, row.scopeId ?? null,
     );
   }
 
@@ -62,13 +66,13 @@ export class ConversationCatalog {
    * the live session last bound there. */
   get(conversationId: string): {
     kind: ConversationKind; title: string; ownerId: string; ownerAltId?: string; liveCli?: LiveCli; liveSessionId?: string;
-    archivedFrom?: string;
+    archivedFrom?: string; scopeId?: string;
   } | undefined {
     const r = openDb(this.file).prepare(
-      "SELECT kind, title, owner_id, owner_alt_id, live_cli, live_session_id, archived_from FROM chatops_conversations WHERE conversation_id = ? AND surface = ?",
+      "SELECT kind, title, owner_id, owner_alt_id, live_cli, live_session_id, archived_from, scope_id FROM chatops_conversations WHERE conversation_id = ? AND surface = ?",
     ).get(conversationId, this.surface) as {
       kind: ConversationKind; title: string; owner_id: string; owner_alt_id: string | null; live_cli: LiveCli | null; live_session_id: string | null;
-      archived_from: string | null;
+      archived_from: string | null; scope_id: string | null;
     } | undefined;
     return r && {
       kind: r.kind, title: r.title, ownerId: r.owner_id,
@@ -76,6 +80,7 @@ export class ConversationCatalog {
       ...(r.live_cli ? { liveCli: r.live_cli } : {}),
       ...(r.live_session_id ? { liveSessionId: r.live_session_id } : {}),
       ...(r.archived_from ? { archivedFrom: r.archived_from } : {}),
+      ...(r.scope_id ? { scopeId: r.scope_id } : {}),
     };
   }
 
@@ -98,7 +103,7 @@ export class ConversationCatalog {
 
 interface CatalogRow {
   conversation_id: string; surface: ChatopsSurface; kind: ConversationKind; title: string; owner_id: string;
-  live_cli: LiveCli | null; live_session_id: string | null; updated_at: string; archived_from: string | null;
+  live_cli: LiveCli | null; live_session_id: string | null; updated_at: string; archived_from: string | null; scope_id: string | null;
 }
 
 /** Prunes `/new` archives older than DESKTOP_CHAT_RETENTION_DAYS (every owner's, not just the
@@ -121,7 +126,7 @@ export function listChatopsConversations(
   ).run(cutoff, cutoff);
   db.prepare("DELETE FROM chatops_conversations WHERE archived_from IS NOT NULL AND updated_at < ?").run(cutoff);
   const stmt = db.prepare(
-    "SELECT conversation_id, surface, kind, title, owner_id, live_cli, live_session_id, updated_at, archived_from FROM chatops_conversations " +
+    "SELECT conversation_id, surface, kind, title, owner_id, live_cli, live_session_id, updated_at, archived_from, scope_id FROM chatops_conversations " +
       "WHERE surface = ? AND (owner_id = ? OR owner_alt_id = ?)",
   );
   const merged = mainCutover(file);
@@ -134,6 +139,7 @@ export function listChatopsConversations(
     ...(r.live_session_id ? { liveSessionId: r.live_session_id } : {}),
     updatedAt: r.updated_at,
     ...(r.archived_from ? { archivedFrom: r.archived_from } : {}),
+    ...(r.scope_id ? { scopeId: r.scope_id } : {}),
   }));
 }
 
@@ -145,22 +151,33 @@ export function chatopsConversationTurns(file: string, conversationId: string): 
     .map((r) => ({ role: r.role, content: r.content }));
 }
 
+type ChatopsOwner = { surface: ChatopsSurface; ownerId: string; ownerName: string };
+
+// Same owner as the bot resolves: Discord's pre-roles config with one allowed id is the owner.
+function ownerOf(surface: ChatopsSurface, text: string): ChatopsOwner | undefined {
+  let cfg: { ownerId?: unknown; ownerName?: unknown; allowedUserIds?: unknown } | undefined;
+  try { cfg = JSON.parse(text) as typeof cfg; } catch { return undefined; }
+  const legacy = surface === "discord" && Array.isArray(cfg?.allowedUserIds) && cfg.allowedUserIds.length === 1
+    ? cfg.allowedUserIds[0] : undefined;
+  const ownerId = typeof cfg?.ownerId === "string" && cfg.ownerId ? cfg.ownerId : typeof legacy === "string" ? legacy : "";
+  const ownerName = typeof cfg?.ownerName === "string" && cfg.ownerName ? cfg.ownerName : "the owner";
+  return ownerId ? { surface, ownerId, ownerName } : undefined;
+}
+
 /** The configured owner of each surface (`discord.json` / `teams.json` in `dir`), for
  * `listChatopsConversations`. A missing or unreadable config, or one with no ownerId, is left out.
  * `ownerName` is what the bot calls the owner (roles' fallback "the owner"). */
-export async function loadChatopsOwners(dir: string): Promise<Array<{ surface: ChatopsSurface; ownerId: string; ownerName: string }>> {
+export async function loadChatopsOwners(dir: string): Promise<ChatopsOwner[]> {
   const surfaces: ChatopsSurface[] = ["discord", "teams"];
   const owners = await Promise.all(surfaces.map(async (surface) => {
-    let cfg: { ownerId?: unknown; ownerName?: unknown; allowedUserIds?: unknown } | undefined;
-    try { cfg = JSON.parse(await readFile(join(dir, `${surface}.json`), "utf8")) as typeof cfg; } catch { return []; }
-    // Same owner as the bot resolves: Discord's pre-roles config with one allowed id is the owner.
-    const legacy = surface === "discord" && Array.isArray(cfg?.allowedUserIds) && cfg.allowedUserIds.length === 1
-      ? cfg.allowedUserIds[0] : undefined;
-    const ownerId = typeof cfg?.ownerId === "string" && cfg.ownerId ? cfg.ownerId : typeof legacy === "string" ? legacy : "";
-    const ownerName = typeof cfg?.ownerName === "string" && cfg.ownerName ? cfg.ownerName : "the owner";
-    return ownerId ? [{ surface, ownerId, ownerName }] : [];
+    try { return ownerOf(surface, await readFile(join(dir, `${surface}.json`), "utf8")) ?? []; } catch { return []; }
   }));
   return owners.flat();
+}
+
+/** One surface's configured owner, read synchronously (#1576: every bound desk op re-checks it). */
+export function chatopsOwnerSync(dir: string, surface: ChatopsSurface): ChatopsOwner | undefined {
+  try { return ownerOf(surface, readFileSync(join(dir, `${surface}.json`), "utf8")); } catch { return undefined; }
 }
 
 /** Every id the owner's private memory rows may be stored under: `OWNER_SUBJECT` (always — new

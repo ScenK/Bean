@@ -120,3 +120,83 @@ describe("mainSince", () => {
     expect(homeMainCursor(file)).toBe(42);
   });
 });
+
+// #1575: a Discord thread bound to a desktop chat, pulled by the same function.
+describe("mainSince (bound)", () => {
+  const ref = { conversationId: "t1", ownerName: "Scen", liveCli: "claude" as const };
+  function bound() {
+    const file = join(mkdtempSync(join(tmpdir(), "bean-bound-since-")), "bean.db");
+    const store = new ConversationStore(file);
+    const add = (role: "user" | "assistant", content: string, opts: { surface?: "desktop" | "discord"; turnKey?: string } = {}): number =>
+      store.appendReturningSeq("t1", { role, content }, opts)!;
+    return { file, store, add };
+  }
+
+  test("classifies legacy, desktop, live, post and summary rows", () => {
+    const { file, add } = bound();
+    add("user", formatSummaryBlock("earlier")); // 1: summary (NULL surface) — left out
+    add("user", "[Scen]: legacy line"); // 2: NULL-surface legacy → Discord, owner unnamed
+    add("assistant", "legacy reply"); // 3
+    add("user", "[Scen]: at the desk", { surface: "desktop", turnKey: "desktop:i1" }); // 4: left out
+    add("assistant", "agent says hi", { surface: "desktop", turnKey: "live:abc" }); // 5: agent row, keyed
+    add("assistant", "post body", { surface: "desktop", turnKey: "post:p1" }); // 6: left out
+    add("user", "[Ann]: from discord", { surface: "discord" }); // 7: a member keeps her name
+    add("assistant", "[live session] final", { surface: "discord" }); // 8: Discord's own live final
+    add("user", '[reaction: 👍 from Scen on "legacy reply"]', { surface: "discord" }); // 9
+    const out = mainSince(file, 0, ref);
+    expect(out).toEqual({
+      rows: [
+        { seq: 2, via: "discord", row: { role: "user", text: "legacy line" } },
+        { seq: 3, via: "discord", row: { role: "bean", text: "legacy reply" } },
+        { seq: 5, via: "discord", row: { role: "agent", text: "agent says hi", agent: "claude" }, turnKey: "live:abc" },
+        { seq: 7, via: "discord", row: { role: "user", text: "from discord", name: "Ann" } },
+        { seq: 8, via: "discord", row: { role: "agent", text: "final", agent: "claude" } },
+        { seq: 9, via: "discord", row: { role: "status", text: "👍 on “legacy reply”" } },
+      ],
+      cursor: 9, trimmed: false,
+    });
+    expect(out.cutoverAt).toBeUndefined();
+  });
+
+  test("an empty log returns nothing, no reset", () => {
+    const { file } = bound();
+    expect(mainSince(file, 0, ref)).toEqual({ rows: [], cursor: 0, trimmed: false });
+  });
+
+  test("pages ascending with hasMore, cursor through the last scanned row; a quote across the page boundary", () => {
+    const { file, add } = bound();
+    for (let i = 1; i <= 199; i++) add("assistant", `r${i}`, { surface: "discord" });
+    add("user", formatRepliedBlock({ fromName: "Bean", byBean: true, text: "the plan", at: Date.UTC(2026, 10, 20) }), { surface: "discord" }); // 200
+    add("user", "[Scen]: replying", { surface: "discord" }); // 201
+    add("user", "[Scen]: desk", { surface: "desktop", turnKey: "desktop:x" }); // 202
+    const first = mainSince(file, 0, ref);
+    expect(first.rows).toHaveLength(199);
+    expect(first.rows[0]?.seq).toBe(1);
+    expect(first).toMatchObject({ cursor: 200, hasMore: true, trimmed: false });
+    const second = mainSince(file, first.cursor, ref);
+    expect(second).toEqual({
+      rows: [{ seq: 201, via: "discord", row: { role: "user", text: "replying" }, quote: { from: "bean", text: "the plan" } }],
+      cursor: 202, trimmed: false,
+    });
+    expect(mainSince(file, second.cursor, ref)).toEqual({ rows: [], cursor: 202, trimmed: false });
+  });
+
+  test("a cursor past the newest seq (/new restarted the log) returns reset", () => {
+    const { file, store, add } = bound();
+    add("user", "[Scen]: a", { surface: "discord" });
+    add("user", "[Scen]: b", { surface: "discord" });
+    store.clear("t1");
+    add("user", "[Scen]: fresh", { surface: "discord" });
+    expect(mainSince(file, 2, ref)).toEqual({ rows: [], cursor: 1, trimmed: false, reset: true });
+    expect(mainSince(file, 0, ref).rows).toEqual([{ seq: 1, via: "discord", row: { role: "user", text: "fresh" } }]);
+  });
+
+  test("compaction past the cursor is trimmed", () => {
+    const { file, store, add } = bound();
+    for (let i = 1; i <= 5; i++) add("assistant", `r${i}`, { surface: "discord" });
+    store.replaceOldest("t1", store.oldest("t1", 3), { role: "user", content: formatSummaryBlock("s") });
+    expect(mainSince(file, 0, ref)).toEqual({
+      rows: [4, 5].map((seq) => ({ seq, via: "discord", row: { role: "bean", text: `r${seq}` } })), cursor: 5, trimmed: true,
+    });
+  });
+});

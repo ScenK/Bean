@@ -8,6 +8,7 @@ import { ConversationStore } from "../src/chatops/conversation.js";
 import { ConversationCatalog, listChatopsConversations } from "../src/chatops/catalog.js";
 import { closeDb, openDb } from "../src/db.js";
 import { dbFile } from "../src/config.js";
+import { bindingFor, getBinding, insertBinding } from "../src/conversation-bindings.js";
 
 let dir: string;
 let file: string;
@@ -111,7 +112,7 @@ test("clear (/new) of a catalogued conversation archives its turns and drops ses
   s.setThreadSession("c1", "claude", "sess-d");
   catalog.upsert({ conversationId: "c1", place: { kind: "thread", title: "bugs" }, ownerId: "u1", live: { cli: "claude", sessionId: "sess-l" } });
   changed.length = 0;
-  const archiveId = s.clear("c1");
+  const archiveId = s.clear("c1").archivedId;
   expect(archiveId).toMatch(/^c1~[0-9a-f-]{36}$/);
   expect(changed).toEqual(["c1"]);
   expect(s.history("c1")).toEqual([]);
@@ -135,13 +136,13 @@ test("clear (/new) hard-deletes an uncatalogued, empty or just-reset conversatio
   const s = new ConversationStore(file);
   const catalog = new ConversationCatalog(file, "discord");
   s.append("member-dm", { role: "user", content: "a" });
-  expect(s.clear("member-dm")).toBeUndefined();
+  expect(s.clear("member-dm")).toEqual({});
   expect(s.history("member-dm")).toEqual([]);
   catalog.upsert({ conversationId: "c1", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
-  expect(s.clear("c1")).toBeUndefined();
+  expect(s.clear("c1")).toEqual({});
   s.append("c1", { role: "user", content: "a" });
-  expect(s.clear("c1")).toBeDefined();
-  expect(s.clear("c1")).toBeUndefined();
+  expect(s.clear("c1").archivedId).toBeDefined();
+  expect(s.clear("c1")).toEqual({});
   expect(listChatopsConversations(file, owner)).toHaveLength(2);
 });
 
@@ -167,12 +168,12 @@ test("listing prunes expired archives and their turns for every owner, keeping a
   // Turns first: append bumps a catalogued row's updated_at to the real clock.
   s.append("old", { role: "user", content: "x" });
   at("2026-01-01T00:00:00.000Z").upsert({ conversationId: "old", place: { kind: "dm", title: "DM" }, ownerId: "someone-else" });
-  const oldArchive = s.clear("old")!;
+  const oldArchive = s.clear("old").archivedId!;
   s.append("both", { role: "user", content: "y" });
   // Same id catalogued on two surfaces: one copy expires, the other still references the turns.
   at("2026-01-01T00:00:00.000Z").upsert({ conversationId: "both", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
   teams.upsert({ conversationId: "both", place: { kind: "dm", title: "DM" }, ownerId: "u1" });
-  const shared = s.clear("both")!;
+  const shared = s.clear("both").archivedId!;
   const now = new Date("2026-11-01T00:00:00.000Z");
   const rows = listChatopsConversations(file, owner, now);
   expect(rows.map((r) => r.conversationId)).toEqual(["both"]);
@@ -320,3 +321,60 @@ test("overlapping compaction from two processes: the stale pass skips, no turn l
   expect(h[0]).toMatch(/^summary-/);
   expect(h.slice(1)).toEqual(["m6", "m7", "m8", "m9"]);
 }, 30_000);
+
+// #1575: keys compaction folded away still dedupe; clear drops them.
+test("a keyed turn compacted away is not re-appended; hasTurn sees it; clear drops the compacted keys", () => {
+  const s = new ConversationStore(file);
+  s.append("c1", { role: "user", content: "q" }, { turnKey: "desktop:a" });
+  s.append("c1", { role: "assistant", content: "r" }, { turnKey: "desktop:a:reply" });
+  s.append("c1", { role: "user", content: "later" });
+  expect(s.replaceOldest("c1", s.oldest("c1", 2), { role: "user", content: "summary" })).toBe(true);
+  expect(s.append("c1", { role: "user", content: "q" }, { turnKey: "desktop:a" })).toBe(false);
+  expect(s.appendReturningSeq("c1", { role: "assistant", content: "r" }, { turnKey: "desktop:a:reply" })).toBeUndefined();
+  expect(s.hasTurn("c1", "desktop:a:reply", "assistant")).toBe(true);
+  expect(s.history("c1")).toEqual([{ role: "user", content: "summary" }, { role: "user", content: "later" }]);
+  // Per conversation: another one may use the same key.
+  expect(s.append("c2", { role: "user", content: "q" }, { turnKey: "desktop:a" })).toBe(true);
+  s.clear("c1");
+  expect(s.hasTurn("c1", "desktop:a", "user")).toBe(false);
+  expect(s.append("c1", { role: "user", content: "q" }, { turnKey: "desktop:a" })).toBe(true);
+  expect(s.hasTurn("c2", "desktop:a", "user")).toBe(true);
+});
+
+test("appendReturningSeq returns the new seq, undefined on a duplicate key", () => {
+  const s = new ConversationStore(file);
+  expect(s.appendReturningSeq("c1", { role: "user", content: "a" })).toBe(1);
+  expect(s.appendReturningSeq("c1", { role: "user", content: "b" }, { turnKey: "k" })).toBe(2);
+  expect(s.appendReturningSeq("c1", { role: "user", content: "b" }, { turnKey: "k" })).toBeUndefined();
+  expect(s.append("c1", { role: "user", content: "c" })).toBe(true);
+  expect(s.appendReturningSeq("c1", { role: "user", content: "d" })).toBe(4);
+});
+
+test("defaultSurface tags rows that name none; an explicit surface wins; summaries stay NULL", () => {
+  const s = new ConversationStore(file, { defaultSurface: "discord" });
+  s.append("c1", { role: "user", content: "a" });
+  s.append("c1", { role: "user", content: "b" }, { surface: "desktop" });
+  s.replaceOldest("c1", s.oldest("c1", 1), { role: "user", content: "summary" });
+  const rows = openDb(file).prepare("SELECT seq, surface FROM chatops_turns WHERE conversation_id = 'c1' ORDER BY seq").all();
+  expect(rows).toEqual([{ seq: 1, surface: null }, { seq: 2, surface: "desktop" }]);
+  new ConversationStore(file).append("c2", { role: "user", content: "x" });
+  expect(openDb(file).prepare("SELECT surface FROM chatops_turns WHERE conversation_id = 'c2'").get()).toEqual({ surface: null });
+});
+
+test("clear (/new) tombstones the conversation's binding with the archive and returns it; a failed clear keeps it", () => {
+  const s = new ConversationStore(file);
+  const catalog = new ConversationCatalog(file, "discord");
+  catalog.upsert({ conversationId: "t1", place: { kind: "thread", title: "bugs" }, ownerId: "u1", live: { cli: "claude", sessionId: "sess-l" } });
+  s.append("t1", { role: "user", content: "a" });
+  const b = insertBinding(openDb(file), { desktopId: "d1", surface: "discord", conversationId: "t1", ownerId: "u1" });
+  openDb(file).exec("CREATE TRIGGER fail_unbind BEFORE UPDATE ON chatops_conversations BEGIN SELECT RAISE(ABORT, 'boom'); END");
+  expect(() => s.clear("t1")).toThrow(/boom/);
+  openDb(file).exec("DROP TRIGGER fail_unbind");
+  expect(bindingFor(file, "discord", "t1")?.generation).toBe(b.generation);
+  const out = s.clear("t1");
+  expect(out).toEqual({ archivedId: expect.stringMatching(/^t1~/), unbound: { desktopId: "d1", generation: b.generation } });
+  expect(bindingFor(file, "discord", "t1")).toBeUndefined();
+  expect(getBinding(file, "d1")).toMatchObject({ ended: "reset", archiveId: out.archivedId });
+  // Nothing bound any more: nothing to return.
+  expect(s.clear("t1")).toEqual({});
+});
