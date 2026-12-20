@@ -8,7 +8,7 @@ import {
   type BoundRenderEvent, type CliModels, type CliName, type LiveSessionCallbacks, type LiveSessionRequest, type ResumableRun,
 } from "@bean/core";
 import {
-  ASK_LIMIT, HANDOVER_FREEZE, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta, stripFileLinks,
+  ASK_LIMIT, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta, stripFileLinks,
   type HandoffItem, type LiveBinding, type LiveEvent, type ThreadAgentState,
 } from "../src/live-tasks.js";
 import type { TaskJob } from "../src/task-status.js";
@@ -25,6 +25,10 @@ const record = (dir: string, id: string): { pid: number } | undefined => {
 function harness(opts: {
   clis?: CliName[]; cliModels?: CliModels[]; allowed?: (p: string) => Promise<boolean>; pid?: number; sendOk?: boolean;
   findResumable?: (id: string) => ResumableRun;
+  findRun?: (id: string) => ResumableRun;
+  boundRun?: (mountId: string) => string | undefined;
+  botHeld?: (mountId: string) => "claude" | undefined;
+  onDetached?: (sessionId: string, agent: string, b: LiveBinding) => void;
   modelOffered?: (cli: string, model: string) => boolean;
   /** The child's pid once the first send spawns it (a lazy resume). */
   sendPid?: number;
@@ -62,6 +66,10 @@ function harness(opts: {
     projectAllowed: opts.allowed ?? (async (p) => p === "/proj" || p === "/scratch"),
     scratchPath: "/scratch",
     ...(opts.findResumable ? { findResumable: opts.findResumable } : {}),
+    ...(opts.findRun ? { findRun: opts.findRun } : {}),
+    ...(opts.boundRun ? { boundRun: opts.boundRun } : {}),
+    ...(opts.botHeld ? { botHeld: opts.botHeld } : {}),
+    ...(opts.onDetached ? { onDetached: opts.onDetached } : {}),
     ...(opts.modelOffered ? { modelOffered: opts.modelOffered } : {}),
     ...(opts.bound ? { boundOf: (k: string) => opts.bound!.get(k) } : {}),
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
@@ -435,6 +443,25 @@ describe("createLiveTasks resume (Continue live)", () => {
     expect(record(h.dir, "s1")?.pid).toBe(4242);
   });
 
+  it("an adopted thread's bot-recorded session resumes only in the chat that adopted it (#1588)", () => {
+    const r = resumable();
+    const findRun = (id: string) => findDelegateRun(r.file, id);
+    const h = harness({ findResumable: r.find, findRun, boundRun: (k) => (k === A.mountId ? "chatops-1" : undefined) });
+    expect(h.live.resume(B, "chatops-1")).toEqual({ error: "I have no record of that run." });
+    expect(h.live.resume(A, "chatops-1")).toMatchObject({ agent: "claude", projectPath: r.proj });
+    expect(h.reqs[0]).toMatchObject({ resume: "chatops-1" });
+  });
+
+  it("while the Discord bot still runs the adopted thread's session, that chat can't start or resume one (#1588)", async () => {
+    const r = resumable();
+    const h = harness({ findResumable: r.find, botHeld: (k) => (k === A.mountId ? "claude" : undefined) });
+    const held = { error: "Claude Code is still running in the Discord bot — available here when it ends." };
+    expect(h.live.resume(A, "sess-1")).toEqual(held);
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "hi", requestId: "r1" })).toMatchObject(held);
+    expect(h.reqs).toEqual([]);
+    expect(h.live.resume(B, "sess-1")).toMatchObject({ agent: "claude" });
+  });
+
   it("refuses forged, mismatched and chatops ids, a disabled CLI, and a missing lookup", () => {
     const r = resumable();
     const h = harness({ findResumable: r.find });
@@ -621,7 +648,9 @@ describe("live-session teardown", () => {
   });
 });
 
-describe("handover (Continue in Discord)", () => {
+// Busy follows the stream (#725): claude idles at each `result` and relights on the next turn's start;
+// per-turn CLIs stay working while a send queued mid-turn is still owed.
+describe("busy across turns (#725)", () => {
   const started = async () => {
     const h = harness();
     await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
@@ -629,88 +658,48 @@ describe("handover (Continue in Discord)", () => {
     return h;
   };
 
-  it("refuses a busy session, then stops an idle one and waits for its exit", async () => {
-    const h = await started();
-    expect(await h.live.handover(A, "s1")).toEqual({ error: "Wait for Claude Code to finish its turn first." });
-    h.cbs[0]!.onTurnComplete({ result: "done" });
-    expect(await h.live.handover(B, "s1")).toEqual({ error: "That agent session has ended." });
-    let settled = false;
-    const held = h.live.handover(A, "s1").then((r) => { settled = true; return r; });
-    await Promise.resolve();
-    expect(h.stops()).toBe(1);
-    expect(settled).toBe(false); // not until the process is gone
-    expect(h.live.send(A, "s1", "more")).toEqual({ error: "That agent session has ended." });
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ cliId: "11111111-1111-4111-8111-111111111111", agent: "claude" });
-  });
-
-  it("refuses a resume of the handed-over id until release", async () => {
-    const id = "11111111-1111-4111-8111-111111111111";
-    const h = harness({ findResumable: () => ({ run: { cli: "claude", sessionId: id, projectPath: "/proj" } }) as ResumableRun });
-    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
-    h.cbs[0]!.onSessionId!(id);
-    h.cbs[0]!.onTurnComplete({ result: "done" });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    const r = await held;
-    if ("error" in r) throw new Error(r.error);
-    expect(h.live.resume(B, id)).toEqual({ error: "That session is moving to Discord." });
-    r.release();
-    expect(h.live.resume(B, id)).toMatchObject({ agent: "claude" });
-  });
-
-  it("claude: a send injected into the running turn leaves it idle at that turn's result (#725)", async () => {
+  it("claude: a send injected into the running turn leaves it idle at that turn's result", async () => {
     const h = await started();
     expect(h.live.send(A, "s1", "and then this")).toEqual(SENT); // written during a tool run
     h.cbs[0]!.onTurnComplete({ result: "both answered" });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ agent: "claude" });
+    expect(h.live.hasWorkingClient(1)).toBe(false);
   });
 
-  it("claude: two sends merged into one following turn leave it idle after that turn (#725)", async () => {
+  it("claude: two sends merged into one following turn leave it idle after that turn", async () => {
     const h = await started();
     h.live.send(A, "s1", "one");
     h.live.send(A, "s1", "two");
     h.cbs[0]!.onTurnComplete({ result: "opening" });
     h.cbs[0]!.onTurnStart!(); // claude answers "one\ntwo" as one turn
-    expect(await h.live.handover(A, "s1")).toEqual({ error: "Wait for Claude Code to finish its turn first." });
+    expect(h.live.hasWorkingClient(1)).toBe(true);
     h.cbs[0]!.onTurnComplete({ result: "one. two." });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ agent: "claude" });
+    expect(h.live.hasWorkingClient(1)).toBe(false);
   });
 
   it("claude: queued sends answered one turn each relight busy when the next turn starts", async () => {
     const h = await started();
     h.live.send(A, "s1", "one");
     h.live.send(A, "s1", "two");
-    const refused = { error: "Wait for Claude Code to finish its turn first." };
     h.cbs[0]!.onTurnComplete({ result: "opening" });
     h.cbs[0]!.onTurnStart!();
     h.cbs[0]!.onTurnComplete({ result: "one" });
     h.cbs[0]!.onTurnStart!(); // "two" as its own turn
-    expect(await h.live.handover(A, "s1")).toEqual(refused);
+    expect(h.live.hasWorkingClient(1)).toBe(true);
     h.cbs[0]!.onTurnComplete({ result: "two" });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ agent: "claude" });
+    expect(h.live.hasWorkingClient(1)).toBe(false);
   });
 
   it("codex: two sends queued mid-turn run as one merged turn, idle after it", async () => {
     const h = harness();
     await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
     h.cbs[0]!.onTurnStart!();
-    h.cbs[0]!.onSessionId!("019a0000-0000-7000-8000-000000000000");
     h.live.send(A, "s1", "one");
     h.live.send(A, "s1", "two");
     h.cbs[0]!.onTurnComplete({ result: "opening" });
+    expect(h.live.hasWorkingClient(1)).toBe(true); // the merged turn is owed
     h.cbs[0]!.onTurnStart!(); // the merged "one\n\ntwo" turn, started synchronously
-    expect(await h.live.handover(A, "s1")).toEqual({ error: "Wait for Codex to finish its turn first." });
     h.cbs[0]!.onTurnComplete({ result: "merged" });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ agent: "codex" });
+    expect(h.live.hasWorkingClient(1)).toBe(false);
   });
 
   it("a per-turn CLI's send that starts its turn inside send() isn't counted as queued", async () => {
@@ -722,17 +711,7 @@ describe("handover (Continue in Discord)", () => {
     h.sent.push = (...t: string[]) => { handle.onTurnStart!(); return origSend(...t); };
     expect(h.live.send(A, "s1", "next")).toEqual(SENT);
     h.cbs[0]!.onTurnComplete({ result: "next done" });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ agent: "claude" });
-  });
-
-  it("refuses a session that hasn't reported its CLI id", async () => {
-    const h = harness();
-    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
-    h.cbs[0]!.onTurnComplete({ result: "done" });
-    expect(await h.live.handover(A, "s1")).toEqual({ error: "Codex hasn't reported its session yet." });
-    expect(h.stops()).toBe(0);
+    expect(h.live.hasWorkingClient(1)).toBe(false);
   });
 });
 
@@ -868,27 +847,6 @@ describe("per-session run records with several CLIs in one chat (#1451)", () => 
   });
 });
 
-describe("handover freeze (#1451)", () => {
-  it("a chat admits no start or resume while one of its sessions moves to Discord, until release", async () => {
-    const id = "11111111-1111-4111-8111-111111111111";
-    const h = harness({ findResumable: () => ({ run: { cli: "codex", sessionId: "22222222-2222-4222-8222-222222222222", projectPath: "/proj" } }) as ResumableRun });
-    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
-    h.cbs[0]!.onSessionId!(id);
-    h.cbs[0]!.onTurnComplete({ result: "done" });
-    const held = h.live.handover(A, "s1");
-    expect(await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "again" })).toEqual({ error: HANDOVER_FREEZE });
-    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "sibling" })).toEqual({ error: HANDOVER_FREEZE });
-    expect(h.live.canStart(A, "codex")).toBe(false);
-    expect(await h.live.start(B, { agent: "claude", projectPath: "/proj", ask: "other chat" })).toMatchObject({ sessionId: "s2" });
-    h.cbs[0]!.onExit();
-    const r = await held;
-    if ("error" in r) throw new Error(r.error);
-    expect(h.live.resume(A, "22222222-2222-4222-8222-222222222222")).toEqual({ error: HANDOVER_FREEZE });
-    r.release();
-    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "now" })).toMatchObject({ sessionId: expect.any(String) });
-  });
-});
-
 describe("live ops on the remote wire (#1451)", () => {
   it("a trailing delta is optional, never null; liveStart's requestId is a string", async () => {
     const { REMOTE_OPS } = await import("../src/remote.js");
@@ -958,24 +916,6 @@ describe("review round 1 (#1451)", () => {
     expect(h.events[0]!.e).toMatchObject({ type: "started", projectPath: link });
   });
 
-  it("refuses a hand-over while a sibling session is still starting", async () => {
-    let allow!: (ok: boolean) => void;
-    let gate = false;
-    const h = harness({ allowed: async () => (gate ? new Promise((r) => { allow = r; }) : true) });
-    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
-    h.cbs[0]!.onSessionId!("11111111-1111-4111-8111-111111111111");
-    h.cbs[0]!.onTurnComplete({ result: "done" });
-    gate = true;
-    const sibling = h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "b" });
-    expect(await h.live.handover(A, "s1")).toEqual({ error: "Wait for Codex to finish starting first." });
-    expect(h.stops()).toBe(0);
-    allow(true);
-    expect(await sibling).toMatchObject({ sessionId: "s2" });
-    const held = h.live.handover(A, "s1");
-    h.cbs[0]!.onExit();
-    expect(await held).toMatchObject({ agent: "claude" });
-  });
-
   it("a turn that fails to dispatch ends the session visibly and the send says so", async () => {
     const h = harness();
     await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
@@ -1016,6 +956,18 @@ describe("binding-owned sessions (#1582)", () => {
     const active = new Set(["chat-1/g1"]);
     return { bound, active, h: harness({ bound, active }) };
   };
+
+  it("a session linked after it started reports its detach, so its bubble routes by the thread (#1588)", async () => {
+    const bound = new Map<string, LiveBinding>();
+    const detached: unknown[] = [];
+    const h = harness({ bound, active: new Set(["chat-1/g1"]), onDetached: (...a) => { detached.push(a); } });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "long task" });
+    await h.live.start(B, { agent: "codex", projectPath: "/proj", ask: "unlinked" });
+    bound.set("m1", LINK); // Continue in Discord links A's chat with its session already running
+    h.live.stopMount("m1");
+    h.live.stopMount("m2");
+    expect(detached).toEqual([["s1", "claude", LINK]]);
+  });
 
   it("survive their chat's release and window close; a returning mount of the same binding takes them back", async () => {
     const { h } = linked();
@@ -1368,5 +1320,36 @@ describe("a linked chat's host session in its Discord thread (#1586)", () => {
     exits[0]!();
     expect(await live.boundStart(LINK, A, { action: "resume" })).toEqual({ ok: true });
     expect(asked).toEqual([CARD, CARD]);
+  });
+});
+
+describe("agent-mode Continue links without moving the session (#1587)", () => {
+  const LINK: LiveBinding = { desktopId: "chat-1", generation: "g1" };
+  const ID = "11111111-1111-4111-8111-111111111111";
+  const linked = () => harness({ bound: new Map([["m1", LINK]]), active: new Set(["chat-1/g1"]) });
+
+  it("cliIdOf names the chat's open session of that CLI once reported; nothing is stopped", async () => {
+    const h = linked();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    expect(h.live.cliIdOf("m1", "claude")).toBeUndefined(); // not reported yet
+    h.cbs[0]!.onSessionId!(ID);
+    expect(h.live.cliIdOf("m1", "claude")).toBe(ID);
+    expect(h.live.cliIdOf("m1", "codex")).toBeUndefined();
+    expect(h.live.cliIdOf("m2", "claude")).toBeUndefined();
+    expect(h.stops()).toBe(0);
+  });
+
+  it("unlinkedReceipt: the binding's last ended session, only while none of the chat's sessions runs", async () => {
+    const h = linked();
+    expect(h.live.unlinkedReceipt("m1", LINK)).toBeUndefined(); // nothing ran
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onSessionId!(ID);
+    h.cbs[0]!.onExit();
+    expect(h.live.unlinkedReceipt("m1", LINK)).toBe(ID);
+    expect(h.live.unlinkedReceipt("m1", { ...LINK, generation: "g0" })).toBeUndefined(); // another link's
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "again" });
+    expect(h.live.unlinkedReceipt("m1", LINK)).toBeUndefined(); // a held session runs
+    h.live.stopMount("m1"); // detached under the binding: still running
+    expect(h.live.unlinkedReceipt("m1", LINK)).toBeUndefined();
   });
 });

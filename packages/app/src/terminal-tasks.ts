@@ -104,6 +104,8 @@ export interface TerminalTasksDeps {
   projectAllowed: (path: string) => Promise<boolean>;
   /** Where "" (no project) and a no-longer-configured project open. */
   scratchPath: string;
+  /** #1588: a linked chat's thread session project (host-verified) — allowed for that chat's terminal only. */
+  boundProject?: (mountId: string) => string | undefined;
   /** Push a mount-tagged event, routed to the owning chat by `mountId`. */
   send: (event: TerminalEvent) => void;
   shell?: string;
@@ -223,7 +225,7 @@ export function createTerminalTasks(deps: TerminalTasksDeps) {
       let stale = false;
       if (cwd !== deps.scratchPath) {
         let allowed = false;
-        try { allowed = await deps.projectAllowed(cwd); } catch { /* treated as not allowed */ }
+        try { allowed = await deps.projectAllowed(cwd) || deps.boundProject?.(mountId) === cwd; } catch { /* treated as not allowed */ }
         if (!allowed) { cwd = deps.scratchPath; stale = true; }
       }
       if (shutdown || !current(t)) {

@@ -182,8 +182,8 @@ export function materializeBinding(file: string, b: Pick<Binding, "conversationI
   return [summary.length > room ? `${summary.slice(0, Math.max(0, room - 1))}…` : summary, recent].filter(Boolean).join("\n\n");
 }
 
-/** Reconnects a desk chat an older plain Continue left read-only (#1581) — one transaction. The catalog row
- * must be `ownerId`'s thread, with no live session (a plain Continue) and not archived; else undefined. The
+/** Reconnects a desk chat an older Continue left read-only (#1581) — one transaction. The catalog row must be
+ * `ownerId`'s thread, not archived; else undefined (since #1589 an agent-mode Continue's thread, with `live_cli`, too). The
  * cursor starts at the thread's framed carried block (the desk's own messages), so the first pull shows only
  * the rows after it; 0 when compaction folded the block away. A conflicting binding throws (insertBinding). */
 export function reconnectBinding(
@@ -194,7 +194,7 @@ export function reconnectBinding(
   try {
     const row = db.prepare(
       "SELECT 1 FROM chatops_conversations WHERE conversation_id = ? AND surface = ? AND owner_id = ? AND kind = 'thread' " +
-        "AND live_cli IS NULL AND archived_from IS NULL",
+        "AND archived_from IS NULL",
     ).get(conversationId, surface, ownerId);
     let out: Binding | undefined;
     if (row) {

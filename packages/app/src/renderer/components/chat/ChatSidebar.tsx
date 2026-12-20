@@ -43,6 +43,12 @@ export function withSaveAck(threads: DesktopChatListing[], ack: ChatThreadAck, i
   return [{ starred: false, groupName: null, ...old, ...ack, agents }, ...threads.filter((t) => t.id !== ack.id)];
 }
 
+/** A restore target that adopts an owner's Discord live thread (#1588): `adopt:<conversationId>`. */
+export const ADOPT_PREFIX = "adopt:";
+export const adoptTarget = (conversationId: string): string => `${ADOPT_PREFIX}${conversationId}`;
+/** An adoptable Discord row's ⇄ tooltip (#1588). */
+export const ADOPT_TIP = "Opens as a desk chat linked to this thread";
+
 /** One sidebar list: desktop threads and synced (Discord/Teams) chats, newest first. Stable, so
  * desktop threads keep their listed order among equal times. */
 export type SidebarRow = { synced: false; key: string; updatedAt: string; thread: DesktopChatListing }
@@ -50,7 +56,8 @@ export type SidebarRow = { synced: false; key: string; updatedAt: string; thread
 export function mergeRows(threads: DesktopChatListing[], synced: SyncedChatListing[]): SidebarRow[] {
   return [
     ...threads.map((t): SidebarRow => ({ synced: false, key: t.id, updatedAt: t.updatedAt, thread: t })),
-    ...synced.map((c): SidebarRow => ({ synced: true, key: syncedKey(c), updatedAt: c.updatedAt, chat: c })),
+    // A conversation linked to a desk chat (#1588) shows only as that chat's row.
+    ...synced.filter((c) => !c.boundDesktopId).map((c): SidebarRow => ({ synced: true, key: syncedKey(c), updatedAt: c.updatedAt, chat: c })),
   ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
@@ -503,6 +510,8 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
               if (row.synced) {
                 const active = row.key === activeId;
                 const surface = SURFACE_NAMES[row.chat.surface];
+                // An owner's live thread opens as a desk chat (#1588); "Opening…" while its adopt restores.
+                const opening = row.chat.adoptable && activeId === adoptTarget(row.chat.conversationId);
                 return (
                   <div key={row.key} data-row={row.key} class={`bean-chat-sidebar-row${active ? " bean-chat-sidebar-row--active" : ""}`}>
                     <button
@@ -514,7 +523,8 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                     >
                       <span class="bean-chat-sidebar-line">
                         <span class="bean-chat-sidebar-badge">{surface}</span>
-                        <span class="bean-chat-sidebar-title">{kindChip(row.chat)}</span>
+                        <span class="bean-chat-sidebar-title">{opening ? `Opening #${row.chat.title}…` : kindChip(row.chat)}</span>
+                        {row.chat.adoptable ? <span class="bean-chat-sidebar-link" title={ADOPT_TIP}>⇄</span> : null}
                         {marker(row.key)}
                         <span class="bean-chat-sidebar-time">{rowTime(row.updatedAt, now)}</span>
                       </span>
@@ -579,6 +589,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                     <span class="bean-chat-sidebar-line">
                       {live.has(t.id) ? <span class="bean-chat-sidebar-live" role="img" aria-label="Agent session running" /> : null}
                       <span class="bean-chat-sidebar-title">{title}</span>
+                      {t.linkedTo !== undefined ? <span class="bean-chat-sidebar-link" title={`Linked to #${t.linkedTo} in Discord`}>⇄</span> : null}
                       {active ? null : agents.map((a) => <AgentAvatar agent={a} size={12} />)}
                       {terminal.has(t.id) ? <span class="bean-chat-sidebar-term" role="img" aria-label="Terminal open">&gt;_</span> : null}
                       {marker(t.id)}

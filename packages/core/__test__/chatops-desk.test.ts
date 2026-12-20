@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop, parseBoundStart, parseBoundLiveEvent } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop, parseBoundStart, parseBoundLiveEvent, parseReleaseAck, parseReleaseLive } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -42,14 +42,13 @@ test("parseDeskResume carries only a request and conversation id — never a ses
   }
 });
 
-test("parseDeskContinue keeps one mode's fields and drops mixed, oversized or malformed payloads", () => {
+test("parseDeskContinue keeps a plain chat's fields and drops agent mode (#1587), mixed, oversized or malformed payloads", () => {
   const chat = { type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: " Plans ", tail: "> User: hi", count: 1 };
   const agent = { type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: "0b5c6f1e-1111-4222-8333-444455556666" };
   expect(parseDeskContinue({ ...chat, ownerId: "forged" }))
     .toEqual({ type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: "Plans", tail: "> User: hi", count: 1 });
-  expect(parseDeskContinue({ ...agent, cli: "codex" }))
-    .toEqual({ type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: agent.sessionId });
   for (const bad of [
+    agent, { ...agent, cli: "codex" },
     null, { ...chat, type: "desk-turn" }, { ...chat, mode: "other" }, { ...chat, mode: undefined },
     { ...chat, sessionId: agent.sessionId }, { ...agent, tail: "x" }, { ...agent, count: 1 },
     { ...chat, title: "  " }, { ...chat, title: "t".repeat(MAX_CONTINUE_TITLE + 1) },
@@ -60,11 +59,10 @@ test("parseDeskContinue keeps one mode's fields and drops mixed, oversized or ma
   ]) expect(parseDeskContinue(bad)).toBeUndefined();
 });
 
-test("parseDeskContinue takes the excerpt in both modes, drops a blank one, and refuses an oversized one (#1189)", () => {
+test("parseDeskContinue takes the excerpt, drops a blank one, and refuses an oversized one (#1189)", () => {
   const chat = { type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: "Plans", tail: "> User: hi", count: 1 };
-  const agent = { type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: "0b5c6f1e-1111-4222-8333-444455556666" };
   const max = "x".repeat(MAX_EXCERPT_FIELD);
-  for (const req of [chat, agent]) {
+  for (const req of [chat]) {
     expect(parseDeskContinue({ ...req, lastAsk: "ask", lastFinal: max })).toMatchObject({ lastAsk: "ask", lastFinal: max });
     expect(parseDeskContinue({ ...req, lastAsk: "  " })).not.toHaveProperty("lastAsk");
     expect(parseDeskContinue({ ...req, lastFinal: `${max}x` })).toBeUndefined();
@@ -110,6 +108,13 @@ test("parseDeskContinueLink keeps known fields and drops over-cap or malformed p
     seed: { summary: "earlier", turns: [{ key: "desktop:a", role: "user", content: "hi" }] }, lastAsk: "hi",
   });
   expect(parseDeskContinueLink({ ...ok, threadId: "th-1" })).toMatchObject({ threadId: "th-1" });
+  // An agent chat (#1587): its CLI, and its CLI session id once reported.
+  const SID = "0b5c6f1e-1111-4222-8333-444455556666";
+  expect(parseDeskContinueLink({ ...ok, threadAgent: "claude", sessionId: SID })).toMatchObject({ threadAgent: "claude", sessionId: SID });
+  expect(parseDeskContinueLink({ ...ok, threadAgent: "codex" })).toMatchObject({ threadAgent: "codex" });
+  for (const bad of [{ ...ok, threadAgent: "bash" }, { ...ok, sessionId: SID }, { ...ok, threadAgent: "claude", sessionId: "../etc" }]) {
+    expect(parseDeskContinueLink(bad)).toBeUndefined();
+  }
   const turn = (i: number, content = "x") => ({ key: `desktop:${i}`, role: "user", content });
   for (const bad of [
     { ...ok, type: "desk-continue" }, { ...ok, desktopId: "" }, { ...ok, channelId: undefined }, { ...ok, threadId: "" },
@@ -217,4 +222,21 @@ test("parentBoundClient: an ack settles its own request once; a duplicate or str
   expect(sent.at(-1)).toEqual({ type: "bound-start", requestId: "r3", conversationId: "th1", generation: "g1", action: "resume" });
   const offline = parentBoundClient({ connected: () => false, send: () => {}, onMessage: () => {}, onDisconnect: () => {} });
   expect(await offline.stop({ conversationId: "th1", generation: "g1", sessionId: "s1" })).toEqual({ refused: "unreachable" });
+});
+
+test("release-live / release-ack (#1589): ids only — no text crosses, extra fields dropped, unknown refusals rejected", () => {
+  const req = { type: "release-live", requestId: "r1", conversationId: "th1", generation: "g1" };
+  expect(parseReleaseLive({ ...req, text: "secret", sessionId: "s1" })).toEqual(req);
+  expect(parseReleaseLive({ ...req, generation: "" })).toBeUndefined();
+  expect(parseReleaseLive({ ...req, type: "desk-turn" })).toBeUndefined();
+  expect(parseReleaseAck({ type: "release-ack", requestId: "r1", ok: true, text: "x" })).toEqual({ type: "release-ack", requestId: "r1", ok: true });
+  for (const refused of ["busy", "resuming", "no-record", "stale-generation"]) {
+    expect(parseReleaseAck({ type: "release-ack", requestId: "r1", refused })).toEqual({ type: "release-ack", requestId: "r1", refused });
+  }
+  expect(parseReleaseAck({ type: "release-ack", requestId: "r1", refused: "nope" })).toBeUndefined();
+  expect(parseReleaseAck({ type: "release-ack", requestId: "r1", ok: true, refused: "busy" })).toBeUndefined();
+  // A desk turn pinned to a binding's generation keeps it; a bad one drops the request.
+  const turn = { type: "desk-turn", requestId: "r1", conversationId: "th1", text: "go" };
+  expect(parseDeskTurn({ ...turn, generation: "g1" })).toEqual({ ...turn, generation: "g1" });
+  expect(parseDeskTurn({ ...turn, generation: 7 })).toBeUndefined();
 });
