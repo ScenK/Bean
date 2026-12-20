@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { liveImagesDirFor, type BoundAckResult, type BoundSteer, type BoundStop, type ChatTurn, type TurnSurface } from "@bean/core";
-import type { BoundAnswer, LiveBinding } from "./live-tasks.js";
+import { composePrompt, liveImagesDirFor, type BoundAckResult, type BoundStart, type BoundSteer, type BoundStop, type ChatTurn, type Skill, type TurnSurface } from "@bean/core";
+import type { BoundAnswer, BoundStartRequest, LiveBinding } from "./live-tasks.js";
 
 // The host's side of Discord steering a linked chat's host-held session (#1585). The bot sends ids
 // only: the host re-checks the binding's generation, reads the owner's line from the thread's log by
@@ -70,4 +70,37 @@ export function answerBoundRequest(req: BoundSteer | BoundStop, deps: BoundReque
   // Before the steer goes in, so the plan's next step can't race it to the agent.
   if (at.mountId) deps.pausePlan(at.mountId, PLAN_PAUSED_FROM_DISCORD);
   return deps.live.boundSend(b, req.sessionId, steerText(row.content, req.images !== undefined), images);
+}
+
+export interface BoundStartDeps extends Pick<BoundRequestDeps, "binding" | "turnAt"> {
+  /** The skills Bean has now (the card's pick must still be one). */
+  skills: () => Promise<readonly Skill[]>;
+  /** live-tasks' boundStart, given the chat holding the binding's desk chat (undefined = none: detached). */
+  start: (b: LiveBinding, req: BoundStartRequest) => Promise<BoundAckResult>;
+}
+
+/** Discord's start or resume in a linked thread (#1586): the binding as for a steer, the opening line read from the
+ * log by seq (a Discord-written user row only), the skill re-checked here; CLI, model and project in live-tasks. */
+export async function answerBoundStart(req: BoundStart, deps: BoundStartDeps): Promise<BoundAckResult> {
+  const b = deps.binding(req.conversationId);
+  if (!b || b.generation !== req.generation) return { refused: "stale-generation" };
+  if (req.action === "resume") return deps.start(b, { action: "resume", ...(req.sessionId !== undefined ? { cliId: req.sessionId } : {}) });
+  const sel = req.selection;
+  if (!sel) return { refused: "invalid-selection" };
+  let text = "";
+  if (req.seq !== undefined) {
+    const row = deps.turnAt(req.conversationId, req.seq);
+    if (!row || row.role !== "user" || row.surface !== "discord") return { refused: "stale-generation" };
+    text = steerText(row.content, false);
+  }
+  let skill: Skill | undefined;
+  if (sel.skill !== undefined) {
+    skill = (await deps.skills()).find((s) => s.name === sel.skill);
+    // opencode can't drive the browser a browser skill needs (the bot's own card check).
+    if (!skill || (skill.browser && sel.cli === "opencode")) return { refused: "invalid-selection" };
+  }
+  return deps.start(b, {
+    action: "start", cli: sel.cli, projectPath: sel.project ?? "", ask: skill ? composePrompt(skill, text) : text,
+    ...(sel.model !== undefined ? { model: sel.model } : {}), ...(skill ? { label: `▶ ${skill.name}${text ? ` — ${text}` : ""}` } : {}),
+  });
 }

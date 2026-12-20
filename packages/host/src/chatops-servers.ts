@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  parseBindingEnded, parseBoundReady, parseBoundSteer, parseBoundStop, type BoundAck, type BoundAckResult, type BoundLive, type BoundSteer, type BoundStop, parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, type BindingEnded, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
+  parseBindingEnded, parseBoundReady, parseBoundStart, parseBoundSteer, parseBoundStop, type BoundAck, type BoundAckResult, type BoundLive, type BoundLiveEvent, type BoundStart, type BoundSteer, type BoundStop, parseChatopsActivity, parseDeskAck, parseDeskSaved, parseReleaseAck, type ReleaseAckResult, type ReleaseLive, parseMirrorStatus, type BindingEnded, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
   type ChatopsActivity, type DeskAckResult, type DeskContinue, type DeskContinueBody, type DeskContinueLink, type DeskContinueLinkBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
 } from "@bean/core";
 
@@ -29,7 +29,7 @@ export interface SpawnedProcess {
   on(event: "message", cb: (msg: unknown) => void): void;
   /** IPC to the bot (desk turns, desk resumes, sprout-trigger answers). The callback reports a
    * send that never left this process. */
-  send(msg: DeskTurn | DeskResume | DeskContinue | DeskContinueLink | RoutineTriggerResult | RoutineRunningResult | BoundLive | BoundAck, cb: (err: Error | null) => void): boolean;
+  send(msg: DeskTurn | DeskResume | DeskContinue | DeskContinueLink | RoutineTriggerResult | RoutineRunningResult | BoundLive | BoundLiveEvent | BoundAck | ReleaseLive, cb: (err: Error | null) => void): boolean;
   kill(): void;
 }
 
@@ -95,7 +95,7 @@ export interface ChatopsServersDeps {
   /** The Discord bot routes linked threads now (#1585): the host re-sends every thread agent. */
   onBoundReady?: () => void;
   /** The Discord bot's bound steer or stop (#1585), ids only. Absent, or throwing, answers `no-session`. */
-  onBoundRequest?: (req: BoundSteer | BoundStop) => BoundAckResult;
+  onBoundRequest?: (req: BoundSteer | BoundStop | BoundStart) => BoundAckResult | Promise<BoundAckResult>;
   /** A bot asks the app (the scheduler host) to run or check a sprout from a tapped card (#637).
    * Absent, or throwing, answers `unavailable`. */
   onRoutineTrigger?: (bot: ChatopsBot, req: RoutineTrigger) => Promise<RoutineTriggerAnswer>;
@@ -123,7 +123,7 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
   const enabled = new Set<ChatopsBot>();
   const attempts = new Map<ChatopsBot, number>();
   // Desk turns awaiting their ack, per bot (an ack only settles its own bot's requests).
-  const pending: Record<ChatopsBot, Map<string, { settle: (r: DeskAckResult | DeskContinueResult | Error) => void }>> = { discord: new Map(), teams: new Map() };
+  const pending: Record<ChatopsBot, Map<string, { settle: (r: DeskAckResult | DeskContinueResult | ReleaseAckResult | Error) => void }>> = { discord: new Map(), teams: new Map() };
   // Set once by stopAll() at host shutdown. A retry timer can outlive the kill it was scheduled by, and
   // respawning then would recreate exactly the launchd orphan stopAll() exists to prevent —
   // see .memory/safety-chatops-servers-must-die-with-the-app.md.
@@ -183,7 +183,7 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
         emit(bot);
         return;
       }
-      const ack = parseDeskAck(msg);
+      const ack = parseDeskAck(msg) ?? (bot === "discord" ? parseReleaseAck(msg) : undefined);
       if (ack) {
         const { type: _type, requestId, ...result } = ack;
         pending[bot].get(requestId)?.settle(result);
@@ -216,17 +216,23 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
         deps.onBoundReady?.();
         return;
       }
-      const bound = bot === "discord" ? parseBoundSteer(msg) ?? parseBoundStop(msg) : undefined;
+      const bound = bot === "discord" ? parseBoundSteer(msg) ?? parseBoundStop(msg) ?? parseBoundStart(msg) : undefined;
       if (bound) {
         // A repeated request id is the same line again: it never reaches the session twice.
         if (boundSeen.has(bound.requestId)) return;
         boundSeen.add(bound.requestId);
         if (boundSeen.size > BOUND_SEEN_MAX) boundSeen.delete(boundSeen.values().next().value as string);
-        let r: BoundAckResult = { refused: "no-session" };
-        try { r = deps.onBoundRequest?.(bound) ?? r; } catch (err) { console.error(`bean: ${bot} bound request failed`, err); }
-        try {
-          child.send({ type: "bound-ack", requestId: bound.requestId, ...r }, () => {});
-        } catch { /* channel closed — that bot is gone */ }
+        const answer = (r: BoundAckResult = { refused: "no-session" }): void => {
+          try {
+            child.send({ type: "bound-ack", requestId: bound.requestId, ...r }, () => {});
+          } catch { /* channel closed — that bot is gone */ }
+        };
+        const failed = (err: unknown): void => { console.error(`bean: ${bot} bound request failed`, err); answer(); };
+        let r: BoundAckResult | Promise<BoundAckResult> | undefined;
+        try { r = deps.onBoundRequest?.(bound); } catch (err) { failed(err); return; }
+        // A start awaits the project check (#1586); a steer or stop answers at once.
+        if (r instanceof Promise) r.then(answer, failed);
+        else answer(r);
         return;
       }
       const saved = parseDeskSaved(msg);
@@ -276,15 +282,15 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
   // One desk request (turn or resume) and its ack: rejects when the bot isn't running, exits, or
   // doesn't ack in time.
   // An ack settles only its own request id, so its shape is the one that request's kind answers.
-  const deskRequest = <R extends DeskAckResult | DeskContinueResult = DeskAckResult>(
-    bot: ChatopsBot, msg: (requestId: string) => DeskTurn | DeskResume | DeskContinue | DeskContinueLink,
+  const deskRequest = <R extends DeskAckResult | DeskContinueResult | ReleaseAckResult = DeskAckResult>(
+    bot: ChatopsBot, msg: (requestId: string) => DeskTurn | DeskResume | DeskContinue | DeskContinueLink | ReleaseLive,
   ): Promise<R> => {
     const child = procs.get(bot);
     if (!child) return Promise.reject(new Error(`${bot} bot is not running`));
     const requestId = randomUUID();
     return new Promise<R>((resolve, reject) => {
       const timer = setTimeout(() => settle(new Error(`${bot} bot didn't answer`)), DESK_ACK_TIMEOUT_MS);
-      const settle = (r: DeskAckResult | DeskContinueResult | Error): void => {
+      const settle = (r: DeskAckResult | DeskContinueResult | ReleaseAckResult | Error): void => {
         if (!pending[bot].delete(requestId)) return;
         clearTimeout(timer);
         if (r instanceof Error) reject(r); else resolve(r as R);
@@ -325,8 +331,14 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
     /** Sends a turn the owner typed at the desktop into a catalogued conversation. Resolves with
      * the bot's ack (ok, or a refusal code); rejects when the bot isn't running, exits, or doesn't
      * ack in time. */
-    deskTurn(bot: ChatopsBot, conversationId: string, text: string): Promise<DeskAckResult> {
-      return deskRequest(bot, (requestId) => ({ type: "desk-turn", requestId, conversationId, text }));
+    deskTurn(bot: ChatopsBot, conversationId: string, text: string, generation?: string): Promise<DeskAckResult> {
+      return deskRequest(bot, (requestId) => ({ type: "desk-turn", requestId, conversationId, text, ...(generation ? { generation } : {}) }));
+    },
+
+    /** Hand-over (#1589): asks the Discord bot to give up the session it holds in a linked thread. Same ack
+     * contract as deskTurn (a lost ack rejects — the caller re-reads the session's newest row). */
+    releaseLive(conversationId: string, generation: string): Promise<ReleaseAckResult> {
+      return deskRequest<ReleaseAckResult>("discord", (requestId) => ({ type: "release-live", requestId, conversationId, generation }));
     },
 
     /** Asks the bot to reopen a catalogued conversation's ended live session (desk Continue
@@ -349,7 +361,7 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
 
     /** Tells the bot a linked thread's agent changed (#1585). Fire and forget: a bot that isn't running
      * hears every thread agent again when it reports ready. */
-    boundLive(bot: ChatopsBot, m: BoundLive): void {
+    boundLive(bot: ChatopsBot, m: BoundLive | BoundLiveEvent): void {
       try {
         procs.get(bot)?.send(m, () => {});
       } catch { /* channel closed — that bot is gone */ }

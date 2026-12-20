@@ -528,4 +528,18 @@ describe("bound steering from the Discord bot (#1585)", () => {
     expect(t.seen).toEqual([]);
     expect(t.p.outbox).toEqual([]);
   });
+
+  it("a bound-start (#1586) is answered once the host's async check settles", async () => {
+    const p = fakeProcess();
+    let settle: (r: { refused: "invalid-selection" }) => void = () => {};
+    createChatopsServers({
+      repoRoot: "/repo", resolvedPath: "/usr/bin", send: () => {}, existsFn: () => true, spawnFn: () => p.proc,
+      onBoundRequest: () => new Promise((resolve) => { settle = resolve; }),
+    }).start("discord");
+    p.emit("message", { type: "bound-start", requestId: "b9", conversationId: "th1", generation: "g1", action: "start", selection: { cli: "claude" } });
+    expect(p.outbox).toEqual([]);
+    settle({ refused: "invalid-selection" });
+    await new Promise((r) => setImmediate(r));
+    expect(p.outbox).toEqual([{ type: "bound-ack", requestId: "b9", refused: "invalid-selection" }]);
+  });
 });

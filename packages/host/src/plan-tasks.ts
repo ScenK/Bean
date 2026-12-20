@@ -54,7 +54,8 @@ export type PlanAnswer = { ok: true } | { error: string; gone?: true };
 export interface PlanTasksDeps {
   live: {
     start: (owner: LiveOwner, req: unknown, plan?: { signal?: AbortSignal; pin?: string }) => Promise<LiveStartResult>;
-    send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown) => LiveSendResult;
+    /** `plan` = a plan step's send: its turn stays off a linked chat's Discord thread (#1586). */
+    send: (owner: LiveOwner, sessionId: unknown, text: unknown, delta?: unknown, plan?: boolean) => LiveSendResult;
     resume: (owner: LiveOwner, cliId: unknown, delta?: unknown) => LiveResumeResult;
     stop: (owner: LiveOwner, sessionId: unknown) => void;
     /** Ends turn `turns + 1` of the session (its session stays); false = nothing was interrupted. */
@@ -291,7 +292,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     if (sessionId !== undefined) {
       const turn = (deps.live.turnsOf(sessionId) ?? 0) + 1;
       const settled = waitTurn(e, sessionId, turn);
-      const sent = deps.live.send(owner, sessionId, ask, open ? delta() : undefined);
+      const sent = deps.live.send(owner, sessionId, ask, open ? delta() : undefined, true);
       if ("error" in sent) { e.waiter?.settle({ stale: true }); return { pause: sent.error, cause: "system" }; }
       e.lastTurn = { sessionId, turn };
       e.seen.set(step.cli, seenTo);
