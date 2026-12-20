@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  parseChatopsActivity, parseDeskAck, parseDeskSaved, parseRoutineRunning, parseRoutineTrigger,
+  parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
   type ChatopsActivity, type DeskAckResult, type DeskContinue, type DeskContinueBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
 } from "@bean/core";
 
@@ -86,6 +86,8 @@ export interface ChatopsServersDeps {
   onActivity?: (bot: ChatopsBot, e: ChatopsActivity) => void;
   /** A bot's conversation history changed (a conversation id only, never text). */
   onSaved?: (bot: ChatopsBot, conversationId: string) => void;
+  /** How a bound desk mirror went (#1578): ids and a fixed code only. Discord only. */
+  onMirrorStatus?: (s: MirrorStatus) => void;
   /** A bot asks the app (the scheduler host) to run or check a sprout from a tapped card (#637).
    * Absent, or throwing, answers `unavailable`. */
   onRoutineTrigger?: (bot: ChatopsBot, req: RoutineTrigger) => Promise<RoutineTriggerAnswer>;
@@ -203,6 +205,11 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
       const saved = parseDeskSaved(msg);
       if (saved) {
         deps.onSaved?.(bot, saved.conversationId);
+        return;
+      }
+      const mirror = bot === "discord" ? parseMirrorStatus(msg) : undefined;
+      if (mirror) {
+        deps.onMirrorStatus?.(mirror);
         return;
       }
       const e = parseChatopsActivity(msg);

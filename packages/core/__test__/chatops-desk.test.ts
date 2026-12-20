@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, parseDeskAck, parseDeskContinue, parseDeskResume, parseDeskSaved, parseDeskTurn } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, parseDeskAck, parseDeskContinue, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -85,4 +85,16 @@ test("parseDeskAck keeps a thread id and a partial outcome, and nothing else", (
     { type: "desk-ack", requestId: "r1", ok: true, partial: true, threadId: "t1" },
     { type: "desk-ack", requestId: "r1", partial: true, threadId: "t1", refused: "no-owner" },
   ]) expect(parseDeskAck(bad)).toBeUndefined();
+});
+
+test("parseMirrorStatus keeps only the ids and a known code — never text (#1578)", () => {
+  expect(parseMirrorStatus({ type: "mirror-failed", conversationId: "th1", generation: "g1", code: "unknown-channel", text: "secret", body: "x" }))
+    .toEqual({ type: "mirror-failed", conversationId: "th1", generation: "g1", code: "unknown-channel" });
+  expect(parseMirrorStatus({ type: "mirror-ok", conversationId: "th1", generation: "g1", code: "gave-up", text: "secret" }))
+    .toEqual({ type: "mirror-ok", conversationId: "th1", generation: "g1" });
+  const ok = { type: "mirror-failed", conversationId: "th1", generation: "g1", code: "gave-up" };
+  for (const bad of [
+    null, "mirror-ok", {}, { ...ok, type: "mirror" }, { ...ok, code: "Missing Access: secret" }, { ...ok, code: 10003 },
+    { ...ok, conversationId: "" }, { ...ok, generation: 1 }, { ...ok, generation: "g".repeat(201) },
+  ]) expect(parseMirrorStatus(bad)).toBeUndefined();
 });

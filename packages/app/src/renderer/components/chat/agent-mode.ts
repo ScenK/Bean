@@ -377,15 +377,32 @@ function dmDisplay(it: ChatItem, content: string): string | undefined {
   return content;
 }
 
+const CARD_LINE = /^\[card: (.+) — ([^\]]+)\]$/;
+const CARD_DONE = new Set(["finished", "saved", "sent", "archived", "checked", "started"]);
+const CARD_NOT_DONE = new Set(["failed", "needs attention", "interrupted", "didn't start", "cancelled", "dismissed", "expired"]);
+
+/** What a bound chat's Discord thread shows for a desk item (#1578): only a card's line — waiting on the
+ * desk while pending, then its outcome (in-between states show nothing). Its title is the record's kind
+ * and catalog name, never the card's text. Typed turns and Bean's replies mirror host-side. */
+export function boundDisplay(it: ChatItem, content: string): string | undefined {
+  if (it.kind === "user" || it.kind === "reply") return undefined;
+  const [, title, state] = CARD_LINE.exec(content) ?? [];
+  if (!title || !state) return undefined;
+  if (state === "pending") return `🖥 Waiting on the desk: ${title}`;
+  if (CARD_DONE.has(state)) return `✅ ${title} (at the desk)`;
+  return CARD_NOT_DONE.has(state) ? `✖ ${title} (at the desk)` : undefined;
+}
+
 /** Home's turns for the main log (#997), each keyed for the host's dedupe: a user turn or a reply by
  * its item id (the host appends Bean's own turn under the same id), a card by its id + record — each
- * state is one more line, as chatops records outcomes. Posts drain host-side; summaries never ride. */
-export function keyedTurns(items: ChatItem[]): KeyedTurn[] {
+ * state is one more line, as chatops records outcomes. Posts drain host-side; summaries never ride.
+ * `bound` (#1578): a chat bound to a Discord thread — its displays are the thread's (`boundDisplay`). */
+export function keyedTurns(items: ChatItem[], bound = false): KeyedTurn[] {
   return items.flatMap((it) => {
     if (it.kind === "post" || it.kind === "summary" || it.kind === "dm") return [];
     return chatTurns([it]).flatMap((t): KeyedTurn[] => {
       if (t.role !== "user" && t.role !== "assistant") return [];
-      const display = dmDisplay(it, t.content);
+      const display = (bound ? boundDisplay : dmDisplay)(it, t.content);
       return [{ key: it.kind === "user" || it.kind === "reply" ? it.id : `${it.id}:${t.content}`, role: t.role, content: t.content, ...(display ? { display } : {}) }];
     });
   });

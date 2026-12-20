@@ -166,7 +166,8 @@ shares these functions under its own id instead of `main`:
   no binding or a changed owner → `{ rows: [], unbound: true }`.
 - **Ping:** `routeSynced` — a bot's `saved` for a Discord conversation still emits the sidebar `synced` event and
   pushes `main` to every open chat bound to it (`mountsBoundTo`, indexed when a mount pins its chat).
-- `delivery` is `ok`/`owner-changed` only so far; `offline`/`unreachable`/`waiting` arrive with the delivery stories.
+- `delivery` is `ok`/`owner-changed`, or `unreachable` after a bot reports a failed thread mirror (#1578, see
+  [convention-mirror-quote-block](convention-mirror-quote-block.md)); `offline`/`waiting` arrive with later stories.
 - Wire: `CONTRACT_VERSION` 10 — the epic's only bump; later stories add ops or optional fields only.
 
 ### Renderer side of bound logs (#1577)

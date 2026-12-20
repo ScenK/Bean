@@ -76,6 +76,14 @@ describe("outbox", () => {
     expect(await claimOutbox(dir, "chat")).toEqual([]);
   });
 
+  it("a bound mirror's bindingGeneration survives validation; a non-string one makes the file malformed (#1578)", async () => {
+    const dir = await tmp();
+    await enqueueOutbox(dir, { transport: "discord", channel: "th1", body: "b", mirror: true, bindingGeneration: "g1" }, newId);
+    expect(await claimOutbox(dir, "discord")).toEqual([expect.objectContaining({ channel: "th1", mirror: true, bindingGeneration: "g1" })]);
+    await writeFile(join(dir, "discord-bad.json"), JSON.stringify({ id: "bad", transport: "discord", body: "b", bindingGeneration: 7, createdAt: "x" }));
+    expect(await claimOutbox(dir, "discord")).toEqual([]);
+  });
+
   it("displayBody round-trips alongside body when present, and is absent for plain messages", async () => {
     const dir = await tmp();
     await enqueueOutbox(dir, { transport: "chat", body: "full instruction here", displayBody: "short version" }, newId);

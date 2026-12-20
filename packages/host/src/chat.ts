@@ -7,7 +7,7 @@ import {
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
-  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, setCursor, ConversationCatalog, type Binding, type BoundRef,
+  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -114,8 +114,9 @@ export interface HomeMirror {
 /** How a Home exchange reads in an owner DM (#1186): the owner's typed words quoted (images as a
  * placeholder), then Bean's reply. `quote` (#1306), the ↩️ block of what the turn replies to, heads it
  * — never alone. Undefined = nothing new to show. */
-export function homeMirrorBody(said: string | undefined, reply: string | undefined, quote?: string): string | undefined {
-  const header = { emoji: "🖥", label: "You, at the desk" };
+export function homeMirrorBody(
+  said: string | undefined, reply: string | undefined, quote?: string, header: { emoji: string; label: string } = { emoji: "🖥", label: "You, at the desk" },
+): string | undefined {
   const body = said !== undefined && reply ? quoteWithReply(header, said, reply)
     : said !== undefined ? quoteBlock(header, said)
       : reply || undefined;
@@ -149,6 +150,22 @@ function appendDelta(log: ConversationStore, turns: readonly KeyedTurn[], id: st
 
 async function mirrorAll(mirror: HomeMirror | undefined, bodies: readonly string[]): Promise<void> {
   if (mirror) for (const body of bodies) await mirrorToDms(mirror, body);
+}
+
+/** A bound desk exchange's header in its Discord thread (#1578): the desk echo's label, naming the owner. */
+export const deskHeader = (ownerName: string): { emoji: string; label: string } => ({ emoji: "🖥", label: `${ownerName} · from the desk` });
+
+/** Mirrors desk text newly on a bound thread's log into that thread (#1578): silent, tagged with the
+ * binding generation (the bot drops it once that bind is over). No `context`: the log already holds it. */
+async function mirrorToThread(mirror: HomeMirror | undefined, b: Binding, bodies: readonly string[]): Promise<void> {
+  if (!mirror) return;
+  for (const body of bodies) {
+    try {
+      await mirror.enqueue({ transport: "discord", channel: b.conversationId, mirror: true, bindingGeneration: b.generation, body });
+    } catch (err) {
+      console.error("bean: thread mirror enqueue failed:", outboxErrorLine(err));
+    }
+  }
 }
 
 /** The chat's live task grant as converse() is offered it (chat-sessions); the name is looked up here. */
@@ -298,7 +315,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       quoteTurn = delta.find((t) => t.key === quoteKey);
       const shown = appendDelta(log, delta.filter((t) => t !== quoteTurn), logId);
       // A quote never mirrors alone: it heads its own exchange, and a re-sent one has none.
-      if (home && req.incognito !== true) await mirrorAll(deps.mirror, shown.filter((s) => !s.key.endsWith(":quote")).map((s) => s.display));
+      const shownBodies = shown.filter((s) => !s.key.endsWith(":quote")).map((s) => s.display);
+      if (home && req.incognito !== true) await mirrorAll(deps.mirror, shownBodies);
+      else if (bound && req.incognito !== true) await mirrorToThread(deps.mirror, bound.binding, shownBodies);
       // The desktop budget (#975) on the log, before the model sees it (core boundMainLog).
       history = await boundMainLog(log, { chat: deps.converse, model: deps.getModel() }, signal, logId);
       // The model still reads this turn's quote, right before the message (unless a re-send already logged it).
@@ -418,8 +437,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         : undefined;
       // A failed or stopped turn's exchange goes without its quote (#1306).
       const quote = result.error || result.stopped ? undefined : quoteShown;
-      const body = deps.mirror && home && req.incognito !== true ? homeMirrorBody(typed, replyNew ? result.reply : undefined, quote) : undefined;
-      if (body) await mirrorToDms(deps.mirror!, body);
+      if (deps.mirror && req.incognito !== true) {
+        // Home → the owner's DMs; a bound chat (#1578) → its thread, under the desk echo's header.
+        const body = homeMirrorBody(typed, replyNew ? result.reply : undefined, quote, home ? undefined : bound && deskHeader(bound.ref.ownerName));
+        if (body && home) await mirrorToDms(deps.mirror, body);
+        else if (body && bound) await mirrorToThread(deps.mirror, bound.binding, [body]);
+      }
     }
     return result;
   };
@@ -697,10 +720,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     if (isHome(id)) return deps.mainLog?.() ? { kind: "home" } : undefined;
     return boundOf(id);
   };
+  // Conversation → the binding generation whose thread mirror the bot last reported failed (#1578).
+  // In memory: a restarted core forgets it until the next mirror fails again.
+  const unreachable = new Map<string, string>();
   const boundView = (b: BoundLog): BoundView => ({
     surface: b.binding.surface, conversationId: b.binding.conversationId, title: b.title, generation: b.binding.generation,
-    cursor: b.binding.cursor, delivery: { state: b.ownerChanged ? "owner-changed" : "ok" },
+    cursor: b.binding.cursor,
+    delivery: { state: b.ownerChanged ? "owner-changed" : unreachable.get(b.binding.conversationId) === b.binding.generation ? "unreachable" : "ok" },
   });
+  const mountsBoundTo = (conversationId: string): string[] => [...boundMounts].flatMap(([k, c]) => (c === conversationId ? [k] : []));
   /** A saved thread for this chat to restore (pinned to it), or `missing` when it's gone. Home
    * (`HOME_TARGET` or its id) is never missing: an empty thread until its first save, with the
    * pending posts. */
@@ -803,7 +831,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const chat = { id: o.id, title: o.title, itemsJson, noteSlug };
       // The save stays synchronous; mirrorToDms logs its own failures, never throws.
       if (log) void mirrorAll(deps.mirror, appendDelta(log, turns).map((s) => s.display));
-      if (boundOk) appendDelta(boundStore(), turns, bound.binding.conversationId);
+      if (boundOk) void mirrorToThread(deps.mirror, bound.binding, appendDelta(boundStore(), turns, bound.binding.conversationId).map((s) => s.display));
       // Home posts (#960) drain with the save that holds them: the `post` items in this transcript
       // whose ids were handed to this chat with this thread — never another chat's, never a guess.
       const mine = handed.get(key);
@@ -843,7 +871,17 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     /** Which log this chat (mount key) runs on (#1576). */
     logOf,
     /** The open chats (mount keys) bound to a conversation (#1576): a bot's `saved` ping for it goes there. */
-    mountsBoundTo: (conversationId: string): string[] => [...boundMounts].flatMap(([k, c]) => (c === conversationId ? [k] : [])),
+    mountsBoundTo,
+    /** A bot's report on a bound thread mirror (#1578): `mirror-failed` marks that generation's delivery
+     * `unreachable`, a later `mirror-ok` clears it; a stale generation is ignored. Returns the open chats
+     * bound to it when the state changed (they get a `main` push), else none. */
+    mirrorStatus: (s: MirrorStatus): string[] => {
+      if (bindingFor(deps.dbFile, "discord", s.conversationId)?.generation !== s.generation) return [];
+      const was = unreachable.get(s.conversationId) === s.generation;
+      if (s.type === "mirror-failed") unreachable.set(s.conversationId, s.generation);
+      else unreachable.delete(s.conversationId);
+      return was === (s.type === "mirror-failed") ? [] : mountsBoundTo(s.conversationId);
+    },
     /** A bound chat's thread rows past `cursor` (#1576), for `generation` only: a stale one, an unbound
      * chat or a changed owner answers `unbound` with no rows. */
     boundSince: (key: string, cursor: unknown, generation: unknown): BoundPull => {

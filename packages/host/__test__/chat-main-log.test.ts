@@ -420,9 +420,11 @@ describe("a bound desk chat (#1576)", () => {
       conversationId: CONV, place: { kind: "thread", title: "Fix the build" }, ownerId: "u1", live: { cli: "claude", sessionId: "s1" }, scopeId: "chan1",
     });
     const binding = adoptBinding(dbFile, "discord", CONV, "u1", DESK)!;
+    const sent: Array<Record<string, unknown>> = [];
+    const mirror = { reach: async () => ({ discord: 1 }), enqueue: async (m: Record<string, unknown>) => { sent.push(m); return "id"; } };
     const threads = buildChatThreadHandlers({
       dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
-      renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile), discordOwner: () => owner.current,
+      renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile), discordOwner: () => owner.current, mirror,
     });
     const seen: ChatMessage[][] = [];
     const during = { run: () => {}, load: () => {} };
@@ -437,11 +439,12 @@ describe("a bound desk chat (#1576)", () => {
         const l = mountId === undefined ? undefined : threads.logOf(mountId);
         return l?.kind === "bound" ? l : undefined;
       },
+      mirror,
     });
     const turns = (id: string) => new ConversationStore(dbFile).history(id).map((t) => t.content);
     // A Discord `/new` (core `clear` → endBinding): the binding becomes a tombstone.
     const tombstone = () => new DatabaseSync(dbFile).prepare("UPDATE conversation_bindings SET ended = 'reset'").run();
-    return { dbFile, owner, binding, threads, chat, seen, turns, during, tombstone };
+    return { dbFile, owner, binding, threads, chat, seen, turns, during, tombstone, sent };
   }
 
   it("appends keyed desk turns and Bean's reply under the thread id, never `main`; Home is untouched", async () => {
@@ -571,6 +574,66 @@ describe("a bound desk chat (#1576)", () => {
     expect(res.unbound).toBe(true);
     expect(said(seen[0]!)).toContain("renderer");
     expect(turns(CONV)).toEqual([]);
+  });
+
+  describe("mirrored into its thread (#1578)", () => {
+    const thread = (body: string, generation: string) => ({ transport: "discord", channel: CONV, mirror: true, bindingGeneration: generation, body });
+
+    it("one silent message per newly stored display and per exchange, keyed: a re-sent delta or save enqueues nothing", async () => {
+      const { binding, threads, chat, sent } = bound();
+      threads.get("a", DESK);
+      const g = binding.generation;
+      const delta = [{ key: "c1:[card]", role: "assistant" as const, content: "[card: note — pending]", display: "🖥 Waiting on the desk: note" }];
+      await chat({ history: [], message: "hi *there*", source: "typed", turnId: "t1", delta, bindingGeneration: g }, 1, "a");
+      expect(sent).toEqual([
+        thread("🖥 Waiting on the desk: note", g),
+        thread("> 🖥 **Scen · from the desk**\n> hi \\*there\\*\n\non it", g),
+      ]);
+      await chat({ history: [], message: "again", source: "loopback", turnId: "t1", delta, bindingGeneration: g }, 1, "a");
+      expect(sent).toHaveLength(2); // the same turn key and delta: nothing new
+      const turns = [{ key: "c1:[card2]", role: "assistant" as const, content: "[card: note — saved]", display: "✅ note (at the desk)" }];
+      threads.save("a", { id: DESK, title: "t", items: [], turns, bindingGeneration: g });
+      threads.save("a", { id: DESK, title: "t", items: [], turns, bindingGeneration: g });
+      await Promise.resolve();
+      expect(sent.slice(2)).toEqual([thread("✅ note (at the desk)", g)]);
+    });
+
+    it("a quote heads its exchange, never alone; a failed turn mirrors nothing; incognito, stale and unbound chats enqueue nothing", async () => {
+      const { binding, threads, chat, sent } = bound();
+      threads.get("a", DESK);
+      const g = binding.generation;
+      const quote = { key: "t1:quote", role: "user" as const, content: "[quoted]", display: "QUOTE" };
+      await chat({ history: [], message: "hi", source: "typed", turnId: "t1", delta: [quote], bindingGeneration: g }, 1, "a");
+      expect(sent).toEqual([thread("QUOTE\n\n> 🖥 **Scen · from the desk**\n> hi\n\non it", g)]);
+      await chat({ history: [], message: "psst", source: "typed", turnId: "t2", incognito: true, bindingGeneration: g }, 1, "a");
+      await chat({ history: [], message: "old", source: "typed", turnId: "t3", bindingGeneration: "old" }, 1, "a");
+      threads.save("b", { id: "99999999-2222-4333-8444-555555555555", title: "plain", items: [] });
+      await chat({ history: [], message: "elsewhere", source: "typed", turnId: "t4" }, 1, "b");
+      expect(sent).toHaveLength(1);
+    });
+
+    it("Home's DM mirror is unchanged: no channel, no generation", async () => {
+      const { threads, chat, sent } = bound();
+      threads.get("h", HOME_TARGET);
+      await chat({ history: [], message: "hi", source: "typed", turnId: "t1" }, 1, "h");
+      expect(sent).toEqual([{ transport: "discord", body: "> 🖥 **You, at the desk**\n> hi\n\non it", mirror: true }]);
+    });
+
+    it("a reported failure marks this generation `unreachable` and pings its chats; `mirror-ok` clears it; a stale one is ignored", () => {
+      const { binding, threads } = bound();
+      threads.get("a", DESK);
+      const g = binding.generation;
+      expect(threads.mirrorStatus({ type: "mirror-failed", conversationId: CONV, generation: "old", code: "gave-up" })).toEqual([]);
+      expect(threads.get("a", DESK)).toMatchObject({ binding: { delivery: { state: "ok" } } });
+      expect(threads.mirrorStatus({ type: "mirror-failed", conversationId: CONV, generation: g, code: "unknown-channel" })).toEqual(["a"]);
+      expect(threads.mirrorStatus({ type: "mirror-failed", conversationId: CONV, generation: g, code: "gave-up" })).toEqual([]);
+      expect(threads.get("a", DESK)).toMatchObject({ binding: { delivery: { state: "unreachable" } } });
+      expect(threads.mirrorStatus({ type: "mirror-ok", conversationId: CONV, generation: "old" })).toEqual([]);
+      expect(threads.get("a", DESK)).toMatchObject({ binding: { delivery: { state: "unreachable" } } });
+      expect(threads.mirrorStatus({ type: "mirror-ok", conversationId: CONV, generation: g })).toEqual(["a"]);
+      expect(threads.mirrorStatus({ type: "mirror-ok", conversationId: CONV, generation: g })).toEqual([]);
+      expect(threads.get("a", DESK)).toMatchObject({ binding: { delivery: { state: "ok" } } });
+    });
   });
 
   it("indexes the open chats bound to a conversation for the `saved` ping", () => {

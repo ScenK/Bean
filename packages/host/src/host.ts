@@ -890,6 +890,8 @@ export async function createHost(deps: HostDeps) {
       },
       ping: (k) => push(k, "main", k),
     }),
+    // A bound thread mirror's outcome (#1578): the chats bound to it hear of a delivery change.
+    onMirrorStatus: (s) => { for (const k of threads.mirrorStatus(s)) push(k, "main", k); },
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });

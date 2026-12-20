@@ -11,7 +11,7 @@ import {
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
   parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutPause, processParentPort,
   sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
-  CHIME_EMOJI, outboxBeanMessage, bindingFor,
+  CHIME_EMOJI, outboxBeanMessage, bindingFor, parentMirrorStatus,
 } from "@bean/core";
 import {
   ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, PermissionFlagsBits, ThreadAutoArchiveDuration,
@@ -27,6 +27,7 @@ import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
 import { DEFAULT_ALLOWED_MENTIONS, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
 import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js";
+import { boundGiveUp, deliverOutboxChannel } from "./outbox-channel.js";
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
 import { discordConfigFile, loadDiscordConfig } from "./discord-config.js";
 import { answerSlash, slashCommands, slashMessage } from "./slash.js";
@@ -890,6 +891,8 @@ const OUTBOX_POLL_MS = 5_000;
 // notice would use, and the notice is itself an owner DM, so its own failure can't loop.
 const onOutboxGiveUp = async (msg: OutboxMessage, err: unknown): Promise<void> => {
   console.error(`outbox: discord send gave up after ${OUTBOX_MAX_ATTEMPTS} attempts:`, outboxErrorLine(err));
+  // A bound desk mirror (#1578) is reported to the host (the desk shows it), not the owner's DM.
+  if (boundGiveUp(msg, parentMirrorStatus)) return;
   if (!msg.channel && !msg.userId) return;
   const target = msg.channel ? `<#${msg.channel}>` : `<@${msg.userId}>`;
   const reason = err instanceof Error ? err.message : String(err);
@@ -928,11 +931,21 @@ setInterval(() => {
       if (toOwner && dmChannelId) diagnose(msg, dmChannelId, messageId);
       return;
     }
-    const channel = await client.channels.fetch(msg.channel);
-    if (!channel?.isTextBased() || !("send" in channel)) throw new Error(`channel ${msg.channel} not sendable`);
-    const refused = sproutSinkRefusal(msg, discordConfig, channel.type);
-    if (refused) return refuse(refused);
-    const sent = await sendChunks(text, async (chunk): Promise<{ id: string }> => channel.send(chunk), chunkGroups, msg.sprout);
+    const out = await deliverOutboxChannel({ ...msg, channel: msg.channel }, text, {
+      fetchChannel: async (id) => {
+        const c = await client.channels.fetch(id);
+        if (!c?.isTextBased() || !("send" in c)) throw new Error(`channel ${id} not sendable`);
+        return c;
+      },
+      refusal: (type) => sproutSinkRefusal(msg, discordConfig, type),
+      groups: chunkGroups,
+      // A desk mirror (#1578) goes only to the thread its binding generation is still active on.
+      activeGeneration: (id) => bindingFor(dbFile(dir), "discord", id)?.generation,
+      report: parentMirrorStatus,
+    });
+    if ("stale" in out) return;
+    if ("refused" in out) return refuse(out.refused);
+    const { channel, sent } = out;
     recordSent(dbFile(dir), sent, outboxBeanMessage(msg));
     destinations.seen(channel);
     // A named destination can be the owner's own DM channel: that one maps too (#998).

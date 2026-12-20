@@ -124,9 +124,31 @@ export function parseDeskSaved(v: unknown): DeskSaved | undefined {
   return o && id(o.conversationId) ? { type: "saved", conversationId: o.conversationId } : undefined;
 }
 
+/** Why a bound thread mirror (#1578) didn't land: Discord said the thread is gone (10003) or the bot
+ * can't reach it (50001) on the first try, or the outbox gave up. */
+export const MIRROR_FAILURES = ["unknown-channel", "missing-access", "gave-up"] as const;
+export type MirrorFailure = (typeof MIRROR_FAILURES)[number];
+/** Bot → app (#1578): a bound mirror's outcome, ids only — never message text. */
+export type MirrorStatus =
+  | { type: "mirror-failed"; conversationId: string; generation: string; code: MirrorFailure }
+  | { type: "mirror-ok"; conversationId: string; generation: string };
+
+/** Bot → app, validated in the app. Rebuilt from known fields, so nothing extra crosses. */
+export function parseMirrorStatus(v: unknown): MirrorStatus | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const o = v as Record<string, unknown>;
+  if (!id(o.conversationId) || !id(o.generation)) return undefined;
+  const base = { conversationId: o.conversationId, generation: o.generation };
+  if (o.type === "mirror-ok") return { type: "mirror-ok", ...base };
+  if (o.type === "mirror-failed" && (MIRROR_FAILURES as readonly unknown[]).includes(o.code)) {
+    return { type: "mirror-failed", ...base, code: o.code as MirrorFailure };
+  }
+  return undefined;
+}
+
 // Same guard as parentActivitySink: no parent = standalone bot, a no-op; the callback form keeps
 // a closed channel from surfacing as a process 'error' event that would kill the bot.
-const toParent = (m: DeskAck | DeskSaved): void => {
+const toParent = (m: DeskAck | DeskSaved | MirrorStatus): void => {
   if (process.send && process.connected) process.send(m, undefined, {}, () => {});
 };
 
@@ -135,3 +157,6 @@ export const parentDeskAck = (requestId: string, r: DeskAckResult | DeskContinue
 
 /** `ConversationStore`'s `onChange` for a bot server: tells the app this history changed. */
 export const parentSavedSink = (conversationId: string): void => toParent({ type: "saved", conversationId });
+
+/** Tells the app how a bound thread mirror went (#1578). */
+export const parentMirrorStatus = (m: MirrorStatus): void => toParent(m);

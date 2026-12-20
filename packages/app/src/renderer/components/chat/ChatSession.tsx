@@ -573,7 +573,7 @@ export function ChatSession({
   // host appends a key once). Restored items count as acked: the save that kept them flushed them.
   const logRef = useRef(false);
   const ackedRef = useRef(new Set<string>());
-  const pendingTurns = (): KeyedTurn[] => keyedTurns(shared())
+  const pendingTurns = (): KeyedTurn[] => keyedTurns(shared(), bindingRef.current !== undefined)
     // Bean's turn in flight joins the log with its reply (host-side), marker included — and so does a
     // shared fan-out row reserved for Bean's queued or running leg (#1513).
     .filter((t) => !ackedRef.current.has(t.key) && t.key !== beanTurnRef.current?.id && !reservedRef.current.has(t.key));
