@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { expirePending } from "../src/renderer/components/chat/ChatSession.js";
+import { expirePending, linkExcerpt } from "../src/renderer/components/chat/ChatSession.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 // #697: Continue in Discord from the chat header — a close while the bot's ack is pending waits for
@@ -153,11 +153,16 @@ describe("Continue in Discord", () => {
     await act(async () => { listeners.onCoreStatus?.({ kind: "local" }); });
   });
 
-  it("with two agent sessions: waits for both to be idle, moves the addressed one with its own exchange, stops the sibling (#1452)", async () => {
+  // #1587: an agent chat links too — nothing waits for its agents, nothing stops, and the addressed CLI rides along.
+  it("with two agent sessions: links at once with the addressed agent and its own exchange; both sessions keep running", async () => {
     bean.availableClis = vi.fn(async () => ["claude", "codex"]);
     bean.chat = vi.fn(async () => ({ reply: "sure", model: "m" }));
     bean.liveStart = vi.fn().mockResolvedValueOnce({ sessionId: "s1", handedOver: 0 }).mockResolvedValueOnce({ sessionId: "s2", handedOver: 0 });
     bean.liveStop = vi.fn();
+    bean.liveSend = vi.fn(async () => ({ caughtUp: 0, truncated: false }));
+    let answer!: (r: unknown) => void;
+    bean.deskContinueLink = vi.fn(() => new Promise((r) => { answer = r; }));
+    bean.liveBoundSelect = vi.fn(async (sessionId: string) => ({ threadAgent: { sessionId, cli: "codex" } }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     const ev = async (e: Record<string, unknown>): Promise<void> => {
@@ -171,40 +176,37 @@ describe("Continue in Discord", () => {
     await send("@codex review it");
     await ev({ sessionId: "s2", agent: "codex", type: "consumed", count: 1 });
     await ev({ sessionId: "s2", agent: "codex", type: "session", receipt: { sessionId: "cx-1", agent: "codex", label: "l" } });
-    const button = (): HTMLButtonElement => shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement;
-    expect(button().disabled).toBe(true);
-    expect(button().title).toBe("Wait for the current turn to finish.");
     await ev({ sessionId: "s2", agent: "codex", type: "turn", result: "lgtm" });
-    expect(button().disabled).toBe(false);
-
-    await click(button());
-    const go = (): Element | undefined => [...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord");
-    // A message to Claude lands while the picker is open — not picked up yet, so it isn't busy: submitting
-    // rechecks and refuses; so does the consumed→turn-start gap, and once turn-start lights busy.
-    bean.liveSend = vi.fn(async () => ({ caughtUp: 0, truncated: false }));
+    // Claude has a message it hasn't read and a turn running: Continue is still open.
     await send("@claude one more");
-    await send("@codex");
-    await click(go() ?? button());
-    if (go()) await click(go());
-    expect(bean.deskContinue).not.toHaveBeenCalled();
-    // After consumed clears the unread marker, before turn-start sets busy: both picker and submit still block.
-    await ev({ sessionId: "s1", agent: "claude", type: "consumed", count: 1 });
-    expect(button().disabled).toBe(true);
-    expect(button().title).toBe("Wait for the current turn to finish.");
-    if (go()) await click(go());
-    expect(bean.deskContinue).not.toHaveBeenCalled();
     await ev({ sessionId: "s1", agent: "claude", type: "turn-start" });
-    if (go()) await click(go());
-    expect(bean.deskContinue).not.toHaveBeenCalled();
-    await ev({ sessionId: "s1", agent: "claude", type: "turn", result: "fixed again" });
-    if (!go()) await click(button());
+    await send("@codex");
+    const button = (): HTMLButtonElement => shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement;
+    expect(button().disabled).toBe(false);
+    await click(button());
+    expect(root.querySelector(".bean-continue-card")!.textContent).toContain("Your Codex session keeps running on this Mac. The thread can steer it and shows its replies.");
     await click(go());
-    expect(bean.deskContinue!.mock.calls[0]![0]).toMatchObject({ sessionId: "s2", lastAsk: "review it", lastFinal: "lgtm" });
-    await act(async () => { ack({ ok: true, threadId: "th-1" }); });
+    expect(bean.deskContinue).not.toHaveBeenCalled();
+    expect(bean.deskContinueLink!.mock.calls[0]![0]).toMatchObject({ threadAgent: "codex", lastAsk: "review it", lastFinal: "lgtm" });
+    await act(async () => { answer({ linked: linkedView }); });
     await flush();
-    // The host stopped the moved session; the sibling ends here, cleanly.
-    expect(bean.liveStop!.mock.calls.map((c) => c[0])).toEqual(["s1"]);
-    expect(root.textContent).toContain("Claude Code ended (2 turns)");
+    expect(bean.liveStop).not.toHaveBeenCalled();
+    expect(bean.liveBoundSelect!.mock.calls[0]![0]).toBe("s2"); // the addressed session is the one Discord steers
+    expect(root.textContent).not.toContain("moved to Discord");
+    expect(shownChat().querySelector("textarea.bean-input--composer")).not.toBeNull();
+    expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
+  });
+
+  // #1587: a plan's steps stay off the thread — a link while it runs posts no excerpt (its step replies included).
+  it("linkExcerpt: the addressed agent's last exchange, or none while a plan runs", () => {
+    const rows = [
+      { kind: "user", id: "u", text: "fix it", targets: ["claude"] },
+      { kind: "reply", id: "r", text: "fixed", agent: "claude" },
+    ] as unknown as ChatItem[];
+    expect(linkExcerpt(rows, "claude")).toMatchObject({ lastAsk: expect.stringContaining("fix it"), lastFinal: "fixed" });
+    const plan = { kind: "plan", id: "p", state: "starting", plan: { steps: [] } } as unknown as ChatItem;
+    expect(linkExcerpt([plan, ...rows], "claude")).toEqual({});
+    expect(linkExcerpt([plan, ...rows])).toEqual({});
   });
 
   it("expirePending leaves finished cards and receipts alone", () => {

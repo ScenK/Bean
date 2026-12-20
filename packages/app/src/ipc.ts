@@ -366,8 +366,10 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta));
   ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown) => chats.liveStop(e.sender.id, mountId, sessionId));
   ipcMain.handle(IPC.liveInterrupt, (e, sessionId: unknown, mountId: unknown, turns: unknown) => chats.liveInterrupt(e.sender.id, mountId, sessionId, turns));
+  ipcMain.handle(IPC.liveBotSteer, (e, text: unknown, mountId: unknown) => chats.liveBotSteer(e.sender.id, mountId, text));
   ipcMain.handle(IPC.liveResume, (e, sessionId: unknown, mountId: unknown, delta: unknown) => chats.liveResume(e.sender.id, mountId, sessionId, delta));
   ipcMain.handle(IPC.liveBoundAttach, (e, mountId: unknown) => chats.liveBoundAttach(e.sender.id, mountId));
+  ipcMain.handle(IPC.liveBoundSelect, (e, sessionId: unknown, generation: unknown, mountId: unknown) => chats.liveBoundSelect(e.sender.id, mountId, sessionId, generation));
   // Interactive plans (#1455): the host validates the plan, holds its grant and runs it.
   ipcMain.handle(IPC.planStart, (e, plan: unknown, mountId: unknown) => chats.planStart(e.sender.id, mountId, plan));
   ipcMain.handle(IPC.planControl, (e, planId: unknown, action: unknown, generation: unknown, stepId: unknown, mountId: unknown) =>
@@ -452,6 +454,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     chats.boundSince(e.sender.id, mountId, cursor, generation));
   ipcMain.handle(IPC.chatUnbind, (e, generation: unknown, mountId: unknown) => chats.unbind(e.sender.id, mountId, generation));
   ipcMain.handle(IPC.chatReconnect, (e, conversationId: unknown, mountId: unknown) => chats.reconnect(e.sender.id, mountId, conversationId));
+  ipcMain.handle(IPC.chatAdopt, (e, conversationId: unknown, mountId: unknown) => chats.adopt(e.sender.id, mountId, conversationId));
   ipcMain.handle(IPC.chatGatherContext, (e, anchor: unknown, mountId: unknown) => chats.gatherContext(e.sender.id, mountId, anchor));
   ipcMain.handle(IPC.chatReact, (e, req: unknown, mountId: unknown) => chats.react(e.sender.id, mountId, req));
   // The history sidebar: the host refuses any client but the chat window (same path as over SSH, #1539).
