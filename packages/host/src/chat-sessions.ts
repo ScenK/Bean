@@ -13,6 +13,7 @@ import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
 import type { buildDeskContinueHandler, buildDeskLinkHandlers, DeskContinueReply, DeskLinkReply } from "./desk-continue.js";
 import type { buildSyncedChatHandlers } from "./synced-chats.js";
+import { HAND_OVER_REFUSED, type createBotHeld } from "./bot-held.js";
 import type { buildSendHandlers } from "./destinations.js";
 import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from "./live-tasks.js";
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
@@ -43,6 +44,8 @@ export interface ChatSessionsDeps {
   onRelease?: (mountId: string) => void;
   /** Why a new chat turn, delegate or live session can't start now (a core update, #837), or undefined. */
   refuseStart?: () => string | undefined;
+  /** #1589: an adopted thread's session the Discord bot holds — desk steering and the hand-over before a resume. */
+  botHeld?: Pick<ReturnType<typeof createBotHeld>, "handOver" | "steer">;
   /** Counts an admitted start as busy until it settles: its async checks run before it shows as a job (#837). */
   track?: <T>(start: Promise<T>) => Promise<T>;
   /** Runs a sprout for a chat, recording its dispatch (`withDispatch`, surface desktop): `jobId`
@@ -65,6 +68,8 @@ export interface ChatSessionsDeps {
   deskContinue?: ReturnType<typeof buildDeskContinueHandler>;
   /** Continue in Discord from a plain chat (#1579, `buildDeskLinkHandlers`). Absent = refused. */
   deskLink?: ReturnType<typeof buildDeskLinkHandlers>;
+  /** A chat was unlinked by its own Unlink (#1587), before its binding's detached sessions are swept. */
+  onUnlinked?: (mountKey: string, b: { desktopId: string; generation: string; conversationId: string }) => void;
   /** The owner's Discord/Teams chats in the sidebar (#1331, `buildSyncedChatHandlers`). Absent = refused. */
   synced?: ReturnType<typeof buildSyncedChatHandlers>;
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
@@ -241,6 +246,15 @@ export function createChatSessions(deps: ChatSessionsDeps) {
   const liveOwner = (client: ClientId, mountId: unknown): LiveOwner | undefined => {
     const k = tryKey(client, mountId);
     return k === undefined ? undefined : { clientId: client, mountId: k };
+  };
+  const resumeLive = (client: ClientId, mountId: unknown, sessionId: unknown, delta?: unknown): ReturnType<typeof deps.liveTasks.resume> => {
+    const o = liveOwner(client, mountId);
+    const refused = deps.refuseStart?.();
+    if (refused) return { error: refused };
+    // Never two writers on one session: a delegate (a continuation, even still starting) holds it.
+    if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
+    steer(o?.mountId);
+    return o ? deps.liveTasks.resume(o, sessionId, delta) : { error: NOT_LIVE };
   };
   // Agent-mode images: a paste or browser drag has no file on disk, so it's written to a private
   // temp dir (one per run, a subdir per chat — mount ids are UUIDs) and the agent reads it by path.
@@ -448,12 +462,20 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       deps.threads.boundSince(key(client, mountId), cursor, generation),
     /** Unlink this chat from its Discord thread (#1580), for its binding generation only. */
     unbind: (client: ClientId, mountId: unknown, generation: unknown) => {
-      const r = deps.threads.unbind(key(client, mountId), generation);
+      const k = key(client, mountId);
+      const was = deps.threads.bindingOf(k);
+      const desktopId = deps.threads.pinnedOf(k);
+      const r = deps.threads.unbind(k, generation);
+      if (!("failed" in r) && was && desktopId && was.generation === generation && was.delivery.state !== "owner-changed") {
+        deps.onUnlinked?.(k, { desktopId, generation: was.generation, conversationId: was.conversationId });
+      }
       deps.liveTasks.sweepBound?.(); // a detached session of the link no window took back stops (#1582)
       return r;
     },
     /** Reconnect here (#1581): bind this chat to the thread an older plain Continue moved it to. */
     reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.reconnect(key(client, mountId), conversationId),
+    /** Open here (#1588): an owner's Discord live thread as a desk chat on this fresh mount. */
+    adopt: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.adopt(key(client, mountId), conversationId),
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
     // result back) from them, however long the chat was closed.
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => {
@@ -590,13 +612,19 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return deps.liveTasks.selectBound(o, sessionId, generation);
     },
     liveResume: (client: ClientId, mountId: unknown, sessionId: unknown, delta?: unknown) => {
+      // The Discord bot holds that session in this chat's adopted thread (#1589): it moves here first, then the
+      // resume runs (every check again) on the desktop row the bot wrote.
+      const o0 = liveOwner(client, mountId);
+      const moving = o0 && typeof sessionId === "string" ? deps.botHeld?.handOver(o0.mountId, sessionId) : undefined;
+      if (moving) return moving.then((r) => (r ? { error: HAND_OVER_REFUSED[r] } : resumeLive(client, mountId, sessionId, delta)));
+      return resumeLive(client, mountId, sessionId, delta);
+    },
+    /** #1589: a desk message (or `stop`) to the session the Discord bot holds in this chat's adopted thread. */
+    liveBotSteer: async (client: ClientId, mountId: unknown, text: unknown): Promise<{ ok: true } | { error: string }> => {
       const o = liveOwner(client, mountId);
-      const refused = deps.refuseStart?.();
-      if (refused) return { error: refused };
-      // Never two writers on one session: a delegate (a continuation, even still starting) holds it.
-      if (typeof sessionId === "string" && deps.delegateTasks.busy(sessionId)) return { error: DELEGATE_HOLDS };
-      steer(o?.mountId);
-      return o ? deps.liveTasks.resume(o, sessionId, delta) : { error: NOT_LIVE };
+      if (!o || !deps.botHeld) return { error: NOT_LIVE };
+      steer(o.mountId);
+      return deps.botHeld.steer(o.mountId, text);
     },
     /** Continue in Discord (#697, #1330): one chat (client + attached mount), never Home; the chat's
      * incognito latch is read here, not sent — same guards for a local window and a remote shell. */

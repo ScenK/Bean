@@ -43,6 +43,8 @@ declare global {
       /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
        * press that lands after that turn already ended is dropped. False = nothing was stopped. */
       liveInterrupt(sessionId: string, mountId: string, turns: number): Promise<boolean>;
+      /** #1589: a message (or `stop`) to the session the Discord bot holds in this chat's adopted thread. */
+      liveBotSteer(text: string, mountId: string): Promise<{ ok: true } | { error: string }>;
       /** Continue live from a finished delegate card: only the receipt's session id goes over. */
       liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
       /** A linked chat's mount takes back its detached agent sessions (#1582). */
@@ -248,6 +250,7 @@ declare global {
       chatUnbind(generation: string, mountId: string): Promise<UnbindReply>;
       /** Reconnect here (#1581): bind a chat an older plain Continue left read-only back to its thread. */
       chatReconnect(conversationId: string, mountId: string): Promise<ReconnectReply>;
+      chatAdopt(conversationId: string, mountId: string): Promise<PendingChatThread>;
       /** Home's context for a task chat spun off `anchor` (#1328): Home only; an older remote core refuses it. */
       chatGatherContext(anchor: TaskAnchor, mountId: string): Promise<TaskContext>;
       /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */
