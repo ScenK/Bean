@@ -699,15 +699,19 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   const boundMounts = new Map<string, string>();
   let store: ConversationStore | undefined;
   const boundStore = (): ConversationStore => (store ??= new ConversationStore(deps.dbFile));
+  /** A binding's catalog row and the configured owner; `ok` = both, and the binding, name the same owner. */
+  const ownership = (binding: Binding) => {
+    const row = new ConversationCatalog(deps.dbFile, binding.surface).get(binding.conversationId);
+    let owner: { ownerId: string; ownerName: string } | undefined;
+    try { owner = deps.discordOwner?.(); } catch { owner = undefined; }
+    return { row, owner, ok: owner !== undefined && row?.ownerId === owner.ownerId && binding.ownerId === owner.ownerId };
+  };
   /** A thread's active binding, its owner re-checked against the catalog and the configured owner. */
   const boundOf = (id: string): BoundLog | undefined => {
     if (!deps.discordOwner) return undefined;
     const binding = getBinding(deps.dbFile, id);
     if (!binding || binding.ended) return undefined;
-    const row = new ConversationCatalog(deps.dbFile, binding.surface).get(binding.conversationId);
-    let owner: { ownerId: string; ownerName: string } | undefined;
-    try { owner = deps.discordOwner(); } catch { owner = undefined; }
-    const ok = owner !== undefined && row?.ownerId === owner.ownerId && binding.ownerId === owner.ownerId;
+    const { row, owner, ok } = ownership(binding);
     return {
       kind: "bound", binding, title: row?.title ?? "",
       ref: { conversationId: binding.conversationId, ownerName: owner?.ownerName ?? "the owner", ...(row?.liveCli ? { liveCli: row.liveCli } : {}) },
@@ -723,14 +727,17 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     else boundMounts.delete(key);
   };
   /** This chat's ended binding (a tombstone, of `generation` when given), materialized and removed —
-   * so it's handed out once (removeBinding is generation-checked: a racing claim gets undefined). */
+   * so it's handed out once (removeBinding is generation-checked: a racing claim gets undefined). Only
+   * under the owner it was bound for, as every bound read: after an owner change nothing is read and the
+   * tombstone stays (the desk goes on unbound, without the thread's context). */
   const claimEnded = (id: string, generation?: string): BindingEnd | undefined => {
     if (!deps.discordOwner) return undefined; // bindings aren't wired: no chat is bound
     const b = getBinding(deps.dbFile, id);
     if (!b?.ended || (generation !== undefined && b.generation !== generation)) return undefined;
+    const { row, ok } = ownership(b);
+    if (!ok) return undefined;
     const summary = materializeBinding(deps.dbFile, b);
-    const title = new ConversationCatalog(deps.dbFile, b.surface).get(b.conversationId)?.title ?? "";
-    return removeBinding(deps.dbFile, id, b.generation) ? { summary, reason: b.ended, title } : undefined;
+    return removeBinding(deps.dbFile, id, b.generation) ? { summary, reason: b.ended, title: row?.title ?? "" } : undefined;
   };
   const logOf = (key: string): ChatLog => {
     const id = threads.get(key);
@@ -897,7 +904,10 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     unbind: (key: string, generation: unknown): UnbindReply => {
       if (typeof generation !== "string") throw new Error("binding generation must be a string");
       const id = threads.get(key);
-      if (id === undefined || isHome(id) || !unlinkBinding(deps.dbFile, id, generation)) return { failed: "This chat isn't linked any more." };
+      // A changed owner reads as unbound everywhere (boundOf): refused, nothing ended or read.
+      if (id === undefined || isHome(id) || boundOf(id)?.ownerChanged || !unlinkBinding(deps.dbFile, id, generation)) {
+        return { failed: "This chat isn't linked any more." };
+      }
       pin(key, id);
       return claimEnded(id, generation) ?? { summary: "", reason: "unlinked", title: "" };
     },

@@ -676,6 +676,27 @@ describe("a bound desk chat (#1576)", () => {
     expect(threads.boundSince("a", 0, binding.generation).unbound).toBe(true);
   });
 
+  it("after an owner change (#1580): Unlink is refused and an ended link's thread history is never read", () => {
+    const { binding, owner, threads, dbFile } = bound();
+    const log = new ConversationStore(dbFile);
+    log.append(CONV, { role: "user", content: "[Scen]: the old owner's words" }, { surface: "discord" });
+    threads.get("a", DESK);
+    owner.current = { ownerId: "u2", ownerName: "Someone" };
+    expect(threads.unbind("a", binding.generation)).toEqual({ failed: "This chat isn't linked any more." });
+    expect(getBinding(dbFile, DESK)?.ended).toBeUndefined();
+    log.clear(CONV); // the old owner's `/new`
+    expect(threads.boundSince("a", 0, binding.generation).unbound).toBe(true);
+    threads.release("a");
+    const got = threads.get("a", DESK);
+    expect(got).not.toHaveProperty("unbound");
+    expect(JSON.stringify(got)).not.toContain("old owner's words");
+    expect(getBinding(dbFile, DESK)?.ended).toBe("reset"); // kept: claimed only under its own owner
+    owner.current = undefined; // no configured owner fails closed too
+    expect(threads.boundSince("a", 0, binding.generation).unbound).toBe(true);
+    owner.current = { ownerId: "u1", ownerName: "Scen" };
+    expect(threads.boundSince("a", 0, binding.generation).unbound).toMatchObject({ reason: "reset" });
+  });
+
   it("a `/new` while the chat was closed (#1580): its next open carries the context once, unbound", () => {
     const { threads, dbFile } = bound();
     const log = new ConversationStore(dbFile);

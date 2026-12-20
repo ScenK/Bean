@@ -21,7 +21,8 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   `/new` (`clear` → `reset` tombstone + id-only `binding-ended` → host pings the holder mount) both end
   in the host's `claimEnded`: `materializeBinding` (the log's — or the reset's archive's — latest summary
   + a tail, ≤ the desk's 8000-char summary cap, **raw**: `compactHistory` wraps it) then `removeBinding`,
-  so it's handed out once. The desk stores it as its latest `summary` item (pulled `dm` rows are inert —
+  so it's handed out once — only under the owner it was bound for (an owner change refuses Unlink and
+  leaves the tombstone unread). The desk stores it as its latest `summary` item (pulled `dm` rows are inert —
   without it the Discord side of the context is gone). It rides `chatUnbind`, `chatBoundSince`'s
   `unbound` object (an answer that only says `unbound: true` → the renderer pulls once more under the old
   generation to claim) and `chatThreadGet`'s `unbound` for a chat closed at the time. Live sessions
