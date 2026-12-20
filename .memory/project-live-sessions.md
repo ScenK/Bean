@@ -443,11 +443,10 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   unchanged). A lost anchor, or a session with no cursor of its own though it should have one (reopened,
   or turns completed and the reply trimmed), = a disclosed recap row; the caught-up row shows `buildDelta` lines. `boundLive`
   keeps rows still `pending` and Home's unacked turns.
-- Continue in Discord with several sessions: disabled until every session is idle and started (and
-  rechecked at submission; a message an agent hasn't picked up yet counts as busy — between a turn's
-  end and the queued one's start `busy` reads idle); the
-  addressed agent's session moves (its `lastExchange` is scoped to that agent — Bean's when Bean is
-  addressed); on a move the siblings `endSession` (Continue live rows), the chat goes read-only.
+- Continue in Discord with several sessions (#1587): the chat links in place — no session waits, moves or
+  ends; only Bean's own turn blocks it. `threadAgent` = the addressed agent, and the excerpt (`linkExcerpt`) is
+  its `lastExchange` (Bean's when Bean is addressed) — none while a plan runs, whose steps stay off the thread.
+  An older core without `deskContinueLink` still gets the old move (all sessions idle, siblings end, read-only).
 - Hand-off offer (#478): desktop passes `liveSessionAvailable` per request **by sender + mount**
   (chat window, a live CLI enabled, `liveTasks.canStart(owner)`) plus `liveSessionHost: "desktop"`,
   which swaps in `proposeDesktopLiveSessionTool` (offer wording, no cli/model, project optional =

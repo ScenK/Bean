@@ -136,6 +136,10 @@ type PlanItem = Extract<ChatItem, { kind: "plan" }>;
 export const activePlan = (items: readonly ChatItem[]): PlanItem | undefined =>
   items.findLast((it): it is PlanItem => it.kind === "plan" && (it.state === "starting" || (it.planId !== undefined && !planEnded(it))));
 
+/** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
+export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
+  activePlan(items) ? {} : lastExchange(items, agent);
+
 /** The chat rows a plan push adds: a settled check's output (collapsed on a pass, open at its tail on a
  * fail), and one collapsed "Bean → Agent" row per agent dispatch (`lastKey` = the previous dispatch's). */
 export function planRows(card: PlanItem, e: PlanStateEvent, lastKey: string | undefined, beanName: string): { rows: ChatItem[]; key: string | undefined } {
@@ -3481,7 +3485,7 @@ export function ChatSession({
     const items = shared();
     const turns = keyedTurns(sinceSummary(items)).map(({ key, role, content }) => ({ key, role, content }));
     const request = window.bean.deskContinueLink({
-      channelId, title, turns, summary: modelHistory(items).summary, ...lastExchange(items, threadAgent), ...(threadAgent ? { threadAgent } : {}),
+      channelId, title, turns, summary: modelHistory(items).summary, ...linkExcerpt(items, threadAgent), ...(threadAgent ? { threadAgent } : {}),
     }, mountId)
       .catch((err: unknown) => ({ failed: err instanceof Error ? err.message : String(err) }));
     continuingRef.current = request;

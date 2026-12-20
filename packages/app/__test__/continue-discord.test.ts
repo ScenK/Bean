@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
-import { expirePending } from "../src/renderer/components/chat/ChatSession.js";
+import { expirePending, linkExcerpt } from "../src/renderer/components/chat/ChatSession.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
 // #697: Continue in Discord from the chat header — a close while the bot's ack is pending waits for
@@ -195,6 +195,18 @@ describe("Continue in Discord", () => {
     expect(root.textContent).not.toContain("moved to Discord");
     expect(shownChat().querySelector("textarea.bean-input--composer")).not.toBeNull();
     expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
+  });
+
+  // #1587: a plan's steps stay off the thread — a link while it runs posts no excerpt (its step replies included).
+  it("linkExcerpt: the addressed agent's last exchange, or none while a plan runs", () => {
+    const rows = [
+      { kind: "user", id: "u", text: "fix it", targets: ["claude"] },
+      { kind: "reply", id: "r", text: "fixed", agent: "claude" },
+    ] as unknown as ChatItem[];
+    expect(linkExcerpt(rows, "claude")).toMatchObject({ lastAsk: expect.stringContaining("fix it"), lastFinal: "fixed" });
+    const plan = { kind: "plan", id: "p", state: "starting", plan: { steps: [] } } as unknown as ChatItem;
+    expect(linkExcerpt([plan, ...rows], "claude")).toEqual({});
+    expect(linkExcerpt([plan, ...rows])).toEqual({});
   });
 
   it("expirePending leaves finished cards and receipts alone", () => {
