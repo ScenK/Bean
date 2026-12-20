@@ -7191,7 +7191,7 @@ describe("hosted thread agent (#1585)", () => {
     made.deps.dbFile = dbFile(made.runsBeanDir);
     made.deps.catalog = new ConversationCatalog(made.deps.dbFile, "discord");
     made.deps.catalog.upsert({ conversationId: "th1", place: { kind: "thread", title: "Fix" }, ownerId: "u1" });
-    insertBinding(openDb(made.deps.dbFile), { desktopId: "chat-1", surface: "discord", conversationId: "th1", ownerId: "u1" });
+    const { generation: gen } = insertBinding(openDb(made.deps.dbFile), { desktopId: "chat-1", surface: "discord", conversationId: "th1", ownerId: "u1" });
     const steers: BoundSteerBody[] = [];
     const stops: unknown[] = [];
     made.deps.hostBound = {
@@ -7199,9 +7199,9 @@ describe("hosted thread agent (#1585)", () => {
       stop: async (b) => { stops.push(b); return answer; },
     };
     const bot = buildTeamsBot(made.deps);
-    bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "running", cli: "claude" });
+    bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: gen, sessionId: "s1", state: "running", cli: "claude" });
     const say = { conversationId: "th1", fromId: "u1", fromName: "Scen", direct: false, scopeId: "ch1" };
-    return { ...made, bot, steers, stops, say, models: () => modelCalls };
+    return { ...made, bot, steers, stops, say, gen, models: () => modelCalls };
   }
 
   test("an owner line becomes one bound-steer naming its one log row — no text crosses, no Bean turn", async () => {
@@ -7210,7 +7210,7 @@ describe("hosted thread agent (#1585)", () => {
     await h.bot.onMessage({ ...h.say, text: "also cover the edge case" }, e);
     const rows = h.deps.conversations.history("th1");
     expect(rows).toEqual([{ role: "user", content: speakerLine("Scen", "also cover the edge case") }]);
-    expect(h.steers).toEqual([{ conversationId: "th1", generation: "g1", sessionId: "s1", seq: 1 }]);
+    expect(h.steers).toEqual([{ conversationId: "th1", generation: h.gen, sessionId: "s1", seq: 1 }]);
     expect(JSON.stringify(h.steers)).not.toContain("edge case");
     expect(e.posted).toEqual([]);
     expect(h.models()).toBe(0);
@@ -7240,7 +7240,7 @@ describe("hosted thread agent (#1585)", () => {
 
   test("right after the session ended, the owner's next line hears so once — not a Bean answer", async () => {
     const h = hosted();
-    h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "ended", cli: "claude" });
+    h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: h.gen, sessionId: "s1", state: "ended", cli: "claude" });
     await h.bot.onMessage({ ...h.say, fromId: "mia", fromName: "Mia", text: "hey bean" }, fx()); // someone else's turn
     const before = h.models();
     const e = fx();
@@ -7253,14 +7253,14 @@ describe("hosted thread agent (#1585)", () => {
   test("after it ended, sentences that start with a command word still hear it ended; a real command doesn't", async () => {
     for (const text of ["continue with the tests", "stop changing that file"]) {
       const h = hosted();
-      h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "ended", cli: "claude" });
+      h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: h.gen, sessionId: "s1", state: "ended", cli: "claude" });
       const e = fx();
       await h.bot.onMessage({ ...h.say, text }, e);
       expect(e.posted).toEqual([HOSTED_ENDED]);
       expect(h.models()).toBe(0);
     }
     const h = hosted();
-    h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "ended", cli: "claude" });
+    h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: h.gen, sessionId: "s1", state: "ended", cli: "claude" });
     const e = fx();
     await h.bot.onMessage({ ...h.say, text: "stop" }, e); // a bare `stop` with nothing live: the usual handling
     expect(e.posted).not.toContain(HOSTED_ENDED);
@@ -7275,7 +7275,7 @@ describe("hosted thread agent (#1585)", () => {
     const reconfigured = hosted();
     reconfigured.deps.roles = { ...reconfigured.deps.roles, ownerId: "u9" };
     const bot = buildTeamsBot(reconfigured.deps);
-    bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "running", cli: "claude" });
+    bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: reconfigured.gen, sessionId: "s1", state: "running", cli: "claude" });
     await bot.onMessage({ ...reconfigured.say, text: "keep going" }, fx());
     await bot.onMessage({ ...reconfigured.say, text: "stop" }, fx());
     expect(reconfigured.steers).toEqual([]);
@@ -7287,7 +7287,7 @@ describe("hosted thread agent (#1585)", () => {
     h.deps.liveSessionsEnabled = () => true;
     const e = fx();
     expect(await h.bot.onCommand({ ...h.say, text: "stop" }, e)).toBe(true);
-    expect(h.stops).toEqual([{ conversationId: "th1", generation: "g1", sessionId: "s1" }]);
+    expect(h.stops).toEqual([{ conversationId: "th1", generation: h.gen, sessionId: "s1" }]);
     expect(await h.bot.onCommand({ ...h.say, text: "live-session fix it" }, e)).toBe(true);
     expect(await h.bot.onCommand({ ...h.say, text: "continue" }, e)).toBe(true);
     expect(e.posted).toEqual(["Stopped Claude Code on the Mac.", expect.stringMatching(/already running/), expect.stringMatching(/already running/)]);
@@ -7296,13 +7296,28 @@ describe("hosted thread agent (#1585)", () => {
     expect(h.models()).toBe(0);
   });
 
+  test("an unlinked (or relinked) thread drops its host route: messages and slash commands are Bean's again", async () => {
+    const h = hosted();
+    openDb(h.deps.dbFile!).prepare("DELETE FROM conversation_bindings WHERE conversation_id = ?").run("th1"); // unlink
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, text: "what now?" }, e);
+    expect(h.steers).toEqual([]);
+    expect(e.posted).toEqual(["bean answer"]);
+    expect(await h.bot.proposeLiveSession({ conversationId: "th1", instruction: "fix it", proposedBy: "Scen" }, fx())).not.toMatch(/already running/);
+    const r = hosted();
+    openDb(r.deps.dbFile!).prepare("DELETE FROM conversation_bindings WHERE conversation_id = ?").run("th1");
+    insertBinding(openDb(r.deps.dbFile!), { desktopId: "chat-2", surface: "discord", conversationId: "th1", ownerId: "u1" }); // new generation
+    await r.bot.onCommand({ ...r.say, text: "stop" }, fx());
+    expect(r.stops).toEqual([]);
+  });
+
   test("`stop` is a bound-stop (owner only); co-driver controls are refused", async () => {
     const h = hosted();
     const e = fx();
     await h.bot.onMessage({ ...h.say, fromId: "mia", fromName: "Mia", text: "stop" }, e);
     expect(h.stops).toEqual([]);
     await h.bot.onMessage({ ...h.say, text: "stop" }, e);
-    expect(h.stops).toEqual([{ conversationId: "th1", generation: "g1", sessionId: "s1" }]);
+    expect(h.stops).toEqual([{ conversationId: "th1", generation: h.gen, sessionId: "s1" }]);
     expect(e.posted).toEqual(["Stopped Claude Code on the Mac."]);
     const d = fx();
     await h.bot.onMessage({ ...h.say, text: "+driver @mia", mentionedIds: ["mia"] }, d);

@@ -506,7 +506,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   agent through `onThreadAgent` on every change (start, running↔idle, a new pick, attach, unlink sweep, end —
   diffed, never per output line); the host maps it to `bound-live {conversationId, generation, sessionId,
   state, cli}` (only while the binding's generation matches) and resends all on the bot's `bound-ready`
-  (`republishBound`). The bot keeps `hostLive`; in a thread with no bot-held session, an owner line (the
+  (`republishBound`). The bot keeps `hostLive`, trusted only while the thread's active binding still has that
+  generation (`hostRoute` drops it otherwise — an unlink removes the binding before the host's `ended` could name
+  it); in a thread with no bot-held session, an owner line (the
   configured owner = catalog `owner_id` = binding owner, checked on both sides — an owner change steers nothing;
   no co-drivers — `+driver`/`drivers` refused) is appended with `appendReturningSeq`, images staged
   under core `liveImagesDirFor(conv)`, and sent as id-only `bound-steer {seq, images?}`; `stop` → `bound-stop`.

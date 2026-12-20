@@ -2641,9 +2641,18 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // Linked threads whose thread agent runs on the host (#1585), from its `bound-live`. `ended` is kept
   // once, so the owner's next line hears the session is gone instead of becoming a Bean turn.
   const hostLive = new Map<string, BoundLive>();
+  /** The thread's cached host route, only while its active binding is still the one it came under: an unlink,
+   * `/new` or relink drops it here (the host's `ended` can't name a binding that's already gone). */
+  const hostRoute = (conv: string): BoundLive | undefined => {
+    const h = deps.hostBound ? hostLive.get(conv) : undefined;
+    if (!h) return undefined;
+    if (deps.dbFile && bindingFor(deps.dbFile, "discord", conv)?.generation === h.generation) return h;
+    hostLive.delete(conv);
+    return undefined;
+  };
   /** The linked thread's host-held session while it's live (not a kept `ended` marker), unless the bot holds one itself. */
   const hostHeld = (conv: string): BoundLive | undefined => {
-    const h = deps.hostBound ? hostLive.get(conv) : undefined;
+    const h = hostRoute(conv);
     return h && h.state !== "ended" && !deps.liveSessions.has(conv) ? h : undefined;
   };
   // The owner a linked thread's host session answers to: the configured owner, also the thread's catalog
@@ -3075,7 +3084,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           }
           return;
         }
-        const hosted = deps.hostBound && hostLive.get(msg.conversationId);
+        const hosted = hostRoute(msg.conversationId);
         if (hosted && deps.hostBound && await onHostedMessage(msg, fx, hosted, deps.hostBound)) return;
         // Typed `stop` with nothing live stays a model turn, as it always was; so does a typed
         // bare `continue` where no live session was ever bound (it's an ordinary word in a chat).
