@@ -18,6 +18,8 @@ export interface DesktopChatListing extends DesktopChatSummary {
   groupName: string | null;
   /** The Home thread (#960) — pinned in the sidebar, never in the dated list. Set by the host. */
   home?: true;
+  /** The Discord thread this chat is linked to (#1580), by title ("" = unknown): deleting it unlinks. */
+  linkedTo?: string;
 }
 
 export interface DesktopChat extends DesktopChatSummary {
@@ -101,12 +103,15 @@ export function listDesktopChats(file: string, now: Date = new Date()): DesktopC
       `SELECT id, title, updated_at AS updatedAt, starred, group_name AS groupName,
          (SELECT group_concat(agent) FROM (SELECT DISTINCT json_extract(j.value, '$.agent') AS agent
             FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
-            WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents
+            WHERE json_extract(j.value, '$.kind') = 'reply' AND json_extract(j.value, '$.agent') NOT IN ('bean'))) AS agents,
+         (SELECT coalesce(c.title, '') FROM conversation_bindings b LEFT JOIN chatops_conversations c
+            ON c.conversation_id = b.conversation_id AND c.surface = b.surface
+            WHERE b.desktop_id = desktop_chats.id AND b.ended IS NULL) AS linkedTo
        FROM desktop_chats ORDER BY updated_at DESC, id`,
     )
     .all()
     .map((r) => ({ id: r.id, title: r.title, updatedAt: r.updatedAt, agents: typeof r.agents === "string" ? r.agents.split(",") : [], starred: r.starred === 1,
-      groupName: typeof r.groupName === "string" ? r.groupName : null }) as DesktopChatListing);
+      groupName: typeof r.groupName === "string" ? r.groupName : null, ...(typeof r.linkedTo === "string" ? { linkedTo: r.linkedTo } : {}) }) as DesktopChatListing);
 }
 
 /** A thread whose shown messages contain a search query (#1352). */

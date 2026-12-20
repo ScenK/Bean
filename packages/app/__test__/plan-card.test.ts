@@ -228,7 +228,7 @@ describe("plan notifications", () => {
       }), root));
       return root.querySelector(".bean-agent-seg--project .bean-agent-seg-text")?.textContent ?? "";
     };
-    expect(show("/dev/new-repo")).toBe("/dev/new-repo");
+    expect(show("/dev/new-repo")).toBe("new-repo (not in your projects)"); // #1588
     expect(show("")).toBe("scratch");
   });
 });

@@ -460,6 +460,8 @@ button, input, textarea, select, a {
 /* A card waiting on you (#1402): a hollow ring, so it never reads as the unread dot. */
 .bean-chat-sidebar-awaiting { box-sizing: border-box; border: 1.5px solid var(--bean-accent); }
 .bean-chat-sidebar-term { flex: none; font: 600 10px/1 ui-monospace, Menlo, monospace; color: var(--bean-text-dim); }
+/* #1588: a row linked to (or adoptable as) a desk chat ↔ its Discord thread. */
+.bean-chat-sidebar-link { flex: none; font-size: 11px; line-height: 1; color: var(--bean-text-dim); }
 .bean-chat-sidebar-time,
 .bean-chat-sidebar-meta {
   flex: none;
@@ -2496,6 +2498,18 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 /* A chat linked to a Discord thread (#1579): the header chip and its menu. */
 .bean-chat-linked { position: relative; flex: none; }
 .bean-chat-linked-chip { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Degraded delivery (#1581): a colored dot (non-text, 3:1) + readable ink; the label says which. */
+.bean-chat-linked-chip--offline, .bean-chat-linked-chip--unreachable, .bean-chat-linked-chip--owner-changed { max-width: 320px; }
+.bean-chat-linked-chip--offline { color: var(--bean-text); }
+.bean-chat-linked-chip--unreachable { color: var(--bean-error); }
+.bean-chat-linked-chip--owner-changed { color: var(--bean-text-dim); }
+.bean-chat-linked-chip--offline::before, .bean-chat-linked-chip--unreachable::before, .bean-chat-linked-chip--owner-changed::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; vertical-align: 1px;
+}
+.bean-chat-linked-chip--offline::before { background: var(--bean-star); }
+.bean-chat-linked-chip--unreachable::before { background: var(--bean-error); }
+.bean-chat-linked-chip--owner-changed::before { background: var(--bean-text-dim); }
+.bean-chat-unreachable, .bean-chat-owner-changed { margin: 0 12px 8px; }
 .bean-chat-linked-menu {
   position: absolute; top: 100%; right: 0; z-index: 20; padding: 4px;
   border-radius: 8px; background: var(--bean-surface); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);

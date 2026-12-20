@@ -780,6 +780,7 @@ app.whenReady().then(async () => {
       const terminals = terminalTasks = createTerminalTasks({
         spawn: spawnPty,
         projectAllowed: h.projectAllowed,
+        boundProject: h.boundProject,
         scratchPath: scratchDir(dir),
         send: (event) => push.send(event.mountId, IPC.terminalEvent, event),
       });

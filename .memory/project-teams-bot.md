@@ -76,7 +76,9 @@ Bean has two chat adapters over one shared brain:
   `🖥 (desk): <text>` echo via `fx.post` (not history; failure = `post-failed`, no turn), then acks
   ok and runs `onMessage` — or steers a running live session (`queue-full` when refused). The ack
   means "accepted", not "answered": the app times out at 15s and never resends (a lost ack may
-  have run the turn). A bot exit fails pending requests. Teams (#529) has no turn context
+  have run the turn). A bot exit fails pending requests. Bound routing (#1585, Discord only): the host sends
+  `bound-live` and answers `bound-steer`/`bound-stop` (ids, a log seq, staged image paths — still no text) with
+  `bound-ack`; a linked thread's owner lines steer the host-held session, never a Bean turn (project-live-sessions.md). Teams (#529) has no turn context
   for a desk turn: every effect goes proactive on the stored `teams-conversations.json` ref
   (`proactive.ts`'s `refFor` — bare channel id finds the ref, the full `;messageid=` id is the
   send target, same as the outbox); a conversation with no stored ref fails the echo → `post-failed`.
@@ -89,14 +91,11 @@ Bean has two chat adapters over one shared brain:
   messages carried over` with `allowedMentions: { users: [owner] }`. Ack is ok + `threadId`,
   `partial` + `threadId` (thread made, a later step failed), or a fixed refusal — still no text.
   `DeskContinueResult` is its own type so turn/resume consumers never see `partial`.
-  **Agent mode** (#696) moves an idle desktop CLI session: `findDelegateRun(id, "desktop")` must
-  pass *before* the thread opens; then a `delegate_runs` row for this surface is appended
-  (`recordDelegateRun` must return true and a plain lookup must resolve it here) — the newest row
-  is the one owner, so the desktop's lookup now refuses it. The thread is bound (`live_cli`/
-  `live_session_id`), a live card posted and kept (its idle end offers Continue live), and the
-  session resumes restricted with the config owner as starter. Any failure after the thread exists
-  posts the reason there and acks `partial`; it never starts fresh — recovery is Continue live.
-  **The link path** (#1579, `desk-continue-link`): a plain chat (agent mode keeps `desk-continue`) links
+  **Agent mode** (#696, moving an idle desktop CLI session to the bot) is gone since #1587: `desk-continue`
+  is only an older shell's plain Continue (an agent payload is dropped by the parser; the host refuses it first).
+  **The link path** (#1579, `desk-continue-link`): every chat links — an agent chat too (#1587: `threadAgent` +
+  its CLI `sessionId` catalogued as the thread's `live_cli`/`live_session_id`, excerpt under the CLI's name; the
+  session keeps running on the host, project-live-sessions.md). It links
   instead of moving — it stays open and writable on the thread's log. App → bot `{ desktopId, channelId,
   title, seed: { summary?, turns[] }, threadId? }` (≤200 turns, ≤42,000 chars; every seed key must be
   `desktop:`-prefixed — the host prefixes once). Bot: an active binding for `desktopId` acks ok; a link
@@ -119,15 +118,11 @@ Bean has two chat adapters over one shared brain:
   refuses Home (pinned `HOME_THREAD_ID`) and off-the-record chats, re-checks the channel against
   `listDestinations`, and serializes per mount — one path for a local window and a remote shell. A
   remote shell gets `chatopsStatus`/`destinationsList` and the core's bot start/stop as an attachment
-  `event` frame; an older core refusing `chatopsStatus` shows "Update the core on <host>…". Agent mode goes through `liveTasks.handover`: refused while a turn runs, stops
-  the session, waits for its `ended` (onExit), then holds the CLI id (resume refused) until the ack. On
+  `event` frame; an older core refusing `chatopsStatus` shows "Update the core on <host>…". An older core (no `deskContinueLink`) still moves the chat: on
   ok/partial the chat saves a `{ kind: "continued" }` pointer (kept by `chat-thread.ts`) and switches to
   the thread's synced view; a chat holding one is read-only (Open thread, no composer, no Continue live,
-  pending cards expired). "Idle" = no turn running *and* no follow-up turn still owed: claude answers each
-  send accepted mid-turn as its own turn (counted), codex/opencode merge them into one (`onTurnStart`
-  clears it). A pending request counts as the chat's work: it stays
-  mounted and a window close awaits the ack, so the pointer is never lost. A refused agent move leaves a
-  status row with the stopped session's receipt (Continue live here).
+  pending cards expired); its agent sessions must be idle first. A pending request counts as the chat's work: it
+  stays mounted and a window close awaits the ack, so the pointer is never lost.
 - **Sprout triggers** (#637, `chatops/sprout-bridge.ts`): a host-spawned bot (desktop app or
   `bean-core`) has no scheduler — bots never schedule —, so its sprout-run card tap sends `routine-trigger
   {requestId, name, action, origin}` over the same IPC slot (still no message text bot → app). The host

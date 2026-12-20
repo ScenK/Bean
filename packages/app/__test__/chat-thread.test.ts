@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
+import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle, bindingEndedItems } from "../src/renderer/components/chat/chat-thread.js";
 import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
 import { canContinueLive, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import { newId, userLiveFor, userTargets, type ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -584,5 +584,21 @@ describe("conversationKeys", () => {
       { kind: "proposal", id: "p1", run, state: "pending" },
     ];
     expect([...conversationKeys(normalizeForSave(items))].sort()).toEqual(["r:r1", "r:r2", "u:u1", "u:u2", "u:u3"]);
+  });
+});
+
+describe("bindingEndedItems (#1580)", () => {
+  const before: ChatItem[] = [
+    { kind: "summary", id: "s0", text: "old desk summary" },
+    { kind: "user", id: "u1", text: "desk question" },
+  ];
+  it("the thread's context becomes the latest summary — the model history starts from it", () => {
+    const items = [...before, ...bindingEndedItems({ summary: "thread summary + tail", reason: "unlinked", title: "Fix the build" }, "desk")];
+    expect(modelHistory(items)).toEqual({ summary: "thread summary + tail", turns: [], owners: [] });
+    expect(items.at(-1)).toMatchObject({ kind: "status", tone: "info", text: "Unlinked from #Fix the build" });
+  });
+  it("a reset says so; an empty context adds only the row, and a missing title falls back", () => {
+    const items = bindingEndedItems({ summary: " ", reason: "reset", title: "" }, "desk chat");
+    expect(items).toEqual([expect.objectContaining({ kind: "status", text: "#desk chat was reset with /new in Discord — this chat is no longer linked." })]);
   });
 });

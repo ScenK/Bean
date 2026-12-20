@@ -122,7 +122,10 @@ export type ChatItem =
   // `images` fills in as each loads (agent-images.ts). Saved as paths plus link lines in the saved text; unloaded ones show as file links.
   | { kind: "reply"; id: string; text: string; display?: string; images?: Array<{ path: string; dataUrl: string }>; agent?: AgentId; at?: string;
       agentImages?: string[]; session?: string; tail?: string[]; stepCount?: number; footer?: string; streaming?: boolean; target?: string; reactions?: ReactionName[];
-      cursor?: AgentCursor }
+      cursor?: AgentCursor;
+      /** A live agent's final (#1583): its bound-log key (`live:<session>:<n>`) — a linked chat's host logs it, so
+       * the desk never sends it and a pulled copy is deduped. */
+      turnKey?: string }
   | { kind: "working"; id: string; text: string; agent?: AgentId }
   | { kind: "proposal"; id: string; run: ProposedRun; state: "pending" | "confirmed" | "cancelled" | "expired" }
   | { kind: "delegate"; id: string; proposal: ProposedDelegate;
@@ -180,6 +183,8 @@ export type ChatItem =
   // `open` = its details start expanded (a failed plan check's output tail).
   | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[]; open?: true;
       receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true };
+      /** A live session's end row (#1583): its bound-log key (`live:<session>:end`), so a pulled copy is deduped. */
+      turnKey?: string;
       /** A fan-out leg that didn't land (#1512): Retry resends that row to that agent. Session-scoped, never saved. */
       deliveryRetry?: { rowId: string; agent: LiveCli };
       /** Continue in Discord's link outcome (#1579): `open` = linked (Open in Discord, saved); `retry` = a thread

@@ -47,6 +47,13 @@ export function insertTurn(db: DatabaseSync, conversationId: string, turn: ChatT
   return insertTurnSeq(db, conversationId, turn, opts) !== undefined;
 }
 
+/** One stored row of a conversation by seq, with the surface that wrote it (a bound steer's text, #1585). */
+export function turnAt(file: string, conversationId: string, seq: number): { role: ChatTurn["role"]; content: string; surface?: TurnSurface } | undefined {
+  const r = openDb(file).prepare("SELECT role, content, surface FROM chatops_turns WHERE conversation_id = ? AND seq = ?")
+    .get(conversationId, seq) as { role: string; content: string; surface: TurnSurface | null } | undefined;
+  return r && { role: r.role as ChatTurn["role"], content: r.content, ...(r.surface ? { surface: r.surface } : {}) };
+}
+
 /** Moves a catalogued conversation's turns to a new archive id (`<id>~<uuid>`) with a copy of each
  * catalog row marked `archived_from` (read-only on the desktop; no model read ever names it). For a
  * caller inside its own BEGIN IMMEDIATE. Undefined = not catalogued or no turns: nothing moved. */

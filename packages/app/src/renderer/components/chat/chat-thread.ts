@@ -506,7 +506,8 @@ export interface MainPullView {
  * + seq (a `live:` row by its key too), and carry it. */
 export function applyMainPull(items: ChatItem[], pull: MainPullView, gen?: string): ChatItem[] {
   const held = new Set(items.flatMap((it) => (it.kind === "dm" && it.gen === gen ? [it.seq] : [])));
-  const keys = new Set(items.flatMap((it) => (it.kind === "dm" && it.turnKey ? [it.turnKey] : [])));
+  // A `live:` row the desk already shows (its own reply or end row, #1583) is never added again.
+  const keys = new Set(items.flatMap((it) => ((it.kind === "dm" || it.kind === "reply" || it.kind === "status") && it.turnKey ? [it.turnKey] : [])));
   const add: ChatItem[] = [];
   if (pull.cutover && !items.some((it) => it.kind === "status" && it.text === pull.cutover)) {
     add.push({ kind: "status", id: newId(), tone: "info", text: pull.cutover });
@@ -523,4 +524,35 @@ export function applyMainPull(items: ChatItem[], pull: MainPullView, gen?: strin
   const notice = pull.trimmed && !items.some(isTrimNotice);
   if (add.length === 0 && !notice) return items;
   return [...(notice ? [{ kind: "status", id: "trim-notice", tone: "info", text: TRIM_NOTICE } satisfies ChatItem] : []), ...items, ...add];
+}
+
+export const AWAY_PREFIX = "While you were away · ";
+/** A reopened linked chat (#1583): the rows its first pulls brought (`next` past `prev`) under one
+ * "While you were away · N" row (`id`), added ahead of them or recounted as later pages land. */
+export function awayBatch(prev: ChatItem[], next: ChatItem[], id: string): ChatItem[] {
+  const had = new Set(prev.map((it) => it.id));
+  const fresh = next.filter((it) => it.kind === "dm" && !had.has(it.id));
+  if (fresh.length === 0) return next;
+  const row = next.find((it) => it.id === id);
+  const n = fresh.length + (row?.kind === "status" ? Number(row.text.slice(AWAY_PREFIX.length)) || 0 : 0);
+  const text = `${AWAY_PREFIX}${n}`;
+  if (row) return next.map((it) => (it.id === id && it.kind === "status" ? { ...it, text } : it));
+  const at = next.indexOf(fresh[0]!);
+  return [...next.slice(0, at), { kind: "status", id, tone: "info", text } satisfies ChatItem, ...next.slice(at)];
+}
+
+/** An ended link as the desk keeps it (#1580): what the thread leaves — host `BindingEnd`. */
+export interface BindingEndView { summary: string; reason: "reset" | "unlinked"; title: string }
+
+/** What an ended link leaves a desk chat (#1580): the thread's context as a `summary` item (the model
+ * history is the latest one plus what follows it), then the row saying why it ended. */
+export function bindingEndedItems(e: BindingEndView, fallbackTitle: string): ChatItem[] {
+  const title = e.title || fallbackTitle;
+  return [
+    ...(e.summary.trim() ? [{ kind: "summary", id: newId(), text: e.summary } satisfies ChatItem] : []),
+    {
+      kind: "status", id: newId(), tone: "info",
+      text: e.reason === "reset" ? `#${title} was reset with /new in Discord — this chat is no longer linked.` : `Unlinked from #${title}`,
+    } satisfies ChatItem,
+  ];
 }

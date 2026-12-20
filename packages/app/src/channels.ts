@@ -85,7 +85,10 @@ export const IPC = {
   liveSend: "bean:live-send",
   liveStop: "bean:live-stop",
   liveInterrupt: "bean:live-interrupt",
+  liveBotSteer: "bean:live-bot-steer",
   liveResume: "bean:live-resume",
+  liveBoundAttach: "bean:live-bound-attach",
+  liveBoundSelect: "bean:live-bound-select",
   liveEvent: "bean:live-event",
   // chat window ⇄ main: an interactive plan (#1455, plan-tasks.ts) — host-run, mount-tagged state pushes.
   planStart: "bean:plan-start",
@@ -201,6 +204,9 @@ export const IPC = {
   chatMainSince: "bean:chat-main-since",
   // A desk chat bound to a Discord thread (#1576): its thread rows past a cursor, for one binding generation.
   chatBoundSince: "bean:chat-bound-since",
+  chatUnbind: "bean:chat-unbind",
+  chatReconnect: "bean:chat-reconnect",
+  chatAdopt: "bean:chat-adopt",
   chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
   chatMainChanged: "bean:chat-main-changed",
