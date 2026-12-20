@@ -506,8 +506,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   agent through `onThreadAgent` on every change (start, running↔idle, a new pick, attach, unlink sweep, end —
   diffed, never per output line); the host maps it to `bound-live {conversationId, generation, sessionId,
   state, cli}` (only while the binding's generation matches) and resends all on the bot's `bound-ready`
-  (`republishBound`). The bot keeps `hostLive`; in a thread with no bot-held session, an owner line (catalog
-  `owner_id`, no co-drivers — `+driver`/`drivers` refused) is appended with `appendReturningSeq`, images staged
+  (`republishBound`). The bot keeps `hostLive`; in a thread with no bot-held session, an owner line (the
+  configured owner = catalog `owner_id` = binding owner, checked on both sides — an owner change steers nothing;
+  no co-drivers — `+driver`/`drivers` refused) is appended with `appendReturningSeq`, images staged
   under core `liveImagesDirFor(conv)`, and sent as id-only `bound-steer {seq, images?}`; `stop` → `bound-stop`.
   Host (`bound-steer.ts`): active binding + generation, the row must be a Discord-written user row (speaker line
   and `[image attached]` stripped), images must realpath into that conversation's staging dir (others dropped),
@@ -517,9 +518,14 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `origins` FIFO: `consumed` reaches the desk only for desk sends, so a phone steer can't clear "Not read yet";
   claude's `unread` counts it like a desk send. Refusals (`no-session`/`stopping`/`queue-full`/`stale-generation`,
   plus bot-local `unreachable`) post fixed copy and **never** run a Bean turn; the line stays in the log. An
-  `ended` bound-live is kept once: the owner's next non-command line gets "The session just ended — say
+  `ended` bound-live is kept once: the owner's next line that isn't an actual command (`isCommandLine`:
+  "stop changing that file" is a sentence, not `stop`) gets "The session just ended — say
   `continue`…" (`HOSTED_ENDED`), after that the thread is Bean's. Duplicate request ids: the host drops a
-  repeated `bound-steer`/`bound-stop` id (500 per bot process), the bot ignores a repeated ack.
+  repeated `bound-steer`/`bound-stop` id (500 per bot process), the bot ignores a repeated ack. Slash commands
+  (`bot.onCommand`) route the same way (`/stop` → host stop; `/live-session`, `/continue`, `/drivers` refused),
+  `proposeLiveSessionFrom` and a card Start refuse while `hostHeld`, and any bot-held session in a bound
+  conversation is restricted (no war-room, no `+driver`). Origins are queued **before** `handle.send()` / the
+  engine call (a per-turn CLI consumes an idle send synchronously inside it) and popped on a refusal.
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

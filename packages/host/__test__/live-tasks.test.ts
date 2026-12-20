@@ -1202,3 +1202,39 @@ describe("Discord steers a linked chat's thread agent (#1585)", () => {
     expect(h.agents).toEqual([]);
   });
 });
+
+describe("origin accounting with a per-turn engine that consumes inside send() (#1585)", () => {
+  it("records each send's origin before dispatch, so a synchronous pickup is attributed right; a refused send leaves none", async () => {
+    const LINK: LiveBinding = { desktopId: "chat-1", generation: "g1" };
+    const events: LiveEvent[] = [];
+    let cbs: LiveSessionCallbacks | undefined;
+    let refuse = false;
+    const live = createLiveTasks({
+      dir: tmp(), enabledClis: () => ["codex"], cliModels: () => [], projectAllowed: async () => true,
+      boundOf: () => LINK, bindingActive: () => true,
+      send: (e) => { events.push(e); }, newId: () => "s1",
+      engine: (_req, c) => {
+        cbs = c;
+        c.onConsumed?.(1); // the opening turn spawns (and is picked up) inside the call
+        return {
+          pid: 1,
+          send: () => { if (refuse) return false; c.onConsumed?.(1); return true; }, // idle: dispatched at once
+          interrupt: () => false, stop: () => {},
+        };
+      },
+    });
+    const consumed = (): number => events.filter((e) => e.type === "consumed").length;
+    await live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    expect(consumed()).toBe(1); // the opening ask is the desk's
+    cbs!.onTurnComplete({ result: "ok" });
+    expect(live.boundSend(LINK, "s1", "from the phone")).toEqual({ ok: true });
+    expect(consumed()).toBe(1); // the phone's pickup never reaches the desk
+    cbs!.onTurnComplete({ result: "ok" });
+    refuse = true;
+    expect(live.boundSend(LINK, "s1", "refused")).toEqual({ refused: "queue-full" });
+    expect(live.send(A, "s1", "refused too")).toEqual({ error: TURN_QUEUE_FULL });
+    refuse = false;
+    expect(live.send(A, "s1", "from the desk")).toEqual(SENT);
+    expect(consumed()).toBe(2); // the desk's own pickup does — no stale origin left by the phone or a refusal
+  });
+});

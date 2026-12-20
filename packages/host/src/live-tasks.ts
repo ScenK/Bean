@@ -419,12 +419,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     s.mountId = "";
   };
 
-  // A send the engine took: busy now, its origin queued for `consumed`, Discord told it's running.
-  const accepted = (sessionId: string, s: Session, wasBusy: boolean, origin: "desk" | "discord"): void => {
+  // A send the engine took (its origin already queued): busy now, Discord told it's running.
+  const accepted = (sessionId: string, s: Session, wasBusy: boolean): void => {
     if (wasBusy && s.agent !== "claude") s.queued = true;
     if (s.agent === "claude") s.unread = (s.unread ?? 0) + 1;
     s.busy = true;
-    s.origins.push(origin);
     trackPid(sessionId, s);
     publish();
   };
@@ -465,6 +464,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       ...(s.requestId ? { requestId: s.requestId } : {}),
     });
     const wire = resolveWireModel(deps.cliModels(), agent, s.model, s.effort);
+    // Before the engine: it may dispatch the opening turn (and report it consumed) inside the call.
+    if (prompt) s.origins.push("desk");
     try {
       s.handle = engine(
         {
@@ -544,7 +545,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     }
     // The engine may have ended it already (a synchronous spawn failure reports through onExit).
     if (sessions.get(sessionId) !== s) return `${LIVE_AGENT_NAMES[agent]} couldn't start.`;
-    if (prompt) { s.busy = true; s.origins.push("desk"); }
+    if (prompt) s.busy = true;
     if (prompt && agent === "claude") s.unread = (s.unread ?? 0) + 1;
     trackPid(sessionId, s);
     return undefined;
@@ -667,13 +668,16 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       s.delta = merged;
       // Read first: a per-turn CLI with no turn running starts this one inside send() (onTurnStart).
       const wasBusy = s.busy === true;
+      // Before handle.send: an idle per-turn CLI dispatches (and reports it consumed) inside it.
+      s.origins.push("desk");
       if (!s.handle.send(text)) {
         s.delta = staged;
+        s.origins.pop();
         return { error: TURN_QUEUE_FULL };
       }
       // The turn failed to dispatch and the engine ended the session (its `ended` event says why).
       if (sessions.get(sessionId as string) !== s) return { error: `${LIVE_AGENT_NAMES[s.agent]} couldn't run that turn.` };
-      accepted(sessionId as string, s, wasBusy, "desk");
+      accepted(sessionId as string, s, wasBusy);
       return { caughtUp: preview?.count ?? 0, truncated: preview?.truncated ?? false };
     },
 
@@ -794,10 +798,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const full = [text, ...images.map((p, i) => `[Image #${first + i}]: ${p}`)].filter(Boolean).join("\n");
       if (!full.trim() || full.length > ASK_LIMIT) return { refused: "queue-full" };
       const wasBusy = s.busy === true;
-      if (!s.handle.send(full)) return { refused: "queue-full" };
+      s.origins.push("discord"); // before the send, as in send()
+      if (!s.handle.send(full)) { s.origins.pop(); return { refused: "queue-full" }; }
       if (sessions.get(sessionId) !== s) return { refused: "no-session" }; // the turn failed to dispatch
       s.images += images.length;
-      accepted(sessionId, s, wasBusy, "discord");
+      accepted(sessionId, s, wasBusy);
       return { ok: true };
     },
 

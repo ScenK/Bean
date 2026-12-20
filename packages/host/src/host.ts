@@ -16,7 +16,7 @@ import {
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, getBinding, bindingFor, turnAt, type BoundLive, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
+  saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
@@ -932,9 +932,12 @@ export async function createHost(deps: HostDeps) {
     // Discord steers and stops a linked chat's host-held session (#1585): ids in, the text read from the log here.
     onBoundReady: () => liveTasks.republishBound(),
     onBoundRequest: (req) => answerBoundRequest(req, {
+      // Its binding, catalog row and the configured owner must all name the same owner (chat.ts `ownership`).
       binding: (conversationId) => {
         const b = bindingFor(db, "discord", conversationId);
-        return b && { desktopId: b.desktopId, generation: b.generation };
+        const owner = chatopsOwnerSync(dir, "discord")?.ownerId;
+        const ok = b && owner && b.ownerId === owner && new ConversationCatalog(db, "discord").get(conversationId)?.ownerId === owner;
+        return ok ? { desktopId: b.desktopId, generation: b.generation } : undefined;
       },
       turnAt: (conversationId, seq) => turnAt(db, conversationId, seq),
       live: liveTasks,

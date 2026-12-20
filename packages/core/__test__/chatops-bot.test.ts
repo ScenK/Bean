@@ -7188,8 +7188,10 @@ describe("hosted thread agent (#1585)", () => {
   function hosted(answer: BoundAnswer = { ok: true }) {
     let modelCalls = 0;
     const made = makeDeps({ chat: async () => { modelCalls++; return { content: "bean answer", toolCalls: [] }; } });
-    made.deps.catalog = new ConversationCatalog(dbFile(made.runsBeanDir), "discord");
+    made.deps.dbFile = dbFile(made.runsBeanDir);
+    made.deps.catalog = new ConversationCatalog(made.deps.dbFile, "discord");
     made.deps.catalog.upsert({ conversationId: "th1", place: { kind: "thread", title: "Fix" }, ownerId: "u1" });
+    insertBinding(openDb(made.deps.dbFile), { desktopId: "chat-1", surface: "discord", conversationId: "th1", ownerId: "u1" });
     const steers: BoundSteerBody[] = [];
     const stops: unknown[] = [];
     made.deps.hostBound = {
@@ -7246,6 +7248,52 @@ describe("hosted thread agent (#1585)", () => {
     expect(e.posted).toEqual([HOSTED_ENDED]);
     expect(h.steers).toEqual([]);
     expect(h.models()).toBe(before);
+  });
+
+  test("after it ended, sentences that start with a command word still hear it ended; a real command doesn't", async () => {
+    for (const text of ["continue with the tests", "stop changing that file"]) {
+      const h = hosted();
+      h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "ended", cli: "claude" });
+      const e = fx();
+      await h.bot.onMessage({ ...h.say, text }, e);
+      expect(e.posted).toEqual([HOSTED_ENDED]);
+      expect(h.models()).toBe(0);
+    }
+    const h = hosted();
+    h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "ended", cli: "claude" });
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, text: "stop" }, e); // a bare `stop` with nothing live: the usual handling
+    expect(e.posted).not.toContain(HOSTED_ENDED);
+    expect(h.stops).toEqual([]);
+  });
+
+  test("a changed owner steers nothing: the configured, catalog and binding owners must all match", async () => {
+    const moved = hosted();
+    moved.deps.catalog!.upsert({ conversationId: "th1", place: { kind: "thread", title: "Fix" }, ownerId: "u2" });
+    await moved.bot.onMessage({ ...moved.say, text: "keep going" }, fx());
+    expect(moved.steers).toEqual([]);
+    const reconfigured = hosted();
+    reconfigured.deps.roles = { ...reconfigured.deps.roles, ownerId: "u9" };
+    const bot = buildTeamsBot(reconfigured.deps);
+    bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "running", cli: "claude" });
+    await bot.onMessage({ ...reconfigured.say, text: "keep going" }, fx());
+    await bot.onMessage({ ...reconfigured.say, text: "stop" }, fx());
+    expect(reconfigured.steers).toEqual([]);
+    expect(reconfigured.stops).toEqual([]);
+  });
+
+  test("slash commands route the hosted way: /stop stops it there, /live-session and co-drivers are refused", async () => {
+    const h = hosted();
+    h.deps.liveSessionsEnabled = () => true;
+    const e = fx();
+    expect(await h.bot.onCommand({ ...h.say, text: "stop" }, e)).toBe(true);
+    expect(h.stops).toEqual([{ conversationId: "th1", generation: "g1", sessionId: "s1" }]);
+    expect(await h.bot.onCommand({ ...h.say, text: "live-session fix it" }, e)).toBe(true);
+    expect(await h.bot.onCommand({ ...h.say, text: "continue" }, e)).toBe(true);
+    expect(e.posted).toEqual(["Stopped Claude Code on the Mac.", expect.stringMatching(/already running/), expect.stringMatching(/already running/)]);
+    expect(await h.bot.proposeLiveSession({ conversationId: "th1", instruction: "fix it", proposedBy: "Scen" }, fx())).toMatch(/already running/);
+    expect(e.cards).toEqual([]);
+    expect(h.models()).toBe(0);
   });
 
   test("`stop` is a bound-stop (owner only); co-driver controls are refused", async () => {

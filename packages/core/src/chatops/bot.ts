@@ -1372,6 +1372,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   /** `owner` set = the owner tapped Start (or Continue live at the desk): the conversation goes
    * into the catalog with this session's live binding. `quiet` = a desk resume: a refusal is only
    * returned (the desk shows its own line), never posted to the channel. */
+  // A linked conversation's session is steered by its owner only (#1585): never war-room, never co-drivers.
+  const steeringFor = (p: PendingLiveSession): "open" | "restricted" => (isBound(p.conversationId) ? "restricted" : p.proposal.steering ?? "restricted");
+  const NO_CODRIVERS = "Co-drivers aren't available in a linked conversation — only you steer its session.";
+
   async function startLiveSessionAction(
     p: PendingLiveSession, startedBy: string, starterId: string, fx: BotEffects,
     owner?: { altId?: string; place: ConversationPlace; scopeId?: string }, quiet = false,
@@ -1384,6 +1388,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const cli = resume?.cli ?? p.proposal.cli ?? liveClis()[0] ?? "claude";
     let refusal = resume ? resumeRefusal(resume, starterId) : undefined;
     refusal ??= liveClis().includes(cli) ? undefined : { refused: "cli-missing", text: `${cli} isn't installed on this Mac any more.` };
+    // A linked thread's session already runs on the host (#1585): never a second, bot-held one over it.
+    const hosted = hostHeld(p.conversationId);
+    refusal ??= hosted ? { refused: "channel-busy", text: liveBusyLine(hosted.cli) } : undefined;
     // A resume has no opening turn for a skill to frame.
     const picked = refusal || resume ? {} : await liveSkill(cli, p.proposal.skillName);
     if (picked.refusal) refusal = { refused: "no-record", text: picked.refusal };
@@ -1449,7 +1456,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       },
       // Default restricted: only the starter (+ any co-drivers they add) steers, unless they
       // flipped the card to war-room.
-      steering: p.proposal.steering ?? "restricted",
+      steering: steeringFor(p),
       sink,
       onTurnResult: (result) => {
         turns++;
@@ -1504,7 +1511,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         [liveModelKey(cli)]: liveModelFor(cli, p.proposal.model) ?? "", [LIVE_SKILL]: picked.skill?.name ?? "",
       });
     }
-    const mode = p.proposal.steering ?? "restricted";
+    const mode = steeringFor(p);
     const ready = resume ? " It picks up where it left off on your next message." : "";
     await fx.post(mode === "open"
       ? `War-room mode: anyone here can steer. Say \`stop\` to end it.${ready}`
@@ -2285,7 +2292,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // slash command and its literal-text form in onMessage. Returns a one-line status for the caller.
   async function proposeLiveSessionFrom(conversationId: string, instruction: string, proposedBy: string, fx: BotEffects): Promise<string> {
     if (!deps.liveSessionsEnabled()) return "Live sessions are disabled here.";
-    const running = deps.liveSessions.cli(conversationId);
+    const running = deps.liveSessions.cli(conversationId) ?? hostHeld(conversationId)?.cli;
     if (running) return liveBusyLine(running);
     const text = instruction.trim();
     if (!text) return "Add a prompt after `/live-session` — e.g. `/live-session investigate the auth bug`.";
@@ -2634,28 +2641,46 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // Linked threads whose thread agent runs on the host (#1585), from its `bound-live`. `ended` is kept
   // once, so the owner's next line hears the session is gone instead of becoming a Bean turn.
   const hostLive = new Map<string, BoundLive>();
+  /** The linked thread's host-held session while it's live (not a kept `ended` marker), unless the bot holds one itself. */
+  const hostHeld = (conv: string): BoundLive | undefined => {
+    const h = deps.hostBound ? hostLive.get(conv) : undefined;
+    return h && h.state !== "ended" && !deps.liveSessions.has(conv) ? h : undefined;
+  };
+  // The owner a linked thread's host session answers to: the configured owner, also the thread's catalog
+  // and binding owner — a changed owner (config edited, thread re-catalogued) steers nothing.
+  const hostedOwner = (msg: IncomingMessage): boolean => {
+    const id = deps.roles.ownerId;
+    if (!id || msg.fromId !== id || deps.catalog?.get(msg.conversationId)?.ownerId !== id) return false;
+    return !!deps.dbFile && bindingFor(deps.dbFile, "discord", msg.conversationId)?.ownerId === id;
+  };
+  // An actual keyword command, not a sentence that starts with one ("stop changing that file"): a command
+  // with no argument is the whole line; one with an argument is its name and a space.
+  const isCommandLine = (msg: IncomingMessage): boolean => {
+    const cmd = commandWord(msg.text);
+    return CHATOPS_COMMANDS.some((c) => (c.option ? cmd === c.name || cmd.startsWith(`${c.name} `) : cmd === c.name)) ||
+      (!!deps.away && parseAwayCommand(msg.text) !== undefined) || parseExposeCommand(msg.text) !== undefined;
+  };
   const boundRefusalText = (r: Exclude<BoundAnswer, { ok: true }>["refused"]): string => {
     switch (r) {
       case "no-session": return HOSTED_ENDED;
       case "stopping": return "The session is stopping — say `continue` once it has to reopen it on the Mac, or keep chatting with Bean.";
       case "queue-full": return TURN_QUEUE_FULL;
       case "stale-generation": return "This thread isn't steering that session any more — keep chatting with Bean.";
-      case "unreachable": return "Bean's desktop app didn't answer — nothing was sent to the session. Try again in a moment.";
+      case "unreachable": return "Bean's desktop app didn't confirm that — it may or may not have reached the session. Check the desk before sending it again.";
     }
   };
 
   // A message in a linked thread whose session runs on the host: the owner's line steers it by id (the
   // host reads the text from the log), `stop` stops it; never a Bean turn — a refusal posts fixed copy.
   // True = handled here.
-  async function onHostedMessage(msg: IncomingMessage, fx: BotEffects, h: BoundLive, host: HostBoundClient): Promise<boolean> {
+  async function onHostedMessage(msg: IncomingMessage, fx: BotEffects, h: BoundLive, host: HostBoundClient, slash = false): Promise<boolean> {
     const conv = msg.conversationId;
-    const ownerId = deps.catalog?.get(conv)?.ownerId;
-    const owner = ownerId !== undefined && msg.fromId === ownerId;
+    const owner = hostedOwner(msg);
     const trimmed = msg.text.trim();
     const cmd = commandWord(trimmed);
     if (h.state === "ended") {
       // The owner's next line (not a command) hears it ended; anything after that is Bean's again.
-      if (!owner || (!trimmed && !msg.images?.length) || CHATOPS_COMMANDS.some((c) => c.name === cmd.split(/\s+/)[0])) return false;
+      if (!owner || (!trimmed && !msg.images?.length) || isCommandLine(msg)) return false;
       hostLive.delete(conv);
       await fx.reply(HOSTED_ENDED);
       return true;
@@ -2663,7 +2688,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     deps.conversations.setAmbientCutoff(conv, Date.now());
     // Restricted steering: only the owner drives a linked conversation's session — no co-drivers.
     if (/^[+-]driver\b/i.test(trimmed) || cmd === "drivers") {
-      if (owner) await fx.reply("Co-drivers aren't available in a linked conversation — only you steer its session.");
+      if (owner) await fx.reply(NO_CODRIVERS);
       return true;
     }
     const target = { conversationId: conv, generation: h.generation, sessionId: h.sessionId };
@@ -2678,14 +2703,18 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await onCommand(msg, fx);
       return true;
     }
-    if (/^\/?live-session\b|^\/continue$/i.test(trimmed)) {
+    if (/^\/?live-session\b|^\/continue$/i.test(trimmed) || (slash && cmd === "continue")) {
       if (owner) await fx.reply(liveBusyLine(h.cli));
       return true;
     }
     if (!owner || (!trimmed && !msg.images?.length)) return true;
     const images = msg.images?.length ? await stageImages(msg.images, liveImagesDirFor(conv, deps.liveImagesDir)) : [];
-    // The session changed while staging: this line isn't for the one it was meant for.
-    if (hostLive.get(conv) !== h) return true;
+    // The session changed while staging: this line isn't for the one it was meant for — say so.
+    const now = hostLive.get(conv);
+    if (now?.generation !== h.generation || now.sessionId !== h.sessionId || now.state === "ended") {
+      await fx.reply("The session changed while your image was uploading — nothing was sent to it. Send it again if you still want it there.");
+      return true;
+    }
     const saved = images.length ? [msg.text, "[image attached]"].filter(Boolean).join("\n") : msg.text;
     // Said in the thread, so it's in the log whatever the host answers.
     const seq = deps.conversations.appendReturningSeq(conv, { role: "user", content: speakerLine(msg.fromName, saved) });
@@ -2760,7 +2789,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   }
 
   const bot: ReturnType<typeof buildTeamsBot> = {
-    onCommand,
+    // A slash command in a linked thread whose session runs on the host (#1585): stop / drivers / a start
+    // or resume go the hosted way (stop it there, refuse the rest); everything else is the usual command.
+    async onCommand(msg, fx) {
+      const h = hostHeld(msg.conversationId);
+      const cmd = commandWord(msg.text);
+      if (h && deps.hostBound && (cmd === "stop" || cmd === "drivers" || cmd === "continue" || /^live-session\b/.test(cmd))) {
+        return onHostedMessage(msg, fx, h, deps.hostBound, true);
+      }
+      return onCommand(msg, fx);
+    },
 
     onSproutFailure: sproutDiagnosis,
     async onDeskTurn(req, effects, ack): Promise<void> {
@@ -2980,6 +3018,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           // Co-driver management — starter only. `+driver @a @b` grants steering; `-driver @a`
           // revokes; `drivers` lists. Mention ids come from the surface (msg.mentionedIds).
           if (deps.liveSessions.isStarter(conv, msg.fromId)) {
+            if (lower.startsWith("+driver") && isBound(conv)) {
+              await fx.reply(NO_CODRIVERS);
+              return;
+            }
             if (lower.startsWith("+driver") || lower.startsWith("-driver")) {
               const grant = lower.startsWith("+driver");
               const ids = msg.mentionedIds ?? [];
