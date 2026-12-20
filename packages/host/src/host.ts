@@ -16,7 +16,7 @@ import {
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
+  saveModelMemory, getBinding, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
@@ -278,8 +278,18 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
     send: (event) => {
       applyLiveJob(taskStatus, event);
+      if (!event.mountId) return; // a linked chat's detached session (#1582): no chat to push to
       push(event.mountId, "live", event);
       plans?.observe(event);
+    },
+    // A linked chat's sessions belong to its binding (#1582); `threads` is built below, before any release.
+    boundOf: (k) => {
+      const log = threads.logOf(k);
+      return log?.kind === "bound" && !log.ownerChanged ? { desktopId: log.binding.desktopId, generation: log.binding.generation } : undefined;
+    },
+    bindingActive: (b) => {
+      const now = getBinding(db, b.desktopId);
+      return now !== undefined && !now.ended && now.generation === b.generation;
     },
   });
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
@@ -612,8 +622,10 @@ export async function createHost(deps: HostDeps) {
   });
   // Desktop chat history: per-chat thread pins and incognito latches.
   const threads = buildChatThreadHandlers({
-    dbFile: db, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
-    renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
+    dbFile: db, saveDesktopChat, getDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, searchDesktopChats,
+    // A delete or the retention prune takes a chat's binding with it: its detached sessions stop (#1582).
+    deleteDesktopChat: (file, id) => { deleteDesktopChat(file, id); liveTasks.sweepBound(); },
+    listDesktopChats: (file) => { const list = listDesktopChats(file); liveTasks.sweepBound(); return list; }, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
     mirror: homeMirror,
     discordOwner: () => chatopsOwnerSync(dir, "discord"),
@@ -904,6 +916,7 @@ export async function createHost(deps: HostDeps) {
     onMirrorStatus: (s) => { for (const k of threads.mirrorStatus(s)) push(k, "main", k); },
     // A `/new` ended a desk chat's binding (#1580): the chat holding it pulls, and reads the tombstone.
     onBindingEnded: (e) => {
+      liveTasks.sweepBound();
       const k = threads.holderOf(e.desktopId);
       if (k !== undefined) push(k, "main", k);
     },

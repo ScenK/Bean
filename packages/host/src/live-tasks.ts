@@ -99,6 +99,13 @@ export const HANDOVER_FREEZE = "This chat's agent session is moving to Discord �
 /** A chat: the client (window) it runs in plus its mount id (push.ts). */
 export interface LiveOwner { clientId: ClientId; mountId: string }
 
+/** A linked chat's binding (#1582): its sessions belong to it, not to the window — they outlive their
+ * chat's release until a mount of the same chat and generation attaches them again (attachBound). */
+export interface LiveBinding { desktopId: string; generation: string }
+
+/** liveBoundAttach's answer: the chat's open sessions, so a returning window shows their pill. */
+export interface LiveBoundSession { sessionId: string; cli: LiveCli; busy: boolean; turns: number; receipt?: LiveReceipt; projectPath: string; scratch?: true }
+
 /** The newest items that fit `caps`, oldest first, each `Who: text` passed through `shape`. */
 function pickRecent(history: readonly HandoffItem[], caps: Caps): string[] {
   const picked: string[] = [];
@@ -197,13 +204,21 @@ export interface LiveTasksDeps {
   /** ~/.bean — run records (run-queue.ts) for crash cleanup. */
   dir: string;
   resolvedPath?: string;
+  /** The active binding of the chat a mount holds (#1582), read when that chat lets go of its sessions:
+   * a bound chat's are detached instead of stopped. Absent = every release stops them. */
+  boundOf?: (mountId: string) => LiveBinding | undefined;
+  /** Whether `b` is still its chat's active binding — a detached session whose binding ended stops. */
+  bindingActive?: (b: LiveBinding) => boolean;
   engine?: (req: LiveSessionRequest, cbs: LiveSessionCallbacks, spawnFn?: LiveSessionSpawnFn, idleTimeoutMs?: number) => LiveSessionHandle;
   idleTimeoutMs?: number;
 }
 
 interface Session {
   clientId: ClientId;
+  /** "" = detached (#1582): its chat let go of it and it lives on under `bound`, its pushes going nowhere. */
   mountId: string;
+  /** Set while detached: the binding it belongs to, which a returning mount must match to attach it. */
+  bound?: LiveBinding;
   agent: LiveCli;
   /** The authorized path as projectAllowed matched it — what records, events and receipts carry. */
   projectPath: string;
@@ -308,6 +323,17 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     s.handle?.stop(); // ended() fires from onExit once the process is gone
   };
 
+  // Its chat let go of it (a release, a window close, a lost shell's grace): a linked chat's session is
+  // detached and runs on (#1582); any other stops.
+  const letGo = (s: Session): void => {
+    const b = s.stopping ? undefined : deps.boundOf?.(s.mountId);
+    if (!b) { stopSession(s); return; }
+    s.bound = b;
+    s.mountId = "";
+  };
+
+  const receiptOf = (agent: LiveCli, id: string): LiveReceipt => ({ sessionId: id, agent, label: `${agent} · ${id.slice(0, 4)}…` });
+
   // Copied from the chatops registry: claude is one long-lived child, so the record moves to
   // its pid; codex/opencode spawn per turn, so it stays on this process (a dead between-turns
   // child's pid would get swept). A lazy resume spawns claude on its first send.
@@ -322,7 +348,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   const launch = (sessionId: string, s: Session, projectPath: string, prompt: string, handedOver: number): string | undefined => {
     const agent = s.agent;
     recordRun(deps.dir, sessionId, projectPath, process.pid);
-    mountProjects.set(s.mountId, projectPath);
+    if (s.mountId) mountProjects.set(s.mountId, projectPath);
     const scratch = !projectPath || (deps.scratchPath !== undefined && projectPath === deps.scratchPath);
     emit(sessionId, s, {
       type: "started", projectPath, handedOver,
@@ -390,7 +416,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
             if (id !== s.resumeId) {
               recordDelegateSession(dbFile(deps.dir), { surface: "desktop", cli: agent, sessionId: id, projectPath, instruction: s.ask ?? "" });
             }
-            emit(sessionId, s, { type: "session", receipt: { sessionId: id, agent, label: `${agent} · ${id.slice(0, 4)}…` } });
+            emit(sessionId, s, { type: "session", receipt: receiptOf(agent, id) });
           },
           onExit: (err) => ended(sessionId, err),
         },
@@ -592,20 +618,54 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The project this chat's live sessions (last) ran in; undefined = none yet. */
     projectOf: (mountId: string): string | undefined => mountProjects.get(mountId) ?? undefined,
 
-    /** The chat was released (evicted or discarded): its session goes with it. */
+    /** The chat was released (evicted or discarded): its sessions go with it — a linked chat's are detached. */
     stopMount(mountId: string): void {
       mountProjects.delete(mountId);
-      for (const s of sessions.values()) if (s.mountId === mountId) stopSession(s);
+      for (const s of sessions.values()) if (s.mountId === mountId) letGo(s);
+    },
+
+    /** liveBoundAttach (#1582): a mount of a linked chat takes back the sessions detached under its binding
+     * (not a CLI it already has open), then answers every open session it holds. */
+    attachBound(owner: LiveOwner): LiveBoundSession[] {
+      const b = deps.boundOf?.(owner.mountId);
+      if (b) {
+        for (const s of sessions.values()) {
+          if (s.mountId !== "" || s.stopping || s.bound?.desktopId !== b.desktopId || s.bound.generation !== b.generation) continue;
+          // Opened meanwhile from this mount: never two of one CLI, nor two projects, in one chat.
+          const pin = open(owner)[0]?.pin;
+          if (hasSession(owner, s.agent) || (pin !== undefined && pin !== s.pin)) continue;
+          s.clientId = owner.clientId;
+          s.mountId = owner.mountId;
+          delete s.bound;
+          mountProjects.set(owner.mountId, s.projectPath);
+        }
+      }
+      return [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping).map(([sessionId, s]) => {
+        const cliId = s.cliId ?? s.resumeId;
+        return {
+          sessionId, cli: s.agent, busy: s.busy === true || s.queued || !s.handle, turns: s.turns, projectPath: s.projectPath,
+          ...(cliId ? { receipt: receiptOf(s.agent, cliId) } : {}),
+          ...(s.projectPath === deps.scratchPath ? { scratch: true as const } : {}),
+        };
+      });
+    },
+
+    /** A binding ended (unlink, `/new`, delete, prune): a detached session of it stops. One its chat holds
+     * isn't detached, so it simply stays that chat's. */
+    sweepBound(): void {
+      for (const s of sessions.values()) {
+        if (s.mountId === "" && s.bound && !s.stopping && !(deps.bindingActive?.(s.bound) ?? false)) stopSession(s);
+      }
     },
 
     /** One of this client's sessions is working: a turn running or queued, or the CLI still starting.
      * An idle open session isn't work. */
     hasWorkingClient: (clientId: ClientId): boolean =>
-      [...sessions.values()].some((s) => s.clientId === clientId && !s.stopping && (s.busy === true || s.queued || !s.handle)),
+      [...sessions.values()].some((s) => s.clientId === clientId && s.mountId !== "" && !s.stopping && (s.busy === true || s.queued || !s.handle)),
 
-    /** The chat window closed: no agent runs on without its chat. */
+    /** The chat window closed: no agent runs on without its chat — but a linked chat's (#1582). */
     stopClient(clientId: ClientId): void {
-      for (const s of sessions.values()) if (s.clientId === clientId) stopSession(s);
+      for (const s of sessions.values()) if (s.clientId === clientId && s.mountId !== "") letGo(s);
     },
 
     /** before-quit: SIGKILL every session's process tree now — stop()'s 5s escalation would never

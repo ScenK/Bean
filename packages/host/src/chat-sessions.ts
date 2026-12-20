@@ -14,7 +14,7 @@ import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.j
 import type { buildDeskContinueHandler, buildDeskLinkHandlers, DeskContinueReply, DeskLinkReply } from "./desk-continue.js";
 import type { buildSyncedChatHandlers } from "./synced-chats.js";
 import type { buildSendHandlers } from "./destinations.js";
-import type { createLiveTasks, LiveOwner } from "./live-tasks.js";
+import type { createLiveTasks, LiveBoundSession, LiveOwner } from "./live-tasks.js";
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
@@ -31,7 +31,7 @@ export interface ChatSessionsDeps {
     cancelMount: (mountId: string) => void;
     busy: (sessionId: string) => boolean;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & {
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound">> & {
     projectOf?: (mountId: string) => string | undefined;
   };
   /** Config/secret file paths that `previewFile` must never read. */
@@ -225,9 +225,10 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     transcripts.delete(id);
     unwatch(id);
     deps.memory.release(id);
+    // Before the thread pin goes: a linked chat's sessions are detached, not stopped (#1582).
+    deps.liveTasks.stopMount(id);
     deps.threads.release(id);
     deps.delegateTasks.cancelMount(id);
-    deps.liveTasks.stopMount(id);
     deps.plans?.release(id);
     deps.sends?.release(id);
     deps.routineDrafts?.release(id);
@@ -572,6 +573,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const o = liveOwner(client, mountId);
       steer(o?.mountId);
       return o ? deps.liveTasks.interrupt(o, sessionId, turns) : false;
+    },
+    /** A linked chat's mount takes back its detached sessions (#1582) and learns every open one it holds. */
+    liveBoundAttach: (client: ClientId, mountId: unknown): { sessions: LiveBoundSession[] } => {
+      const o = liveOwner(client, mountId);
+      return { sessions: o && deps.liveTasks.attachBound ? deps.liveTasks.attachBound(o) : [] };
     },
     liveResume: (client: ClientId, mountId: unknown, sessionId: unknown, delta?: unknown) => {
       const o = liveOwner(client, mountId);

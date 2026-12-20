@@ -1116,7 +1116,9 @@ export function ChatPanel({
                   <button type="button" role="menuitem" class="bean-btn bean-btn--ghost" disabled={busy || offline}
                     onClick={() => {
                       setLinkMenu(false);
-                      if (confirm(`Unlink from #${linked.title}? Both keep their history. New messages won't cross over. This thread can't be linked again.`)) onUnlinkThread();
+                      // Its open agent sessions stay with this chat (#1582).
+                      const kept = roster.length > 0 ? ` The ${roster.map((r) => AGENT_NAMES[r.agent]).join(" and ")} session${roster.length > 1 ? "s stay" : " stays"} on this Mac.` : "";
+                      if (confirm(`Unlink from #${linked.title}? Both keep their history. New messages won't cross over. This thread can't be linked again.${kept}`)) onUnlinkThread();
                     }}>Unlink</button>
                 ) : null}
               </div>

@@ -185,6 +185,17 @@ describe("ChatWindow bound chat", () => {
     expect((bean.chat!.mock.calls[0]![0] as { delta?: Array<{ content: string }> }).delta?.map((t) => t.content).join("\n") ?? "").not.toMatch(/plan my week|Sure/);
   });
 
+  it("#1582: a reopened linked chat takes back its host-held agent session — the banner shows it, and a live event reaches it", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 2, projectPath: "/proj" }] }));
+    await open();
+    const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
+    expect(bean.liveBoundAttach).toHaveBeenCalledWith(mountId);
+    expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
+    await act(async () => { listeners.onLiveEvent!({ sessionId: "s9", agent: "claude", mountId, seq: 9, type: "turn", result: "done while you were away" }); });
+    await flush();
+    expect(shownChat().textContent).toContain("done while you were away");
+  });
+
   it("#1581: deliveryLabel", () => {
     expect(deliveryLabel({ state: "offline", waiting: 3 })).toBe("Discord offline · 3 waiting to post");
     expect(deliveryLabel({ state: "offline", waiting: 0 })).toBe("Discord offline");

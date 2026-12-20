@@ -469,6 +469,19 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   (`LiveReceipt`, kept on `LiveState`). The ended/failed row, and End/switch/close's row, carry it as
   a `status` receipt → Continue live; End's row is `exiting` (button disabled) until that session's
   `ended` event. `LiveEvent.sessionId` stays Bean's own id.
+- **Binding-owned sessions (#1582)**: a linked chat's (`conversation_bindings`) sessions outlive its window. No
+  separate owner type: `LiveOwner` stays the *holder* mount. Whether a session is bound is decided when its chat
+  lets go of it (`stopMount` / `stopClient` → `letGo`, reading `boundOf(mountId)` = the mount's active, same-owner
+  binding — so a chat linked mid-session is promoted in place and an unlinked one simply keeps its sessions):
+  bound → **detached** (`mountId: ""`, `bound` = desktopId + generation; events still go to task status but are
+  pushed nowhere; no chat can drive it); else stopped. `chat-sessions` release calls `stopMount` **before**
+  `threads.release` (the binding is read through the thread pin). `liveBoundAttach(mountId)` (new op, advertised
+  in `ops`) re-points matching detached sessions to the returning mount (not over a CLI or project it already
+  has open) and answers its open sessions; the renderer calls it after a bound restore and on `reattached`.
+  `sweepBound()` stops detached sessions whose binding is no longer active — host calls it on `/new`
+  (`onBindingEnded`), sidebar delete and the list's retention prune. Cap, idle timeout, before-quit kill and the
+  boot sweep are unchanged. Renderer: a linked chat's sessions aren't close/evict work (`heldLives`) and
+  Stop & close skips `endAll`. Output while detached isn't replayed (story 10 writes it to the log).
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

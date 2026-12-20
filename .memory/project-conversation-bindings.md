@@ -26,7 +26,7 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   without it the Discord side of the context is gone). It rides `chatUnbind`, `chatBoundSince`'s
   `unbound` object (an answer that only says `unbound: true` → the renderer pulls once more under the old
   generation to claim) and `chatThreadGet`'s `unbound` for a chat closed at the time. Live sessions
-  aren't touched on unlink (story 9).
+  aren't touched on unlink: a chat holding them keeps them (#1582, see project-live-sessions.md).
 - **Scope:** `chatops_conversations.scope_id` = a Discord thread's parent channel (`scopeOf`), the
   recall/permission scope. Every Discord catalog upsert passes it; an upsert without one keeps the
   stored value (`coalesce`). DMs store none.

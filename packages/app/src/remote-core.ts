@@ -450,7 +450,7 @@ const SHELL_OPS: ReadonlySet<string> = new Set(Object.keys(REMOTE_OPS));
 const CHAT_WINDOW_OPS = new Set([
   "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince", "chatBoundSince", "chatUnbind", "chatReconnect",
   "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
-  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl",
+  "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "liveBoundAttach", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
   // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",

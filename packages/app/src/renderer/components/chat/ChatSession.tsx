@@ -793,6 +793,8 @@ export function ChatSession({
     setLivesState(livesRef.current);
   };
   const openLives = (): LiveState[] => Object.values(livesRef.current);
+  // The sessions a close or eviction would end: none in a linked chat — they run on, on the host (#1582).
+  const heldLives = (): LiveState[] => (bindingRef.current ? [] : openLives());
   // Catch-up (#1452): per agent, one batch per send (the start's handoff too) of the chat items it
   // carried, oldest first. `consumed` events mark the ones the agent picked up; a successful `turn`
   // commits only those to its cursor, a failed or interrupted one drops them (they go again), and
@@ -1137,6 +1139,7 @@ export function ChatSession({
       if (binding) {
         bindingRef.current = { generation: binding.generation, dedupe: binding.generation };
         setLinked(linkedOf(binding));
+        attachBound();
       }
       setReconnectable(t.reconnectable === true);
       if (t.home?.log || binding) {
@@ -2386,6 +2389,24 @@ export function ChatSession({
     setItems((prev) => prev.map((it) => (it.id === id && it.kind === "offer" && it.state === "pending" ? { ...it, state: "dismissed" as const } : it)));
   };
 
+  // A linked chat's agent sessions outlive its window (#1582): this mount takes back the ones still open
+  // on the host, so their pill shows again (what they said while no window held them isn't replayed).
+  const attachBound = (): void => {
+    if (!bindingRef.current || caps.support("liveBoundAttach") === "no") return;
+    window.bean.liveBoundAttach(mountId).then((r) => {
+      if (goneRef.current) return;
+      for (const x of r?.sessions ?? []) {
+        knownSessionsRef.current.add(x.sessionId);
+        const cur = livesRef.current[x.cli];
+        if (cur?.sessionId === x.sessionId) { setLive(x.cli, { ...cur, busy: x.busy, turns: x.turns }); continue; }
+        if (cur) continue; // this chat opened its own meanwhile
+        const path = x.scratch ? "" : x.projectPath;
+        setLive(x.cli, { key: newId(), agent: x.cli, projectPath: path, sessionId: x.sessionId, turns: x.turns, busy: x.busy, queued: [], rows: [], ...(x.receipt ? { receipt: x.receipt } : {}) });
+        establishProject(path);
+      }
+    }, () => {});
+  };
+
   const onLiveEvent = (e: LiveEvent): void => {
     const agent = e.agent;
     const l = livesRef.current[agent];
@@ -3090,7 +3111,7 @@ export function ChatSession({
   // thread has a sidebar row: a new chat's switch saves first, and a failed save keeps it shown.
   const hasWork = (): boolean => (!unsavableRef.current && (threadRef.current !== undefined || holdsSlot()) && hasDraft())
     || (!unsavableRef.current && rowRef.current && hasPendingCard(itemsRef.current))
-    || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || openLives().length > 0
+    || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || heldLives().length > 0
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
     || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined;
@@ -3099,7 +3120,7 @@ export function ChatSession({
     return {
       delegates: Math.max(pendingDelegateStartsRef.current.size,
         itemsRef.current.filter((it) => it.kind === "delegate" && (it.state === "starting" || it.state === "running")).length),
-      ...(openLives().length > 0 ? { live: openLives().map((l) => l.agent) } : {}),
+      ...(heldLives().length > 0 ? { live: heldLives().map((l) => l.agent) } : {}),
       ...(terminal.length > 0 ? { terminal } : {}),
       ...(typedQueueRef.current.length > 0 ? { queued: typedQueueRef.current.length } : {}),
       ...(activePlan(itemsRef.current) ? { plan: true as const } : {}),
@@ -3266,8 +3287,8 @@ export function ChatSession({
     const p = activePlan(itemsRef.current);
     if (p?.planId) await controlPlan(p.id, "stop");
     // The session dies with its chat anyway (main's stopMount/stopOwner); stopping now is just
-    // sooner, and leaves its Continue live row in the transcript.
-    endAll();
+    // sooner, and leaves its Continue live row in the transcript. A linked chat's runs on (#1582).
+    if (!bindingRef.current) endAll();
     // Likewise every tab's shell (release stops them): resolves once they and their jobs are gone.
     if (shellRef.current > 0) await window.bean.terminalStop(mountId).catch(() => undefined);
   };
@@ -3309,7 +3330,7 @@ export function ChatSession({
           if (goneRef.current || bindingRef.current !== binding) return;
           if (!("missing" in got) && got.binding?.generation === binding.generation && got.binding.delivery.state === "owner-changed") freeze(binding.generation, linkedOf(got.binding));
           else if ("missing" in got || got.binding?.generation !== binding.generation) unbind("missing" in got ? true : got.unbound);
-          else pullMain();
+          else { pullMain(); attachBound(); }
         }, () => {});
         return;
       }
