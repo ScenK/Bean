@@ -76,7 +76,9 @@ Bean has two chat adapters over one shared brain:
   `🖥 (desk): <text>` echo via `fx.post` (not history; failure = `post-failed`, no turn), then acks
   ok and runs `onMessage` — or steers a running live session (`queue-full` when refused). The ack
   means "accepted", not "answered": the app times out at 15s and never resends (a lost ack may
-  have run the turn). A bot exit fails pending requests. Teams (#529) has no turn context
+  have run the turn). A bot exit fails pending requests. Bound routing (#1585, Discord only): the host sends
+  `bound-live` and answers `bound-steer`/`bound-stop` (ids, a log seq, staged image paths — still no text) with
+  `bound-ack`; a linked thread's owner lines steer the host-held session, never a Bean turn (project-live-sessions.md). Teams (#529) has no turn context
   for a desk turn: every effect goes proactive on the stored `teams-conversations.json` ref
   (`proactive.ts`'s `refFor` — bare channel id finds the ref, the full `;messageid=` id is the
   send target, same as the outbox); a conversation with no stored ref fails the echo → `post-failed`.

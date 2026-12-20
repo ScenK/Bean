@@ -2528,6 +2528,7 @@ export function ChatSession({
     if (neverOpened) row(`${e.error ?? `${name} couldn't reopen that session.`} ${freshStart(agent)}`, "error");
     else if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}.`, "error");
     else if (e.reason === "ended") row(`${name} session ended (idle for 30 min, or it exited). @${agent} ${cur.receipt ? "picks it up again" : "starts a fresh one with this chat"}.`, "info");
+    else if (e.by === "discord") row(`${name} session — Stopped from Discord.`, "info"); // #1585: `stop` in the linked thread
   };
 
   // Only a `target: chat` run confirms; ProposalCard keeps any other (restored) one inert.

@@ -9,7 +9,7 @@ import {
 } from "@bean/core";
 import {
   ASK_LIMIT, HANDOVER_FREEZE, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta,
-  type HandoffItem, type LiveBinding, type LiveEvent,
+  type HandoffItem, type LiveBinding, type LiveEvent, type ThreadAgentState,
 } from "../src/live-tasks.js";
 import type { TaskJob } from "../src/task-status.js";
 
@@ -46,6 +46,7 @@ function harness(opts: {
   const queued: string[][] = [];
   const frames: Array<((t: string) => string) | undefined> = [];
   const logged: Array<{ b: LiveBinding; key: string; content: string }> = [];
+  const agents: Array<{ b: LiveBinding; a: ThreadAgentState }> = [];
   let stops = 0;
   let interrupts = 0;
   let n = 0;
@@ -64,6 +65,7 @@ function harness(opts: {
     ...(opts.bound ? { boundOf: (k: string) => opts.bound!.get(k) } : {}),
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
     logBound: (b, key, content) => { logged.push({ b, key, content }); },
+    onThreadAgent: (b, a) => { agents.push({ b, a }); },
     send: (e) => { events.push({ e }); },
     newId: () => `s${++n}`,
     engine: ({ frameTurn, ...req }, c) => {
@@ -88,7 +90,7 @@ function harness(opts: {
     },
   });
   const dispatch = (i = 0): void => { const t = queued[i]!.splice(0).join("\n\n"); sent.push(frames[i]?.(t) ?? t); };
-  return { live, dir, events, reqs, cbs, raw, sent, dispatch, logged, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
+  return { live, dir, events, reqs, cbs, raw, sent, dispatch, logged, agents, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
 }
 
 describe("createLiveTasks", () => {
@@ -1142,5 +1144,61 @@ describe("binding-owned sessions (#1582)", () => {
     expect(h.live.selectBound(A, "s2", "g1")).toEqual({ error: "That agent session isn't in this chat." });
     expect(h.live.selectBound(A, "nope", "g1")).toEqual({ error: "That agent session isn't in this chat." });
     expect(h.live.selectBound(A2, "s1", "g1")).toEqual({ error: "That agent session isn't in this chat." }); // held by A, not A2
+  });
+});
+
+describe("Discord steers a linked chat's thread agent (#1585)", () => {
+  const LINK: LiveBinding = { desktopId: "chat-1", generation: "g1" };
+  const linked = (o: { queue?: boolean } = {}) => harness({ bound: new Map([["m1", LINK]]), active: new Set(["chat-1/g1"]), ...o });
+
+  it("publishes the thread agent's changes — started, idle, running, ended — and again on a bot's ready", async () => {
+    const h = linked();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    expect(h.agents.map(({ a }) => a.state)).toEqual(["running"]);
+    h.cbs[0]!.onOutput("working…"); // streamed lines change nothing
+    h.cbs[0]!.onConsumed?.(1);
+    h.cbs[0]!.onTurnComplete({ result: "done" });
+    expect(h.agents.map(({ a }) => a.state)).toEqual(["running", "idle"]);
+    h.live.republishBound();
+    expect(h.agents.at(-1)).toEqual({ b: LINK, a: { sessionId: "s1", cli: "claude", state: "idle" } });
+    h.live.stop(A, "s1");
+    h.cbs[0]!.onExit();
+    expect(h.agents.at(-1)!.a).toEqual({ sessionId: "s1", cli: "claude", state: "ended" });
+  });
+
+  it("a steer goes to the thread agent with its images numbered; stale or ended targets are refused", async () => {
+    const h = linked();
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
+    expect(h.live.boundSend(LINK, "s1", "look", ["/tmp/x/a.png"])).toEqual({ ok: true });
+    expect(h.raw.at(-1)).toBe("look\n[Image #1]: /tmp/x/a.png");
+    expect(h.live.boundSend(LINK, "s1", "", ["/tmp/x/b.png"])).toEqual({ ok: true });
+    expect(h.raw.at(-1)).toBe("[Image #2]: /tmp/x/b.png");
+    expect(h.live.boundMount(LINK, "s1")).toEqual({ mountId: "m1" });
+    expect(h.live.boundSend({ ...LINK, generation: "g0" }, "s1", "x")).toEqual({ refused: "stale-generation" });
+    expect(h.live.boundSend(LINK, "s9", "x")).toEqual({ refused: "no-session" });
+    expect(h.live.boundStop(LINK, "s1")).toEqual({ mountId: "m1" });
+    expect(h.live.boundSend(LINK, "s1", "x")).toEqual({ refused: "stopping" });
+    h.cbs[0]!.onExit();
+    expect(h.events.at(-1)!.e).toMatchObject({ type: "ended", reason: "stopped", by: "discord" });
+  });
+
+  it("only the desk's own sends reach the desk as `consumed`: a Discord steer's pickup doesn't clear its pending", async () => {
+    const h = linked();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onConsumed?.(1); // the opening ask
+    h.live.boundSend(LINK, "s1", "from the phone");
+    h.live.send(A, "s1", "from the desk");
+    h.cbs[0]!.onConsumed?.(1); // the phone's
+    h.cbs[0]!.onConsumed?.(1); // the desk's
+    expect(h.events.filter(({ e }) => e.type === "consumed").map(({ e }) => (e as { count: number }).count)).toEqual([1, 1]);
+    // Counted like a desk send: busy until both are read and answered.
+    expect(h.live.sessionOf(A, "claude")?.busy).toBe(true);
+  });
+
+  it("an unlinked chat's sessions are never Discord's to steer", async () => {
+    const h = harness();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    expect(h.live.boundSend(LINK, "s1", "x")).toEqual({ refused: "stale-generation" });
+    expect(h.agents).toEqual([]);
   });
 });

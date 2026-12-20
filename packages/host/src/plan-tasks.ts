@@ -590,11 +590,20 @@ export function createPlanTasks(deps: PlanTasksDeps) {
 
     /** The user acted in the chat (typed to Bean, ran a skill, sent to / started / ended an agent): a
      * running plan pauses — its in-flight decision is dropped, a running command finishes on its own. */
-    steer(k: string): void {
+    steer(k: string, reason = "Paused — you took over in the chat."): void {
       cancelAdmission(k);
       const e = entries.get(k);
       if (!e || cancelFinale(e, "user", "The note wasn't written — you took over in the chat.")) return;
-      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — you took over in the chat.");
+      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", reason);
+    },
+
+    /** The chat's agent was stopped from elsewhere (`stop` in its linked Discord thread, #1585): a running
+     * plan ends — its dispatched turn interrupted, a running command killed — and a pending note isn't written. */
+    end(k: string, reason: string): void {
+      cancelAdmission(k);
+      const e = entries.get(k);
+      if (!e || cancelFinale(e, "user", `${reason} The note wasn't written.`)) return;
+      if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "cancel", "user", reason);
     },
 
     /** The remote shell holding the chat dropped or was displaced: no new dispatch until the user resumes. */

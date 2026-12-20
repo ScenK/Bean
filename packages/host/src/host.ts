@@ -16,7 +16,7 @@ import {
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, getBinding, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
+  saveModelMemory, getBinding, bindingFor, turnAt, type BoundLive, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
@@ -36,6 +36,7 @@ import {
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
 import { createLiveTasks } from "./live-tasks.js";
+import { answerBoundRequest } from "./bound-steer.js";
 import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
 import { buildDeskContinueHandler, buildDeskLinkHandlers } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
@@ -266,6 +267,8 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
   });
 
+  // The Discord bot's `bound-live` sink (#1585), set once the bots start (below).
+  let boundLive: ((m: BoundLive) => void) | undefined;
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
@@ -292,6 +295,11 @@ export async function createHost(deps: HostDeps) {
       return now !== undefined && !now.ended && now.generation === b.generation;
     },
     logBound: (b, key, content) => threads.appendLive(b.desktopId, b.generation, key, content),
+    // Discord hears who its linked thread steers (#1585) — only under the generation it was linked with.
+    onThreadAgent: (b, a) => {
+      const row = getBinding(db, b.desktopId);
+      if (row && row.generation === b.generation) boundLive?.({ type: "bound-live", conversationId: row.conversationId, generation: b.generation, ...a });
+    },
   });
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
   let plans: PlanTasks | undefined;
@@ -921,9 +929,22 @@ export async function createHost(deps: HostDeps) {
       const k = threads.holderOf(e.desktopId);
       if (k !== undefined) push(k, "main", k);
     },
+    // Discord steers and stops a linked chat's host-held session (#1585): ids in, the text read from the log here.
+    onBoundReady: () => liveTasks.republishBound(),
+    onBoundRequest: (req) => answerBoundRequest(req, {
+      binding: (conversationId) => {
+        const b = bindingFor(db, "discord", conversationId);
+        return b && { desktopId: b.desktopId, generation: b.generation };
+      },
+      turnAt: (conversationId, seq) => turnAt(db, conversationId, seq),
+      live: liveTasks,
+      pausePlan: (k, reason) => plans?.steer(k, reason),
+      endPlan: (k, reason) => plans?.end(k, reason),
+    }),
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });
+  boundLive = (m) => bots.boundLive("discord", m);
   // The owner's daily memory digest (#859): under the scheduler lease, to every bot running now.
   deps.onQuit(startMemoryDigest({
     dbFile: db, canRun: schedulerLease.held, ownerIds: () => ownerSubjectIds(db, dir), labels: sourceLabels,

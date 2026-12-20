@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { ConverseResult, RepliedMessage } from "../src/index.js";
-import { buildTeamsBot, parseResumeArg, type BotEffects, type TeamsBotDeps } from "../src/chatops/bot.js";
+import { buildTeamsBot, HOSTED_ENDED, parseResumeArg, type BotEffects, type TeamsBotDeps } from "../src/chatops/bot.js";
 import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
@@ -18,7 +18,7 @@ import { ConversationCatalog, chatopsConversationTurns, listChatopsConversations
 import { recordBeanMessage } from "../src/chatops/bean-messages.js";
 import type { ReactionEvent } from "../src/chatops/reactions.js";
 import { openDb } from "../src/db.js";
-import { MAX_DESK_TEXT } from "../src/chatops/desk.js";
+import { MAX_DESK_TEXT, type BoundAnswer, type BoundSteerBody } from "../src/chatops/desk.js";
 import { speakerLine } from "../src/converse.js";
 import { mapSyncedTranscript } from "../src/chatops/transcript.js";
 import { CARD_LEAD } from "../src/card-record.js";
@@ -7179,5 +7179,87 @@ describe("desk continue link (#1579)", () => {
     await buildTeamsBot(d2).onDeskContinueLink(c.req as never, async () => { throw new Error("Missing Permissions"); }, (r) => fail.push(r));
     expect(fail).toEqual([{ refused: "thread-failed" }]);
     expect(getBinding(c.file, "d-1")).toBeUndefined();
+  });
+});
+
+// ---- A linked thread's host-held session (#1585) ----
+
+describe("hosted thread agent (#1585)", () => {
+  function hosted(answer: BoundAnswer = { ok: true }) {
+    let modelCalls = 0;
+    const made = makeDeps({ chat: async () => { modelCalls++; return { content: "bean answer", toolCalls: [] }; } });
+    made.deps.catalog = new ConversationCatalog(dbFile(made.runsBeanDir), "discord");
+    made.deps.catalog.upsert({ conversationId: "th1", place: { kind: "thread", title: "Fix" }, ownerId: "u1" });
+    const steers: BoundSteerBody[] = [];
+    const stops: unknown[] = [];
+    made.deps.hostBound = {
+      steer: async (b) => { steers.push(b); return answer; },
+      stop: async (b) => { stops.push(b); return answer; },
+    };
+    const bot = buildTeamsBot(made.deps);
+    bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "running", cli: "claude" });
+    const say = { conversationId: "th1", fromId: "u1", fromName: "Scen", direct: false, scopeId: "ch1" };
+    return { ...made, bot, steers, stops, say, models: () => modelCalls };
+  }
+
+  test("an owner line becomes one bound-steer naming its one log row — no text crosses, no Bean turn", async () => {
+    const h = hosted();
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, text: "also cover the edge case" }, e);
+    const rows = h.deps.conversations.history("th1");
+    expect(rows).toEqual([{ role: "user", content: speakerLine("Scen", "also cover the edge case") }]);
+    expect(h.steers).toEqual([{ conversationId: "th1", generation: "g1", sessionId: "s1", seq: 1 }]);
+    expect(JSON.stringify(h.steers)).not.toContain("edge case");
+    expect(e.posted).toEqual([]);
+    expect(h.models()).toBe(0);
+  });
+
+  test("a non-owner line isn't forwarded, logged or answered", async () => {
+    const h = hosted();
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, fromId: "mia", fromName: "Mia", text: "do this instead" }, e);
+    expect(h.steers).toEqual([]);
+    expect(h.deps.conversations.history("th1")).toEqual([]);
+    expect(e.posted).toEqual([]);
+    expect(h.models()).toBe(0);
+  });
+
+  test("a refusal posts fixed copy, keeps the line in the log and runs no Bean turn; the next line is Bean's", async () => {
+    const h = hosted({ refused: "no-session" });
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, text: "and then?" }, e);
+    expect(e.posted).toEqual([HOSTED_ENDED]);
+    expect(h.deps.conversations.history("th1")).toHaveLength(1);
+    expect(h.models()).toBe(0);
+    await h.bot.onMessage({ ...h.say, text: "ok, Bean then" }, fx());
+    expect(h.steers).toHaveLength(1);
+    expect(h.models()).toBeGreaterThan(0);
+  });
+
+  test("right after the session ended, the owner's next line hears so once — not a Bean answer", async () => {
+    const h = hosted();
+    h.bot.onBoundLive({ type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "ended", cli: "claude" });
+    await h.bot.onMessage({ ...h.say, fromId: "mia", fromName: "Mia", text: "hey bean" }, fx()); // someone else's turn
+    const before = h.models();
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, text: "one more thing" }, e);
+    expect(e.posted).toEqual([HOSTED_ENDED]);
+    expect(h.steers).toEqual([]);
+    expect(h.models()).toBe(before);
+  });
+
+  test("`stop` is a bound-stop (owner only); co-driver controls are refused", async () => {
+    const h = hosted();
+    const e = fx();
+    await h.bot.onMessage({ ...h.say, fromId: "mia", fromName: "Mia", text: "stop" }, e);
+    expect(h.stops).toEqual([]);
+    await h.bot.onMessage({ ...h.say, text: "stop" }, e);
+    expect(h.stops).toEqual([{ conversationId: "th1", generation: "g1", sessionId: "s1" }]);
+    expect(e.posted).toEqual(["Stopped Claude Code on the Mac."]);
+    const d = fx();
+    await h.bot.onMessage({ ...h.say, text: "+driver @mia", mentionedIds: ["mia"] }, d);
+    expect(d.posted[0]).toMatch(/Co-drivers aren't available/);
+    expect(h.steers).toEqual([]);
+    expect(h.models()).toBe(0);
   });
 });

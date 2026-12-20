@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -131,4 +131,60 @@ test("parseBindingEnded keeps only the three ids — never text (#1580)", () => 
     null, "binding-ended", {}, { ...ok, type: "saved" }, { ...ok, conversationId: "" }, { ...ok, desktopId: 1 },
     { ...ok, generation: undefined }, { ...ok, generation: "g".repeat(201) },
   ]) expect(parseBindingEnded(bad)).toBeUndefined();
+});
+
+// #1585: Discord steers and stops a linked chat's host-held session.
+test("parseBoundLive keeps only ids, a known state and a live CLI", () => {
+  const ok = { type: "bound-live", conversationId: "th1", generation: "g1", sessionId: "s1", state: "running", cli: "claude" };
+  expect(parseBoundLive({ ...ok, text: "secret", projectPath: "/p" })).toEqual(ok);
+  for (const bad of [null, { ...ok, type: "bound-ready" }, { ...ok, state: "busy" }, { ...ok, cli: "gpt" }, { ...ok, sessionId: "" }, { ...ok, generation: 1 }]) {
+    expect(parseBoundLive(bad)).toBeUndefined();
+  }
+});
+
+test("bot → host bound messages carry no text: each parser rebuilds only its own fields", () => {
+  const steer = { type: "bound-steer", requestId: "r1", conversationId: "th1", generation: "g1", sessionId: "s1", seq: 3 };
+  expect(parseBoundSteer({ ...steer, text: "secret", content: "x", fromName: "Scen" })).toEqual(steer);
+  expect(parseBoundSteer({ ...steer, images: ["/tmp/a.png"] })).toEqual({ ...steer, images: ["/tmp/a.png"] });
+  expect(parseBoundStop({ ...steer, type: "bound-stop", text: "stop it" })).toEqual({ type: "bound-stop", requestId: "r1", conversationId: "th1", generation: "g1", sessionId: "s1" });
+  expect(parseBoundReady({ type: "bound-ready", text: "x" })).toEqual({ type: "bound-ready" });
+  for (const bad of [
+    { ...steer, seq: 0 }, { ...steer, seq: 1.5 }, { ...steer, seq: "3" }, { ...steer, requestId: "" }, { ...steer, generation: undefined },
+    { ...steer, images: [] }, { ...steer, images: ["rel/a.png"] }, { ...steer, images: "/tmp/a.png" }, { ...steer, images: [3] },
+    { ...steer, images: Array.from({ length: MAX_BOUND_IMAGES + 1 }, (_, i) => `/tmp/${i}.png`) },
+  ]) expect(parseBoundSteer(bad)).toBeUndefined();
+  expect(parseBoundStop({ type: "bound-stop", requestId: "r1", conversationId: "th1", generation: "g1" })).toBeUndefined();
+  // Nothing a bot sends the host has a field that could hold the owner's words.
+  for (const m of [parseBoundSteer({ ...steer, images: ["/tmp/a.png"] }), parseBoundStop({ ...steer, type: "bound-stop" }), parseBoundReady({ type: "bound-ready" })]) {
+    expect(Object.keys(m ?? {}).filter((k) => !["type", "requestId", "conversationId", "generation", "sessionId", "seq", "images"].includes(k))).toEqual([]);
+  }
+});
+
+test("parseBoundAck accepts ok or a known refusal only", () => {
+  expect(parseBoundAck({ type: "bound-ack", requestId: "r1", ok: true, detail: "x" })).toEqual({ type: "bound-ack", requestId: "r1", ok: true });
+  expect(parseBoundAck({ type: "bound-ack", requestId: "r1", refused: "stale-generation" })).toEqual({ type: "bound-ack", requestId: "r1", refused: "stale-generation" });
+  for (const bad of [{ type: "bound-ack", requestId: "r1" }, { type: "bound-ack", requestId: "r1", refused: "unreachable" }, { type: "bound-ack", requestId: "r1", ok: true, refused: "no-session" }]) {
+    expect(parseBoundAck(bad)).toBeUndefined();
+  }
+});
+
+test("parentBoundClient: an ack settles its own request once; a duplicate or stray ack is ignored", async () => {
+  const sent: { requestId: string }[] = [];
+  let deliver: (raw: unknown) => void = () => {};
+  let n = 0;
+  const client = parentBoundClient({
+    connected: () => true, send: (m, cb) => { sent.push(m); cb(null); },
+    onMessage: (cb) => { deliver = cb; }, onDisconnect: () => {},
+  }, 1000, () => `r${++n}`);
+  const first = client.steer({ conversationId: "th1", generation: "g1", sessionId: "s1", seq: 1 });
+  const second = client.stop({ conversationId: "th1", generation: "g1", sessionId: "s1" });
+  deliver({ type: "bound-ack", requestId: "r1", refused: "queue-full" });
+  deliver({ type: "bound-ack", requestId: "r1", ok: true }); // duplicate: ignored
+  deliver({ type: "bound-ack", requestId: "r9", ok: true }); // never asked: ignored
+  deliver({ type: "bound-ack", requestId: "r2", ok: true });
+  expect(await first).toEqual({ refused: "queue-full" });
+  expect(await second).toEqual({ ok: true });
+  expect(sent.map((m) => m.requestId)).toEqual(["r1", "r2"]);
+  const offline = parentBoundClient({ connected: () => false, send: () => {}, onMessage: () => {}, onDisconnect: () => {} });
+  expect(await offline.stop({ conversationId: "th1", generation: "g1", sessionId: "s1" })).toEqual({ refused: "unreachable" });
 });

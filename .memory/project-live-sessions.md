@@ -500,8 +500,26 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   chat's oldest open one — in memory, derived on read; `liveBoundAttach` answers `{ sessions, threadAgent }` and the
   renderer re-asks on every `started`/`ended` in a linked chat, after each accepted Continue live (its `started` beat the
   reply and was dropped) and after a link (steering the focused session). Discord
-  doesn't route to it yet (story 12). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
+  steers it since #1585 (below). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
   A reopened linked chat groups its first pulls' rows under "While you were away · N" (`awayBatch`).
+- **Discord steers/stops the host-held thread agent (#1585)**: live-tasks publishes each linked chat's thread
+  agent through `onThreadAgent` on every change (start, running↔idle, a new pick, attach, unlink sweep, end —
+  diffed, never per output line); the host maps it to `bound-live {conversationId, generation, sessionId,
+  state, cli}` (only while the binding's generation matches) and resends all on the bot's `bound-ready`
+  (`republishBound`). The bot keeps `hostLive`; in a thread with no bot-held session, an owner line (catalog
+  `owner_id`, no co-drivers — `+driver`/`drivers` refused) is appended with `appendReturningSeq`, images staged
+  under core `liveImagesDirFor(conv)`, and sent as id-only `bound-steer {seq, images?}`; `stop` → `bound-stop`.
+  Host (`bound-steer.ts`): active binding + generation, the row must be a Discord-written user row (speaker line
+  and `[image attached]` stripped), images must realpath into that conversation's staging dir (others dropped),
+  the target must be the current thread agent (`boundMount`), then the chat's running plan pauses ("Plan paused
+  — you sent a message from Discord.") before `boundSend`. Stop ends a running plan ("Stopped from Discord.")
+  and the `ended` event carries `by: "discord"` (desk row "… Stopped from Discord."). Each session keeps an
+  `origins` FIFO: `consumed` reaches the desk only for desk sends, so a phone steer can't clear "Not read yet";
+  claude's `unread` counts it like a desk send. Refusals (`no-session`/`stopping`/`queue-full`/`stale-generation`,
+  plus bot-local `unreachable`) post fixed copy and **never** run a Bean turn; the line stays in the log. An
+  `ended` bound-live is kept once: the owner's next non-command line gets "The session just ended — say
+  `continue`…" (`HOSTED_ENDED`), after that the thread is Bean's. Duplicate request ids: the host drops a
+  repeated `bound-steer`/`bound-stop` id (500 per bot process), the bot ignores a repeated ack.
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

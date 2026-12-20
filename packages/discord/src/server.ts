@@ -3,7 +3,7 @@ import {
   projectsFile, dbFile, loadProjects, pickerSkills, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
-  parentDeskAck, parentSavedSink, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, type DeskAckResult,
+  parentDeskAck, parentSavedSink, parentBoundClient, parentBoundReady, parseBoundLive, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, type DeskAckResult,
   type BotEffects, type NotifyOptions, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
   LiveSessionRegistry, findDelegateRun, recordDelegateSession, availableModels, MAX_INSTRUCTION_CHARS,
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
@@ -93,6 +93,8 @@ const bot = buildTeamsBot({
   proposals,
   conversations,
   liveSessions,
+  // A linked thread's host-held session (#1585): steered and stopped over the app's IPC slot.
+  hostBound: parentBoundClient(),
   liveSessionProposals,
   // Always on for Discord (no `liveSessions` opt-in) when a live-capable CLI (claude, codex, opencode or agy)
   // is both detected and not in config's disabledClis list.
@@ -796,6 +798,12 @@ client.on("error", (err) => console.error("client error:", err));
 // A desk-continue (Continue in Discord, #695) opens a thread under the picked channel — never the
 // channel itself — and core catalogs it and carries the desktop chat over.
 process.on("message", (raw) => {
+  // The host's thread agent for a linked thread (#1585): owner lines there steer it on the host.
+  const boundLive = parseBoundLive(raw);
+  if (boundLive) {
+    bot.onBoundLive(boundLive);
+    return;
+  }
   // Continue from a plain chat (#1579): open a thread (or verify the one an earlier try opened) and link it.
   const link = parseDeskContinueLink(raw);
   if (link) {
@@ -858,6 +866,8 @@ process.on("SIGTERM", () => {
 
 client.once("clientReady", async () => {
   console.log(`@bean/discord logged in as ${client.user?.tag} (clis: ${clis().join(", ") || "none"})`);
+  // Routing linked threads now: the host answers with every thread agent it holds (#1585).
+  parentBoundReady();
   for (const guild of client.guilds.cache.values()) syncGuild(guild);
   // Every core keyword command, from the shared catalog; live-session too (core answers
   // "disabled" when no live-capable CLI is around).

@@ -1,6 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import type { ChatopsActivitySink } from "./activity.js";
 import { converse, speakerLine, type ChatTurn, type ConverseDeps, type ConverseResult, type RoutineAuthoring, type ImageAttachment, type ProposedDelegate, type ProposedLiveSession, type ProposedSend } from "../converse.js";
 import { makeGenerateImageTool, type ImageGenDeps } from "../image-gen.js";
@@ -45,6 +44,8 @@ import type { TurnCap } from "./turn-cap.js";
 import { BAD_SESSION_ID, isLiveSessionId, isValidSessionId, resumeCommand, type DelegateRunRow, type ResumableRun } from "../delegate-runs.js";
 import { LIVE_CLIS, isLiveCli, type LiveCli } from "../live-session.js";
 import { TURN_QUEUE_FULL } from "../turn-live-session.js";
+import { LIVE_AGENT_NAMES } from "../handoff.js";
+import { CHATOPS_COMMANDS } from "./commands.js";
 import { lastSaidLine, skillBrowserChange, type CardBuilders, type NoContinueReason, type NoteResultCardInput } from "./cards-api.js";
 import { formatAmbientBlock, formatCarriedBlock, formatRepliedBlock, REPLIED_UNAVAILABLE, type AmbientMessage, type RepliedMessage } from "./ambient.js";
 import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
@@ -53,7 +54,7 @@ import type { ChatopsSurface, ConversationCatalog, ConversationPlace } from "./c
 import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
 import { bindingFor, getBinding, insertBinding } from "../conversation-bindings.js";
 import { openDb } from "../db.js";
-import { MAX_DESK_TEXT, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
+import { MAX_DESK_TEXT, liveImagesDirFor, type BoundLive, type BoundAnswer, type HostBoundClient, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
 import { deskExcerpt, quoteBlock } from "./quote-block.js";
 import { boundMainLog, formatSummaryBlock, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
@@ -146,6 +147,8 @@ const notifyOf = (direct: boolean | undefined, id: string, name: string, replyTo
 const withNotify = (notify: NotifyOptions | undefined): { notify?: NotifyOptions } => (notify ? { notify } : {});
 
 const NO_RUN_RECORD = "I have no record of that run.";
+/** A linked thread's host-held session is gone (#1585): never a Bean answer to the line that hit it. */
+export const HOSTED_ENDED = "The session just ended — say `continue` to reopen it on the Mac, or keep chatting with Bean.";
 const liveBusyLine = (cli: LiveCli): string => `A ${cli} session is already running here — \`stop\` it first.`;
 
 export interface CardAction {
@@ -305,6 +308,9 @@ export interface TeamsBotDeps {
   /** Where a steer's images are staged for the agent to read by path, one subdir per
    * conversation. Default `<os.tmpdir()>/bean-live-images`; files are left for the OS purge. */
   liveImagesDir?: string;
+  /** A linked thread's host-held session (#1585): steer and stop it on the host that holds it. Absent
+   * (Teams, a standalone bot) = no thread is ever routed to a host session. */
+  hostBound?: HostBoundClient;
   liveSessionProposals: LiveSessionProposalStore;
   /** Gates the propose_live_session tool (surface support, e.g. a live-capable CLI is present). */
   liveSessionsEnabled: () => boolean;
@@ -545,6 +551,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     thread: (ownerId: string) => Promise<{ threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void>; scopeId?: string }>,
     ack: (r: DeskContinueResult) => void,
   ) => Promise<void>;
+  /** The host's `bound-live` (#1585): which host-held session a linked thread's owner lines steer. */
+  onBoundLive: (m: BoundLive) => void;
 } {
   const chimeIn = deps.chatter && makeChimeIn({
     chatter: deps.chatter, chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning,
@@ -2607,8 +2615,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     let agentText = text;
     if (images?.length) {
       const run = deps.liveSessions.generation(conv);
-      const dir = join(deps.liveImagesDir ?? join(tmpdir(), "bean-live-images"), createHash("sha256").update(conv).digest("hex").slice(0, 16));
-      const paths = await stageImages(images, dir);
+      const paths = await stageImages(images, liveImagesDirFor(conv, deps.liveImagesDir));
       // The session ended, was replaced, or the sender lost steering while staging: nothing is
       // steered; the files are left for the OS purge.
       if (deps.liveSessions.generation(conv) !== run || !stillSteers()) return true;
@@ -2621,6 +2628,73 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const saved = images?.length ? [text, "[image attached]"].filter(Boolean).join("\n") : text;
     noteLiveTurn(conv, run, { role: "user", content: saved });
     appendHistory(conv, { role: "user", content: speakerLine(fromName, saved) });
+    return true;
+  }
+
+  // Linked threads whose thread agent runs on the host (#1585), from its `bound-live`. `ended` is kept
+  // once, so the owner's next line hears the session is gone instead of becoming a Bean turn.
+  const hostLive = new Map<string, BoundLive>();
+  const boundRefusalText = (r: Exclude<BoundAnswer, { ok: true }>["refused"]): string => {
+    switch (r) {
+      case "no-session": return HOSTED_ENDED;
+      case "stopping": return "The session is stopping — say `continue` once it has to reopen it on the Mac, or keep chatting with Bean.";
+      case "queue-full": return TURN_QUEUE_FULL;
+      case "stale-generation": return "This thread isn't steering that session any more — keep chatting with Bean.";
+      case "unreachable": return "Bean's desktop app didn't answer — nothing was sent to the session. Try again in a moment.";
+    }
+  };
+
+  // A message in a linked thread whose session runs on the host: the owner's line steers it by id (the
+  // host reads the text from the log), `stop` stops it; never a Bean turn — a refusal posts fixed copy.
+  // True = handled here.
+  async function onHostedMessage(msg: IncomingMessage, fx: BotEffects, h: BoundLive, host: HostBoundClient): Promise<boolean> {
+    const conv = msg.conversationId;
+    const ownerId = deps.catalog?.get(conv)?.ownerId;
+    const owner = ownerId !== undefined && msg.fromId === ownerId;
+    const trimmed = msg.text.trim();
+    const cmd = commandWord(trimmed);
+    if (h.state === "ended") {
+      // The owner's next line (not a command) hears it ended; anything after that is Bean's again.
+      if (!owner || (!trimmed && !msg.images?.length) || CHATOPS_COMMANDS.some((c) => c.name === cmd.split(/\s+/)[0])) return false;
+      hostLive.delete(conv);
+      await fx.reply(HOSTED_ENDED);
+      return true;
+    }
+    deps.conversations.setAmbientCutoff(conv, Date.now());
+    // Restricted steering: only the owner drives a linked conversation's session — no co-drivers.
+    if (/^[+-]driver\b/i.test(trimmed) || cmd === "drivers") {
+      if (owner) await fx.reply("Co-drivers aren't available in a linked conversation — only you steer its session.");
+      return true;
+    }
+    const target = { conversationId: conv, generation: h.generation, sessionId: h.sessionId };
+    if (cmd === "stop") {
+      if (!owner) return true;
+      const r = await host.stop(target);
+      await fx.reply("refused" in r ? boundRefusalText(r.refused) : `Stopped ${LIVE_AGENT_NAMES[h.cli]} on the Mac.`);
+      if ("refused" in r && r.refused !== "queue-full" && r.refused !== "unreachable") hostLive.delete(conv);
+      return true;
+    }
+    if (cmd === "new" || (deps.away && parseAwayCommand(msg.text)) || parseExposeCommand(msg.text)) {
+      await onCommand(msg, fx);
+      return true;
+    }
+    if (/^\/?live-session\b|^\/continue$/i.test(trimmed)) {
+      if (owner) await fx.reply(liveBusyLine(h.cli));
+      return true;
+    }
+    if (!owner || (!trimmed && !msg.images?.length)) return true;
+    const images = msg.images?.length ? await stageImages(msg.images, liveImagesDirFor(conv, deps.liveImagesDir)) : [];
+    // The session changed while staging: this line isn't for the one it was meant for.
+    if (hostLive.get(conv) !== h) return true;
+    const saved = images.length ? [msg.text, "[image attached]"].filter(Boolean).join("\n") : msg.text;
+    // Said in the thread, so it's in the log whatever the host answers.
+    const seq = deps.conversations.appendReturningSeq(conv, { role: "user", content: speakerLine(msg.fromName, saved) });
+    if (seq === undefined) return true;
+    const r = await host.steer({ ...target, seq, ...(images.length ? { images } : {}) });
+    if ("refused" in r) {
+      await fx.reply(boundRefusalText(r.refused));
+      if (r.refused === "no-session" || r.refused === "stale-generation") hostLive.delete(conv);
+    }
     return true;
   }
 
@@ -2848,6 +2922,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
     },
 
+    onBoundLive(m) {
+      hostLive.set(m.conversationId, m);
+    },
+
     onAmbient(conversationId, scopeId, fx, line) {
       chimeIn?.onAmbient(conversationId, scopeId, fx);
       channelCapture?.onLine(conversationId, scopeId, line, fx);
@@ -2955,6 +3033,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           }
           return;
         }
+        const hosted = deps.hostBound && hostLive.get(msg.conversationId);
+        if (hosted && deps.hostBound && await onHostedMessage(msg, fx, hosted, deps.hostBound)) return;
         // Typed `stop` with nothing live stays a model turn, as it always was; so does a typed
         // bare `continue` where no live session was ever bound (it's an ordinary word in a chat).
         // In the owner's DM after the cutover (#998) a bare `continue` is always a Bean turn: the main

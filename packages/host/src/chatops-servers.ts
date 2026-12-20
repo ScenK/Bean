@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  parseBindingEnded, parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, type BindingEnded, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
+  parseBindingEnded, parseBoundReady, parseBoundSteer, parseBoundStop, type BoundAck, type BoundAckResult, type BoundLive, type BoundSteer, type BoundStop, parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, type BindingEnded, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
   type ChatopsActivity, type DeskAckResult, type DeskContinue, type DeskContinueBody, type DeskContinueLink, type DeskContinueLinkBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
 } from "@bean/core";
 
@@ -29,7 +29,7 @@ export interface SpawnedProcess {
   on(event: "message", cb: (msg: unknown) => void): void;
   /** IPC to the bot (desk turns, desk resumes, sprout-trigger answers). The callback reports a
    * send that never left this process. */
-  send(msg: DeskTurn | DeskResume | DeskContinue | DeskContinueLink | RoutineTriggerResult | RoutineRunningResult, cb: (err: Error | null) => void): boolean;
+  send(msg: DeskTurn | DeskResume | DeskContinue | DeskContinueLink | RoutineTriggerResult | RoutineRunningResult | BoundLive | BoundAck, cb: (err: Error | null) => void): boolean;
   kill(): void;
 }
 
@@ -71,6 +71,8 @@ const STABLE_MS = 10_000;
 /** How long a desk request waits for the bot's ack (the echo post, not the turn; a resume's bind).
  * No auto-resend: a lost ack may still have run the turn, and a resend would run it twice. */
 const DESK_ACK_TIMEOUT_MS = 15_000;
+/** Bound request ids a bot process remembers, to drop a duplicate (#1585). */
+const BOUND_SEEN_MAX = 500;
 
 export interface ChatopsServersDeps {
   repoRoot: string;
@@ -90,6 +92,10 @@ export interface ChatopsServersDeps {
   onMirrorStatus?: (s: MirrorStatus) => void;
   /** A `/new` ended a thread's desktop binding (#1580): ids only. Discord only. */
   onBindingEnded?: (e: BindingEnded) => void;
+  /** The Discord bot routes linked threads now (#1585): the host re-sends every thread agent. */
+  onBoundReady?: () => void;
+  /** The Discord bot's bound steer or stop (#1585), ids only. Absent, or throwing, answers `no-session`. */
+  onBoundRequest?: (req: BoundSteer | BoundStop) => BoundAckResult;
   /** A bot asks the app (the scheduler host) to run or check a sprout from a tapped card (#637).
    * Absent, or throwing, answers `unavailable`. */
   onRoutineTrigger?: (bot: ChatopsBot, req: RoutineTrigger) => Promise<RoutineTriggerAnswer>;
@@ -152,6 +158,8 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
     }
     attempts.set(bot, (attempts.get(bot) ?? 0) + 1);
     const spawnedAt = now();
+    // This process's bound request ids already answered (#1585), oldest first.
+    const boundSeen = new Set<string>();
     let lastErr = "";
     // Run under the host's own runtime (not a system "node") so the packaged app needs no local
     // Node install — under Electron, ELECTRON_RUN_AS_NODE makes execPath behave as `node <entry>`;
@@ -201,6 +209,23 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
         try { running = deps.onRoutineRunning?.(); } catch (err) { console.error(`bean: ${bot} running sprouts failed`, err); }
         try {
           child.send({ type: "routine-running-result", requestId: askRunning.requestId, ...(running ? { running } : {}) }, () => {});
+        } catch { /* channel closed — that bot is gone */ }
+        return;
+      }
+      if (bot === "discord" && parseBoundReady(msg)) {
+        deps.onBoundReady?.();
+        return;
+      }
+      const bound = bot === "discord" ? parseBoundSteer(msg) ?? parseBoundStop(msg) : undefined;
+      if (bound) {
+        // A repeated request id is the same line again: it never reaches the session twice.
+        if (boundSeen.has(bound.requestId)) return;
+        boundSeen.add(bound.requestId);
+        if (boundSeen.size > BOUND_SEEN_MAX) boundSeen.delete(boundSeen.values().next().value as string);
+        let r: BoundAckResult = { refused: "no-session" };
+        try { r = deps.onBoundRequest?.(bound) ?? r; } catch (err) { console.error(`bean: ${bot} bound request failed`, err); }
+        try {
+          child.send({ type: "bound-ack", requestId: bound.requestId, ...r }, () => {});
         } catch { /* channel closed — that bot is gone */ }
         return;
       }
@@ -320,6 +345,14 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
      * Same ack contract as deskContinue: ok = linked, `partial` = the thread exists but isn't linked. */
     deskContinueLink(bot: ChatopsBot, body: DeskContinueLinkBody): Promise<DeskContinueResult> {
       return deskRequest<DeskContinueResult>(bot, (requestId) => ({ type: "desk-continue-link", requestId, ...body }));
+    },
+
+    /** Tells the bot a linked thread's agent changed (#1585). Fire and forget: a bot that isn't running
+     * hears every thread agent again when it reports ready. */
+    boundLive(bot: ChatopsBot, m: BoundLive): void {
+      try {
+        procs.get(bot)?.send(m, () => {});
+      } catch { /* channel closed — that bot is gone */ }
     },
 
     stopAll(): void {

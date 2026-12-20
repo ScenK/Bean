@@ -1,4 +1,8 @@
+import { createHash, randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { isValidSessionId } from "../delegate-runs.js";
+import { isLiveCli, type LiveCli } from "../live-session.js";
 
 // Desk ingress: the desktop app sends a turn into a chatops conversation over the bot's Node IPC
 // channel (see .memory/project-teams-bot.md → "Desk ingress"). Separate from
@@ -220,3 +224,147 @@ export function parseBindingEnded(v: unknown): BindingEnded | undefined {
 
 /** Tells the app a `/new` ended a thread's desktop binding (#1580). */
 export const parentBindingEnded = (e: Omit<BindingEnded, "type">): void => toParent({ type: "binding-ended", ...e });
+
+// ── Bound live sessions (#1585): Discord steers and stops a linked chat's host-held session. ──
+// Host → bot: `bound-live` (the thread agent's state, ids only) and its answers (`bound-ack`).
+// Bot → host: `bound-ready`, `bound-steer` (a log row's seq — the host reads the text from the DB —
+// plus staged image paths) and `bound-stop`. No bot → host message carries message text.
+
+/** A host-held thread agent's state: `running` = a turn is running or owed, `ended` = it's gone. */
+export const BOUND_LIVE_STATES = ["running", "idle", "ended"] as const;
+export type BoundLiveState = (typeof BOUND_LIVE_STATES)[number];
+/** Host → bot: the session Discord steers in a linked thread changed (on every change, and for every
+ * linked thread with one when the bot reports ready). `sessionId` = Bean's own id, never the CLI's. */
+export type BoundLive = { type: "bound-live"; conversationId: string; generation: string; sessionId: string; state: BoundLiveState; cli: LiveCli };
+/** Bot → host: the bot can route linked threads now — the host answers with a `bound-live` per thread agent. */
+export type BoundReady = { type: "bound-ready" };
+type BoundTarget = { conversationId: string; generation: string; sessionId: string };
+/** Bot → host: the owner's line at `seq` in the thread's log goes to the thread agent. `images` = paths
+ * the bot staged under `liveImagesDirFor(conversationId)` — the host checks they are. */
+export type BoundSteerBody = BoundTarget & { seq: number; images?: string[] };
+export type BoundSteer = { type: "bound-steer"; requestId: string } & BoundSteerBody;
+export type BoundStop = { type: "bound-stop"; requestId: string } & BoundTarget;
+/** Why the host refused a bound steer or stop. A fixed set: the bot words each itself. */
+export const BOUND_REFUSALS = ["no-session", "stopping", "queue-full", "stale-generation"] as const;
+export type BoundRefusal = (typeof BOUND_REFUSALS)[number];
+export type BoundAckResult = { ok: true } | { refused: BoundRefusal };
+export type BoundAck = { type: "bound-ack"; requestId: string } & BoundAckResult;
+
+/** Most images one steer stages (Discord allows 10 attachments). */
+export const MAX_BOUND_IMAGES = 10;
+const MAX_PATH = 4096;
+
+/** Where a bot stages a conversation's live-session images: one directory per conversation under
+ * `root` (default `<os.tmpdir()>/bean-live-images`). The host checks a bound steer's paths against it. */
+export function liveImagesDirFor(conversationId: string, root?: string): string {
+  return join(root ?? join(tmpdir(), "bean-live-images"), createHash("sha256").update(conversationId).digest("hex").slice(0, 16));
+}
+
+const target = (o: Record<string, unknown>): o is Record<string, unknown> & BoundTarget & { requestId: string } =>
+  id(o.requestId) && id(o.conversationId) && id(o.generation) && id(o.sessionId);
+
+/** Host → bot, validated in the bot. */
+export function parseBoundLive(v: unknown): BoundLive | undefined {
+  const o = fields(v, "bound-live");
+  if (!o || !id(o.conversationId) || !id(o.generation) || !id(o.sessionId) || !isLiveCli(o.cli)) return undefined;
+  if (!(BOUND_LIVE_STATES as readonly unknown[]).includes(o.state)) return undefined;
+  return { type: "bound-live", conversationId: o.conversationId, generation: o.generation, sessionId: o.sessionId, state: o.state as BoundLiveState, cli: o.cli };
+}
+
+/** Bot → host, validated in the host. */
+export function parseBoundReady(v: unknown): BoundReady | undefined {
+  return fields(v, "bound-ready") ? { type: "bound-ready" } : undefined;
+}
+
+/** Bot → host, validated in the host. Rebuilt from known fields: no text crosses, only ids, a seq and paths. */
+export function parseBoundSteer(v: unknown): BoundSteer | undefined {
+  const o = fields(v, "bound-steer");
+  if (!o || !target(o) || !Number.isSafeInteger(o.seq) || (o.seq as number) < 1) return undefined;
+  if (o.images !== undefined) {
+    if (!Array.isArray(o.images) || o.images.length === 0 || o.images.length > MAX_BOUND_IMAGES) return undefined;
+    if (!o.images.every((p) => typeof p === "string" && isAbsolute(p) && p.length <= MAX_PATH)) return undefined;
+  }
+  return {
+    type: "bound-steer", requestId: o.requestId, conversationId: o.conversationId, generation: o.generation, sessionId: o.sessionId,
+    seq: o.seq as number, ...(o.images !== undefined ? { images: [...(o.images as string[])] } : {}),
+  };
+}
+
+/** Bot → host, validated in the host. */
+export function parseBoundStop(v: unknown): BoundStop | undefined {
+  const o = fields(v, "bound-stop");
+  return o && target(o)
+    ? { type: "bound-stop", requestId: o.requestId, conversationId: o.conversationId, generation: o.generation, sessionId: o.sessionId } : undefined;
+}
+
+/** Host → bot, validated in the bot. */
+export function parseBoundAck(v: unknown): BoundAck | undefined {
+  const o = fields(v, "bound-ack");
+  if (!o || !id(o.requestId)) return undefined;
+  if (o.ok === true && o.refused === undefined) return { type: "bound-ack", requestId: o.requestId, ok: true };
+  if (o.ok === undefined && (BOUND_REFUSALS as readonly unknown[]).includes(o.refused)) return { type: "bound-ack", requestId: o.requestId, refused: o.refused as BoundRefusal };
+  return undefined;
+}
+
+/** Tells the app the bot routes linked threads now (Discord's `clientReady`). */
+export const parentBoundReady = (): void => {
+  if (process.send && process.connected) process.send({ type: "bound-ready" } satisfies BoundReady, undefined, {}, () => {});
+};
+
+/** A bound request's answer on the bot: the host's, or `unreachable` (no app, it went away, or no answer in time). */
+export type BoundAnswer = BoundAckResult | { refused: "unreachable" };
+/** The bot's side of bound steering: one request/answer per call over its IPC slot to the app. */
+export interface HostBoundClient {
+  steer(body: BoundSteerBody): Promise<BoundAnswer>;
+  stop(body: BoundTarget): Promise<BoundAnswer>;
+}
+/** The bot's IPC slot to the app (`process` in a real bot). */
+export interface BoundPort {
+  connected(): boolean;
+  send(msg: BoundSteer | BoundStop, cb: (err: Error | null) => void): void;
+  onMessage(cb: (raw: unknown) => void): void;
+  onDisconnect(cb: () => void): void;
+}
+const processBoundPort: BoundPort = {
+  connected: () => Boolean(process.send && process.connected),
+  send: (m, cb) => { process.send?.(m, undefined, {}, cb); },
+  onMessage: (cb) => { process.on("message", cb); },
+  onDisconnect: (cb) => { process.on("disconnect", cb); },
+};
+/** How long a bound request waits for the host: a send to a CLI's stdin, never a turn. */
+export const BOUND_ACK_TIMEOUT_MS = 15_000;
+
+/** Bot side: bound steer/stop over the parent port. An ack settles only a request still waiting (a
+ * duplicate or late one is ignored); no automatic resend — a lost ack may still have been acted on. */
+export function parentBoundClient(port: BoundPort = processBoundPort, timeoutMs = BOUND_ACK_TIMEOUT_MS, newId: () => string = randomUUID): HostBoundClient {
+  const pending = new Map<string, (a: BoundAnswer) => void>();
+  port.onMessage((raw) => {
+    const a = parseBoundAck(raw);
+    if (!a) return;
+    const { type: _type, requestId, ...result } = a;
+    pending.get(requestId)?.(result);
+  });
+  port.onDisconnect(() => { for (const settle of [...pending.values()]) settle({ refused: "unreachable" }); });
+  const ask = (msg: (requestId: string) => BoundSteer | BoundStop): Promise<BoundAnswer> => {
+    if (!port.connected()) return Promise.resolve({ refused: "unreachable" });
+    const requestId = newId();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle({ refused: "unreachable" }), timeoutMs);
+      const settle = (a: BoundAnswer): void => {
+        if (!pending.delete(requestId)) return;
+        clearTimeout(timer);
+        resolve(a);
+      };
+      pending.set(requestId, settle);
+      try {
+        port.send(msg(requestId), (err) => { if (err) settle({ refused: "unreachable" }); });
+      } catch {
+        settle({ refused: "unreachable" });
+      }
+    });
+  };
+  return {
+    steer: (body) => ask((requestId) => ({ type: "bound-steer", requestId, ...body })),
+    stop: (body) => ask((requestId) => ({ type: "bound-stop", requestId, ...body })),
+  };
+}
