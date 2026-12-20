@@ -7,7 +7,7 @@ import {
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
-  deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox,
+  deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
   answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   deleteRoutine, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
@@ -617,6 +617,8 @@ export async function createHost(deps: HostDeps) {
     mainLog,
     mirror: homeMirror,
     discordOwner: () => chatopsOwnerSync(dir, "discord"),
+    // `bots` is set further down; until then (and if the read fails) a bound chat reads as reachable.
+    discordDelivery: (conversationId) => ({ offline: !bots.status().discord.running, waiting: countOutbox(outboxDir(dir), "discord", conversationId) }),
     onDrained: () => homeBubble?.refresh(),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
   });
@@ -888,6 +890,8 @@ export async function createHost(deps: HostDeps) {
     onEvent: (e) => {
       deps.bots.onEvent(e);
       attachments.event("chatops", e);
+      // The Discord bot started or stopped (#1581): every bound chat re-reads its delivery.
+      if (e.bot === "discord") for (const k of threads.boundMounts()) push(k, "main", k);
     },
     onSynced: (e) => routeSynced(e, threads, {
       sidebar: (ev) => {

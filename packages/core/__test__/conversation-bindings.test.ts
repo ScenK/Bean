@@ -6,10 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test } from "vitest";
 import { ConversationCatalog, listChatopsConversations } from "../src/chatops/catalog.js";
 import {
-  adoptBinding, bindingFor, endBinding, getBinding, insertBinding, materializeBinding, removeBinding, setCursor, unlinkBinding,
+  adoptBinding, bindingFor, endBinding, getBinding, insertBinding, materializeBinding, reconnectBinding, removeBinding, setCursor, unlinkBinding,
 } from "../src/conversation-bindings.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import { formatSummaryBlock } from "../src/chatops/compact.js";
+import { formatCarriedBlock } from "../src/chatops/ambient.js";
 import { closeDb, openDb } from "../src/db.js";
 import { deleteDesktopChat, getDesktopChat, listDesktopChats, saveDesktopChat } from "../src/desktop-chats.js";
 
@@ -250,4 +251,30 @@ test("a chat listing names the thread it's linked to, never a tombstone's (#1580
   expect(listDesktopChats(file).find((c) => c.id === B)?.linkedTo).toBeUndefined();
   unlinkBinding(file, A, b.generation);
   expect(listDesktopChats(file).find((c) => c.id === A)?.linkedTo).toBeUndefined();
+});
+
+test("reconnectBinding (#1581): only the owner's plain, unarchived thread; the cursor starts at the carried block", () => {
+  for (const over of [{ owner: "u9", live: false }, { live: true }, { kind: "dm" as const, live: false }, { live: false, archived: true }]) {
+    const file = tmpDb();
+    thread(file, over);
+    expect(reconnectBinding(file, "discord", "t1", "u1", A)).toBeUndefined();
+    expect(getBinding(file, A)).toBeUndefined();
+  }
+  const file = tmpDb();
+  thread(file, { live: false });
+  const log = new ConversationStore(file);
+  log.append("t1", { role: "user", content: "[Scen]: before" }, { surface: "discord" });
+  log.append("t1", { role: "user", content: formatCarriedBlock("user: hi", 1) });
+  log.append("t1", { role: "user", content: "[Scen]: after" }, { surface: "discord" });
+  const seq = (openDb(file).prepare("SELECT seq FROM chatops_turns WHERE conversation_id = 't1' ORDER BY seq").all() as Array<{ seq: number }>)[1]!.seq;
+  const b = reconnectBinding(file, "discord", "t1", "u1", A)!;
+  expect(b).toMatchObject({ desktopId: A, conversationId: "t1", ownerId: "u1", cursor: seq });
+  expect(getBinding(file, A)?.cursor).toBe(seq);
+  // Already bound to another chat: refused loudly, nothing replaced.
+  expect(() => reconnectBinding(file, "discord", "t1", "u1", B)).toThrow();
+  expect(getBinding(file, B)).toBeUndefined();
+  // Compaction folded the carried block away: the cursor starts at 0.
+  const bare = tmpDb();
+  thread(bare, { live: false });
+  expect(reconnectBinding(bare, "discord", "t1", "u1", A)?.cursor).toBe(0);
 });

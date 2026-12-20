@@ -3,7 +3,7 @@ import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 import { installFakeCli, makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
-import { ConversationCatalog, ConversationStore, dbFile, getDesktopChat, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, groupDesktopChats, listDesktopChats, saveDesktopChat, speakerLine, starDesktopChat } from "@bean/core";
+import { ConversationCatalog, ConversationStore, dbFile, formatCarriedBlock, getDesktopChat, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, groupDesktopChats, listDesktopChats, saveDesktopChat, speakerLine, starDesktopChat } from "@bean/core";
 import { join } from "node:path";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -654,34 +654,54 @@ test("continue in Discord: the button is disabled while no Discord bot runs", as
   }
 });
 
-// #697: a continued chat restores read-only with Open thread, which shows the thread's synced view —
-// and a synced chat has no Continue in Discord button.
-test("continue in Discord: a continued chat is read-only and Open thread shows the synced thread", async () => {
+// #697: a continued chat restores read-only. #1581: a plain Continue's pointer offers Reconnect here — after it the
+// composer is back, the chip shows and only the thread's later rows appear; an agent-mode one keeps Open thread.
+test("continue in Discord: a plain continued chat reconnects; an agent one keeps Open thread to the synced view", async () => {
   const home = await makeBeanHome();
   const beanDir = join(home.homeDir, ".bean");
   await writeFile(join(beanDir, "discord.json"), JSON.stringify({ botToken: "t", ownerId: "u1" }));
   const file = dbFile(beanDir);
   new ConversationCatalog(file, "discord").upsert({ conversationId: "th-1", place: { kind: "thread", title: "Week plan" }, ownerId: "u1" });
+  new ConversationStore(file).append("th-1", { role: "user", content: formatCarriedBlock("user: plan my week\nassistant: Sure", 2) });
   new ConversationStore(file).append("th-1", { role: "assistant", content: "Picked up from the desktop." });
-  saveDesktopChat(file, {
-    id: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", title: "plan my week",
+  new ConversationCatalog(file, "discord").upsert({
+    conversationId: "th-2", place: { kind: "thread", title: "Agent work" }, ownerId: "u1", live: { cli: "claude", sessionId: "s1" },
+  });
+  new ConversationStore(file).append("th-2", { role: "assistant", content: "The agent carried on here." });
+  const pointer = (id: string, conversationId: string, title: string, text: string) => saveDesktopChat(file, {
+    id, title: text,
     itemsJson: JSON.stringify([
-      { kind: "user", id: "a", text: "plan my week" },
+      { kind: "user", id: "a", text },
       { kind: "reply", id: "b", text: "Sure" },
-      { kind: "continued", id: "c", surface: "discord", conversationId: "th-1", title: "Week plan" },
+      { kind: "continued", id: "c", surface: "discord", conversationId, title },
     ]),
   });
+  pointer("6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "th-1", "Week plan", "plan my week");
+  pointer("7f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", "th-2", "Agent work", "fix the build");
   const app = await launchBean({ HOME: home.homeDir });
   try {
     const chat = await openChat(app);
-    await chat.locator(".bean-chat-sidebar-row", { hasText: "plan my week" }).locator(".bean-chat-sidebar-open").click();
     const shown = chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)");
+    await chat.locator(".bean-chat-sidebar-row", { hasText: "plan my week" }).locator(".bean-chat-sidebar-open").click();
     await expect(shown.locator(".bean-chat-continued")).toContainText("Continued in Discord · Week plan");
+    await expect(shown.locator(".bean-input--composer")).toHaveCount(0);
+    await expect(shown.locator(".bean-chat-continued").getByRole("button", { name: "View thread" })).toBeVisible();
+    await shown.locator(".bean-chat-continued").getByRole("button", { name: "Reconnect here" }).click();
+    await expect(shown.locator(".bean-input--composer")).toBeEditable();
+    await expect(shown.locator(".bean-chat-continued")).toHaveCount(0);
+    // No bot runs here: the chip says so.
+    await expect(shown.locator(".bean-chat-linked-chip")).toContainText("#Week plan · Discord offline");
+    await expect(shown.locator(".bean-bubble--bean", { hasText: "Picked up from the desktop." })).toHaveCount(1);
+    await expect(shown.locator(".bean-bubble--user", { hasText: "plan my week" })).toHaveCount(1);
+
+    await chat.locator(".bean-chat-sidebar-row", { hasText: "fix the build" }).locator(".bean-chat-sidebar-open").click();
+    await expect(shown.locator(".bean-chat-continued")).toContainText("Continued in Discord · Agent work");
+    await expect(shown.locator(".bean-chat-continued").getByRole("button", { name: "Reconnect here" })).toHaveCount(0);
     await expect(shown.locator(".bean-input--composer")).toHaveCount(0);
     await expect(shown.locator(".bean-chat-continue")).toBeDisabled();
     await shown.locator(".bean-chat-continued").getByRole("button", { name: "Open thread" }).click();
     const synced = chat.locator(".bean-chat--synced");
-    await expect(synced.locator(".bean-bubble--bean")).toContainText("Picked up from the desktop.");
+    await expect(synced.locator(".bean-bubble--bean")).toContainText("The agent carried on here.");
     await expect(synced.locator(".bean-chat-continue")).toHaveCount(0);
   } finally {
     await Promise.allSettled([app.close(), home.cleanup()]);

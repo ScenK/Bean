@@ -6,7 +6,7 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
@@ -222,6 +222,7 @@ contextBridge.exposeInMainWorld("bean", {
   chatBoundSince: (cursor: number, generation: string, mountId: string): Promise<BoundPull> =>
     ipcRenderer.invoke(IPC.chatBoundSince, cursor, generation, mountId),
   chatUnbind: (generation: string, mountId: string): Promise<UnbindReply> => ipcRenderer.invoke(IPC.chatUnbind, generation, mountId),
+  chatReconnect: (conversationId: string, mountId: string): Promise<ReconnectReply> => ipcRenderer.invoke(IPC.chatReconnect, conversationId, mountId),
   chatGatherContext: (anchor: TaskAnchor, mountId: string): Promise<TaskContext> => ipcRenderer.invoke(IPC.chatGatherContext, anchor, mountId),
   chatReact: (req: ChatReactRequest, mountId: string): Promise<ReactionOutcome> => ipcRenderer.invoke(IPC.chatReact, req, mountId),
   onChatMainChanged: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatMainChanged, (_e, mountId: string) => cb(mountId)),

@@ -5,7 +5,7 @@ import type {
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -242,6 +242,8 @@ declare global {
       /** A desk chat bound to a Discord thread (#1576): its thread rows past `cursor`, for `generation` only. */
       chatBoundSince(cursor: number, generation: string, mountId: string): Promise<BoundPull>;
       chatUnbind(generation: string, mountId: string): Promise<UnbindReply>;
+      /** Reconnect here (#1581): bind a chat an older plain Continue left read-only back to its thread. */
+      chatReconnect(conversationId: string, mountId: string): Promise<ReconnectReply>;
       /** Home's context for a task chat spun off `anchor` (#1328): Home only; an older remote core refuses it. */
       chatGatherContext(anchor: TaskAnchor, mountId: string): Promise<TaskContext>;
       /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */

@@ -7,7 +7,7 @@ import {
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
-  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus,
+  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -556,6 +556,8 @@ export type PendingChatThread = {
   binding?: BoundView;
   /** Its binding ended while it was closed (#1580): what the thread left it, read once. */
   unbound?: BindingEnd;
+  /** An older plain Continue left it read-only (#1581) and its thread can take it back: Reconnect here. */
+  reconnectable?: true;
 } | { missing: true };
 
 /** An ended binding, materialized for the desk (#1580): `summary` = the thread's latest summary and tail as
@@ -563,6 +565,8 @@ export type PendingChatThread = {
 export interface BindingEnd { summary: string; reason: "reset" | "unlinked"; title: string }
 /** Unlink's answer (#1580): the materialized context, or why it wasn't unlinked (a stale generation). */
 export type UnbindReply = BindingEnd | { failed: string };
+/** Reconnect here's answer (#1581): the new binding, or why not. */
+export type ReconnectReply = { linked: BoundView } | { failed: string };
 
 /** A sprout run a desktop chat started (#921), as its card learns it: `status` absent = still
  * running; `text` = the finish line + the run's brief, fenced as data (dispatchContext) — the
@@ -600,6 +604,9 @@ export interface ChatThreadHandlerDeps {
   /** The configured Discord owner (#1576), re-read on every bound op; undefined = none, so a bound chat
    * reports `owner-changed`. Absent = bindings aren't wired: no chat is bound. */
   discordOwner?: () => { ownerId: string; ownerName: string } | undefined;
+  /** The Discord bot's reach for a bound thread (#1581): `offline` = not running, `waiting` = its mirrors
+   * still queued in the outbox. Absent = always reachable. */
+  discordDelivery?: (conversationId: string) => { offline: boolean; waiting: number };
   now?: () => Date;
   dbFile: string;
 }
@@ -609,8 +616,9 @@ export interface ChatThreadHandlerDeps {
 export interface MainPull extends Omit<MainSince, "cutoverAt"> { cutover?: string }
 
 /** A bound chat's thread pull (#1576): `generation` = the one asked about; `unbound` = it's stale, or the
- * chat isn't bound (any more), or its owner changed — no rows. */
-export type BoundPull = MainPull & { generation: string; hasMore?: boolean; reset?: true; unbound?: true | BindingEnd };
+ * chat isn't bound (any more) — no rows. `delivery` (#1581) = where its mirrors stand now; `owner-changed`
+ * comes with no rows (the chat is read-only until it unlinks). */
+export type BoundPull = MainPull & { generation: string; hasMore?: boolean; reset?: true; unbound?: true | BindingEnd; delivery?: BoundDelivery };
 
 export const cutoverLine = (name: string): string =>
   `Your Discord and Teams DMs are now part of this conversation — ${name} remembers them.`;
@@ -752,11 +760,31 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
   // Conversation → the binding generation whose thread mirror the bot last reported failed (#1578).
   // In memory: a restarted core forgets it until the next mirror fails again.
   const unreachable = new Map<string, string>();
+  const delivery = (b: BoundLog): BoundDelivery => {
+    if (b.ownerChanged) return { state: "owner-changed" };
+    if (unreachable.get(b.binding.conversationId) === b.binding.generation) return { state: "unreachable" };
+    let reach: { offline: boolean; waiting: number } | undefined;
+    try { reach = deps.discordDelivery?.(b.binding.conversationId); } catch { reach = undefined; }
+    return reach?.offline ? { state: "offline", waiting: reach.waiting } : { state: "ok" };
+  };
   const boundView = (b: BoundLog): BoundView => ({
     surface: b.binding.surface, conversationId: b.binding.conversationId, title: b.title, generation: b.binding.generation,
-    cursor: b.binding.cursor,
-    delivery: { state: b.ownerChanged ? "owner-changed" : unreachable.get(b.binding.conversationId) === b.binding.generation ? "unreachable" : "ok" },
+    cursor: b.binding.cursor, delivery: delivery(b),
   });
+  /** The conversation an older plain Continue pointed this saved chat at (#1581): its stored `continued` item. */
+  const continuedIn = (items: unknown): string | undefined => {
+    const it = (Array.isArray(items) ? items : []).find((x) => (x as { kind?: unknown } | null)?.kind === "continued") as
+      { surface?: unknown; conversationId?: unknown } | undefined;
+    return it?.surface === "discord" && typeof it.conversationId === "string" ? it.conversationId : undefined;
+  };
+  /** Whether that thread can take the chat back: the current owner's, a plain Continue (no live session), not archived. */
+  const reconnectable = (conversationId: string): boolean => {
+    if (!deps.discordOwner) return false;
+    let owner: { ownerId: string } | undefined;
+    try { owner = deps.discordOwner(); } catch { owner = undefined; }
+    const row = new ConversationCatalog(deps.dbFile, "discord").get(conversationId);
+    return owner !== undefined && row?.kind === "thread" && row.ownerId === owner.ownerId && !row.liveCli && !row.archivedFrom;
+  };
   const mountsBoundTo = (conversationId: string): string[] => [...boundMounts].flatMap(([k, c]) => (c === conversationId ? [k] : []));
   /** A saved thread for this chat to restore (pinned to it), or `missing` when it's gone. Home
    * (`HOME_TARGET` or its id) is never missing: an empty thread until its first save, with the
@@ -779,7 +807,9 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const b = boundOf(id);
       if (b) return { ...thread, binding: boundView(b) };
       const ended = unsavable.has(key) ? undefined : claimEnded(id);
-      return ended ? { ...thread, unbound: ended } : thread;
+      if (ended) return { ...thread, unbound: ended };
+      const to = continuedIn(thread.items);
+      return to !== undefined && !unsavable.has(key) && reconnectable(to) ? { ...thread, reconnectable: true } : thread;
     }
     if (unsavable.has(key)) return thread;
     const posts = deps.listPendingHomePosts?.(deps.dbFile) ?? [];
@@ -909,13 +939,44 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     unbind: (key: string, generation: unknown): UnbindReply => {
       if (typeof generation !== "string") throw new Error("binding generation must be a string");
       const id = threads.get(key);
-      // A changed owner reads as unbound everywhere (boundOf): refused, nothing ended or read.
-      if (id === undefined || isHome(id) || boundOf(id)?.ownerChanged || !unlinkBinding(deps.dbFile, id, generation)) {
+      const was = id === undefined || isHome(id) ? undefined : boundOf(id);
+      if (id === undefined || isHome(id) || !unlinkBinding(deps.dbFile, id, generation)) {
         return { failed: "This chat isn't linked any more." };
       }
       pin(key, id);
+      // Another owner's thread now (#1581): the link ends and nothing of the thread is read.
+      if (was?.ownerChanged) {
+        removeBinding(deps.dbFile, id, generation);
+        return { summary: "", reason: "unlinked", title: was.title };
+      }
       return claimEnded(id, generation) ?? { summary: "", reason: "unlinked", title: "" };
     },
+    /** Reconnect here (#1581): binds this chat to the thread an older plain Continue moved it to — only the
+     * one its saved pointer names, only the current owner's thread without a live session. The cursor starts
+     * at the carried block, so the first pull shows only what Discord added after it. */
+    reconnect: (key: string, conversationId: unknown): ReconnectReply => {
+      if (typeof conversationId !== "string") throw new Error("conversation id must be a string");
+      const id = threads.get(key);
+      const row = id === undefined || isHome(id) ? undefined : deps.getDesktopChat(deps.dbFile, id);
+      let items: unknown = [];
+      if (row) try { items = JSON.parse(row.itemsJson); } catch { items = []; }
+      let owner: { ownerId: string } | undefined;
+      try { owner = deps.discordOwner?.(); } catch { owner = undefined; }
+      const refused = { failed: "This chat can't reconnect to that thread." };
+      if (!row || !owner || unsavable.has(key) || continuedIn(items) !== conversationId) return refused;
+      let b: Binding | undefined;
+      try {
+        b = reconnectBinding(deps.dbFile, "discord", conversationId, owner.ownerId, row.id, now());
+      } catch {
+        return { failed: "That thread is already linked to another chat." };
+      }
+      if (!b) return refused;
+      pin(key, row.id);
+      const view = boundOf(row.id);
+      return view ? { linked: boundView(view) } : refused;
+    },
+    /** Every open bound chat (#1581): a Discord bot start/stop changes their delivery. */
+    boundMounts: (): string[] => [...boundMounts.keys()],
     bindingOf: (key: string): BoundView | undefined => {
       const id = threads.get(key);
       if (id === undefined || isHome(id)) return undefined;
@@ -941,6 +1002,10 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (typeof generation !== "string") throw new Error("binding generation must be a string");
       const from = typeof cursor === "number" && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
       const b = logOf(key);
+      // Another owner's thread now (#1581): no rows, the chat goes read-only until it unlinks.
+      if (b?.kind === "bound" && b.ownerChanged && b.binding.generation === generation) {
+        return { rows: [], cursor: from, trimmed: false, generation, delivery: { state: "owner-changed" } };
+      }
       if (b?.kind !== "bound" || b.ownerChanged || b.binding.generation !== generation) {
         // This generation's tombstone (#1580, a `/new` or an unlink): its context goes with the answer.
         const id = threads.get(key);
@@ -948,7 +1013,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
         if (ended) pin(key, id!);
         return { rows: [], cursor: from, trimmed: false, generation, unbound: ended ?? true };
       }
-      return { ...mainSince(deps.dbFile, from, b.ref), generation }; // a bound pull never has a cutover line
+      return { ...mainSince(deps.dbFile, from, b.ref), generation, delivery: delivery(b) }; // a bound pull never has a cutover line
     },
     /** The owner's DM exchanges past `cursor` (#1000) — only for the chat holding Home on the log. */
     mainSince: async (key: string, cursor: unknown): Promise<MainPull> => {

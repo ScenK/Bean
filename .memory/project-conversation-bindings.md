@@ -21,8 +21,8 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   `/new` (`clear` → `reset` tombstone + id-only `binding-ended` → host pings the holder mount) both end
   in the host's `claimEnded`: `materializeBinding` (the log's — or the reset's archive's — latest summary
   + a tail, ≤ the desk's 8000-char summary cap, **raw**: `compactHistory` wraps it) then `removeBinding`,
-  so it's handed out once — only under the owner it was bound for (an owner change refuses Unlink and
-  leaves the tombstone unread). The desk stores it as its latest `summary` item (pulled `dm` rows are inert —
+  so it's handed out once — only under the owner it was bound for (an owner change leaves a tombstone unread;
+  Unlink under an owner change ends and deletes the binding without reading the thread, #1581). The desk stores it as its latest `summary` item (pulled `dm` rows are inert —
   without it the Discord side of the context is gone). It rides `chatUnbind`, `chatBoundSince`'s
   `unbound` object (an answer that only says `unbound: true` → the renderer pulls once more under the old
   generation to claim) and `chatThreadGet`'s `unbound` for a chat closed at the time. Live sessions
@@ -30,3 +30,12 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
 - **Scope:** `chatops_conversations.scope_id` = a Discord thread's parent channel (`scopeOf`), the
   recall/permission scope. Every Discord catalog upsert passes it; an upsert without one keeps the
   stored value (`coalesce`). DMs store none.
+- **Delivery (#1581):** `BoundView.delivery` / every bound pull's `delivery`: `owner-changed` (the chat keeps the
+  chip, read-only, no bound ops, until Unlink; the pull answers it with no rows, not `unbound`) > `unreachable`
+  (the bot's in-memory mirror report) > `offline` + `waiting` (bot not running; `countOutbox` of the thread's
+  queued mirrors) > `ok`. A Discord bot start/stop pings every bound mount (`boundMounts`) to pull again.
+- **Reconnect here (#1581):** a chat an older plain Continue left read-only (`continued` pointer) restores with
+  `reconnectable` when the catalog row is the current owner's thread with no `live_cli`, not archived.
+  `chatReconnect` re-reads the stored pointer (must name the same conversation), then core `reconnectBinding`
+  binds with the cursor at the thread's `CARRIED_LEAD` row (0 if compaction folded it); the renderer acks every
+  held turn and drops the pointer. Agent-mode pointers keep Open thread.

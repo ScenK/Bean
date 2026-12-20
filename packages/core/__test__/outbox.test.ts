@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ackOutbox, claimOutbox, drainOutbox, enqueueOutbox, OUTBOX_MAX_ATTEMPTS, outboxErrorLine, recoverOutbox } from "../src/outbox.js";
+import { ackOutbox, claimOutbox, countOutbox, drainOutbox, enqueueOutbox, OUTBOX_MAX_ATTEMPTS, outboxErrorLine, recoverOutbox } from "../src/outbox.js";
 
 const tmp = () => mkdtemp(join(tmpdir(), "bean-outbox-"));
 let n = 0;
@@ -145,4 +145,17 @@ it("outboxErrorLine keeps the name and message, never the request a platform err
   expect(outboxErrorLine(err)).toBe("DiscordAPIError[50007]: Cannot send messages to this user");
   expect(outboxErrorLine({ config: { data: "private digest" } })).not.toContain("private digest");
   expect(outboxErrorLine("plain")).toBe("plain");
+});
+
+it("countOutbox (#1581): queued and mid-send messages to one channel on one transport", async () => {
+  const dir = await tmp();
+  expect(countOutbox(join(dir, "missing"), "discord", "c1")).toBe(0);
+  await enqueueOutbox(dir, { transport: "discord", channel: "c1", body: "a" }, newId);
+  await enqueueOutbox(dir, { transport: "discord", channel: "c1", body: "b" }, newId);
+  await enqueueOutbox(dir, { transport: "discord", channel: "c2", body: "c" }, newId);
+  await enqueueOutbox(dir, { transport: "teams", channel: "c1", body: "d" }, newId);
+  await enqueueOutbox(dir, { transport: "discord", body: "dm" }, newId);
+  expect(countOutbox(dir, "discord", "c1")).toBe(2);
+  await claimOutbox(dir, "discord"); // all `.sending` now: still waiting
+  expect(countOutbox(dir, "discord", "c1")).toBe(2);
 });

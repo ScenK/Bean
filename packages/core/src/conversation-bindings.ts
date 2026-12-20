@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
 import { DESKTOP_CHAT_TITLE_MAX } from "./desktop-chats.js";
 import { formatSummaryBlock, SUMMARY_MAX_CHARS, SUMMARY_TURN_CHARS } from "./chatops/compact.js";
+import { CARRIED_LEAD } from "./chatops/ambient.js";
 
 /** A desktop chat's link to one owner Discord thread (see .memory/project-conversation-bindings.md).
  * `ended` set = a tombstone: the link is over but the row stays until the desk materializes it. */
@@ -179,4 +180,37 @@ export function materializeBinding(file: string, b: Pick<Binding, "conversationI
   const recent = tail.length ? `Latest messages in the linked Discord thread:\n\n${tail.join("\n\n")}` : "";
   const room = SUMMARY_MAX_CHARS - recent.length - 2;
   return [summary.length > room ? `${summary.slice(0, Math.max(0, room - 1))}…` : summary, recent].filter(Boolean).join("\n\n");
+}
+
+/** Reconnects a desk chat an older plain Continue left read-only (#1581) — one transaction. The catalog row
+ * must be `ownerId`'s thread, with no live session (a plain Continue) and not archived; else undefined. The
+ * cursor starts at the thread's framed carried block (the desk's own messages), so the first pull shows only
+ * the rows after it; 0 when compaction folded the block away. A conflicting binding throws (insertBinding). */
+export function reconnectBinding(
+  file: string, surface: "discord", conversationId: string, ownerId: string, desktopId: string, now: Date = new Date(),
+): Binding | undefined {
+  const db = openDb(file);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare(
+      "SELECT 1 FROM chatops_conversations WHERE conversation_id = ? AND surface = ? AND owner_id = ? AND kind = 'thread' " +
+        "AND live_cli IS NULL AND archived_from IS NULL",
+    ).get(conversationId, surface, ownerId);
+    let out: Binding | undefined;
+    if (row) {
+      const carried = db.prepare(
+        "SELECT seq FROM chatops_turns WHERE conversation_id = ? AND role = 'user' AND substr(content, 1, ?) = ? ORDER BY seq LIMIT 1",
+      ).get(conversationId, CARRIED_LEAD.length, CARRIED_LEAD) as { seq: number } | undefined;
+      out = insertBinding(db, { desktopId, surface, conversationId, ownerId }, now);
+      if (carried && out.cursor < carried.seq) {
+        db.prepare("UPDATE conversation_bindings SET cursor = ? WHERE desktop_id = ? AND generation = ?").run(carried.seq, desktopId, out.generation);
+        out = { ...out, cursor: carried.seq };
+      }
+    }
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }

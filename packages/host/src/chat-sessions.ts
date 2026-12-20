@@ -447,6 +447,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       deps.threads.boundSince(key(client, mountId), cursor, generation),
     /** Unlink this chat from its Discord thread (#1580), for its binding generation only. */
     unbind: (client: ClientId, mountId: unknown, generation: unknown) => deps.threads.unbind(key(client, mountId), generation),
+    /** Reconnect here (#1581): bind this chat to the thread an older plain Continue moved it to. */
+    reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.reconnect(key(client, mountId), conversationId),
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
     // result back) from them, however long the chat was closed.
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => {

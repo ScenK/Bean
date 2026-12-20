@@ -30,6 +30,7 @@ import { useCmdLinks } from "./chat-links.js";
 import { FilePreview } from "./FilePreview.js";
 import { pushInputHistory, readInputHistory, recallStep, type Recall } from "./input-history.js";
 import { copyPath, useCapabilities } from "../../shared/capabilities.js";
+import type { BoundDelivery } from "@bean/host";
 import { unsupportedCopy } from "../../shared/remote-refusal.js";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
 import { coreOffline, useCoreStatus } from "../../shared/core-status.js";
@@ -107,6 +108,14 @@ function ImagePreview({ image, onClose }: { image: { dataUrl: string; path?: str
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();
+
+/** The linked chip's degraded state (#1581), after the thread's name. */
+export function deliveryLabel(d: BoundDelivery): string {
+  if (d.state === "offline") return d.waiting ? `Discord offline · ${d.waiting} waiting to post` : "Discord offline";
+  if (d.state === "unreachable") return "thread unreachable";
+  if (d.state === "owner-changed") return "owner changed";
+  return "";
+}
 
 export function ChatPanel({
   hidden,
@@ -189,6 +198,7 @@ export function ChatPanel({
   linked,
   onOpenLinked,
   onUnlinkThread,
+  onReconnect,
   onLinkAction,
   onOpenAsTask,
   initialQuote,
@@ -340,8 +350,10 @@ export function ChatPanel({
   onOpenContinued?: () => void;
   /** The Discord thread this chat is linked to (#1579): the header's "⇄ #title" chip in place of Continue,
    * and Off the record is off limits. */
-  linked?: { title: string; conversationId: string };
+  linked?: { title: string; conversationId: string; delivery?: BoundDelivery };
   onOpenLinked?: (conversationId: string) => void;
+  /** Reconnect here (#1581) on an older plain Continue's pointer row; absent = Open thread only. */
+  onReconnect?: () => void;
   /** The chip menu's Unlink (#1580), after its confirm. */
   onUnlinkThread?: () => void;
   /** A link row's Retry link / Check again (#1579). */
@@ -1091,8 +1103,11 @@ export function ChatPanel({
         </button>
         {linked ? (
           <span class="bean-chat-linked">
-            <button type="button" class="bean-chat-linked-chip" aria-haspopup="menu" aria-expanded={linkMenu}
-              title={`Linked to the Discord thread #${linked.title}`} onClick={() => setLinkMenu((o) => !o)}>⇄ #{linked.title}</button>
+            <button type="button" class={`bean-chat-linked-chip bean-chat-linked-chip--${linked.delivery?.state ?? "ok"}`} aria-haspopup="menu" aria-expanded={linkMenu}
+              title={`Linked to the Discord thread #${linked.title}${linked.delivery && linked.delivery.state !== "ok" ? ` · ${deliveryLabel(linked.delivery)}` : ""}`}
+              onClick={() => setLinkMenu((o) => !o)}>
+              ⇄ #{linked.title}{linked.delivery && linked.delivery.state !== "ok" ? ` · ${deliveryLabel(linked.delivery)}` : ""}
+            </button>
             {linkMenu ? (
               <div class="bean-chat-linked-menu" role="menu">
                 <button type="button" role="menuitem" class="bean-btn bean-btn--ghost"
@@ -1373,7 +1388,12 @@ export function ChatPanel({
             return (
               <div key={it.id} class="bean-status bean-status--done bean-chat-continued">
                 Continued in Discord · {it.title}{" "}
-                <button type="button" class="bean-status-action" onClick={onOpenContinued}>Open thread</button>
+                {onReconnect ? (
+                  <>
+                    <button type="button" class="bean-status-action" disabled={busy || offline} onClick={onReconnect}>Reconnect here</button>{" "}
+                    <button type="button" class="bean-status-action" onClick={onOpenContinued}>View thread</button>
+                  </>
+                ) : <button type="button" class="bean-status-action" onClick={onOpenContinued}>Open thread</button>}
               </div>
             );
           }
@@ -1544,8 +1564,22 @@ export function ChatPanel({
           );
         }))}
       </div>
+      {linked?.delivery?.state === "unreachable" && onUnlinkThread ? (
+        <div class="bean-status bean-status--error bean-chat-unreachable">
+          Can't reach #{linked.title} in Discord (deleted or no access).{" "}
+          <button type="button" class="bean-status-action" disabled={busy || offline}
+            onClick={() => { if (confirm(`Unlink from #${linked.title}? This chat keeps its history.`)) onUnlinkThread(); }}>Unlink</button>
+        </div>
+      ) : null}
+      {/* owner changed (#1581): read-only until Unlink */}
+      {linked?.delivery?.state === "owner-changed" ? (
+        <div class="bean-status bean-status--info bean-chat-owner-changed">
+          This thread belongs to a different Discord owner now — unlink to keep chatting here.{" "}
+          {onUnlinkThread ? <button type="button" class="bean-status-action" disabled={offline} onClick={onUnlinkThread}>Unlink</button> : null}
+        </div>
+      ) : null}
       {/* continued: read-only; the transcript's "Continued in Discord" row carries the link */}
-      {continued ? null : (
+      {continued || linked?.delivery?.state === "owner-changed" ? null : (
       <div class="bean-chat-input">
         {showJump || homePosts ? (
           <button

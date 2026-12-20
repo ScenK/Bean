@@ -198,6 +198,7 @@ export const CHANNEL_CONTRACT = {
   chatMainSince: core(num, str),
   chatBoundSince: core(num, str, str),
   chatUnbind: core(str, str),
+  chatReconnect: core(str, str),
   chatGatherContext: core(taskAnchor, str),
   chatReact: core(reaction, str),
   chatMainChanged: core(str),

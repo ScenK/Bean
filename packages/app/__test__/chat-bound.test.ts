@@ -5,6 +5,7 @@ import { act } from "preact/test-utils";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { normalizeForSave, TRIM_NOTICE } from "../src/renderer/components/chat/chat-thread.js";
 import { reactionRequest } from "../src/renderer/components/chat/reactions.js";
+import { deliveryLabel } from "../src/renderer/components/chat/ChatPanel.js";
 
 // #1577: a desk chat bound to a Discord thread pulls the thread's rows into its transcript ("via
 // Discord") and sends its model history as keyed deltas, like Home on the main log.
@@ -123,6 +124,72 @@ describe("ChatWindow bound chat", () => {
     expect(third.delta).toBeUndefined();
     expect(third.bindingGeneration).toBeUndefined();
     expect(third.history.map((t) => t.content)).toContain("before");
+  });
+
+  it("#1581: the chip follows each pull's delivery — offline with the waiting count, unreachable with its Unlink row, then normal", async () => {
+    bean.chatBoundSince!
+      .mockResolvedValueOnce(page([], 0, { delivery: { state: "offline", waiting: 2 } }))
+      .mockResolvedValueOnce(page([], 0, { delivery: { state: "unreachable" } }))
+      .mockResolvedValueOnce(page([], 0, { delivery: { state: "ok" } }));
+    await open();
+    const chip = (): string => shownChat().querySelector(".bean-chat-linked-chip")?.textContent ?? "";
+    expect(chip()).toContain("#thread · Discord offline · 2 waiting to post");
+    expect(shownChat().querySelector(".bean-chat-linked-chip--offline")).not.toBeNull();
+    await ping();
+    expect(chip()).toContain("thread unreachable");
+    expect(shownChat().querySelector(".bean-chat-unreachable")?.textContent).toContain("Can't reach #thread in Discord (deleted or no access).");
+    await ping();
+    expect(chip().trim()).toBe("⇄ #thread");
+    expect(shownChat().querySelector(".bean-chat-unreachable")).toBeNull();
+  });
+
+  it("#1581: an owner change keeps the chip, read-only; Unlink ends it under the generation and the composer comes back", async () => {
+    bean.chatThreadGet!.mockResolvedValue({ ...thread(), binding: { ...thread().binding, delivery: { state: "owner-changed" } } });
+    bean.chatUnbind = vi.fn(async () => ({ summary: "", reason: "unlinked", title: "thread" }));
+    await open();
+    expect(shownChat().querySelector("textarea.bean-input--composer")).toBeNull();
+    expect(shownChat().querySelector(".bean-chat-owner-changed")?.textContent).toContain("This thread belongs to a different Discord owner now — unlink to keep chatting here.");
+    expect(bean.chatBoundSince).not.toHaveBeenCalled();
+    await act(async () => { (shownChat().querySelector(".bean-chat-owner-changed button") as HTMLElement).click(); });
+    await flush();
+    expect(bean.chatUnbind).toHaveBeenCalledWith(GEN, expect.any(String));
+    expect(shownChat().querySelector(".bean-chat-linked-chip")).toBeNull();
+    expect(shownChat().querySelector("textarea.bean-input--composer")).not.toBeNull();
+    expect(shownChat().textContent).toContain("Unlinked from #thread");
+  });
+
+  it("#1581: a plain Continue's pointer reconnects — the pointer goes, the chip shows, and nothing it held is sent again", async () => {
+    const items = [
+      { kind: "user", id: "u1", text: "plan my week" }, { kind: "reply", id: "r1", text: "Sure" },
+      { kind: "continued", id: "c", surface: "discord", conversationId: "c1", title: "thread" },
+    ];
+    bean.chatThreadGet!.mockResolvedValue({ id: ID, title: "thread", items, noteSlug: null, reconnectable: true });
+    bean.chatReconnect = vi.fn(async () => ({ linked: { ...thread(7).binding } }));
+    bean.chatBoundSince!.mockResolvedValue(page([row(8, "user", "later, in discord")], 8));
+    await open();
+    expect(shownChat().querySelector("textarea.bean-input--composer")).toBeNull();
+    const button = [...shownChat().querySelectorAll(".bean-chat-continued button")].find((b) => b.textContent === "Reconnect here") as HTMLElement;
+    expect([...shownChat().querySelectorAll(".bean-chat-continued button")].map((b) => b.textContent)).toEqual(["Reconnect here", "View thread"]);
+    await act(async () => { button.click(); });
+    await flush();
+    expect(bean.chatReconnect).toHaveBeenCalledWith("c1", expect.any(String));
+    expect(bean.chatBoundSince!.mock.calls[0]?.[0]).toBe(7);
+    expect(shownChat().querySelector(".bean-chat-continued")).toBeNull();
+    expect(shownChat().querySelector(".bean-chat-linked-chip")?.textContent).toContain("#thread");
+    await vi.waitFor(() => expect(shownChat().textContent).toContain("later, in discord"));
+    await vi.waitFor(() => expect(bean.chatThreadSave!.mock.calls.at(-1)?.[0]).toMatchObject({ bindingGeneration: GEN, bindingCursor: 8 }));
+    const saved = bean.chatThreadSave!.mock.calls.at(-1)![0] as { items: Array<{ kind: string }>; turns?: unknown[] };
+    expect(saved.items.some((it) => it.kind === "continued")).toBe(false);
+    expect(saved.turns ?? []).toEqual([]);
+    await send("next");
+    expect((bean.chat!.mock.calls[0]![0] as { delta?: Array<{ content: string }> }).delta?.map((t) => t.content).join("\n") ?? "").not.toMatch(/plan my week|Sure/);
+  });
+
+  it("#1581: deliveryLabel", () => {
+    expect(deliveryLabel({ state: "offline", waiting: 3 })).toBe("Discord offline · 3 waiting to post");
+    expect(deliveryLabel({ state: "offline", waiting: 0 })).toBe("Discord offline");
+    expect(deliveryLabel({ state: "unreachable" })).toBe("thread unreachable");
+    expect(deliveryLabel({ state: "owner-changed" })).toBe("owner changed");
   });
 
   it("a bound row takes no reactions: `main:<seq>` names Home's log", () => {

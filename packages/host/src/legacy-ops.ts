@@ -32,6 +32,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatBoundSince",
   // Unlink a bound desk chat (#1580).
   "chatUnbind",
+  // Reconnect an older plain-continued chat (#1581).
+  "chatReconnect",
   // Continue in Discord links a plain chat (#1579).
   "deskContinueLink", "deskContinueRelink",
   // Skills, proposals and Settings destinations (#1537).

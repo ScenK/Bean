@@ -286,6 +286,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatBoundSince: op((h, c, cursor, generation, mountId) => h.chat.boundSince(c, mountId, cursor, generation), num, str, str),
   // Unlink a bound chat (#1580): mount-checked; a stale generation is refused.
   chatUnbind: op((h, c, generation, mountId) => h.chat.unbind(c, mountId, generation), str, str),
+  // Reconnect an older plain-continued chat to its thread (#1581): mount-checked; the host checks the saved pointer.
+  chatReconnect: op((h, c, conversationId, mountId) => h.chat.reconnect(c, mountId, conversationId), str, str),
   // A reaction on a chat's message (#1286): mount-checked; the owner is the only desktop actor.
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
