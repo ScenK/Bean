@@ -381,10 +381,18 @@ describe("ChatWindow synced chats", () => {
       const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
       // A message to the agent steers it through the bot; Stop sends `stop` the same way.
       const ta = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+      // A pending PDF's local path never rides along: the steer is the typed words only.
+      bean.getPathForFile = vi.fn(() => "/Users/me/private/r.pdf");
+      const drop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["%PDF-1.4\n%%EOF\n"], "r.pdf", { type: "application/pdf" })] } });
+      await act(async () => { ta.dispatchEvent(drop); });
+      await flush();
+      await vi.waitFor(() => expect(shownChat().querySelector(".bean-chat-pending-file")).not.toBeNull());
       ta.value = "@claude also fix the lint";
       await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
       await flush();
       expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId);
+      expect(JSON.stringify(bean.liveBotSteer!.mock.calls)).not.toContain("/Users/me");
       // A skill's body (or a note, or a quote) would be echoed in the thread: refused, never sent.
       ta.value = "@claude /review it";
       await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });

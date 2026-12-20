@@ -1650,7 +1650,7 @@ export function ChatSession({
     if (next === modeRef.current) return;
     setMode(next);
     if (!isLiveAgent(next)) return;
-    const pdfPath = takePendingPdf();
+    const pdfPath = next === botHeldRef.current ? undefined : takePendingPdf(); // #1589: no local path into Discord
     if (pdfPath) setRefill({ text: pdfPath });
     // The agent's remembered picks, checked against what's configured now.
     const pick = picksRef.current[next];
@@ -2165,7 +2165,12 @@ export function ChatSession({
     if (held) {
       if (agent !== held || fanRow) { refuse(`${botHeldText(held)} — Continue live here first to bring other agents into this chat.`, "info"); return; }
       // Discord echoes it in the thread: only the owner's own typed words go — never a skill body, a note or a quote.
-      if (display !== undefined || quote || text !== typed) { refuse(`${botHeldText(held)} — only plain messages reach it there. Continue live here to send that.`, "info"); return; }
+      if (display !== undefined || quote || text !== typed) {
+        const why = `${botHeldText(held)} — only plain messages reach it there. Continue live here to send that.`;
+        // A generated body (a /skill's prompt, an added note) never refills the composer: only what was typed.
+        if (display !== undefined) addStatus(why, "info"); else refuse(why, "info");
+        return;
+      }
       void window.bean.liveBotSteer(typed, mountId).then(
         (r) => ("error" in r ? refuse(r.error, "error") : pullMain()),
         () => refuse("Couldn't reach the Discord bot — nothing was sent.", "error"),
@@ -2288,7 +2293,8 @@ export function ChatSession({
     if (one !== undefined) {
       const agent = one;
       // `@claude <ask>` carries a pending PDF in the ask (a bare `@claude` or `@claude /skill`: switchMode refills it).
-      const pdfPath = isLiveAgent(agent) && route.ask && !route.ask.startsWith("/") ? takePendingPdf() : undefined;
+      // Never into a session the Discord bot holds (#1589): its thread would echo the file's local path.
+      const pdfPath = isLiveAgent(agent) && agent !== botHeldRef.current && route.ask && !route.ask.startsWith("/") ? takePendingPdf() : undefined;
       const rest = pdfPath ? `${pdfPath} ${route.ask}` : route.ask;
       switchMode(agent);
       // `@claude <ask>` with Bean image chips: stage them into labels instead of dropping them.
@@ -2377,6 +2383,12 @@ export function ChatSession({
   // Bean's pending image chips, carried into an agent: each is staged and appended as a label. No
   // ask yet (a bare `@claude`) = the labels go back to the composer for one.
   const sendWithImages = async (agent: LiveCli, rest: string, images: ImageAttachment[], quote?: ChatQuote): Promise<void> => {
+    // #1589: images would go into the Discord thread as local paths — not to a session the bot holds.
+    if (agent === botHeldRef.current) {
+      addStatus(`${botHeldText(agent)} — only plain messages reach it there. Continue live here to send images.`, "info");
+      if (rest) setRefill({ text: rest });
+      return;
+    }
     let paths: string[];
     try {
       paths = await Promise.all(images.map(stageImage));

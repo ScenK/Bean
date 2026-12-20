@@ -44,8 +44,8 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
 - **Bot-held session (#1589):** an adopted/reconnected thread whose session the Discord bot still runs (`liveIds`).
   Desk messages to that agent (and Stop / Esc Esc = `stop`) go through `liveBotSteer` → the bot's `desk-turn` with the
   binding's `generation` (re-checked after each await): refused `stale-generation` / `no-session`, never a Bean
-  turn. Only the owner's plain typed words go — a `/skill` body, a note or a quote would be echoed in the thread, so
-  they're refused there. The desk shows them via the bound pull (no local row). Reconnect of an agent-mode pointer
+  turn. Only the owner's plain typed words go — a `/skill` body, a note, a quote, images or a pending PDF's local
+  path would be echoed in the thread, so they're refused (the PDF isn't taken; a generated body never refills). The desk shows them via the bound pull (no local row). Reconnect of an agent-mode pointer
   returns the thread's catalogued `session` (a Continue live row) and re-reads the synced listing. **Hand-over** (desk Continue live / Continue live here, or the owner's `/continue` in the
   thread → `bound-start` resume): host `release-live` → the bot refuses `busy` (a turn runs; `LiveSessionRegistry.busy`)
   / `resuming` / `no-record` / `stale-generation`, else `release()`s (stop + await exit) and only then copies the

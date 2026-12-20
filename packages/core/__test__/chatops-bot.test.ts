@@ -8,7 +8,7 @@ import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import { appendDelivery, formatSummaryBlock, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
-import { getBinding, insertBinding } from "../src/conversation-bindings.js";
+import { getBinding, insertBinding, removeBinding } from "../src/conversation-bindings.js";
 import { insertHomePost, listPendingHomePosts, saveDesktopChatDraining } from "../src/home-posts.js";
 import { HOME_THREAD_ID } from "../src/desktop-chats.js";
 import { delegateOutcomeRecord, postTurn } from "../src/prompt.js";
@@ -7375,6 +7375,24 @@ describe("bot-held session hand-over (#1589)", () => {
     expect(await h.release()).toEqual({ refused: "busy" });
     expect(h.deps.liveSessions.has("th1")).toBe(true);
     expect(findDelegateRun(h.file, SID, undefined, "desktop")).toHaveProperty("refusal");
+  });
+
+  test("refused `resuming` while the bot's own resume (started before the thread was linked) is still in flight", async () => {
+    const h = held();
+    h.deps.liveSessions.stop("th1");
+    h.exit();
+    removeBinding(h.file, "chat-1", h.gen);
+    h.deps.detectClis = () => ["claude"];
+    let fail!: (e: Error) => void;
+    const effects = new Promise<never>((_, reject) => { fail = reject; });
+    const acks: object[] = [];
+    const resumed = h.bot.onDeskResume({ conversationId: "th1" }, () => effects, (r) => acks.push(r));
+    // Adopted meanwhile: a new binding while the unlinked resume awaits its thread.
+    const { generation } = insertBinding(openDb(h.file), { desktopId: "chat-2", surface: "discord", conversationId: "th1", ownerId: "u1" });
+    expect(await h.bot.onReleaseLive({ conversationId: "th1", generation })).toEqual({ refused: "resuming" });
+    fail(new Error("gone"));
+    await resumed;
+    expect(acks).toEqual([{ refused: "post-failed" }]);
   });
 
   test("an idle session exits before the desktop row is written; concurrent hand-overs resolve to one; a retry is idempotent", async () => {
