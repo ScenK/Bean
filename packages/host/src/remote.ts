@@ -107,10 +107,13 @@ const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: s
 const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(shape({ data: str, mimeType: str }))), documents: opt(arr(() => true)), turnId: opt(str),
-  delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard),
+  delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
 });
 // Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
-const threadSave = shape({ id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
+const threadSave = shape({
+  id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
+  bindingGeneration: opt(str), bindingCursor: opt(num),
+});
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
@@ -120,6 +123,9 @@ const handoffItem = shape({ role: oneOf("user", "reply"), text: str, agent: opt(
 const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
   history: opt(arr(handoffItem)), requestId: opt(str),
+});
+const deskContinueLink = shape({
+  channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str), threadAgent: opt(str),
 });
 const deskContinue = shape({
   channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
@@ -278,6 +284,13 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
+  // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.
+  chatBoundSince: op((h, c, cursor, generation, mountId) => h.chat.boundSince(c, mountId, cursor, generation), num, str, str),
+  // Unlink a bound chat (#1580): mount-checked; a stale generation is refused.
+  chatUnbind: op((h, c, generation, mountId) => h.chat.unbind(c, mountId, generation), str, str),
+  // Reconnect an older plain-continued chat to its thread (#1581): mount-checked; the host checks the saved pointer.
+  chatReconnect: op((h, c, conversationId, mountId) => h.chat.reconnect(c, mountId, conversationId), str, str),
+  chatAdopt: op((h, c, conversationId, mountId) => h.chat.adopt(c, mountId, conversationId), str, str),
   // A reaction on a chat's message (#1286): mount-checked; the owner is the only desktop actor.
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
@@ -293,7 +306,12 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveSend: op((h, c, sessionId, text, mountId, delta) => h.chat.liveSend(c, mountId, sessionId, text, delta), str, str, str, opt(arr(handoffItem))),
   liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
+  liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
+  // A linked chat's mount takes back its detached agent sessions (#1582).
+  liveBoundAttach: op((h, c, mountId) => h.chat.liveBoundAttach(c, mountId), str),
+  // Steer from Discord (#1583): generation-checked, the session must be this chat's.
+  liveBoundSelect: op((h, c, sessionId, generation, mountId) => h.chat.liveBoundSelect(c, mountId, sessionId, generation), str, str, str),
   chatPreviewFile: op((h, c, raw, mountId) => h.chat.previewFile(c, mountId, raw), str, str),
   // Interactive plans (#1455): mount-checked; the host re-validates the plan and refuses Home.
   planStart: op((h, c, plan, mountId) => h.chat.planStart(c, mountId, plan), obj, str),
@@ -315,6 +333,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadGroupRename: op((h, c, from, to) => h.chat.history(c).groupRename(from, to), str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
+  // Continue in Discord from a plain chat (#1579): link, then Retry link / Check again.
+  deskContinueLink: op((h, c, req, mountId) => h.chat.deskContinueLink(c, mountId, req), deskContinueLink, str),
+  deskContinueRelink: op((h, c, mountId) => h.chat.deskContinueRelink(c, mountId), str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
   chatopsStatus: op((h) => h.chatopsStatus()),
   // Settings' bot Start/Stop (#1538): Start refused while the core updates; both settle after the save.

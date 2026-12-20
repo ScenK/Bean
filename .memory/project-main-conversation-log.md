@@ -145,3 +145,42 @@ shares these functions under its own id instead of `main`:
 - **Compacted keys (#1590):** `replaceOldest` copies the summarized rows' `turn_key`s into
   `chatops_compacted_keys`; `insertTurn`/`hasTurn` count them as present (so a re-sent delta after a lost
   ack doesn't append again — Home too); `clear` drops them.
+
+### Host side of bound logs (#1576)
+
+- **`threads.logOf(mountKey)`** → `{ kind: "home" }` | `{ kind: "bound", binding, ref, scopeId?, ownerChanged? }` | undefined.
+  `isMain` stays the gate for Home-only behavior (posts, cutover, DM mirror, reply reactions). Every bound op
+  re-reads the binding and re-checks the catalog row's and the binding's owner against the configured Discord
+  owner (`chatopsOwnerSync`); a mismatch = `ownerChanged`: the op behaves as unbound, `chatThreadGet` reports
+  `delivery.state: "owner-changed"`.
+- **Turns:** a bound chat resolves the log before recall and loads `loadMemories(db, null, { source: "discord:<scopeId>" })`
+  (shared only without a scope), `pinOwnerMemories: false`. Only `req.bindingGeneration` = the current one runs on
+  the thread's log (same keyed flow as Home under the thread's id: delta, `boundMainLog`, `desktop:` keys,
+  #1421 failed-turn rules); stale/missing → the shell's history, `result.unbound`. No DM mirror. A generation
+  with no active binding behind it (`/new` tombstoned it) is stale too and keeps the channel-safe recall. The
+  binding is re-read right before each synchronous log write — after the loaders (else the turn runs unbound, no
+  delta) and after every post-model await (else the exchange stays out): a `/new` mid-turn never lands in the reset log.
+- **Save:** `bindingGeneration` + `bindingCursor` flush `turns` and move the cursor (`setCursor`, forward only);
+  stale/missing → the items still save, turns and cursor dropped, `ack.unbound` — never a refusal.
+- **Pull:** `chatBoundSince(cursor, generation, mountId)` (a new op, advertised in `ops`); stale generation,
+  no binding or a changed owner → `{ rows: [], unbound: true }`.
+- **Ping:** `routeSynced` — a bot's `saved` for a Discord conversation still emits the sidebar `synced` event and
+  pushes `main` to every open chat bound to it (`mountsBoundTo`, indexed when a mount pins its chat).
+- `delivery` is `ok`/`owner-changed`, or `unreachable` after a bot reports a failed thread mirror (#1578, see
+  [convention-mirror-quote-block](convention-mirror-quote-block.md)); `offline`/`waiting` arrive with later stories.
+- Wire: `CONTRACT_VERSION` 10 — the epic's only bump; later stories add ops or optional fields only.
+
+### Renderer side of bound logs (#1577)
+
+- `ChatSession` reuses Home's log path: `logRef` = "sends keyed deltas", `bindingRef` = `{ generation, dedupe }`
+  from `chatThreadGet`'s `binding` (an `owner-changed` one opens unbound). `pullMain` calls `chatBoundSince`
+  instead of `chatMainSince` on the same triggers (show, focus, `main` push, turn end, reattach — which first
+  re-gets the thread, since a restarted core lost the pin), following `hasMore` pages; an answer for another
+  generation is dropped. Saves send `bindingGeneration` + `bindingCursor` (never `mainCursor`); turns send
+  `bindingGeneration`. Any `unbound` (pull, save ack, turn) → `unbind()`: an ordinary chat from then on.
+- Rows are `dm` items with `gen` (dedupe = `gen` + `seq`; a `reset` shows the trim notice and switches `dedupe`
+  to `<generation>~<token>`), `name` for a non-owner speaker, `turnKey` for `live:` rows (deduped against held
+  keys — a dm row's, or a reply / end row's own `turnKey`, #1583). A desk session's `live:` row maps to its CLI from the
+  `[Name] ` prefix; a `live:*:end` row is a status row. Bound `dm` rows (with `gen`, not status) are agent catch-up
+  material: `agentDelta`/`handoffItems` include them, bar that agent's own finals. They take no reactions — `main:<seq>` names Home's log.
+

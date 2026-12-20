@@ -6,14 +6,14 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
 import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
-import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
+import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
@@ -37,7 +37,11 @@ contextBridge.exposeInMainWorld("bean", {
   liveSend: (sessionId: string, text: string, mountId: string, delta?: HandoffItem[]): Promise<LiveSendResult> => ipcRenderer.invoke(IPC.liveSend, sessionId, text, mountId, ...(delta ? [delta] : [])),
   liveStop: (sessionId: string, mountId: string): void => ipcRenderer.send(IPC.liveStop, sessionId, mountId),
   liveInterrupt: (sessionId: string, mountId: string, turns: number): Promise<boolean> => ipcRenderer.invoke(IPC.liveInterrupt, sessionId, mountId, turns),
+  liveBotSteer: (text: string, mountId: string): Promise<{ ok: true } | { error: string }> => ipcRenderer.invoke(IPC.liveBotSteer, text, mountId),
   liveResume: (sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult> => ipcRenderer.invoke(IPC.liveResume, sessionId, mountId, ...(delta ? [delta] : [])),
+  liveBoundAttach: (mountId: string): Promise<LiveBoundSnapshot> => ipcRenderer.invoke(IPC.liveBoundAttach, mountId),
+  liveBoundSelect: (sessionId: string, generation: string, mountId: string): Promise<{ threadAgent: ThreadAgent } | { error: string }> =>
+    ipcRenderer.invoke(IPC.liveBoundSelect, sessionId, generation, mountId),
   onLiveEvent: (cb: (e: LiveEvent) => void) =>
     ipcRenderer.on(IPC.liveEvent, (_e, ev: LiveEvent) => cb(ev)),
   planStart: (plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }> => ipcRenderer.invoke(IPC.planStart, plan, mountId),
@@ -219,6 +223,11 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.chatThreadSave, req, mountId),
   chatThreadGet: (id: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatThreadGet, id, mountId),
   chatMainSince: (cursor: number, mountId: string): Promise<MainPull> => ipcRenderer.invoke(IPC.chatMainSince, cursor, mountId),
+  chatBoundSince: (cursor: number, generation: string, mountId: string): Promise<BoundPull> =>
+    ipcRenderer.invoke(IPC.chatBoundSince, cursor, generation, mountId),
+  chatUnbind: (generation: string, mountId: string): Promise<UnbindReply> => ipcRenderer.invoke(IPC.chatUnbind, generation, mountId),
+  chatReconnect: (conversationId: string, mountId: string): Promise<ReconnectReply> => ipcRenderer.invoke(IPC.chatReconnect, conversationId, mountId),
+  chatAdopt: (conversationId: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatAdopt, conversationId, mountId),
   chatGatherContext: (anchor: TaskAnchor, mountId: string): Promise<TaskContext> => ipcRenderer.invoke(IPC.chatGatherContext, anchor, mountId),
   chatReact: (req: ChatReactRequest, mountId: string): Promise<ReactionOutcome> => ipcRenderer.invoke(IPC.chatReact, req, mountId),
   onChatMainChanged: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatMainChanged, (_e, mountId: string) => cb(mountId)),
@@ -238,6 +247,9 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.syncedChatResume, surface, conversationId, mountId),
   deskContinue: (req: DeskContinueRequest, mountId: string): Promise<DeskContinueReply> =>
     ipcRenderer.invoke(IPC.deskContinue, req, mountId),
+  deskContinueLink: (req: DeskContinueLinkRequest, mountId: string): Promise<DeskLinkReply> =>
+    ipcRenderer.invoke(IPC.deskContinueLink, req, mountId),
+  deskContinueRelink: (mountId: string): Promise<DeskLinkReply> => ipcRenderer.invoke(IPC.deskContinueRelink, mountId),
   onSyncedChatEvent: (cb: (e: SyncedChatEvent) => void) =>
     ipcRenderer.on(IPC.syncedChatEvent, (_e, ev: SyncedChatEvent) => cb(ev)),
   onMemoryUpdated: (cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void) =>

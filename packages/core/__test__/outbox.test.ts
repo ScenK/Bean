@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ackOutbox, claimOutbox, drainOutbox, enqueueOutbox, OUTBOX_MAX_ATTEMPTS, outboxErrorLine, recoverOutbox } from "../src/outbox.js";
+import { ackOutbox, claimOutbox, countOutbox, drainOutbox, enqueueOutbox, OUTBOX_MAX_ATTEMPTS, outboxErrorLine, recoverOutbox } from "../src/outbox.js";
 
 const tmp = () => mkdtemp(join(tmpdir(), "bean-outbox-"));
 let n = 0;
@@ -76,6 +76,14 @@ describe("outbox", () => {
     expect(await claimOutbox(dir, "chat")).toEqual([]);
   });
 
+  it("a bound mirror's bindingGeneration survives validation; a non-string one makes the file malformed (#1578)", async () => {
+    const dir = await tmp();
+    await enqueueOutbox(dir, { transport: "discord", channel: "th1", body: "b", mirror: true, bindingGeneration: "g1" }, newId);
+    expect(await claimOutbox(dir, "discord")).toEqual([expect.objectContaining({ channel: "th1", mirror: true, bindingGeneration: "g1" })]);
+    await writeFile(join(dir, "discord-bad.json"), JSON.stringify({ id: "bad", transport: "discord", body: "b", bindingGeneration: 7, createdAt: "x" }));
+    expect(await claimOutbox(dir, "discord")).toEqual([]);
+  });
+
   it("displayBody round-trips alongside body when present, and is absent for plain messages", async () => {
     const dir = await tmp();
     await enqueueOutbox(dir, { transport: "chat", body: "full instruction here", displayBody: "short version" }, newId);
@@ -137,4 +145,17 @@ it("outboxErrorLine keeps the name and message, never the request a platform err
   expect(outboxErrorLine(err)).toBe("DiscordAPIError[50007]: Cannot send messages to this user");
   expect(outboxErrorLine({ config: { data: "private digest" } })).not.toContain("private digest");
   expect(outboxErrorLine("plain")).toBe("plain");
+});
+
+it("countOutbox (#1581): queued and mid-send messages to one channel on one transport", async () => {
+  const dir = await tmp();
+  expect(countOutbox(join(dir, "missing"), "discord", "c1")).toBe(0);
+  await enqueueOutbox(dir, { transport: "discord", channel: "c1", body: "a" }, newId);
+  await enqueueOutbox(dir, { transport: "discord", channel: "c1", body: "b" }, newId);
+  await enqueueOutbox(dir, { transport: "discord", channel: "c2", body: "c" }, newId);
+  await enqueueOutbox(dir, { transport: "teams", channel: "c1", body: "d" }, newId);
+  await enqueueOutbox(dir, { transport: "discord", body: "dm" }, newId);
+  expect(countOutbox(dir, "discord", "c1")).toBe(2);
+  await claimOutbox(dir, "discord"); // all `.sending` now: still waiting
+  expect(countOutbox(dir, "discord", "c1")).toBe(2);
 });

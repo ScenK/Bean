@@ -79,4 +79,14 @@ describe("additive v9 handshake fields (#1531)", () => {
     expect(LEGACY_V9_OPS).toHaveLength(56);
     expect(Object.isFrozen(LEGACY_V9_OPS)).toBe(true);
   });
+
+  it("v10 (#1576): a v9 core is refused; chatBoundSince is advertised, never assumed of a legacy core", () => {
+    expect(CONTRACT_VERSION).toBe(10);
+    expect(checkHandshake({ ...buildHandshake("1", "linux", []), contract: 9 })).toMatchObject({ ok: false, reason: "version" });
+    expect(LEGACY_V9_OPS).not.toContain("chatBoundSince");
+    expect(coreSupportsOp(buildHandshake("1", "linux", []), "chatBoundSince")).toBe(false);
+    expect(coreSupportsOp(buildHandshake("1", "linux", [], { ops: ["chatBoundSince"] }), "chatBoundSince")).toBe(true);
+    expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, "g1", "m1"])).toBe(true);
+    expect(argsOk(REMOTE_OPS.chatBoundSince!.args, [0, 1, "m1"])).toBe(false);
+  });
 });

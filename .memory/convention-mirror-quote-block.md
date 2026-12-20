@@ -35,3 +35,13 @@ Quotes (#1306): a quoted Home turn's `<turnId>:quote` delta carries `display` = 
 delta mirror and puts it at the head of the exchange message (`homeMirrorBody`'s `quote`) — never
 alone, never on an `error` / `stopped` result. A DM reply-to-message passes `msg.repliedTo` (not
 when `unavailable`) to `onOwnerExchange`, which heads the cross-DM mirror with the same block.
+
+Desk → bound Discord thread (#1578): a chat bound to a thread ([project-conversation-bindings](project-conversation-bindings.md))
+mirrors what newly lands on the thread's log — the typed exchange under "🖥 <owner> · from the desk" (`deskHeader`, the desk
+echo's label) and each delta/save `display` — as `{ channel: <thread>, mirror: true, bindingGeneration }`, no `context`. Same
+Home rules (keyed = once, quote never alone, failed turns nothing, incognito nothing). Its displays come from the renderer's
+`boundDisplay` (`keyedTurns(items, true)`): card lines only — "🖥 Waiting on the desk: <kind "name">" while pending, then
+"✅/✖ … (at the desk)"; the title is the card record's catalog name, never card text. The bot (`outbox-channel.ts`) sends it
+only while that generation is the thread's active binding (else dropped silently) and reports id-only `mirror-failed`
+(10003/50001 on the first try, or give-up — which skips the owner-DM notice) / `mirror-ok` over IPC; the host keeps
+`unreachable` per conversation **in memory** (a restart forgets it until the next failure) and pushes `main` to the bound chats.

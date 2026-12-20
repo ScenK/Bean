@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle } from "../src/renderer/components/chat/chat-thread.js";
+import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle, bindingEndedItems } from "../src/renderer/components/chat/chat-thread.js";
 import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
 import { canContinueLive, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import { newId, userLiveFor, userTargets, type ChatItem } from "../src/renderer/shared/chat-types.js";
@@ -400,6 +400,19 @@ it("titles a thread from its first message", () => {
   expect(threadTitle("")).toBe("New chat");
 });
 
+// #1579: a link row's Open in Discord is saved; Retry link / Check again are session-scoped.
+it("keeps a linked row's Open across a save and drops Retry link / Check again", () => {
+  const rows: ChatItem[] = [
+    { kind: "status", id: "l1", text: "Linked to Discord · #Week plan", tone: "done", link: { action: "open", conversationId: "th-1" } },
+    { kind: "status", id: "l2", text: "Thread opened, not linked", tone: "error", link: { action: "retry" } },
+    { kind: "status", id: "l3", text: "Couldn't confirm the link", tone: "error", link: { action: "check" } },
+  ];
+  const saved = restoreItems(JSON.parse(JSON.stringify(normalizeForSave(rows))));
+  expect(saved[0]).toMatchObject({ link: { action: "open", conversationId: "th-1" } });
+  expect(saved.slice(1).map((it) => "link" in it)).toEqual([false, false]);
+  expect(continuedTo(saved)).toBeUndefined();
+});
+
 describe("continued pointer (#697)", () => {
   const pointer: ChatItem = { kind: "continued", id: "c-1", surface: "discord", conversationId: "th-1", title: "Week plan" };
 
@@ -571,5 +584,21 @@ describe("conversationKeys", () => {
       { kind: "proposal", id: "p1", run, state: "pending" },
     ];
     expect([...conversationKeys(normalizeForSave(items))].sort()).toEqual(["r:r1", "r:r2", "u:u1", "u:u2", "u:u3"]);
+  });
+});
+
+describe("bindingEndedItems (#1580)", () => {
+  const before: ChatItem[] = [
+    { kind: "summary", id: "s0", text: "old desk summary" },
+    { kind: "user", id: "u1", text: "desk question" },
+  ];
+  it("the thread's context becomes the latest summary — the model history starts from it", () => {
+    const items = [...before, ...bindingEndedItems({ summary: "thread summary + tail", reason: "unlinked", title: "Fix the build" }, "desk")];
+    expect(modelHistory(items)).toEqual({ summary: "thread summary + tail", turns: [], owners: [] });
+    expect(items.at(-1)).toMatchObject({ kind: "status", tone: "info", text: "Unlinked from #Fix the build" });
+  });
+  it("a reset says so; an empty context adds only the row, and a missing title falls back", () => {
+    const items = bindingEndedItems({ summary: " ", reason: "reset", title: "" }, "desk chat");
+    expect(items).toEqual([expect.objectContaining({ kind: "status", text: "#desk chat was reset with /new in Discord — this chat is no longer linked." })]);
   });
 });

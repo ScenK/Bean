@@ -64,6 +64,10 @@ export interface OutboxMessage {
   // Discord `SuppressNotifications` + `allowedMentions: { parse: [] }` on every chunk; Teams posts
   // plain text, which never carries mention entities.
   mirror?: true;
+  // A desk exchange mirrored into its bound Discord thread (#1578): the binding generation it was
+  // enqueued under. The bot sends it only while that generation is the thread's active binding
+  // (else it's dropped silently), and reports a failure to the host instead of the owner's DM.
+  bindingGeneration?: string;
   // What a reaction on the delivered post can act on (#1284), recorded in `bean_messages` by the bot:
   // the fired reminder's id (⏰ snooze), and a Pulse post's one Seed at the version it showed (✅).
   reminderId?: string;
@@ -167,6 +171,27 @@ export async function recoverOutbox(
   }
 }
 
+/** How many of `transport`'s messages to `channel` are still queued or mid-send (#1581): a bound chat's
+ * "N waiting to post". Unreadable files don't count (the drain sweeps them). */
+export function countOutbox(dir: string, transport: "teams" | "discord" | "chat", channel: string): number {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const file of entries) {
+    if (!file.startsWith(`${transport}-`) || !(file.endsWith(".json") || file.endsWith(".json.sending"))) continue;
+    try {
+      if ((JSON.parse(readFileSync(join(dir, file), "utf8")) as Partial<OutboxMessage>).channel === channel) n++;
+    } catch {
+      // gone (sent meanwhile) or malformed
+    }
+  }
+  return n;
+}
+
 /** Claim → send → ack, or nack on a throw; `onGiveUp` runs once for a message that used its last attempt. */
 export async function drainOutbox(
   dir: string,
@@ -197,6 +222,7 @@ function parseOwn(path: string, file: string, transport: string): OutboxMessage 
       file === fileName(parsed) &&
       (parsed.channel === undefined || typeof parsed.channel === "string") &&
       (parsed.userId === undefined || typeof parsed.userId === "string") &&
+      (parsed.bindingGeneration === undefined || typeof parsed.bindingGeneration === "string") &&
       typeof parsed.body === "string"
     ) return parsed;
   } catch {
