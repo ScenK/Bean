@@ -1222,7 +1222,7 @@ export function ChatPanel({
                   {it.text}{" · "}
                   {link.action === "open"
                     ? <button type="button" class="bean-status-action" onClick={() => onOpenLinked?.(link.conversationId)}>Open in Discord</button>
-                    : <button type="button" class="bean-status-action" disabled={offline} onClick={() => onLinkAction?.(it.id)}>{link.action === "retry" ? "Retry link" : "Check again"}</button>}
+                    : <button type="button" class="bean-status-action" disabled={offline || incognito} onClick={() => onLinkAction?.(it.id)}>{link.action === "retry" ? "Retry link" : "Check again"}</button>}
                 </div>
               );
             }

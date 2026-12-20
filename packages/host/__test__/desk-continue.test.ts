@@ -258,7 +258,7 @@ describe("desk link (#1579)", () => {
     const { threads, link, sent } = linkSetup(async () => { throw new Error("discord bot didn't answer"); });
     threads.save(KEY, { id: ID, title: "Week plan", items: [] });
     expect(await link.link(KEY, false, req)).toEqual({ unknown: true });
-    expect(await link.relink(KEY)).toEqual({ failed: "It isn't linked — continue in Discord again." });
+    expect(await link.relink(KEY, false)).toEqual({ failed: "It isn't linked — continue in Discord again." });
     expect(sent).toHaveLength(1);
   });
 
@@ -272,13 +272,22 @@ describe("desk link (#1579)", () => {
     });
     threads.save(KEY, { id: ID, title: "Week plan", items: [] });
     expect(await link.link(KEY, false, req)).toEqual({ unlinked: { threadId: "th-1" } });
-    expect(await link.relink(KEY)).toEqual({ unlinked: { threadId: "th-1" } });
+    expect(await link.relink(KEY, false)).toEqual({ unlinked: { threadId: "th-1" } });
     ok = true;
-    expect(await link.relink(KEY)).toMatchObject({ linked: { conversationId: "th-1" } });
+    expect(await link.relink(KEY, false)).toMatchObject({ linked: { conversationId: "th-1" } });
     // Linked: a further relink only re-reads.
-    expect(await link.relink(KEY)).toMatchObject({ linked: { conversationId: "th-1" } });
+    expect(await link.relink(KEY, false)).toMatchObject({ linked: { conversationId: "th-1" } });
     expect(sent.map((b) => b.threadId)).toEqual([undefined, "th-1", "th-1"]);
     expect(sent.every((b) => b.seed.turns.every((t) => t.key.split("desktop:").length === 2))).toBe(true);
+  });
+
+  it("a retry after going off the record drops the kept thread and sends nothing", async () => {
+    const { threads, link, sent } = linkSetup(async () => ({ partial: true, threadId: "th-1" }));
+    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    expect(await link.link(KEY, false, req)).toEqual({ unlinked: { threadId: "th-1" } });
+    expect(await link.relink(KEY, true)).toEqual({ failed: "Off-the-record chats stay on this Mac." });
+    expect(await link.relink(KEY, false)).toEqual({ failed: "It isn't linked — continue in Discord again." });
+    expect(sent).toHaveLength(1);
   });
 
   it("refuses off the record, unknown channels and bad titles before any send; a refusal passes through", async () => {

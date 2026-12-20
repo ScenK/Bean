@@ -604,7 +604,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deskContinueRelink: async (client: ClientId, mountId: unknown): Promise<DeskLinkReply> => {
       const k = key(client, mountId);
       if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
-      return deps.deskLink.relink(k);
+      return deps.deskLink.relink(k, deps.memory.isIncognito(k));
     },
     /** A confirmed PlanCard (#1455): the host validates the plan again and holds its grant; never Home. */
     planStart: (client: ClientId, mountId: unknown, plan: unknown): Promise<{ planId: string } | { error: string }> => {

@@ -160,7 +160,12 @@ export function buildDeskLinkHandlers(deps: DeskLinkDeps) {
     },
     /** Retry link / Check again: resends the kept request to the thread it opened (`unlinked`), or only
      * re-reads the binding (`unknown`) — never a new thread on an unknown outcome. */
-    relink: async (mountId: string): Promise<DeskLinkReply> => {
+    relink: async (mountId: string, incognito: boolean): Promise<DeskLinkReply> => {
+      // Gone off the record since: the kept seed is dropped, never linked.
+      if (incognito) {
+        kept.delete(mountId);
+        return { failed: "Off-the-record chats stay on this Mac." };
+      }
       if (inFlight.has(mountId)) return { failed: "This chat is already being continued." };
       const view = deps.bound(mountId);
       if (view) {

@@ -3411,10 +3411,12 @@ export function ChatSession({
     } finally {
       continuingRef.current = undefined;
     }
-    if ("failed" in res || "refused" in res) {
+    // A refusal leaves the host's kept thread in place: Retry link stays. A failure dropped it.
+    if ("refused" in res) { addStatus(continueRefusal(res.refused), "error"); return; }
+    if ("failed" in res) {
       setItems((prev) => prev.filter((it) => it.id !== rowId));
       itemsRef.current = itemsRef.current.filter((it) => it.id !== rowId);
-      addStatus("failed" in res ? res.failed : continueRefusal(res.refused), "error");
+      addStatus(res.failed, "error");
       return;
     }
     applyLink(res, linked?.title ?? threadRef.current?.title ?? "", itemsRef.current, rowId);
