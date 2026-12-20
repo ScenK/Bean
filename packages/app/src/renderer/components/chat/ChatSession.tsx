@@ -1868,6 +1868,8 @@ export function ChatSession({
       return false;
     }
     setLive(agent, { ...cur, sessionId: res.sessionId, projectPath: ran, ...(res.model ? { model: res.model } : {}), queued: [] });
+    // Its `started` came before this reply and was dropped, so a linked chat asks again which session Discord steers (#1583).
+    if (bindingRef.current) attachBound();
     // The chip follows the project it reopened in; one Bean doesn't know is its scratch.
     establishProject(ran);
     for (const q of cur.queued) await deliver(res.sessionId, agent, q.text, q.rowId);

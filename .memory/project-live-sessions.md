@@ -495,7 +495,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   holds is dropped. A renderer turn keyed `live:` is stored under that raw key (appendDelta), so a re-send adds nothing.
   Thread agent = the session `liveBoundSelect` (Steer from Discord, generation- and owner-checked) picked, else the
   chat's oldest open one — in memory, derived on read; `liveBoundAttach` answers `{ sessions, threadAgent }` and the
-  renderer re-asks on every `started`/`ended` in a linked chat and after a link (steering the focused session). Discord
+  renderer re-asks on every `started`/`ended` in a linked chat, after each accepted Continue live (its `started` beat the
+  reply and was dropped) and after a link (steering the focused session). Discord
   doesn't route to it yet (story 12). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
   A reopened linked chat groups its first pulls' rows under "While you were away · N" (`awayBatch`).
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
