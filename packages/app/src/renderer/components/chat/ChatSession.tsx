@@ -863,14 +863,14 @@ export function ChatSession({
     // A fan-out row shows only the agents that accepted it — none yet, not at all.
     return fans.size ? kept.flatMap((it) => projectFan(it, fans.get(it.id)?.legs)) : kept;
   };
-  // A project path as the chat's project state holds it: a configured one, else "" (scratch). An adopted Discord
-  // thread's session project (#1588) counts too, though projects.json may not list it.
-  const adoptedProjectRef = useRef<string | undefined>(undefined);
-  const known = (p: string): boolean => projects.some((x) => x.path === p) || (p !== "" && p === adoptedProjectRef.current);
+  // A project path as the chat's project state holds it: a configured one, else "" (scratch). A linked Discord
+  // thread's session project (#1588, `binding.project`) counts too, though projects.json may not list it.
+  const threadProjectRef = useRef<string | undefined>(undefined);
+  const known = (p: string): boolean => projects.some((x) => x.path === p) || (p !== "" && p === threadProjectRef.current);
   const chatProject = (p: string): string => (known(p) ? p : "");
-  // The gate's catalog: projects.json plus that adopted path.
+  // The gate's catalog: projects.json plus that thread's path.
   const gateProjects = (): readonly Project[] => {
-    const a = adoptedProjectRef.current;
+    const a = threadProjectRef.current;
     return a && !projects.some((x) => x.path === a) ? [...projects, { name: a, path: a }] : projects;
   };
   // A restored destination that's no longer configured drops back to unset, said so — never a silent
@@ -1162,8 +1162,9 @@ export function ChatSession({
       const stamp = saved.map(stampOf).findLast(Boolean);
       // Home starts every load unset, offering it as the suggestion (5A); a task chat keeps it.
       if (stamp) { if (t.home) suggestProject(stamp.project); else establishProject(stamp.project); }
-      // Adopted from a Discord live thread just now (#1588): its project, and its last session to Continue live.
-      if (t.adopted?.project) { adoptedProjectRef.current = t.adopted.project; establishProject(t.adopted.project); }
+      // A linked thread's session project (#1588): the chat's project unless a session here stamped one, and the
+      // terminal's cwd. Adopted just now: its last session too, to Continue live.
+      if (t.binding?.project) { threadProjectRef.current = t.binding.project; if (!stamp) establishProject(t.binding.project); }
       if (t.adopted?.session) {
         const { agent, sessionId } = t.adopted.session;
         saved = [...saved, { kind: "status", id: newId(), tone: "info", text: `${AGENT_NAMES[agent]} session from #${t.title}`,
@@ -3796,6 +3797,7 @@ export function ChatSession({
         onUnlinkThread={() => void unlink()}
         onReconnect={canReconnect ? () => void reconnect() : undefined}
         botHeld={botHeld}
+        terminalProject={threadProjectRef.current}
         onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
         onLinkAction={(id) => void linkAgain(id)}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}

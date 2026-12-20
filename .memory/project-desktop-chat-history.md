@@ -198,18 +198,22 @@ project-live-sessions.md → Desk Continue live); 4,000-char counter (renderer c
 `MAX_DESK_TEXT`, a test pins them equal).
 
 **Synced chats: adoption (#1588).** A synced row is `adoptable` when it's the current owner's Discord **thread**
-with `live_cli`, not archived; `boundDesktopId` = the desk chat bound to it under that owner. Clicking an
+with `live_cli`, not archived; `boundDesktopId` = the desk chat bound to it under that owner (any Discord row,
+adoptable or not — a plain Continue in Discord's thread too). Clicking an
 adoptable row restores a fresh mount on the target `adopt:<conversationId>` (ChatSession `ADOPT_PREFIX`), whose
 restore calls core op `chatAdopt` instead of `chatThreadGet`: core `adoptBinding` (owner from config, never the
 request) creates or returns the bound desk chat, pinned to the mount; the first pull is from cursor 0. A new
-adoption also returns `adopted`: the thread's catalogued session (a status row with its receipt → Continue live)
-and its `delegate_runs` project, which the project gate accepts though projects.json may not list it (pill:
-"<basename> (not in your projects)"; only for that load — a reopen doesn't carry it). Host `liveTasks.resume`
+adoption also returns `adopted.session`: the thread's catalogued session (a status row with its receipt → Continue
+live). Every bound view carries `project` = that session's `delegate_runs` project: the project gate accepts it
+though projects.json may not list it (pill: "<basename> (not in your projects)"), and the chat's terminal opens
+there in Bean mode (main's terminal start allows it for that mount only, `host.boundProject`). Host `liveTasks.resume`
 reopens that non-desktop run only for the mount bound to it, and only while the bot isn't running it
 (`boundRun`). The sidebar hides a bound synced row (the desk row carries ⇄, from `linkedTo`); a bubble for a
-bound conversation (bot `live`, or a host session started under the binding: "<CLI> · #<title> · on this Mac")
-opens the desk chat (`openSynced` `fromBubble`). A refused adopt shows the read-only view with "Couldn't open
-#<title> here — showing it read-only." While the bot still runs the session (listing `live`), the desk chat's
-agent pill is disabled with "<CLI> · running in Discord bot — available here when it ends" and agent sends /
-Continue live are refused; Bean turns work. SyncedChat: "Open here" banner only on a non-adoptable → adoptable
+bound conversation (bot `live`, or a host session under the binding: "<CLI> · #<title> · on this Mac", its
+`mountId` dropped so a detached session's click still lands — `applyBoundLiveJob`) opens the desk chat
+(`openSynced` `fromBubble`). A refused adopt shows the read-only view with "Couldn't open #<title> here — showing
+it read-only." — composer disabled, no End/Continue live. While the bot still runs the session (listing `live`),
+the desk chat's agent pill is disabled with "<CLI> · running in Discord bot — available here when it ends", and
+the host refuses every live start/resume in that chat (`liveTasks` `botHeld`, an offer card's Start too); Bean
+turns work. Ordinary Discord rows keep the synced view's desk turns ("as today", per the issue). SyncedChat: "Open here" banner only on a non-adoptable → adoptable
 transition; other Discord rows carry the "Read-only here…" footer. Teams rows untouched.

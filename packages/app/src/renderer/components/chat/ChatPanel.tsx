@@ -205,6 +205,7 @@ export function ChatPanel({
   onReconnect,
   onReopen,
   botHeld,
+  terminalProject,
   onLinkAction,
   onOpenAsTask,
   initialQuote,
@@ -365,6 +366,8 @@ export function ChatPanel({
   onReopen?: () => void;
   /** #1588: the Discord bot still runs this adopted thread's session — the agent pill is read-only. */
   botHeld?: LiveCli;
+  /** #1588: a linked thread's session project — the terminal's cwd in Bean mode. */
+  terminalProject?: string;
   /** The chip menu's Unlink (#1580), after its confirm. */
   onUnlinkThread?: () => void;
   /** A link row's Retry link / Check again (#1579). */
@@ -1954,7 +1957,7 @@ export function ChatPanel({
       {pty ? <TerminalPane
         mountId={mountId}
         open={terminalOpen}
-        projectPath={mode === "bean" ? "" : agentProject}
+        projectPath={mode === "bean" ? terminalProject ?? "" : agentProject}
         projects={projects}
         onOpenChange={onTerminalOpen}
         onShells={onShells}

@@ -205,11 +205,11 @@ describe("adoption (#1588)", () => {
       thread({ conversationId: "c1", kind: "channel" }),
       { ...thread({ conversationId: "t9" }), surface: "teams" as const, kind: "post" as const },
     ];
-    const boundDesktop = vi.fn((id: string, owner: string) => (id === "th1" && owner === "u1" ? "desk-1" : undefined));
+    const boundDesktop = vi.fn((id: string, owner: string) => (owner !== "u1" ? undefined : id === "th1" ? "desk-1" : id === "th2" ? "desk-2" : undefined));
     const { h } = handlers({ listConversations: vi.fn(() => rows), boundDesktop });
     const list = await h.list();
     expect(list.map((r) => [r.conversationId, r.adoptable, r.boundDesktopId])).toEqual([
-      ["th1", true, "desk-1"], ["th2", false, undefined], ["th1~a", false, undefined], ["c1", false, undefined], ["t9", false, undefined],
+      ["th1", true, "desk-1"], ["th2", false, "desk-2"], ["th1~a", false, undefined], ["c1", false, undefined], ["t9", false, undefined], // th2: linked though not adoptable (a plain Continue in Discord)
     ]);
     // Bindings not wired: nothing adopts.
     expect((await handlers({ listConversations: vi.fn(() => rows) }).h.list()).some((r) => r.adoptable)).toBe(false);
@@ -237,7 +237,8 @@ describe("adoption (#1588)", () => {
     const { dbFile, threads } = setup();
     const t = threads.adopt("m1", CONV);
     expect(t).toMatchObject({ title: "Fix CI", items: [], binding: { conversationId: CONV, cursor: 0 },
-      adopted: { session: { agent: "claude", sessionId: SESSION }, project: "/work/app" } });
+      adopted: { session: { agent: "claude", sessionId: SESSION } } });
+    expect(t).toMatchObject({ binding: { project: "/work/app" } });
     const id = "missing" in t ? "" : t.id;
     expect(bindingFor(dbFile, "discord", CONV)?.desktopId).toBe(id);
     expect(threads.pinnedOf("m1")).toBe(id);

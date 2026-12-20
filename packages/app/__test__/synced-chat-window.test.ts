@@ -316,8 +316,8 @@ describe("ChatWindow synced chats", () => {
     const thread = { surface: "discord", conversationId: "th1", kind: "thread", title: "Fix CI", updatedAt: now, live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true };
     const adopted = {
       id: DESK, title: "Fix CI", items: [], noteSlug: null,
-      binding: { surface: "discord", conversationId: "th1", title: "Fix CI", generation: "g1", cursor: 0, delivery: { state: "ok" } },
-      adopted: { session: { agent: "claude", sessionId: "s1" }, project: "/work/app" },
+      binding: { surface: "discord", conversationId: "th1", title: "Fix CI", generation: "g1", cursor: 0, delivery: { state: "ok" }, project: "/work/app" },
+      adopted: { session: { agent: "claude", sessionId: "s1" } },
     };
     beforeEach(() => {
       bean.syncedChatList!.mockResolvedValue([dm, thread]);
@@ -341,11 +341,13 @@ describe("ChatWindow synced chats", () => {
       expect(bean.chatBoundSince).toHaveBeenCalledWith(0, "g1", mountId);
     });
 
-    it("a refused adopt shows the thread read-only, saying why", async () => {
+    it("a refused adopt shows the thread read-only, saying why: no desk turns, no session controls", async () => {
       bean.chatAdopt = vi.fn(async () => { throw new Error("That thread can't open as a desk chat."); });
       await mount();
       await openRow("Fix CI");
       expect(synced().textContent).toContain("Couldn't open #Fix CI here — showing it read-only.");
+      expect(composer().disabled).toBe(true);
+      expect(synced().querySelector("button.bean-status-action")).toBeNull(); // no Continue live / End
     });
 
     it("a bound conversation lists once, as its desk chat; its bubble opens that chat", async () => {

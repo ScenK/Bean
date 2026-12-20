@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  LIVE_AGENT_NAMES, configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
+  configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
@@ -51,7 +51,7 @@ import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js"
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
-import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
@@ -298,9 +298,7 @@ export async function createHost(deps: HostDeps) {
         const b = liveTasks.bindingOfSession(event.sessionId);
         const row = b && getBinding(db, b.desktopId);
         const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
-        if (row && title !== undefined) {
-          taskStatus.upsert(`live:${event.sessionId}`, { name: `${LIVE_AGENT_NAMES[event.agent]} · #${title} · on this Mac`, synced: { surface: "discord", conversationId: row.conversationId } });
-        }
+        if (row && title !== undefined) applyBoundLiveJob(taskStatus, event.sessionId, event.agent, title, row.conversationId);
       }
       if (!event.mountId) return; // a linked chat's detached session (#1582): no chat to push to
       push(event.mountId, "live", event);
@@ -313,6 +311,12 @@ export async function createHost(deps: HostDeps) {
       const id = log.binding.conversationId;
       const row = new ConversationCatalog(db, "discord").get(id);
       return row?.liveSessionId && !bots.liveIds("discord").has(id) ? row.liveSessionId : undefined;
+    },
+    // The adopted thread's session the Discord bot still runs (#1588): desk starts wait for it.
+    botHeld: (k) => {
+      const log = threads.logOf(k);
+      if (log?.kind !== "bound" || log.ownerChanged || !bots.liveIds("discord").has(log.binding.conversationId)) return undefined;
+      return new ConversationCatalog(db, "discord").get(log.binding.conversationId)?.liveCli ?? "claude";
     },
     // A linked chat's sessions belong to its binding (#1582); `threads` is built below, before any release.
     boundOf: (k) => {
@@ -1038,6 +1042,8 @@ export async function createHost(deps: HostDeps) {
     cliModels,
     enabledClis,
     projectAllowed,
+    /** #1588: the bound thread's session project for a chat mount — a terminal may open there too. */
+    boundProject: (mountId: string): string | undefined => threads.bindingOf(mountId)?.project,
     delegateTasks,
     liveTasks,
     attachments,

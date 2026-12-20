@@ -27,6 +27,7 @@ function harness(opts: {
   findResumable?: (id: string) => ResumableRun;
   findRun?: (id: string) => ResumableRun;
   boundRun?: (mountId: string) => string | undefined;
+  botHeld?: (mountId: string) => "claude" | undefined;
   modelOffered?: (cli: string, model: string) => boolean;
   /** The child's pid once the first send spawns it (a lazy resume). */
   sendPid?: number;
@@ -66,6 +67,7 @@ function harness(opts: {
     ...(opts.findResumable ? { findResumable: opts.findResumable } : {}),
     ...(opts.findRun ? { findRun: opts.findRun } : {}),
     ...(opts.boundRun ? { boundRun: opts.boundRun } : {}),
+    ...(opts.botHeld ? { botHeld: opts.botHeld } : {}),
     ...(opts.modelOffered ? { modelOffered: opts.modelOffered } : {}),
     ...(opts.bound ? { boundOf: (k: string) => opts.bound!.get(k) } : {}),
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
@@ -446,6 +448,16 @@ describe("createLiveTasks resume (Continue live)", () => {
     expect(h.live.resume(B, "chatops-1")).toEqual({ error: "I have no record of that run." });
     expect(h.live.resume(A, "chatops-1")).toMatchObject({ agent: "claude", projectPath: r.proj });
     expect(h.reqs[0]).toMatchObject({ resume: "chatops-1" });
+  });
+
+  it("while the Discord bot still runs the adopted thread's session, that chat can't start or resume one (#1588)", async () => {
+    const r = resumable();
+    const h = harness({ findResumable: r.find, botHeld: (k) => (k === A.mountId ? "claude" : undefined) });
+    const held = { error: "Claude Code is still running in the Discord bot — available here when it ends." };
+    expect(h.live.resume(A, "sess-1")).toEqual(held);
+    expect(await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "hi", requestId: "r1" })).toMatchObject(held);
+    expect(h.reqs).toEqual([]);
+    expect(h.live.resume(B, "sess-1")).toMatchObject({ agent: "claude" });
   });
 
   it("refuses forged, mismatched and chatops ids, a disabled CLI, and a missing lookup", () => {

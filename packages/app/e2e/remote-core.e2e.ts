@@ -172,8 +172,8 @@ process.stdin.on("data", (d) => {
       : m.op === "deskContinueLink" ? { linked: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
       // #1588: the adopted thread's history comes with its first pull.
       : m.op === "chatAdopt" && core().adopt ? { id: "5a1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6c", title: "Fix CI", items: [], noteSlug: null,
-          binding: { surface: "discord", conversationId: "th-9", title: "Fix CI", generation: "g9", cursor: 0, delivery: { state: "ok" } },
-          adopted: { session: { agent: "claude", sessionId: "0f8c2b1e-1111-4222-8333-944455556666" }, project: "/srv/app" } }
+          binding: { surface: "discord", conversationId: "th-9", title: "Fix CI", generation: "g9", cursor: 0, delivery: { state: "ok" }, project: "/srv/app" },
+          adopted: { session: { agent: "claude", sessionId: "0f8c2b1e-1111-4222-8333-944455556666" } } }
       : m.op === "chatBoundSince" && core().adopt && m.args[0] === 0 ? { rows: [dm(1, "discord", "user", "fix it from my phone")], cursor: 1, trimmed: false, generation: m.args[1], delivery: { state: "ok" } }
       : m.op === "liveBoundAttach" ? { sessions: [] }
       : m.op === "chatBoundSince" ? { rows: [], cursor: 0, trimmed: false, generation: m.args[1] }

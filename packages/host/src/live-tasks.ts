@@ -211,6 +211,9 @@ export interface LiveTasksDeps {
   /** The bot-recorded session of the Discord thread this mount's chat adopted (#1588), while the bot isn't running
    * it: the one non-desktop run the desk's Continue live may reopen (through `findRun`). */
   boundRun?: (mountId: string) => string | undefined;
+  /** #1588: the CLI of a session the Discord bot still runs in this mount's linked thread — no desk start or
+   * resume in that chat meanwhile (Bean turns are unaffected). */
+  botHeld?: (mountId: string) => LiveCli | undefined;
   /** Whether clis.json still offers `model` for `cli` — a resumed run's recorded model is
    * reapplied only then, else the CLI's default. Absent = never reapplied. */
   modelOffered?: (cli: LiveCli, model: string) => boolean;
@@ -438,6 +441,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   const hasSession = (o: LiveOwner, agent?: LiveCli): boolean => open(o).some((s) => agent === undefined || s.agent === agent);
   // Why this chat can't open an `agent` session (in canonical project `pin`, when known) now, if it can't.
   const refusal = (o: LiveOwner, agent: LiveCli, want?: string): string | undefined => {
+    const held = deps.botHeld?.(o.mountId);
+    if (held) return `${LIVE_AGENT_NAMES[held]} is still running in the Discord bot — available here when it ends.`;
     if (hasSession(o, agent)) return `This chat already has a ${LIVE_AGENT_NAMES[agent]} session — end it first.`;
     const pin = open(o)[0]?.pin;
     if (want !== undefined && pin !== undefined && pin !== want) {

@@ -64,7 +64,8 @@ export function buildSyncedChatHandlers(deps: SyncedChatHandlerDeps) {
       return rows.map((r) => {
         // The listing is already the current owner's: a thread with a live session, not an archive, adopts.
         const adoptable = r.surface === "discord" && r.kind === "thread" && !!r.liveCli && !r.archivedFrom && !!deps.boundDesktop;
-        const bound = adoptable && discordOwner !== undefined ? deps.boundDesktop?.(r.conversationId, discordOwner) : undefined;
+        // Any linked Discord conversation (a Continue in Discord too), not only an adoptable one, lists as its desk chat.
+        const bound = r.surface === "discord" && !r.archivedFrom && discordOwner !== undefined ? deps.boundDesktop?.(r.conversationId, discordOwner) : undefined;
         return {
           surface: r.surface, conversationId: r.conversationId, kind: r.kind, title: r.title, updatedAt: r.updatedAt,
           live: deps.liveIds(r.surface).has(r.conversationId), ...(r.liveCli ? { liveCli: r.liveCli } : {}),

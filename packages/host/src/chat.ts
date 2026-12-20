@@ -537,6 +537,9 @@ export type BoundDelivery = { state: "ok" | "offline" | "unreachable" | "owner-c
 /** A bound chat as `chatThreadGet` shows it (#1576). */
 export interface BoundView {
   surface: "discord"; conversationId: string; title: string; generation: string; cursor: number; delivery: BoundDelivery;
+  /** #1588: the project the thread's catalogued live session ran in (`delegate_runs`) — the chat's terminal
+   * opens there, and the project gate accepts it though projects.json may not list it. */
+  project?: string;
 }
 /** Which log a chat (mount) runs on (#1576): Home's main log, a bound thread's, or none (the shell's
  * history). `ownerChanged` = the catalog or binding owner isn't the configured one: unbound, read-only. */
@@ -560,8 +563,8 @@ export type PendingChatThread = {
   /** An older plain Continue left it read-only (#1581) and its thread can take it back: Reconnect here. */
   reconnectable?: true;
   /** Adopted from an owner's Discord live thread just now (#1588): the thread's last session (the desk's
-   * Continue live resumes it) and the project it ran in (`delegate_runs`). */
-  adopted?: { session?: { agent: LiveCli; sessionId: string }; project?: string };
+   * Continue live resumes it); its project rides `binding.project`. */
+  adopted?: { session?: { agent: LiveCli; sessionId: string } };
 } | { missing: true };
 
 /** An ended binding, materialized for the desk (#1580): `summary` = the thread's latest summary and tail as
@@ -771,10 +774,14 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     try { reach = deps.discordDelivery?.(b.binding.conversationId); } catch { reach = undefined; }
     return reach?.offline ? { state: "offline", waiting: reach.waiting } : { state: "ok" };
   };
-  const boundView = (b: BoundLog): BoundView => ({
-    surface: b.binding.surface, conversationId: b.binding.conversationId, title: b.title, generation: b.binding.generation,
-    cursor: b.binding.cursor, delivery: delivery(b),
-  });
+  const boundView = (b: BoundLog): BoundView => {
+    const session = b.ownerChanged ? undefined : new ConversationCatalog(deps.dbFile, "discord").get(b.binding.conversationId)?.liveSessionId;
+    const project = session ? delegateRunProject(deps.dbFile, session) : undefined;
+    return {
+      surface: b.binding.surface, conversationId: b.binding.conversationId, title: b.title, generation: b.binding.generation,
+      cursor: b.binding.cursor, delivery: delivery(b), ...(project ? { project } : {}),
+    };
+  };
   /** The conversation an older plain Continue pointed this saved chat at (#1581): its stored `continued` item. */
   const continuedIn = (items: unknown): string | undefined => {
     const it = (Array.isArray(items) ? items : []).find((x) => (x as { kind?: unknown } | null)?.kind === "continued") as
@@ -993,11 +1000,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const thread = get(key, b.desktopId);
       if ("missing" in thread || b.desktopId !== fresh) return thread;
       const row = new ConversationCatalog(deps.dbFile, "discord").get(conversationId);
-      const project = row?.liveSessionId ? delegateRunProject(deps.dbFile, row.liveSessionId) : undefined;
-      return { ...thread, adopted: {
-        ...(row?.liveCli && row.liveSessionId ? { session: { agent: row.liveCli, sessionId: row.liveSessionId } } : {}),
-        ...(project ? { project } : {}),
-      } };
+      return { ...thread, adopted: row?.liveCli && row.liveSessionId ? { session: { agent: row.liveCli, sessionId: row.liveSessionId } } : {} };
     },
     /** A linked chat's agent session row (#1583): appended to its thread's log only while `generation` is still
      * its active binding under the current owner; the key makes it once-only (a desk save re-sending it adds nothing). */

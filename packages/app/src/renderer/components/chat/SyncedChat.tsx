@@ -178,8 +178,10 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
   const core = useCoreStatus();
   const offline = coreOffline(core);
   const state = composerState(listing, botRunning, rows, beanName);
-  const readOnly = state.readOnly || offline;
-  const placeholder = offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : state.placeholder;
+  // A refused adopt (#1588) shows the thread read-only: no desk turns, no session controls.
+  const fallback = notice !== undefined;
+  const readOnly = state.readOnly || offline || fallback;
+  const placeholder = offline ? `Waiting for ${core.kind === "remote" ? core.host : "the core"}…` : fallback ? "Read only here" : state.placeholder;
   const sendable = (value: string): boolean => !readOnly && value.trim().length > 0 && value.length <= MAX_DESK_TEXT;
   const over = text.length > MAX_DESK_TEXT;
 
@@ -315,7 +317,7 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
         </div>
       ) : null}
       <div class="bean-chat-input">
-        {listing.archived ? null : !botRunning ? (
+        {listing.archived || fallback ? null : !botRunning ? (
           <div class="bean-status bean-status--info">The {surface} bot isn't running — start it in Settings to continue this chat here.</div>
         ) : listing.live ? (
           <div class="bean-agent-banner">
