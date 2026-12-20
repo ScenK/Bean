@@ -1,16 +1,16 @@
 import {
-  checkKeyedTurns, desktopTurnKey, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS,
-  type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueRefusal, type DeskContinueResult, type DeskExcerpt, type DeskRefusal, type DeskSeed, type Destination,
+  checkKeyedTurns, ConversationCatalog, desktopTurnKey, findDelegateRun, isLiveCli, recordDelegateSession, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS,
+  type DeskContinueBody, type DeskContinueLinkBody, type LiveCli, type DeskContinueRefusal, type DeskContinueResult, type DeskExcerpt, type DeskRefusal, type DeskSeed, type Destination,
 } from "@bean/core";
 import type { BoundView } from "./chat.js";
-import { buildCarryTail, type LiveHandover, type LiveOwner } from "./live-tasks.js";
+import { buildCarryTail, type LiveOwner } from "./live-tasks.js";
 
-// Continue in Discord (#697): the desktop side of desk-continue (core chatops/desk.ts, bot side #695/#696).
-// The renderer names a channel, a title, and either its recent chat (plain) or its agent session;
-// the host checks the channel is a known Discord channel, keeps a chat to one request at a time, and for
-// an agent session stops it and waits for its exit before the bot resumes it (one owner at a time).
+// Continue in Discord (#697): the desktop side of desk-continue (core chatops/desk.ts, bot side #695).
+// An older shell's plain Continue: the renderer names a channel, a title and its recent chat; the host checks
+// the channel is a known Discord channel and keeps a chat to one request at a time. This build's shell links
+// instead (buildDeskLinkHandlers), an agent chat too — its session no longer moves (#1587).
 
-/** What the renderer sends. `sessionId` = Bean's own id of this chat's live session (agent mode). */
+/** What the renderer sends. `sessionId` = an older shell's agent mode, refused since #1587. */
 /** `summary` = the plain chat's latest summary, carried when its older messages don't fit. */
 /** `lastAsk` / `lastFinal` = the visible transcript's last exchange, posted in the thread (#1189). */
 export interface DeskContinueRequest { channelId: string; title: string; history?: unknown; summary?: unknown; sessionId?: string; lastAsk?: unknown; lastFinal?: unknown }
@@ -22,7 +22,6 @@ export interface DeskContinueDeps {
   listDestinations: () => Destination[];
   /** The host's bots.deskContinue for the Discord bot — rejects when it isn't running or doesn't ack. */
   deskContinue: (body: DeskContinueBody) => Promise<DeskContinueResult>;
-  handover: (owner: LiveOwner, sessionId: unknown) => Promise<LiveHandover>;
   /** The chat's plan (#1455): why it can't move now (running), else undefined — a paused plan is ended
    * (its command reaped) before this resolves. Nothing of the plan moves to Discord. */
   planHandover?: (mountId: string) => Promise<string | undefined>;
@@ -49,6 +48,7 @@ export function buildDeskContinueHandler(deps: DeskContinueDeps) {
     const title = req.title.trim();
     if (!title || title.length > MAX_CONTINUE_TITLE) return failed(`The thread title needs 1–${MAX_CONTINUE_TITLE} characters.`);
     if (incognito) return failed("Off-the-record chats stay on this Mac.");
+    if (req.sessionId !== undefined) return failed("Update this Bean app to continue an agent chat in Discord.");
     const channel = deps.listDestinations().find((d) => d.surface === "discord" && d.kind === "channel" && d.conversationId === req.channelId);
     if (!channel) return failed("Pick a Discord channel Bean knows.");
     if (inFlight.has(owner.mountId)) return failed("This chat is already being continued.");
@@ -57,15 +57,6 @@ export function buildDeskContinueHandler(deps: DeskContinueDeps) {
     if (inFlight.has(owner.mountId)) return failed("This chat is already being continued.");
     inFlight.add(owner.mountId);
     try {
-      if (req.sessionId !== undefined) {
-        const held = await deps.handover(owner, req.sessionId);
-        if ("error" in held) return failed(held.error);
-        try {
-          return await deps.deskContinue({ mode: "agent", channelId: channel.conversationId, title, sessionId: held.cliId, ...excerptOf(req) });
-        } finally {
-          held.release();
-        }
-      }
       const { tail, count } = buildCarryTail(req.history, req.summary);
       if (count === 0) return failed("Nothing to carry over yet.");
       return await deps.deskContinue({ mode: "chat", channelId: channel.conversationId, title, tail, count, ...excerptOf(req) });
@@ -77,9 +68,12 @@ export function buildDeskContinueHandler(deps: DeskContinueDeps) {
   };
 }
 
-/** Continue in Discord from a plain chat (#1579): what the renderer sends. `turns` = its keyed turns since
- * the latest summary (raw item keys; the host prefixes them once), `summary` = that summary's text. */
-export interface DeskContinueLinkRequest { channelId: string; title: string; summary?: unknown; turns?: unknown; lastAsk?: unknown; lastFinal?: unknown }
+/** Continue in Discord (#1579): what the renderer sends. `turns` = its keyed turns since the latest summary
+ * (raw item keys; the host prefixes them once), `summary` = that summary's text. `threadAgent` (#1587) = an
+ * agent chat's addressed CLI: the thread is catalogued as its session's, which keeps running here. */
+export interface DeskContinueLinkRequest {
+  channelId: string; title: string; summary?: unknown; turns?: unknown; lastAsk?: unknown; lastFinal?: unknown; threadAgent?: unknown;
+}
 
 /** A link's answer: `linked` = the chat is bound (its view, as `chatThreadGet` shows it); `unlinked` = a
  * thread opened but the link didn't commit (Retry link); `unknown` = no answer, and no binding on a re-read
@@ -96,6 +90,8 @@ export interface DeskLinkDeps {
   pinned: (mountId: string) => string | undefined;
   /** The chat's binding, re-read now (`threads.bindingOf`). */
   bound: (mountId: string) => BoundView | undefined;
+  /** The CLI id of the chat's open session of that CLI, once reported (`liveTasks.cliIdOf`). */
+  cliIdOf?: (mountId: string, cli: LiveCli) => string | undefined;
 }
 
 /** The newest turns that fit the seed caps, plus the summary (cut to the budget if it alone overflows). */
@@ -150,11 +146,17 @@ export function buildDeskLinkHandlers(deps: DeskLinkDeps) {
       if (incognito) return { failed: "Off-the-record chats stay on this Mac." };
       const channel = deps.listDestinations().find((d) => d.surface === "discord" && d.kind === "channel" && d.conversationId === req.channelId);
       if (!channel) return { failed: "Pick a Discord channel Bean knows." };
+      if (req.threadAgent !== undefined && !isLiveCli(req.threadAgent)) return { failed: "Invalid request." };
       const desktopId = deps.pinned(mountId);
       if (!desktopId) return { failed: "Nothing to continue yet." };
       if (inFlight.has(mountId)) return { failed: "This chat is already being continued." };
       if (deps.bound(mountId)) return { failed: "This chat is already linked to a Discord thread." };
-      const body: DeskContinueLinkBody = { desktopId, channelId: channel.conversationId, title, seed: linkSeed(req.summary, req.turns), ...excerptOf(req) };
+      const agent = req.threadAgent as LiveCli | undefined;
+      const cliId = agent && deps.cliIdOf?.(mountId, agent);
+      const body: DeskContinueLinkBody = {
+        desktopId, channelId: channel.conversationId, title, seed: linkSeed(req.summary, req.turns), ...excerptOf(req),
+        ...(agent ? { threadAgent: agent, ...(cliId ? { sessionId: cliId } : {}) } : {}),
+      };
       kept.set(mountId, body);
       return settle(mountId, body);
     },
@@ -181,4 +183,16 @@ export function buildDeskLinkHandlers(deps: DeskLinkDeps) {
     },
     release: (mountId: string): void => { kept.delete(mountId); },
   };
+}
+
+/** Unlink with no session running (#1587): the chat's last session (`cliId`) gets a `discord` delegate_runs row
+ * and becomes the thread's catalogued session, so the thread's Continue live resumes it in the bot. The newest row
+ * owns a session, so the desk's own receipt for it refuses from then on. False = no usable record. */
+export function unlinkReceipt(dbFile: string, cliId: string, conversationId: string): boolean {
+  const d = findDelegateRun(dbFile, cliId, undefined, "desktop");
+  const found = "run" in d ? d : findDelegateRun(dbFile, cliId);
+  if (!("run" in found)) return false;
+  if (found.run.surface !== "discord" && !recordDelegateSession(dbFile, { ...found.run, surface: "discord" })) return false;
+  new ConversationCatalog(dbFile, "discord").setLiveSession(conversationId, found.run.cli, cliId);
+  return true;
 }

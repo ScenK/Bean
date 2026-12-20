@@ -175,3 +175,24 @@ describe("multi-recipient user rows (#1510)", () => {
     expect(lastExchange(items).lastAsk).toBe("hi bean");
   });
 });
+
+describe("a linked chat's Discord rows in an agent's catch-up (#1583)", () => {
+  it("bound rows are news (bar the agent's own finals and status rows); Home's DM rows never are; a held final isn't re-sent", () => {
+    const items = [
+      { kind: "dm", id: "d1", seq: 1, via: "discord", role: "user", text: "from the phone", gen: "g" },
+      { kind: "dm", id: "d2", seq: 2, via: "discord", role: "user", text: "me too", name: "Alex", gen: "g" },
+      { kind: "dm", id: "d3", seq: 3, via: "discord", role: "agent", text: "my own", agent: "claude", gen: "g", turnKey: "live:s:1" },
+      { kind: "dm", id: "d4", seq: 4, via: "discord", role: "status", text: "Claude Code session ended", gen: "g", turnKey: "live:s:end" },
+      { kind: "dm", id: "d5", seq: 5, via: "discord", role: "bean", text: "Home DM" },
+      { kind: "reply", id: "r1", text: "held", agent: "claude", turnKey: "live:s:2" },
+    ] as never[];
+    expect(agentDelta(items, "claude", undefined, new Set()).items).toEqual([
+      { role: "user", text: "from the phone" },
+      { role: "user", text: "Alex (in Discord): me too" },
+    ]);
+    expect(agentDelta(items, "codex", undefined, new Set()).ids).toEqual(["d1", "d2", "d3", "r1"]);
+    expect(keyedTurns(items, true)).toEqual([]);
+    expect(keyedTurns(items).map((t) => t.key)).toEqual(["r1"]);
+  });
+});
+

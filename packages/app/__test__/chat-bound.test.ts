@@ -185,6 +185,153 @@ describe("ChatWindow bound chat", () => {
     expect((bean.chat!.mock.calls[0]![0] as { delta?: Array<{ content: string }> }).delta?.map((t) => t.content).join("\n") ?? "").not.toMatch(/plan my week|Sure/);
   });
 
+  it("#1589: an agent-mode Continue's pointer reconnects with its thread's session to Continue live; the listing re-reads", async () => {
+    const items = [{ kind: "user", id: "u1", text: "fix the build" }, { kind: "continued", id: "c", surface: "discord", conversationId: "c1", title: "thread" }];
+    bean.chatThreadGet!.mockResolvedValue({ id: ID, title: "thread", items, noteSlug: null, reconnectable: true });
+    bean.chatReconnect = vi.fn(async () => ({ linked: { ...thread(7).binding }, session: { agent: "claude", sessionId: "s1" } }));
+    const list = vi.fn(async () => []);
+    (bean as Record<string, unknown>).syncedChatList = list;
+    await open();
+    const lists = list.mock.calls.length;
+    const button = [...shownChat().querySelectorAll(".bean-chat-continued button")].find((b) => b.textContent === "Reconnect here") as HTMLElement;
+    await act(async () => { button.click(); });
+    await flush();
+    expect(shownChat().textContent).toContain("Claude Code session from #thread");
+    expect(list.mock.calls.length).toBeGreaterThan(lists);
+  });
+
+  it("#1582: a reopened linked chat takes back its host-held agent session — the banner shows it, and a live event reaches it", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 2, projectPath: "/proj" }] }));
+    await open();
+    const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
+    expect(bean.liveBoundAttach).toHaveBeenCalledWith(mountId);
+    expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
+    await act(async () => { listeners.onLiveEvent!({ sessionId: "s9", agent: "claude", mountId, seq: 9, type: "turn", result: "done while you were away" }); });
+    await flush();
+    expect(shownChat().textContent).toContain("done while you were away");
+  });
+
+  it("#1583: a reopened linked chat shows what its session said meanwhile once, under one 'While you were away' row; a final the desk holds is never sent or added again", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: false, turns: 1, projectPath: "/proj" }], threadAgent: { sessionId: "s9", cli: "claude" } }));
+    const live = (seq: number, n: number | "end", text: string, role = "agent") => ({ seq, via: "discord", row: { role, text, ...(role === "agent" ? { agent: "claude" } : {}) }, turnKey: `live:s9:${n}` });
+    bean.chatBoundSince!
+      .mockResolvedValueOnce(page([row(1, "user", "from my phone"), live(2, 1, "done while closed")], 2, { hasMore: true }))
+      .mockResolvedValueOnce(page([live(3, "end", "Claude Code session ended", "status")], 3))
+      .mockResolvedValue(page([], 3));
+    await open();
+    await vi.waitFor(() => expect(shownChat().textContent).toContain("While you were away · 3"));
+    const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
+    // A turn the desk sees live: its reply carries the key, the save leaves it to the host, a pulled copy is dropped.
+    await act(async () => { listeners.onLiveEvent!({ sessionId: "s9", agent: "claude", mountId, seq: 2, type: "turn", result: "seen at the desk", key: "live:s9:2" }); });
+    await flush();
+    bean.chatBoundSince!.mockResolvedValue(page([live(4, 2, "seen at the desk")], 4));
+    await ping();
+    expect(shownChat().textContent!.split("seen at the desk").length - 1).toBe(1);
+    expect(shownChat().textContent!.split("done while closed").length - 1).toBe(1);
+    expect(shownChat().textContent).toContain("While you were away · 3"); // later pulls aren't counted as away
+    await vi.waitFor(() => expect(bean.chatThreadSave).toHaveBeenCalled());
+    for (const [req] of bean.chatThreadSave!.mock.calls as Array<[{ turns?: Array<{ content: string }> }]>) {
+      expect((req.turns ?? []).map((t) => t.content).join("\n")).not.toContain("seen at the desk");
+    }
+  });
+
+  it("#1583: with two sessions open, the one Discord doesn't steer says so; Steer from Discord switches both", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({
+      sessions: [{ sessionId: "s9", cli: "claude", busy: false, turns: 0, projectPath: "/proj" }, { sessionId: "s8", cli: "codex", busy: false, turns: 0, projectPath: "/proj" }],
+      threadAgent: { sessionId: "s9", cli: "claude" },
+    }));
+    bean.availableClis = vi.fn(async () => ["claude", "codex"]);
+    bean.liveBoundSelect = vi.fn(async () => ({ threadAgent: { sessionId: "s8", cli: "codex" } }));
+    await open();
+    const chip = (name: string) => [...shownChat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes(name))!;
+    await vi.waitFor(() => expect(chip("Codex").textContent).toContain("Not in #thread"));
+    expect(chip("Claude").textContent).toContain("on this Mac");
+    expect(chip("Claude").textContent).not.toContain("Not in");
+    await act(async () => { ([...chip("Codex").querySelectorAll("button")].find((b) => b.textContent === "Steer from Discord") as HTMLElement).click(); });
+    await flush();
+    expect(bean.liveBoundSelect).toHaveBeenCalledWith("s8", GEN, bean.chatAttach!.mock.calls.at(-1)![0]);
+    expect(chip("Claude").textContent).toContain("Not in #thread");
+    expect(chip("Codex").textContent).not.toContain("Not in");
+  });
+
+  it("#1583: resuming two agents in a linked chat (their `started` before the IPC reply) still shows which one Discord steers", async () => {
+    const receipt = (agent: string, id: string) => ({ kind: "status", id: `st-${agent}`, text: "ended", tone: "info", receipt: { sessionId: id, agent, label: `${agent} · x` } });
+    bean.chatThreadGet = vi.fn(async () => ({ ...thread(), items: [receipt("claude", "cli-a"), receipt("codex", "cli-b")] }));
+    bean.availableClis = vi.fn(async () => ["claude", "codex"]);
+    bean.listProjects = vi.fn(async () => [{ name: "p", path: "/proj" }]);
+    const open2: Array<{ sessionId: string; cli: string; busy: boolean; turns: number; projectPath: string }> = [];
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [...open2], ...(open2[0] ? { threadAgent: { sessionId: open2[0].sessionId, cli: open2[0].cli } } : {}) }));
+    bean.liveSend = vi.fn(async () => ({ caughtUp: 0, truncated: false }));
+    const ids: Record<string, string> = { "cli-a": "s1", "cli-b": "s2" };
+    bean.liveResume = vi.fn(async (cliId: string, mountId: string) => {
+      const sessionId = ids[cliId]!, agent = cliId === "cli-a" ? "claude" : "codex";
+      open2.push({ sessionId, cli: agent, busy: false, turns: 0, projectPath: "/proj" });
+      // The host's `started` lands before this reply — the renderer doesn't know the session yet.
+      listeners.onLiveEvent!({ sessionId, agent, mountId, seq: 1, type: "started", projectPath: "/proj", handedOver: 0, waiting: true });
+      return { sessionId, agent, projectPath: "/proj" };
+    });
+    await open();
+    // Continue live on each ended session's row.
+    for (let i = 0; i < 2; i++) {
+      const btn = [...shownChat().querySelectorAll("button")].find((b) => b.textContent?.includes("Continue live") && !(b as HTMLButtonElement).disabled) as HTMLElement;
+      await act(async () => { btn.click(); });
+      await flush();
+    }
+    expect(bean.liveResume).toHaveBeenCalledTimes(2);
+    const chip = (name: string) => [...shownChat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes(name))!;
+    await vi.waitFor(() => expect(chip("Codex").textContent).toContain("Not in #thread"));
+    expect(chip("Claude").textContent).not.toContain("Not in");
+    expect(chip("Codex").querySelector("button")?.textContent).toBe("Steer from Discord");
+  });
+
+  it("#1582: a reconnect after the core released the chat's mount (grace expired) reopens the thread in a fresh mount and takes its session back", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 0, projectPath: "/proj" }] }));
+    await open();
+    const old = bean.chatAttach!.mock.calls.at(-1)![0];
+    bean.chatThreadGet!.mockImplementation(async (_id: string, mountId: string) => {
+      if (mountId === old) throw new Error("Error invoking remote method 'bean:chat-thread-get': Error: unknown chat session");
+      return thread();
+    });
+    try {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+      await flush();
+      const fresh = bean.chatAttach!.mock.calls.at(-1)![0];
+      expect(fresh).not.toBe(old);
+      expect(bean.chatThreadGet).toHaveBeenLastCalledWith(ID, fresh);
+      expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
+      await flush();
+      expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
+  it("#1582: a draft holds the expired chat — no remount until Reopen, so nothing unsent is lost", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
+    await open();
+    const old = bean.chatAttach!.mock.calls.at(-1)![0];
+    const ta = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    await act(async () => { ta.value = "half-typed"; ta.dispatchEvent(new Event("input", { bubbles: true })); });
+    bean.chatThreadGet!.mockImplementation(async (_id: string, mountId: string) => {
+      if (mountId === old) throw new Error("unknown chat session");
+      return thread();
+    });
+    try {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+      await flush();
+      expect(bean.chatAttach!.mock.calls.at(-1)![0]).toBe(old); // still the same chat
+      expect((shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("half-typed");
+      const reopen = shownChat().querySelector(".bean-chat-reopen button") as HTMLButtonElement;
+      await act(async () => { reopen.click(); });
+      await flush();
+      const fresh = bean.chatAttach!.mock.calls.at(-1)![0];
+      expect(fresh).not.toBe(old);
+      expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
   it("#1581: deliveryLabel", () => {
     expect(deliveryLabel({ state: "offline", waiting: 3 })).toBe("Discord offline · 3 waiting to post");
     expect(deliveryLabel({ state: "offline", waiting: 0 })).toBe("Discord offline");

@@ -489,3 +489,57 @@ describe("running sprouts for a bot's background_work (#924)", () => {
     expect(outs).toEqual([[{ type: "routine-running-result", requestId: "q1", running: [{ name: "triage", runs: 2 }] }], none, none, none]);
   });
 });
+
+describe("bound steering from the Discord bot (#1585)", () => {
+  function boundHarness(bot: ChatopsBot = "discord") {
+    const p = fakeProcess();
+    const seen: unknown[] = [];
+    let ready = 0;
+    const servers = createChatopsServers({
+      repoRoot: "/repo", resolvedPath: "/usr/bin", send: () => {}, existsFn: () => true, spawnFn: () => p.proc,
+      onBoundReady: () => { ready++; },
+      onBoundRequest: (req) => { seen.push(req); return { ok: true }; },
+    });
+    servers.start(bot);
+    return { p, seen, servers, ready: () => ready };
+  }
+  const steer = { type: "bound-steer", requestId: "b1", conversationId: "th1", generation: "g1", sessionId: "s1", seq: 4 };
+
+  it("answers a request once by its id; a duplicate id never reaches the session again", () => {
+    const { p, seen } = boundHarness();
+    p.emit("message", { ...steer, text: "secret" });
+    p.emit("message", steer);
+    p.emit("message", { type: "bound-stop", requestId: "b2", conversationId: "th1", generation: "g1", sessionId: "s1" });
+    expect(seen).toEqual([{ ...steer }, { type: "bound-stop", requestId: "b2", conversationId: "th1", generation: "g1", sessionId: "s1" }]);
+    expect(p.outbox).toEqual([{ type: "bound-ack", requestId: "b1", ok: true }, { type: "bound-ack", requestId: "b2", ok: true }]);
+  });
+
+  it("routes a ready ping, sends bound-live to the bot, and ignores all of it from Teams", () => {
+    const d = boundHarness();
+    d.p.emit("message", { type: "bound-ready" });
+    expect(d.ready()).toBe(1);
+    const live = { type: "bound-live" as const, conversationId: "th1", generation: "g1", sessionId: "s1", state: "idle" as const, cli: "claude" as const };
+    d.servers.boundLive("discord", live);
+    expect(d.p.outbox).toEqual([live]);
+    const t = boundHarness("teams");
+    t.p.emit("message", { type: "bound-ready" });
+    t.p.emit("message", steer);
+    expect(t.ready()).toBe(0);
+    expect(t.seen).toEqual([]);
+    expect(t.p.outbox).toEqual([]);
+  });
+
+  it("a bound-start (#1586) is answered once the host's async check settles", async () => {
+    const p = fakeProcess();
+    let settle: (r: { refused: "invalid-selection" }) => void = () => {};
+    createChatopsServers({
+      repoRoot: "/repo", resolvedPath: "/usr/bin", send: () => {}, existsFn: () => true, spawnFn: () => p.proc,
+      onBoundRequest: () => new Promise((resolve) => { settle = resolve; }),
+    }).start("discord");
+    p.emit("message", { type: "bound-start", requestId: "b9", conversationId: "th1", generation: "g1", action: "start", selection: { cli: "claude" } });
+    expect(p.outbox).toEqual([]);
+    settle({ refused: "invalid-selection" });
+    await new Promise((r) => setImmediate(r));
+    expect(p.outbox).toEqual([{ type: "bound-ack", requestId: "b9", refused: "invalid-selection" }]);
+  });
+});

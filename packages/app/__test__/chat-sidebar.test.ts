@@ -149,3 +149,9 @@ test("a save ack carries the row's link (#1580): linking sets `linkedTo`, unlink
   const ended = withSaveAck(linked, { id: "a", title: "A", updatedAt: "3" }, []);
   expect(ended[0]).not.toHaveProperty("linkedTo");
 });
+
+test("a Discord conversation linked to a desk chat lists only as that chat (#1588)", () => {
+  const desk = { ...t("desk", at(new Date(2026, 9, 29, 12))), linkedTo: "Fix CI" };
+  const row = (id: string, bound?: string) => ({ surface: "discord" as const, conversationId: id, kind: "thread" as const, title: id, updatedAt: at(new Date(2026, 9, 29, 11)), live: false, resumable: true, archived: false, adoptable: true, ...(bound ? { boundDesktopId: bound } : {}) });
+  expect(mergeRows([desk], [row("th1", "desk"), row("th2")]).map((r) => r.key)).toEqual(["desk", "discord:th2"]);
+});

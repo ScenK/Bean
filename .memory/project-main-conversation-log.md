@@ -180,5 +180,7 @@ shares these functions under its own id instead of `main`:
   `bindingGeneration`. Any `unbound` (pull, save ack, turn) → `unbind()`: an ordinary chat from then on.
 - Rows are `dm` items with `gen` (dedupe = `gen` + `seq`; a `reset` shows the trim notice and switches `dedupe`
   to `<generation>~<token>`), `name` for a non-owner speaker, `turnKey` for `live:` rows (deduped against held
-  keys). They take no reactions — `main:<seq>` names Home's log.
+  keys — a dm row's, or a reply / end row's own `turnKey`, #1583). A desk session's `live:` row maps to its CLI from the
+  `[Name] ` prefix; a `live:*:end` row is a status row. Bound `dm` rows (with `gen`, not status) are agent catch-up
+  material: `agentDelta`/`handoffItems` include them, bar that agent's own finals. They take no reactions — `main:<seq>` names Home's log.
 

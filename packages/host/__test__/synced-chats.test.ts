@@ -1,5 +1,12 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { formatSummaryBlock, mapSyncedTranscript, MAX_DESK_TEXT, speakerLine, type ChatopsConversation } from "@bean/core";
+import {
+  formatSummaryBlock, mapSyncedTranscript, MAX_DESK_TEXT, speakerLine, type ChatopsConversation, ConversationCatalog, ConversationStore, recordDelegateSession,
+  saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, bindingFor,
+} from "@bean/core";
+import { buildChatThreadHandlers } from "../src/chat.js";
 import { buildSyncedChatHandlers, type SyncedChatHandlerDeps } from "../src/synced-chats.js";
 import { createChatSessions } from "../src/chat-sessions.js";
 import { REMOTE_OPS } from "../src/remote.js";
@@ -61,8 +68,8 @@ describe("buildSyncedChatHandlers", () => {
     const { h, deps } = handlers();
     const list = await h.list();
     expect(list).toEqual([
-      { surface: "discord", conversationId: "d1", kind: "dm", title: "DM", updatedAt: ROWS[0]!.updatedAt, live: false, resumable: false, archived: false },
-      { surface: "teams", conversationId: "t1", kind: "post", title: "Standup", updatedAt: ROWS[1]!.updatedAt, live: true, liveCli: "claude", resumable: true, archived: false },
+      { surface: "discord", conversationId: "d1", kind: "dm", title: "DM", updatedAt: ROWS[0]!.updatedAt, live: false, resumable: false, archived: false, adoptable: false },
+      { surface: "teams", conversationId: "t1", kind: "post", title: "Standup", updatedAt: ROWS[1]!.updatedAt, live: true, liveCli: "claude", resumable: true, archived: false, adoptable: false },
     ]);
     expect(deps.listConversations).toHaveBeenCalledWith("/db", expect.arrayContaining([expect.objectContaining({ surface: "teams", ownerId: "29:x" })]));
   });
@@ -181,5 +188,86 @@ describe("chat.synced* (#1331): one guard path for a local window and a remote s
     expect(() => run("syncedChatSend", CHAT, "discord", "d1", "hi", B)).toThrow(/unknown chat session/);
     await expect(run("syncedChatSend", CHAT, "discord", "d1", "hi", A)).resolves.toEqual({ ok: true });
     await expect(run("syncedChatResume", CHAT, "teams", "t1", A)).resolves.toEqual({ ok: true });
+  });
+});
+
+describe("adoption (#1588)", () => {
+  const thread = (over: Partial<ChatopsConversation> = {}): ChatopsConversation => ({
+    conversationId: "th1", surface: "discord", kind: "thread", title: "Fix CI", ownerId: "u1", liveCli: "claude", liveSessionId: "s1",
+    updatedAt: "2026-10-30T10:00:00.000Z", ...over,
+  });
+
+  it("adoptable only for the owner's live thread, not archived; a bound one names its desk chat", async () => {
+    const rows = [
+      thread(),
+      thread({ conversationId: "th2", liveCli: undefined, liveSessionId: undefined }),
+      thread({ conversationId: "th1~a", archivedFrom: "th1" }),
+      thread({ conversationId: "c1", kind: "channel" }),
+      { ...thread({ conversationId: "t9" }), surface: "teams" as const, kind: "post" as const },
+    ];
+    const boundDesktop = vi.fn((id: string, owner: string) => (owner !== "u1" ? undefined : id === "th1" ? "desk-1" : id === "th2" ? "desk-2" : undefined));
+    const { h } = handlers({ listConversations: vi.fn(() => rows), boundDesktop });
+    const list = await h.list();
+    expect(list.map((r) => [r.conversationId, r.adoptable, r.boundDesktopId])).toEqual([
+      ["th1", true, "desk-1"], ["th2", false, "desk-2"], ["th1~a", false, undefined], ["c1", false, undefined], ["t9", false, undefined], // th2: linked though not adoptable (a plain Continue in Discord)
+    ]);
+    // Bindings not wired: nothing adopts.
+    expect((await handlers({ listConversations: vi.fn(() => rows) }).h.list()).some((r) => r.adoptable)).toBe(false);
+  });
+
+  const CONV = "discord:th1";
+  const SESSION = "11111111-2222-4333-8444-555555555555";
+  function setup(row: { ownerId?: string; live?: false; kind?: "thread" | "channel" } = {}) {
+    const dbFile = join(mkdtempSync(join(tmpdir(), "bean-adopt-")), "bean.db");
+    new ConversationCatalog(dbFile, "discord").upsert({
+      conversationId: CONV, place: { kind: row.kind ?? "thread", title: "Fix CI" }, ownerId: row.ownerId ?? "u1",
+      ...(row.live === false ? {} : { live: { cli: "claude" as const, sessionId: SESSION } }),
+    });
+    recordDelegateSession(dbFile, { surface: "discord", cli: "claude", sessionId: SESSION, projectPath: "/work/app", instruction: "fix" });
+    new ConversationStore(dbFile).append(CONV, { role: "user", content: "[Scen]: fix the build" }, { surface: "discord" });
+    const threads = buildChatThreadHandlers({
+      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile),
+      discordOwner: () => ({ ownerId: "u1", ownerName: "Scen" }),
+    });
+    return { dbFile, threads };
+  }
+
+  it("chatAdopt opens a new bound desk chat with the thread's session and project; the log pulls from 0", () => {
+    const { dbFile, threads } = setup();
+    const t = threads.adopt("m1", CONV);
+    expect(t).toMatchObject({ title: "Fix CI", items: [], binding: { conversationId: CONV, cursor: 0 },
+      adopted: { session: { agent: "claude", sessionId: SESSION } } });
+    expect(t).toMatchObject({ binding: { project: "/work/app" } });
+    const id = "missing" in t ? "" : t.id;
+    expect(bindingFor(dbFile, "discord", CONV)?.desktopId).toBe(id);
+    expect(threads.pinnedOf("m1")).toBe(id);
+    const g = "missing" in t ? "" : t.binding!.generation;
+    expect(threads.boundSince("m1", 0, g).rows.map((r) => r.row.text)).toEqual(["fix the build"]);
+    // Opening it again (a released mount, a second window): the same chat, no second one, no new `adopted`.
+    threads.release("m1");
+    const again = threads.adopt("m2", CONV);
+    expect("missing" in again ? "" : again.id).toBe(id);
+    expect(again).not.toHaveProperty("adopted");
+    expect(listDesktopChats(dbFile)).toHaveLength(1);
+  });
+
+  it("concurrent adopts → one chat: the second mount is refused while the first holds it", () => {
+    const { dbFile, threads } = setup();
+    threads.adopt("m1", CONV);
+    expect(() => threads.adopt("m2", CONV)).toThrow(/already open/);
+    expect(listDesktopChats(dbFile)).toHaveLength(1);
+  });
+
+  it("refuses another owner's thread, a thread without a live session, a channel, and a pinned mount", () => {
+    for (const row of [{ ownerId: "u9" }, { live: false as const }, { kind: "channel" as const }]) {
+      const { dbFile, threads } = setup(row);
+      expect(() => threads.adopt("m1", CONV)).toThrow();
+      expect(listDesktopChats(dbFile)).toHaveLength(0);
+    }
+    const { threads } = setup();
+    threads.get("m1", "home");
+    expect(() => threads.adopt("m1", CONV)).toThrow();
+    expect(() => setup().threads.adopt("m1", 7)).toThrow();
   });
 });
