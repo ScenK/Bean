@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
 
 /** A desktop chat thread as listed in the history picker — no transcript. */
@@ -89,9 +90,11 @@ const retentionCutoff = (now: Date): string => new Date(now.getTime() - DESKTOP_
 export function listDesktopChats(file: string, now: Date = new Date()): DesktopChatListing[] {
   const db = openDb(file);
   const expired = "SELECT id FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ?";
-  // Bindings first, so a failure between the two leaves an expired chat the next list retries.
-  db.prepare(`DELETE FROM conversation_bindings WHERE desktop_id IN (${expired})`).run(retentionCutoff(now), HOME_THREAD_ID);
-  db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(retentionCutoff(now), HOME_THREAD_ID);
+  const cutoff = retentionCutoff(now);
+  inTransaction(db, () => {
+    db.prepare(`DELETE FROM conversation_bindings WHERE desktop_id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
+    db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(cutoff, HOME_THREAD_ID);
+  });
   // Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
   return db
     .prepare(
@@ -213,6 +216,20 @@ export function getDesktopChat(file: string, id: string): DesktopChat | undefine
 export function deleteDesktopChat(file: string, id: string): void {
   if (!UUID.test(id)) return;
   const db = openDb(file);
-  db.prepare("DELETE FROM conversation_bindings WHERE desktop_id = ?").run(id);
-  db.prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
+  inTransaction(db, () => {
+    db.prepare("DELETE FROM conversation_bindings WHERE desktop_id = ?").run(id);
+    db.prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
+  });
+}
+
+/** A chat and its binding go together or not at all. */
+function inTransaction(db: DatabaseSync, run: () => void): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    run();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }

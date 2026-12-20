@@ -76,7 +76,7 @@ export function insertBinding(
 /** Adopts an owner live thread into a new, empty desktop chat — one transaction. The catalog row is
  * re-checked first (owned by `ownerId`, a thread, with a live session, not archived); a failed check
  * returns undefined. An already active binding for the conversation is returned after the same
- * check, without a new chat. */
+ * check (and only to the owner it was bound for), without a new chat. */
 export function adoptBinding(
   file: string, surface: "discord", conversationId: string, ownerId: string, newDesktopId: string, now: Date = new Date(),
 ): Binding | undefined {
@@ -90,7 +90,9 @@ export function adoptBinding(
     let out: Binding | undefined;
     if (row) {
       out = activeFor(db, surface, conversationId);
-      if (!out) {
+      // Bound under an earlier owner: never hand that desktop chat to the current one.
+      if (out && out.ownerId !== ownerId) out = undefined;
+      else if (!out) {
         const at = now.toISOString();
         db.prepare("INSERT INTO desktop_chats (id, title, created_at, updated_at, items_json) VALUES (?, ?, ?, ?, '[]')")
           .run(newDesktopId, row.title.slice(0, DESKTOP_CHAT_TITLE_MAX), at, at);

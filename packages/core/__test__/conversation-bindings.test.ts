@@ -128,6 +128,9 @@ test("adoptBinding re-checks the row before returning an existing binding", () =
   expect(adoptBinding(file, "discord", "t1", "u1", A)).toBeDefined();
   thread(file, { owner: "u2" }); // owner rotation
   expect(adoptBinding(file, "discord", "t1", "u1", B)).toBeUndefined();
+  // The new owner doesn't get the old owner's desktop chat either.
+  expect(adoptBinding(file, "discord", "t1", "u2", B)).toBeUndefined();
+  expect(getDesktopChat(file, B)).toBeUndefined();
   expect(bindingFor(file, "discord", "t1")?.desktopId).toBe(A);
 });
 

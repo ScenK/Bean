@@ -1387,7 +1387,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     if (owner && !deps.liveSessions.has(conv)) {
       deps.catalog?.upsert({
         conversationId: conv, place: owner.place, ownerId: starterId, ownerAltId: owner.altId,
-        live: { cli, ...(resume ? { sessionId: resume.sessionId } : {}) }, scopeId: owner.scopeId,
+        live: { cli, ...(resume ? { sessionId: resume.sessionId } : {}) },
+        // A DM has no recall/permission scope (the surface may still report its channel id).
+        ...(owner.place.kind === "dm" ? {} : { scopeId: owner.scopeId }),
       });
     }
     const resetsAtLaunch = resets.get(conv) ?? 0;
