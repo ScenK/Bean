@@ -5032,131 +5032,6 @@ describe("desk continue (#695)", () => {
   });
 });
 
-describe("desk continue, agent mode (#696)", () => {
-  const RUN = { cli: "claude" as const, sessionId: "sess-1", projectPath: "/p/bean", instruction: "fix the login bug", model: "sonnet" };
-  function agentBot(opts: { record?: boolean; clis?: CliName[] } = {}) {
-    const dir = mkdtempSync(join(tmpdir(), "bean-bot-move-"));
-    const file = dbFile(dir);
-    const catalog = new ConversationCatalog(file, "discord");
-    const reqs: LiveSessionRequest[] = [];
-    const cbs: LiveSessionCallbacks[] = [];
-    const startFn = (req: LiveSessionRequest, c: LiveSessionCallbacks): LiveSessionHandle => {
-      reqs.push(req);
-      cbs.push(c);
-      return { pid: 1, send: () => true, interrupt: () => false, stop: () => c.onExit(undefined) };
-    };
-    const liveSessions = new LiveSessionRegistry(startFn as never, { dir, surface: "discord" });
-    const lookup = (id: string, surface?: "desktop") => findDelegateRun(file, id, () => true, surface);
-    const { deps } = makeDeps({
-      conversations: new ConversationStore(file), catalog, liveSessions,
-      roles: makeRoles({ dbPath: file, surface: "discord", ownerId: "u1", ownerName: "Scen" }),
-      liveSessionsEnabled: () => true,
-      findDelegateRun: lookup,
-      recordDelegateRun: (row) => (opts.record === false ? false : recordDelegateSession(file, row)),
-      ...(opts.clis ? { detectClis: () => opts.clis! } : {}),
-    });
-    const bot = buildTeamsBot(deps);
-    const thread = fx();
-    const opened: string[] = [];
-    // Each excerpt with how many sessions had started when it was posted.
-    const quiet: { text: string; started: number; posts: number }[] = [];
-    const run = async (sessionId = "sess-1", excerpt: { lastAsk?: string; lastFinal?: string } = {}) => {
-      const acks: object[] = [];
-      await bot.onDeskContinue({ mode: "agent", channelId: "c1", title: "Login fix", sessionId, ...excerpt },
-        async (owner) => {
-          opened.push(owner);
-          return { threadId: "th1", fx: thread, mention: `<@${owner}>`, quiet: async (text: string) => { quiet.push({ text, started: reqs.length, posts: thread.posted.length }); } };
-        }, (r) => acks.push(r));
-      return acks;
-    };
-    return { file, catalog, liveSessions, reqs, cbs, thread, opened, quiet, run, lookup };
-  }
-
-  test("a non-desktop or unknown session id is refused before any thread is created", async () => {
-    const a = agentBot();
-    recordDelegateSession(a.file, { ...RUN, surface: "discord" });
-    expect(await a.run("sess-1")).toEqual([{ refused: "no-record" }]);
-    expect(await a.run("nope")).toEqual([{ refused: "no-record" }]);
-    expect(a.opened).toEqual([]);
-    expect(a.reqs).toEqual([]);
-  });
-
-  test("a missing CLI is refused before any thread is created", async () => {
-    const a = agentBot({ clis: ["codex"] });
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    expect(await a.run()).toEqual([{ refused: "cli-missing" }]);
-    expect(a.opened).toEqual([]);
-  });
-
-  test("a failed promotion write acks partial, posts the reason, and starts nothing", async () => {
-    const a = agentBot({ record: false });
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    expect(await a.run()).toEqual([{ partial: true, threadId: "th1" }]);
-    expect(a.thread.posted.at(-1)).toBe("I couldn't move that session here — it stays in Bean's desktop chat.");
-    expect(a.reqs).toEqual([]);
-    expect(a.liveSessions.has("th1")).toBe(false);
-    expect(a.catalog.get("th1")?.liveSessionId).toBeUndefined();
-    // Still the desktop's.
-    expect(a.lookup("sess-1", "desktop")).toEqual({ run: { ...RUN, surface: "desktop" } });
-  });
-
-  test("after promotion the desktop lookup refuses and a plain one resolves to discord", async () => {
-    const a = agentBot();
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    expect(await a.run()).toEqual([{ ok: true, threadId: "th1" }]);
-    expect(a.lookup("sess-1", "desktop")).toEqual({ refusal: "I have no record of that run." });
-    expect(a.lookup("sess-1")).toEqual({ run: { ...RUN, surface: "discord" } });
-    expect(a.catalog.get("th1")).toMatchObject({ kind: "thread", title: "Login fix", ownerId: "u1", liveCli: "claude", liveSessionId: "sess-1" });
-  });
-
-  test("resumes restricted with the owner as starter; idle end updates the kept card to offer Continue live", async () => {
-    const a = agentBot();
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    await a.run();
-    expect(a.reqs).toEqual([expect.objectContaining({ resume: "sess-1", projectPath: "/p/bean", cli: "claude", prompt: "", model: "sonnet" })]);
-    expect(a.liveSessions.canSteer("th1", "u1")).toBe(true);
-    expect(a.liveSessions.canSteer("th1", "m1")).toBe(false);
-    expect(a.thread.posted[0]).toBe("<@u1> Continued from Bean desktop · moving the claude session here");
-    expect(a.thread.posted.at(-1)).toContain("Restricted mode: only you steer");
-    expect(a.thread.cards).toEqual([expect.objectContaining({ kind: "live-session-result", outcome: "started" })]);
-    a.cbs[0]?.onExit(undefined);
-    await vi.waitFor(() => expect(a.thread.updates.at(-1)).toEqual({
-      id: "act-1", card: expect.objectContaining({ outcome: "ended", resumeLiveId: "sess-1" }),
-    }));
-  });
-
-  test("the last exchange is posted after the header and before the session starts, under the CLI's name (#1189)", async () => {
-    const a = agentBot();
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    const long = `${"a".repeat(3000)}`;
-    expect(await a.run("sess-1", { lastAsk: "fix login", lastFinal: long })).toEqual([{ ok: true, threadId: "th1" }]);
-    expect(a.quiet).toHaveLength(1);
-    expect(a.quiet[0]).toMatchObject({ started: 0, posts: 1 });
-    expect(a.quiet[0]?.text).toMatch(/^> 🖥 \*\*Scen\*\*\n> fix login\n\n> 🤖 \*\*claude\*\*\n> a+…\(full text on your Mac\)$/);
-    expect(a.reqs).toEqual([expect.objectContaining({ prompt: "" })]);
-  });
-
-  test("two concurrent moves of one session start it once; the stale one is partial", async () => {
-    const a = agentBot();
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    const acks = (await Promise.all([a.run(), a.run()])).flat();
-    expect(acks).toEqual(expect.arrayContaining([{ ok: true, threadId: "th1" }, { partial: true, threadId: "th1" }]));
-    expect(a.reqs).toHaveLength(1);
-    expect(a.thread.posted).toContain("I couldn't move that session here — it stays in Bean's desktop chat.");
-  });
-
-  test("a resume rejection ends the session visibly and never falls back to a fresh one", async () => {
-    const a = agentBot();
-    recordDelegateSession(a.file, { ...RUN, surface: "desktop" });
-    await a.run();
-    a.cbs[0]?.onExit(new Error(RESUME_REJECTED));
-    await vi.waitFor(() => expect(a.thread.posted).toContain(RESUME_REJECTED));
-    expect(a.liveSessions.has("th1")).toBe(false);
-    expect(a.reqs).toHaveLength(1);
-    expect(a.reqs.every((r) => r.resume === "sess-1")).toBe(true);
-  });
-});
-
 describe("sprout runs from chat (#636)", () => {
   const sched: Routine = { name: "pr-digest", enabled: true, cron: "0 7 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
   const watch: Routine = { name: "feed", enabled: false, watch: { kind: "feed", url: "https://x.test/rss" }, steps: [], sinks: {} };
@@ -7147,6 +7022,26 @@ describe("desk continue link (#1579)", () => {
     expect(c.quiet).toHaveLength(1);
     // The seed rows carry the desk's keys: its first save appends nothing again.
     expect(c.conversations.append("th1", { role: "user", content: "where to?" }, { surface: "desktop", turnKey: "desktop:a" })).toBe(false);
+  });
+
+  // #1587 (replaces the agent-mode move, #696): an agent chat links like a plain one; its session stays on the host.
+  test("an agent chat links with live_cli + its session id catalogued; no session starts here, the excerpt is under the CLI's name", async () => {
+    const c = linkBot();
+    const SID = "0b5c6f1e-1111-4222-8333-444455556666";
+    expect(await c.run({ ...c.req, threadAgent: "claude", sessionId: SID })).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(listChatopsConversations(c.file, [{ surface: "discord", ownerId: "u1" }])).toMatchObject([{ conversationId: "th1", liveCli: "claude", liveSessionId: SID }]);
+    expect(getBinding(c.file, "d-1")).toMatchObject({ conversationId: "th1" });
+    expect(c.thread.posted).toEqual(["<@u1> Continued from Bean desktop · linked — replies here and on the desk stay in one conversation"]);
+    expect(c.quiet[0]).toContain("Claude Code");
+    expect(c.thread.cards).toEqual([]); // no live card of the bot's: the host's `started` posts the thread agent's
+  });
+
+  test("an agent whose session id isn't reported yet is catalogued by CLI alone", async () => {
+    const c = linkBot();
+    await c.run({ ...c.req, threadAgent: "codex" });
+    const [row] = listChatopsConversations(c.file, [{ surface: "discord", ownerId: "u1" }]);
+    expect(row).toMatchObject({ liveCli: "codex" });
+    expect(row).not.toHaveProperty("liveSessionId");
   });
 
   test("a retried link with the same desktopId opens no second thread", async () => {

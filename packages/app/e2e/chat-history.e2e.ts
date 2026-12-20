@@ -655,7 +655,8 @@ test("continue in Discord: the button is disabled while no Discord bot runs", as
 });
 
 // #697: a continued chat restores read-only. #1581: a plain Continue's pointer offers Reconnect here — after it the
-// composer is back, the chip shows and only the thread's later rows appear; an agent-mode one keeps Open thread.
+// composer is back, the chip shows and only the thread's later rows appear; an agent-mode one (an older build's move —
+// agent chats link and stay writable since #1587) keeps Open thread.
 test("continue in Discord: a plain continued chat reconnects; an agent one keeps Open thread to the synced view", async () => {
   const home = await makeBeanHome();
   const beanDir = join(home.homeDir, ".bean");

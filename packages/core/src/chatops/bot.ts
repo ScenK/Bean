@@ -531,11 +531,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * the owner's mention. The thread is catalogued as the configured owner's, a plain chat's tail is
    * saved once as a framed user-role turn (no memory capture), and a first post mentions the owner.
    * The request's `lastAsk` / `lastFinal` (#1189) follow as a quoted excerpt through `quiet` (no
-   * mention parsed) — before any session starts, never sent to the CLI; a failed excerpt only logs.
-   * Agent mode (#696) moves an idle desktop CLI session in: a `delegate_runs` row for this surface
-   * makes the thread its only owner, then it resumes restricted to the owner under a kept live card.
-   * `ack` once: ok + threadId, `partial` + threadId when a step after the thread failed (the reason
-   * is posted there; never a fresh session), or a refusal. */
+   * mention parsed); a failed excerpt only logs. An older shell's plain Continue: agent chats link
+   * instead since #1587 (`onDeskContinueLink`), their session staying on the host.
+   * `ack` once: ok + threadId, `partial` + threadId when a step after the thread failed, or a refusal. */
   onDeskContinue: (
     req: DeskContinueBody,
     openThread: (ownerId: string) => Promise<{ threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void>; scopeId?: string }>,
@@ -1671,59 +1669,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       resume: { sessionId: run.sessionId, projectPath: run.projectPath, instruction: run.instruction, cli: run.cli },
     }, conversationId, proposedBy, fx);
     return undefined;
-  }
-
-  // Desk-continue agent mode (#696), once the thread is open: hand the desktop session to this
-  // surface, bind it to the thread, and resume it restricted to the owner under a kept live card
-  // (its idle end offers Continue live). A failure from here posts its reason in the thread and is
-  // `partial` — never a fresh session; once moved, recovery is the thread's Continue live.
-  async function moveDeskSession(
-    catalog: ConversationCatalog, run: DelegateRunRow & { cli: LiveCli },
-    t: { threadId: string; title: string; ownerId: string; fx: BotEffects; mention: string; excerpt: () => Promise<void>; scopeId?: string },
-  ): Promise<DeskContinueResult> {
-    const { threadId, ownerId, fx, scopeId } = t;
-    const place: ConversationPlace = { kind: "thread", title: t.title };
-    const partial = async (reason: string, err?: unknown): Promise<DeskContinueResult> => {
-      if (err !== undefined) console.warn("bean: desk continue step failed:", err instanceof Error ? err.name : "error");
-      await fx.post(reason).catch(logRunEffectError);
-      return { partial: true, threadId };
-    };
-    const stays = "I couldn't move that session here — it stays in Bean's desktop chat.";
-    try {
-      catalog.upsert({ conversationId: threadId, place, ownerId, scopeId });
-      await fx.post(`${t.mention} Continued from Bean desktop · moving the ${run.cli} session here`);
-    } catch (err) {
-      return partial(stays, err);
-    }
-    await t.excerpt();
-    // One owner at a time: this surface's row becomes the session's newest, so the desktop's
-    // lookup refuses it and a plain (chatops) lookup resolves it here. The desktop check is redone
-    // right before the write with no await between, so a concurrent move of the same session
-    // (which promoted it while this one awaited its thread) is refused, never started twice.
-    const still = deps.findDelegateRun?.(run.sessionId, "desktop");
-    const moved = !!still && "run" in still && deps.recordDelegateRun?.({ ...run, surface: catalog.surface }) === true;
-    const now = moved ? deps.findDelegateRun?.(run.sessionId) : undefined;
-    if (!now || "refusal" in now || now.run.surface !== catalog.surface) return partial(stays);
-    const startedBy = deps.roles.ownerName;
-    try {
-      catalog.upsert({ conversationId: threadId, place, ownerId, live: { cli: run.cli, sessionId: run.sessionId }, scopeId });
-      const projectName = await projectLabel(run.projectPath, true);
-      const cardActivityId = await fx.postCard(deps.cards.liveSessionResultCard({ projectName, startedBy, outcome: "started" }));
-      const pending: PendingLiveSession = {
-        id: "desk", conversationId: threadId, proposedBy: startedBy, createdAt: Date.now(), cardActivityId,
-        proposal: {
-          // The recorded model; startLiveSessionAction keeps it only while clis.json still offers it.
-          projectPath: run.projectPath, instruction: "", steering: "restricted", ...(run.model ? { model: run.model } : {}),
-          resume: { sessionId: run.sessionId, projectPath: run.projectPath, instruction: run.instruction, cli: run.cli },
-        },
-      };
-      // Not quiet: a refusal is posted in the thread, which is where the owner now looks.
-      const result = await startLiveSessionAction(pending, startedBy, ownerId, fx, { place, scopeId });
-      return "ok" in result ? { ok: true, threadId } : { partial: true, threadId };
-    } catch (err) {
-      if (deps.liveSessions.has(threadId)) return { ok: true, threadId };
-      return partial("The session moved here but didn't start — use Continue live to reopen it.", err);
-    }
   }
 
   async function handleNoteAction(
@@ -2968,16 +2913,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const ownerId = deps.roles.ownerId;
       if (!ownerId) return ack({ refused: "no-owner" });
       if (!catalog) return ack({ refused: "no-record" });
-      // Agent mode: the session must be the desktop's, resumable (id shape, folder still there),
-      // on a live CLI that's installed here — all checked before any thread exists.
-      let run: (DelegateRunRow & { cli: LiveCli }) | undefined;
-      if (req.mode === "agent") {
-        if (!deps.liveSessionsEnabled() || !deps.recordDelegateRun) return ack({ refused: "unsupported" });
-        const found = deps.findDelegateRun?.(req.sessionId, "desktop");
-        if (!found || "refusal" in found || !isLiveCli(found.run.cli)) return ack({ refused: "no-record" });
-        if (!liveClis().includes(found.run.cli)) return ack({ refused: "cli-missing" });
-        run = { ...found.run, cli: found.run.cli };
-      }
       let thread: { threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void>; scopeId?: string };
       try {
         thread = await openThread(ownerId);
@@ -2989,15 +2924,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // The last exchange (#1189), its own message after the header: a failure here costs only the excerpt.
       const excerpt = async (): Promise<void> => {
         try {
-          const finalBy = run ? run.cli : (await deps.loadPersona().catch(() => undefined))?.name || "Bean";
+          const finalBy = (await deps.loadPersona().catch(() => undefined))?.name || "Bean";
           const text = deskExcerpt(req, deps.roles.ownerName, finalBy);
           if (text) await quiet(text);
         } catch (err) {
           console.warn("bean: desk continue excerpt failed:", err instanceof Error ? err.name : "error");
         }
       };
-      // `run` is always set in agent mode (checked above).
-      if (req.mode === "agent") return ack(run ? await moveDeskSession(catalog, run, { threadId, title: req.title, ownerId, fx, mention, excerpt, scopeId }) : { partial: true, threadId });
       try {
         catalog.upsert({ conversationId: threadId, place: { kind: "thread", title: req.title }, ownerId, scopeId });
         deps.conversations.append(threadId, { role: "user", content: formatCarriedBlock(req.tail, req.count) });
@@ -3032,7 +2965,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         try {
           db.exec("BEGIN IMMEDIATE");
           try {
-            catalog.upsert({ conversationId: t.threadId, place: { kind: "thread", title: req.title }, ownerId, ...(t.scopeId ? { scopeId: t.scopeId } : {}) });
+            // An agent chat (#1587): the thread is catalogued as its session's, which keeps running on the host.
+            catalog.upsert({
+              conversationId: t.threadId, place: { kind: "thread", title: req.title }, ownerId, ...(t.scopeId ? { scopeId: t.scopeId } : {}),
+              ...(req.threadAgent ? { live: { cli: req.threadAgent, ...(req.sessionId ? { sessionId: req.sessionId } : {}) } } : {}),
+            });
             // NULL surface, like compaction's summary: the log's head summary, never pulled back to the desk.
             if (req.seed.summary) insertTurn(db, t.threadId, { role: "user", content: formatSummaryBlock(req.seed.summary) }, { turnKey: `desktop:summary:${req.desktopId}` });
             for (const turn of req.seed.turns) insertTurn(db, t.threadId, { role: turn.role, content: turn.content }, { surface: "desktop", turnKey: turn.key });
@@ -3048,7 +2985,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         }
         try {
           await t.fx.post(`${t.mention} Continued from Bean desktop · linked — replies here and on the desk stay in one conversation`);
-          const finalBy = (await deps.loadPersona().catch(() => undefined))?.name || "Bean";
+          const finalBy = req.threadAgent ? LIVE_AGENT_NAMES[req.threadAgent] : (await deps.loadPersona().catch(() => undefined))?.name || "Bean";
           const text = deskExcerpt(req, deps.roles.ownerName, finalBy);
           if (text) await t.quiet(text);
         } catch (err) {

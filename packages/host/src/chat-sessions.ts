@@ -65,6 +65,8 @@ export interface ChatSessionsDeps {
   deskContinue?: ReturnType<typeof buildDeskContinueHandler>;
   /** Continue in Discord from a plain chat (#1579, `buildDeskLinkHandlers`). Absent = refused. */
   deskLink?: ReturnType<typeof buildDeskLinkHandlers>;
+  /** A chat was unlinked by its own Unlink (#1587), before its binding's detached sessions are swept. */
+  onUnlinked?: (mountKey: string, b: { desktopId: string; generation: string; conversationId: string }) => void;
   /** The owner's Discord/Teams chats in the sidebar (#1331, `buildSyncedChatHandlers`). Absent = refused. */
   synced?: ReturnType<typeof buildSyncedChatHandlers>;
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
@@ -448,7 +450,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       deps.threads.boundSince(key(client, mountId), cursor, generation),
     /** Unlink this chat from its Discord thread (#1580), for its binding generation only. */
     unbind: (client: ClientId, mountId: unknown, generation: unknown) => {
-      const r = deps.threads.unbind(key(client, mountId), generation);
+      const k = key(client, mountId);
+      const was = deps.threads.bindingOf(k);
+      const desktopId = deps.threads.pinnedOf(k);
+      const r = deps.threads.unbind(k, generation);
+      if (!("failed" in r) && was && desktopId && was.generation === generation && was.delivery.state !== "owner-changed") {
+        deps.onUnlinked?.(k, { desktopId, generation: was.generation, conversationId: was.conversationId });
+      }
       deps.liveTasks.sweepBound?.(); // a detached session of the link no window took back stops (#1582)
       return r;
     },

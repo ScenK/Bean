@@ -99,7 +99,6 @@ const CARRY_CAPS: Caps = { items: CARRY_ITEMS, chars: CARRY_CHARS, itemChars: CA
  * Starting and stopping ones count. */
 export const LIVE_SESSION_CAP = 10;
 export const LIVE_CAP_REACHED = `${LIVE_SESSION_CAP} live agent sessions are already running — end one to start another.`;
-export const HANDOVER_FREEZE = "This chat's agent session is moving to Discord — try again once it's there.";
 
 /** A session's owner: one chat (mount) in one chat window. */
 /** A chat: the client (window) it runs in plus its mount id (push.ts). */
@@ -269,23 +268,20 @@ interface Session {
   ask?: string;
   /** claude's child pid the run record was moved to (see trackPid). */
   pid?: number;
-  /** A turn is running (the opening one, or a send) — Continue in Discord waits for idle. */
+  /** A turn is running (the opening one, or a send). */
   busy?: boolean;
   /** Per-turn CLIs only: a send was accepted mid-turn, so the running turn's end isn't idle — their
    * next turn (spawned right after) takes the whole queue, merged, and its onTurnStart clears this.
    * claude isn't counted: it may inject a mid-turn send into the running turn, merge several into
    * one next turn, or answer each as its own turn, so its busy follows the stream instead —
    * idle at a `result`, relit by the next turn's `init` (engine onTurnStart, ~0.2s later).
-   * ponytail: that result→init gap reads idle with a reply still to come; a handover in it drops
-   * the queued message. Track claude's stdin replay if that ever bites. */
+   * ponytail: that result→init gap reads idle with a reply still to come (a plan step checks `unread`). */
   queued: boolean;
   /** `turn` events emitted — an interrupt aimed at an earlier turn (the renderer's count) is stale. */
   turns: number;
   /** claude only: messages written to its stdin it hasn't echoed back yet (`consumed`). Nonzero = a turn
    * is owed even in the result→init gap where `busy` reads idle, so a plan step never claims it (#1455). */
   unread?: number;
-  /** Settles the hand-over waiting on this session's exit (Continue in Discord). */
-  onEnded?: () => void;
   /** Who sent each message the agent hasn't picked up yet, oldest first (#1585): `consumed` reaches the
    * desk only for its own, so a Discord steer can't clear the desk's "Not read yet". */
   origins: ("desk" | "discord")[];
@@ -311,10 +307,6 @@ export function stripFileLinks(text: string): string {
   return text.replace(/\[([^\]\n]*)\]\(file:\/\/[^)\s]*\)/g, "$1").replace(/file:\/\/(\/\S*)/g, "$1");
 }
 
-/** Continue in Discord's hold on a stopped session: `cliId` goes to the bot; `release` lifts the
- * resume block once its ack (or failure) is in. */
-export type LiveHandover = { cliId: string; agent: LiveCli; release: () => void } | { error: string };
-
 // Distributive, so each event variant keeps its own fields.
 type LiveEventBody = LiveEvent extends infer E ? E extends LiveEvent ? Omit<E, "sessionId" | "agent" | "mountId" | "seq"> : never : never;
 
@@ -328,10 +320,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   // (#779). The pin keeps every open session of a chat in one project, so this is never ambiguous.
   // Outlives the session (older replies stay clickable); cleared on the chat's release (stopMount).
   const mountProjects = new Map<string, string>();
-  // CLI session ids being handed to a bot (Continue in Discord): no resume until the bot's ack.
-  const handingOver = new Set<string>();
-  // Chats (mounts) with a hand-over in flight: no start or resume in them until the bot's ack.
-  const frozenMounts = new Set<string>();
   // Linked chat (desktopId) → the session picked with Steer from Discord, under that binding's generation (#1583).
   const steered = new Map<string, { generation: string; sessionId: string }>();
   // Linked chat (desktopId) → its last ended session's CLI id, under that generation: what `/continue` resumes (#1586).
@@ -425,7 +413,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     if (!s) return;
     sessions.delete(sessionId);
     releaseRun(deps.dir, sessionId);
-    s.onEnded?.();
     const b = bindingOf(s);
     const cliId = s.cliId ?? s.resumeId;
     if (b && cliId) lastEnded.set(b.desktopId, { generation: b.generation, cliId });
@@ -448,7 +435,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   const hasSession = (o: LiveOwner, agent?: LiveCli): boolean => open(o).some((s) => agent === undefined || s.agent === agent);
   // Why this chat can't open an `agent` session (in canonical project `pin`, when known) now, if it can't.
   const refusal = (o: LiveOwner, agent: LiveCli, want?: string): string | undefined => {
-    if (frozenMounts.has(o.mountId)) return HANDOVER_FREEZE;
     if (hasSession(o, agent)) return `This chat already has a ${LIVE_AGENT_NAMES[agent]} session — end it first.`;
     const pin = open(o)[0]?.pin;
     if (want !== undefined && pin !== undefined && pin !== want) {
@@ -692,7 +678,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if (!deps.enabledClis().includes(cli)) return { error: `${LIVE_AGENT_NAMES[cli]} isn't installed or is turned off in Settings.` };
       const id = found.run.sessionId;
       if ([...sessions.values()].some((x) => x.resumeId === id || x.cliId === id)) return { error: "That session is already live." };
-      if (handingOver.has(id)) return { error: "That session is moving to Discord." };
       const pin = canonicalPath(projectPath);
       const refused = refusal(owner, cli, pin);
       if (refused) return { error: refused };
@@ -737,25 +722,6 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       return { caughtUp: preview?.count ?? 0, truncated: preview?.truncated ?? false };
     },
 
-    /** Continue in Discord: an idle session of this chat is stopped and, once its process is gone
-     * (`ended`), its CLI id is held — resume refused — until `release`; the chat admits no start or
-     * resume meanwhile (HANDOVER_FREEZE). Sends are refused from the stop on (a stopping session takes
-     * none). Refused while a turn runs or before the CLI's id is known. */
-    async handover(owner: LiveOwner, sessionId: unknown): Promise<LiveHandover> {
-      const s = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-      if (!s || !owns(s, owner) || !s.handle || s.stopping) return { error: "That agent session has ended." };
-      if (s.busy) return { error: `Wait for ${LIVE_AGENT_NAMES[s.agent]} to finish its turn first.` };
-      const cliId = s.cliId ?? s.resumeId;
-      if (!cliId) return { error: `${LIVE_AGENT_NAMES[s.agent]} hasn't reported its session yet.` };
-      // A sibling still awaiting its project check would launch mid-transfer, past the freeze.
-      const starting = open(owner).find((x) => x !== s && !x.handle);
-      if (starting) return { error: `Wait for ${LIVE_AGENT_NAMES[starting.agent]} to finish starting first.` };
-      handingOver.add(cliId);
-      frozenMounts.add(s.mountId);
-      await new Promise<void>((resolve) => { s.onEnded = resolve; stopSession(s); });
-      return { cliId, agent: s.agent, release: () => { handingOver.delete(cliId); frozenMounts.delete(s.mountId); } };
-    },
-
     /** Stop / Esc Esc: ends the running turn, the session stays. `turns` = the `turn` events the
      * renderer had seen — main having emitted more means the turn it meant already ended, so the
      * press is dropped rather than cutting a queued turn short. False = nothing was interrupted. */
@@ -771,9 +737,22 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       if (s && owns(s, owner)) stopSession(s);
     },
 
-    /** A live session (any chat, a stopping one too) or a Discord hand-over holds this CLI session id. */
-    holds: (cliId: string): boolean =>
-      handingOver.has(cliId) || [...sessions.values()].some((x) => x.resumeId === cliId || x.cliId === cliId),
+    /** A live session (any chat, a stopping one too) holds this CLI session id. */
+    holds: (cliId: string): boolean => [...sessions.values()].some((x) => x.resumeId === cliId || x.cliId === cliId),
+
+    /** Continue in Discord from an agent chat (#1587): the CLI id of this chat's open `agent` session, once reported. */
+    cliIdOf: (mountId: string, agent: LiveCli): string | undefined => {
+      const s = [...sessions.values()].find((x) => x.mountId === mountId && !x.stopping && x.agent === agent);
+      return s?.cliId ?? s?.resumeId;
+    },
+
+    /** Unlink (#1587): the CLI id of the session this linked chat last ran under `b` — only while none of its
+     * sessions runs (held by `mountId` or detached under `b`), so Discord's Continue live can take it over. */
+    unlinkedReceipt(mountId: string, b: LiveBinding): string | undefined {
+      if ([...sessions.values()].some((x) => !x.stopping && (x.mountId === mountId || (x.mountId === "" && sameBinding(x.bound, b))))) return undefined;
+      const last = lastEnded.get(b.desktopId);
+      return last?.generation === b.generation ? last.cliId : undefined;
+    },
 
     /** This chat's open `agent` session (a plan step's target, #1455): `busy` = a turn is running or queued
      * (a send now would queue behind it), or it's still starting. */
@@ -874,7 +853,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
 
     /** Discord's `/live-session`, `/continue` or a card tap in a linked chat (#1586): starts or resumes `b`'s session on
      * this host — in the chat holding it (`holder`), else detached under `b`. Same limits as a desk start: never two
-     * of one CLI or two projects in that chat, the session cap, and no start during a hand-over. A resume reopens the
+     * of one CLI or two projects in that chat, the session cap. A resume reopens the
      * session that chat last ran (in memory), lazily: the owner's next line opens it. */
     async boundStart(b: LiveBinding, holder: LiveOwner | undefined, req: BoundStartRequest): Promise<BoundAckResult> {
       if (!deps.bindingActive?.(b)) return { refused: "stale-generation" };
@@ -882,7 +861,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const place = holder && sameBinding(deps.boundOf?.(holder.mountId), b) ? { ...holder } : { clientId: -1, mountId: "", bound: b };
       const busy = (agent: LiveCli, pin: string): boolean => {
         const mine = [...sessions.values()].filter((x) => !x.stopping && sameBinding(bindingOf(x), b));
-        return (place.mountId !== "" && frozenMounts.has(place.mountId)) || mine.some((x) => x.agent === agent) ||
+        return mine.some((x) => x.agent === agent) ||
           (mine[0] !== undefined && mine[0].pin !== pin) || sessions.size >= LIVE_SESSION_CAP;
       };
       const base = { ...place, seq: 0, delta: [], stopping: false, queued: false, turns: 0, origins: [], images: 0, boundN: 0 };
@@ -903,7 +882,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         if (!deps.enabledClis().includes(cli)) return { refused: "invalid-selection" };
         const id = found.run.sessionId;
         const pin = canonicalPath(projectPath);
-        if (handingOver.has(id) || [...sessions.values()].some((x) => x.resumeId === id || x.cliId === id) || busy(cli, pin)) return { refused: "busy" };
+        if ([...sessions.values()].some((x) => x.resumeId === id || x.cliId === id) || busy(cli, pin)) return { refused: "busy" };
         const sessionId = deps.newId();
         const s: Session = { ...base, agent: cli, projectPath, pin, resumeId: id, ...(model && deps.modelOffered?.(cli, model) ? { model } : {}) };
         sessions.set(sessionId, s);

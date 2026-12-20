@@ -26,23 +26,26 @@ export type DeskTurn = { type: "desk-turn"; requestId: string; conversationId: s
 /** App → bot: reopen the conversation's ended live session (Continue live). Only the
  * conversation id crosses — CLI, session id and project come from the bot's own records. */
 export type DeskResume = { type: "desk-resume"; requestId: string; conversationId: string };
-/** App → bot (#695): open a thread in a Discord channel and carry a desktop chat into it. Plain
- * chat carries `tail` (the recent turns, quoted as context; `count` = how many) and agent mode
- * carries the CLI session to move over. The owner is never named — it is the bot's config owner. */
+/** App → bot (#695): open a thread in a Discord channel and carry a desktop chat into it: `tail` (the
+ * recent turns, quoted as context; `count` = how many). An older shell's plain Continue — this core links
+ * instead (`desk-continue-link`), an agent chat too (#1587). The owner is never named — it is the bot's
+ * config owner. */
 /** `lastAsk` / `lastFinal` (#1189): the owner's last ask and the last finished reply, posted in the
  * thread as a visible excerpt (never fed to the CLI). Each at most `MAX_EXCERPT_FIELD`. */
 export type DeskExcerpt = { lastAsk?: string; lastFinal?: string };
-export type DeskContinueBody = DeskExcerpt & (
-  | { mode: "chat"; channelId: string; title: string; tail: string; count: number }
-  | { mode: "agent"; channelId: string; title: string; sessionId: string });
+export type DeskContinueBody = DeskExcerpt & { mode: "chat"; channelId: string; title: string; tail: string; count: number };
 export type DeskContinue = { type: "desk-continue"; requestId: string } & DeskContinueBody;
 /** A plain chat's context for a linked thread (#1579): its latest summary and keyed turns, keys already
  * `desktop:`-prefixed by the host — the bot stores them under those keys, so the desk's own first save
  * appends nothing again. */
 export type DeskSeed = { summary?: string; turns: { key: string; role: "user" | "assistant"; content: string }[] };
-/** App → bot (#1579): link a plain desktop chat to a thread — open one under `channelId`, or (`threadId`
- * set) relink the thread an earlier try opened. `desktopId` = the chat's id; the owner is the bot's. */
-export type DeskContinueLinkBody = DeskExcerpt & { desktopId: string; channelId: string; title: string; seed: DeskSeed; threadId?: string };
+/** App → bot (#1579): link a desktop chat to a thread — open one under `channelId`, or (`threadId`
+ * set) relink the thread an earlier try opened. `desktopId` = the chat's id; the owner is the bot's.
+ * `threadAgent` (#1587): an agent chat's addressed CLI (+ its CLI `sessionId` once reported) — the thread is
+ * catalogued as that session's; the session itself keeps running on the host. */
+export type DeskContinueLinkBody = DeskExcerpt & {
+  desktopId: string; channelId: string; title: string; seed: DeskSeed; threadId?: string; threadAgent?: LiveCli; sessionId?: string;
+};
 export type DeskContinueLink = { type: "desk-continue-link"; requestId: string } & DeskContinueLinkBody;
 export type DeskAckResult = { ok: true } | { refused: DeskRefusal };
 /** A desk-continue's answer: the thread it opened, or `partial` = the thread exists but a later step
@@ -91,8 +94,8 @@ export function parseDeskResume(v: unknown): DeskResume | undefined {
     ? { type: "desk-resume", requestId: o.requestId, conversationId: o.conversationId } : undefined;
 }
 
-/** App → bot, validated in the bot. Over-cap or mixed (one mode's fields on the other) payloads
- * are dropped, never trimmed. */
+/** App → bot, validated in the bot. Over-cap or mixed (an agent mode's `sessionId`, gone since #1587)
+ * payloads are dropped, never trimmed. */
 export function parseDeskContinue(v: unknown): DeskContinue | undefined {
   const o = fields(v, "desk-continue");
   if (!o || !id(o.requestId) || !id(o.channelId)) return undefined;
@@ -110,9 +113,6 @@ export function parseDeskContinue(v: unknown): DeskContinue | undefined {
     if (!Number.isInteger(o.count) || (o.count as number) < 1 || (o.count as number) > MAX_CONTINUE_COUNT) return undefined;
     return { ...base, mode: "chat", tail: o.tail, count: o.count as number };
   }
-  if (o.mode === "agent" && o.tail === undefined && o.count === undefined && typeof o.sessionId === "string" && isValidSessionId(o.sessionId)) {
-    return { ...base, mode: "agent", sessionId: o.sessionId };
-  }
   return undefined;
 }
 
@@ -122,6 +122,8 @@ export function parseDeskContinueLink(v: unknown): DeskContinueLink | undefined 
   const o = fields(v, "desk-continue-link");
   if (!o || !id(o.requestId) || !id(o.desktopId) || !id(o.channelId)) return undefined;
   if (o.threadId !== undefined && !id(o.threadId)) return undefined;
+  if (o.threadAgent !== undefined && !isLiveCli(o.threadAgent)) return undefined;
+  if (o.sessionId !== undefined && (o.threadAgent === undefined || typeof o.sessionId !== "string" || !isValidSessionId(o.sessionId))) return undefined;
   if (typeof o.title !== "string" || !o.title.trim() || o.title.length > MAX_CONTINUE_TITLE) return undefined;
   const excerpt: DeskExcerpt = {};
   for (const k of ["lastAsk", "lastFinal"] as const) {
@@ -147,6 +149,8 @@ export function parseDeskContinueLink(v: unknown): DeskContinueLink | undefined 
     type: "desk-continue-link", requestId: o.requestId, desktopId: o.desktopId, channelId: o.channelId, title: o.title.trim(),
     seed: { ...(typeof seed.summary === "string" && seed.summary.trim() ? { summary: seed.summary } : {}), turns },
     ...(o.threadId !== undefined ? { threadId: o.threadId as string } : {}), ...excerpt,
+    ...(o.threadAgent !== undefined ? { threadAgent: o.threadAgent as LiveCli } : {}),
+    ...(o.sessionId !== undefined ? { sessionId: o.sessionId as string } : {}),
   };
 }
 

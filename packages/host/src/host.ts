@@ -38,7 +38,7 @@ import {
 import { createLiveTasks } from "./live-tasks.js";
 import { answerBoundRequest, answerBoundStart } from "./bound-steer.js";
 import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
-import { buildDeskContinueHandler, buildDeskLinkHandlers } from "./desk-continue.js";
+import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { buildTranslate } from "./translate.js";
@@ -708,7 +708,6 @@ export async function createHost(deps: HostDeps) {
     deskContinue: buildDeskContinueHandler({
       listDestinations: () => listDestinations(db),
       deskContinue: (body) => bots.deskContinue("discord", body),
-      handover: (owner, sessionId) => liveTasks.handover(owner, sessionId),
       planHandover: (k) => plans?.handover(k) ?? Promise.resolve(undefined),
     }),
     deskLink: buildDeskLinkHandlers({
@@ -716,7 +715,14 @@ export async function createHost(deps: HostDeps) {
       send: (body) => bots.deskContinueLink("discord", body),
       pinned: (k) => threads.pinnedOf(k),
       bound: (k) => threads.bindingOf(k),
+      cliIdOf: (k, cli) => liveTasks.cliIdOf(k, cli),
     }),
+    // Unlink with no session running (#1587): the chat's last session gets a Discord row and is the thread's
+    // catalogued session, so the thread's Continue live takes it over (the desk's own receipt refuses it from then).
+    onUnlinked: (k, b) => {
+      const cliId = liveTasks.unlinkedReceipt(k, b);
+      if (cliId) unlinkReceipt(db, cliId, b.conversationId);
+    },
     // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
     synced: buildSyncedChatHandlers({
       dbFile: db,

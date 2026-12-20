@@ -42,14 +42,13 @@ test("parseDeskResume carries only a request and conversation id — never a ses
   }
 });
 
-test("parseDeskContinue keeps one mode's fields and drops mixed, oversized or malformed payloads", () => {
+test("parseDeskContinue keeps a plain chat's fields and drops agent mode (#1587), mixed, oversized or malformed payloads", () => {
   const chat = { type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: " Plans ", tail: "> User: hi", count: 1 };
   const agent = { type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: "0b5c6f1e-1111-4222-8333-444455556666" };
   expect(parseDeskContinue({ ...chat, ownerId: "forged" }))
     .toEqual({ type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: "Plans", tail: "> User: hi", count: 1 });
-  expect(parseDeskContinue({ ...agent, cli: "codex" }))
-    .toEqual({ type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: agent.sessionId });
   for (const bad of [
+    agent, { ...agent, cli: "codex" },
     null, { ...chat, type: "desk-turn" }, { ...chat, mode: "other" }, { ...chat, mode: undefined },
     { ...chat, sessionId: agent.sessionId }, { ...agent, tail: "x" }, { ...agent, count: 1 },
     { ...chat, title: "  " }, { ...chat, title: "t".repeat(MAX_CONTINUE_TITLE + 1) },
@@ -60,11 +59,10 @@ test("parseDeskContinue keeps one mode's fields and drops mixed, oversized or ma
   ]) expect(parseDeskContinue(bad)).toBeUndefined();
 });
 
-test("parseDeskContinue takes the excerpt in both modes, drops a blank one, and refuses an oversized one (#1189)", () => {
+test("parseDeskContinue takes the excerpt, drops a blank one, and refuses an oversized one (#1189)", () => {
   const chat = { type: "desk-continue", requestId: "r1", mode: "chat", channelId: "c1", title: "Plans", tail: "> User: hi", count: 1 };
-  const agent = { type: "desk-continue", requestId: "r1", mode: "agent", channelId: "c1", title: "Fix", sessionId: "0b5c6f1e-1111-4222-8333-444455556666" };
   const max = "x".repeat(MAX_EXCERPT_FIELD);
-  for (const req of [chat, agent]) {
+  for (const req of [chat]) {
     expect(parseDeskContinue({ ...req, lastAsk: "ask", lastFinal: max })).toMatchObject({ lastAsk: "ask", lastFinal: max });
     expect(parseDeskContinue({ ...req, lastAsk: "  " })).not.toHaveProperty("lastAsk");
     expect(parseDeskContinue({ ...req, lastFinal: `${max}x` })).toBeUndefined();
@@ -110,6 +108,13 @@ test("parseDeskContinueLink keeps known fields and drops over-cap or malformed p
     seed: { summary: "earlier", turns: [{ key: "desktop:a", role: "user", content: "hi" }] }, lastAsk: "hi",
   });
   expect(parseDeskContinueLink({ ...ok, threadId: "th-1" })).toMatchObject({ threadId: "th-1" });
+  // An agent chat (#1587): its CLI, and its CLI session id once reported.
+  const SID = "0b5c6f1e-1111-4222-8333-444455556666";
+  expect(parseDeskContinueLink({ ...ok, threadAgent: "claude", sessionId: SID })).toMatchObject({ threadAgent: "claude", sessionId: SID });
+  expect(parseDeskContinueLink({ ...ok, threadAgent: "codex" })).toMatchObject({ threadAgent: "codex" });
+  for (const bad of [{ ...ok, threadAgent: "bash" }, { ...ok, sessionId: SID }, { ...ok, threadAgent: "claude", sessionId: "../etc" }]) {
+    expect(parseDeskContinueLink(bad)).toBeUndefined();
+  }
   const turn = (i: number, content = "x") => ({ key: `desktop:${i}`, role: "user", content });
   for (const bad of [
     { ...ok, type: "desk-continue" }, { ...ok, desktopId: "" }, { ...ok, channelId: undefined }, { ...ok, threadId: "" },
