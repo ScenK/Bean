@@ -84,7 +84,7 @@ export interface BoundStartDeps extends Pick<BoundRequestDeps, "binding" | "turn
 export async function answerBoundStart(req: BoundStart, deps: BoundStartDeps): Promise<BoundAckResult> {
   const b = deps.binding(req.conversationId);
   if (!b || b.generation !== req.generation) return { refused: "stale-generation" };
-  if (req.action === "resume") return deps.start(b, { action: "resume" });
+  if (req.action === "resume") return deps.start(b, { action: "resume", ...(req.sessionId !== undefined ? { cliId: req.sessionId } : {}) });
   const sel = req.selection;
   if (!sel) return { refused: "invalid-selection" };
   let text = "";

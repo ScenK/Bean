@@ -207,6 +207,8 @@ export interface LiveTasksDeps {
   projectAllowed: (path: string) => Promise<boolean>;
   /** The newest desktop `delegate_runs` row for a session id (findDelegateRun, surface "desktop"). */
   findResumable?: (sessionId: string) => ResumableRun;
+  /** Any surface's resumable row (a Discord Continue live card may name a bot-recorded run, #1586); absent = findResumable. */
+  findRun?: (sessionId: string) => ResumableRun;
   /** Whether clis.json still offers `model` for `cli` — a resumed run's recorded model is
    * reapplied only then, else the CLI's default. Absent = never reapplied. */
   modelOffered?: (cli: LiveCli, model: string) => boolean;
@@ -301,7 +303,8 @@ interface Session {
  * except what live-tasks checks itself (CLI enabled, model offered, project allowed, the chat's slots). */
 export type BoundStartRequest =
   | { action: "start"; cli: LiveCli; model?: string; projectPath: string; ask: string; label?: string }
-  | { action: "resume" };
+  /** `cliId` = the CLI session a Continue live card names; absent = the one this linked chat last ran. */
+  | { action: "resume"; cliId?: string };
 
 /** The agent's file:// links (FILE_LINKS_INSTRUCTION, desktop-only) as their label — a phone can't open them. */
 export function stripFileLinks(text: string): string {
@@ -884,10 +887,11 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const base = { ...place, seq: 0, delta: [], stopping: false, queued: false, turns: 0, origins: [], images: 0, boundN: 0 };
       if (req.action === "resume") {
         const last = lastEnded.get(b.desktopId);
-        if (!last || last.generation !== b.generation) return { refused: "no-record" };
+        const cliId = req.cliId ?? (last?.generation === b.generation ? last.cliId : undefined);
+        if (!cliId) return { refused: "no-record" };
         let found: ResumableRun;
         try {
-          found = deps.findResumable?.(last.cliId) ?? { refusal: "" };
+          found = (req.cliId !== undefined ? deps.findRun ?? deps.findResumable : deps.findResumable)?.(cliId) ?? { refusal: "" };
         } catch {
           found = { refusal: "" };
         }

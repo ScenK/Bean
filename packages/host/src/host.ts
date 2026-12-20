@@ -267,6 +267,14 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
   });
 
+  // A Discord request's binding (#1585): its binding, catalog row and the configured owner must all name the
+  // same owner (chat.ts `ownership`).
+  const boundBinding = (conversationId: string): { desktopId: string; generation: string } | undefined => {
+    const b = bindingFor(db, "discord", conversationId);
+    const owner = chatopsOwnerSync(dir, "discord")?.ownerId;
+    const ok = b && owner && b.ownerId === owner && new ConversationCatalog(db, "discord").get(conversationId)?.ownerId === owner;
+    return ok ? { desktopId: b.desktopId, generation: b.generation } : undefined;
+  };
   // The Discord bot's `bound-live` sink (#1585), set once the bots start (below).
   let boundLive: ((m: BoundLive | BoundLiveEvent) => void) | undefined;
   const liveTasks = createLiveTasks({
@@ -276,6 +284,10 @@ export async function createHost(deps: HostDeps) {
     cliModels: () => cliModels,
     scratchPath: scratchDir(dir),
     findResumable: (sessionId) => findDelegateRun(db, sessionId, undefined, "desktop"),
+    findRun: (sessionId) => {
+      const d = findDelegateRun(db, sessionId, undefined, "desktop");
+      return "run" in d ? d : findDelegateRun(db, sessionId);
+    },
     modelOffered: (cli, model) => cliOffersModel(cliModels, cli, model),
     projectAllowed,
     newId: () => randomUUID(),
@@ -300,10 +312,11 @@ export async function createHost(deps: HostDeps) {
       const row = getBinding(db, b.desktopId);
       if (row && row.generation === b.generation) boundLive?.({ type: "bound-live", conversationId: row.conversationId, generation: b.generation, ...a });
     },
-    // Its card and replies for the linked thread (#1586) — same generation check; a bot that's down drops them.
+    // Its card and replies for the linked thread (#1586) — only while that binding is still active and its owner is
+    // the configured and the catalog's one (a detached session runs on after an owner change: it stays silent there).
     onBoundEvent: (b, sessionId, n, event) => {
       const row = getBinding(db, b.desktopId);
-      if (row && !row.ended && row.generation === b.generation) boundLive?.({ type: "bound-live-event", conversationId: row.conversationId, generation: b.generation, sessionId, n, event });
+      if (row && !row.ended && row.generation === b.generation && boundBinding(row.conversationId)?.generation === b.generation) boundLive?.({ type: "bound-live-event", conversationId: row.conversationId, generation: b.generation, sessionId, n, event });
     },
   });
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
@@ -907,14 +920,6 @@ export async function createHost(deps: HostDeps) {
     },
   };
 
-  // A Discord request's binding (#1585): its binding, catalog row and the configured owner must all name the
-  // same owner (chat.ts `ownership`).
-  const boundBinding = (conversationId: string): { desktopId: string; generation: string } | undefined => {
-    const b = bindingFor(db, "discord", conversationId);
-    const owner = chatopsOwnerSync(dir, "discord")?.ownerId;
-    const ok = b && owner && b.ownerId === owner && new ConversationCatalog(db, "discord").get(conversationId)?.ownerId === owner;
-    return ok ? { desktopId: b.desktopId, generation: b.generation } : undefined;
-  };
   const boundTurnAt = (conversationId: string, seq: number) => turnAt(db, conversationId, seq);
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.
   const bots = await startBots({

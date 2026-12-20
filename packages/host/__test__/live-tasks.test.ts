@@ -1348,4 +1348,20 @@ describe("a linked chat's host session in its Discord thread (#1586)", () => {
     expect(h.reqs.at(-1)).toMatchObject({ cli: "claude", resume: "11111111-1111-4111-8111-111111111111", prompt: "" });
     expect(await h.live.boundStart({ ...LINK, generation: "g0" }, A, { action: "resume" })).toEqual({ refused: "stale-generation" });
   });
+
+  it("a Continue live card's resume reopens exactly the session it names — any surface — never the last ended one", async () => {
+    const CARD = "22222222-2222-4222-8222-222222222222";
+    const asked: string[] = [];
+    const reqs: LiveSessionRequest[] = [];
+    const live = createLiveTasks({
+      dir: tmp(), enabledClis: () => ["claude"], cliModels: () => [], projectAllowed: async () => true, newId: () => "x1", send: () => {},
+      boundOf: () => LINK, bindingActive: () => true,
+      findResumable: () => ({ refusal: "desktop only" }),
+      findRun: (id) => { asked.push(id); return { run: { surface: "discord", cli: "claude", sessionId: id, projectPath: "/proj", instruction: "go" } }; },
+      engine: (req) => { reqs.push(req); return { pid: undefined, send: () => true, interrupt: () => true, stop: () => {} }; },
+    });
+    expect(await live.boundStart(LINK, A, { action: "resume", cliId: CARD })).toEqual({ ok: true });
+    expect(asked).toEqual([CARD]);
+    expect(reqs.at(-1)).toMatchObject({ resume: CARD, prompt: "" });
+  });
 });

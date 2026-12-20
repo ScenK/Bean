@@ -122,6 +122,8 @@ describe("answerBoundStart (#1586)", () => {
     expect((started[0]!.req as { ask: string }).ask).toContain("Review carefully.");
     await answerBoundStart({ type: "bound-start", requestId: "r4", conversationId: "th1", generation: "g1", action: "resume" }, d);
     expect(started[1]!.req).toEqual({ action: "resume" });
+    await answerBoundStart({ type: "bound-start", requestId: "r5", conversationId: "th1", generation: "g1", action: "resume", sessionId: "sess-9" }, d);
+    expect(started[2]!.req).toEqual({ action: "resume", cliId: "sess-9" });
   });
 
   it("refuses an invalid selection or a stale binding before anything starts", async () => {

@@ -165,6 +165,10 @@ test("bound-start (#1586) carries ids, a seq and the card's picks only; a resume
   expect(parseBoundStart({ ...start, text: "secret", selection: { ...start.selection, prompt: "secret" } })).toEqual(start);
   const resume = { type: "bound-start", requestId: "r2", conversationId: "th1", generation: "g1", action: "resume" };
   expect(parseBoundStart(resume)).toEqual(resume);
+  const card = { ...resume, sessionId: "0f8fad5b-d9cb-469f-a165-70867728950e" };
+  expect(parseBoundStart(card)).toEqual(card); // a Continue live card's session
+  expect(parseBoundStart({ ...start, sessionId: card.sessionId })).toBeUndefined();
+  expect(parseBoundStart({ ...resume, sessionId: "../../x" })).toBeUndefined();
   for (const bad of [
     { ...start, action: "spawn" }, { ...start, seq: 0 }, { ...start, selection: { cli: "gpt" } }, { ...start, selection: { cli: "claude", model: "" } },
     { ...start, selection: { cli: "claude", skill: 3 } }, { ...resume, seq: 2 }, { ...resume, selection: { cli: "claude" } }, { ...start, generation: "" },

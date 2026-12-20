@@ -7404,4 +7404,29 @@ describe("hosted thread agent (#1585)", () => {
     expect(c.posted.at(-1)).toMatch(/The Mac refused that session/);
     expect(h.deps.liveSessions.has("th1")).toBe(false);
   });
+
+  test("a result-only final (no streamed prose, e.g. missed while the bot was down) still shows its answer (#1586)", async () => {
+    const h = hosted();
+    const e = streamFx();
+    render(h, e, 1, { type: "started", cli: "codex", project: "proj" });
+    render(h, e, 2, { type: "turn", result: "the final answer" });
+    render(h, e, 3, { type: "text", text: "streamed reply" });
+    render(h, e, 4, { type: "turn", result: "streamed reply" }); // already shown: not again
+    render(h, e, 5, { type: "ended", reason: "stopped" });
+    await vi.waitFor(() => expect(e.streams.join("\n")).toContain("streamed reply"));
+    const all = e.streams.join("\n");
+    expect(all).toContain("the final answer");
+    expect(e.streams.every((t) => !/streamed reply[\s\S]*streamed reply/.test(t))).toBe(true);
+  });
+
+  test("a Continue live card in a linked thread resumes exactly the session it names, on the host (#1586)", async () => {
+    const h = hosted({ ok: true }, false);
+    h.deps.detectClis = () => ["claude"];
+    h.deps.findDelegateRun = () => ({ run: { surface: "discord", cli: "claude", sessionId: "sess-1", projectPath: "/p/other", instruction: "x" } });
+    const e = fx();
+    await h.bot.onCardAction({ conversationId: "th1", fromId: "u1", fromName: "Scen", value: { beanAction: "resume-live", proposalId: "sess-1" } }, e);
+    await h.bot.onCardAction({ conversationId: "th1", fromId: "u1", fromName: "Scen", value: { beanAction: "start-live", proposalId: latestLiveProposalId(e.cards) } }, e);
+    expect(h.starts).toEqual([{ conversationId: "th1", generation: h.gen, action: "resume", sessionId: "sess-1" }]);
+    expect(h.deps.liveSessions.has("th1")).toBe(false);
+  });
 });

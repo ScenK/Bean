@@ -545,7 +545,12 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   project allowed, skill exists (browser skill ≠ opencode) → `invalid-selection`; one per CLI / one project / cap /
   hand-over freeze → `busy`; in the mount holding the desk chat, else detached under the binding (an open desk
   chat adopts an unrequested `started` through `attachBound`). A resume reopens the binding's last ended session
-  (`lastEnded`, **in memory** — a host restart forgets it → `no-record`), lazily.
+  (`lastEnded`, **in memory** — a host restart forgets it → `no-record`), lazily; a Continue live card's resume
+  carries its `sessionId` and reopens exactly that run (`findRun`: desktop row, else a bot-recorded one), never the
+  last ended one. Live content goes out only while the binding's owner is still the configured + catalog owner
+  (host `boundBinding`, same check as a steer) — a detached session runs on silently after an owner change. A
+  `turn` with no prose since the last turn (a result-only CLI, or the stream missed while the bot was down) is
+  rendered from its result (`said`).
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

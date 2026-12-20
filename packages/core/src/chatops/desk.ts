@@ -256,7 +256,8 @@ export type BoundAck = { type: "bound-ack"; requestId: string } & BoundAckResult
  * bound conversation. `selection` = the card's picks (start only; the host re-validates every one). `seq` = the
  * owner's opening line, already in the thread's log (the host reads it there, like a steer). */
 export type BoundSelection = { cli: LiveCli; model?: string; project?: string; skill?: string };
-export type BoundStartBody = { conversationId: string; generation: string; action: "start" | "resume"; selection?: BoundSelection; seq?: number };
+/** `sessionId` (resume only) = the CLI session a confirmed Continue live card names; absent = the one the host last ran there. */
+export type BoundStartBody = { conversationId: string; generation: string; action: "start" | "resume"; selection?: BoundSelection; seq?: number; sessionId?: string };
 export type BoundStart = { type: "bound-start"; requestId: string } & BoundStartBody;
 
 /** One render event of a linked chat's host-held session (#1586), host → bot — text allowed in this direction.
@@ -331,11 +332,13 @@ export function parseBoundStart(v: unknown): BoundStart | undefined {
       ...(sel.project !== undefined ? { project: sel.project as string } : {}), ...(sel.skill !== undefined ? { skill: sel.skill as string } : {}),
     };
   }
-  // A resume takes nothing but the binding: the host picks the session it last ran there.
+  // A resume takes the binding and at most a card's session id: the host picks the session it last ran there otherwise.
   if (o.action === "resume" && (selection || o.seq !== undefined)) return undefined;
+  if (o.sessionId !== undefined && (o.action !== "resume" || typeof o.sessionId !== "string" || !isValidSessionId(o.sessionId))) return undefined;
   return {
     type: "bound-start", requestId: o.requestId, conversationId: o.conversationId, generation: o.generation, action: o.action,
     ...(selection ? { selection } : {}), ...(o.seq !== undefined ? { seq: o.seq as number } : {}),
+    ...(o.sessionId !== undefined ? { sessionId: o.sessionId as string } : {}),
   };
 }
 
