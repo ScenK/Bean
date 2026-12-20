@@ -8,7 +8,7 @@ import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import { appendDelivery, formatSummaryBlock, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
-import { getBinding, insertBinding } from "../src/conversation-bindings.js";
+import { getBinding, insertBinding, removeBinding } from "../src/conversation-bindings.js";
 import { insertHomePost, listPendingHomePosts, saveDesktopChatDraining } from "../src/home-posts.js";
 import { HOME_THREAD_ID } from "../src/desktop-chats.js";
 import { delegateOutcomeRecord, postTurn } from "../src/prompt.js";
@@ -7334,5 +7334,95 @@ describe("hosted thread agent (#1585)", () => {
     await h.bot.onCardAction({ conversationId: "th1", fromId: "u1", fromName: "Scen", value: { beanAction: "start-live", proposalId: latestLiveProposalId(e.cards) } }, e);
     expect(h.starts).toEqual([{ conversationId: "th1", generation: h.gen, action: "resume", sessionId: "sess-1" }]);
     expect(h.deps.liveSessions.has("th1")).toBe(false);
+  });
+});
+
+// ---- An adopted thread's bot-held session: desk steering and the hand-over (#1589) ----
+
+describe("bot-held session hand-over (#1589)", () => {
+  const SID = "3f2a9c1e-0000-4000-8000-0000000000aa";
+  function held() {
+    const made = makeDeps({ liveSessionsEnabled: () => true });
+    const file = dbFile(made.runsBeanDir);
+    const project = mkdtempSync(join(tmpdir(), "bean-handover-"));
+    made.deps.dbFile = file;
+    made.deps.catalog = new ConversationCatalog(file, "discord");
+    made.deps.catalog.upsert({ conversationId: "th1", place: { kind: "thread", title: "Fix" }, ownerId: "u1", live: { cli: "claude", sessionId: SID } });
+    recordDelegateSession(file, { surface: "discord", cli: "claude", sessionId: SID, projectPath: project, instruction: "fix" });
+    const { generation: gen } = insertBinding(openDb(file), { desktopId: "chat-1", surface: "discord", conversationId: "th1", ownerId: "u1" });
+    made.deps.hostBound = { steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), start: async () => ({ ok: true }) };
+    made.deps.findDelegateRun = (id, surface) => findDelegateRun(file, id, undefined, surface);
+    const order: string[] = [];
+    made.deps.recordDelegateRun = (row) => { order.push(`row:${row.surface}`); return recordDelegateSession(file, row); };
+    // stop() exits only when the test says so: the hand-over must wait for it.
+    let exit: (() => void) | undefined;
+    const sent: string[] = [];
+    let cbs: LiveSessionCallbacks | undefined;
+    const startFn = (_req: LiveSessionRequest, c: LiveSessionCallbacks): LiveSessionHandle => {
+      cbs = c;
+      return { pid: 1, send: (t: string) => { sent.push(t); return true; }, interrupt: () => false, stop: () => { exit = () => { order.push("exit"); c.onExit(undefined); }; } };
+    };
+    made.deps.liveSessions = new LiveSessionRegistry(startFn as never, { dir: made.runsBeanDir });
+    made.deps.liveSessions.start({ channelId: "th1", projectPath: project, instruction: "", sink: { post: async () => "m1", edit: async () => {} }, starterId: "u1", steering: "restricted" });
+    const bot = buildTeamsBot(made.deps);
+    return { ...made, bot, file, gen, order, sent, exit: () => exit?.(), turn: () => cbs!, release: () => bot.onReleaseLive({ conversationId: "th1", generation: gen }) };
+  }
+
+  test("refused while a turn runs, and under another generation; the session keeps running", async () => {
+    const h = held();
+    expect(await h.bot.onReleaseLive({ conversationId: "th1", generation: "other" })).toEqual({ refused: "stale-generation" });
+    h.turn().onTurnStart?.();
+    expect(await h.release()).toEqual({ refused: "busy" });
+    expect(h.deps.liveSessions.has("th1")).toBe(true);
+    expect(findDelegateRun(h.file, SID, undefined, "desktop")).toHaveProperty("refusal");
+  });
+
+  test("refused `resuming` while the bot's own resume (started before the thread was linked) is still in flight", async () => {
+    const h = held();
+    h.deps.liveSessions.stop("th1");
+    h.exit();
+    removeBinding(h.file, "chat-1", h.gen);
+    h.deps.detectClis = () => ["claude"];
+    let fail!: (e: Error) => void;
+    const effects = new Promise<never>((_, reject) => { fail = reject; });
+    const acks: object[] = [];
+    const resumed = h.bot.onDeskResume({ conversationId: "th1" }, () => effects, (r) => acks.push(r));
+    // Adopted meanwhile: a new binding while the unlinked resume awaits its thread.
+    const { generation } = insertBinding(openDb(h.file), { desktopId: "chat-2", surface: "discord", conversationId: "th1", ownerId: "u1" });
+    expect(await h.bot.onReleaseLive({ conversationId: "th1", generation })).toEqual({ refused: "resuming" });
+    fail(new Error("gone"));
+    await resumed;
+    expect(acks).toEqual([{ refused: "post-failed" }]);
+  });
+
+  test("an idle session exits before the desktop row is written; concurrent hand-overs resolve to one; a retry is idempotent", async () => {
+    const h = held();
+    const first = h.release();
+    const second = h.release();
+    expect(await second).toEqual({ refused: "busy" }); // one hand-over at a time
+    expect(h.order).toEqual([]); // waiting on the exit, nothing written yet
+    h.exit();
+    expect(await first).toEqual({ ok: true });
+    expect(h.order).toEqual(["exit", "row:desktop"]);
+    expect(h.deps.liveSessions.has("th1")).toBe(false);
+    expect(findDelegateRun(h.file, SID, undefined, "desktop")).toHaveProperty("run");
+    // A lost ack's retry: already the desk's, no second row.
+    expect(await h.release()).toEqual({ ok: true });
+    expect(h.order).toEqual(["exit", "row:desktop"]);
+  });
+
+  test("a desk turn pinned to the binding steers the bot's session, never a Bean turn", async () => {
+    const h = held();
+    const acks: object[] = [];
+    const run = (text: string, generation: string) => h.bot.onDeskTurn({ conversationId: "th1", text, generation }, async () => ({ fx: fx(), scopeId: "ch" }), (r) => acks.push(r));
+    await run("also the lint", "other");
+    await run("also the lint", h.gen);
+    expect(acks).toEqual([{ refused: "stale-generation" }, { ok: true }]);
+    expect(h.sent).toEqual(["also the lint"]);
+    await run("stop", h.gen);
+    h.exit();
+    await run("one more", h.gen);
+    expect(acks.at(-1)).toEqual({ refused: "no-session" });
+    expect(h.sent).toEqual(["also the lint"]);
   });
 });

@@ -3,7 +3,7 @@ import { launchBean } from "./fixtures/launch-app.js";
 import { startTaskChat } from "./fixtures/task-chat.js";
 import { installFakeCli, makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
-import { ConversationCatalog, ConversationStore, dbFile, formatCarriedBlock, getDesktopChat, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, groupDesktopChats, listDesktopChats, saveDesktopChat, speakerLine, starDesktopChat } from "@bean/core";
+import { ConversationCatalog, ConversationStore, dbFile, formatCarriedBlock, recordDelegateSession, getDesktopChat, HOME_THREAD_ID, insertHomePost, listPendingHomePosts, groupDesktopChats, listDesktopChats, saveDesktopChat, speakerLine, starDesktopChat } from "@bean/core";
 import { join } from "node:path";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -274,7 +274,8 @@ test("chat history: active card keeps its height on hover; a draft survives a sw
 });
 
 // #530: the owner's Discord DM, from bean.db's catalog + chatops_turns, shows in the sidebar with its
-// badge and opens read-only while no bot runs.
+// badge and opens read-only while no bot runs. #1588: the owner's thread with a live session opens as a desk
+// chat linked to it instead (history pulled, its session to Continue live), listed once; its live bubble opens it.
 test("chat history: a synced Discord DM lists with its badge and opens read-only without a bot", async () => {
   const home = await makeBeanHome();
   const beanDir = join(home.homeDir, ".bean");
@@ -284,6 +285,10 @@ test("chat history: a synced Discord DM lists with its badge and opens read-only
   const store = new ConversationStore(file);
   store.append("dm-1", { role: "user", content: speakerLine("Scen", "sent from my phone") });
   store.append("dm-1", { role: "assistant", content: "Got it on Discord." });
+  const session = "0f8c2b1e-1111-4222-8333-944455556666";
+  new ConversationCatalog(file, "discord").upsert({ conversationId: "th-1", place: { kind: "thread", title: "Fix CI" }, ownerId: "u1", live: { cli: "claude", sessionId: session } });
+  recordDelegateSession(file, { surface: "discord", cli: "claude", sessionId: session, projectPath: home.homeDir, instruction: "fix" });
+  store.append("th-1", { role: "user", content: speakerLine("Scen", "fix the build") }, { surface: "discord" });
   const app = await launchBean({ HOME: home.homeDir });
   try {
     const chat = await openChat(app);
@@ -297,8 +302,33 @@ test("chat history: a synced Discord DM lists with its badge and opens read-only
     await expect(synced.locator(".bean-input--composer")).toBeDisabled();
     await expect(synced).toContainText("The Discord bot isn't running");
     await expect(synced).toContainText("Cards, approvals and memory receipts stay in Discord.");
+    await expect(synced).toContainText("Read-only here: only your threads with a live session open as desk chats."); // #1588
     await expect(chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)")).toHaveCount(0);
     expect(listDesktopChats(file)).toEqual([]);
+
+    // #1588: the live thread adopts.
+    const live = chat.locator(".bean-chat-sidebar-row", { hasText: "Fix CI" });
+    await expect(live.locator(".bean-chat-sidebar-link")).toHaveAttribute("title", "Opens as a desk chat linked to this thread");
+    await live.locator(".bean-chat-sidebar-open").click();
+    const shown = chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)");
+    await expect(shown).toContainText("fix the build");
+    await expect(shown).toContainText("Claude Code session from #Fix CI");
+    await expect(synced).toHaveCount(0);
+    await expect(live).toHaveCount(1);
+    await expect(live.locator(".bean-chat-sidebar-badge")).toHaveCount(0);
+    // Back on the DM's read-only view, a live bubble for the linked thread opens the desk chat.
+    await row.locator(".bean-chat-sidebar-open").click();
+    await expect(synced).toHaveCount(1);
+    const avatar = await app.firstWindow();
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("avatar.html"))!.webContents.send("bean:task-status", [
+        { id: "live:s1", kind: "live", agent: "claude", name: "Claude Code · #Fix CI · on this Mac", line: "Working…", detail: "", startedAt: Date.now(), state: "running",
+          synced: { surface: "discord", conversationId: "th-1" } },
+      ]);
+    });
+    await avatar.locator('.bean-bubble[data-id="live:s1"]').click();
+    await expect(synced).toHaveCount(0);
+    await expect(shown).toContainText("Claude Code session from #Fix CI");
   } finally {
     await Promise.allSettled([app.close(), home.cleanup()]);
   }
@@ -627,6 +657,7 @@ test("chat history: a /new archive lists on push, read-only, and the live row sa
     await expect(synced.locator(".bean-input--composer")).toBeDisabled();
     await expect(synced.locator(".bean-input--composer")).toHaveAttribute("placeholder", "Archived after /new — read only");
     await expect(synced.getByRole("button", { name: "Continue live" })).toHaveCount(0);
+    await expect(synced).toContainText("Read-only here: only your threads with a live session open as desk chats."); // #1588
 
     await rows.filter({ hasNotText: "archived" }).locator(".bean-chat-sidebar-open").click();
     await expect(synced).toContainText("Fresh start — the earlier conversation is in the archived entry.");
@@ -657,7 +688,7 @@ test("continue in Discord: the button is disabled while no Discord bot runs", as
 // #697: a continued chat restores read-only. #1581: a plain Continue's pointer offers Reconnect here — after it the
 // composer is back, the chip shows and only the thread's later rows appear; an agent-mode one (an older build's move —
 // agent chats link and stay writable since #1587) keeps Open thread.
-test("continue in Discord: a plain continued chat reconnects; an agent one keeps Open thread to the synced view", async () => {
+test("continue in Discord: a plain continued chat reconnects; an agent one too (#1589)", async () => {
   const home = await makeBeanHome();
   const beanDir = join(home.homeDir, ".bean");
   await writeFile(join(beanDir, "discord.json"), JSON.stringify({ botToken: "t", ownerId: "u1" }));
@@ -697,13 +728,15 @@ test("continue in Discord: a plain continued chat reconnects; an agent one keeps
 
     await chat.locator(".bean-chat-sidebar-row", { hasText: "fix the build" }).locator(".bean-chat-sidebar-open").click();
     await expect(shown.locator(".bean-chat-continued")).toContainText("Continued in Discord · Agent work");
-    await expect(shown.locator(".bean-chat-continued").getByRole("button", { name: "Reconnect here" })).toHaveCount(0);
     await expect(shown.locator(".bean-input--composer")).toHaveCount(0);
-    await expect(shown.locator(".bean-chat-continue")).toBeDisabled();
-    await shown.locator(".bean-chat-continued").getByRole("button", { name: "Open thread" }).click();
-    const synced = chat.locator(".bean-chat--synced");
-    await expect(synced.locator(".bean-bubble--bean")).toContainText("The agent carried on here.");
-    await expect(synced.locator(".bean-chat-continue")).toHaveCount(0);
+    // An agent-mode Continue reconnects too (#1589); no bot runs here, so its session isn't bot-held.
+    await shown.locator(".bean-chat-continued").getByRole("button", { name: "Reconnect here" }).click();
+    await expect(shown.locator(".bean-input--composer")).toBeEditable();
+    await expect(shown.locator(".bean-chat-linked-chip")).toContainText("#Agent work · Discord offline");
+    await expect(shown.locator(".bean-bubble--bean", { hasText: "The agent carried on here." })).toHaveCount(1);
+    // Not bot-held (no bot runs here): the thread's catalogued session arrives as a row to Continue live.
+    await expect(shown.locator(".bean-agent-banner--bot")).toHaveCount(0);
+    await expect(shown).toContainText("Claude Code session from #Agent work");
   } finally {
     await Promise.allSettled([app.close(), home.cleanup()]);
   }

@@ -35,8 +35,21 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   chip, read-only, no bound ops, until Unlink; the pull answers it with no rows, not `unbound`) > `unreachable`
   (the bot's in-memory mirror report) > `offline` + `waiting` (bot not running; `countOutbox` of the thread's
   queued mirrors) > `ok`. A Discord bot start/stop pings every bound mount (`boundMounts`) to pull again.
-- **Reconnect here (#1581):** a chat an older plain Continue left read-only (`continued` pointer) restores with
-  `reconnectable` when the catalog row is the current owner's thread with no `live_cli`, not archived.
+- **Reconnect here (#1581):** a chat an older Continue left read-only (`continued` pointer) restores with
+  `reconnectable` when the catalog row is the current owner's thread, not archived (an agent-mode one with `live_cli`
+  too since #1589 — it lands bot-held or ended, below).
   `chatReconnect` re-reads the stored pointer (must name the same conversation), then core `reconnectBinding`
   binds with the cursor at the thread's `CARRIED_LEAD` row (0 if compaction folded it); the renderer acks every
-  held turn and drops the pointer. Agent-mode pointers keep Open thread.
+  held turn and drops the pointer.
+- **Bot-held session (#1589):** an adopted/reconnected thread whose session the Discord bot still runs (`liveIds`).
+  Desk messages to that agent (and Stop / Esc Esc = `stop`) go through `liveBotSteer` → the bot's `desk-turn` with the
+  binding's `generation` (re-checked after each await): refused `stale-generation` / `no-session`, never a Bean
+  turn. Only the owner's plain typed words go — a `/skill` body, a note, a quote, images or a pending PDF's local
+  path would be echoed in the thread, so they're refused (the PDF isn't taken; a generated body never refills). The desk shows them via the bound pull (no local row). Reconnect of an agent-mode pointer
+  returns the thread's catalogued `session` (a Continue live row) and re-reads the synced listing. **Hand-over** (desk Continue live / Continue live here, or the owner's `/continue` in the
+  thread → `bound-start` resume): host `release-live` → the bot refuses `busy` (a turn runs; `LiveSessionRegistry.busy`)
+  / `resuming` / `no-record` / `stale-generation`, else `release()`s (stop + await exit) and only then copies the
+  newest `delegate_runs` row as `desktop` (via its per-surface `recordDelegateRun`), so the host's strict resume
+  accepts it and the bot's never does again. Host `bot-held.ts`: one in-flight hand-over per thread (concurrent asks
+  share it); a lost ack re-reads the newest row (desktop = it went through). Bot exited/ended → no release: the
+  #1588 `boundRun` resume, pill "<CLI> · ended · Continue live".

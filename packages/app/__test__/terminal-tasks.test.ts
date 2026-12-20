@@ -91,6 +91,13 @@ describe("terminal tasks", () => {
     expect(await h.tasks.start(A, T, "/proj", 80, 24)).toEqual({ cwd: "/scratch", shell: "zsh" });
   });
 
+  it("a linked chat's thread session project opens for that chat only, though it isn't registered (#1588)", async () => {
+    const { tasks, ptys } = harness({ boundProject: (k) => (k === "m1" ? "/work/app" : undefined) });
+    expect(await tasks.start(A, T, "/work/app", 80, 24)).toEqual({ cwd: "/work/app", shell: "zsh" });
+    expect(await tasks.start({ clientId: 1, mountId: "m2" }, T, "/work/app", 80, 24)).toEqual({ cwd: "/scratch", shell: "zsh" });
+    expect(ptys.map((p) => p.opts.cwd)).toEqual(["/work/app", "/scratch"]);
+  });
+
   it("\"\" opens the scratch workspace without asking the registry or a notice", async () => {
     const projectAllowed = vi.fn(async () => false);
     const { tasks, events } = harness({ projectAllowed });

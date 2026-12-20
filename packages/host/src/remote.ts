@@ -290,6 +290,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatUnbind: op((h, c, generation, mountId) => h.chat.unbind(c, mountId, generation), str, str),
   // Reconnect an older plain-continued chat to its thread (#1581): mount-checked; the host checks the saved pointer.
   chatReconnect: op((h, c, conversationId, mountId) => h.chat.reconnect(c, mountId, conversationId), str, str),
+  chatAdopt: op((h, c, conversationId, mountId) => h.chat.adopt(c, mountId, conversationId), str, str),
   // A reaction on a chat's message (#1286): mount-checked; the owner is the only desktop actor.
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.
@@ -305,6 +306,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   liveSend: op((h, c, sessionId, text, mountId, delta) => h.chat.liveSend(c, mountId, sessionId, text, delta), str, str, str, opt(arr(handoffItem))),
   liveStop: op((h, c, sessionId, mountId) => h.chat.liveStop(c, mountId, sessionId), str, str),
   liveInterrupt: op((h, c, sessionId, mountId, turns) => h.chat.liveInterrupt(c, mountId, sessionId, turns), str, str, num),
+  liveBotSteer: op((h, c, text, mountId) => h.chat.liveBotSteer(c, mountId, text), str, str),
   liveResume: op((h, c, sessionId, mountId, delta) => h.chat.liveResume(c, mountId, sessionId, delta), str, str, opt(arr(handoffItem))),
   // A linked chat's mount takes back its detached agent sessions (#1582).
   liveBoundAttach: op((h, c, mountId) => h.chat.liveBoundAttach(c, mountId), str),
