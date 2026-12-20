@@ -38,8 +38,8 @@ export function groupThreads<T extends { updatedAt: string }>(threads: T[], now:
  * No push channel — this ack is the only live update. */
 export function withSaveAck(threads: DesktopChatListing[], ack: ChatThreadAck, items: ChatItem[]): DesktopChatListing[] {
   const agents = [...new Set(items.flatMap((it) => (it.kind === "reply" && it.agent && it.agent !== "bean" ? [it.agent] : [])))];
-  const { home: _home, ...old } = threads.find((t) => t.id === ack.id) ?? {};
-  // `home` follows the ack only.
+  const { home: _home, linkedTo: _linked, ...old } = threads.find((t) => t.id === ack.id) ?? {};
+  // `home` and `linkedTo` (#1580: a link made, ended or reset in this window) follow the ack only.
   return [{ starred: false, groupName: null, ...old, ...ack, agents }, ...threads.filter((t) => t.id !== ack.id)];
 }
 

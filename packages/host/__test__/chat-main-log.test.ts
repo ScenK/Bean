@@ -662,6 +662,14 @@ describe("a bound desk chat (#1576)", () => {
     expect(turns(CONV)).toEqual(["[Scen]: from discord"]);
   });
 
+  it("a save ack names the thread the chat is linked to, and stops once it's unlinked (#1580)", () => {
+    const { binding, threads } = bound();
+    threads.get("a", DESK);
+    expect(threads.save("a", { id: DESK, title: "t", items: [], bindingGeneration: binding.generation })?.linkedTo).toBe("Fix the build");
+    threads.unbind("a", binding.generation);
+    expect(threads.save("a", { id: DESK, title: "t", items: [] })).not.toHaveProperty("linkedTo");
+  });
+
   it("a `/new` (#1580): the open chat's pull under its generation gets the archive's context once; the tombstone is gone", () => {
     const { binding, threads, dbFile } = bound();
     const log = new ConversationStore(dbFile);

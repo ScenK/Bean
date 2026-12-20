@@ -141,3 +141,11 @@ test("groupColors: a stable palette entry per name, never shared with the group 
   const [first] = groupColors(["Work"]);
   expect(groupColors(["Work", "Work"])).toEqual([first, (first! % GROUP_COLORS) + 1]);
 });
+
+test("a save ack carries the row's link (#1580): linking sets `linkedTo`, unlinking or a reset clears it", () => {
+  const row = { id: "a", title: "A", updatedAt: "1", agents: [], starred: false, groupName: null };
+  const linked = withSaveAck([row], { id: "a", title: "A", updatedAt: "2", linkedTo: "Fix the build" }, []);
+  expect(linked[0]?.linkedTo).toBe("Fix the build");
+  const ended = withSaveAck(linked, { id: "a", title: "A", updatedAt: "3" }, []);
+  expect(ended[0]).not.toHaveProperty("linkedTo");
+});

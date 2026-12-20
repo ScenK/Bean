@@ -524,7 +524,11 @@ export interface ChatThreadSaveRequest {
 }
 /** `unbound` (#1576): the save held a stale or missing binding generation — the items saved, the turns
  * and the cursor didn't. Never a refusal. */
-export interface ChatThreadAck { id: string; title: string; updatedAt: string; home?: true; unbound?: true }
+export interface ChatThreadAck {
+  id: string; title: string; updatedAt: string; home?: true; unbound?: true;
+  /** The Discord thread this chat is linked to now (#1580), as the listing's `linkedTo`; absent = none. */
+  linkedTo?: string;
+}
 
 /** Where a chat's Discord thread delivery stands (#1576): `owner-changed` = the configured owner no
  * longer owns the thread, so every bound op behaves as unbound (read-only). */
@@ -877,7 +881,8 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (boundOk && typeof o.bindingCursor === "number") setCursor(deps.dbFile, o.id, bound.binding.generation, o.bindingCursor);
       pin(key, o.id);
       if (drained.length > 0) deps.onDrained?.();
-      return { id: o.id, title, updatedAt, ...(isHome(o.id) ? { home: true as const } : {}), ...(unbound ? { unbound: true as const } : {}) };
+      return { id: o.id, title, updatedAt, ...(isHome(o.id) ? { home: true as const } : {}), ...(unbound ? { unbound: true as const } : {}),
+        ...(bound ? { linkedTo: bound.title } : {}) };
     },
     /** 🕶 on: latch first, then delete the chat's saved row. Off: nothing — the latch is sticky. */
     setIncognito: (key: string, on: boolean): void => {
