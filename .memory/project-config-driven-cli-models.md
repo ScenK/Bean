@@ -13,14 +13,15 @@ Within each provider, order models by API list price, most expensive first (outp
 then input; ties newest first) — the first model is the CLI's default when nothing is picked
 or remembered (`pickModel`), so the default is the strongest/most expensive one. Re-sort on
 price changes (e.g. Gemini 4 Carbon passes Neon on 2026-12-01).
-agy users are on Google AI Pro or above: the latest Gemini 4 tiers (today `gemini-4-neon`,
-`gemini-4-carbon`, plus `gemini-4-hydrogen` — the light, fast tier, on every plan — kept at the
+agy users are on Google AI Pro or above: the latest Gemini tiers (today `gemini-4-neon`,
+`gemini-4-carbon`, `gemini-helium` — unversioned ID, ties Hydrogen on price so it sits above it as the
+newer one — plus `gemini-4-hydrogen` — the light, fast tier, on every plan — kept at the
 owner's request as the cheap pick below Neon), configured with `efforts`, `defaultEffort`, and
 `effortIds` mapping each effort to agy's literal suffixed model ID (`gemini-4-neon-high`, etc.).
 Legacy sprouts/receipts naming a suffixed ID stay accepted via `cliOffersModel` and `resolveWireModel`.
 Gemini `defaultEffort` is `medium` (Antigravity's documented default), not `high`. Never add
-Flash or the third-party models agy also serves (Claude, GPT-OSS). A free account's `agy models` lists none of the paid tiers, so read the IDs from
-antigravity.google/docs/models instead.
+Flash or the third-party models agy also serves (Claude, GPT-OSS). The owner's `agy models` is a paid account and lists the paid tiers; prices are on
+aistudio.google.com/docs/pricing (the antigravity docs give none).
 Per-model reasoning effort is declared in `clis.json` (`{ id, efforts, defaultEffort?, effortIds? }`)
 alongside plain string entries; effort labels render lowercase like model ids (`opus · high`); Bean's own model takes `effort` per sprout chat step and per desktop chat (the pill's Bean segment, `ChatRequest.effort`, never remembered — there is no global effort); its options are `beanEfforts()` (the model's declared efforts, else `BEAN_EFFORTS`); provider code maps `effort` to each CLI's native flag (`claude`
 `--effort`, `codex` `-c model_reasoning_effort="…"`, `opencode` `--variant`, `agy` `effortIds` or `--effort`).

@@ -56,6 +56,17 @@
         }
       },
       {
+        "id": "gemini-helium",
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": "medium",
+        "effortIds": {
+          "low": "gemini-helium-low",
+          "medium": "gemini-helium-medium",
+          "high": "gemini-helium-high",
+          "xhigh": "gemini-helium-xhigh"
+        }
+      },
+      {
         "id": "gemini-4-hydrogen",
         "efforts": ["low", "medium", "high", "xhigh"],
         "defaultEffort": "medium",
