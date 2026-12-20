@@ -3,7 +3,7 @@ import {
   projectsFile, dbFile, loadProjects, pickerSkills, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
-  parentDeskAck, parentSavedSink, parseDeskTurn, parseDeskResume, parseDeskContinue, type DeskAckResult,
+  parentDeskAck, parentSavedSink, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, type DeskAckResult,
   type BotEffects, type NotifyOptions, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
   LiveSessionRegistry, findDelegateRun, recordDelegateSession, availableModels, MAX_INSTRUCTION_CHARS,
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
@@ -25,7 +25,7 @@ import { NOTIFY_CHUNK_LIMIT, notifySend, sameChannelReplyTo } from "./notify.js"
 import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
-import { DEFAULT_ALLOWED_MENTIONS, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
+import { DEFAULT_ALLOWED_MENTIONS, linkableThread, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
 import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js";
 import { boundGiveUp, deliverOutboxChannel } from "./outbox-channel.js";
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
@@ -794,6 +794,24 @@ client.on("error", (err) => console.error("client error:", err));
 // A desk-continue (Continue in Discord, #695) opens a thread under the picked channel — never the
 // channel itself — and core catalogs it and carries the desktop chat over.
 process.on("message", (raw) => {
+  // Continue from a plain chat (#1579): open a thread (or verify the one an earlier try opened) and link it.
+  const link = parseDeskContinueLink(raw);
+  if (link) {
+    const thread = async (ownerId: string) => {
+      const existing = link.threadId ? await client.channels.fetch(link.threadId) : undefined;
+      const t = link.threadId
+        ? linkableThread(existing?.isThread() ? existing : null, client.user, link.channelId)
+        : await openContinueThread(await client.channels.fetch(link.channelId), client.user, link.title);
+      return {
+        threadId: t.id, mention: `<@${ownerId}>`, scopeId: scopeOf(t),
+        fx: { ...effectsFor(t), post: async (text: string) => { await t.send(ownerOnly(ownerId, text)); } },
+        quiet: quietPost((o) => t.send(o), chunkGroups),
+      };
+    };
+    bot.onDeskContinueLink(link, thread, (r) => parentDeskAck(link.requestId, r))
+      .catch((err: unknown) => console.error("desk link error:", err));
+    return;
+  }
   const cont = parseDeskContinue(raw);
   if (cont) {
     const openThread = async (ownerId: string) => {

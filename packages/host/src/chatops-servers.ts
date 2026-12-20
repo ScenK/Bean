@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
-  type ChatopsActivity, type DeskAckResult, type DeskContinue, type DeskContinueBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
+  type ChatopsActivity, type DeskAckResult, type DeskContinue, type DeskContinueBody, type DeskContinueLink, type DeskContinueLinkBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
 } from "@bean/core";
 
 export type ChatopsBot = "discord" | "teams";
@@ -29,7 +29,7 @@ export interface SpawnedProcess {
   on(event: "message", cb: (msg: unknown) => void): void;
   /** IPC to the bot (desk turns, desk resumes, sprout-trigger answers). The callback reports a
    * send that never left this process. */
-  send(msg: DeskTurn | DeskResume | DeskContinue | RoutineTriggerResult | RoutineRunningResult, cb: (err: Error | null) => void): boolean;
+  send(msg: DeskTurn | DeskResume | DeskContinue | DeskContinueLink | RoutineTriggerResult | RoutineRunningResult, cb: (err: Error | null) => void): boolean;
   kill(): void;
 }
 
@@ -245,7 +245,7 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
   // doesn't ack in time.
   // An ack settles only its own request id, so its shape is the one that request's kind answers.
   const deskRequest = <R extends DeskAckResult | DeskContinueResult = DeskAckResult>(
-    bot: ChatopsBot, msg: (requestId: string) => DeskTurn | DeskResume | DeskContinue,
+    bot: ChatopsBot, msg: (requestId: string) => DeskTurn | DeskResume | DeskContinue | DeskContinueLink,
   ): Promise<R> => {
     const child = procs.get(bot);
     if (!child) return Promise.reject(new Error(`${bot} bot is not running`));
@@ -307,6 +307,12 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
      * chat over. Same ack contract as deskTurn; ok and `partial` carry the new thread's id. */
     deskContinue(bot: ChatopsBot, body: DeskContinueBody): Promise<DeskContinueResult> {
       return deskRequest<DeskContinueResult>(bot, (requestId) => ({ type: "desk-continue", requestId, ...body }));
+    },
+
+    /** Continue in Discord from a plain chat (#1579): open (or verify `threadId`) and link a thread.
+     * Same ack contract as deskContinue: ok = linked, `partial` = the thread exists but isn't linked. */
+    deskContinueLink(bot: ChatopsBot, body: DeskContinueLinkBody): Promise<DeskContinueResult> {
+      return deskRequest<DeskContinueResult>(bot, (requestId) => ({ type: "desk-continue-link", requestId, ...body }));
     },
 
     stopAll(): void {

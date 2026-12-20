@@ -469,6 +469,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     chats.syncedResume(e.sender.id, mountId, surface, conversationId));
   // Continue in Discord: the host checks the chat, Home and its incognito latch (same as over SSH).
   ipcMain.handle(IPC.deskContinue, (e, req: unknown, mountId: unknown) => chats.deskContinue(e.sender.id, mountId, req));
+  ipcMain.handle(IPC.deskContinueLink, (e, req: unknown, mountId: unknown) => chats.deskContinueLink(e.sender.id, mountId, req));
+  ipcMain.handle(IPC.deskContinueRelink, (e, mountId: unknown) => chats.deskContinueRelink(e.sender.id, mountId));
   // Fire-and-forget: the chat window is already closing. A failure already raised its bubble
   // (onMemoryFailure); this only logs it.
   ipcMain.on(IPC.rememberOnClose, (e, transcript: unknown, opts: unknown) => chats.rememberOnClose(e.sender.id, transcript, opts));

@@ -48,13 +48,14 @@ import { TURN_QUEUE_FULL } from "../turn-live-session.js";
 import { lastSaidLine, skillBrowserChange, type CardBuilders, type NoContinueReason, type NoteResultCardInput } from "./cards-api.js";
 import { formatAmbientBlock, formatCarriedBlock, formatRepliedBlock, REPLIED_UNAVAILABLE, type AmbientMessage, type RepliedMessage } from "./ambient.js";
 import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
-import type { ConversationStore } from "./conversation.js";
+import { insertTurn, type ConversationStore } from "./conversation.js";
 import type { ChatopsSurface, ConversationCatalog, ConversationPlace } from "./catalog.js";
 import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
-import { bindingFor } from "../conversation-bindings.js";
-import { MAX_DESK_TEXT, type DeskAckResult, type DeskContinueBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
+import { bindingFor, getBinding, insertBinding } from "../conversation-bindings.js";
+import { openDb } from "../db.js";
+import { MAX_DESK_TEXT, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
 import { deskExcerpt, quoteBlock } from "./quote-block.js";
-import { boundMainLog, maybeCompact } from "./compact.js";
+import { boundMainLog, formatSummaryBlock, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
 import type { NoteProposalStore } from "./note-proposals.js";
 import type { NoteArchiveProposalStore } from "./note-archive-proposals.js";
@@ -529,6 +530,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   onDeskContinue: (
     req: DeskContinueBody,
     openThread: (ownerId: string) => Promise<{ threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void>; scopeId?: string }>,
+    ack: (r: DeskContinueResult) => void,
+  ) => Promise<void>;
+  /** Continue in Discord from a plain chat (#1579): links the desktop chat to a thread. An active binding
+   * for `desktopId` acks as linked; else `thread` opens one (or verifies `req.threadId`), and ONE
+   * transaction catalogs it, stores the seed under its keys and binds it. The header and excerpt post
+   * after the commit (a failed post only logs). `ack`: ok + threadId = linked; `partial` + threadId =
+   * the thread exists but isn't linked; a refusal = nothing happened. */
+  onDeskContinueLink: (
+    req: DeskContinueLinkBody,
+    thread: (ownerId: string) => Promise<{ threadId: string; fx: BotEffects; mention: string; quiet: (text: string) => Promise<void>; scopeId?: string }>,
     ack: (r: DeskContinueResult) => void,
   ) => Promise<void>;
 } {
@@ -2611,6 +2622,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // Desk turns running right now, across conversations — the bot-busy cap.
   // ponytail: one global cap; per-conversation if the desk ever sends in bulk.
   let deskInFlight = 0;
+  // Desktop chats with a link in flight (#1579): a retry while one runs never opens a second thread.
+  const linking = new Set<string>();
   const MAX_DESK_IN_FLIGHT = 4;
   // Desk Continue live clicks between their checks and the registry's bind (effects() awaits): a
   // second one for the same conversation is channel-busy, never a second session.
@@ -2779,6 +2792,55 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       await excerpt();
       ack({ ok: true, threadId });
+    },
+
+    async onDeskContinueLink(req, thread, ack): Promise<void> {
+      const ownerId = deps.roles.ownerId;
+      if (!ownerId) return ack({ refused: "no-owner" });
+      const { catalog, dbFile } = deps;
+      if (!catalog || !dbFile || catalog.surface !== "discord") return ack({ refused: "no-record" });
+      const mine = getBinding(dbFile, req.desktopId);
+      if (mine && !mine.ended) return ack({ ok: true, threadId: mine.conversationId });
+      if (linking.has(req.desktopId)) return ack({ refused: "bot-busy" });
+      linking.add(req.desktopId);
+      try {
+        let t: Awaited<ReturnType<typeof thread>>;
+        try {
+          t = await thread(ownerId);
+        } catch (err) {
+          console.warn("bean: desk link thread failed:", err instanceof Error ? err.name : "error");
+          return ack({ refused: "thread-failed" });
+        }
+        const db = openDb(dbFile);
+        try {
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            catalog.upsert({ conversationId: t.threadId, place: { kind: "thread", title: req.title }, ownerId, ...(t.scopeId ? { scopeId: t.scopeId } : {}) });
+            // NULL surface, like compaction's summary: the log's head summary, never pulled back to the desk.
+            if (req.seed.summary) insertTurn(db, t.threadId, { role: "user", content: formatSummaryBlock(req.seed.summary) }, { turnKey: `desktop:summary:${req.desktopId}` });
+            for (const turn of req.seed.turns) insertTurn(db, t.threadId, { role: turn.role, content: turn.content }, { surface: "desktop", turnKey: turn.key });
+            insertBinding(db, { desktopId: req.desktopId, surface: "discord", conversationId: t.threadId, ownerId });
+            db.exec("COMMIT");
+          } catch (err) {
+            db.exec("ROLLBACK");
+            throw err;
+          }
+        } catch (err) {
+          console.warn("bean: desk link failed:", err instanceof Error ? err.name : "error");
+          return ack({ partial: true, threadId: t.threadId });
+        }
+        try {
+          await t.fx.post(`${t.mention} Continued from Bean desktop · linked — replies here and on the desk stay in one conversation`);
+          const finalBy = (await deps.loadPersona().catch(() => undefined))?.name || "Bean";
+          const text = deskExcerpt(req, deps.roles.ownerName, finalBy);
+          if (text) await t.quiet(text);
+        } catch (err) {
+          console.warn("bean: desk link post failed:", err instanceof Error ? err.name : "error");
+        }
+        ack({ ok: true, threadId: t.threadId });
+      } finally {
+        linking.delete(req.desktopId);
+      }
     },
 
     onAmbient(conversationId, scopeId, fx, line) {

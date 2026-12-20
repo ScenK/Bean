@@ -167,6 +167,12 @@ process.stdin.on("data", (d) => {
       : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
       : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
       : m.op === "deskContinue" ? { ok: true, threadId: "th-1" }
+      // #1579: a plain chat links in place; its thread pull has nothing new.
+      : m.op === "deskContinueLink" ? { linked: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
+      : m.op === "chatBoundSince" ? { rows: [], cursor: 0, trimmed: false, generation: m.args[1] }
+      // Once linked (a reconnect re-reads the bound chat), the thread answers with its binding.
+      : m.op === "chatThreadGet" && readFileSync(${JSON.stringify(log)} + ".calls", "utf8").includes('"op":"deskContinueLink"')
+        ? { id: m.args[0], title: "Week plan", items: [], noteSlug: null, binding: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
       : m.op === "syncedChatSend" ? { ok: true }
@@ -318,6 +324,12 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     const card = chat.locator(".bean-continue-card");
     await expect(card.getByLabel("Channel")).toHaveValue("c1");
     await card.getByRole("button", { name: "Continue in Discord" }).click();
+    // #1579: a plain chat links and stays: the chip, the success row, a writable composer; Open in Discord shows the thread.
+    const shown = chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)");
+    await expect(shown.locator(".bean-chat-linked-chip")).toHaveText("⇄ #Week plan");
+    await expect(shown.locator(".bean-chat-link-row")).toContainText("Linked to Discord · #Week plan");
+    await expect(shown.locator(".bean-input--composer")).toBeEditable();
+    await shown.locator(".bean-chat-link-row").getByRole("button", { name: "Open in Discord" }).click();
     const synced = chat.locator(".bean-chat--synced");
     await expect(synced.locator(".bean-bubble--bean")).toContainText("Picked up from the desktop.");
     await synced.locator(".bean-input--composer").fill("from the desk");
@@ -328,7 +340,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect.poll(async () => (await ops()).filter((c) => c.op === "syncedChatGet").length).toBeGreaterThan(1);
     const send = (await ops()).find((c) => c.op === "syncedChatSend");
     expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
-    expect((await ops()).find((c) => c.op === "deskContinue")?.args[0]).toMatchObject({ channelId: "c1" });
+    expect((await ops()).find((c) => c.op === "deskContinueLink")?.args[0]).toMatchObject({ channelId: "c1", turns: expect.any(Array) });
+    expect((await ops()).some((c) => c.op === "deskContinue")).toBe(false);
     // The core drops: the synced composer is read-only until it's back (#1379), like the chat's.
     const syncedComposer = synced.locator(".bean-input--composer");
     await syncedComposer.fill("drop");

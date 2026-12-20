@@ -1,15 +1,16 @@
 import { mkdtempSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ConversationStore, deleteDesktopChat, getDesktopChat, groupDesktopChats, listDesktopChats, MAX_CONTINUE_TAIL, MAX_EXCERPT_FIELD,
+  ConversationCatalog, ConversationStore, deleteDesktopChat, insertBinding, MAX_SEED_CHARS, MAX_SEED_TURNS, getDesktopChat, groupDesktopChats, listDesktopChats, MAX_CONTINUE_TAIL, MAX_EXCERPT_FIELD,
   renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, starDesktopChat,
-  type DeskContinueBody, type DeskContinueResult, type Destination,
+  type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type Destination,
 } from "@bean/core";
 import { buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
 import { createChatSessions, HOME_CONTINUE_REFUSED } from "../src/chat-sessions.js";
-import { buildDeskContinueHandler } from "../src/desk-continue.js";
+import { buildDeskContinueHandler, buildDeskLinkHandlers, linkSeed } from "../src/desk-continue.js";
 import { buildCarryTail, type LiveHandover } from "../src/live-tasks.js";
 import { REMOTE_OPS } from "../src/remote.js";
 
@@ -203,5 +204,109 @@ describe("chat.deskContinue (#1330): the host's guards, for a local window and a
     expect(ok("deskContinue", req)).toBe(false);
     expect(ok("chatopsStatus")).toBe(true);
     expect(ok("destinationsList")).toBe(true);
+  });
+});
+
+// #1579: Continue in Discord from a plain chat links it to a thread — the binding (re-read) decides.
+describe("desk link (#1579)", () => {
+  const ID = "33333333-3333-4333-8333-333333333333";
+  const KEY = "m-link";
+
+  function linkSetup(send: (body: DeskContinueLinkBody, dbFile: string) => Promise<DeskContinueResult>) {
+    const dbFile = join(mkdtempSync(join(tmpdir(), "bean-link-")), "bean.db");
+    const threads = buildChatThreadHandlers({
+      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      renameDesktopChatGroup, listDesktopChats, discordOwner: () => ({ ownerId: "u1", ownerName: "Scen" }),
+    });
+    const sent: DeskContinueLinkBody[] = [];
+    const link = buildDeskLinkHandlers({
+      listDestinations: () => [dest({})],
+      send: (body) => { sent.push(body); return send(body, dbFile); },
+      pinned: (k) => threads.pinnedOf(k),
+      bound: (k) => threads.bindingOf(k),
+    });
+    return { dbFile, threads, link, sent };
+  }
+  // What the bot's commit leaves behind: the catalog row and the binding.
+  const commit = (dbFile: string, desktopId: string, threadId: string): void => {
+    new ConversationCatalog(dbFile, "discord").upsert({ conversationId: threadId, place: { kind: "thread", title: "Week plan" }, ownerId: "u1" });
+    insertBinding(new DatabaseSync(dbFile), { desktopId, surface: "discord", conversationId: threadId, ownerId: "u1" });
+  };
+  const req = { channelId: "c1", title: "Week plan", summary: "earlier", turns: [{ key: "a", role: "user", content: "plan my week" }, { key: "b", role: "assistant", content: "Sure" }] };
+
+  it("desktopId comes from the pin; seed keys are desktop:-prefixed exactly once; linked = the re-read binding", async () => {
+    const { threads, link, sent } = linkSetup(async (body, dbFile) => { commit(dbFile, body.desktopId, "th-1"); return { ok: true, threadId: "th-1" }; });
+    expect(await link.link(KEY, false, req)).toEqual({ failed: "Nothing to continue yet." });
+    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    const r = await link.link(KEY, false, req);
+    expect(r).toMatchObject({ linked: { conversationId: "th-1", title: "Week plan", cursor: 0, delivery: { state: "ok" } } });
+    expect(sent[0]).toMatchObject({ desktopId: ID, channelId: "c1", title: "Week plan", seed: { summary: "earlier" } });
+    expect(sent[0]!.seed.turns.map((t) => t.key)).toEqual(["desktop:a", "desktop:b"]);
+    // Bound now: refused, nothing sent; a bot `saved` ping for the thread reaches this chat.
+    expect(await link.link(KEY, false, req)).toEqual({ failed: "This chat is already linked to a Discord thread." });
+    expect(sent).toHaveLength(1);
+    expect(threads.mountsBoundTo("th-1")).toEqual([KEY]);
+  });
+
+  it("a late commit after an ack timeout reads as linked", async () => {
+    const { threads, link } = linkSetup(async (body, dbFile) => { commit(dbFile, body.desktopId, "th-1"); throw new Error("discord bot didn't answer"); });
+    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    expect(await link.link(KEY, false, req)).toMatchObject({ linked: { conversationId: "th-1" } });
+  });
+
+  it("a timeout with no binding is unknown, and Check again only re-reads — never a new thread", async () => {
+    const { threads, link, sent } = linkSetup(async () => { throw new Error("discord bot didn't answer"); });
+    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    expect(await link.link(KEY, false, req)).toEqual({ unknown: true });
+    expect(await link.relink(KEY)).toEqual({ failed: "It isn't linked — continue in Discord again." });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a thread without a binding is unlinked; relink resends to that thread and is idempotent", async () => {
+    let ok = false;
+    const { threads, link, sent } = linkSetup(async (body, dbFile) => {
+      if (!ok) return { partial: true, threadId: "th-1" };
+      if (body.threadId !== "th-1") throw new Error("opened a second thread");
+      commit(dbFile, body.desktopId, body.threadId);
+      return { ok: true, threadId: body.threadId };
+    });
+    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    expect(await link.link(KEY, false, req)).toEqual({ unlinked: { threadId: "th-1" } });
+    expect(await link.relink(KEY)).toEqual({ unlinked: { threadId: "th-1" } });
+    ok = true;
+    expect(await link.relink(KEY)).toMatchObject({ linked: { conversationId: "th-1" } });
+    // Linked: a further relink only re-reads.
+    expect(await link.relink(KEY)).toMatchObject({ linked: { conversationId: "th-1" } });
+    expect(sent.map((b) => b.threadId)).toEqual([undefined, "th-1", "th-1"]);
+    expect(sent.every((b) => b.seed.turns.every((t) => t.key.split("desktop:").length === 2))).toBe(true);
+  });
+
+  it("refuses off the record, unknown channels and bad titles before any send; a refusal passes through", async () => {
+    const { threads, link, sent } = linkSetup(async () => ({ refused: "thread-failed" }));
+    threads.save(KEY, { id: ID, title: "Week plan", items: [] });
+    expect(await link.link(KEY, true, req)).toEqual({ failed: "Off-the-record chats stay on this Mac." });
+    expect(await link.link(KEY, false, { ...req, channelId: "nope" })).toEqual({ failed: "Pick a Discord channel Bean knows." });
+    expect(await link.link(KEY, false, { ...req, title: " " })).toMatchObject({ failed: expect.stringMatching(/title/) });
+    expect(sent).toHaveLength(0);
+    expect(await link.link(KEY, false, req)).toEqual({ refused: "thread-failed" });
+  });
+
+  it("the seed keeps the newest turns within the caps", () => {
+    const turns = Array.from({ length: MAX_SEED_TURNS + 5 }, (_, i) => ({ key: `k${i}`, role: "user", content: "x" }));
+    const seed = linkSeed(undefined, turns);
+    expect(seed.turns).toHaveLength(MAX_SEED_TURNS);
+    expect(seed.turns.at(-1)!.key).toBe(`desktop:k${MAX_SEED_TURNS + 4}`);
+    const big = linkSeed("s", [{ key: "old", role: "user", content: "y".repeat(MAX_SEED_CHARS) }, { key: "new", role: "assistant", content: "z" }]);
+    expect(big.turns.map((t) => t.key)).toEqual(["desktop:new"]);
+  });
+
+  it("REMOTE_OPS: deskContinueLink takes keyed turns; deskContinueRelink only the mount", () => {
+    const ok = (name: string, ...args: unknown[]): boolean => {
+      const op = REMOTE_OPS[name]!;
+      return op.args.length === args.length && op.args.every((g, i) => g(args[i]));
+    };
+    expect(ok("deskContinueLink", req, ID)).toBe(true);
+    expect(ok("deskContinueLink", { ...req, turns: [{ key: "a", role: "system", content: "x" }] }, ID)).toBe(false);
+    expect(ok("deskContinueRelink", ID)).toBe(true);
   });
 });

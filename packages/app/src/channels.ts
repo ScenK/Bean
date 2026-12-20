@@ -221,6 +221,9 @@ export const IPC = {
   syncedChatEvent: "bean:synced-chat-event",
   // chat window → main: Continue in Discord (desk-continue.ts) — open a thread and move this chat there.
   deskContinue: "bean:desk-continue",
+  // chat window → main: Continue in Discord from a plain chat (#1579) — link it to a thread, then retry.
+  deskContinueLink: "bean:desk-continue-link",
+  deskContinueRelink: "bean:desk-continue-relink",
   getMemoryBatch: "bean:get-memory-batch",
   undoMemoryBatch: "bean:undo-memory-batch",
   getLastDream: "bean:get-last-dream",

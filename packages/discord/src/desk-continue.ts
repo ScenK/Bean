@@ -22,6 +22,20 @@ export async function openContinueThread<T>(
   return channel.threads.create({ name: title.slice(0, 100), autoArchiveDuration: ThreadAutoArchiveDuration.OneDay });
 }
 
+/** The slice of a fetched channel `linkableThread` reads (a discord.js ThreadChannel fits). */
+export interface LinkTarget {
+  isThread(): boolean;
+  parentId: string | null;
+  permissionsFor(user: { id: string }): { has(perms: bigint[]): boolean } | null;
+}
+
+/** A relink's thread (#1579): it must be a thread under the channel the link names, where Bean may post. */
+export function linkableThread<T extends LinkTarget>(channel: T | null, me: { id: string } | null, channelId: string): T {
+  if (!channel || !channel.isThread() || channel.parentId !== channelId || !me) throw new Error("not a linkable thread");
+  if (!channel.permissionsFor(me)?.has([PermissionFlagsBits.SendMessagesInThreads])) throw new Error("missing thread permissions");
+  return channel;
+}
+
 /** The Client-wide default for every send that sets no `allowedMentions` of its own (#1297): text
  * Bean posts (model replies, delegate output, echoed user words) parses no `@everyone`, `@here`, role
  * or user mention. A reply still pings the author it answers, as before — that target is chosen by

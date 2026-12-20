@@ -40,7 +40,7 @@ import type {
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
 import type { InterruptedRunNotice } from "../../../ipc.js";
-import type { BoundPull, CloseTurn, MainPull } from "@bean/host";
+import type { BoundPull, CloseTurn, DeskLinkReply, MainPull } from "@bean/host";
 
 // Leaving an off-the-record chat discards it, so a running delegate, live session or terminal command
 // asks Keep/Stop first (`switchTo` = the pick). Any other chat with work stays mounted, hidden. `null` = no card.
@@ -512,6 +512,7 @@ export function ChatSession({
   const toggleIncognito = (): void => {
     // Home never goes off the record: its control opens a separate, off-the-record chat.
     if (homeRef.current) { open("incognito"); return; }
+    if (bindingRef.current) return; // linked to Discord (#1579): unlink first
     const on = !incognitoRef.current;
     incognitoRef.current = on;
     // A queued message was typed under the old setting: it goes back to you rather than out under the new one.
@@ -585,11 +586,14 @@ export function ChatSession({
   // thread rows pulled past `mainCursorRef`. `generation` rides every bound op (a stale one answers
   // `unbound`); `dedupe` = the `gen` its rows carry (the generation, plus a token after a `reset`).
   const bindingRef = useRef<{ generation: string; dedupe: string } | undefined>(undefined);
+  // The thread it's linked to (#1579), for the header chip.
+  const [linked, setLinked] = useState<{ title: string; conversationId: string } | undefined>(undefined);
   // Any op answered `unbound` (the binding ended or moved on): this chat goes on as an ordinary one.
   const unbind = (): void => {
     if (!bindingRef.current) return;
     bindingRef.current = undefined;
     logRef.current = false;
+    setLinked(undefined);
   };
   const pullingMainRef = useRef(false);
   const pullMainAgainRef = useRef(false);
@@ -1080,7 +1084,10 @@ export function ChatSession({
       if (stamp) { if (t.home) suggestProject(stamp.project); else establishProject(stamp.project); }
       // A changed owner makes every bound op answer unbound: the chat opens as an ordinary one.
       const binding = t.binding && t.binding.delivery.state !== "owner-changed" ? t.binding : undefined;
-      if (binding) bindingRef.current = { generation: binding.generation, dedupe: binding.generation };
+      if (binding) {
+        bindingRef.current = { generation: binding.generation, dedupe: binding.generation };
+        setLinked({ title: binding.title, conversationId: binding.conversationId });
+      }
       if (t.home?.log || binding) {
         logRef.current = true;
         mainCursorRef.current = (binding ? binding.cursor : t.home?.cursor) ?? 0;
@@ -3296,6 +3303,7 @@ export function ChatSession({
     : busy || evicting || openNow.some((l) => l.busy || awaitingTurn(l.agent)) || unread(items) ? "Wait for the current turn to finish."
     : incognito ? "Off-the-record chats aren't saved, so they can't continue in Discord."
     : continued ? "Already continued in Discord."
+    : items.some((it) => it.kind === "status" && it.link !== undefined && it.link.action !== "open") ? "Retry the link first."
     : bindingRef.current ? "This chat is already linked to a Discord thread."
     : logRef.current ? "This conversation already follows you to your DMs — start a task chat to continue in a channel."
     : openNow.some((l) => !l.sessionId) ? "The agent session is still starting."
@@ -3308,6 +3316,8 @@ export function ChatSession({
     // The addressed agent's session moves (all must be idle); Bean addressed = the chat itself moves.
     const agent = modeRef.current;
     const l = isLiveAgent(agent) ? livesRef.current[agent] : undefined;
+    // A plain chat links instead (#1579): it stays here, writable, on the thread's log. An older core moves it.
+    if (!l?.sessionId && linkable) return linkChat(channelId, title);
     const request = window.bean.deskContinue(
       l?.sessionId ? { channelId, title, sessionId: l.sessionId, ...lastExchange(shared(), l.agent) }
         : { channelId, title, history: handoffItems(sinceSummary(shared())), summary: modelHistory(shared()).summary, ...lastExchange(shared()) },
@@ -3340,6 +3350,74 @@ export function ChatSession({
     if (l) setMode("bean");
     if (!hiddenRef.current) onOpenSynced(res.threadId);
     return undefined;
+  };
+
+  // Continue in Discord from a plain chat (#1579): no pointer, no card expiry, no window switch, sibling
+  // sessions untouched. The seed is the turns since the latest summary; the host keys them `desktop:`.
+  const linkable = caps.support("deskContinueLink") !== "no";
+  const linkChat = async (channelId: string, title: string): Promise<string | undefined> => {
+    const items = shared();
+    const turns = keyedTurns(sinceSummary(items)).map(({ key, role, content }) => ({ key, role, content }));
+    const request = window.bean.deskContinueLink({ channelId, title, turns, summary: modelHistory(items).summary, ...lastExchange(items) }, mountId)
+      .catch((err: unknown) => ({ failed: err instanceof Error ? err.message : String(err) }));
+    continuingRef.current = request;
+    let res: Awaited<typeof request>;
+    try {
+      res = await request;
+    } finally {
+      continuingRef.current = undefined;
+    }
+    if ("failed" in res) return res.failed;
+    if ("refused" in res) return continueRefusal(res.refused);
+    applyLink(res, title, items);
+    return undefined;
+  };
+  const linkRow = (text: string, tone: "done" | "error", link: Extract<ChatItem, { kind: "status" }>["link"]): ChatItem =>
+    ({ kind: "status", id: newId(), text, tone, link });
+  // A link's outcome, in place of `replace` (a Retry link / Check again row) when given.
+  const applyLink = (res: Exclude<DeskLinkReply, { failed: string } | { refused: unknown }>, title: string, items: readonly ChatItem[], replace?: string): void => {
+    let row: ChatItem;
+    if ("linked" in res) {
+      const view = res.linked;
+      const name = view.title || title;
+      // What the chat already holds is on the log (the seed) or older than it: none of it goes again.
+      ackKeys(keyedTurns([...items], true).map((t) => t.key));
+      bindingRef.current = { generation: view.generation, dedupe: view.generation };
+      logRef.current = true;
+      mainCursorRef.current = view.cursor;
+      setLinked({ title: name, conversationId: view.conversationId });
+      row = linkRow(`Linked to Discord · #${name}`, "done", { action: "open", conversationId: view.conversationId });
+    } else if ("unlinked" in res) {
+      row = linkRow("Thread opened, not linked", "error", { action: "retry" });
+    } else {
+      row = linkRow("Couldn't confirm the link", "error", { action: "check" });
+    }
+    const apply = (xs: ChatItem[]): ChatItem[] => [...xs.filter((it) => it.id !== replace), row];
+    itemsRef.current = apply(itemsRef.current);
+    setItems(apply);
+    flushRef.current = true;
+    if ("linked" in res) {
+      pullMain();
+      composerRef.current?.focus();
+    }
+  };
+  const linkAgain = async (rowId: string): Promise<void> => {
+    if (continuingRef.current) return;
+    const request = window.bean.deskContinueRelink(mountId).catch((err: unknown) => ({ failed: err instanceof Error ? err.message : String(err) }));
+    continuingRef.current = request;
+    let res: Awaited<typeof request>;
+    try {
+      res = await request;
+    } finally {
+      continuingRef.current = undefined;
+    }
+    if ("failed" in res || "refused" in res) {
+      setItems((prev) => prev.filter((it) => it.id !== rowId));
+      itemsRef.current = itemsRef.current.filter((it) => it.id !== rowId);
+      addStatus("failed" in res ? res.failed : continueRefusal(res.refused), "error");
+      return;
+    }
+    applyLink(res, linked?.title ?? threadRef.current?.title ?? "", itemsRef.current, rowId);
   };
 
   const stopAndDiscard = async (): Promise<void> => {
@@ -3486,6 +3564,7 @@ export function ChatSession({
             disabled={continueDisabled}
             title={threadRef.current?.title ?? ""}
             agent={live?.sessionId ? live.agent : undefined}
+            links={!live?.sessionId && linkable}
             siblings={openNow.map((l) => l.agent)}
             count={Math.min(handoffItems(sinceSummary(items)).filter((h) => h.text.trim()).length, CARRY_ITEMS)}
             summary={items.some((it) => it.kind === "summary")}
@@ -3495,6 +3574,9 @@ export function ChatSession({
         )}
         continued={continued ? { title: continued.title } : undefined}
         onOpenContinued={continued ? () => onOpenSynced(continued.conversationId) : undefined}
+        linked={linked}
+        onOpenLinked={onOpenSynced}
+        onLinkAction={(id) => void linkAgain(id)}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
         initialQuote={spinOff?.quote}
         onOpenTask={onOpenThread}

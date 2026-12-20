@@ -96,6 +96,18 @@ Bean has two chat adapters over one shared brain:
   `live_session_id`), a live card posted and kept (its idle end offers Continue live), and the
   session resumes restricted with the config owner as starter. Any failure after the thread exists
   posts the reason there and acks `partial`; it never starts fresh — recovery is Continue live.
+  **The link path** (#1579, `desk-continue-link`): a plain chat (agent mode keeps `desk-continue`) links
+  instead of moving — it stays open and writable on the thread's log. App → bot `{ desktopId, channelId,
+  title, seed: { summary?, turns[] }, threadId? }` (≤200 turns, ≤42,000 chars; every seed key must be
+  `desktop:`-prefixed — the host prefixes once). Bot: an active binding for `desktopId` acks ok; a link
+  already in flight for it refuses `bot-busy`; `threadId` set = verify that thread (`linkableThread`:
+  under `channelId`, postable), never open one; then ONE `BEGIN IMMEDIATE`: catalog upsert (scope) +
+  summary row (`desktop:summary:<desktopId>`, NULL surface) + seed rows (`surface: "desktop"`) +
+  `insertBinding`; any throw rolls all back and acks `partial` (= thread opened, not linked). Header +
+  excerpt post after the commit. Host (`buildDeskLinkHandlers`): `desktopId` = the mount's pin; the
+  binding re-read (`threads.bindingOf`) decides the answer whatever the ack — `linked` / `unlinked`
+  (Retry link resends to that thread) / `unknown` (Check again only re-reads). The renderer acks every key
+  the chat held, so its first bound save appends nothing; Off the record is disabled while linked.
   **Excerpt** (#1189): both modes may carry `lastAsk` / `lastFinal` (the renderer's `lastExchange`:
   last ask + last finished reply of the agent, or Bean's in chat mode; ≤ `MAX_EXCERPT_FIELD` each).
   After the header and before any session starts, `deskExcerpt` quotes them (ask ≤ 400, both ≤ 1,800

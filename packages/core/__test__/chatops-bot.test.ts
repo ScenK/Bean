@@ -8,7 +8,7 @@ import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
 import { appendDelivery, formatSummaryBlock, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
-import { insertBinding } from "../src/conversation-bindings.js";
+import { getBinding, insertBinding } from "../src/conversation-bindings.js";
 import { insertHomePost, listPendingHomePosts, saveDesktopChatDraining } from "../src/home-posts.js";
 import { HOME_THREAD_ID } from "../src/desktop-chats.js";
 import { delegateOutcomeRecord, postTurn } from "../src/prompt.js";
@@ -7085,4 +7085,81 @@ test("a bound thread is bounded only by boundMainLog (its summary row folded who
   // maybeCompact folds the summary row as a clipped turn.
   expect(summaryInputs.c2![0]).not.toContain("Summary so far");
   expect(summaryInputs.c2![0]).not.toContain(longSummary);
+});
+
+// #1579: Continue in Discord from a plain chat links it — catalog + seed + binding in one transaction.
+describe("desk continue link (#1579)", () => {
+  function linkBot() {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bot-link-"));
+    const file = dbFile(dir);
+    const catalog = new ConversationCatalog(file, "discord");
+    const conversations = new ConversationStore(file);
+    const { deps } = makeDeps({ conversations, catalog, dbFile: file, roles: makeRoles({ dbPath: file, surface: "discord", ownerId: "u1", ownerName: "Scen" }) });
+    const bot = buildTeamsBot(deps);
+    const thread = fx();
+    const opened: string[] = [];
+    const quiet: string[] = [];
+    const open = async (owner: string) => {
+      opened.push(owner);
+      return { threadId: "th1", fx: thread, mention: `<@${owner}>`, quiet: async (t: string) => { quiet.push(t); }, scopeId: "c1" };
+    };
+    const run = async (req: object) => {
+      const acks: object[] = [];
+      await bot.onDeskContinueLink(req as never, open, (r) => acks.push(r));
+      return acks;
+    };
+    const req = {
+      desktopId: "d-1", channelId: "c1", title: "Trip plans", lastAsk: "where to?", lastFinal: "Lisbon",
+      seed: { summary: "We talked flights.", turns: [{ key: "desktop:a", role: "user", content: "where to?" }, { key: "desktop:b", role: "assistant", content: "Lisbon" }] },
+    };
+    return { file, conversations, thread, opened, quiet, run, req };
+  }
+
+  test("links: catalog (with scope), summary + keyed seed, binding; then the header and the excerpt", async () => {
+    const c = linkBot();
+    expect(await c.run(c.req)).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(listChatopsConversations(c.file, [{ surface: "discord", ownerId: "u1" }])).toMatchObject([{ conversationId: "th1", title: "Trip plans", kind: "thread" }]);
+    const turns = c.conversations.history("th1");
+    expect(turns).toHaveLength(3);
+    expect(turns[0]!.content).toContain("We talked flights.");
+    expect(turns.slice(1)).toEqual([{ role: "user", content: "where to?" }, { role: "assistant", content: "Lisbon" }]);
+    expect(getBinding(c.file, "d-1")).toMatchObject({ conversationId: "th1", ownerId: "u1" });
+    expect(c.thread.posted).toEqual(["<@u1> Continued from Bean desktop · linked — replies here and on the desk stay in one conversation"]);
+    expect(c.quiet).toHaveLength(1);
+    // The seed rows carry the desk's keys: its first save appends nothing again.
+    expect(c.conversations.append("th1", { role: "user", content: "where to?" }, { surface: "desktop", turnKey: "desktop:a" })).toBe(false);
+  });
+
+  test("a retried link with the same desktopId opens no second thread", async () => {
+    const c = linkBot();
+    await c.run(c.req);
+    expect(await c.run({ ...c.req, title: "Again" })).toEqual([{ ok: true, threadId: "th1" }]);
+    expect(c.opened).toHaveLength(1);
+    expect(c.conversations.history("th1")).toHaveLength(3);
+  });
+
+  test("catalog + seed + binding are all-or-nothing: a failed bind leaves no row and acks partial", async () => {
+    const c = linkBot();
+    const { DatabaseSync } = await import("node:sqlite");
+    // The thread is already another desktop chat's: insertBinding throws inside the transaction.
+    insertBinding(new DatabaseSync(c.file), { desktopId: "other", surface: "discord", conversationId: "th1", ownerId: "u1" });
+    expect(await c.run(c.req)).toEqual([{ partial: true, threadId: "th1" }]);
+    expect(listChatopsConversations(c.file, [{ surface: "discord", ownerId: "u1" }])).toEqual([]);
+    expect(c.conversations.history("th1")).toEqual([]);
+    expect(getBinding(c.file, "d-1")).toBeUndefined();
+    expect(c.thread.posted).toEqual([]);
+  });
+
+  test("no owner refuses before any thread; a failed thread refuses with nothing written", async () => {
+    const c = linkBot();
+    const acks: object[] = [];
+    const { deps } = makeDeps({ dbFile: c.file, catalog: new ConversationCatalog(c.file, "discord"), roles: makeRoles({ dbPath: c.file, surface: "discord", ownerId: "", ownerName: "Scen" }) });
+    await buildTeamsBot(deps).onDeskContinueLink(c.req as never, async () => { throw new Error("no"); }, (r) => acks.push(r));
+    expect(acks).toEqual([{ refused: "no-owner" }]);
+    const fail: object[] = [];
+    const { deps: d2 } = makeDeps({ dbFile: c.file, catalog: new ConversationCatalog(c.file, "discord"), roles: makeRoles({ dbPath: c.file, surface: "discord", ownerId: "u1", ownerName: "Scen" }) });
+    await buildTeamsBot(d2).onDeskContinueLink(c.req as never, async () => { throw new Error("Missing Permissions"); }, (r) => fail.push(r));
+    expect(fail).toEqual([{ refused: "thread-failed" }]);
+    expect(getBinding(c.file, "d-1")).toBeUndefined();
+  });
 });

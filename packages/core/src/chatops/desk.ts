@@ -32,6 +32,14 @@ export type DeskContinueBody = DeskExcerpt & (
   | { mode: "chat"; channelId: string; title: string; tail: string; count: number }
   | { mode: "agent"; channelId: string; title: string; sessionId: string });
 export type DeskContinue = { type: "desk-continue"; requestId: string } & DeskContinueBody;
+/** A plain chat's context for a linked thread (#1579): its latest summary and keyed turns, keys already
+ * `desktop:`-prefixed by the host — the bot stores them under those keys, so the desk's own first save
+ * appends nothing again. */
+export type DeskSeed = { summary?: string; turns: { key: string; role: "user" | "assistant"; content: string }[] };
+/** App → bot (#1579): link a plain desktop chat to a thread — open one under `channelId`, or (`threadId`
+ * set) relink the thread an earlier try opened. `desktopId` = the chat's id; the owner is the bot's. */
+export type DeskContinueLinkBody = DeskExcerpt & { desktopId: string; channelId: string; title: string; seed: DeskSeed; threadId?: string };
+export type DeskContinueLink = { type: "desk-continue-link"; requestId: string } & DeskContinueLinkBody;
 export type DeskAckResult = { ok: true } | { refused: DeskRefusal };
 /** A desk-continue's answer: the thread it opened, or `partial` = the thread exists but a later step
  * (catalog, seed or first post) failed. */
@@ -50,6 +58,10 @@ export const MAX_CONTINUE_TITLE = 100;
 /** The carried tail: host's CARRY_CHARS plus its summary and separator lines. */
 export const MAX_CONTINUE_TAIL = 42_000;
 const MAX_CONTINUE_COUNT = 200;
+/** A link seed's ceilings (#1579): turns, and summary + turn text together (the carried tail's budget). */
+export const MAX_SEED_TURNS = MAX_CONTINUE_COUNT;
+export const MAX_SEED_CHARS = MAX_CONTINUE_TAIL;
+const MAX_SEED_KEY = 1000;
 /** One excerpt field's wire cap; the app trims to it, the bot trims further to its post budget. */
 export const MAX_EXCERPT_FIELD = 4000;
 
@@ -98,6 +110,40 @@ export function parseDeskContinue(v: unknown): DeskContinue | undefined {
     return { ...base, mode: "agent", sessionId: o.sessionId };
   }
   return undefined;
+}
+
+/** App → bot, validated in the bot (#1579). Over-cap or malformed is dropped, never trimmed; every seed
+ * key must carry the `desktop:` prefix, so a seed can't write any other row's key. */
+export function parseDeskContinueLink(v: unknown): DeskContinueLink | undefined {
+  const o = fields(v, "desk-continue-link");
+  if (!o || !id(o.requestId) || !id(o.desktopId) || !id(o.channelId)) return undefined;
+  if (o.threadId !== undefined && !id(o.threadId)) return undefined;
+  if (typeof o.title !== "string" || !o.title.trim() || o.title.length > MAX_CONTINUE_TITLE) return undefined;
+  const excerpt: DeskExcerpt = {};
+  for (const k of ["lastAsk", "lastFinal"] as const) {
+    const t = o[k];
+    if (t === undefined) continue;
+    if (typeof t !== "string" || t.length > MAX_EXCERPT_FIELD) return undefined;
+    if (t.trim()) excerpt[k] = t;
+  }
+  const seed = o.seed as { summary?: unknown; turns?: unknown } | null;
+  if (typeof seed !== "object" || seed === null || !Array.isArray(seed.turns) || seed.turns.length > MAX_SEED_TURNS) return undefined;
+  if (seed.summary !== undefined && typeof seed.summary !== "string") return undefined;
+  let chars = typeof seed.summary === "string" ? seed.summary.length : 0;
+  const turns: DeskSeed["turns"] = [];
+  for (const t of seed.turns as unknown[]) {
+    const r = t as { key?: unknown; role?: unknown; content?: unknown } | null;
+    if (!r || typeof r.key !== "string" || !r.key.startsWith("desktop:") || r.key.length > MAX_SEED_KEY) return undefined;
+    if ((r.role !== "user" && r.role !== "assistant") || typeof r.content !== "string") return undefined;
+    chars += r.content.length;
+    turns.push({ key: r.key, role: r.role, content: r.content });
+  }
+  if (chars > MAX_SEED_CHARS) return undefined;
+  return {
+    type: "desk-continue-link", requestId: o.requestId, desktopId: o.desktopId, channelId: o.channelId, title: o.title.trim(),
+    seed: { ...(typeof seed.summary === "string" && seed.summary.trim() ? { summary: seed.summary } : {}), turns },
+    ...(o.threadId !== undefined ? { threadId: o.threadId as string } : {}), ...excerpt,
+  };
 }
 
 /** Bot → app, validated in the app. Rebuilt from known fields, so nothing extra crosses. */

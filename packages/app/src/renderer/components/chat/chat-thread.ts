@@ -181,8 +181,10 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
       // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).
-      const { exiting: _e, retry: _r, deliveryRetry: _d, ...rest } = it;
-      return { ...rest, text: cap(it.text) };
+      const { exiting: _e, retry: _r, deliveryRetry: _d, link, ...rest } = it;
+      // Only a linked row's Open survives a reload; Retry link / Check again ask a host that has forgotten.
+      const open = link?.action === "open" && typeof link.conversationId === "string" ? { link: { action: "open" as const, conversationId: link.conversationId.slice(0, 200) } } : {};
+      return { ...rest, text: cap(it.text), ...open };
     }
     case "memory":
       return { ...it, state: it.state === "undone" ? "undone" : "kept" };

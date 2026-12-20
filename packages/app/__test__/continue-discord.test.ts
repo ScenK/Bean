@@ -43,6 +43,7 @@ describe("Continue in Discord", () => {
       destinationsList: vi.fn(async () => [{ surface: "discord", conversationId: "c1", kind: "channel", label: "general", usedBy: [], lastSeen: "" }]),
       deskContinue: vi.fn(() => new Promise((r) => { ack = r; })),
       syncedChatList: vi.fn(async () => []),
+      chatBoundSince: vi.fn(async (_c: number, generation: string) => ({ rows: [], cursor: 0, trimmed: false, generation })),
       allowChatClose: vi.fn(),
       claimChatClose: vi.fn(async () => true),
     };
@@ -54,26 +55,67 @@ describe("Continue in Discord", () => {
   });
   afterEach(() => { render(null, root); document.body.innerHTML = ""; localStorage.clear(); });
 
-  it("a window close during a pending continue waits for the ack and saves the pointer with expired cards", async () => {
+  const linkedView = { surface: "discord", conversationId: "th-1", title: "audit the repo", generation: "g1", cursor: 0, delivery: { state: "ok" } };
+  const go = (): Element | undefined => [...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord");
+
+  // #1579: a plain chat links — no pointer, no expiry, no switch; the composer stays and the chip shows.
+  it("a plain chat links in place: cards stay tappable, the chip shows, the composer stays", async () => {
+    let answer!: (r: unknown) => void;
+    bean.deskContinueLink = vi.fn(() => new Promise((r) => { answer = r; }));
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
     await send("audit the repo");
     await click(shownChat().querySelector(".bean-chat-continue"));
-    await click([...root.querySelectorAll(".bean-continue-card button")].find((b) => b.textContent === "Continue in Discord"));
-    expect(bean.deskContinue).toHaveBeenCalledTimes(1);
-    expect(bean.deskContinue!.mock.calls[0]![0]).toMatchObject({ channelId: "c1", title: "audit the repo", history: expect.any(Array) });
+    expect(root.querySelector(".bean-continue-card")!.textContent).toContain("This chat stays here — reply from either side.");
+    expect(root.querySelector(".bean-continue-card")!.textContent).toContain("not your private memories");
+    await click(go());
+    expect(bean.deskContinue).not.toHaveBeenCalled();
+    expect(bean.deskContinueLink).toHaveBeenCalledTimes(1);
+    const req = bean.deskContinueLink!.mock.calls[0]![0] as { channelId: string; title: string; turns: Array<{ key: string; role: string }> };
+    expect(req).toMatchObject({ channelId: "c1", title: "audit the repo" });
+    // Raw item keys: the host prefixes them once.
+    expect(req.turns.length).toBeGreaterThan(0);
+    expect(req.turns.every((t) => !t.key.startsWith("desktop:"))).toBe(true);
 
-    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
+    await act(async () => { answer({ linked: linkedView }); });
     await flush();
-    expect(bean.allowChatClose).not.toHaveBeenCalled(); // waiting on the bot
-
-    await act(async () => { ack({ ok: true, threadId: "th-1" }); });
+    // The card is still tappable (a window close would expire it — that's the close, not the link).
+    expect([...shownChat().querySelectorAll("button")].some((x) => x.textContent === "Dismiss")).toBe(true);
+    await act(async () => { listeners.onReviewBeforeClose!({ mode: "review", requestId: 1 }); });
     await flush();
     expect(bean.allowChatClose).toHaveBeenCalledTimes(1);
     const items = lastSaved();
-    expect(items.at(-1)).toMatchObject({ kind: "continued", surface: "discord", conversationId: "th-1", title: "audit the repo" });
-    expect(items.find((it) => it.kind === "delegate")).toMatchObject({ state: "expired" });
-    expect(shownChat().querySelector("textarea.bean-input--composer")).toBeNull();
+    expect(items.some((it) => it.kind === "continued")).toBe(false);
+    expect(items.at(-1)).toMatchObject({ kind: "status", text: "Linked to Discord · #audit the repo", link: { action: "open", conversationId: "th-1" } });
+    // The save runs on the thread's log, and what the chat held (the seed) isn't sent again.
+    const saved = bean.chatThreadSave!.mock.calls.at(-1)![0] as { bindingGeneration?: string; turns?: unknown[] };
+    expect(saved.bindingGeneration).toBe("g1");
+    expect(saved.turns ?? []).toEqual([]);
+    expect(shownChat().querySelector("textarea.bean-input--composer")).not.toBeNull();
+    expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
+    expect((shownChat().querySelector(".bean-chat-incognito") as HTMLButtonElement).disabled).toBe(true);
+    expect(bean.syncedChatGet).toBeUndefined(); // no switch to the synced view
+  });
+
+  it("a thread that opened unlinked offers Retry link; an unknown outcome offers Check again (#1579)", async () => {
+    bean.deskContinueLink = vi.fn(async () => ({ unlinked: { threadId: "th-1" } }));
+    bean.deskContinueRelink = vi.fn().mockResolvedValueOnce({ unknown: true }).mockResolvedValueOnce({ linked: linkedView });
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("audit the repo");
+    await click(shownChat().querySelector(".bean-chat-continue"));
+    await click(go());
+    const button = (name: string): Element | undefined => [...shownChat().querySelectorAll(".bean-chat-link-row button")].find((b) => b.textContent === name);
+    expect(shownChat().textContent).toContain("Thread opened, not linked");
+    expect((shownChat().querySelector(".bean-chat-continue") as HTMLButtonElement).title).toBe("Retry the link first.");
+    await click(button("Retry link"));
+    expect(shownChat().textContent).toContain("Couldn't confirm the link");
+    expect(button("Retry link")).toBeUndefined();
+    await click(button("Check again"));
+    expect(bean.deskContinueRelink).toHaveBeenCalledTimes(2);
+    expect(bean.deskContinueLink).toHaveBeenCalledTimes(1); // never a second thread
+    expect(shownChat().querySelectorAll(".bean-chat-link-row")).toHaveLength(1);
+    expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
   });
 
   it("an older remote core refusing chatopsStatus asks for a core update, not a bot start (#1330)", async () => {

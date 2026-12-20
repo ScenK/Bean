@@ -1,4 +1,8 @@
-import { MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, type DeskContinueBody, type DeskExcerpt, type DeskContinueResult, type Destination } from "@bean/core";
+import {
+  checkKeyedTurns, desktopTurnKey, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS,
+  type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueRefusal, type DeskContinueResult, type DeskExcerpt, type DeskRefusal, type DeskSeed, type Destination,
+} from "@bean/core";
+import type { BoundView } from "./chat.js";
 import { buildCarryTail, type LiveHandover, type LiveOwner } from "./live-tasks.js";
 
 // Continue in Discord (#697): the desktop side of desk-continue (core chatops/desk.ts, bot side #695/#696).
@@ -70,5 +74,106 @@ export function buildDeskContinueHandler(deps: DeskContinueDeps) {
     } finally {
       inFlight.delete(owner.mountId);
     }
+  };
+}
+
+/** Continue in Discord from a plain chat (#1579): what the renderer sends. `turns` = its keyed turns since
+ * the latest summary (raw item keys; the host prefixes them once), `summary` = that summary's text. */
+export interface DeskContinueLinkRequest { channelId: string; title: string; summary?: unknown; turns?: unknown; lastAsk?: unknown; lastFinal?: unknown }
+
+/** A link's answer: `linked` = the chat is bound (its view, as `chatThreadGet` shows it); `unlinked` = a
+ * thread opened but the link didn't commit (Retry link); `unknown` = no answer, and no binding on a re-read
+ * (Check again). A refusal or `failed` = nothing happened. */
+export type DeskLinkReply =
+  | { linked: BoundView } | { unlinked: { threadId: string } } | { unknown: true }
+  | { refused: DeskRefusal | DeskContinueRefusal } | { failed: string };
+
+export interface DeskLinkDeps {
+  listDestinations: () => Destination[];
+  /** The host's bots.deskContinueLink for the Discord bot — rejects when it isn't running or doesn't ack. */
+  send: (body: DeskContinueLinkBody) => Promise<DeskContinueResult>;
+  /** The chat's pinned thread id (its `desktopId`), once saved. */
+  pinned: (mountId: string) => string | undefined;
+  /** The chat's binding, re-read now (`threads.bindingOf`). */
+  bound: (mountId: string) => BoundView | undefined;
+}
+
+/** The newest turns that fit the seed caps, plus the summary (cut to the budget if it alone overflows). */
+export function linkSeed(summary: unknown, turns: unknown): DeskSeed {
+  const sum = typeof summary === "string" && summary.trim() ? summary.slice(0, MAX_SEED_CHARS) : undefined;
+  let budget = MAX_SEED_CHARS - (sum?.length ?? 0);
+  const out: DeskSeed["turns"] = [];
+  const all = checkKeyedTurns(Array.isArray(turns) ? turns : []);
+  for (let i = all.length - 1; i >= 0 && out.length < MAX_SEED_TURNS; i--) {
+    const t = all[i]!;
+    if (t.content.length > budget) break;
+    budget -= t.content.length;
+    out.unshift({ key: desktopTurnKey(t.key), role: t.role, content: t.content });
+  }
+  return { ...(sum ? { summary: sum } : {}), turns: out };
+}
+
+export function buildDeskLinkHandlers(deps: DeskLinkDeps) {
+  const inFlight = new Set<string>();
+  // The last request per chat until it links or the chat is released: Retry link resends it.
+  const kept = new Map<string, DeskContinueLinkBody>();
+  const settle = async (mountId: string, body: DeskContinueLinkBody): Promise<DeskLinkReply> => {
+    inFlight.add(mountId);
+    try {
+      let r: DeskContinueResult | undefined;
+      try { r = await deps.send(body); } catch { r = undefined; }
+      if (r && "refused" in r) {
+        if (!body.threadId) kept.delete(mountId);
+        return { refused: r.refused };
+      }
+      // Whatever the ack said (or didn't — a timeout may hide a late commit), the binding decides.
+      const view = deps.bound(mountId);
+      if (view) {
+        kept.delete(mountId);
+        return { linked: view };
+      }
+      if (r && "partial" in r) {
+        kept.set(mountId, { ...body, threadId: r.threadId });
+        return { unlinked: { threadId: r.threadId } };
+      }
+      return { unknown: true };
+    } finally {
+      inFlight.delete(mountId);
+    }
+  };
+  return {
+    link: async (mountId: string, incognito: boolean, raw: unknown): Promise<DeskLinkReply> => {
+      const req = raw as Partial<DeskContinueLinkRequest> | null;
+      if (!req || typeof req.channelId !== "string" || typeof req.title !== "string") return { failed: "Invalid request." };
+      const title = req.title.trim();
+      if (!title || title.length > MAX_CONTINUE_TITLE) return { failed: `The thread title needs 1–${MAX_CONTINUE_TITLE} characters.` };
+      if (incognito) return { failed: "Off-the-record chats stay on this Mac." };
+      const channel = deps.listDestinations().find((d) => d.surface === "discord" && d.kind === "channel" && d.conversationId === req.channelId);
+      if (!channel) return { failed: "Pick a Discord channel Bean knows." };
+      const desktopId = deps.pinned(mountId);
+      if (!desktopId) return { failed: "Nothing to continue yet." };
+      if (inFlight.has(mountId)) return { failed: "This chat is already being continued." };
+      if (deps.bound(mountId)) return { failed: "This chat is already linked to a Discord thread." };
+      const body: DeskContinueLinkBody = { desktopId, channelId: channel.conversationId, title, seed: linkSeed(req.summary, req.turns), ...excerptOf(req) };
+      kept.set(mountId, body);
+      return settle(mountId, body);
+    },
+    /** Retry link / Check again: resends the kept request to the thread it opened (`unlinked`), or only
+     * re-reads the binding (`unknown`) — never a new thread on an unknown outcome. */
+    relink: async (mountId: string): Promise<DeskLinkReply> => {
+      if (inFlight.has(mountId)) return { failed: "This chat is already being continued." };
+      const view = deps.bound(mountId);
+      if (view) {
+        kept.delete(mountId);
+        return { linked: view };
+      }
+      const body = kept.get(mountId);
+      if (!body?.threadId) {
+        kept.delete(mountId);
+        return { failed: "It isn't linked — continue in Discord again." };
+      }
+      return settle(mountId, body);
+    },
+    release: (mountId: string): void => { kept.delete(mountId); },
   };
 }

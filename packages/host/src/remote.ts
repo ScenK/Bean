@@ -124,6 +124,7 @@ const liveStart = shape({
   agent: str, projectPath: str, ask: str, label: opt(str), model: opt(str), effort: opt(str),
   history: opt(arr(handoffItem)), requestId: opt(str),
 });
+const deskContinueLink = shape({ channelId: str, title: str, summary: opt(str), turns: opt(arr(keyedTurn)), lastAsk: opt(str), lastFinal: opt(str) });
 const deskContinue = shape({
   channelId: str, title: str, history: opt(arr(handoffItem)), summary: opt(str), sessionId: opt(str), lastAsk: opt(str), lastFinal: opt(str),
 });
@@ -320,6 +321,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadGroupRename: op((h, c, from, to) => h.chat.history(c).groupRename(from, to), str, str),
   // Continue in Discord (#1330): mount-checked; the host refuses Home and an off-the-record chat.
   deskContinue: op((h, c, req, mountId) => h.chat.deskContinue(c, mountId, req), deskContinue, str),
+  // Continue in Discord from a plain chat (#1579): link, then Retry link / Check again.
+  deskContinueLink: op((h, c, req, mountId) => h.chat.deskContinueLink(c, mountId, req), deskContinueLink, str),
+  deskContinueRelink: op((h, c, mountId) => h.chat.deskContinueRelink(c, mountId), str),
   // Read-only: whether the bots run (the Continue button), and the channels it may pick from.
   chatopsStatus: op((h) => h.chatopsStatus()),
   // Settings' bot Start/Stop (#1538): Start refused while the core updates; both settle after the save.

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, parseDeskAck, parseDeskContinue, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -97,4 +97,29 @@ test("parseMirrorStatus keeps only the ids and a known code — never text (#157
     null, "mirror-ok", {}, { ...ok, type: "mirror" }, { ...ok, code: "Missing Access: secret" }, { ...ok, code: 10003 },
     { ...ok, conversationId: "" }, { ...ok, generation: 1 }, { ...ok, generation: "g".repeat(201) },
   ]) expect(parseMirrorStatus(bad)).toBeUndefined();
+});
+
+// #1579: Continue in Discord links a plain chat.
+test("parseDeskContinueLink keeps known fields and drops over-cap or malformed payloads", () => {
+  const ok = {
+    type: "desk-continue-link", requestId: "r1", desktopId: "d1", channelId: "c1", title: " Week plan ",
+    seed: { summary: "earlier", turns: [{ key: "desktop:a", role: "user", content: "hi", display: "x" }] }, lastAsk: "hi",
+  };
+  expect(parseDeskContinueLink({ ...ok, ownerId: "forged" })).toEqual({
+    type: "desk-continue-link", requestId: "r1", desktopId: "d1", channelId: "c1", title: "Week plan",
+    seed: { summary: "earlier", turns: [{ key: "desktop:a", role: "user", content: "hi" }] }, lastAsk: "hi",
+  });
+  expect(parseDeskContinueLink({ ...ok, threadId: "th-1" })).toMatchObject({ threadId: "th-1" });
+  const turn = (i: number, content = "x") => ({ key: `desktop:${i}`, role: "user", content });
+  for (const bad of [
+    { ...ok, type: "desk-continue" }, { ...ok, desktopId: "" }, { ...ok, channelId: undefined }, { ...ok, threadId: "" },
+    { ...ok, title: "x".repeat(MAX_CONTINUE_TITLE + 1) }, { ...ok, seed: undefined }, { ...ok, seed: { turns: "no" } },
+    { ...ok, seed: { turns: [{ key: "a", role: "user", content: "x" }] } }, // a key outside desktop:
+    { ...ok, seed: { turns: [{ key: "desktop:a", role: "system", content: "x" }] } },
+    { ...ok, seed: { summary: 5, turns: [] } },
+    { ...ok, seed: { turns: Array.from({ length: MAX_SEED_TURNS + 1 }, (_, i) => turn(i)) } },
+    { ...ok, seed: { summary: "s", turns: [turn(1, "x".repeat(MAX_SEED_CHARS))] } },
+    { ...ok, lastAsk: "x".repeat(MAX_EXCERPT_FIELD + 1) },
+  ]) expect(parseDeskContinueLink(bad)).toBeUndefined();
+  expect(parseDeskContinueLink({ ...ok, seed: { turns: Array.from({ length: MAX_SEED_TURNS }, (_, i) => turn(i)) } })).toBeDefined();
 });

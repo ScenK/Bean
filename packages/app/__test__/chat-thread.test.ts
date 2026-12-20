@@ -400,6 +400,19 @@ it("titles a thread from its first message", () => {
   expect(threadTitle("")).toBe("New chat");
 });
 
+// #1579: a link row's Open in Discord is saved; Retry link / Check again are session-scoped.
+it("keeps a linked row's Open across a save and drops Retry link / Check again", () => {
+  const rows: ChatItem[] = [
+    { kind: "status", id: "l1", text: "Linked to Discord · #Week plan", tone: "done", link: { action: "open", conversationId: "th-1" } },
+    { kind: "status", id: "l2", text: "Thread opened, not linked", tone: "error", link: { action: "retry" } },
+    { kind: "status", id: "l3", text: "Couldn't confirm the link", tone: "error", link: { action: "check" } },
+  ];
+  const saved = restoreItems(JSON.parse(JSON.stringify(normalizeForSave(rows))));
+  expect(saved[0]).toMatchObject({ link: { action: "open", conversationId: "th-1" } });
+  expect(saved.slice(1).map((it) => "link" in it)).toEqual([false, false]);
+  expect(continuedTo(saved)).toBeUndefined();
+});
+
 describe("continued pointer (#697)", () => {
   const pointer: ChatItem = { kind: "continued", id: "c-1", surface: "discord", conversationId: "th-1", title: "Week plan" };
 

@@ -12,7 +12,7 @@ import type { InterruptedRunNotice } from "../ipc.js";
 import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
-import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
+import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
@@ -272,6 +272,10 @@ declare global {
       /** Continue in Discord: opens a thread under a Discord channel and carries this chat (or its
        * agent session) over. The bot's ack, or why there was none. */
       deskContinue(req: DeskContinueRequest, mountId: string): Promise<DeskContinueReply>;
+      /** Continue in Discord from a plain chat (#1579): link it to a thread; it stays here. */
+      deskContinueLink(req: DeskContinueLinkRequest, mountId: string): Promise<DeskLinkReply>;
+      /** Retry link / Check again (#1579). */
+      deskContinueRelink(mountId: string): Promise<DeskLinkReply>;
       /** Tagged with the chat (mount) whose turn it captured. */
       onMemoryUpdated(cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void): void;
       getMemoryBatch(): Promise<MemoryBatch | undefined>;

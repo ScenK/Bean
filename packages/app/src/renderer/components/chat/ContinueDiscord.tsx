@@ -26,7 +26,11 @@ export function continueCopy(agent: LiveCli | undefined, siblings: readonly Live
  * run now (shown as the button's tooltip). `agent` = the addressed agent's open session, which moves;
  * `siblings` = the chat's other open sessions, which end. `onContinue` resolves to an error to show,
  * or undefined once the chat moved. */
-export function ContinueDiscord({ disabled, title, agent, siblings = [], count, summary, planPaused, onContinue }: {
+/** The plain chat's link copy (#1579): it stays here, linked. */
+export const LINK_COPY = "Your recent messages go along as context. This chat stays here — reply from either side. Messages you send here also post to the thread.";
+export const LINK_RECALL = "While linked, Bean only uses what's shared in that channel — not your private memories.";
+
+export function ContinueDiscord({ disabled, title, agent, siblings = [], count, summary, planPaused, links, onContinue }: {
   disabled?: string;
   title: string;
   agent?: LiveCli;
@@ -37,6 +41,8 @@ export function ContinueDiscord({ disabled, title, agent, siblings = [], count, 
   summary?: boolean;
   /** The chat's plan is paused (#1456): continuing ends it — nothing of it moves. */
   planPaused?: boolean;
+  /** A plain chat that links to the thread and stays here (#1579), not one that moves. */
+  links?: boolean;
   onContinue: (channelId: string, title: string) => Promise<string | undefined>;
 }) {
   const [open, setOpen] = useState(false);
@@ -113,10 +119,17 @@ export function ContinueDiscord({ disabled, title, agent, siblings = [], count, 
                     onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)}
                   />
                 </label>
-                <div class="bean-offer-ask">
-                  {continueCopy(agent, siblings, count, summary)}
-                  {" "}This chat becomes read-only.
-                </div>
+                {links ? (
+                  <>
+                    <div class="bean-offer-ask">{LINK_COPY}</div>
+                    <div class="bean-offer-ask" role="note">{LINK_RECALL}</div>
+                  </>
+                ) : (
+                  <div class="bean-offer-ask">
+                    {continueCopy(agent, siblings, count, summary)}
+                    {" "}This chat becomes read-only.
+                  </div>
+                )}
                 {planPaused ? <div class="bean-offer-ask" role="note">The paused plan ends here and its remaining steps don't run. Its agents' sessions and replies count as this chat's — they move as described above.</div> : null}
                 <div class="bean-offer-ask" role="note">Bean opens a public thread — anyone in the channel can read it.</div>
               </>

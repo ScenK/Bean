@@ -870,6 +870,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     isMain: (key: string): boolean => threads.get(key) === HOME_THREAD_ID && deps.mainLog?.() !== undefined,
     /** Which log this chat (mount key) runs on (#1576). */
     logOf,
+    /** This chat's binding as `chatThreadGet` shows it, re-read now (#1579) — and indexed, so a bot's
+     * `saved` ping for the thread reaches this chat. Undefined = not pinned, Home, or not bound. */
+    bindingOf: (key: string): BoundView | undefined => {
+      const id = threads.get(key);
+      if (id === undefined || isHome(id)) return undefined;
+      pin(key, id);
+      const b = boundOf(id);
+      return b && boundView(b);
+    },
     /** The open chats (mount keys) bound to a conversation (#1576): a bot's `saved` ping for it goes there. */
     mountsBoundTo,
     /** A bot's report on a bound thread mirror (#1578): `mirror-failed` marks that generation's delivery

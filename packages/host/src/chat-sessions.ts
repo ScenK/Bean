@@ -11,7 +11,7 @@ import { buildChatMounts, THREAD_ID, type buildChatHandler, type buildChatThread
 import { readChatFilePreview, type ChatFilePreview } from "./chat-file-preview.js";
 import type { buildChatReact } from "./chat-react.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.js";
-import type { buildDeskContinueHandler, DeskContinueReply } from "./desk-continue.js";
+import type { buildDeskContinueHandler, buildDeskLinkHandlers, DeskContinueReply, DeskLinkReply } from "./desk-continue.js";
 import type { buildSyncedChatHandlers } from "./synced-chats.js";
 import type { buildSendHandlers } from "./destinations.js";
 import type { createLiveTasks, LiveOwner } from "./live-tasks.js";
@@ -63,6 +63,8 @@ export interface ChatSessionsDeps {
   react?: ReturnType<typeof buildChatReact>;
   /** Continue in Discord (#697, `buildDeskContinueHandler`). Absent = refused. */
   deskContinue?: ReturnType<typeof buildDeskContinueHandler>;
+  /** Continue in Discord from a plain chat (#1579, `buildDeskLinkHandlers`). Absent = refused. */
+  deskLink?: ReturnType<typeof buildDeskLinkHandlers>;
   /** The owner's Discord/Teams chats in the sidebar (#1331, `buildSyncedChatHandlers`). Absent = refused. */
   synced?: ReturnType<typeof buildSyncedChatHandlers>;
   /** Interactive plans (#1455, `createPlanTasks`). Absent = refused. */
@@ -229,6 +231,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.plans?.release(id);
     deps.sends?.release(id);
     deps.routineDrafts?.release(id);
+    deps.deskLink?.release(id);
     dropStaged(id);
     deps.onRelease?.(id);
   };
@@ -588,6 +591,20 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       } finally {
         thaw?.();
       }
+    },
+    /** Continue in Discord from a plain chat (#1579): links this chat to a thread; it stays here and writable.
+     * Never Home; the incognito latch is read here, not sent. */
+    deskContinueLink: async (client: ClientId, mountId: unknown, req: unknown): Promise<DeskLinkReply> => {
+      const k = key(client, mountId);
+      if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
+      if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
+      return deps.deskLink.link(k, deps.memory.isIncognito(k), req);
+    },
+    /** Retry link / Check again (#1579): never a second thread. */
+    deskContinueRelink: async (client: ClientId, mountId: unknown): Promise<DeskLinkReply> => {
+      const k = key(client, mountId);
+      if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
+      return deps.deskLink.relink(k);
     },
     /** A confirmed PlanCard (#1455): the host validates the plan again and holds its grant; never Home. */
     planStart: (client: ClientId, mountId: unknown, plan: unknown): Promise<{ planId: string } | { error: string }> => {

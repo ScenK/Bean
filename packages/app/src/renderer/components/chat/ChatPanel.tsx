@@ -186,6 +186,9 @@ export function ChatPanel({
   planBar,
   renderPlan,
   onOpenContinued,
+  linked,
+  onOpenLinked,
+  onLinkAction,
   onOpenAsTask,
   initialQuote,
   onOpenTask,
@@ -334,6 +337,12 @@ export function ChatPanel({
   /** The thread this chat moved to: read-only, Open thread instead of a composer. */
   continued?: { title: string };
   onOpenContinued?: () => void;
+  /** The Discord thread this chat is linked to (#1579): the header's "⇄ #title" chip in place of Continue,
+   * and Off the record is off limits. */
+  linked?: { title: string; conversationId: string };
+  onOpenLinked?: (conversationId: string) => void;
+  /** A link row's Retry link / Check again (#1579). */
+  onLinkAction?: (id: string) => void;
   /** Home's Open as task (#1329): the staged quote spins off into a new task chat; false = refused (kept here). */
   onOpenAsTask?: (quote: ChatQuote) => boolean;
   /** A spun-off task chat starts with the quote staged (not sent). */
@@ -406,6 +415,7 @@ export function ChatPanel({
   };
   const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
+  const [linkMenu, setLinkMenu] = useState(false);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
   const [pendingImages, setPendingImages] = useState<Array<{ attachment: ImageAttachment; dataUrl: string }>>([]);
   const [imageError, setImageError] = useState<string | null>(null);
@@ -1067,14 +1077,27 @@ export function ChatPanel({
           role="switch"
           class={`bean-chat-incognito${incognito ? " bean-chat-incognito--on" : ""}`}
           aria-checked={incognito}
-          title={home ? `Your chat with ${beanName} stays on the record — this opens a separate, off-the-record chat.`
+          disabled={linked !== undefined}
+          title={linked ? "Linked to Discord — unlink first."
+            : home ? `Your chat with ${beanName} stays on the record — this opens a separate, off-the-record chat.`
             : incognito ? "This chat won't be remembered or kept in history" : "Off the record — also removes this chat from history."}
           onClick={onToggleIncognito}
         >
           <span class="bean-switch" aria-hidden="true" />
           Off the record
         </button>
-        {continueButton}
+        {linked ? (
+          <span class="bean-chat-linked">
+            <button type="button" class="bean-chat-linked-chip" aria-haspopup="menu" aria-expanded={linkMenu}
+              title={`Linked to the Discord thread #${linked.title}`} onClick={() => setLinkMenu((o) => !o)}>⇄ #{linked.title}</button>
+            {linkMenu ? (
+              <div class="bean-chat-linked-menu" role="menu">
+                <button type="button" role="menuitem" class="bean-btn bean-btn--ghost"
+                  onClick={() => { setLinkMenu(false); onOpenLinked?.(linked.conversationId); }}>Open in Discord</button>
+              </div>
+            ) : null}
+          </span>
+        ) : continueButton}
         {pty ? <button
           type="button"
           class={`bean-chat-term-toggle${terminalOpen ? " bean-chat-term-toggle--on" : ""}`}
@@ -1192,6 +1215,17 @@ export function ChatPanel({
             ));
           }
           if (it.kind === "status") {
+            if (it.link) {
+              const link = it.link;
+              return (
+                <div key={it.id} class={`bean-status bean-status--${it.tone} bean-chat-link-row`}>
+                  {it.text}{" · "}
+                  {link.action === "open"
+                    ? <button type="button" class="bean-status-action" onClick={() => onOpenLinked?.(link.conversationId)}>Open in Discord</button>
+                    : <button type="button" class="bean-status-action" disabled={offline} onClick={() => onLinkAction?.(it.id)}>{link.action === "retry" ? "Retry link" : "Check again"}</button>}
+                </div>
+              );
+            }
             if (it.deliveryRetry && !continued) {
               return (
                 <div key={it.id} class={`bean-status bean-status--${it.tone}`}>

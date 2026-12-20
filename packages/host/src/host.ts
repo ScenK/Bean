@@ -37,7 +37,7 @@ import {
 } from "./handlers.js";
 import { createLiveTasks } from "./live-tasks.js";
 import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
-import { buildDeskContinueHandler } from "./desk-continue.js";
+import { buildDeskContinueHandler, buildDeskLinkHandlers } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { buildTranslate } from "./translate.js";
@@ -669,6 +669,12 @@ export async function createHost(deps: HostDeps) {
       deskContinue: (body) => bots.deskContinue("discord", body),
       handover: (owner, sessionId) => liveTasks.handover(owner, sessionId),
       planHandover: (k) => plans?.handover(k) ?? Promise.resolve(undefined),
+    }),
+    deskLink: buildDeskLinkHandlers({
+      listDestinations: () => listDestinations(db),
+      send: (body) => bots.deskContinueLink("discord", body),
+      pinned: (k) => threads.pinnedOf(k),
+      bound: (k) => threads.bindingOf(k),
     }),
     // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
     synced: buildSyncedChatHandlers({

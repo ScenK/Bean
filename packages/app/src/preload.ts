@@ -13,7 +13,7 @@ import type { InterruptedRunNotice } from "./ipc.js";
 import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
-import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
+import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
@@ -240,6 +240,9 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.syncedChatResume, surface, conversationId, mountId),
   deskContinue: (req: DeskContinueRequest, mountId: string): Promise<DeskContinueReply> =>
     ipcRenderer.invoke(IPC.deskContinue, req, mountId),
+  deskContinueLink: (req: DeskContinueLinkRequest, mountId: string): Promise<DeskLinkReply> =>
+    ipcRenderer.invoke(IPC.deskContinueLink, req, mountId),
+  deskContinueRelink: (mountId: string): Promise<DeskLinkReply> => ipcRenderer.invoke(IPC.deskContinueRelink, mountId),
   onSyncedChatEvent: (cb: (e: SyncedChatEvent) => void) =>
     ipcRenderer.on(IPC.syncedChatEvent, (_e, ev: SyncedChatEvent) => cb(ev)),
   onMemoryUpdated: (cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void) =>
