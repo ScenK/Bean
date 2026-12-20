@@ -232,9 +232,14 @@ export function resumableReceipt(items: readonly ChatItem[], agent: LiveCli, rej
 }
 
 // Catch-up cursors (#1452). A chat message an agent is caught up on: a completed handoff item that isn't
-// its own (a message to it, its reply). Home posts, owner-DM rows, summaries, cards and status rows never are.
+// its own (a message to it, its reply). Home posts, owner-DM rows, summaries, cards and status rows never are
+// — but a linked chat's pulled Discord rows are (#1583), bar this agent's own finals.
 const deltaCandidate = (it: ChatItem, agent: LiveCli): boolean =>
-  it.kind === "user" ? !userTargets(it).includes(agent) : it.kind === "reply" && !it.streaming && it.agent !== agent;
+  it.kind === "user" ? !userTargets(it).includes(agent)
+  : it.kind === "dm" ? boundRow(it) && it.agent !== agent
+  : it.kind === "reply" && !it.streaming && it.agent !== agent;
+/** A linked chat's pulled Discord row someone said (#1577: bound rows carry `gen`; Home's DM rows don't). */
+const boundRow = (it: Extract<ChatItem, { kind: "dm" }>): boolean => it.gen !== undefined && it.role !== "status";
 // Another speaker's bubble still streaming: it completes in place later, so a cursor can't pass it.
 const stillComing = (it: ChatItem, agent: LiveCli): boolean => it.kind === "reply" && it.streaming === true && it.agent !== agent;
 
@@ -400,6 +405,8 @@ export function boundDisplay(it: ChatItem, content: string): string | undefined 
 export function keyedTurns(items: ChatItem[], bound = false): KeyedTurn[] {
   return items.flatMap((it) => {
     if (it.kind === "post" || it.kind === "summary" || it.kind === "dm") return [];
+    // A linked chat's agent finals are on the thread's log already: the host appends them (#1583).
+    if (bound && it.kind === "reply" && it.turnKey) return [];
     return chatTurns([it]).flatMap((t): KeyedTurn[] => {
       if (t.role !== "user" && t.role !== "assistant") return [];
       const display = (bound ? boundDisplay : dmDisplay)(it, t.content);
@@ -469,6 +476,12 @@ export function handoffItems(items: ChatItem[]): HandoffItem[] {
       // HandoffItem.to stays one agent on the wire: a row sent to several names them in its text instead.
       const text = [it.quote ? agentQuoted(it.quote, it.text) : it.text, ...marks].join("\n");
       return it.targets ? [{ role: "user", text: addressedTo(it, text) }] : [{ role: "user", text, ...(isLiveAgent(it.to) ? { to: it.to } : {}) }];
+    }
+    // A linked chat's Discord rows (#1583): what was said there, under who said it.
+    if (it.kind === "dm") {
+      if (!boundRow(it)) return [];
+      if (it.role === "user") return [{ role: "user", text: it.name ? `${it.name} (in Discord): ${it.text}` : it.text }];
+      return [{ role: "reply", text: it.text, ...(it.role === "agent" && isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];
     }
     if (it.kind !== "reply" || it.streaming) return [];
     return [{ role: "reply", text: it.text, ...(isLiveAgent(it.agent) ? { agent: it.agent } : {}) }];
@@ -605,7 +618,7 @@ export function applyLiveEvent(items: ChatItem[], e: LiveEvent, newId: () => str
     }));
   }
   if (e.type === "turn") {
-    const done = { text: e.result, footer: turnFooter(e), streaming: false, ...(e.images?.length ? { agentImages: e.images } : {}) };
+    const done = { text: e.result, footer: turnFooter(e), streaming: false, ...(e.images?.length ? { agentImages: e.images } : {}), ...(e.key ? { turnKey: e.key } : {}) };
     if (open < 0) return [...items, { kind: "reply", id: newId(), agent: e.agent, session: e.sessionId, tail: [], ...done, at: new Date().toISOString() }];
     // The final answer is usually the last streamed message already — don't show it twice.
     // agy's `result.response` joins every agent_response step with `\n` while `display` joined

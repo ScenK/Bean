@@ -171,6 +171,27 @@ export async function recoverOutbox(
   }
 }
 
+/** How many of `transport`'s messages to `channel` are still queued or mid-send (#1581): a bound chat's
+ * "N waiting to post". Unreadable files don't count (the drain sweeps them). */
+export function countOutbox(dir: string, transport: "teams" | "discord" | "chat", channel: string): number {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  for (const file of entries) {
+    if (!file.startsWith(`${transport}-`) || !(file.endsWith(".json") || file.endsWith(".json.sending"))) continue;
+    try {
+      if ((JSON.parse(readFileSync(join(dir, file), "utf8")) as Partial<OutboxMessage>).channel === channel) n++;
+    } catch {
+      // gone (sent meanwhile) or malformed
+    }
+  }
+  return n;
+}
+
 /** Claim → send → ack, or nack on a throw; `onGiveUp` runs once for a message that used its last attempt. */
 export async function drainOutbox(
   dir: string,
