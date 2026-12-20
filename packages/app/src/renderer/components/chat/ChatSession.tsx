@@ -512,7 +512,8 @@ export function ChatSession({
   const toggleIncognito = (): void => {
     // Home never goes off the record: its control opens a separate, off-the-record chat.
     if (homeRef.current) { open("incognito"); return; }
-    if (bindingRef.current) return; // linked to Discord (#1579): unlink first
+    // Linked to Discord (#1579): unlink first. A Continue / Retry link in flight may still commit a binding.
+    if (bindingRef.current || continuingRef.current) return;
     const on = !incognitoRef.current;
     incognitoRef.current = on;
     // A queued message was typed under the old setting: it goes back to you rather than out under the new one.

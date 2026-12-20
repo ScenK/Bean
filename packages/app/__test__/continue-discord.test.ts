@@ -97,6 +97,27 @@ describe("Continue in Discord", () => {
     expect(bean.syncedChatGet).toBeUndefined(); // no switch to the synced view
   });
 
+  it("Off the record can't be switched on while a link or its retry waits on Discord (#1579)", async () => {
+    bean.setChatIncognito = vi.fn();
+    bean.deskContinueLink = vi.fn(async () => ({ unlinked: { threadId: "th-1" } }));
+    let answer!: (r: unknown) => void;
+    bean.deskContinueRelink = vi.fn(() => new Promise((r) => { answer = r; }));
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    await send("audit the repo");
+    await click(shownChat().querySelector(".bean-chat-continue"));
+    await click(go());
+    await click([...shownChat().querySelectorAll(".bean-chat-link-row button")].find((b) => b.textContent === "Retry link"));
+    // The retry is pending: the toggle does nothing.
+    await click(shownChat().querySelector(".bean-chat-incognito"));
+    expect(bean.setChatIncognito).not.toHaveBeenCalled();
+    await act(async () => { answer({ linked: linkedView }); });
+    await flush();
+    expect(shownChat().querySelector(".bean-chat-linked-chip")!.textContent).toBe("⇄ #audit the repo");
+    expect((shownChat().querySelector(".bean-chat-incognito") as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
+    expect(bean.setChatIncognito).not.toHaveBeenCalled();
+  });
+
   it("a thread that opened unlinked offers Retry link; an unknown outcome offers Check again (#1579)", async () => {
     bean.deskContinueLink = vi.fn(async () => ({ unlinked: { threadId: "th-1" } }));
     bean.deskContinueRelink = vi.fn().mockResolvedValueOnce({ unknown: true }).mockResolvedValueOnce({ linked: linkedView });
