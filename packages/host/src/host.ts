@@ -26,6 +26,7 @@ import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
 import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, routeSynced, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
+import { createBotHeld } from "./bot-held.js";
 import { buildChatReact } from "./chat-react.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
 import type { ChatopsBot } from "./chatops-servers.js";
@@ -726,8 +727,21 @@ export async function createHost(deps: HostDeps) {
     push: (k, event) => push(k, "plan", event),
     newId: () => randomUUID(),
   });
+  // An adopted thread's session the Discord bot still runs (#1589): desk steering, and the hand-over to this host.
+  // `bots` starts last (below); these only run once the host is up.
+  const botHeld = createBotHeld({
+    boundOf: (k) => {
+      const log = threads.logOf(k);
+      return log?.kind === "bound" && !log.ownerChanged ? { conversationId: log.binding.conversationId, generation: log.binding.generation } : undefined;
+    },
+    botHolds: (id) => bots.liveIds("discord").has(id),
+    sessionOf: (id) => new ConversationCatalog(db, "discord").get(id)?.liveSessionId,
+    release: (id, generation) => bots.releaseLive(id, generation),
+    isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
+    deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
+  });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({
@@ -989,7 +1003,16 @@ export async function createHost(deps: HostDeps) {
       ? answerBoundStart(req, {
         binding: boundBinding, turnAt: boundTurnAt, skills: loadSkills,
         // In the chat holding the linked desk chat when one does (its pill reads "on this Mac"), else detached.
-        start: (b, r) => {
+        start: async (b, r) => {
+          // A forwarded `/continue` (#1589) while the bot runs the thread's session: it moves here first.
+          const conv = getBinding(db, b.desktopId)?.conversationId;
+          const held = conv && r.action === "resume" && r.cliId === undefined && bots.liveIds("discord").has(conv)
+            ? new ConversationCatalog(db, "discord").get(conv)?.liveSessionId : undefined;
+          if (conv && held) {
+            const moved = await botHeld.handOverThread({ conversationId: conv, generation: b.generation }, held);
+            if (moved) return { refused: moved === "resuming" ? "busy" : moved === "unreachable" ? "no-session" : moved };
+            r = { action: "resume", cliId: held };
+          }
           const k = threads.holderOf(b.desktopId);
           const clientId = k === undefined ? undefined : sessions.holder(k);
           return liveTasks.boundStart(b, k !== undefined && clientId !== undefined ? { clientId, mountId: k } : undefined, r);

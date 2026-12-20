@@ -786,6 +786,15 @@ export function ChatSession({
   };
   // The chat's agent sessions, one per CLI (#1452): switching who you talk to never ends one.
   const [lives, setLivesState] = useState<LivePool>({});
+  // #1589: the bot held this thread's session and let it go (exited, or it ended there) — until it's reopened here.
+  const [botEnded, setBotEnded] = useState<LiveCli | undefined>(undefined);
+  const heldBeforeRef = useRef(botHeld);
+  useEffect(() => {
+    if (botHeld) setBotEnded(undefined);
+    else if (heldBeforeRef.current) setBotEnded(heldBeforeRef.current);
+    heldBeforeRef.current = botHeld;
+  }, [botHeld]);
+  useEffect(() => { if (Object.keys(lives).length > 0) setBotEnded(undefined); }, [lives]);
   // Agent-mode images (#628): `[Image #N]` → the file it stands for. Chat-scoped and never cleared on
   // send, so a handed-back `typed` text still resolves; only the agent's text ever gets the paths.
   const imageLabelsRef = useRef(new Map<number, LabeledImage>());
@@ -2144,9 +2153,17 @@ export function ChatSession({
       addStatus(msg, tone);
       setRefill({ text: typed, ...(quote ? { quote } : {}) });
     };
-    // The Discord bot still runs this thread's session (#1588): agents wait for it; Bean turns don't.
+    // The Discord bot still runs this thread's session (#1588): a message to it steers it there (#1589); other
+    // agents wait until it's moved here; Bean turns are unaffected.
     const held = botHeldRef.current;
-    if (held) { refuse(`${botHeldText(held)}.`, "info"); return; }
+    if (held) {
+      if (agent !== held || fanRow) { refuse(`${botHeldText(held)} — Continue live here first to bring other agents into this chat.`, "info"); return; }
+      void window.bean.liveBotSteer(agentText(agent, text, quote), mountId).then(
+        (r) => ("error" in r ? refuse(r.error, "error") : pullMain()),
+        () => refuse("Couldn't reach the Discord bot — nothing was sent.", "error"),
+      );
+      return;
+    }
     if (!livesRef.current[agent]) {
       const found = resumableReceipt(itemsRef.current, agent, rejectedReceiptsRef.current);
       // Its last session ran in another project than the chat is on now: a fresh one here, said so.
@@ -2396,13 +2413,29 @@ export function ChatSession({
   // session id goes to main, which reads the CLI and project from the recorded run. No handoff — the
   // agent has its context, and its first send carries what it missed. The button is hidden while that
   // CLI has a session, which resumeSession registers before its await, so a double click starts one.
+  // #1589: Continue live here (the bot still holds it) or Continue live (it ended there): its receipt row's resume —
+  // the host moves a bot-held session here first.
+  const continueBot = (): void => {
+    const agent = botHeldRef.current ?? botEnded;
+    if (!agent) return;
+    const row = itemsRef.current.findLast((it) => (it.kind === "status" && !it.exiting && it.receipt?.agent === agent) || (it.kind === "delegate" && it.receipt?.agent === agent));
+    if (row) continueLive(row.id);
+    else addStatus(`There's no ${AGENT_NAMES[agent]} session of record in this chat to continue.`, "error");
+  };
+  // #1589: Stop / Esc Esc on the session the bot holds — `stop` in its thread, as typed there.
+  const stopBotHeld = (): void => {
+    void window.bean.liveBotSteer("stop", mountId).then(
+      (r) => { if ("error" in r) addStatus(r.error, "error"); else pullMain(); },
+      () => addStatus("Couldn't reach the Discord bot — the session wasn't stopped.", "error"),
+    );
+  };
   const continueLive = (id: string): void => {
     const item = itemsRef.current.find((it) => it.id === id);
     const receipt = item?.kind === "delegate" ? item.receipt : item?.kind === "status" && !item.exiting ? item.receipt : undefined;
     const sessionId = receipt?.sessionId;
     const agent = receipt?.agent;
     if (!sessionId || !agent || livesRef.current[agent] || readOnly()) return; // read-only once continued
-    if (botHeldRef.current) { addStatus(`${botHeldText(botHeldRef.current)}.`, "info"); return; }
+    // A session the Discord bot holds (#1589) moves here first: the host asks the bot to release it.
     // A placeholder until main answers with the recorded project.
     const projectPath = item?.kind === "delegate" ? item.proposal.projectPath : projectPathOf(projectStateRef.current);
     const prevMode = modeRef.current;
@@ -3209,11 +3242,14 @@ export function ChatSession({
   // own. A new key = a new turn, so ChatPanel disarms a leftover Esc.
   const stopping = stopWho(mode, openNow, beanTurn !== undefined);
   const stopLive = stopping && stopping !== "bean" ? lives[stopping] : undefined;
+  // The session the Discord bot holds (#1589), while addressed: Esc Esc sends it `stop` in its thread.
+  const botStop: StopTarget | undefined = botHeld && mode === botHeld ? { key: `bot:${botHeld}`, kind: "live", agent: botHeld, stopping: false } : undefined;
   const stopTarget: StopTarget | undefined = stopLive
     ? { key: `${stopLive.key}:${stopLive.turns}`, kind: "live", agent: stopLive.agent, stopping: stopLive.stopping === true }
-    : stopping === "bean" && beanTurn ? { key: `bean:${beanTurn.id}`, kind: "bean", stopping: beanTurn.stopping === true } : undefined;
+    : stopping === "bean" && beanTurn ? { key: `bean:${beanTurn.id}`, kind: "bean", stopping: beanTurn.stopping === true } : botStop;
   const onStopTurn = (): void => {
-    if (stopTarget?.agent) void interruptTurn(stopTarget.agent);
+    if (stopTarget === botStop) stopBotHeld();
+    else if (stopTarget?.agent) void interruptTurn(stopTarget.agent);
     else if (stopTarget?.kind === "bean") stopBeanTurn();
   };
   // End from the banner or a roster chip: the addressee's End hands the chat back to Bean.
@@ -3797,6 +3833,9 @@ export function ChatSession({
         onUnlinkThread={() => void unlink()}
         onReconnect={canReconnect ? () => void reconnect() : undefined}
         botHeld={botHeld}
+        botEnded={botEnded}
+        onBotContinue={continueBot}
+        onBotStop={stopBotHeld}
         terminalProject={threadProjectRef.current}
         onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
         onLinkAction={(id) => void linkAgain(id)}

@@ -54,7 +54,7 @@ import type { ChatopsSurface, ConversationCatalog, ConversationPlace } from "./c
 import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
 import { bindingFor, getBinding, insertBinding, type Binding } from "../conversation-bindings.js";
 import { openDb } from "../db.js";
-import { MAX_DESK_TEXT, liveImagesDirFor, type BoundLive, type BoundLiveEvent, type BoundAnswer, type HostBoundClient, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
+import { MAX_DESK_TEXT, liveImagesDirFor, type BoundLive, type BoundLiveEvent, type BoundAnswer, type HostBoundClient, type DeskAckResult, type DeskContinueBody, type DeskContinueLinkBody, type DeskContinueResult, type DeskRefusal, type ReleaseAckResult } from "./desk.js";
 import { deskExcerpt, quoteBlock } from "./quote-block.js";
 import { boundMainLog, formatSummaryBlock, maybeCompact } from "./compact.js";
 import { MAX_INSTRUCTION_CHARS, type PendingProposal, type ProposalStore } from "./proposals.js";
@@ -512,7 +512,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
    * turn's work); the promise settles when the turn is done. `effects` resolves the platform's
    * proactive effects for the conversation, and is only called once the request is eligible. */
   onDeskTurn: (
-    req: { conversationId: string; text: string },
+    req: { conversationId: string; text: string; generation?: string },
     effects: () => Promise<{ fx: BotEffects; scopeId?: string }>,
     ack: (r: DeskAckResult) => void,
   ) => Promise<void>;
@@ -526,6 +526,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     effects: () => Promise<{ fx: BotEffects; scopeId?: string }>,
     ack: (r: DeskAckResult) => void,
   ) => Promise<void>;
+  /** Hand-over (#1589): the host takes the session this bot holds in an adopted thread linked under
+   * `generation`. Refused while a turn runs or a resume is in flight; otherwise the session is stopped and
+   * awaited to exit, then its newest `delegate_runs` row is copied as a `desktop` one (so the host's strict
+   * resume accepts it and the bot's own never does again). Idempotent: already the desk's → ok. */
+  onReleaseLive: (req: { conversationId: string; generation: string }) => Promise<ReleaseAckResult>;
   /** The owner's desk Continue in Discord (#695): `openThread` opens a thread for `req` (no
    * fallback — a failure refuses `thread-failed` with nothing written) and returns its effects and
    * the owner's mention. The thread is catalogued as the configured owner's, a plain chat's tail is
@@ -2775,6 +2780,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // Desk Continue live clicks between their checks and the registry's bind (effects() awaits): a
   // second one for the same conversation is channel-busy, never a second session.
   const deskResuming = new Set<string>();
+  // Threads whose session is being handed to the host (#1589): one hand-over at a time.
+  const releasing = new Set<string>();
 
   // Reopens the conversation's ended owner-started live session from its catalog binding, with
   // no card: the desk's Continue live click, or the owner's `continue` here, is the confirmation.
@@ -2861,6 +2868,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // talks to it there, never through the synced row.
       if (row.kind === "dm" && deps.mainLog?.cutover()) return ack({ refused: "main-conversation" });
       if (deps.liveSessions.has(conv) && !deps.liveSessions.canSteer(conv, row.ownerId)) return ack({ refused: "channel-busy" });
+      // A linked desk chat steering this thread's session (#1589): only under its binding, only into a session.
+      const pinned = req.generation !== undefined;
+      if (pinned) {
+        if (linkedTo(conv)?.generation !== req.generation) return ack({ refused: "stale-generation" });
+        if (!deps.liveSessions.has(conv)) return ack({ refused: "no-session" });
+      }
       if (deskInFlight >= MAX_DESK_IN_FLIGHT) return ack({ refused: "bot-busy" });
       deskInFlight++;
       try {
@@ -2896,6 +2909,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           deps.conversations.setAmbientCutoff(conv, Date.now());
           return ack(await steerLive(conv, fromName, text) ? { ok: true } : { refused: "queue-full" });
         }
+        if (pinned) return ack({ refused: "no-session" }); // it ended meanwhile: the desk's line was for it, not Bean
         ack({ ok: true });
         await bot.onMessage(msg, target.fx);
       } finally {
@@ -2905,6 +2919,31 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
 
     async onDeskResume(req, effects, ack): Promise<void> {
       ack(await resumeBoundLive(req.conversationId, effects));
+    },
+
+    async onReleaseLive(req): Promise<ReleaseAckResult> {
+      const conv = req.conversationId;
+      const link = linkedTo(conv);
+      if (!link || link.generation !== req.generation || !deps.roles.ownerId || link.ownerId !== deps.roles.ownerId) {
+        return { refused: "stale-generation" };
+      }
+      const sessionId = deps.catalog?.get(conv)?.liveSessionId;
+      const { findDelegateRun: find, recordDelegateRun: record } = deps;
+      if (!sessionId || !find || !record) return { refused: "no-record" };
+      if (deskResuming.has(conv)) return { refused: "resuming" };
+      // Checked and stopped in one tick: no turn can start between the two.
+      if (releasing.has(conv) || deps.liveSessions.busy(conv)) return { refused: "busy" };
+      releasing.add(conv);
+      try {
+        // Exited before the row is written: the host's resume never shares the session with a live process.
+        await deps.liveSessions.release(conv);
+        if (!("refusal" in find(sessionId, "desktop"))) return { ok: true }; // already the desk's: a retried hand-over
+        const found = find(sessionId);
+        if ("refusal" in found) return { refused: "no-record" };
+        return record({ ...found.run, surface: "desktop" }) ? { ok: true } : { refused: "no-record" };
+      } finally {
+        releasing.delete(conv);
+      }
     },
 
     async onDeskContinue(req, openThread, ack): Promise<void> {
@@ -3125,6 +3164,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           }
           // `new` too: a typed reset clears context like Discord's native /new; the session keeps running.
           if (cmd === "stop" || cmd === "drivers" || cmd === "new" || (deps.away && parseAwayCommand(msg.text)) || parseExposeCommand(msg.text)) {
+            await onCommand(msg, fx);
+            return;
+          }
+          // A linked thread's owner `/continue` (#1589) moves this session to the host (it asks for it back).
+          if (/^\/continue$/i.test(trimmed) && linkedTo(conv) && speakerRole(msg).role === "owner") {
             await onCommand(msg, fx);
             return;
           }

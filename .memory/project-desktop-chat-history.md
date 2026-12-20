@@ -214,7 +214,7 @@ bound conversation (bot `live`, or a host session under the binding: "<CLI> · #
 linked after it started, when its chat lets go of it: `liveTasks` `onDetached`) opens the desk chat
 (`openSynced` `fromBubble`). A refused adopt shows the read-only view with "Couldn't open #<title> here — showing
 it read-only." — composer disabled, no End/Continue live. While the bot still runs the session (listing `live`),
-the desk chat's agent pill is disabled with "<CLI> · running in Discord bot — available here when it ends", and
-the host refuses every live start/resume in that chat (`liveTasks` `botHeld`, an offer card's Start too); Bean
-turns work. Ordinary Discord rows keep the synced view's desk turns ("as today", per the issue). SyncedChat: "Open here" banner only on a non-adoptable → adoptable
+the desk chat shows "<CLI> · running in Discord bot" (Stop, Continue live here) and the desk steers it there; the
+host refuses every other live start/resume in that chat (`liveTasks` `botHeld`, an offer card's Start too) — a
+resume of that session hands it over first (#1589, project-conversation-bindings.md); Bean turns work. Ordinary Discord rows keep the synced view's desk turns ("as today", per the issue). SyncedChat: "Open here" banner only on a non-adoptable → adoptable
 transition; other Discord rows carry the "Read-only here…" footer. Teams rows untouched.

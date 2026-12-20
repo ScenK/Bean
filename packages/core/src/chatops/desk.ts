@@ -14,7 +14,7 @@ import { isLiveCli, type LiveCli } from "../live-session.js";
 /** Why a bot refused a desk turn. A fixed set: the app maps each to its own UI line. */
 export const DESK_REFUSALS = [
   "too-long", "not-eligible", "queue-full", "channel-busy", "cli-missing", "no-record", "post-failed", "bot-busy",
-  "main-conversation",
+  "main-conversation", "stale-generation", "no-session",
 ] as const;
 export type DeskRefusal = (typeof DESK_REFUSALS)[number];
 /** Desk-continue's own refusals: no owner configured, the thread couldn't be opened, or this bot
@@ -22,7 +22,9 @@ export type DeskRefusal = (typeof DESK_REFUSALS)[number];
 export const DESK_CONTINUE_REFUSALS = ["no-owner", "thread-failed", "unsupported"] as const;
 export type DeskContinueRefusal = (typeof DESK_CONTINUE_REFUSALS)[number];
 
-export type DeskTurn = { type: "desk-turn"; requestId: string; conversationId: string; text: string };
+/** `generation` (#1589): a linked desk chat steering the session its thread's bot holds — only that binding's
+ * generation, and only into a running session (`stale-generation` / `no-session`), never a Bean turn. */
+export type DeskTurn = { type: "desk-turn"; requestId: string; conversationId: string; text: string; generation?: string };
 /** App → bot: reopen the conversation's ended live session (Continue live). Only the
  * conversation id crosses — CLI, session id and project come from the bot's own records. */
 export type DeskResume = { type: "desk-resume"; requestId: string; conversationId: string };
@@ -84,7 +86,11 @@ export function parseDeskTurn(v: unknown): DeskTurn | undefined {
   const o = fields(v, "desk-turn");
   if (!o || !id(o.requestId) || !id(o.conversationId)) return undefined;
   if (typeof o.text !== "string" || !o.text.trim() || o.text.length > MAX_WIRE_TEXT) return undefined;
-  return { type: "desk-turn", requestId: o.requestId, conversationId: o.conversationId, text: o.text };
+  if (o.generation !== undefined && !id(o.generation)) return undefined;
+  return {
+    type: "desk-turn", requestId: o.requestId, conversationId: o.conversationId, text: o.text,
+    ...(o.generation !== undefined ? { generation: o.generation as string } : {}),
+  };
 }
 
 /** App → bot, validated in the bot. */
@@ -200,11 +206,42 @@ export function parseMirrorStatus(v: unknown): MirrorStatus | undefined {
   return undefined;
 }
 
+// ── Hand-over (#1589): an adopted thread's bot-held session moves to the host. Ids only, both ways. ──
+/** Host → bot: stop the thread's idle session, record it as the desk's and answer `release-ack`. */
+export type ReleaseLive = { type: "release-live"; requestId: string; conversationId: string; generation: string };
+/** Why the bot kept its session: a turn is running (`busy`), a resume is in flight (`resuming`), it has no
+ * session of record there (`no-record`), or the thread isn't linked under that generation (`stale-generation`). */
+export const RELEASE_REFUSALS = ["busy", "resuming", "no-record", "stale-generation"] as const;
+export type ReleaseRefusal = (typeof RELEASE_REFUSALS)[number];
+export type ReleaseAckResult = { ok: true } | { refused: ReleaseRefusal };
+export type ReleaseAck = { type: "release-ack"; requestId: string } & ReleaseAckResult;
+
+/** Host → bot, validated in the bot. */
+export function parseReleaseLive(v: unknown): ReleaseLive | undefined {
+  const o = fields(v, "release-live");
+  return o && id(o.requestId) && id(o.conversationId) && id(o.generation)
+    ? { type: "release-live", requestId: o.requestId, conversationId: o.conversationId, generation: o.generation } : undefined;
+}
+
+/** Bot → host, validated in the host. Rebuilt from known fields, so nothing extra crosses. */
+export function parseReleaseAck(v: unknown): ReleaseAck | undefined {
+  const o = fields(v, "release-ack");
+  if (!o || !id(o.requestId)) return undefined;
+  if (o.ok === true && o.refused === undefined) return { type: "release-ack", requestId: o.requestId, ok: true };
+  if (o.ok === undefined && (RELEASE_REFUSALS as readonly unknown[]).includes(o.refused)) {
+    return { type: "release-ack", requestId: o.requestId, refused: o.refused as ReleaseRefusal };
+  }
+  return undefined;
+}
+
 // Same guard as parentActivitySink: no parent = standalone bot, a no-op; the callback form keeps
 // a closed channel from surfacing as a process 'error' event that would kill the bot.
-const toParent = (m: DeskAck | DeskSaved | MirrorStatus | BindingEnded): void => {
+const toParent = (m: DeskAck | DeskSaved | MirrorStatus | BindingEnded | ReleaseAck): void => {
   if (process.send && process.connected) process.send(m, undefined, {}, () => {});
 };
+
+/** Answers a hand-over (#1589) to the parent app. */
+export const parentReleaseAck = (requestId: string, r: ReleaseAckResult): void => toParent({ type: "release-ack", requestId, ...r });
 
 /** Answers a desk turn to the parent app. */
 export const parentDeskAck = (requestId: string, r: DeskAckResult | DeskContinueResult): void => toParent({ type: "desk-ack", requestId, ...r });

@@ -53,8 +53,11 @@ const MULTI_BUSY_HINT_MS = 4000;
 
 /** The running turn Stop / Esc Esc ends — an agent's (`agent`, named in the hint) or Bean's own
  * (working row). `key` changes with every turn, so an Esc armed for one never stops the next. */
-/** Copy while a Discord bot still runs an adopted thread's session (#1588). */
-export const botHeldText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · running in Discord bot — available here when it ends`;
+/** Copy while a Discord bot still runs an adopted thread's session (#1588, #1589: the desk steers it there). */
+export const botHeldText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · running in Discord bot`;
+export const BOT_HELD_TIP = "Tool steps show in Discord until this session ends; then Continue live moves it to this Mac.";
+/** #1589: the bot stopped running it (it exited, or the session ended there) — Continue live reopens it here. */
+export const botEndedText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · ended · Continue live`;
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
 
 /** One open agent session, for the banner (one) or the roster strip (two or more, #1453). */
@@ -205,6 +208,9 @@ export function ChatPanel({
   onReconnect,
   onReopen,
   botHeld,
+  botEnded,
+  onBotContinue,
+  onBotStop,
   terminalProject,
   onLinkAction,
   onOpenAsTask,
@@ -364,8 +370,14 @@ export function ChatPanel({
   onReconnect?: () => void;
   /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
   onReopen?: () => void;
-  /** #1588: the Discord bot still runs this adopted thread's session — the agent pill is read-only. */
+  /** #1588: the Discord bot still runs this adopted thread's session — the desk steers it there (#1589). */
   botHeld?: LiveCli;
+  /** #1589: the bot held it and stopped (exited, or the session ended there) — not reopened here yet. */
+  botEnded?: LiveCli;
+  /** #1589: Continue live here / Continue live — the session moves to this Mac. */
+  onBotContinue?: () => void;
+  /** #1589: Stop on a bot-held session — `stop` in its thread. */
+  onBotStop?: () => void;
   /** #1588: a linked thread's session project — the terminal's cwd in Bean mode. */
   terminalProject?: string;
   /** The chip menu's Unlink (#1580), after its confirm. */
@@ -1625,9 +1637,19 @@ export function ChatPanel({
           </button>
         ) : null}
         {botHeld ? (
-          <div class="bean-agent-banner bean-agent-banner--bot">
+          <div class="bean-agent-banner bean-agent-banner--bot" title={BOT_HELD_TIP}>
+            <span class="bean-agent-banner-dot" aria-hidden="true">●</span>
             <AgentAvatar agent={botHeld} size={16} />
             <span>{botHeldText(botHeld)}</span>
+            {agentEscHint(botHeld)}
+            {onBotStop ? <button type="button" class="bean-status-action" title="Stop the session in Discord (Esc Esc)" onClick={onBotStop}>Stop</button> : null}
+            {onBotContinue ? <button type="button" class="bean-status-action" disabled={offline} onClick={onBotContinue}>Continue live here</button> : null}
+          </div>
+        ) : botEnded && roster.length === 0 ? (
+          <div class="bean-agent-banner bean-agent-banner--bot">
+            <AgentAvatar agent={botEnded} size={16} />
+            <span>{botEndedText(botEnded)}</span>
+            {onBotContinue ? <button type="button" class="bean-status-action" disabled={offline} onClick={onBotContinue}>Continue live</button> : null}
           </div>
         ) : null}
         {roster.length === 1 ? (() => {
@@ -1923,7 +1945,7 @@ export function ChatPanel({
           />
           <div class="bean-chat-composer-bar">
             <AgentPill
-              disabled={busy || botHeld !== undefined}
+              disabled={busy}
               mode={mode}
               liveAgents={liveAgents}
               projects={projects}

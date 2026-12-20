@@ -788,13 +788,14 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       { surface?: unknown; conversationId?: unknown } | undefined;
     return it?.surface === "discord" && typeof it.conversationId === "string" ? it.conversationId : undefined;
   };
-  /** Whether that thread can take the chat back: the current owner's, a plain Continue (no live session), not archived. */
+  /** Whether that thread can take the chat back: the current owner's, not archived — a plain Continue's, or since #1589
+   * an agent-mode one's (its session lands bot-held or ended in the reconnected chat). */
   const reconnectable = (conversationId: string): boolean => {
     if (!deps.discordOwner) return false;
     let owner: { ownerId: string } | undefined;
     try { owner = deps.discordOwner(); } catch { owner = undefined; }
     const row = new ConversationCatalog(deps.dbFile, "discord").get(conversationId);
-    return owner !== undefined && row?.kind === "thread" && row.ownerId === owner.ownerId && !row.liveCli && !row.archivedFrom;
+    return owner !== undefined && row?.kind === "thread" && row.ownerId === owner.ownerId && !row.archivedFrom;
   };
   const mountsBoundTo = (conversationId: string): string[] => [...boundMounts].flatMap(([k, c]) => (c === conversationId ? [k] : []));
   /** A saved thread for this chat to restore (pinned to it), or `missing` when it's gone. Home
@@ -963,7 +964,7 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       return claimEnded(id, generation) ?? { summary: "", reason: "unlinked", title: "" };
     },
     /** Reconnect here (#1581): binds this chat to the thread an older plain Continue moved it to — only the
-     * one its saved pointer names, only the current owner's thread without a live session. The cursor starts
+     * one its saved pointer names, only the current owner's thread (an agent-mode one too, #1589). The cursor starts
      * at the carried block, so the first pull shows only what Discord added after it. */
     reconnect: (key: string, conversationId: unknown): ReconnectReply => {
       if (typeof conversationId !== "string") throw new Error("conversation id must be a string");

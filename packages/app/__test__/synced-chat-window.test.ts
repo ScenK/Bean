@@ -365,16 +365,40 @@ describe("ChatWindow synced chats", () => {
       expect(synced()).toBeNull();
     });
 
-    it("while the bot still runs the session the agent pill is read-only; Bean turns aren't", async () => {
+    it("#1589: while the bot still runs the session the desk steers and stops it there; once it lets go, Continue live", async () => {
       bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: true, boundDesktopId: DESK }]);
       bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null, linkedTo: "Fix CI" }]);
+      bean.liveBotSteer = vi.fn(async () => ({ ok: true as const }));
+      bean.liveResume = vi.fn(async () => ({ error: "It's mid-task in Discord — Continue live here once it's idle." }));
       await mount();
       await openRow("Fix CI");
       await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
       await flush();
-      expect(shownChat().textContent).toContain("Claude Code · running in Discord bot — available here when it ends");
-      expect((shownChat().querySelector(".bean-agent-seg--project, .bean-agent-seg") as HTMLButtonElement).disabled).toBe(true);
-      expect((shownChat().querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(false);
+      const banner = (): Element => shownChat().querySelector(".bean-agent-banner--bot")!;
+      expect(banner().textContent).toContain("Claude Code · running in Discord bot");
+      expect(banner().getAttribute("title")).toBe("Tool steps show in Discord until this session ends; then Continue live moves it to this Mac.");
+      const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
+      // A message to the agent steers it through the bot; Stop sends `stop` the same way.
+      const ta = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+      ta.value = "@claude also fix the lint";
+      await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      await flush();
+      expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId);
+      const button = (label: string): HTMLButtonElement => [...banner().querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement;
+      await act(async () => { button("Stop").click(); });
+      await flush();
+      expect(bean.liveBotSteer).toHaveBeenLastCalledWith("stop", mountId);
+      // Continue live here resumes the thread's session (the host moves it first); a refusal says why.
+      await act(async () => { button("Continue live here").click(); });
+      await flush();
+      expect(bean.liveResume).toHaveBeenCalledWith("s1", mountId);
+      expect(shownChat().textContent).toContain("It's mid-task in Discord — Continue live here once it's idle.");
+      // The bot let it go (exited, or the session ended there): ended · Continue live.
+      bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: false, boundDesktopId: DESK }]);
+      await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
+      await flush();
+      expect(banner().textContent).toContain("Claude Code · ended · Continue live");
+      expect(button("Continue live")).toBeTruthy();
     });
 
     it("other rows open read-only with the footer; Open here shows only when the row turns adoptable", async () => {

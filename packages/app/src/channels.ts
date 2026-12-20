@@ -85,6 +85,7 @@ export const IPC = {
   liveSend: "bean:live-send",
   liveStop: "bean:live-stop",
   liveInterrupt: "bean:live-interrupt",
+  liveBotSteer: "bean:live-bot-steer",
   liveResume: "bean:live-resume",
   liveBoundAttach: "bean:live-bound-attach",
   liveBoundSelect: "bean:live-bound-select",
