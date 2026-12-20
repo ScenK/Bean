@@ -51,6 +51,7 @@ import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
 import type { ConversationStore } from "./conversation.js";
 import type { ChatopsSurface, ConversationCatalog, ConversationPlace } from "./catalog.js";
 import { MAIN_CONVERSATION_ID } from "../main-conversation.js";
+import { bindingFor } from "../conversation-bindings.js";
 import { MAX_DESK_TEXT, type DeskAckResult, type DeskContinueBody, type DeskContinueResult, type DeskRefusal } from "./desk.js";
 import { deskExcerpt, quoteBlock } from "./quote-block.js";
 import { boundMainLog, maybeCompact } from "./compact.js";
@@ -713,6 +714,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     return row?.kind === "dm" && !row.archivedFrom &&
       deps.roles.roleOf({ fromId: row.ownerId, fromAltId: row.ownerAltId }) === "owner" ? MAIN_CONVERSATION_ID : conversationId;
   };
+  // A thread bound to a desktop chat (conversation-bindings.ts) shares its log with the desk: one
+  // compactor (boundMainLog on its own id, like the main log), never maybeCompact as well — that one
+  // clips the log's summary row like a turn.
+  const isBound = (id: string): boolean =>
+    id !== MAIN_CONVERSATION_ID && !!deps.dbFile && bindingFor(deps.dbFile, "discord", id) !== undefined;
+  const modelHistory = async (hid: string): Promise<ChatTurn[]> =>
+    hid === MAIN_CONVERSATION_ID || isBound(hid)
+      ? boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }, undefined, hid)
+      : deps.conversations.history(hid);
   const appendHistory = (conversationId: string, turn: ChatTurn, id = historyId(conversationId)): void => {
     deps.conversations.append(id, turn, id === MAIN_CONVERSATION_ID && deps.mainLog ? { surface: deps.mainLog.surface } : {});
   };
@@ -1097,7 +1107,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       result = await converse({
         skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
-        history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
+        history: await modelHistory(hid),
         latestUserText: o.turn,
         delegateAvailable: offered !== undefined, ...(offered && !scope ? { scratchPath: deps.scratchPath } : {}), availableClis: detected, models: availableModels(deps.cliModels, detected),
         noteAvailable: false, skillAuthoringAvailable: false, liveSessionAvailable: false,
@@ -1191,7 +1201,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
         actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file }),
-        history: hid === MAIN_CONVERSATION_ID ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model }) : deps.conversations.history(hid),
+        history: await modelHistory(hid),
         latestUserText: sproutFailureAsk(n.sprout),
         delegateAvailable: false, noteAvailable: false, liveSessionAvailable: false,
         skillAuthoringAvailable: can(role, "skillWrites"), availableClis: detected, models: availableModels(deps.cliModels, detected),
@@ -2549,7 +2559,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           "For a fresh topic use a channel or a new task chat on the desktop.");
         return true;
       }
-      const archived = deps.conversations.clear(conv);
+      const archived = deps.conversations.clear(conv).archivedId;
       deps.noteProposals.forgetImages(conv);
       // Also fence off pre-reset channel chatter so it can't leak back in as ambient.
       deps.conversations.setAmbientCutoff(conv, Date.now());
@@ -2933,9 +2943,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const offered = heldGrant && matchGrant(heldGrant.grant, { surface: grantSurface, scopeKey: msg.conversationId, actorId: msg.fromId }, Date.now()).ok
           && !outOfScope(channelScope, heldGrant.grant.projectPath, heldGrant.grant.skillName)
           ? heldGrant : undefined;
-        let history = hid === MAIN_CONVERSATION_ID
-          ? await boundMainLog(deps.conversations, { chat: deps.chat, model: deps.model })
-          : deps.conversations.history(hid);
+        let history = await modelHistory(hid);
         if (fx.fetchRecent) {
           // ponytail: fixed 15-min window; the block carries timestamps so the model can
           // scope "the last 10 minutes" itself — parse the user's timeframe if it matters.
@@ -3166,8 +3174,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             await fx.postCard(deps.cards.reminderCard({ reminderId: r.id, text: r.text, at: r.at, ...(r.repeat ? { schedule: describeRepeat(r.repeat) } : {}) }));
           }
         }
-        // The main log is bounded before each turn instead (boundMainLog), on every surface.
-        if (hid !== MAIN_CONVERSATION_ID) void maybeCompact(hid, deps.conversations, { chat: deps.chat, model: deps.model });
+        // The main log and a bound thread are bounded before each turn instead (boundMainLog).
+        if (hid !== MAIN_CONVERSATION_ID && !isBound(hid)) void maybeCompact(hid, deps.conversations, { chat: deps.chat, model: deps.model });
         if (result.proposedRun) {
           // A `target: chat` skill runs on Bean's own model: resend the composed prompt
           // through this same conversation (mirrors ChatWindow's confirmProposal). No

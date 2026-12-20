@@ -1,8 +1,8 @@
-import { describe, expect, test, beforeEach, afterEach } from "vitest";
+import { describe, expect, test, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compactHistory, formatSummaryBlock, HISTORY_BYTE_BUDGET, maybeCompact, summarize, summarizeTurns, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
+import { appendDelivery, boundMainLog, compactHistory, formatSummaryBlock, HISTORY_BYTE_BUDGET, maybeCompact, summarize, summarizeTurns, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
 import type { ChatTurn } from "../src/converse.js";
 import { formatAmbientBlock, formatCarriedBlock } from "../src/chatops/ambient.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
@@ -168,5 +168,52 @@ describe("compactHistory (desktop rolling summary, #975)", () => {
     expect(out.summary).toBeUndefined();
     expect(out.history).toEqual([{ role: "user", content: formatSummaryBlock("earlier") }, ...turns(20, 50)]);
     await expect(summarize(turns(2), { chat: async () => ({ content: " ", toolCalls: [] }), model: "m" })).rejects.toThrow();
+  });
+});
+
+// #1575: a thread bound to a desktop chat has one compactor — boundMainLog on its own id.
+describe("bound logs", () => {
+  const longSummary = "s".repeat(SUMMARY_TURN_CHARS + 500);
+  const seeded = (s: ConversationStore, id: string, n: number): void => {
+    s.append(id, { role: "user", content: formatSummaryBlock(longSummary) });
+    for (let i = 0; i < n; i++) s.append(id, { role: "user", content: `m${i}` });
+  };
+  const recording = () => {
+    const inputs: string[] = [];
+    return { inputs, deps: { chat: async (req: { messages: Array<{ content: string }> }) => {
+      inputs.push(req.messages[1]!.content);
+      return { content: "new summary", toolCalls: [] };
+    }, model: "m" } };
+  };
+
+  test("boundMainLog bounds the given conversation, folding its summary row whole; main is untouched", async () => {
+    const s = new ConversationStore(file);
+    seeded(s, "t1", 61);
+    s.append("main", { role: "user", content: "home" });
+    const { inputs, deps: d } = recording();
+    const history = await boundMainLog(s, d, undefined, "t1");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain(`Summary so far:\n${longSummary}\n`);
+    expect(history[0]).toEqual({ role: "user", content: formatSummaryBlock("new summary") });
+    expect(s.history("t1")[0]).toEqual({ role: "user", content: formatSummaryBlock("new summary") });
+    expect(s.history("t1")).toHaveLength(21);
+    expect(s.history("main")).toEqual([{ role: "user", content: "home" }]);
+  });
+
+  test("appendDelivery: a bound conversation is bounded by boundMainLog (summary never clipped); an unbound one by maybeCompact", async () => {
+    const s = new ConversationStore(file);
+    seeded(s, "t1", 60);
+    const bound = recording();
+    appendDelivery(s, "t1", "digest", bound.deps, undefined, undefined, undefined, true);
+    await vi.waitFor(() => expect(s.history("t1")[0]?.content).toBe(formatSummaryBlock("new summary")));
+    expect(bound.inputs[0]).toContain(`Summary so far:\n${longSummary}\n`);
+    seeded(s, "c1", 60);
+    const unbound = recording();
+    appendDelivery(s, "c1", "digest", unbound.deps);
+    await vi.waitFor(() => expect(s.history("c1")[0]?.content).toBe(formatSummaryBlock("new summary")));
+    // maybeCompact folds the old summary row as a turn, clipped to a turn's share.
+    expect(unbound.inputs[0]).not.toContain("Summary so far");
+    expect(unbound.inputs[0]).toContain(`${"s".repeat(SUMMARY_TURN_CHARS - 200)}`);
+    expect(unbound.inputs[0]).not.toContain(longSummary);
   });
 });

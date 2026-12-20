@@ -124,3 +124,24 @@ Without it every path below is skipped and Home runs on renderer history (#975) 
 - **Renderer:** `dm` items (`applyMainPull`): pulled on show, focus, the ping and each Bean turn's end
   (deferred while one runs). Inert (Reply, and reactions on Bean's rows — #1309), labelled "via Discord/Teams", never in `chatTurns`/`keyedTurns`
   (so not in the delta or close-time memory), no unread mark.
+
+## Bound logs (#1575)
+
+A Discord thread bound to a desktop chat ([project-conversation-bindings](project-conversation-bindings.md))
+shares these functions under its own id instead of `main`:
+
+- **Pull:** `mainSince(file, cursor, ref)` (`BoundRef`): ascending pages of ≤200 scanned rows, `cursor` = the
+  last scanned, `hasMore`. Leaves out `desktop:`/`post:` keyed rows and summaries; `live:` rows are agent rows
+  with their `turnKey` (the desk dedupes them); anything else — NULL-surface legacy rows too — is Discord's,
+  through `mapSyncedTurn` (`ref.ownerName`/`liveCli`). No cutover line. A cursor past the newest seq
+  (`/new` restarted `seq`) → `reset: true`; the caller resets its dedupe and moves to a new binding
+  generation — `setCursor` never goes back.
+- **One compactor:** `boundMainLog(…, conversationId)` before every bot turn on a bound conversation
+  (`isBound` in `bot.ts`) and after a delivery (`appendDelivery`'s `bound`) — never `maybeCompact` too,
+  which clips the summary row like a turn.
+- **Surface:** the Discord server's store tags its rows `discord` (`defaultSurface`); summaries stay NULL.
+- **`/new`:** `clear` tombstones the binding (`endBinding(…, "reset", archiveId)`) in its transaction and
+  returns `{ archivedId?, unbound? }`.
+- **Compacted keys (#1590):** `replaceOldest` copies the summarized rows' `turn_key`s into
+  `chatops_compacted_keys`; `insertTurn`/`hasTurn` count them as present (so a re-sent delta after a lost
+  ack doesn't append again — Home too); `clear` drops them.

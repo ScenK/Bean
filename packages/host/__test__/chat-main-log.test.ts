@@ -79,6 +79,19 @@ describe("Home on the main log", () => {
     expect(log().map((t) => t.content)).toEqual(["[card: note — saved]", "first", "reply", "second", "reply"]);
   });
 
+  it("a keyed turn compaction folded away is not re-appended when its delta is re-sent (#1590)", async () => {
+    const { dbFile, flags, threads, chat, log } = setup();
+    flags.cutover = true;
+    threads.get("a", HOME_TARGET);
+    const delta = [{ key: "c1:[card]", role: "assistant" as const, content: "[card: note — saved]" }];
+    await chat({ history: [], message: "first", turnId: "t1", delta }, 1, "a");
+    const store = new ConversationStore(dbFile);
+    expect(store.replaceOldest(MAIN_CONVERSATION_ID, store.oldest(MAIN_CONVERSATION_ID, 3), { role: "user", content: formatSummaryBlock("s") })).toBe(true);
+    // Lost ack after compaction: the same delta and t1's user line again — none of it comes back.
+    await chat({ history: [], message: "second", turnId: "t2", delta: [...delta, { key: "t1", role: "user", content: "first" }] }, 1, "a");
+    expect(log().map((t) => t.content)).toEqual([formatSummaryBlock("s"), "second", "reply"]);
+  });
+
   it("Bean's Home reply is bound for reactions as it's logged (#1286), so compaction can't orphan it", async () => {
     const { dbFile, flags, threads, chat } = setup();
     flags.cutover = true;

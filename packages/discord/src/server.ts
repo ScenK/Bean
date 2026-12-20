@@ -11,7 +11,7 @@ import {
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
   parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutPause, processParentPort,
   sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
-  CHIME_EMOJI, outboxBeanMessage,
+  CHIME_EMOJI, outboxBeanMessage, bindingFor,
 } from "@bean/core";
 import {
   ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, PermissionFlagsBits, ThreadAutoArchiveDuration,
@@ -53,7 +53,8 @@ const runs = new RunRegistry(runDelegate, { dir, botKind: "discord", onActivity:
 // Hoisted out of the bot deps so the outbox loop's compaction can reuse the same client.
 const converseChat = makeOpenAIConverse(beanConfig.openaiApiKey);
 // onChange tells the desktop app a history changed (a conversation id only, never text).
-const conversations = new ConversationStore(dbFile(dir), { onChange: parentSavedSink });
+// This server's own rows are tagged "discord" (a bound thread's pull reads them as Discord's).
+const conversations = new ConversationStore(dbFile(dir), { onChange: parentSavedSink, defaultSurface: "discord" });
 const liveSessions = new LiveSessionRegistry(undefined, { dir, onActivity: parentActivitySink, surface: "discord", proseOnly: true });
 // Hoisted (not inline in deps) so the /live-session card's project/model dropdowns and the
 // edit-prompt modal can read and mutate the pending proposal before Start claims it.
@@ -863,10 +864,11 @@ client.once("clientReady", async () => {
 // done it joins the main conversation instead (#998), so a member's digest never does.
 // `mainTurnKey` = a Home post's copy (#1067): its main-log row is the post's own (`post:<id>`).
 // `postKind` "pulse" / "reminder" = Bean's own check-in (#1157) / fired reminder (#1344): logged as
-// Bean's turn, as the Home drain logs it.
+// Bean's turn, as the Home drain logs it. A thread bound to a desktop chat has one compactor (boundMainLog).
 const appendDelivered = (conversationId: string, body: string, ownerDm?: string, mainTurnKey?: string, postKind?: OutboxMessage["kind"]): void =>
   appendDelivery(conversations, conversationId, body, { chat: converseChat, model: beanConfig.model },
-    ownerDm !== undefined && shared.mainLog ? { mainLog: shared.mainLog, deliveryId: ownerDm } : undefined, mainTurnKey, postKind);
+    ownerDm !== undefined && shared.mainLog ? { mainLog: shared.mainLog, deliveryId: ownerDm } : undefined, mainTurnKey, postKind,
+    bindingFor(dbFile(dir), "discord", conversationId) !== undefined);
 
 // A failed sprout delivered (#1136): Bean's diagnosis turn, replying under the notice. In the
 // background — the drain never waits on a model turn — and after the notice is in history.

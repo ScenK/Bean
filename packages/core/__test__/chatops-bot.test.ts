@@ -7,7 +7,8 @@ import { buildTeamsBot, parseResumeArg, type BotEffects, type TeamsBotDeps } fro
 import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
 import { ConversationStore } from "../src/chatops/conversation.js";
-import { appendDelivery } from "../src/chatops/compact.js";
+import { appendDelivery, formatSummaryBlock, SUMMARY_TURN_CHARS } from "../src/chatops/compact.js";
+import { insertBinding } from "../src/conversation-bindings.js";
 import { insertHomePost, listPendingHomePosts, saveDesktopChatDraining } from "../src/home-posts.js";
 import { HOME_THREAD_ID } from "../src/desktop-chats.js";
 import { delegateOutcomeRecord, postTurn } from "../src/prompt.js";
@@ -7045,4 +7046,43 @@ describe("delegate requester notifications (#1295)", () => {
     delegateCalls[1]!.cb.onDone("tests pass", "sess-1");
     await vi.waitFor(() => expect(next.results).toEqual([["tests pass", { ...alice, replyToId: "m-9" }]]));
   });
+});
+
+// #1575: a thread bound to a desktop chat has one compactor — boundMainLog before the turn, never maybeCompact.
+test("a bound thread is bounded only by boundMainLog (its summary row folded whole); an unbound one still by maybeCompact", async () => {
+  const longSummary = "s".repeat(SUMMARY_TURN_CHARS + 500);
+  const summaryInputs: Record<string, string[]> = { t1: [], c2: [] };
+  let current = "t1";
+  const made = makeDeps({
+    chat: async ({ messages }) => {
+      if (String(messages[0]?.content).startsWith("Summarize")) {
+        summaryInputs[current]!.push(String(messages[1]?.content));
+        return { content: "new summary", toolCalls: [] };
+      }
+      return { content: "ok", toolCalls: [] };
+    },
+  });
+  const file = dbFile(made.runsBeanDir);
+  made.deps.dbFile = file;
+  const seed = (id: string): void => {
+    made.deps.conversations.append(id, { role: "user", content: formatSummaryBlock(longSummary) });
+    for (let i = 0; i < 61; i++) made.deps.conversations.append(id, { role: "user", content: `[alice]: m${i}` });
+  };
+  seed("t1");
+  seed("c2");
+  insertBinding(openDb(file), { desktopId: "d1", surface: "discord", conversationId: "t1", ownerId: "u1" });
+  const bot = buildTeamsBot(made.deps);
+  await bot.onMessage({ ...msg, conversationId: "t1" }, fx());
+  await new Promise((r) => setTimeout(r, 20)); // a stray maybeCompact would have run by now
+  expect(summaryInputs.t1).toHaveLength(1);
+  expect(summaryInputs.t1![0]).toContain(`Summary so far:\n${longSummary}\n`);
+  const t1 = made.deps.conversations.history("t1");
+  expect(t1[0]).toEqual({ role: "user", content: formatSummaryBlock("new summary") });
+  expect(t1.slice(-2)).toEqual([{ role: "user", content: "[alice]: hi bean" }, { role: "assistant", content: "ok" }]);
+  current = "c2";
+  await bot.onMessage({ ...msg, conversationId: "c2" }, fx());
+  await vi.waitFor(() => expect(summaryInputs.c2).toHaveLength(1));
+  // maybeCompact folds the summary row as a clipped turn.
+  expect(summaryInputs.c2![0]).not.toContain("Summary so far");
+  expect(summaryInputs.c2![0]).not.toContain(longSummary);
 });
