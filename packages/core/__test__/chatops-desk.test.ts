@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop, parseBoundStart, parseBoundLiveEvent } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -160,6 +160,28 @@ test("bot → host bound messages carry no text: each parser rebuilds only its o
   }
 });
 
+test("bound-start (#1586) carries ids, a seq and the card's picks only; a resume nothing but the binding", () => {
+  const start = { type: "bound-start", requestId: "r1", conversationId: "th1", generation: "g1", action: "start", selection: { cli: "claude", model: "opus", project: "/p", skill: "review" }, seq: 4 };
+  expect(parseBoundStart({ ...start, text: "secret", selection: { ...start.selection, prompt: "secret" } })).toEqual(start);
+  const resume = { type: "bound-start", requestId: "r2", conversationId: "th1", generation: "g1", action: "resume" };
+  expect(parseBoundStart(resume)).toEqual(resume);
+  for (const bad of [
+    { ...start, action: "spawn" }, { ...start, seq: 0 }, { ...start, selection: { cli: "gpt" } }, { ...start, selection: { cli: "claude", model: "" } },
+    { ...start, selection: { cli: "claude", skill: 3 } }, { ...resume, seq: 2 }, { ...resume, selection: { cli: "claude" } }, { ...start, generation: "" },
+  ]) expect(parseBoundStart(bad)).toBeUndefined();
+});
+
+test("bound-live-event (#1586): a known render event, rebuilt; anything else dropped", () => {
+  const base = { type: "bound-live-event", conversationId: "th1", generation: "g1", sessionId: "s1", n: 3 };
+  expect(parseBoundLiveEvent({ ...base, event: { type: "text", text: "hi", extra: 1 } })).toEqual({ ...base, event: { type: "text", text: "hi" } });
+  expect(parseBoundLiveEvent({ ...base, event: { type: "turn", result: "done", images: ["/a.png"] } })).toEqual({ ...base, event: { type: "turn", result: "done", images: ["/a.png"] } });
+  expect(parseBoundLiveEvent({ ...base, event: { type: "started", cli: "codex", project: "Bean" } })?.event).toEqual({ type: "started", cli: "codex", project: "Bean" });
+  for (const bad of [
+    { ...base, n: 0, event: { type: "turn-start" } }, { ...base, event: { type: "output", line: "▸ Read" } }, { ...base, event: { type: "ended", reason: "gone" } },
+    { ...base, event: { type: "turn", result: "x", images: ["rel.png"] } }, { ...base, event: { type: "started", cli: "gpt", project: "x" } }, { ...base, sessionId: "" },
+  ]) expect(parseBoundLiveEvent(bad)).toBeUndefined();
+});
+
 test("parseBoundAck accepts ok or a known refusal only", () => {
   expect(parseBoundAck({ type: "bound-ack", requestId: "r1", ok: true, detail: "x" })).toEqual({ type: "bound-ack", requestId: "r1", ok: true });
   expect(parseBoundAck({ type: "bound-ack", requestId: "r1", refused: "stale-generation" })).toEqual({ type: "bound-ack", requestId: "r1", refused: "stale-generation" });
@@ -185,6 +207,10 @@ test("parentBoundClient: an ack settles its own request once; a duplicate or str
   expect(await first).toEqual({ refused: "queue-full" });
   expect(await second).toEqual({ ok: true });
   expect(sent.map((m) => m.requestId)).toEqual(["r1", "r2"]);
+  const third = client.start({ conversationId: "th1", generation: "g1", action: "resume" });
+  deliver({ type: "bound-ack", requestId: "r3", refused: "no-record" });
+  expect(await third).toEqual({ refused: "no-record" });
+  expect(sent.at(-1)).toEqual({ type: "bound-start", requestId: "r3", conversationId: "th1", generation: "g1", action: "resume" });
   const offline = parentBoundClient({ connected: () => false, send: () => {}, onMessage: () => {}, onDisconnect: () => {} });
   expect(await offline.stop({ conversationId: "th1", generation: "g1", sessionId: "s1" })).toEqual({ refused: "unreachable" });
 });

@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { liveImagesDirFor, speakerLine, type BoundSteer, type BoundStop } from "@bean/core";
-import { answerBoundRequest, PLAN_PAUSED_FROM_DISCORD, PLAN_STOPPED_FROM_DISCORD, stagedImage, steerText, type BoundRequestDeps } from "../src/bound-steer.js";
-import type { LiveBinding } from "../src/live-tasks.js";
+import { liveImagesDirFor, speakerLine, type BoundStart, type BoundSteer, type BoundStop, type Skill } from "@bean/core";
+import { answerBoundStart, answerBoundRequest, PLAN_PAUSED_FROM_DISCORD, PLAN_STOPPED_FROM_DISCORD, stagedImage, steerText, type BoundRequestDeps } from "../src/bound-steer.js";
+import type { BoundStartRequest, LiveBinding } from "../src/live-tasks.js";
 
 const LINK: LiveBinding = { desktopId: "chat-1", generation: "g1" };
 const steer: BoundSteer = { type: "bound-steer", requestId: "r1", conversationId: "th1", generation: "g1", sessionId: "s1", seq: 2 };
@@ -94,5 +94,48 @@ describe("steerText", () => {
     expect(steerText("[Scen]: [image attached]", true)).toBe("");
     expect(steerText("[Scen]: look\n[image attached]", true)).toBe("look");
     expect(steerText("[Scen]: look\n[image attached]", false)).toBe("look\n[image attached]");
+  });
+});
+
+describe("answerBoundStart (#1586)", () => {
+  const start: BoundStart = { type: "bound-start", requestId: "r3", conversationId: "th1", generation: "g1", action: "start", selection: { cli: "claude", project: "/proj" }, seq: 2 };
+  const skill = { name: "review", body: "Review carefully.", description: "", browser: true } as unknown as Skill;
+  function startDeps() {
+    const started: { b: LiveBinding; req: BoundStartRequest }[] = [];
+    const { d } = deps();
+    return {
+      started,
+      d: { binding: d.binding, turnAt: d.turnAt, skills: async () => [skill], start: async (b: LiveBinding, req: BoundStartRequest) => { started.push({ b, req }); return { ok: true as const }; } },
+    };
+  }
+
+  it("starts with the owner's opening line read from the log by seq — no text on the wire", async () => {
+    const { d, started } = startDeps();
+    expect(await answerBoundStart(start, d)).toEqual({ ok: true });
+    expect(started).toEqual([{ b: LINK, req: { action: "start", cli: "claude", projectPath: "/proj", ask: "cover the edge case" } }]);
+  });
+
+  it("composes a picked skill around that line; a resume takes nothing but the binding", async () => {
+    const { d, started } = startDeps();
+    await answerBoundStart({ ...start, selection: { cli: "claude", skill: "review" } }, d);
+    expect(started[0]!.req).toMatchObject({ action: "start", projectPath: "", label: "▶ review — cover the edge case" });
+    expect((started[0]!.req as { ask: string }).ask).toContain("Review carefully.");
+    await answerBoundStart({ type: "bound-start", requestId: "r4", conversationId: "th1", generation: "g1", action: "resume" }, d);
+    expect(started[1]!.req).toEqual({ action: "resume" });
+  });
+
+  it("refuses an invalid selection or a stale binding before anything starts", async () => {
+    const cases: [BoundStart, string][] = [
+      [{ ...start, selection: { cli: "claude", skill: "gone" } }, "invalid-selection"],
+      [{ ...start, selection: { cli: "opencode", skill: "review" } }, "invalid-selection"], // a browser skill opencode can't drive
+      [{ ...start, selection: undefined }, "invalid-selection"],
+      [{ ...start, generation: "g0" }, "stale-generation"],
+      [{ ...start, seq: 9 }, "stale-generation"], // not a Discord-written row
+    ];
+    for (const [req, refused] of cases) {
+      const { d, started } = startDeps();
+      expect(await answerBoundStart(req, d)).toEqual({ refused });
+      expect(started).toEqual([]);
+    }
   });
 });

@@ -528,6 +528,24 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `proposeLiveSessionFrom` and a card Start refuse while `hostHeld`, and any bot-held session in a bound
   conversation is restricted (no war-room, no `+driver`). Origins are queued **before** `handle.send()` / the
   engine call (a per-turn CLI consumes an idle send synchronously inside it) and popped on a refusal.
+- **Discord renders and starts the host-held session (#1586)**: live-tasks' `onBoundEvent` → host
+  `bound-live-event {conversationId, generation, sessionId, n, event}` (text allowed host → bot): `started{cli,
+  project}` is sent by `publish()` whenever a linked chat gets a **new** thread agent (a start, a re-pick, and every
+  one again on `republishBound` — that's the bot-ready "fresh card"), never from the session's own `started`;
+  `emit` forwards `turn-start`/`text`/`turn`/`ended` after `publish()`, so the thread hears its agent before that
+  agent's output. Never `output` (tool lines); file:// links stripped to their label (`stripFileLinks`); a plan
+  step's turn (`planTurn`: a plan's `start`, or `send(…, plan=true)`) stays off the thread. A down bot drops them.
+  Bot (`onBoundLiveEvent`): renders only events of `hostRoute`'s current session + generation (`n` ≤ last dropped)
+  with one `createLiveRenderer` per thread (`hostCards`; `dropHost` closes it); no card yet (it started before the
+  bot was ready) = dropped. Ended/failed post "… on the Mac — say `continue`"; a stop posts nothing more.
+  Starts: the bot **never spawns in a linked thread** — `startLiveSessionAction` (card Start, Continue live card)
+  and `resumeBoundLive`/`/continue`/typed `continue` (never a plain Bean turn in a linked thread) send `bound-start
+  {action, selection?: {cli, model?, project?, skill?}, seq?}`; the card's prompt goes in the log first and only its
+  `seq` crosses. Host (`answerBoundStart` → `liveTasks.boundStart`) re-validates CLI enabled, model offered,
+  project allowed, skill exists (browser skill ≠ opencode) → `invalid-selection`; one per CLI / one project / cap /
+  hand-over freeze → `busy`; in the mount holding the desk chat, else detached under the binding (an open desk
+  chat adopts an unrequested `started` through `attachBound`). A resume reopens the binding's last ended session
+  (`lastEnded`, **in memory** — a host restart forgets it → `no-record`), lazily.
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

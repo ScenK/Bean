@@ -16,7 +16,7 @@ import {
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
+  saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
@@ -36,7 +36,7 @@ import {
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
 import { createLiveTasks } from "./live-tasks.js";
-import { answerBoundRequest } from "./bound-steer.js";
+import { answerBoundRequest, answerBoundStart } from "./bound-steer.js";
 import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
 import { buildDeskContinueHandler, buildDeskLinkHandlers } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
@@ -268,7 +268,7 @@ export async function createHost(deps: HostDeps) {
   });
 
   // The Discord bot's `bound-live` sink (#1585), set once the bots start (below).
-  let boundLive: ((m: BoundLive) => void) | undefined;
+  let boundLive: ((m: BoundLive | BoundLiveEvent) => void) | undefined;
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
@@ -299,6 +299,11 @@ export async function createHost(deps: HostDeps) {
     onThreadAgent: (b, a) => {
       const row = getBinding(db, b.desktopId);
       if (row && row.generation === b.generation) boundLive?.({ type: "bound-live", conversationId: row.conversationId, generation: b.generation, ...a });
+    },
+    // Its card and replies for the linked thread (#1586) — same generation check; a bot that's down drops them.
+    onBoundEvent: (b, sessionId, n, event) => {
+      const row = getBinding(db, b.desktopId);
+      if (row && !row.ended && row.generation === b.generation) boundLive?.({ type: "bound-live-event", conversationId: row.conversationId, generation: b.generation, sessionId, n, event });
     },
   });
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
@@ -902,6 +907,15 @@ export async function createHost(deps: HostDeps) {
     },
   };
 
+  // A Discord request's binding (#1585): its binding, catalog row and the configured owner must all name the
+  // same owner (chat.ts `ownership`).
+  const boundBinding = (conversationId: string): { desktopId: string; generation: string } | undefined => {
+    const b = bindingFor(db, "discord", conversationId);
+    const owner = chatopsOwnerSync(dir, "discord")?.ownerId;
+    const ok = b && owner && b.ownerId === owner && new ConversationCatalog(db, "discord").get(conversationId)?.ownerId === owner;
+    return ok ? { desktopId: b.desktopId, generation: b.generation } : undefined;
+  };
+  const boundTurnAt = (conversationId: string, seq: number) => turnAt(db, conversationId, seq);
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.
   const bots = await startBots({
     ...deps.bots,
@@ -931,19 +945,22 @@ export async function createHost(deps: HostDeps) {
     },
     // Discord steers and stops a linked chat's host-held session (#1585): ids in, the text read from the log here.
     onBoundReady: () => liveTasks.republishBound(),
-    onBoundRequest: (req) => answerBoundRequest(req, {
-      // Its binding, catalog row and the configured owner must all name the same owner (chat.ts `ownership`).
-      binding: (conversationId) => {
-        const b = bindingFor(db, "discord", conversationId);
-        const owner = chatopsOwnerSync(dir, "discord")?.ownerId;
-        const ok = b && owner && b.ownerId === owner && new ConversationCatalog(db, "discord").get(conversationId)?.ownerId === owner;
-        return ok ? { desktopId: b.desktopId, generation: b.generation } : undefined;
-      },
-      turnAt: (conversationId, seq) => turnAt(db, conversationId, seq),
-      live: liveTasks,
-      pausePlan: (k, reason) => plans?.steer(k, reason),
-      endPlan: (k, reason) => plans?.end(k, reason),
-    }),
+    onBoundRequest: (req) => req.type === "bound-start"
+      ? answerBoundStart(req, {
+        binding: boundBinding, turnAt: boundTurnAt, skills: loadSkills,
+        // In the chat holding the linked desk chat when one does (its pill reads "on this Mac"), else detached.
+        start: (b, r) => {
+          const k = threads.holderOf(b.desktopId);
+          const clientId = k === undefined ? undefined : sessions.holder(k);
+          return liveTasks.boundStart(b, k !== undefined && clientId !== undefined ? { clientId, mountId: k } : undefined, r);
+        },
+      })
+      : answerBoundRequest(req, {
+        binding: boundBinding, turnAt: boundTurnAt,
+        live: liveTasks,
+        pausePlan: (k, reason) => plans?.steer(k, reason),
+        endPlan: (k, reason) => plans?.end(k, reason),
+      }),
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });

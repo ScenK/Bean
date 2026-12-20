@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   TURN_QUEUE_FULL, TURN_QUEUE_LIMIT, buildDelta, findDelegateRun, recordDelegateSession,
-  type CliModels, type CliName, type LiveSessionCallbacks, type LiveSessionRequest, type ResumableRun,
+  type BoundRenderEvent, type CliModels, type CliName, type LiveSessionCallbacks, type LiveSessionRequest, type ResumableRun,
 } from "@bean/core";
 import {
-  ASK_LIMIT, HANDOVER_FREEZE, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta,
+  ASK_LIMIT, HANDOVER_FREEZE, LABEL_LIMIT, LIVE_CAP_REACHED, LIVE_SESSION_CAP, REQUEST_ID_LIMIT, createLiveTasks, liveSpawnFn, mergeDelta, stripFileLinks,
   type HandoffItem, type LiveBinding, type LiveEvent, type ThreadAgentState,
 } from "../src/live-tasks.js";
 import type { TaskJob } from "../src/task-status.js";
@@ -47,6 +47,7 @@ function harness(opts: {
   const frames: Array<((t: string) => string) | undefined> = [];
   const logged: Array<{ b: LiveBinding; key: string; content: string }> = [];
   const agents: Array<{ b: LiveBinding; a: ThreadAgentState }> = [];
+  const rendered: Array<{ sessionId: string; n: number; event: BoundRenderEvent }> = [];
   let stops = 0;
   let interrupts = 0;
   let n = 0;
@@ -66,6 +67,7 @@ function harness(opts: {
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
     logBound: (b, key, content) => { logged.push({ b, key, content }); },
     onThreadAgent: (b, a) => { agents.push({ b, a }); },
+    onBoundEvent: (_b, sessionId, n, event) => { rendered.push({ sessionId, n, event }); },
     send: (e) => { events.push({ e }); },
     newId: () => `s${++n}`,
     engine: ({ frameTurn, ...req }, c) => {
@@ -90,7 +92,7 @@ function harness(opts: {
     },
   });
   const dispatch = (i = 0): void => { const t = queued[i]!.splice(0).join("\n\n"); sent.push(frames[i]?.(t) ?? t); };
-  return { live, dir, events, reqs, cbs, raw, sent, dispatch, logged, agents, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
+  return { live, dir, events, reqs, cbs, raw, sent, dispatch, logged, agents, rendered, stops: () => stops, interrupts: () => interrupts, types: () => events.map(({ e }) => e.type) };
 }
 
 describe("createLiveTasks", () => {
@@ -1236,5 +1238,114 @@ describe("origin accounting with a per-turn engine that consumes inside send() (
     refuse = false;
     expect(live.send(A, "s1", "from the desk")).toEqual(SENT);
     expect(consumed()).toBe(2); // the desk's own pickup does — no stale origin left by the phone or a refusal
+  });
+});
+
+describe("a linked chat's host session in its Discord thread (#1586)", () => {
+  const LINK: LiveBinding = { desktopId: "chat-1", generation: "g1" };
+  const linked = (o: { findResumable?: (id: string) => ResumableRun } = {}) =>
+    harness({ bound: new Map([["m1", LINK]]), active: new Set(["chat-1/g1"]), ...o });
+  const types = (h: ReturnType<typeof linked>): string[] => h.rendered.map(({ event }) => event.type);
+
+  it("renders the thread agent: a fresh card, turn start, prose and its final — no tool lines, no file links", async () => {
+    const h = linked();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    expect(h.rendered[0]).toEqual({ sessionId: "s1", n: 1, event: { type: "started", cli: "claude", project: "proj" } });
+    h.cbs[0]!.onTurnStart?.();
+    h.cbs[0]!.onOutput("▸ Read file");
+    h.cbs[0]!.onText?.("see [a.ts:3](file:///p/a.ts#L3) and file:///p/b.ts");
+    h.cbs[0]!.onTurnComplete({ result: "done in [a.ts](file:///p/a.ts)" });
+    // The card's turn-start (its opening turn runs), then the engine's own (the renderer ignores a lit one).
+    expect(h.rendered.slice(1).map(({ event }) => event)).toEqual([
+      { type: "turn-start" }, { type: "turn-start" },
+      { type: "text", text: "see a.ts:3 and /p/b.ts" },
+      { type: "turn", result: "done in a.ts" },
+    ]);
+    expect(h.rendered.map(({ n }) => n)).toEqual([1, 2, 3, 4, 5]);
+    h.live.stop(A, "s1");
+    h.cbs[0]!.onExit();
+    expect(h.rendered.at(-1)!.event).toEqual({ type: "ended", reason: "stopped" });
+  });
+
+  it("an unlinked chat's sessions render nowhere; a plan step's turn stays off the thread", async () => {
+    const plain = harness();
+    await plain.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    plain.cbs[0]!.onText?.("hi");
+    expect(plain.rendered).toEqual([]);
+    const h = linked();
+    await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "step 1" });
+    h.cbs[0]!.onTurnComplete({ result: "desk turn" });
+    h.live.send(A, "s1", "plan step 2", undefined, true);
+    h.cbs[0]!.onTurnStart?.();
+    h.cbs[0]!.onText?.("plan prose");
+    h.cbs[0]!.onTurnComplete({ result: "plan result" });
+    h.live.send(A, "s1", "desk again");
+    h.cbs[0]!.onTurnComplete({ result: "desk result" });
+    // A plan's own start: its opening turn stays off the thread too.
+    const p = linked();
+    await p.live.start(A, { agent: "codex", projectPath: "/proj", ask: "step 1" }, {});
+    p.cbs[0]!.onTurnComplete({ result: "plan opening" });
+    expect(types(p)).toEqual(["started"]);
+    expect(h.rendered.filter(({ event }) => event.type === "turn").map(({ event }) => (event as { result: string }).result)).toEqual(["desk turn", "desk result"]);
+    expect(types(h)).not.toContain("text");
+  });
+
+  it("the bot's ready re-sends one fresh card per thread agent, after its state", async () => {
+    const h = linked();
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    const before = h.rendered.length;
+    h.live.republishBound();
+    expect(h.rendered.slice(before)).toEqual([
+      { sessionId: "s1", n: before + 1, event: { type: "started", cli: "claude", project: "proj" } },
+      { sessionId: "s1", n: before + 2, event: { type: "turn-start" } }, // its opening turn still runs
+    ]);
+    expect(h.agents.at(-1)!.a.state).toBe("running");
+  });
+
+  it("stripFileLinks keeps a link's label and a bare URL's path", () => {
+    expect(stripFileLinks("[x.ts:1-2](file:///a/x.ts#L1-L2), file:///a/y.ts and [web](https://e.com)")).toBe("x.ts:1-2, /a/y.ts and [web](https://e.com)");
+  });
+
+  it("boundStart re-validates the selection: CLI, model and project", async () => {
+    const h = linked();
+    expect(await h.live.boundStart(LINK, A, { action: "start", cli: "agy", projectPath: "/proj", ask: "" })).toEqual({ refused: "invalid-selection" });
+    expect(await h.live.boundStart(LINK, A, { action: "start", cli: "claude", model: "nope", projectPath: "/proj", ask: "" })).toEqual({ refused: "invalid-selection" });
+    expect(await h.live.boundStart(LINK, A, { action: "start", cli: "claude", projectPath: "/elsewhere", ask: "" })).toEqual({ refused: "invalid-selection" });
+    expect(await h.live.boundStart({ ...LINK, generation: "g0" }, A, { action: "start", cli: "claude", projectPath: "/proj", ask: "" })).toEqual({ refused: "stale-generation" });
+    expect(h.reqs).toEqual([]);
+  });
+
+  it("starts in the chat holding the link (its opening line Discord's), else detached; one per CLI", async () => {
+    const h = linked();
+    expect(await h.live.boundStart(LINK, A, { action: "start", cli: "claude", model: "opus", projectPath: "/proj", ask: "fix it" })).toEqual({ ok: true });
+    expect(h.reqs[0]).toMatchObject({ cli: "claude", model: "opus", prompt: "fix it" });
+    expect(h.events[0]!.e).toMatchObject({ type: "started", mountId: "m1" });
+    expect(h.live.sessionOf(A, "claude")?.sessionId).toBe("s1");
+    // The opening line is Discord's: its pickup doesn't reach the desk as `consumed`.
+    h.cbs[0]!.onConsumed?.(1);
+    expect(h.types()).not.toContain("consumed");
+    expect(await h.live.boundStart(LINK, A, { action: "start", cli: "claude", projectPath: "/proj", ask: "" })).toEqual({ refused: "busy" });
+    expect(await h.live.boundStart(LINK, A, { action: "start", cli: "codex", projectPath: "/scratch", ask: "" })).toEqual({ refused: "busy" }); // another project
+    // No chat holds it: detached under the binding, lazily (no opening turn), and its thread hears it.
+    const d = linked();
+    expect(await d.live.boundStart(LINK, undefined, { action: "start", cli: "codex", projectPath: "", ask: "" })).toEqual({ ok: true });
+    expect(d.events[0]!.e).toMatchObject({ type: "started", mountId: "", waiting: true, scratch: true });
+    expect(d.rendered[0]!.event).toEqual({ type: "started", cli: "codex", project: "Bean's scratch workspace" });
+    expect(d.live.attachBound(A).sessions.map((s) => s.sessionId)).toEqual(["s1"]);
+  });
+
+  it("a resume reopens the session the linked chat last ran, lazily; nothing ended = no-record", async () => {
+    const runs: Record<string, ResumableRun> = {
+      "11111111-1111-4111-8111-111111111111": { run: { surface: "desktop", cli: "claude", sessionId: "11111111-1111-4111-8111-111111111111", projectPath: "/proj", instruction: "go" } },
+    };
+    const h = linked({ findResumable: (id) => runs[id] ?? { refusal: "no" } });
+    expect(await h.live.boundStart(LINK, A, { action: "resume" })).toEqual({ refused: "no-record" });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "go" });
+    h.cbs[0]!.onSessionId?.("11111111-1111-4111-8111-111111111111");
+    expect(await h.live.boundStart(LINK, A, { action: "resume" })).toEqual({ refused: "no-record" }); // still running
+    h.cbs[0]!.onExit();
+    expect(await h.live.boundStart(LINK, A, { action: "resume" })).toEqual({ ok: true });
+    expect(h.reqs.at(-1)).toMatchObject({ cli: "claude", resume: "11111111-1111-4111-8111-111111111111", prompt: "" });
+    expect(await h.live.boundStart({ ...LINK, generation: "g0" }, A, { action: "resume" })).toEqual({ refused: "stale-generation" });
   });
 });

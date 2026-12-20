@@ -3,7 +3,7 @@ import {
   projectsFile, dbFile, loadProjects, pickerSkills, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
-  parentDeskAck, parentSavedSink, parentBoundClient, parentBoundReady, parseBoundLive, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, type DeskAckResult,
+  parentDeskAck, parentSavedSink, parentBoundClient, parentBoundReady, parseBoundLive, parseBoundLiveEvent, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, type DeskAckResult,
   type BotEffects, type NotifyOptions, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
   LiveSessionRegistry, findDelegateRun, recordDelegateSession, availableModels, MAX_INSTRUCTION_CHARS,
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
@@ -802,6 +802,16 @@ process.on("message", (raw) => {
   const boundLive = parseBoundLive(raw);
   if (boundLive) {
     bot.onBoundLive(boundLive);
+    return;
+  }
+  // Its card and replies (#1586), rendered in the linked thread.
+  const boundEvent = parseBoundLiveEvent(raw);
+  if (boundEvent) {
+    bot.onBoundLiveEvent(boundEvent, async () => {
+      const channel = await client.channels.fetch(boundEvent.conversationId);
+      if (!channel?.isTextBased() || !("send" in channel)) throw new Error("channel not sendable");
+      return { fx: effectsFor(channel) };
+    });
     return;
   }
   // Continue from a plain chat (#1579): open a thread (or verify the one an earlier try opened) and link it.

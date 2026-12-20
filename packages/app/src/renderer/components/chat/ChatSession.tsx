@@ -2452,6 +2452,11 @@ export function ChatSession({
         loadProjectsCatalog();
       }
     }
+    // Started from the linked Discord thread (#1586): no request of ours — attaching adopts it ("on this Mac").
+    if (e.type === "started" && e.requestId === undefined && bindingRef.current && !knownSessionsRef.current.has(e.sessionId)) {
+      attachBound();
+      return;
+    }
     if (!knownSessionsRef.current.has(e.sessionId)) return;
     // A session opening or closing in a linked chat can change which one Discord steers (#1583): ask again.
     if (bindingRef.current && (e.type === "started" || e.type === "ended")) attachBound();

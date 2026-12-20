@@ -245,10 +245,30 @@ export type BoundSteerBody = BoundTarget & { seq: number; images?: string[] };
 export type BoundSteer = { type: "bound-steer"; requestId: string } & BoundSteerBody;
 export type BoundStop = { type: "bound-stop"; requestId: string } & BoundTarget;
 /** Why the host refused a bound steer or stop. A fixed set: the bot words each itself. */
-export const BOUND_REFUSALS = ["no-session", "stopping", "queue-full", "stale-generation"] as const;
+/** #1586 adds a bound start's own: `invalid-selection` (CLI off, model not offered, project not registered,
+ * skill missing), `busy` (the chat can't open that session now) and `no-record` (nothing on the host to resume). */
+export const BOUND_REFUSALS = ["no-session", "stopping", "queue-full", "stale-generation", "invalid-selection", "busy", "no-record"] as const;
 export type BoundRefusal = (typeof BOUND_REFUSALS)[number];
 export type BoundAckResult = { ok: true } | { refused: BoundRefusal };
 export type BoundAck = { type: "bound-ack"; requestId: string } & BoundAckResult;
+
+/** Bot → host (#1586): start or resume the linked chat's session on the host — the bot never spawns in a
+ * bound conversation. `selection` = the card's picks (start only; the host re-validates every one). `seq` = the
+ * owner's opening line, already in the thread's log (the host reads it there, like a steer). */
+export type BoundSelection = { cli: LiveCli; model?: string; project?: string; skill?: string };
+export type BoundStartBody = { conversationId: string; generation: string; action: "start" | "resume"; selection?: BoundSelection; seq?: number };
+export type BoundStart = { type: "bound-start"; requestId: string } & BoundStartBody;
+
+/** One render event of a linked chat's host-held session (#1586), host → bot — text allowed in this direction.
+ * Tool lines, file links and a plan step's output never cross. `started` also re-sends on the bot's ready. */
+export type BoundRenderEvent =
+  | { type: "started"; cli: LiveCli; project: string }
+  | { type: "turn-start" }
+  | { type: "text"; text: string }
+  | { type: "turn"; result: string; images?: string[] }
+  | { type: "ended"; reason: "stopped" | "ended" | "failed" };
+/** `n` counts up per session (a repeat or an older one is dropped). */
+export type BoundLiveEvent = { type: "bound-live-event"; conversationId: string; generation: string; sessionId: string; n: number; event: BoundRenderEvent };
 
 /** Most images one steer stages (Discord allows 10 attachments). */
 export const MAX_BOUND_IMAGES = 10;
@@ -290,6 +310,62 @@ export function parseBoundSteer(v: unknown): BoundSteer | undefined {
   };
 }
 
+const MAX_NAME = 200;
+const MAX_RENDER_TEXT = 64_000;
+const optName = (v: unknown): boolean => v === undefined || (typeof v === "string" && v.length > 0 && v.length <= MAX_PATH);
+
+/** Bot → host, validated in the host (#1586). Rebuilt from known fields: ids, a seq and the card's picks. */
+export function parseBoundStart(v: unknown): BoundStart | undefined {
+  const o = fields(v, "bound-start");
+  if (!o || !id(o.requestId) || !id(o.conversationId) || !id(o.generation)) return undefined;
+  if (o.action !== "start" && o.action !== "resume") return undefined;
+  if (o.seq !== undefined && (!Number.isSafeInteger(o.seq) || (o.seq as number) < 1)) return undefined;
+  let selection: BoundSelection | undefined;
+  if (o.selection !== undefined) {
+    const sel = o.selection as Record<string, unknown> | null;
+    if (typeof sel !== "object" || sel === null || !isLiveCli(sel.cli) || !optName(sel.project)) return undefined;
+    if (sel.model !== undefined && (typeof sel.model !== "string" || !sel.model || sel.model.length > MAX_NAME)) return undefined;
+    if (sel.skill !== undefined && (typeof sel.skill !== "string" || !sel.skill || sel.skill.length > MAX_NAME)) return undefined;
+    selection = {
+      cli: sel.cli, ...(sel.model !== undefined ? { model: sel.model as string } : {}),
+      ...(sel.project !== undefined ? { project: sel.project as string } : {}), ...(sel.skill !== undefined ? { skill: sel.skill as string } : {}),
+    };
+  }
+  // A resume takes nothing but the binding: the host picks the session it last ran there.
+  if (o.action === "resume" && (selection || o.seq !== undefined)) return undefined;
+  return {
+    type: "bound-start", requestId: o.requestId, conversationId: o.conversationId, generation: o.generation, action: o.action,
+    ...(selection ? { selection } : {}), ...(o.seq !== undefined ? { seq: o.seq as number } : {}),
+  };
+}
+
+const renderEvent = (v: unknown): BoundRenderEvent | undefined => {
+  const e = v as Record<string, unknown> | null;
+  if (typeof e !== "object" || e === null) return undefined;
+  const text = (t: unknown): t is string => typeof t === "string" && t.length <= MAX_RENDER_TEXT;
+  switch (e.type) {
+    case "started": return isLiveCli(e.cli) && typeof e.project === "string" && e.project.length <= MAX_PATH ? { type: "started", cli: e.cli, project: e.project } : undefined;
+    case "turn-start": return { type: "turn-start" };
+    case "text": return text(e.text) ? { type: "text", text: e.text } : undefined;
+    case "turn": {
+      if (!text(e.result)) return undefined;
+      if (e.images === undefined) return { type: "turn", result: e.result };
+      const ok = Array.isArray(e.images) && e.images.length <= MAX_BOUND_IMAGES && e.images.every((p) => typeof p === "string" && isAbsolute(p) && p.length <= MAX_PATH);
+      return ok ? { type: "turn", result: e.result, images: [...(e.images as string[])] } : undefined;
+    }
+    case "ended": return e.reason === "stopped" || e.reason === "ended" || e.reason === "failed" ? { type: "ended", reason: e.reason } : undefined;
+    default: return undefined;
+  }
+};
+
+/** Host → bot, validated in the bot (#1586). */
+export function parseBoundLiveEvent(v: unknown): BoundLiveEvent | undefined {
+  const o = fields(v, "bound-live-event");
+  if (!o || !id(o.conversationId) || !id(o.generation) || !id(o.sessionId) || !Number.isSafeInteger(o.n) || (o.n as number) < 1) return undefined;
+  const event = renderEvent(o.event);
+  return event && { type: "bound-live-event", conversationId: o.conversationId, generation: o.generation, sessionId: o.sessionId, n: o.n as number, event };
+}
+
 /** Bot → host, validated in the host. */
 export function parseBoundStop(v: unknown): BoundStop | undefined {
   const o = fields(v, "bound-stop");
@@ -317,11 +393,13 @@ export type BoundAnswer = BoundAckResult | { refused: "unreachable" };
 export interface HostBoundClient {
   steer(body: BoundSteerBody): Promise<BoundAnswer>;
   stop(body: BoundTarget): Promise<BoundAnswer>;
+  /** #1586: start or resume the linked chat's session on the host. */
+  start(body: BoundStartBody): Promise<BoundAnswer>;
 }
 /** The bot's IPC slot to the app (`process` in a real bot). */
 export interface BoundPort {
   connected(): boolean;
-  send(msg: BoundSteer | BoundStop, cb: (err: Error | null) => void): void;
+  send(msg: BoundSteer | BoundStop | BoundStart, cb: (err: Error | null) => void): void;
   onMessage(cb: (raw: unknown) => void): void;
   onDisconnect(cb: () => void): void;
 }
@@ -345,11 +423,11 @@ export function parentBoundClient(port: BoundPort = processBoundPort, timeoutMs 
     pending.get(requestId)?.(result);
   });
   port.onDisconnect(() => { for (const settle of [...pending.values()]) settle({ refused: "unreachable" }); });
-  const ask = (msg: (requestId: string) => BoundSteer | BoundStop): Promise<BoundAnswer> => {
+  const ask = (msg: (requestId: string) => BoundSteer | BoundStop | BoundStart, wait = timeoutMs): Promise<BoundAnswer> => {
     if (!port.connected()) return Promise.resolve({ refused: "unreachable" });
     const requestId = newId();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => settle({ refused: "unreachable" }), timeoutMs);
+      const timer = setTimeout(() => settle({ refused: "unreachable" }), wait);
       const settle = (a: BoundAnswer): void => {
         if (!pending.delete(requestId)) return;
         clearTimeout(timer);
@@ -366,5 +444,7 @@ export function parentBoundClient(port: BoundPort = processBoundPort, timeoutMs 
   return {
     steer: (body) => ask((requestId) => ({ type: "bound-steer", requestId, ...body })),
     stop: (body) => ask((requestId) => ({ type: "bound-stop", requestId, ...body })),
+    // A start awaits the host's project check, not just a stdin write: twice the wait.
+    start: (body) => ask((requestId) => ({ type: "bound-start", requestId, ...body }), timeoutMs * 2),
   };
 }
