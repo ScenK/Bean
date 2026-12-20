@@ -37,6 +37,9 @@ export const REFUSAL_TEXT: Record<DeskRefusal, string> = {
   "post-failed": "Couldn't post the message there — nothing was sent.",
   "bot-busy": "The bot is busy with other desk messages — try again in a moment.",
   "main-conversation": "This DM is part of your main conversation now — message it there. Nothing was sent.",
+  // A linked desk chat's steer only (#1589); the synced view never pins a generation.
+  "stale-generation": "This chat isn't linked to that thread any more — nothing was sent.",
+  "no-session": "That session has ended — nothing was sent.",
 };
 
 /** A Continue live refusal reads differently from a turn's for the codes that mean something else here. */

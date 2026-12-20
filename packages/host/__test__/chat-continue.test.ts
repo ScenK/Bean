@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { COMPLETION_UNCONFIRMED, followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT, MEMORY_LOOPBACK_CHARS, type ChatRequest, type ConverseResult, type ProposedDelegate } from "@bean/core";
 import { buildChatThreadHandlers, type OfferedSession } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { createBotHeld, HAND_OVER_REFUSED } from "../src/bot-held.js";
 import type { DelegateStartOpts, DelegateStartRequest } from "../src/delegate-tasks.js";
 
 const CLIENT = 1;
@@ -13,7 +14,7 @@ const FOLLOW: ProposedDelegate = { projectPath: "/p", instruction: "now add a te
 const typed = (message = "and add a test"): ChatRequest => ({ history: [], message, source: "typed" });
 
 // Real chat sessions (#1113); the model turn, delegate and live registries are fakes.
-function setup() {
+function setup(botHeld?: ReturnType<typeof createBotHeld>) {
   let clock = 1_000_000;
   let reply: ConverseResult = { reply: "ok" };
   let gate: Promise<void> | undefined;
@@ -28,6 +29,7 @@ function setup() {
     cancelMount: vi.fn(),
     busy: (id: string) => busy.has(id),
   };
+  const liveTasks = { stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) };
   const threads = buildChatThreadHandlers({
     dbFile: "x", saveDesktopChat: () => ({ title: "t", updatedAt: "" }), getDesktopChat: () => undefined, deleteDesktopChat: () => {},
     starDesktopChat: () => undefined, renameDesktopChat: () => undefined, groupDesktopChats: () => [],
@@ -44,8 +46,9 @@ function setup() {
     memory: { release: vi.fn(), isIncognito: () => false, setIncognito: vi.fn(), noteTurn: () => false } as never,
     threads,
     delegateTasks,
-    liveTasks: { stopMount: vi.fn(), holds: (id: string) => held.has(id), resume: vi.fn(() => ({ sessionId: "live-1" })) } as never,
+    liveTasks,
     push: vi.fn(),
+    ...(botHeld ? { botHeld } : {}),
     now: () => clock,
   });
   sessions.attach(CLIENT, A);
@@ -57,7 +60,7 @@ function setup() {
     return opts;
   };
   return {
-    sessions, starts, offeredTo, notes, busy, held, delegateTasks,
+    sessions, starts, offeredTo, notes, busy, held, delegateTasks, liveTasks,
     answer: (r: ConverseResult) => { reply = r; },
     /** Holds the next model turns until the returned release. */
     hold: (): (() => void) => { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = undefined; open(); }; },
@@ -114,6 +117,62 @@ describe("desktop cardless continuation (#1113)", () => {
     expect(t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ error: expect.stringMatching(/still working in that session/) });
     t.busy.clear();
     expect(t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ sessionId: "live-1" });
+  });
+
+  // #1589: the session the Discord bot holds in this chat's adopted thread moves here before the resume.
+  it("a bot-held session is handed over first (two writers never share one): refused, ok, lost ack, concurrent", async () => {
+    const order: string[] = [];
+    let holding = true;
+    let desktop = false;
+    let answer: () => Promise<{ ok: true } | { refused: "busy" }> = async () => ({ refused: "busy" });
+    const release = vi.fn(async () => { order.push("release"); return answer(); });
+    const t = setup(createBotHeld({
+      boundOf: () => ({ conversationId: "th1", generation: "g1" }), botHolds: () => holding, sessionOf: () => SESSION,
+      release, isDesktopRun: () => desktop, deskTurn: vi.fn(),
+    }));
+    t.liveTasks.resume.mockImplementation(() => { order.push("resume"); return { sessionId: "live-1" }; });
+    // Busy in the bot: refused with why, nothing resumed.
+    expect(await t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ error: HAND_OVER_REFUSED.busy });
+    expect(t.liveTasks.resume).not.toHaveBeenCalled();
+    // Released: the resume runs only after the bot's ack (its session has exited and the desktop row is written).
+    answer = async () => { desktop = true; return { ok: true }; };
+    expect(await t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ sessionId: "live-1" });
+    expect(order).toEqual(["release", "release", "resume"]);
+    // A lost ack recovers by re-reading the newest row: the desktop row there → resumed; none → refused.
+    answer = async () => { throw new Error("discord bot didn't answer"); };
+    expect(await t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ sessionId: "live-1" });
+    desktop = false;
+    expect(await t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ error: HAND_OVER_REFUSED.unreachable });
+    // Concurrent hand-overs share one release.
+    release.mockClear();
+    let open!: () => void;
+    answer = () => new Promise((r) => { open = () => { desktop = true; r({ ok: true }); }; });
+    const both = [t.sessions.liveResume(CLIENT, A, SESSION), t.sessions.liveResume(CLIENT, A, SESSION)];
+    open();
+    await Promise.all(both);
+    expect(release).toHaveBeenCalledTimes(1);
+    // Not bot-held (it ended there, or the bot exited): the ordinary resume, no release.
+    holding = false;
+    release.mockClear();
+    expect(t.sessions.liveResume(CLIENT, A, SESSION)).toEqual({ sessionId: "live-1" });
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it("a desk message to a bot-held session steers it through the bot, pinned to the binding's generation (#1589)", async () => {
+    let holding = true;
+    const deskTurn = vi.fn(async (): Promise<{ ok: true } | { refused: "no-session" }> => ({ ok: true }));
+    const t = setup(createBotHeld({
+      boundOf: () => ({ conversationId: "th1", generation: "g1" }), botHolds: () => holding, sessionOf: () => SESSION,
+      release: vi.fn(), isDesktopRun: () => false, deskTurn,
+    }));
+    expect(await t.sessions.liveBotSteer(CLIENT, A, "stop")).toEqual({ ok: true });
+    expect(deskTurn).toHaveBeenCalledWith("th1", "stop", "g1");
+    deskTurn.mockResolvedValueOnce({ refused: "no-session" });
+    expect(await t.sessions.liveBotSteer(CLIENT, A, "go on")).toEqual({ error: expect.stringMatching(/ended in Discord/) });
+    holding = false;
+    expect(await t.sessions.liveBotSteer(CLIENT, A, "go on")).toEqual({ error: expect.stringMatching(/ended in Discord/) });
+    expect(await t.sessions.liveBotSteer(2, A, "go on")).toEqual({ error: expect.any(String) }); // not this chat's client
+    expect(deskTurn).toHaveBeenCalledTimes(2);
   });
 
   it("30 idle minutes, a revoke (Dismiss / End) or a refused resume end the grant", async () => {

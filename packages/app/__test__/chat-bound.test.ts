@@ -185,6 +185,21 @@ describe("ChatWindow bound chat", () => {
     expect((bean.chat!.mock.calls[0]![0] as { delta?: Array<{ content: string }> }).delta?.map((t) => t.content).join("\n") ?? "").not.toMatch(/plan my week|Sure/);
   });
 
+  it("#1589: an agent-mode Continue's pointer reconnects with its thread's session to Continue live; the listing re-reads", async () => {
+    const items = [{ kind: "user", id: "u1", text: "fix the build" }, { kind: "continued", id: "c", surface: "discord", conversationId: "c1", title: "thread" }];
+    bean.chatThreadGet!.mockResolvedValue({ id: ID, title: "thread", items, noteSlug: null, reconnectable: true });
+    bean.chatReconnect = vi.fn(async () => ({ linked: { ...thread(7).binding }, session: { agent: "claude", sessionId: "s1" } }));
+    const list = vi.fn(async () => []);
+    (bean as Record<string, unknown>).syncedChatList = list;
+    await open();
+    const lists = list.mock.calls.length;
+    const button = [...shownChat().querySelectorAll(".bean-chat-continued button")].find((b) => b.textContent === "Reconnect here") as HTMLElement;
+    await act(async () => { button.click(); });
+    await flush();
+    expect(shownChat().textContent).toContain("Claude Code session from #thread");
+    expect(list.mock.calls.length).toBeGreaterThan(lists);
+  });
+
   it("#1582: a reopened linked chat takes back its host-held agent session — the banner shows it, and a live event reaches it", async () => {
     bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 2, projectPath: "/proj" }] }));
     await open();

@@ -688,7 +688,7 @@ test("continue in Discord: the button is disabled while no Discord bot runs", as
 // #697: a continued chat restores read-only. #1581: a plain Continue's pointer offers Reconnect here — after it the
 // composer is back, the chip shows and only the thread's later rows appear; an agent-mode one (an older build's move —
 // agent chats link and stay writable since #1587) keeps Open thread.
-test("continue in Discord: a plain continued chat reconnects; an agent one keeps Open thread to the synced view", async () => {
+test("continue in Discord: a plain continued chat reconnects; an agent one too (#1589)", async () => {
   const home = await makeBeanHome();
   const beanDir = join(home.homeDir, ".bean");
   await writeFile(join(beanDir, "discord.json"), JSON.stringify({ botToken: "t", ownerId: "u1" }));
@@ -728,13 +728,15 @@ test("continue in Discord: a plain continued chat reconnects; an agent one keeps
 
     await chat.locator(".bean-chat-sidebar-row", { hasText: "fix the build" }).locator(".bean-chat-sidebar-open").click();
     await expect(shown.locator(".bean-chat-continued")).toContainText("Continued in Discord · Agent work");
-    await expect(shown.locator(".bean-chat-continued").getByRole("button", { name: "Reconnect here" })).toHaveCount(0);
     await expect(shown.locator(".bean-input--composer")).toHaveCount(0);
-    await expect(shown.locator(".bean-chat-continue")).toBeDisabled();
-    await shown.locator(".bean-chat-continued").getByRole("button", { name: "Open thread" }).click();
-    const synced = chat.locator(".bean-chat--synced");
-    await expect(synced.locator(".bean-bubble--bean")).toContainText("The agent carried on here.");
-    await expect(synced.locator(".bean-chat-continue")).toHaveCount(0);
+    // An agent-mode Continue reconnects too (#1589); no bot runs here, so its session isn't bot-held.
+    await shown.locator(".bean-chat-continued").getByRole("button", { name: "Reconnect here" }).click();
+    await expect(shown.locator(".bean-input--composer")).toBeEditable();
+    await expect(shown.locator(".bean-chat-linked-chip")).toContainText("#Agent work · Discord offline");
+    await expect(shown.locator(".bean-bubble--bean", { hasText: "The agent carried on here." })).toHaveCount(1);
+    // Not bot-held (no bot runs here): the thread's catalogued session arrives as a row to Continue live.
+    await expect(shown.locator(".bean-agent-banner--bot")).toHaveCount(0);
+    await expect(shown).toContainText("Claude Code session from #Agent work");
   } finally {
     await Promise.allSettled([app.close(), home.cleanup()]);
   }

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop, parseBoundStart, parseBoundLiveEvent } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded, MAX_BOUND_IMAGES, parentBoundClient, parseBoundAck, parseBoundLive, parseBoundReady, parseBoundSteer, parseBoundStop, parseBoundStart, parseBoundLiveEvent, parseReleaseAck, parseReleaseLive } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -222,4 +222,21 @@ test("parentBoundClient: an ack settles its own request once; a duplicate or str
   expect(sent.at(-1)).toEqual({ type: "bound-start", requestId: "r3", conversationId: "th1", generation: "g1", action: "resume" });
   const offline = parentBoundClient({ connected: () => false, send: () => {}, onMessage: () => {}, onDisconnect: () => {} });
   expect(await offline.stop({ conversationId: "th1", generation: "g1", sessionId: "s1" })).toEqual({ refused: "unreachable" });
+});
+
+test("release-live / release-ack (#1589): ids only — no text crosses, extra fields dropped, unknown refusals rejected", () => {
+  const req = { type: "release-live", requestId: "r1", conversationId: "th1", generation: "g1" };
+  expect(parseReleaseLive({ ...req, text: "secret", sessionId: "s1" })).toEqual(req);
+  expect(parseReleaseLive({ ...req, generation: "" })).toBeUndefined();
+  expect(parseReleaseLive({ ...req, type: "desk-turn" })).toBeUndefined();
+  expect(parseReleaseAck({ type: "release-ack", requestId: "r1", ok: true, text: "x" })).toEqual({ type: "release-ack", requestId: "r1", ok: true });
+  for (const refused of ["busy", "resuming", "no-record", "stale-generation"]) {
+    expect(parseReleaseAck({ type: "release-ack", requestId: "r1", refused })).toEqual({ type: "release-ack", requestId: "r1", refused });
+  }
+  expect(parseReleaseAck({ type: "release-ack", requestId: "r1", refused: "nope" })).toBeUndefined();
+  expect(parseReleaseAck({ type: "release-ack", requestId: "r1", ok: true, refused: "busy" })).toBeUndefined();
+  // A desk turn pinned to a binding's generation keeps it; a bad one drops the request.
+  const turn = { type: "desk-turn", requestId: "r1", conversationId: "th1", text: "go" };
+  expect(parseDeskTurn({ ...turn, generation: "g1" })).toEqual({ ...turn, generation: "g1" });
+  expect(parseDeskTurn({ ...turn, generation: 7 })).toBeUndefined();
 });

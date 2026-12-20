@@ -817,14 +817,14 @@ describe("Reconnect here (#1581)", () => {
     expect(log.history(CONV)).toHaveLength(2);
   });
 
-  it("refuses another owner's thread, a live-session thread, and a pointer naming another conversation", () => {
+  it("refuses another owner's thread and a pointer naming another conversation; an agent-mode thread reconnects (#1589)", () => {
     const other = legacy({ ownerId: "u9" });
     expect(other.threads.get("a", DESK)).not.toHaveProperty("reconnectable");
     expect(other.threads.reconnect("a", CONV)).toMatchObject({ failed: expect.any(String) });
     expect(getBinding(other.dbFile, DESK)).toBeUndefined();
     const live = legacy({ live: true });
-    expect(live.threads.get("a", DESK)).not.toHaveProperty("reconnectable");
-    expect(live.threads.reconnect("a", CONV)).toMatchObject({ failed: expect.any(String) });
+    expect(live.threads.get("a", DESK)).toMatchObject({ reconnectable: true });
+    expect(live.threads.reconnect("a", CONV)).toMatchObject({ linked: expect.any(Object), session: { agent: "claude", sessionId: "s1" } });
     const mine = legacy();
     mine.threads.get("a", DESK);
     new ConversationCatalog(mine.dbFile, "discord").upsert({ conversationId: "discord:else", place: { kind: "thread", title: "Else" }, ownerId: "u1" });

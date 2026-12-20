@@ -94,6 +94,10 @@ interface ActiveSession {
   images: number;
   render: LiveRenderer;
   onEnded?: (notice: string) => void;
+  /** A turn is running (from its start or a send until its `result`) — a hand-over waits for idle (#1589). */
+  busy: boolean;
+  /** release()'s waiters, settled once the process has exited (teardown). */
+  exited: (() => void)[];
 }
 
 export interface LiveSessionRegistryOptions {
@@ -198,6 +202,8 @@ export class LiveSessionRegistry {
       images: 0,
       render: createLiveRenderer(input.sink, { throttleMs: this.opts.throttleMs }),
       onEnded: input.onEnded,
+      busy: !!input.instruction,
+      exited: [],
     };
     this.byChannel.set(input.channelId, s);
     // One session per channel, so the channel id doubles as the session's activity id.
@@ -215,9 +221,10 @@ export class LiveSessionRegistry {
           input.onAgentText?.(text);
           s.render.text(text);
         },
-        onTurnStart: () => s.render.turnStart(),
+        onTurnStart: () => { s.busy = true; s.render.turnStart(); },
         onSessionId: (id) => this.recordSession(input, runId, id),
         onTurnComplete: (summary) => {
+          s.busy = false;
           s.render.turn(summary);
           if (summary.failed === undefined) input.onTurnResult?.(summary.result);
         },
@@ -282,8 +289,24 @@ export class LiveSessionRegistry {
     // A turn that failed to dispatch ended the session inside send() (onExit → teardown): no typing for it.
     if (this.byChannel.get(channelId) !== s) return true;
     this.trackPid(s);
+    s.busy = true;
     s.render.turnStart();
     return true;
+  }
+
+  /** A turn is running (or a sent message is still owed its answer) in this channel's session. */
+  busy(channelId: string): boolean {
+    return this.byChannel.get(channelId)?.busy ?? false;
+  }
+
+  /** Stops the channel's session and resolves once its process has exited (true), or at once when there's
+   * none (false) — the hand-over (#1589) records it as the desk's only after this. */
+  release(channelId: string): Promise<boolean> {
+    const s = this.byChannel.get(channelId);
+    if (!s) return Promise.resolve(false);
+    const done = new Promise<boolean>((resolve) => s.exited.push(() => resolve(true)));
+    s.handle.stop();
+    return done;
   }
 
   stop(channelId: string): boolean {
@@ -319,6 +342,7 @@ export class LiveSessionRegistry {
     if (!s) return;
     const delivery = s.render.ended(); // stops ticks + typing now; delivers what's left
     this.byChannel.delete(channelId);
+    for (const settle of s.exited.splice(0)) settle();
     // Safe to release here (not in forceKillAll — see its doc comment): teardown only ever
     // runs from onExit, i.e. once the child has actually confirmed dead, same as
     // RunRegistry's free()/cancel() reasoning.

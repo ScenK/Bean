@@ -721,6 +721,7 @@ export function ChatWindow() {
           }}
           onOpenThread={(id) => openThreadRef.current(id)}
           botHeldOf={botHeldOf}
+          onRelinked={refreshSynced}
           onAdoptFailed={restoreId?.startsWith(ADOPT_PREFIX) ? () => { if (mountId === shownRef.current) adoptFailed(restoreId.slice(ADOPT_PREFIX.length)); } : undefined}
           sessions={sessions}
           hidden={mountId !== shown || syncedListing !== undefined}

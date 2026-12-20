@@ -3,7 +3,7 @@ import {
   projectsFile, dbFile, loadProjects, pickerSkills, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
-  parentDeskAck, parentSavedSink, parentBoundClient, parentBoundReady, parseBoundLive, parseBoundLiveEvent, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, type DeskAckResult,
+  parentDeskAck, parentSavedSink, parentBoundClient, parentBoundReady, parseBoundLive, parseBoundLiveEvent, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, parseReleaseLive, parentReleaseAck, type DeskAckResult,
   type BotEffects, type NotifyOptions, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
   LiveSessionRegistry, findDelegateRun, recordDelegateSession, availableModels, MAX_INSTRUCTION_CHARS,
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
@@ -844,6 +844,15 @@ process.on("message", (raw) => {
     };
     bot.onDeskContinue(cont, openThread, (r) => parentDeskAck(cont.requestId, r))
       .catch((err: unknown) => console.error("desk continue error:", err));
+    return;
+  }
+  // Hand-over (#1589): the host takes an adopted thread's session this bot holds.
+  const release = parseReleaseLive(raw);
+  if (release) {
+    bot.onReleaseLive(release).then((r) => parentReleaseAck(release.requestId, r), (err: unknown) => {
+      console.error("release error:", err);
+      parentReleaseAck(release.requestId, { refused: "no-record" });
+    });
     return;
   }
   const req = parseDeskTurn(raw) ?? parseDeskResume(raw);

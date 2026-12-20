@@ -43,6 +43,8 @@ declare global {
       /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
        * press that lands after that turn already ended is dropped. False = nothing was stopped. */
       liveInterrupt(sessionId: string, mountId: string, turns: number): Promise<boolean>;
+      /** #1589: a message (or `stop`) to the session the Discord bot holds in this chat's adopted thread. */
+      liveBotSteer(text: string, mountId: string): Promise<{ ok: true } | { error: string }>;
       /** Continue live from a finished delegate card: only the receipt's session id goes over. */
       liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
       /** A linked chat's mount takes back its detached agent sessions (#1582). */
