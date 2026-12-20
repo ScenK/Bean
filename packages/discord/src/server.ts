@@ -3,7 +3,7 @@ import {
   projectsFile, dbFile, loadProjects, pickerSkills, detectClis, type CliName, runDelegate, killAllDelegates, drainOutbox,
   recoverOutbox, outboxErrorLine, OUTBOX_MAX_ATTEMPTS, type OutboxMessage, enqueueOutbox, outboxDir, buildTeamsBot, exitWhenOrphaned,
   ConversationStore, type ConversationPlace, appendDelivery, ProposalStore, RunRegistry, parentActivitySink,
-  parentDeskAck, parentSavedSink, parseDeskTurn, parseDeskResume, parseDeskContinue, type DeskAckResult,
+  parentDeskAck, parentSavedSink, parentBoundClient, parentBoundReady, parseBoundLive, parseBoundLiveEvent, parseDeskTurn, parseDeskResume, parseDeskContinue, parseDeskContinueLink, parseReleaseLive, parentReleaseAck, type DeskAckResult,
   type BotEffects, type NotifyOptions, watchCliModels, clisFile, LiveSessionProposalStore, type PendingLiveSession, isLiveCli,
   LiveSessionRegistry, findDelegateRun, recordDelegateSession, availableModels, MAX_INSTRUCTION_CHARS,
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
@@ -11,7 +11,7 @@ import {
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
   parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutPause, processParentPort,
   sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
-  CHIME_EMOJI, outboxBeanMessage,
+  CHIME_EMOJI, outboxBeanMessage, bindingFor, parentMirrorStatus, parentBindingEnded,
 } from "@bean/core";
 import {
   ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, PermissionFlagsBits, ThreadAutoArchiveDuration,
@@ -25,8 +25,9 @@ import { NOTIFY_CHUNK_LIMIT, notifySend, sameChannelReplyTo } from "./notify.js"
 import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
 import { discordDestinations } from "./destinations.js";
-import { DEFAULT_ALLOWED_MENTIONS, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
+import { DEFAULT_ALLOWED_MENTIONS, linkableThread, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
 import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js";
+import { boundGiveUp, deliverOutboxChannel } from "./outbox-channel.js";
 import { resolveRepliedTo, taggedUserIds, type RefMessage } from "./replied-to.js";
 import { discordConfigFile, loadDiscordConfig } from "./discord-config.js";
 import { answerSlash, slashCommands, slashMessage } from "./slash.js";
@@ -53,7 +54,8 @@ const runs = new RunRegistry(runDelegate, { dir, botKind: "discord", onActivity:
 // Hoisted out of the bot deps so the outbox loop's compaction can reuse the same client.
 const converseChat = makeOpenAIConverse(beanConfig.openaiApiKey);
 // onChange tells the desktop app a history changed (a conversation id only, never text).
-const conversations = new ConversationStore(dbFile(dir), { onChange: parentSavedSink });
+// This server's own rows are tagged "discord" (a bound thread's pull reads them as Discord's).
+const conversations = new ConversationStore(dbFile(dir), { onChange: parentSavedSink, defaultSurface: "discord" });
 const liveSessions = new LiveSessionRegistry(undefined, { dir, onActivity: parentActivitySink, surface: "discord", proseOnly: true });
 // Hoisted (not inline in deps) so the /live-session card's project/model dropdowns and the
 // edit-prompt modal can read and mutate the pending proposal before Start claims it.
@@ -91,10 +93,14 @@ const bot = buildTeamsBot({
   proposals,
   conversations,
   liveSessions,
+  // A linked thread's host-held session (#1585): steered and stopped over the app's IPC slot.
+  hostBound: parentBoundClient(),
   liveSessionProposals,
   // Always on for Discord (no `liveSessions` opt-in) when a live-capable CLI (claude, codex, opencode or agy)
   // is both detected and not in config's disabledClis list.
   liveSessionsEnabled: () => clis().some(isLiveCli),
+  // A `/new` in a desk-bound thread (#1580): the app pings that desk chat.
+  onBindingEnded: parentBindingEnded,
   findDelegateRun: (sessionId, surface) => findDelegateRun(dbFile(dir), sessionId, undefined, surface),
   recordDelegateRun: (row) => recordDelegateSession(dbFile(dir), row),
   scratchPath,
@@ -792,6 +798,40 @@ client.on("error", (err) => console.error("client error:", err));
 // A desk-continue (Continue in Discord, #695) opens a thread under the picked channel — never the
 // channel itself — and core catalogs it and carries the desktop chat over.
 process.on("message", (raw) => {
+  // The host's thread agent for a linked thread (#1585): owner lines there steer it on the host.
+  const boundLive = parseBoundLive(raw);
+  if (boundLive) {
+    bot.onBoundLive(boundLive);
+    return;
+  }
+  // Its card and replies (#1586), rendered in the linked thread.
+  const boundEvent = parseBoundLiveEvent(raw);
+  if (boundEvent) {
+    bot.onBoundLiveEvent(boundEvent, async () => {
+      const channel = await client.channels.fetch(boundEvent.conversationId);
+      if (!channel?.isTextBased() || !("send" in channel)) throw new Error("channel not sendable");
+      return { fx: effectsFor(channel) };
+    });
+    return;
+  }
+  // Continue from a plain chat (#1579): open a thread (or verify the one an earlier try opened) and link it.
+  const link = parseDeskContinueLink(raw);
+  if (link) {
+    const thread = async (ownerId: string) => {
+      const existing = link.threadId ? await client.channels.fetch(link.threadId) : undefined;
+      const t = link.threadId
+        ? linkableThread(existing?.isThread() ? existing : null, client.user, link.channelId)
+        : await openContinueThread(await client.channels.fetch(link.channelId), client.user, link.title);
+      return {
+        threadId: t.id, mention: `<@${ownerId}>`, scopeId: scopeOf(t),
+        fx: { ...effectsFor(t), post: async (text: string) => { await t.send(ownerOnly(ownerId, text)); } },
+        quiet: quietPost((o) => t.send(o), chunkGroups),
+      };
+    };
+    bot.onDeskContinueLink(link, thread, (r) => parentDeskAck(link.requestId, r))
+      .catch((err: unknown) => console.error("desk link error:", err));
+    return;
+  }
   const cont = parseDeskContinue(raw);
   if (cont) {
     const openThread = async (ownerId: string) => {
@@ -804,6 +844,15 @@ process.on("message", (raw) => {
     };
     bot.onDeskContinue(cont, openThread, (r) => parentDeskAck(cont.requestId, r))
       .catch((err: unknown) => console.error("desk continue error:", err));
+    return;
+  }
+  // Hand-over (#1589): the host takes an adopted thread's session this bot holds.
+  const release = parseReleaseLive(raw);
+  if (release) {
+    bot.onReleaseLive(release).then((r) => parentReleaseAck(release.requestId, r), (err: unknown) => {
+      console.error("release error:", err);
+      parentReleaseAck(release.requestId, { refused: "no-record" });
+    });
     return;
   }
   const req = parseDeskTurn(raw) ?? parseDeskResume(raw);
@@ -836,6 +885,8 @@ process.on("SIGTERM", () => {
 
 client.once("clientReady", async () => {
   console.log(`@bean/discord logged in as ${client.user?.tag} (clis: ${clis().join(", ") || "none"})`);
+  // Routing linked threads now: the host answers with every thread agent it holds (#1585).
+  parentBoundReady();
   for (const guild of client.guilds.cache.values()) syncGuild(guild);
   // Every core keyword command, from the shared catalog; live-session too (core answers
   // "disabled" when no live-capable CLI is around).
@@ -863,10 +914,11 @@ client.once("clientReady", async () => {
 // done it joins the main conversation instead (#998), so a member's digest never does.
 // `mainTurnKey` = a Home post's copy (#1067): its main-log row is the post's own (`post:<id>`).
 // `postKind` "pulse" / "reminder" = Bean's own check-in (#1157) / fired reminder (#1344): logged as
-// Bean's turn, as the Home drain logs it.
+// Bean's turn, as the Home drain logs it. A thread bound to a desktop chat has one compactor (boundMainLog).
 const appendDelivered = (conversationId: string, body: string, ownerDm?: string, mainTurnKey?: string, postKind?: OutboxMessage["kind"]): void =>
   appendDelivery(conversations, conversationId, body, { chat: converseChat, model: beanConfig.model },
-    ownerDm !== undefined && shared.mainLog ? { mainLog: shared.mainLog, deliveryId: ownerDm } : undefined, mainTurnKey, postKind);
+    ownerDm !== undefined && shared.mainLog ? { mainLog: shared.mainLog, deliveryId: ownerDm } : undefined, mainTurnKey, postKind,
+    bindingFor(dbFile(dir), "discord", conversationId) !== undefined);
 
 // A failed sprout delivered (#1136): Bean's diagnosis turn, replying under the notice. In the
 // background — the drain never waits on a model turn — and after the notice is in history.
@@ -888,6 +940,8 @@ const OUTBOX_POLL_MS = 5_000;
 // notice would use, and the notice is itself an owner DM, so its own failure can't loop.
 const onOutboxGiveUp = async (msg: OutboxMessage, err: unknown): Promise<void> => {
   console.error(`outbox: discord send gave up after ${OUTBOX_MAX_ATTEMPTS} attempts:`, outboxErrorLine(err));
+  // A bound desk mirror (#1578) is reported to the host (the desk shows it), not the owner's DM.
+  if (boundGiveUp(msg, parentMirrorStatus)) return;
   if (!msg.channel && !msg.userId) return;
   const target = msg.channel ? `<#${msg.channel}>` : `<@${msg.userId}>`;
   const reason = err instanceof Error ? err.message : String(err);
@@ -926,11 +980,21 @@ setInterval(() => {
       if (toOwner && dmChannelId) diagnose(msg, dmChannelId, messageId);
       return;
     }
-    const channel = await client.channels.fetch(msg.channel);
-    if (!channel?.isTextBased() || !("send" in channel)) throw new Error(`channel ${msg.channel} not sendable`);
-    const refused = sproutSinkRefusal(msg, discordConfig, channel.type);
-    if (refused) return refuse(refused);
-    const sent = await sendChunks(text, async (chunk): Promise<{ id: string }> => channel.send(chunk), chunkGroups, msg.sprout);
+    const out = await deliverOutboxChannel({ ...msg, channel: msg.channel }, text, {
+      fetchChannel: async (id) => {
+        const c = await client.channels.fetch(id);
+        if (!c?.isTextBased() || !("send" in c)) throw new Error(`channel ${id} not sendable`);
+        return c;
+      },
+      refusal: (type) => sproutSinkRefusal(msg, discordConfig, type),
+      groups: chunkGroups,
+      // A desk mirror (#1578) goes only to the thread its binding generation is still active on.
+      activeGeneration: (id) => bindingFor(dbFile(dir), "discord", id)?.generation,
+      report: parentMirrorStatus,
+    });
+    if ("stale" in out) return;
+    if ("refused" in out) return refuse(out.refused);
+    const { channel, sent } = out;
     recordSent(dbFile(dir), sent, outboxBeanMessage(msg));
     destinations.seen(channel);
     // A named destination can be the owner's own DM channel: that one maps too (#998).

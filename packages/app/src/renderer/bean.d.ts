@@ -5,14 +5,14 @@ import type {
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
 import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
-import type { DeskContinueReply, DeskContinueRequest } from "@bean/host";
+import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
@@ -43,8 +43,14 @@ declare global {
       /** Stop the running turn, keep the session. `turns` = the `turn` events this chat has seen, so a
        * press that lands after that turn already ended is dropped. False = nothing was stopped. */
       liveInterrupt(sessionId: string, mountId: string, turns: number): Promise<boolean>;
+      /** #1589: a message (or `stop`) to the session the Discord bot holds in this chat's adopted thread. */
+      liveBotSteer(text: string, mountId: string): Promise<{ ok: true } | { error: string }>;
       /** Continue live from a finished delegate card: only the receipt's session id goes over. */
       liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
+      /** A linked chat's mount takes back its detached agent sessions (#1582). */
+      liveBoundAttach(mountId: string): Promise<LiveBoundSnapshot>;
+      /** Steer from Discord (#1583): which of a linked chat's sessions Discord steers. */
+      liveBoundSelect(sessionId: string, generation: string, mountId: string): Promise<{ threadAgent: ThreadAgent } | { error: string }>;
       onLiveEvent(cb: (e: LiveEvent) => void): void;
       /** A confirmed PlanCard (#1455): the host re-validates it (never in Home) and runs it. */
       planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;
@@ -239,6 +245,12 @@ declare global {
       chatThreadGet(id: string, mountId: string): Promise<PendingChatThread>;
       /** Home on the main log (#1000): the owner's DM rows past `cursor`; refused for any other chat. */
       chatMainSince(cursor: number, mountId: string): Promise<MainPull>;
+      /** A desk chat bound to a Discord thread (#1576): its thread rows past `cursor`, for `generation` only. */
+      chatBoundSince(cursor: number, generation: string, mountId: string): Promise<BoundPull>;
+      chatUnbind(generation: string, mountId: string): Promise<UnbindReply>;
+      /** Reconnect here (#1581): bind a chat an older plain Continue left read-only back to its thread. */
+      chatReconnect(conversationId: string, mountId: string): Promise<ReconnectReply>;
+      chatAdopt(conversationId: string, mountId: string): Promise<PendingChatThread>;
       /** Home's context for a task chat spun off `anchor` (#1328): Home only; an older remote core refuses it. */
       chatGatherContext(anchor: TaskAnchor, mountId: string): Promise<TaskContext>;
       /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */
@@ -270,6 +282,10 @@ declare global {
       /** Continue in Discord: opens a thread under a Discord channel and carries this chat (or its
        * agent session) over. The bot's ack, or why there was none. */
       deskContinue(req: DeskContinueRequest, mountId: string): Promise<DeskContinueReply>;
+      /** Continue in Discord from a plain chat (#1579): link it to a thread; it stays here. */
+      deskContinueLink(req: DeskContinueLinkRequest, mountId: string): Promise<DeskLinkReply>;
+      /** Retry link / Check again (#1579). */
+      deskContinueRelink(mountId: string): Promise<DeskLinkReply>;
       /** Tagged with the chat (mount) whose turn it captured. */
       onMemoryUpdated(cb: (saved: Array<{ id: string; text: string; category?: string }>, mountId: string) => void): void;
       getMemoryBatch(): Promise<MemoryBatch | undefined>;

@@ -114,6 +114,14 @@ CREATE TABLE IF NOT EXISTS chatops_turns (
 );
 CREATE INDEX IF NOT EXISTS chatops_turns_conv ON chatops_turns(conversation_id);
 
+-- turn_keys of rows compaction folded into a summary (ConversationStore.replaceOldest): a keyed
+-- delta re-sent after a lost ack must not append again. Dropped with the conversation by clear().
+CREATE TABLE IF NOT EXISTS chatops_compacted_keys (
+  conversation_id TEXT NOT NULL,
+  turn_key        TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, turn_key)
+);
+
 -- Chatops conversations the owner can continue from the desktop (chatops/catalog.ts): the owner's
 -- DMs and channels where the owner started a live session. owner_id is the platform id the bot saw
 -- (Teams: the 29: id, owner_alt_id its AAD alias). live_* = the last live session bound here.

@@ -18,6 +18,7 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // `discord` runs its Discord bot with one known channel, for Continue in Discord and the synced view (#1331);
 // `other` ({generation, working, idleS}) is another machine on the core (#1379): an attach that doesn't name
 // its generation gets `busy`, one that does takes the core over. Each attach frame goes to `<log>.attach`.
+// `adopt` lists an owner's live thread that opens as a desk chat (chatAdopt, #1588).
 // `dests` lists that channel in Settings without running the bot (#1537). `clis` = the core's enabled CLIs. A live start whose ask begins "orphan" (#1514) is started on the core but
 // never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
 // #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
@@ -167,6 +168,19 @@ process.stdin.on("data", (d) => {
       : m.op === "skillProposalsApprove" || m.op === "destinationsName" ? { ok: true }
       : m.op === "destinationsList" && (core().discord || core().dests) ? [{ surface: "discord", conversationId: "c1", kind: "channel", platformName: "general", label: "#general", lastSeen: "2026-12-01T00:00:00Z", usedBy: [] }]
       : m.op === "deskContinue" ? { ok: true, threadId: "th-1" }
+      // #1579: a plain chat links in place; its thread pull has nothing new.
+      : m.op === "deskContinueLink" ? { linked: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
+      // #1588: the adopted thread's history comes with its first pull.
+      : m.op === "chatAdopt" && core().adopt ? { id: "5a1d7c2e-3b4a-4e6f-8a1b-5c2d3e4f5a6c", title: "Fix CI", items: [], noteSlug: null,
+          binding: { surface: "discord", conversationId: "th-9", title: "Fix CI", generation: "g9", cursor: 0, delivery: { state: "ok" }, project: "/srv/app" },
+          adopted: { session: { agent: "claude", sessionId: "0f8c2b1e-1111-4222-8333-944455556666" } } }
+      : m.op === "chatBoundSince" && core().adopt && m.args[0] === 0 ? { rows: [dm(1, "discord", "user", "fix it from my phone")], cursor: 1, trimmed: false, generation: m.args[1], delivery: { state: "ok" } }
+      : m.op === "liveBoundAttach" ? { sessions: [] }
+      : m.op === "chatBoundSince" ? { rows: [], cursor: 0, trimmed: false, generation: m.args[1] }
+      // Once linked (a reconnect re-reads the bound chat), the thread answers with its binding.
+      : m.op === "chatThreadGet" && readFileSync(${JSON.stringify(log)} + ".calls", "utf8").includes('"op":"deskContinueLink"')
+        ? { id: m.args[0], title: "Week plan", items: [], noteSlug: null, binding: { surface: "discord", conversationId: "th-1", title: "Week plan", generation: "g1", cursor: 0, delivery: { state: "ok" } } }
+      : m.op === "syncedChatList" && core().adopt ? [{ surface: "discord", conversationId: "th-9", kind: "thread", title: "Fix CI", updatedAt: "2026-12-01T00:00:00Z", live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true }]
       : m.op === "syncedChatList" ? [{ surface: "discord", conversationId: "th-1", kind: "thread", title: "Week plan", updatedAt: "2026-12-01T00:00:00Z", live: false, resumable: false, archived: false }]
       : m.op === "syncedChatGet" ? [{ role: "bean", text: "Picked up from the desktop." }]
       : m.op === "syncedChatSend" ? { ok: true }
@@ -318,6 +332,12 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     const card = chat.locator(".bean-continue-card");
     await expect(card.getByLabel("Channel")).toHaveValue("c1");
     await card.getByRole("button", { name: "Continue in Discord" }).click();
+    // #1579: a plain chat links and stays: the chip, the success row, a writable composer; Open in Discord shows the thread.
+    const shown = chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)");
+    await expect(shown.locator(".bean-chat-linked-chip")).toHaveText("⇄ #Week plan");
+    await expect(shown.locator(".bean-chat-link-row")).toContainText("Linked to Discord · #Week plan");
+    await expect(shown.locator(".bean-input--composer")).toBeEditable();
+    await shown.locator(".bean-chat-link-row").getByRole("button", { name: "Open in Discord" }).click();
     const synced = chat.locator(".bean-chat--synced");
     await expect(synced.locator(".bean-bubble--bean")).toContainText("Picked up from the desktop.");
     await synced.locator(".bean-input--composer").fill("from the desk");
@@ -328,7 +348,8 @@ test("remote core: chat over ssh, reconnect bar, takeover banner, busy core", as
     await expect.poll(async () => (await ops()).filter((c) => c.op === "syncedChatGet").length).toBeGreaterThan(1);
     const send = (await ops()).find((c) => c.op === "syncedChatSend");
     expect(send?.args.slice(0, 3)).toEqual(["discord", "th-1", "from the desk"]);
-    expect((await ops()).find((c) => c.op === "deskContinue")?.args[0]).toMatchObject({ channelId: "c1" });
+    expect((await ops()).find((c) => c.op === "deskContinueLink")?.args[0]).toMatchObject({ channelId: "c1", turns: expect.any(Array) });
+    expect((await ops()).some((c) => c.op === "deskContinue")).toBe(false);
     // The core drops: the synced composer is read-only until it's back (#1379), like the chat's.
     const syncedComposer = synced.locator(".bean-input--composer");
     await syncedComposer.fill("drop");
@@ -609,6 +630,43 @@ test("remote core: Home shows the owner's DM exchanges", async () => {
     await expect(shown.getByText("noted from the bus")).toHaveCount(1);
     const calls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
     expect(calls.filter((c) => c.op === "chatMainSince").map((c) => c.args[0]).slice(0, 2)).toEqual([0, 3]);
+  } finally {
+    await app.close().catch(() => {});
+    await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));
+  }
+});
+
+// #1588: over a remote shell, an owner's live Discord thread opens as a desk chat linked to it (chatAdopt over the wire).
+test("remote core: an owner's live Discord thread opens as a linked desk chat", async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), "bean-e2e-home-"));
+  const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
+  const bin = await mkdtemp(join(tmpdir(), "bean-e2e-bin-"));
+  const log = join(bin, "ssh.log");
+  await writeFile(join(bin, "ssh"), fakeSsh(log));
+  await chmod(join(bin, "ssh"), 0o755);
+  await writeFile(join(userDataDir, "cores.json"), JSON.stringify({ selected: "r1", cores: [{ id: "r1", host: "me@box" }] }));
+  await writeFile(`${log}.core`, JSON.stringify({ adopt: true, discord: true }));
+  const app = await launchBean({ HOME: homeDir, PATH: `${bin}:${process.env.PATH ?? ""}` }, userDataDir);
+  try {
+    const avatar = await app.firstWindow();
+    await whenAttached(avatar);
+    const [chat] = await Promise.all([
+      app.waitForEvent("window"),
+      avatar.evaluate(() => (window as unknown as Bean).bean.openComponent("chat")),
+    ]);
+    await chat.waitForLoadState("domcontentloaded");
+    // A bare open lands on Home first (.memory/convention-e2e-tiers.md, #1043): pick the row after that.
+    await expect(chat.locator(".bean-chat-sidebar-home")).toHaveClass(/bean-chat-sidebar-home--active/);
+    const row = chat.locator(".bean-chat-sidebar-row", { hasText: "Fix CI" });
+    await expect(row.locator(".bean-chat-sidebar-link")).toBeVisible();
+    await row.locator(".bean-chat-sidebar-open").click();
+    const shown = chat.locator(".bean-chat:not([hidden]):not(.bean-chat--synced)");
+    await expect(shown).toContainText("fix it from my phone");
+    await expect(shown).toContainText("Claude Code session from #Fix CI");
+    await expect(chat.locator(".bean-chat--synced")).toHaveCount(0);
+    const calls = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] });
+    expect(calls.find((c) => c.op === "chatAdopt")?.args[0]).toBe("th-9");
+    expect(calls.some((c) => c.op === "syncedChatGet")).toBe(false);
   } finally {
     await app.close().catch(() => {});
     await Promise.allSettled([homeDir, userDataDir, bin].map((d) => rm(d, { recursive: true, force: true })));

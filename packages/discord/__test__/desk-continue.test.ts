@@ -1,6 +1,6 @@
 import { ChannelType, MessagePayload, PermissionFlagsBits, ThreadAutoArchiveDuration, type MessageCreateOptions } from "discord.js";
 import { expect, test } from "vitest";
-import { DEFAULT_ALLOWED_MENTIONS, openContinueThread, ownerOnly, quietPost } from "../src/desk-continue.js";
+import { DEFAULT_ALLOWED_MENTIONS, linkableThread, openContinueThread, ownerOnly, quietPost } from "../src/desk-continue.js";
 
 const me = { id: "bot" };
 const home = (type: ChannelType, perms: bigint[]) => {
@@ -60,4 +60,20 @@ test("the continue excerpt is sent with no mention parsed and no buzz (#1189)", 
   await quietPost(async (o) => { sent.push(o); return { id: "m1" }; }, { record: () => {} })("> 🖥 **Scen**\n> ping <@u2>");
   expect(sent).toEqual([expect.objectContaining({ content: "> 🖥 **Scen**\n> ping <@u2>", allowedMentions: { parse: [] } })]);
   expect(sent[0]).toHaveProperty("flags");
+});
+
+// #1579: a relink verifies the thread an earlier try opened — never opens one.
+test("linkableThread: a thread under the named channel where Bean may post, nothing else", () => {
+  const thread = (over: object = {}) => ({
+    isThread: () => true, parentId: "c1",
+    permissionsFor: (u: { id: string }) => (u === me ? { has: (want: bigint[]) => want.every((p) => p === PermissionFlagsBits.SendMessagesInThreads) } : null),
+    ...over,
+  });
+  const ok = thread();
+  expect(linkableThread(ok, me, "c1")).toBe(ok);
+  expect(() => linkableThread(null, me, "c1")).toThrow();
+  expect(() => linkableThread(ok, null, "c1")).toThrow();
+  expect(() => linkableThread(ok, me, "other")).toThrow("not a linkable thread");
+  expect(() => linkableThread(thread({ isThread: () => false }), me, "c1")).toThrow("not a linkable thread");
+  expect(() => linkableThread(thread({ permissionsFor: () => ({ has: () => false }) }), me, "c1")).toThrow("missing thread permissions");
 });

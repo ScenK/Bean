@@ -181,8 +181,10 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
       // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).
-      const { exiting: _e, retry: _r, deliveryRetry: _d, ...rest } = it;
-      return { ...rest, text: cap(it.text) };
+      const { exiting: _e, retry: _r, deliveryRetry: _d, link, ...rest } = it;
+      // Only a linked row's Open survives a reload; Retry link / Check again ask a host that has forgotten.
+      const open = link?.action === "open" && typeof link.conversationId === "string" ? { link: { action: "open" as const, conversationId: link.conversationId.slice(0, 200) } } : {};
+      return { ...rest, text: cap(it.text), ...open };
     }
     case "memory":
       return { ...it, state: it.state === "undone" ? "undone" : "kept" };
@@ -216,7 +218,10 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
           kind: "dm", id: it.id, seq: it.seq, via: it.via, role: it.role, text: cap(it.text),
           ...(it.agent === "claude" || it.agent === "codex" || it.agent === "opencode" || it.agent === "agy" ? { agent: it.agent } : {}),
           ...dmQuote(it.role, it.quote),
-          ...(it.role === "bean" ? validReactionFields(undefined, it.reactions) : {}),
+          ...(typeof it.gen === "string" && it.gen ? { gen: it.gen } : {}),
+          ...(it.role === "user" && typeof it.name === "string" && it.name ? { name: cap(it.name) } : {}),
+          ...(typeof it.turnKey === "string" && it.turnKey ? { turnKey: it.turnKey } : {}),
+          ...(it.role === "bean" && typeof it.gen !== "string" ? validReactionFields(undefined, it.reactions) : {}),
         }
         : undefined;
   }
@@ -488,8 +493,8 @@ export function newPostItems(items: readonly ChatItem[], posts: ReadonlyArray<Po
 /** A pull of the owner's DM exchanges (#1000), as the core hands it to Home (host `MainPull`). */
 export interface MainPullView {
   rows: ReadonlyArray<{
-    seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli };
-    quote?: { from: "bean" | "user"; text: string };
+    seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli; name?: string };
+    quote?: { from: "bean" | "user"; text: string }; turnKey?: string;
   }>;
   trimmed: boolean;
   cutover?: string;
@@ -497,18 +502,57 @@ export interface MainPullView {
 
 /** Home's items with a pull applied: the cutover line once (by its text), each DM row once (by its log
  * seq) at the end in log order, and the trim notice on top when compaction overtook the cursor. The
- * same array when nothing changes. */
-export function applyMainPull(items: ChatItem[], pull: MainPullView): ChatItem[] {
-  const held = new Set(items.flatMap((it) => (it.kind === "dm" ? [it.seq] : [])));
+ * same array when nothing changes. `gen` (#1577): a bound chat's dedupe generation — rows dedupe by it
+ * + seq (a `live:` row by its key too), and carry it. */
+export function applyMainPull(items: ChatItem[], pull: MainPullView, gen?: string): ChatItem[] {
+  const held = new Set(items.flatMap((it) => (it.kind === "dm" && it.gen === gen ? [it.seq] : [])));
+  // A `live:` row the desk already shows (its own reply or end row, #1583) is never added again.
+  const keys = new Set(items.flatMap((it) => ((it.kind === "dm" || it.kind === "reply" || it.kind === "status") && it.turnKey ? [it.turnKey] : [])));
   const add: ChatItem[] = [];
   if (pull.cutover && !items.some((it) => it.kind === "status" && it.text === pull.cutover)) {
     add.push({ kind: "status", id: newId(), tone: "info", text: pull.cutover });
   }
-  for (const { seq, via, row, quote } of pull.rows) {
-    if (held.has(seq)) continue;
-    add.push({ kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}), ...dmQuote(row.role, quote) });
+  for (const { seq, via, row, quote, turnKey } of pull.rows) {
+    if (held.has(seq) || (turnKey && keys.has(turnKey))) continue;
+    held.add(seq);
+    if (turnKey) keys.add(turnKey);
+    add.push({
+      kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}), ...dmQuote(row.role, quote),
+      ...(gen ? { gen } : {}), ...(row.role === "user" && row.name ? { name: cap(row.name) } : {}), ...(turnKey ? { turnKey } : {}),
+    });
   }
   const notice = pull.trimmed && !items.some(isTrimNotice);
   if (add.length === 0 && !notice) return items;
   return [...(notice ? [{ kind: "status", id: "trim-notice", tone: "info", text: TRIM_NOTICE } satisfies ChatItem] : []), ...items, ...add];
+}
+
+export const AWAY_PREFIX = "While you were away · ";
+/** A reopened linked chat (#1583): the rows its first pulls brought (`next` past `prev`) under one
+ * "While you were away · N" row (`id`), added ahead of them or recounted as later pages land. */
+export function awayBatch(prev: ChatItem[], next: ChatItem[], id: string): ChatItem[] {
+  const had = new Set(prev.map((it) => it.id));
+  const fresh = next.filter((it) => it.kind === "dm" && !had.has(it.id));
+  if (fresh.length === 0) return next;
+  const row = next.find((it) => it.id === id);
+  const n = fresh.length + (row?.kind === "status" ? Number(row.text.slice(AWAY_PREFIX.length)) || 0 : 0);
+  const text = `${AWAY_PREFIX}${n}`;
+  if (row) return next.map((it) => (it.id === id && it.kind === "status" ? { ...it, text } : it));
+  const at = next.indexOf(fresh[0]!);
+  return [...next.slice(0, at), { kind: "status", id, tone: "info", text } satisfies ChatItem, ...next.slice(at)];
+}
+
+/** An ended link as the desk keeps it (#1580): what the thread leaves — host `BindingEnd`. */
+export interface BindingEndView { summary: string; reason: "reset" | "unlinked"; title: string }
+
+/** What an ended link leaves a desk chat (#1580): the thread's context as a `summary` item (the model
+ * history is the latest one plus what follows it), then the row saying why it ended. */
+export function bindingEndedItems(e: BindingEndView, fallbackTitle: string): ChatItem[] {
+  const title = e.title || fallbackTitle;
+  return [
+    ...(e.summary.trim() ? [{ kind: "summary", id: newId(), text: e.summary } satisfies ChatItem] : []),
+    {
+      kind: "status", id: newId(), tone: "info",
+      text: e.reason === "reset" ? `#${title} was reset with /new in Discord — this chat is no longer linked.` : `Unlinked from #${title}`,
+    } satisfies ChatItem,
+  ];
 }

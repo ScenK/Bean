@@ -154,14 +154,18 @@ const SUMMARY_PREFIX = formatSummaryBlock("");
  * in the log (compare-and-swap: a turn another writer added meanwhile is never lost — the swap is
  * just skipped and this request still bounded). The log's own summary row leads it: it rides as
  * the previous summary (folded whole, never clipped like a turn) and goes with the turns it is
- * replaced along with. Not maybeCompact: that one clips the summary row to a turn's share. */
-export async function boundMainLog(log: ConversationStore, deps: ConverseDeps, signal?: AbortSignal): Promise<ChatTurn[]> {
-  const rows = log.oldest(MAIN_CONVERSATION_ID, log.turnCount(MAIN_CONVERSATION_ID));
+ * replaced along with. Not maybeCompact: that one clips the summary row to a turn's share.
+ * `conversationId`: a bound Discord thread's log (conversation-bindings.ts) is bounded the same way —
+ * one compactor per log, never maybeCompact as well. */
+export async function boundMainLog(
+  log: ConversationStore, deps: ConverseDeps, signal?: AbortSignal, conversationId: string = MAIN_CONVERSATION_ID,
+): Promise<ChatTurn[]> {
+  const rows = log.oldest(conversationId, log.turnCount(conversationId));
   const head = rows[0]?.role === "user" && rows[0].content.startsWith(SUMMARY_PREFIX) ? rows[0] : undefined;
   const turns = (head ? rows.slice(1) : rows).map(({ role, content }) => ({ role, content }));
   const bounded = await compactHistory(turns, head?.content.slice(SUMMARY_PREFIX.length), deps, signal);
   if (bounded.summary) {
-    log.replaceOldest(MAIN_CONVERSATION_ID, rows.slice(0, bounded.summary.covers + (head ? 1 : 0)), { role: "user", content: formatSummaryBlock(bounded.summary.text) });
+    log.replaceOldest(conversationId, rows.slice(0, bounded.summary.covers + (head ? 1 : 0)), { role: "user", content: formatSummaryBlock(bounded.summary.text) });
   }
   return bounded.history;
 }
@@ -169,12 +173,14 @@ export async function boundMainLog(log: ConversationStore, deps: ConverseDeps, s
 /** A delivered outbox message's history append, for both bot servers (#998). `ownerDm` set = the
  * delivery provably went to the owner's own 1:1 DM: once the cutover holds, it joins the main log
  * instead, keyed by the delivery id so a fan-out to several of the owner's DMs (Teams) appends once.
- * Anything else goes to the conversation's own history, bounded by maybeCompact. */
+ * Anything else goes to the conversation's own history, bounded by maybeCompact — or, `bound` (the
+ * conversation has an active desktop binding), by boundMainLog. */
 export function appendDelivery(
   conversations: ConversationStore, conversationId: string, body: string, deps: ConverseDeps,
   ownerDm?: { mainLog: { surface: TurnSurface; cutover: () => boolean }; deliveryId: string },
   mainTurnKey?: string,
   postKind?: OutboxMessage["kind"],
+  bound = false,
 ): void {
   // A Home post's copy (OutboxMessage.mainTurnKey, #1067) is the post's own turn, written as the
   // Home drain writes it (surface desktop, its `post:` key; user role — Bean's own check-in, #1157,
@@ -187,5 +193,6 @@ export function appendDelivery(
     return;
   }
   conversations.append(conversationId, turn);
-  void maybeCompact(conversationId, conversations, deps);
+  if (bound) void boundMainLog(conversations, deps, undefined, conversationId).catch(() => {});
+  else void maybeCompact(conversationId, conversations, deps);
 }
