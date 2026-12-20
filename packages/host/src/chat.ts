@@ -572,8 +572,9 @@ export type PendingChatThread = {
 export interface BindingEnd { summary: string; reason: "reset" | "unlinked"; title: string }
 /** Unlink's answer (#1580): the materialized context, or why it wasn't unlinked (a stale generation). */
 export type UnbindReply = BindingEnd | { failed: string };
-/** Reconnect here's answer (#1581): the new binding, or why not. */
-export type ReconnectReply = { linked: BoundView } | { failed: string };
+/** Reconnect here's answer (#1581): the new binding, or why not. `session` (#1589): an agent-mode Continue's
+ * thread's catalogued session — the desk's Continue live resumes it (handed over first while the bot runs it). */
+export type ReconnectReply = { linked: BoundView; session?: { agent: LiveCli; sessionId: string } } | { failed: string };
 
 /** A sprout run a desktop chat started (#921), as its card learns it: `status` absent = still
  * running; `text` = the finish line + the run's brief, fenced as data (dispatchContext) — the
@@ -985,7 +986,9 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       if (!b) return refused;
       pin(key, row.id);
       const view = boundOf(row.id);
-      return view ? { linked: boundView(view) } : refused;
+      if (!view) return refused;
+      const cat = new ConversationCatalog(deps.dbFile, "discord").get(conversationId);
+      return { linked: boundView(view), ...(cat?.liveCli && cat.liveSessionId ? { session: { agent: cat.liveCli, sessionId: cat.liveSessionId } } : {}) };
     },
     /** Open here (#1588): an owner's Discord live thread as a desk chat, on this fresh chat (mount) — a new
      * desktop chat bound to it (core adoptBinding re-checks the catalog row under the configured owner), or the

@@ -734,7 +734,9 @@ test("continue in Discord: a plain continued chat reconnects; an agent one too (
     await expect(shown.locator(".bean-input--composer")).toBeEditable();
     await expect(shown.locator(".bean-chat-linked-chip")).toContainText("#Agent work · Discord offline");
     await expect(shown.locator(".bean-bubble--bean", { hasText: "The agent carried on here." })).toHaveCount(1);
+    // Not bot-held (no bot runs here): the thread's catalogued session arrives as a row to Continue live.
     await expect(shown.locator(".bean-agent-banner--bot")).toHaveCount(0);
+    await expect(shown).toContainText("Claude Code session from #Agent work");
   } finally {
     await Promise.allSettled([app.close(), home.cleanup()]);
   }

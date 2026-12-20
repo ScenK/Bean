@@ -2881,8 +2881,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // platform post, never a history turn.
         const fromName = deps.roles.ownerName;
         let target: { fx: BotEffects; scopeId?: string };
+        // A pinned steer re-checks its binding after each await: an unlink meanwhile posts and sends nothing.
+        const stale = (): boolean => pinned && linkedTo(conv)?.generation !== req.generation;
         try {
           target = await effects();
+          if (stale()) return ack({ refused: "stale-generation" });
           await target.fx.post(quoteBlock({ emoji: "🖥", label: `${fromName} · from the desk` }, text));
         } catch (err) {
           console.warn("bean: desk echo failed:", err instanceof Error ? err.name : "error");
@@ -2894,6 +2897,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           ...(direct ? {} : { scopeId: target.scopeId }),
           channelName: direct ? "DM" : row.title,
         };
+        if (stale()) return ack({ refused: "stale-generation" });
         // `stop` (typed, or the desk's End) ends the session as the platform command does, never
         // reaching the agent as text. In a conversation that has had a session it is never a Bean
         // turn either — the session may have ended while the echo was in flight. Saved as a line so

@@ -369,6 +369,7 @@ describe("ChatWindow synced chats", () => {
       bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: true, boundDesktopId: DESK }]);
       bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null, linkedTo: "Fix CI" }]);
       bean.liveBotSteer = vi.fn(async () => ({ ok: true as const }));
+      bean.listSkills!.mockResolvedValue([{ name: "review", description: "r", body: "# review\nSECRET local steps.", target: "chat" }]);
       bean.liveResume = vi.fn(async () => ({ error: "It's mid-task in Discord — Continue live here once it's idle." }));
       await mount();
       await openRow("Fix CI");
@@ -384,6 +385,13 @@ describe("ChatWindow synced chats", () => {
       await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
       await flush();
       expect(bean.liveBotSteer).toHaveBeenCalledWith("also fix the lint", mountId);
+      // A skill's body (or a note, or a quote) would be echoed in the thread: refused, never sent.
+      ta.value = "@claude /review it";
+      await act(async () => { ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      await flush();
+      expect(bean.liveBotSteer).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(bean.liveBotSteer!.mock.calls)).not.toContain("SECRET");
+      expect(shownChat().textContent).toContain("only plain messages reach it there");
       const button = (label: string): HTMLButtonElement => [...banner().querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement;
       await act(async () => { button("Stop").click(); });
       await flush();

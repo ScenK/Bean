@@ -824,7 +824,7 @@ describe("Reconnect here (#1581)", () => {
     expect(getBinding(other.dbFile, DESK)).toBeUndefined();
     const live = legacy({ live: true });
     expect(live.threads.get("a", DESK)).toMatchObject({ reconnectable: true });
-    expect(live.threads.reconnect("a", CONV)).toMatchObject({ linked: expect.any(Object) });
+    expect(live.threads.reconnect("a", CONV)).toMatchObject({ linked: expect.any(Object), session: { agent: "claude", sessionId: "s1" } });
     const mine = legacy();
     mine.threads.get("a", DESK);
     new ConversationCatalog(mine.dbFile, "discord").upsert({ conversationId: "discord:else", place: { kind: "thread", title: "Else" }, ownerId: "u1" });

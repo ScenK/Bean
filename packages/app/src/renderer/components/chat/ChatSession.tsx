@@ -491,15 +491,23 @@ export interface ChatSessionProps {
   /** #1588: for this chat's thread, the CLI of a session the Discord bot still runs in its linked thread —
    * the agent pill is read-only meanwhile. */
   botHeldOf?: (threadId: string | undefined) => LiveCli | undefined;
+  /** #1589: Reconnect here linked this chat — the synced listing (which drives the bot-held pill) re-reads. */
+  onRelinked?: () => void;
   /** An `adoptTarget` restore the core refused: the shell shows the thread's read-only view instead. */
   onAdoptFailed?: () => void;
 }
 
 /** One chat inside the chat window. A switch evicts it — final save, close-time memory, release —
  * and the shell mounts the next one with a new mount id; the window itself stays. */
+/** A linked thread's catalogued session as a Continue live row (#1588 adopt, #1589 reconnect). */
+const threadSessionRow = (s: { agent: LiveCli; sessionId: string }, title: string): ChatItem => ({
+  kind: "status", id: newId(), tone: "info", text: `${AGENT_NAMES[s.agent]} session from #${title}`,
+  receipt: { sessionId: s.sessionId, agent: s.agent, label: `${s.agent} · ${s.sessionId.slice(0, 4)}…` },
+});
+
 export function ChatSession({
   mountId, restoreId, startIncognito, prompt, sessions, hidden, homePending = false, clis, runModels, prefillUrl, setThreads, onActive, onBusy, onWorking, onLive, onAwaiting, onTerminal, onUnread, onSwitch, onEvicted, draftSlot, onDraftSlot, takeLateReceipts, discordBot, outdatedCore, onOpenSynced,
-  spinOff, onSpinOff, onFirstSave, onOpenThread, botHeldOf, onAdoptFailed,
+  spinOff, onSpinOff, onFirstSave, onOpenThread, botHeldOf, onAdoptFailed, onRelinked,
 }: ChatSessionProps) {
   const threadRef = useRef<{ id: string; title: string } | undefined>(undefined);
   const botHeld = botHeldOf?.(threadRef.current?.id);
@@ -1175,9 +1183,7 @@ export function ChatSession({
       // terminal's cwd. Adopted just now: its last session too, to Continue live.
       if (t.binding?.project) { threadProjectRef.current = t.binding.project; if (!stamp) establishProject(t.binding.project); }
       if (t.adopted?.session) {
-        const { agent, sessionId } = t.adopted.session;
-        saved = [...saved, { kind: "status", id: newId(), tone: "info", text: `${AGENT_NAMES[agent]} session from #${t.title}`,
-          receipt: { sessionId, agent, label: `${agent} · ${sessionId.slice(0, 4)}…` } }];
+        saved = [...saved, threadSessionRow(t.adopted.session, t.title)];
         flushRef.current = true; // new, not part of the restored baseline: the next save keeps it
       }
       // A changed owner (#1581): the chip stays, read-only, until Unlink.
@@ -2158,7 +2164,9 @@ export function ChatSession({
     const held = botHeldRef.current;
     if (held) {
       if (agent !== held || fanRow) { refuse(`${botHeldText(held)} — Continue live here first to bring other agents into this chat.`, "info"); return; }
-      void window.bean.liveBotSteer(agentText(agent, text, quote), mountId).then(
+      // Discord echoes it in the thread: only the owner's own typed words go — never a skill body, a note or a quote.
+      if (display !== undefined || quote || text !== typed) { refuse(`${botHeldText(held)} — only plain messages reach it there. Continue live here to send that.`, "info"); return; }
+      void window.bean.liveBotSteer(typed, mountId).then(
         (r) => ("error" in r ? refuse(r.error, "error") : pullMain()),
         () => refuse("Couldn't reach the Discord bot — nothing was sent.", "error"),
       );
@@ -3644,10 +3652,15 @@ export function ChatSession({
     if (goneRef.current) return;
     if ("failed" in res) { setReconnectable(false); addStatus(res.failed, "error"); return; }
     setReconnectable(false);
-    const drop = (xs: ChatItem[]): ChatItem[] => xs.filter((it) => it.kind !== "continued");
+    // An agent-mode Continue's thread (#1589): its catalogued session gets a Continue live row (unless the chat has one).
+    const session = res.session;
+    const add = session && !itemsRef.current.some((it) => (it.kind === "status" || it.kind === "delegate") && it.receipt?.sessionId === session.sessionId)
+      ? [threadSessionRow(session, pointer.title)] : [];
+    const drop = (xs: ChatItem[]): ChatItem[] => [...xs.filter((it) => it.kind !== "continued"), ...add];
     itemsRef.current = drop(itemsRef.current);
     setItems(drop);
     applyLink(res, pointer.title, itemsRef.current);
+    onRelinked?.(); // the sidebar's listing learns the binding now: a bot-held session shows at once
   };
   const linkAgain = async (rowId: string): Promise<void> => {
     if (continuingRef.current) return;

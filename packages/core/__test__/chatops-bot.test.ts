@@ -7368,7 +7368,7 @@ describe("bot-held session hand-over (#1589)", () => {
     return { ...made, bot, file, gen, order, sent, exit: () => exit?.(), turn: () => cbs!, release: () => bot.onReleaseLive({ conversationId: "th1", generation: gen }) };
   }
 
-  test("refused while a turn runs or a resume is pending, and under another generation; the session keeps running", async () => {
+  test("refused while a turn runs, and under another generation; the session keeps running", async () => {
     const h = held();
     expect(await h.bot.onReleaseLive({ conversationId: "th1", generation: "other" })).toEqual({ refused: "stale-generation" });
     h.turn().onTurnStart?.();
