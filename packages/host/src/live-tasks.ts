@@ -401,7 +401,8 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       const t = sessions.get(a.sessionId);
       if (t && !was) {
         forward(a.sessionId, t, { type: "started", cli: t.agent, project: projectLabel(t) });
-        if (a.state === "running" && !t.planTurn) forward(a.sessionId, t, { type: "turn-start" });
+        // Not while it's still launching (no handle yet): a lazy start would type forever; a real turn reports its own.
+        if (a.state === "running" && t.handle && !t.planTurn) forward(a.sessionId, t, { type: "turn-start" });
       }
     }
   };
@@ -891,7 +892,9 @@ export function createLiveTasks(deps: LiveTasksDeps) {
         if (!cliId) return { refused: "no-record" };
         let found: ResumableRun;
         try {
-          found = (req.cliId !== undefined ? deps.findRun ?? deps.findResumable : deps.findResumable)?.(cliId) ?? { refusal: "" };
+          // One validated lookup for both: a card's run, or the one this chat last ran (which may itself be a
+          // bot-recorded run a card reopened — a resume keeps its row's surface).
+          found = (deps.findRun ?? deps.findResumable)?.(cliId) ?? { refusal: "" };
         } catch {
           found = { refusal: "" };
         }

@@ -2712,9 +2712,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   // once, so the owner's next line hears the session is gone instead of becoming a Bean turn.
   const hostLive = new Map<string, BoundLive>();
   // Each linked thread's card for its host-held session (#1586): the renderer of the session it shows.
-  // `said` = prose rendered since the last turn ended: a final without any (a result-only CLI turn, or the stream
-  // missed while the bot was down) is rendered from its result instead.
-  const hostCards = new Map<string, { generation: string; sessionId: string; cli: LiveCli; n: number; render: LiveRenderer; said: boolean }>();
+  // `said` = the last agent message rendered since the last turn ended: a final that isn't it (a result-only CLI turn,
+  // progress prose before a distinct answer, or the stream missed while the bot was down) is rendered from its result.
+  const hostCards = new Map<string, { generation: string; sessionId: string; cli: LiveCli; n: number; render: LiveRenderer; said?: string }>();
   const closeCard = (conv: string): LiveRenderer | undefined => {
     const c = hostCards.get(conv);
     hostCards.delete(conv);
@@ -3089,18 +3089,18 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           typing: () => { fxP.then((f) => f.sendTyping?.(), () => {}); },
           sendFile: async (path) => { await deliverImage(await fx(), path); },
         };
-        hostCards.set(conv, { generation: m.generation, sessionId: m.sessionId, cli: ev.cli, n: m.n, render: createLiveRenderer(sink), said: false });
+        hostCards.set(conv, { generation: m.generation, sessionId: m.sessionId, cli: ev.cli, n: m.n, render: createLiveRenderer(sink) });
         return;
       }
       if (!card || !same) return; // no card for it here (it started before this bot was ready)
       card.n = m.n;
       if (ev.type === "turn-start") card.render.turnStart();
       else if (ev.type === "text") {
-        card.said = true;
+        card.said = ev.text;
         card.render.text(ev.text);
       } else if (ev.type === "turn") {
-        if (!card.said && ev.result.trim()) card.render.text(ev.result);
-        card.said = false;
+        if (ev.result.trim() && ev.result.trim() !== card.said?.trim()) card.render.text(ev.result);
+        delete card.said;
         card.render.turn({ result: ev.result, ...(ev.images ? { images: ev.images } : {}) });
       }
       else {

@@ -1255,13 +1255,13 @@ describe("a linked chat's host session in its Discord thread (#1586)", () => {
     h.cbs[0]!.onOutput("▸ Read file");
     h.cbs[0]!.onText?.("see [a.ts:3](file:///p/a.ts#L3) and file:///p/b.ts");
     h.cbs[0]!.onTurnComplete({ result: "done in [a.ts](file:///p/a.ts)" });
-    // The card's turn-start (its opening turn runs), then the engine's own (the renderer ignores a lit one).
+    // No synthetic turn-start while it launches: the engine reports the real one.
     expect(h.rendered.slice(1).map(({ event }) => event)).toEqual([
-      { type: "turn-start" }, { type: "turn-start" },
+      { type: "turn-start" },
       { type: "text", text: "see a.ts:3 and /p/b.ts" },
       { type: "turn", result: "done in a.ts" },
     ]);
-    expect(h.rendered.map(({ n }) => n)).toEqual([1, 2, 3, 4, 5]);
+    expect(h.rendered.map(({ n }) => n)).toEqual([1, 2, 3, 4]);
     h.live.stop(A, "s1");
     h.cbs[0]!.onExit();
     expect(h.rendered.at(-1)!.event).toEqual({ type: "ended", reason: "stopped" });
@@ -1330,7 +1330,7 @@ describe("a linked chat's host session in its Discord thread (#1586)", () => {
     const d = linked();
     expect(await d.live.boundStart(LINK, undefined, { action: "start", cli: "codex", projectPath: "", ask: "" })).toEqual({ ok: true });
     expect(d.events[0]!.e).toMatchObject({ type: "started", mountId: "", waiting: true, scratch: true });
-    expect(d.rendered[0]!.event).toEqual({ type: "started", cli: "codex", project: "Bean's scratch workspace" });
+    expect(d.rendered.map(({ event }) => event)).toEqual([{ type: "started", cli: "codex", project: "Bean's scratch workspace" }]); // no typing while it waits
     expect(d.live.attachBound(A).sessions.map((s) => s.sessionId)).toEqual(["s1"]);
   });
 
@@ -1353,15 +1353,20 @@ describe("a linked chat's host session in its Discord thread (#1586)", () => {
     const CARD = "22222222-2222-4222-8222-222222222222";
     const asked: string[] = [];
     const reqs: LiveSessionRequest[] = [];
+    const exits: Array<() => void> = [];
     const live = createLiveTasks({
       dir: tmp(), enabledClis: () => ["claude"], cliModels: () => [], projectAllowed: async () => true, newId: () => "x1", send: () => {},
       boundOf: () => LINK, bindingActive: () => true,
       findResumable: () => ({ refusal: "desktop only" }),
       findRun: (id) => { asked.push(id); return { run: { surface: "discord", cli: "claude", sessionId: id, projectPath: "/proj", instruction: "go" } }; },
-      engine: (req) => { reqs.push(req); return { pid: undefined, send: () => true, interrupt: () => true, stop: () => {} }; },
+      engine: (req, c) => { reqs.push(req); exits.push(() => c.onExit()); return { pid: undefined, send: () => true, interrupt: () => true, stop: () => {} }; },
     });
     expect(await live.boundStart(LINK, A, { action: "resume", cliId: CARD })).toEqual({ ok: true });
     expect(asked).toEqual([CARD]);
     expect(reqs.at(-1)).toMatchObject({ resume: CARD, prompt: "" });
+    // That bot-recorded run ends; a later `/continue` (no card id) finds it through the same lookup.
+    exits[0]!();
+    expect(await live.boundStart(LINK, A, { action: "resume" })).toEqual({ ok: true });
+    expect(asked).toEqual([CARD, CARD]);
   });
 });

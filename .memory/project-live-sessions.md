@@ -549,8 +549,11 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   carries its `sessionId` and reopens exactly that run (`findRun`: desktop row, else a bot-recorded one), never the
   last ended one. Live content goes out only while the binding's owner is still the configured + catalog owner
   (host `boundBinding`, same check as a steer) — a detached session runs on silently after an owner change. A
-  `turn` with no prose since the last turn (a result-only CLI, or the stream missed while the bot was down) is
-  rendered from its result (`said`).
+  `turn` whose result isn't the last agent message shown since the last turn (a result-only CLI, progress prose
+  before a distinct answer, or the stream missed while the bot was down) is rendered from its result (`said`).
+  Both resumes go through one lookup (`findRun ?? findResumable`): a card-reopened bot-recorded run keeps its
+  row's surface, so `/continue` after it must find it the same way. A new thread agent still launching (no
+  handle) gets no synthetic `turn-start` — a lazy start would type forever.
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

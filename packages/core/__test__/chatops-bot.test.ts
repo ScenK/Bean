@@ -7419,6 +7419,17 @@ describe("hosted thread agent (#1585)", () => {
     expect(e.streams.every((t) => !/streamed reply[\s\S]*streamed reply/.test(t))).toBe(true);
   });
 
+  test("progress prose then a distinct final answer: the final still shows (#1586)", async () => {
+    const h = hosted();
+    const e = streamFx();
+    render(h, e, 1, { type: "started", cli: "claude", project: "proj" });
+    render(h, e, 2, { type: "text", text: "Looking at the tests first." });
+    render(h, e, 3, { type: "turn", result: "Fixed: the retry now waits for the lock." });
+    render(h, e, 4, { type: "ended", reason: "stopped" });
+    await vi.waitFor(() => expect(e.streams.join("\n")).toContain("Fixed: the retry now waits for the lock."));
+    expect(e.streams.join("\n")).toContain("Looking at the tests first.");
+  });
+
   test("a Continue live card in a linked thread resumes exactly the session it names, on the host (#1586)", async () => {
     const h = hosted({ ok: true }, false);
     h.deps.detectClis = () => ["claude"];
