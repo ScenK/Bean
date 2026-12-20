@@ -431,6 +431,21 @@ CREATE TABLE IF NOT EXISTS desktop_chats (
 );
 CREATE INDEX IF NOT EXISTS desktop_chats_updated ON desktop_chats(updated_at);
 
+-- A desktop chat linked to one owner Discord thread (conversation-bindings.ts). generation = a fresh
+-- UUID per bind; ended set = a tombstone kept until the desk materializes it. Deleted with its chat.
+CREATE TABLE IF NOT EXISTS conversation_bindings (
+  desktop_id      TEXT PRIMARY KEY NOT NULL,
+  surface         TEXT NOT NULL CHECK (surface = 'discord'),
+  conversation_id TEXT NOT NULL,
+  owner_id        TEXT NOT NULL,
+  generation      TEXT NOT NULL UNIQUE,
+  created_at      TEXT NOT NULL,
+  cursor          INTEGER NOT NULL DEFAULT 0 CHECK (cursor >= 0),
+  ended           TEXT CHECK (ended IN ('reset', 'unlinked')),
+  archive_id      TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS conversation_bindings_active ON conversation_bindings(surface, conversation_id) WHERE ended IS NULL;
+
 -- Conversations the bots have seen, as send destinations (destinations.ts). Bots write the
 -- platform names and last_seen; only the desktop writes alias (NULL = unnamed). Teams channels
 -- are keyed by their bare channel id. Not chatops_conversations: that one is a continuation catalog.
@@ -572,6 +587,8 @@ export function openDb(file: string): DatabaseSync {
     ["chatops_chatty", "memory_noticed", "INTEGER NOT NULL DEFAULT 0"],
     // /new archive (#600): the conversation a re-keyed history came from; NULL = a live row.
     ["chatops_conversations", "archived_from", "TEXT"],
+    // Recall/permission scope (#1574): a Discord thread's parent channel; NULL = unknown or none.
+    ["chatops_conversations", "scope_id", "TEXT"],
     // The run's --model (#613), so Continue live reapplies it; NULL = the CLI's default.
     ["delegate_runs", "model", "TEXT"],
     // Starred desktop chats (#752): exempt from the 90-day prune.

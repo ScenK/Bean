@@ -88,7 +88,10 @@ const retentionCutoff = (now: Date): string => new Date(now.getTime() - DESKTOP_
  * rest newest first. */
 export function listDesktopChats(file: string, now: Date = new Date()): DesktopChatListing[] {
   const db = openDb(file);
-  db.prepare("DELETE FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ?").run(retentionCutoff(now), HOME_THREAD_ID);
+  const expired = "SELECT id FROM desktop_chats WHERE updated_at < ? AND starred = 0 AND id <> ?";
+  // Bindings first, so a failure between the two leaves an expired chat the next list retries.
+  db.prepare(`DELETE FROM conversation_bindings WHERE desktop_id IN (${expired})`).run(retentionCutoff(now), HOME_THREAD_ID);
+  db.prepare(`DELETE FROM desktop_chats WHERE id IN (${expired})`).run(retentionCutoff(now), HOME_THREAD_ID);
   // Agents are read in SQL so the picker never ships transcripts; a non-JSON row lists none.
   return db
     .prepare(
@@ -206,8 +209,10 @@ export function getDesktopChat(file: string, id: string): DesktopChat | undefine
   return row ? ({ ...row } as unknown as DesktopChat) : undefined;
 }
 
-/** Idempotent: deleting a missing (or non-UUID) id is a no-op. */
+/** Idempotent: deleting a missing (or non-UUID) id is a no-op. Its conversation binding goes too. */
 export function deleteDesktopChat(file: string, id: string): void {
   if (!UUID.test(id)) return;
-  openDb(file).prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
+  const db = openDb(file);
+  db.prepare("DELETE FROM conversation_bindings WHERE desktop_id = ?").run(id);
+  db.prepare("DELETE FROM desktop_chats WHERE id = ?").run(id);
 }

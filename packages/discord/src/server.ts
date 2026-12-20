@@ -797,7 +797,7 @@ process.on("message", (raw) => {
     const openThread = async (ownerId: string) => {
       const thread = await openContinueThread(await client.channels.fetch(cont.channelId), client.user, cont.title);
       return {
-        threadId: thread.id, mention: `<@${ownerId}>`,
+        threadId: thread.id, mention: `<@${ownerId}>`, scopeId: scopeOf(thread),
         fx: { ...effectsFor(thread), post: async (text: string) => { await thread.send(ownerOnly(ownerId, text)); } },
         quiet: quietPost((o) => thread.send(o), chunkGroups),
       };
