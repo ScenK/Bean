@@ -209,9 +209,12 @@ export type ChatItem =
   // `seq` (its identity there — a re-pull dedupes by it). Display only: inert, never model history or
   // close-time memory (the log already holds it), labelled with the surface that wrote it.
   // A `bean` row takes reactions (#1309) as `main:<seq>`; `reactions` as on a reply.
+  // A bound chat's Discord thread rows (#1577) are `dm` items too: `gen` = the binding generation (+ a
+  // reset token) they were pulled under — dedupe is by `gen` + `seq`; `name` = a speaker other than the
+  // owner; `turnKey` = a `live:` row's log key. They take no reactions (`main:<seq>` is Home's log).
   | { kind: "dm"; id: string; seq: number; via: "discord" | "teams"; role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli;
       /** The message this owner line replied to on its platform (#1307); `id` is always "" (nothing to jump to). */
-      quote?: ChatQuote; reactions?: ReactionName[] }
+      quote?: ChatQuote; reactions?: ReactionName[]; gen?: string; name?: string; turnKey?: string }
   // A rolling summary (#975), never rendered: it stands for every item before it in Bean's model
   // history (the core made it, see core compactHistory). Only the latest one counts — history is it
   // plus the items after it, by position (ids are remapped on restore).

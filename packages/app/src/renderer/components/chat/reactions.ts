@@ -31,7 +31,7 @@ type Reactable = Extract<ChatItem, { kind: "reply" } | { kind: "post" } | { kind
  * agent's turn, a reply still streaming, an older reply saved before #1287). */
 export function reactionRequest(it: ChatItem): { messageId: string; text: string } | undefined {
   if (it.kind === "post") return { messageId: `post:${it.postId}`, text: it.text.slice(0, TEXT_MAX) };
-  if (it.kind === "dm") return it.role === "bean" ? { messageId: `main:${it.seq}`, text: it.text.slice(0, TEXT_MAX) } : undefined;
+  if (it.kind === "dm") return it.role === "bean" && it.gen === undefined ? { messageId: `main:${it.seq}`, text: it.text.slice(0, TEXT_MAX) } : undefined;
   if (it.kind !== "reply" || !it.target || it.streaming || (it.agent && it.agent !== "bean")) return undefined;
   return { messageId: it.target, text: it.text.slice(0, TEXT_MAX) };
 }

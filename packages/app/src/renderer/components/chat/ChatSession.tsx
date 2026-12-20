@@ -40,7 +40,7 @@ import type {
 import type { ChatDrop } from "../../../channels.js";
 import type { DelegateEvent, LiveEvent, LiveReceipt, LiveStartResult, PlanControl, PlanStateEvent, SproutEvent, SproutPush } from "@bean/host";
 import type { InterruptedRunNotice } from "../../../ipc.js";
-import type { CloseTurn } from "@bean/host";
+import type { BoundPull, CloseTurn, MainPull } from "@bean/host";
 
 // Leaving an off-the-record chat discards it, so a running delegate, live session or terminal command
 // asks Keep/Stop first (`switchTo` = the pick). Any other chat with work stays mounted, hidden. `null` = no card.
@@ -581,6 +581,16 @@ export function ChatSession({
   // The owner's DM exchanges (#1000): pulled from the log past this cursor (the host keeps it beside
   // the thread; each save stores it). One pull at a time; one asked for meanwhile runs after it.
   const mainCursorRef = useRef(0);
+  // A chat bound to a Discord thread (#1577) runs on the thread's log like Home on main: deltas, and its
+  // thread rows pulled past `mainCursorRef`. `generation` rides every bound op (a stale one answers
+  // `unbound`); `dedupe` = the `gen` its rows carry (the generation, plus a token after a `reset`).
+  const bindingRef = useRef<{ generation: string; dedupe: string } | undefined>(undefined);
+  // Any op answered `unbound` (the binding ended or moved on): this chat goes on as an ordinary one.
+  const unbind = (): void => {
+    if (!bindingRef.current) return;
+    bindingRef.current = undefined;
+    logRef.current = false;
+  };
   const pullingMainRef = useRef(false);
   const pullMainAgainRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -884,16 +894,19 @@ export function ChatSession({
     // a failed save leaves them pending.
     const drained = [...undrainedRef.current].filter((id) => items.some((it) => it.kind === "post" && it.postId === id));
     const turns = logRef.current ? pendingTurns() : undefined;
+    const binding = bindingRef.current;
+    const cursor = mainCursor === null ? {} : binding ? { bindingGeneration: binding.generation, bindingCursor: mainCursor } : { mainCursor };
     const keys = conversationKeys(items);
     savingRef.current = savingRef.current
       // Inside the chain: compared with what the save before this one landed, not a stale baseline.
-      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...(mainCursor !== null ? { mainCursor } : {}),
+      .then(() => window.bean.chatThreadSave({ id: t.id, title: t.title, items, ...(noteSlug ? { noteSlug } : {}), ...(turns ? { turns } : {}), ...cursor,
         touch: [...keys].some((k) => !savedKeysRef.current.has(k)) }, mountId))
       .then((ack) => {
         landedRef.current = snap;
         if (ack) { savedKeysRef.current = keys; rowRef.current = true; }
         for (const id of drained) undrainedRef.current.delete(id);
-        if (ack && turns) ackKeys(turns.map((x) => x.key));
+        if (ack?.unbound) unbind();
+        else if (ack && turns) ackKeys(turns.map((x) => x.key));
         if (ack) setThreads((prev) => withSaveAck(prev, ack, items));
         if (ack && spinOff && !firstSavedRef.current) { firstSavedRef.current = true; onFirstSave?.(ack.id, ack.title); }
         return true;
@@ -955,15 +968,28 @@ export function ChatSession({
   // Home on the main log (#1000): the owner's DM rows past the cursor — on show, focus, a bot's ping
   // and the end of a desktop turn (deferred while one is in flight: its end pulls). No unread mark: the
   // owner wrote them. A failed read changes nothing; the next trigger asks again.
+  // A bound chat (#1577) pulls its thread's rows the same way, page by page (`hasMore`), for its
+  // generation only: an answer for an older one is dropped; `unbound` unbinds; `reset` (the log restarted
+  // under the cursor) shows the trim notice and starts a fresh seq dedupe.
   const pullMain = (): void => {
     if (!logRef.current || goneRef.current) return;
     if (busyRef.current || pullingMainRef.current) { pullMainAgainRef.current = true; return; }
     pullingMainRef.current = true;
-    window.bean.chatMainSince(mainCursorRef.current, mountId).then((pull) => {
-      if (goneRef.current || !logRef.current) return;
+    const binding = bindingRef.current;
+    const read: Promise<MainPull & Partial<BoundPull>> = binding
+      ? window.bean.chatBoundSince(mainCursorRef.current, binding.generation, mountId) : window.bean.chatMainSince(mainCursorRef.current, mountId);
+    read.then((pull) => {
+      if (goneRef.current || !logRef.current || bindingRef.current !== binding) return;
+      if (binding) {
+        if (pull.generation !== binding.generation) return;
+        if (pull.unbound) { unbind(); return; }
+        if (pull.reset) binding.dedupe = `${binding.generation}~${newId()}`;
+        if (pull.hasMore) pullMainAgainRef.current = true;
+      }
       const before = mainCursorRef.current;
       mainCursorRef.current = pull.cursor;
-      const next = applyMainPull(itemsRef.current, pull);
+      const reset = binding !== undefined && pull.reset === true;
+      const next = applyMainPull(itemsRef.current, reset ? { ...pull, trimmed: true } : pull, binding?.dedupe);
       if (next !== itemsRef.current) {
         itemsRef.current = next;
         flushRef.current = true;
@@ -1052,13 +1078,16 @@ export function ChatSession({
       const stamp = saved.map(stampOf).findLast(Boolean);
       // Home starts every load unset, offering it as the suggestion (5A); a task chat keeps it.
       if (stamp) { if (t.home) suggestProject(stamp.project); else establishProject(stamp.project); }
-      if (t.home?.log) {
+      // A changed owner makes every bound op answer unbound: the chat opens as an ordinary one.
+      const binding = t.binding && t.binding.delivery.state !== "owner-changed" ? t.binding : undefined;
+      if (binding) bindingRef.current = { generation: binding.generation, dedupe: binding.generation };
+      if (t.home?.log || binding) {
         logRef.current = true;
-        mainCursorRef.current = t.home.cursor ?? 0;
+        mainCursorRef.current = (binding ? binding.cursor : t.home?.cursor) ?? 0;
         ackKeys(keyedTurns(saved).map((x) => x.key));
         // A pre-cutover Continue in Discord pointer would keep the main conversation read-only for
         // good: dropped here, and from the row by the next save.
-        saved = saved.filter((it) => it.kind !== "continued");
+        if (t.home?.log) saved = saved.filter((it) => it.kind !== "continued");
       }
       // Running sprout cards settle from main's record of their runs (their results loop back below).
       const sprouts = settleRestoredSprouts(saved, t.sprouts);
@@ -1263,6 +1292,7 @@ export function ChatSession({
     // history, chatTurns folds the block into it.
     const quoted: CloseTurn | undefined = quote ? { role: "user", content: quoteBlock(quote) } : undefined;
     const pending = logRef.current ? pendingTurns() : undefined;
+    const turnBinding = bindingRef.current;
     // Its `display` heads this exchange's owner-DM mirror; the host holds it until the reply (#1306).
     const delta = pending && quote && quoted
       ? [...pending, { key: `${turnId}:quote`, role: "user" as const, content: quoted.content, display: mirrorQuote(quote) }]
@@ -1277,9 +1307,11 @@ export function ChatSession({
 
     try {
       const documents = doc ? [{ data: doc.data, filename: doc.filename }] : undefined;
-      const res = await window.bean.chat({ history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}) }, mountId);
-      // The host appended the delta, this turn and its reply.
-      if (delta) ackKeys([...delta.map((x) => x.key), turnId, replyId]);
+      const res = await window.bean.chat({ history, ...(summary ? { summary } : {}), ...(delta ? { delta } : {}), message, ...(gap ? { gap } : {}), source, incognito: incognitoRef.current, linkedNote: linkedNoteRef.current, images, documents, turnId, ...(settledTask ? { settledTask } : {}), ...(beanEffortRef.current ? { effort: beanEffortRef.current } : {}), ...(sharedRow?.coRecipients.length ? { coRecipients: sharedRow.coRecipients } : {}), ...(turnBinding ? { bindingGeneration: turnBinding.generation } : {}) }, mountId);
+      // The host appended the delta, this turn and its reply — unless the binding was stale (#1577):
+      // then the turn ran unbound and this chat goes on as an ordinary one.
+      if (res.unbound && bindingRef.current === turnBinding) unbind();
+      else if (delta) ackKeys([...delta.map((x) => x.key), turnId, replyId]);
       if (res.model) setModel(res.model);
       // A Home turn may have planted a seed (#1172): the chip reads it now, not on next focus.
       if (homeRef.current && !res.error) { refreshSeeds(); refreshReminders(); }
@@ -3204,7 +3236,19 @@ export function ChatSession({
       if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       loadProjectsCatalog();
-      if (!retryRestore()) pullPosts(pullMain);
+      if (retryRestore()) return;
+      // A bound chat re-opens its thread too (a restarted core lost the pin and the binding index), then pulls.
+      const t = threadRef.current;
+      const binding = bindingRef.current;
+      if (binding && t) {
+        window.bean.chatThreadGet(t.id, mountId).then((got) => {
+          if (goneRef.current || bindingRef.current !== binding) return;
+          if ("missing" in got || got.binding?.generation !== binding.generation || got.binding.delivery.state === "owner-changed") unbind();
+          else pullMain();
+        }, () => {});
+        return;
+      }
+      pullPosts(pullMain);
     },
     runPrompt,
     blank: untouched,
@@ -3252,6 +3296,7 @@ export function ChatSession({
     : busy || evicting || openNow.some((l) => l.busy || awaitingTurn(l.agent)) || unread(items) ? "Wait for the current turn to finish."
     : incognito ? "Off-the-record chats aren't saved, so they can't continue in Discord."
     : continued ? "Already continued in Discord."
+    : bindingRef.current ? "This chat is already linked to a Discord thread."
     : logRef.current ? "This conversation already follows you to your DMs — start a task chat to continue in a channel."
     : openNow.some((l) => !l.sessionId) ? "The agent session is still starting."
     : !threadRef.current || !items.some((it) => it.kind === "user" || it.kind === "reply") ? "Nothing to continue yet."

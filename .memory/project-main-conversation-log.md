@@ -168,3 +168,16 @@ shares these functions under its own id instead of `main`:
   pushes `main` to every open chat bound to it (`mountsBoundTo`, indexed when a mount pins its chat).
 - `delivery` is `ok`/`owner-changed` only so far; `offline`/`unreachable`/`waiting` arrive with the delivery stories.
 - Wire: `CONTRACT_VERSION` 10 — the epic's only bump; later stories add ops or optional fields only.
+
+### Renderer side of bound logs (#1577)
+
+- `ChatSession` reuses Home's log path: `logRef` = "sends keyed deltas", `bindingRef` = `{ generation, dedupe }`
+  from `chatThreadGet`'s `binding` (an `owner-changed` one opens unbound). `pullMain` calls `chatBoundSince`
+  instead of `chatMainSince` on the same triggers (show, focus, `main` push, turn end, reattach — which first
+  re-gets the thread, since a restarted core lost the pin), following `hasMore` pages; an answer for another
+  generation is dropped. Saves send `bindingGeneration` + `bindingCursor` (never `mainCursor`); turns send
+  `bindingGeneration`. Any `unbound` (pull, save ack, turn) → `unbind()`: an ordinary chat from then on.
+- Rows are `dm` items with `gen` (dedupe = `gen` + `seq`; a `reset` shows the trim notice and switches `dedupe`
+  to `<generation>~<token>`), `name` for a non-owner speaker, `turnKey` for `live:` rows (deduped against held
+  keys). They take no reactions — `main:<seq>` names Home's log.
+

@@ -1293,7 +1293,7 @@ export function ChatPanel({
                 <div key={it.id} class="bean-dm">
                   <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                     {it.quote ? quotedInBubble(it.quote) : null}
-                    <span class="bean-sr-only">You ({via}): </span>{it.text}
+                    {it.name ? <strong>{it.name}: </strong> : <span class="bean-sr-only">You ({via}): </span>}{it.text}
                     {reactions(it)}
                   </div>
                   {translation(it)}

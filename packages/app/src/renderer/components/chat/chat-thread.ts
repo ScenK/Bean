@@ -216,7 +216,10 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
           kind: "dm", id: it.id, seq: it.seq, via: it.via, role: it.role, text: cap(it.text),
           ...(it.agent === "claude" || it.agent === "codex" || it.agent === "opencode" || it.agent === "agy" ? { agent: it.agent } : {}),
           ...dmQuote(it.role, it.quote),
-          ...(it.role === "bean" ? validReactionFields(undefined, it.reactions) : {}),
+          ...(typeof it.gen === "string" && it.gen ? { gen: it.gen } : {}),
+          ...(it.role === "user" && typeof it.name === "string" && it.name ? { name: cap(it.name) } : {}),
+          ...(typeof it.turnKey === "string" && it.turnKey ? { turnKey: it.turnKey } : {}),
+          ...(it.role === "bean" && typeof it.gen !== "string" ? validReactionFields(undefined, it.reactions) : {}),
         }
         : undefined;
   }
@@ -488,8 +491,8 @@ export function newPostItems(items: readonly ChatItem[], posts: ReadonlyArray<Po
 /** A pull of the owner's DM exchanges (#1000), as the core hands it to Home (host `MainPull`). */
 export interface MainPullView {
   rows: ReadonlyArray<{
-    seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli };
-    quote?: { from: "bean" | "user"; text: string };
+    seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli; name?: string };
+    quote?: { from: "bean" | "user"; text: string }; turnKey?: string;
   }>;
   trimmed: boolean;
   cutover?: string;
@@ -497,16 +500,23 @@ export interface MainPullView {
 
 /** Home's items with a pull applied: the cutover line once (by its text), each DM row once (by its log
  * seq) at the end in log order, and the trim notice on top when compaction overtook the cursor. The
- * same array when nothing changes. */
-export function applyMainPull(items: ChatItem[], pull: MainPullView): ChatItem[] {
-  const held = new Set(items.flatMap((it) => (it.kind === "dm" ? [it.seq] : [])));
+ * same array when nothing changes. `gen` (#1577): a bound chat's dedupe generation — rows dedupe by it
+ * + seq (a `live:` row by its key too), and carry it. */
+export function applyMainPull(items: ChatItem[], pull: MainPullView, gen?: string): ChatItem[] {
+  const held = new Set(items.flatMap((it) => (it.kind === "dm" && it.gen === gen ? [it.seq] : [])));
+  const keys = new Set(items.flatMap((it) => (it.kind === "dm" && it.turnKey ? [it.turnKey] : [])));
   const add: ChatItem[] = [];
   if (pull.cutover && !items.some((it) => it.kind === "status" && it.text === pull.cutover)) {
     add.push({ kind: "status", id: newId(), tone: "info", text: pull.cutover });
   }
-  for (const { seq, via, row, quote } of pull.rows) {
-    if (held.has(seq)) continue;
-    add.push({ kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}), ...dmQuote(row.role, quote) });
+  for (const { seq, via, row, quote, turnKey } of pull.rows) {
+    if (held.has(seq) || (turnKey && keys.has(turnKey))) continue;
+    held.add(seq);
+    if (turnKey) keys.add(turnKey);
+    add.push({
+      kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}), ...dmQuote(row.role, quote),
+      ...(gen ? { gen } : {}), ...(row.role === "user" && row.name ? { name: cap(row.name) } : {}), ...(turnKey ? { turnKey } : {}),
+    });
   }
   const notice = pull.trimmed && !items.some(isTrimNotice);
   if (add.length === 0 && !notice) return items;
