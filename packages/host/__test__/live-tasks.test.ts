@@ -1258,6 +1258,15 @@ describe("a linked chat's host session in its Discord thread (#1586)", () => {
     expect(stripFileLinks("[x.ts:1-2](file:///a/x.ts#L1-L2), file:///a/y.ts and [web](https://e.com)")).toBe("x.ts:1-2, /a/y.ts and [web](https://e.com)");
   });
 
+  it("stripFileLinks stays linear on unclosed brackets and keeps a stray bracket", () => {
+    for (const s of ["[" + "[\\".repeat(20000), "[](file://".repeat(5000)]) {
+      const t0 = performance.now();
+      stripFileLinks(s);
+      expect(performance.now() - t0).toBeLessThan(100);
+    }
+    expect(stripFileLinks("see [[a.ts](file:///a.ts)")).toBe("see [a.ts");
+  });
+
   it("boundStart re-validates the selection: CLI, model and project", async () => {
     const h = linked();
     expect(await h.live.boundStart(LINK, A, { action: "start", cli: "agy", projectPath: "/proj", ask: "" })).toEqual({ refused: "invalid-selection" });

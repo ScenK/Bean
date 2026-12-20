@@ -310,9 +310,10 @@ export type BoundStartRequest =
   /** `cliId` = the CLI session a Continue live card names; absent = the one this linked chat last ran. */
   | { action: "resume"; cliId?: string };
 
-/** The agent's file:// links (FILE_LINKS_INSTRUCTION, desktop-only) as their label — a phone can't open them. */
+/** The agent's file:// links (FILE_LINKS_INSTRUCTION, desktop-only) as their label — a phone can't open them.
+ * Neither class takes `[`, so a failed match stops at the next one — linear on agent output (CodeQL #26). */
 export function stripFileLinks(text: string): string {
-  return text.replace(/\[([^\]\n]*)\]\(file:\/\/[^)\s]*\)/g, "$1").replace(/file:\/\/(\/\S*)/g, "$1");
+  return text.replace(/\[([^[\]\n]*)\]\(file:\/\/[^)\s[]*\)/g, "$1").replace(/file:\/\/(\/\S*)/g, "$1");
 }
 
 // Distributive, so each event variant keeps its own fields.
