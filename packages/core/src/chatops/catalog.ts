@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openDb } from "../db.js";
@@ -150,22 +151,33 @@ export function chatopsConversationTurns(file: string, conversationId: string): 
     .map((r) => ({ role: r.role, content: r.content }));
 }
 
+type ChatopsOwner = { surface: ChatopsSurface; ownerId: string; ownerName: string };
+
+// Same owner as the bot resolves: Discord's pre-roles config with one allowed id is the owner.
+function ownerOf(surface: ChatopsSurface, text: string): ChatopsOwner | undefined {
+  let cfg: { ownerId?: unknown; ownerName?: unknown; allowedUserIds?: unknown } | undefined;
+  try { cfg = JSON.parse(text) as typeof cfg; } catch { return undefined; }
+  const legacy = surface === "discord" && Array.isArray(cfg?.allowedUserIds) && cfg.allowedUserIds.length === 1
+    ? cfg.allowedUserIds[0] : undefined;
+  const ownerId = typeof cfg?.ownerId === "string" && cfg.ownerId ? cfg.ownerId : typeof legacy === "string" ? legacy : "";
+  const ownerName = typeof cfg?.ownerName === "string" && cfg.ownerName ? cfg.ownerName : "the owner";
+  return ownerId ? { surface, ownerId, ownerName } : undefined;
+}
+
 /** The configured owner of each surface (`discord.json` / `teams.json` in `dir`), for
  * `listChatopsConversations`. A missing or unreadable config, or one with no ownerId, is left out.
  * `ownerName` is what the bot calls the owner (roles' fallback "the owner"). */
-export async function loadChatopsOwners(dir: string): Promise<Array<{ surface: ChatopsSurface; ownerId: string; ownerName: string }>> {
+export async function loadChatopsOwners(dir: string): Promise<ChatopsOwner[]> {
   const surfaces: ChatopsSurface[] = ["discord", "teams"];
   const owners = await Promise.all(surfaces.map(async (surface) => {
-    let cfg: { ownerId?: unknown; ownerName?: unknown; allowedUserIds?: unknown } | undefined;
-    try { cfg = JSON.parse(await readFile(join(dir, `${surface}.json`), "utf8")) as typeof cfg; } catch { return []; }
-    // Same owner as the bot resolves: Discord's pre-roles config with one allowed id is the owner.
-    const legacy = surface === "discord" && Array.isArray(cfg?.allowedUserIds) && cfg.allowedUserIds.length === 1
-      ? cfg.allowedUserIds[0] : undefined;
-    const ownerId = typeof cfg?.ownerId === "string" && cfg.ownerId ? cfg.ownerId : typeof legacy === "string" ? legacy : "";
-    const ownerName = typeof cfg?.ownerName === "string" && cfg.ownerName ? cfg.ownerName : "the owner";
-    return ownerId ? [{ surface, ownerId, ownerName }] : [];
+    try { return ownerOf(surface, await readFile(join(dir, `${surface}.json`), "utf8")) ?? []; } catch { return []; }
   }));
   return owners.flat();
+}
+
+/** One surface's configured owner, read synchronously (#1576: every bound desk op re-checks it). */
+export function chatopsOwnerSync(dir: string, surface: ChatopsSurface): ChatopsOwner | undefined {
+  try { return ownerOf(surface, readFileSync(join(dir, `${surface}.json`), "utf8")); } catch { return undefined; }
 }
 
 /** Every id the owner's private memory rows may be stored under: `OWNER_SUBJECT` (always — new

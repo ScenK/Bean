@@ -666,8 +666,8 @@ describe("remote attach over the unix socket", () => {
     expect(await shell.call("chat", { history: [], message: "hi", source: "loopback", settledTask: "t1" }, "m1")).toMatchObject({ ok: true });
     expect(await shell.call("chat", { history: [], message: "hi", settledTask: 1 }, "m1"))
       .toMatchObject({ ok: false, error: expect.stringMatching(/Malformed/) });
-    // #1508: an additive `coRecipients` hint — distinct allowlisted live CLIs, at most 4 — under v9.
-    expect(CONTRACT_VERSION).toBe(9);
+    // #1508: an additive `coRecipients` hint — distinct allowlisted live CLIs, at most 4 — added under v9.
+    expect(CONTRACT_VERSION).toBe(10);
     // An older v9 peer's guard has no coRecipients field: shape() passes the unlisted field through.
     expect(guard.shape({ history: guard.arr(guard.obj), message: guard.str })({ history: [], message: "hi", coRecipients: ["claude"] })).toBe(true);
     expect(await shell.call("chat", { history: [], message: "hi", coRecipients: ["claude", "codex", "opencode", "agy"] }, "m1")).toMatchObject({ ok: true });
@@ -765,14 +765,14 @@ describe("remote attach over the unix socket", () => {
     b.send({ type: "attach", shellId: SHELL, contract: CONTRACT_VERSION + 1 });
     expect(await b.next((m) => m.type === "error")).toMatchObject({ handshake: { contract: CONTRACT_VERSION } });
     await b.closed;
-    // A v8 shell (pre-#1451: it reads every accepted liveSend `{ caughtUp }` as a failure) is refused too.
-    expect(CONTRACT_VERSION).toBe(9);
-    // An older v9 peer's guard has no coRecipients field: shape() passes the unlisted field through.
-    expect(guard.shape({ history: guard.arr(guard.obj), message: guard.str })({ history: [], message: "hi", coRecipients: ["claude"] })).toBe(true);
-    const c = shellOverBridge(path);
-    c.send({ type: "attach", shellId: SHELL, contract: 8 });
-    expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/mismatch/) });
-    await c.closed;
+    // A v9 shell (pre-#1576: it would send a bound chat's history and miss the thread's log) is refused, as a v8 one.
+    expect(CONTRACT_VERSION).toBe(10);
+    for (const contract of [9, 8]) {
+      const c = shellOverBridge(path);
+      c.send({ type: "attach", shellId: SHELL, contract });
+      expect(await c.next((m) => m.type === "error")).toMatchObject({ message: expect.stringMatching(/mismatch/) });
+      await c.closed;
+    }
   });
 
   it("a frame that throws closes only its own connection, never the core", async () => {

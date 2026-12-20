@@ -267,6 +267,9 @@ export interface ConverseResult {
   gapMarker?: string;
   /** The caller aborted the turn (`ConverseInput.signal`); `reply` is "" and nothing else is set. */
   stopped?: true;
+  /** A bound desk chat's turn (#1576) whose `bindingGeneration` was stale or missing, or whose owner
+   * changed: it ran on the shell's history and touched no log — set by the desktop handler. */
+  unbound?: true;
 }
 /** `source` is the latest message's provenance: the memory tools are offered only for "typed".
  * `incognito` (the chat's off-the-record chip) withholds them too — an incognito chat writes nothing. */
@@ -290,6 +293,9 @@ export interface ChatRequest {
   /** Live agents this same message was also addressed to (#1508, a mixed `@bean` fan-out): a hint only —
    * the host dedupes it to allowlisted CLIs and adds a trailing "also addressed" note; `message` is untouched. */
   coRecipients?: LiveCli[];
+  /** A desk chat bound to a Discord thread (#1576): the binding generation the shell holds. Only the
+   * current one runs the turn on the thread's log; stale or missing = the shell's history, `unbound`. */
+  bindingGeneration?: string;
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");

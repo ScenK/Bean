@@ -24,8 +24,13 @@ import { isLiveCli } from "@bean/core";
  * v9 (#1451): `liveSend` answers `{ caughtUp, truncated } | { error }` (was the error string or
  * nothing) and takes a trailing `delta`, as `liveResume` does; `liveStart` takes a `requestId` it
  * echoes on `started`. A v8 core would refuse every delta-carrying send; a v8 shell would read every
- * accepted send as failed. */
-export const CONTRACT_VERSION = 9;
+ * accepted send as failed.
+ * v10 (#1576): a desk chat bound to a Discord thread runs on that thread's log — `chat` takes
+ * `bindingGeneration` and may answer `unbound`, `chatThreadGet` returns `binding`, `chatThreadSave` takes
+ * `bindingGeneration`/`bindingCursor` and may answer `unbound`; the new op `chatBoundSince` is advertised in
+ * the handshake `ops`. A v9 shell would keep sending history for a bound chat, so its turns would miss the
+ * thread. The bindings epic's only bump (#1573): later stories add ops or optional fields only. */
+export const CONTRACT_VERSION = 10;
 
 /** What the host machine offers beyond core: Mac system controls, a Terminal.app handoff, chat pty
  * terminals, and opening/picking paths on its desktop. Host-bound channels each need one. */

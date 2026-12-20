@@ -145,3 +145,23 @@ shares these functions under its own id instead of `main`:
 - **Compacted keys (#1590):** `replaceOldest` copies the summarized rows' `turn_key`s into
   `chatops_compacted_keys`; `insertTurn`/`hasTurn` count them as present (so a re-sent delta after a lost
   ack doesn't append again — Home too); `clear` drops them.
+
+### Host side of bound logs (#1576)
+
+- **`threads.logOf(mountKey)`** → `{ kind: "home" }` | `{ kind: "bound", binding, ref, scopeId?, ownerChanged? }` | undefined.
+  `isMain` stays the gate for Home-only behavior (posts, cutover, DM mirror, reply reactions). Every bound op
+  re-reads the binding and re-checks the catalog row's and the binding's owner against the configured Discord
+  owner (`chatopsOwnerSync`); a mismatch = `ownerChanged`: the op behaves as unbound, `chatThreadGet` reports
+  `delivery.state: "owner-changed"`.
+- **Turns:** a bound chat resolves the log before recall and loads `loadMemories(db, null, { source: "discord:<scopeId>" })`
+  (shared only without a scope), `pinOwnerMemories: false`. Only `req.bindingGeneration` = the current one runs on
+  the thread's log (same keyed flow as Home under the thread's id: delta, `boundMainLog`, `desktop:` keys,
+  #1421 failed-turn rules); stale/missing → the shell's history, `result.unbound`. No DM mirror.
+- **Save:** `bindingGeneration` + `bindingCursor` flush `turns` and move the cursor (`setCursor`, forward only);
+  stale/missing → the items still save, turns and cursor dropped, `ack.unbound` — never a refusal.
+- **Pull:** `chatBoundSince(cursor, generation, mountId)` (a new op, advertised in `ops`); stale generation,
+  no binding or a changed owner → `{ rows: [], unbound: true }`.
+- **Ping:** `routeSynced` — a bot's `saved` for a Discord conversation still emits the sidebar `synced` event and
+  pushes `main` to every open chat bound to it (`mountsBoundTo`, indexed when a mount pins its chat).
+- `delivery` is `ok`/`owner-changed` only so far; `offline`/`unreachable`/`waiting` arrive with the delivery stories.
+- Wire: `CONTRACT_VERSION` 10 — the epic's only bump; later stories add ops or optional fields only.

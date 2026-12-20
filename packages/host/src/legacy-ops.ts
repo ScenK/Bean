@@ -28,6 +28,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "routinesDraftBrief", "routinesBuild", "routinesCancelBuild", "routinesDismissBuild",
   // Dated sprout pause (#1565).
   "routinesPause",
+  // A bound desk chat's thread pull (#1576).
+  "chatBoundSince",
   // Skills, proposals and Settings destinations (#1537).
   "saveSkill", "deleteSkill", "skillProposalsList", "skillProposalsApprove", "skillProposalsReject", "skillProposalsUndo",
   "destinationsName", "destinationsClear", "destinationsRetarget", "destinationsNameRaw",

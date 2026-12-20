@@ -439,6 +439,9 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** Home's owner-DM rows past its cursor (#1000); refused for any chat but Home on the main log. */
     mainSince: (client: ClientId, mountId: unknown, cursor: unknown) => deps.threads.mainSince(key(client, mountId), cursor),
+    /** A bound chat's Discord thread rows past its cursor (#1576), for its binding generation only. */
+    boundSince: (client: ClientId, mountId: unknown, cursor: unknown, generation: unknown) =>
+      deps.threads.boundSince(key(client, mountId), cursor, generation),
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
     // result back) from them, however long the chat was closed.
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => {

@@ -107,10 +107,13 @@ const keyedTurn = shape({ key: str, role: oneOf("user", "assistant"), content: s
 const chatRequest = shape({
   history: arr(turn), summary: opt(str), message: str, gap: opt(bool), source: opt(str), incognito: opt(bool), droppedUrl: opt(str),
   linkedNote: opt(obj), images: opt(arr(shape({ data: str, mimeType: str }))), documents: opt(arr(() => true)), turnId: opt(str),
-  delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard),
+  delta: opt(arr(keyedTurn)), effort: opt(str), settledTask: opt(str), coRecipients: opt(coRecipientsGuard), bindingGeneration: opt(str),
 });
 // Home over SSH (#997): its open and its saves, so a remote shell reaches the main conversation too.
-const threadSave = shape({ id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num) });
+const threadSave = shape({
+  id: str, title: str, items: arr(() => true), noteSlug: opt(str), turns: opt(arr(keyedTurn)), mainCursor: opt(num),
+  bindingGeneration: opt(str), bindingCursor: opt(num),
+});
 const closeOpts = shape({ incognito: bool, rejected: arr(str), mountId: str });
 const reaction = shape({ messageId: str, emoji: str, text: str, removed: opt(bool) });
 const taskAnchor = shape({ from: str, text: str, excerpt: opt(str) });
@@ -278,6 +281,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatThreadGet: op((h, c, id, mountId) => h.chat.threadGet(c, mountId, id), str, str),
   // Home's owner-DM rows (#1000): mount-checked, and refused unless that chat holds Home on the log.
   chatMainSince: op((h, c, cursor, mountId) => h.chat.mainSince(c, mountId, cursor), num, str),
+  // A bound chat's Discord thread rows (#1576): mount-checked; a stale generation answers `unbound`.
+  chatBoundSince: op((h, c, cursor, generation, mountId) => h.chat.boundSince(c, mountId, cursor, generation), num, str, str),
   // A reaction on a chat's message (#1286): mount-checked; the owner is the only desktop actor.
   chatReact: op((h, c, req, mountId) => h.chat.react(c, mountId, req), reaction, str),
   // Home context for a task chat spun off it (#1328): mount-checked, refused for any chat but Home.

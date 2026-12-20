@@ -14,16 +14,16 @@ import {
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
-  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, listDestinations, destinationLabel,
+  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID, MAIN_CONVERSATION_ID,
+  saveModelMemory, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
-import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, type HomeMirror } from "./chat.js";
+import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, routeSynced, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
 import { buildChatReact } from "./chat-react.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
@@ -552,6 +552,11 @@ export async function createHost(deps: HostDeps) {
     ...paths,
     // `threads` is built just below; a turn only runs after both exist.
     mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? mainLog() : undefined),
+    // A desk chat bound to a Discord thread (#1576): its turns run on the thread's log.
+    boundLog: (mountId) => {
+      const l = mountId === undefined ? undefined : threads.logOf(mountId);
+      return l?.kind === "bound" ? l : undefined;
+    },
     mirror: homeMirror,
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
@@ -611,6 +616,7 @@ export async function createHost(deps: HostDeps) {
     renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts: (file) => listPendingHomePosts(file), saveDesktopChatDraining,
     mainLog,
     mirror: homeMirror,
+    discordOwner: () => chatopsOwnerSync(dir, "discord"),
     onDrained: () => homeBubble?.refresh(),
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
   });
@@ -877,15 +883,13 @@ export async function createHost(deps: HostDeps) {
       deps.bots.onEvent(e);
       attachments.event("chatops", e);
     },
-    onSynced: (e) => {
-      if (e.conversationId !== MAIN_CONVERSATION_ID) {
-        deps.bots.onSynced(e);
-        attachments.event("synced", e); // a remote shell's sidebar too (#1331)
-        return;
-      }
-      const home = threads.holderOf(HOME_THREAD_ID);
-      if (home !== undefined && threads.isMain(home)) push(home, "main", home);
-    },
+    onSynced: (e) => routeSynced(e, threads, {
+      sidebar: (ev) => {
+        deps.bots.onSynced(ev);
+        attachments.event("synced", ev); // a remote shell's sidebar too (#1331)
+      },
+      ping: (k) => push(k, "main", k),
+    }),
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });

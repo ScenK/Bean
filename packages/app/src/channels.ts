@@ -199,6 +199,8 @@ export const IPC = {
   // Home on the main log (#1000): the owner's DM rows past a cursor; main pushes `chatMainChanged`
   // (the mount id, never text) when a bot wrote the log.
   chatMainSince: "bean:chat-main-since",
+  // A desk chat bound to a Discord thread (#1576): its thread rows past a cursor, for one binding generation.
+  chatBoundSince: "bean:chat-bound-since",
   chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
   chatMainChanged: "bean:chat-main-changed",

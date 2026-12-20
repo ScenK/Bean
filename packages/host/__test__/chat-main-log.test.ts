@@ -6,9 +6,9 @@ import { describe, expect, it } from "vitest";
 import {
   ConversationStore, deleteDesktopChat, formatSummaryBlock, getDesktopChat, groupDesktopChats, HOME_THREAD_ID, insertHomePost, listDesktopChats,
   listPendingHomePosts, lookupBeanMessage, MAIN_CONVERSATION_ID, MAX_DISPLAY_CHARS, renameDesktopChat, renameDesktopChatGroup, saveDesktopChat, saveDesktopChatDraining,
-  starDesktopChat, type ChatMessage,
+  starDesktopChat, type ChatMessage, adoptBinding, appendMemories, ConversationCatalog, getBinding, loadMemories, OWNER_SUBJECT,
 } from "@bean/core";
-import { buildChatHandler, buildChatThreadHandlers, HOME_TARGET } from "../src/chat.js";
+import { buildChatHandler, buildChatThreadHandlers, HOME_TARGET, routeSynced } from "../src/chat.js";
 
 // Home on the main conversation's log (#997), over a real bean.db: dark until the cutover marker.
 function setup(reach: { discord?: number; teams?: number } = {}) {
@@ -406,5 +406,154 @@ describe("Home card outcomes and live finals mirrored to the owner DMs (#1187)",
     await tick();
     expect(sent).toEqual([]);
     expect(log()).toEqual([{ role: "assistant", content: "[Claude Code] done" }]);
+  });
+});
+
+// A desk chat bound to a Discord thread (#1576): its Bean turns run on the thread's log, with the channel's recall.
+describe("a bound desk chat (#1576)", () => {
+  const DESK = "11111111-2222-4333-8444-555555555555";
+  const CONV = "discord:th1";
+  function bound() {
+    const dbFile = join(mkdtempSync(join(tmpdir(), "bean-bound-")), "bean.db");
+    const owner = { current: { ownerId: "u1", ownerName: "Scen" } as { ownerId: string; ownerName: string } | undefined };
+    new ConversationCatalog(dbFile, "discord").upsert({
+      conversationId: CONV, place: { kind: "thread", title: "Fix the build" }, ownerId: "u1", live: { cli: "claude", sessionId: "s1" }, scopeId: "chan1",
+    });
+    const binding = adoptBinding(dbFile, "discord", CONV, "u1", DESK)!;
+    const threads = buildChatThreadHandlers({
+      dbFile, saveDesktopChat, getDesktopChat, deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats,
+      renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile), discordOwner: () => owner.current,
+    });
+    const seen: ChatMessage[][] = [];
+    const chat = buildChatHandler({
+      loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
+      loadMemories, appendMemories: async () => {}, deleteMemories: async () => [],
+      converse: async ({ messages }) => { seen.push(messages); return { content: "on it", toolCalls: [] }; },
+      getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
+      mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? new ConversationStore(dbFile) : undefined),
+      boundLog: (mountId) => {
+        const l = mountId === undefined ? undefined : threads.logOf(mountId);
+        return l?.kind === "bound" ? l : undefined;
+      },
+    });
+    const turns = (id: string) => new ConversationStore(dbFile).history(id).map((t) => t.content);
+    return { dbFile, owner, binding, threads, chat, seen, turns };
+  }
+
+  it("appends keyed desk turns and Bean's reply under the thread id, never `main`; Home is untouched", async () => {
+    const { binding, threads, chat, seen, turns, dbFile } = bound();
+    new ConversationStore(dbFile).append(CONV, { role: "user", content: "[Scen]: from discord" });
+    expect(threads.get("a", DESK)).toMatchObject({
+      binding: { surface: "discord", conversationId: CONV, title: "Fix the build", generation: binding.generation, cursor: 0, delivery: { state: "ok" } },
+    });
+    expect(threads.logOf("a")).toMatchObject({ kind: "bound", scopeId: "chan1", ref: { conversationId: CONV, ownerName: "Scen", liveCli: "claude" } });
+    const delta = [{ key: "c1:[card]", role: "assistant" as const, content: "[card: note — saved]" }];
+    const res = await chat({ history: [{ role: "user", content: "renderer" }], message: "hi", turnId: "t1", delta, bindingGeneration: binding.generation }, 1, "a");
+    expect(res.unbound).toBeUndefined();
+    expect(said(seen[0]!)).toEqual(expect.arrayContaining(["[Scen]: from discord", "[card: note — saved]"]));
+    expect(said(seen[0]!)).not.toContain("renderer");
+    expect(turns(CONV)).toEqual(["[Scen]: from discord", "[card: note — saved]", "hi", "on it"]);
+    expect(turns(MAIN_CONVERSATION_ID)).toEqual([]);
+    // A re-sent delta (lost ack) appends nothing; the bound pull leaves the desk's own rows out.
+    await chat({ history: [], message: "again", turnId: "t2", delta: [...delta, { key: "t1", role: "user", content: "hi" }], bindingGeneration: binding.generation }, 1, "a");
+    expect(turns(CONV)).toEqual(["[Scen]: from discord", "[card: note — saved]", "hi", "on it", "again", "on it"]);
+    const pull = threads.boundSince("a", 0, binding.generation);
+    expect(pull).toMatchObject({ generation: binding.generation, rows: [{ row: { role: "user", text: "from discord" } }] });
+    expect(pull.unbound).toBeUndefined();
+  });
+
+  it("an unbound task chat still never touches a log", async () => {
+    const { threads, chat, turns } = bound();
+    const id = "99999999-2222-4333-8444-555555555555";
+    threads.save("b", { id, title: "plain", items: [] });
+    expect(threads.logOf("b")).toBeUndefined();
+    await chat({ history: [], message: "elsewhere", turnId: "t1" }, 1, "b");
+    expect([...turns(CONV), ...turns(MAIN_CONVERSATION_ID)]).toEqual([]);
+  });
+
+  it("recall is the channel's: its captures and shared facts — never owner-private ones or another channel's", async () => {
+    const { binding, threads, chat, seen, dbFile } = bound();
+    const at = new Date().toISOString();
+    await appendMemories(dbFile, [
+      { id: "m1", text: "SHARED-FACT", createdAt: at },
+      { id: "m2", text: "CHANNEL-FACT", createdAt: at, sourceId: "discord:chan1" },
+      { id: "m3", text: "OTHER-CHANNEL-FACT", createdAt: at, sourceId: "discord:chan2" },
+      { id: "m4", text: "OWNER-PRIVATE-FACT", createdAt: at, subjectId: OWNER_SUBJECT },
+    ]);
+    threads.get("a", DESK);
+    await chat({ history: [], message: "what do you know?", turnId: "t1", bindingGeneration: binding.generation }, 1, "a");
+    const sent = JSON.stringify(seen[0]);
+    expect(sent).toContain("SHARED-FACT");
+    expect(sent).toContain("CHANNEL-FACT");
+    expect(sent).not.toContain("OTHER-CHANNEL-FACT");
+    expect(sent).not.toContain("OWNER-PRIVATE-FACT");
+    // No scope id: shared facts only.
+    new DatabaseSync(dbFile).prepare("UPDATE chatops_conversations SET scope_id = NULL").run();
+    await chat({ history: [], message: "and now?", turnId: "t2", bindingGeneration: binding.generation }, 1, "a");
+    const later = JSON.stringify(seen[1]);
+    expect(later).toContain("SHARED-FACT");
+    expect(later).not.toContain("CHANNEL-FACT");
+    expect(later).not.toContain("OWNER-PRIVATE-FACT");
+  });
+
+  it("a stale generation runs the turn unbound and the save still lands, `unbound`; the cursor only moves forward", async () => {
+    const { binding, threads, chat, seen, turns, dbFile } = bound();
+    threads.get("a", DESK);
+    const res = await chat({ history: [{ role: "user", content: "renderer" }], message: "hi", turnId: "t1", bindingGeneration: "old" }, 1, "a");
+    expect(res.unbound).toBe(true);
+    expect(said(seen[0]!)).toContain("renderer");
+    expect(turns(CONV)).toEqual([]);
+    const turn = [{ key: "k1", role: "user" as const, content: "kept?" }];
+    expect(threads.save("a", { id: DESK, title: "t", items: [{ kind: "user" }], turns: turn, bindingCursor: 5 })).toMatchObject({ unbound: true });
+    expect(getDesktopChat(dbFile, DESK)?.itemsJson).toBe('[{"kind":"user"}]');
+    expect(turns(CONV)).toEqual([]);
+    expect(getBinding(dbFile, DESK)?.cursor).toBe(0);
+    // The current generation flushes and moves the cursor — forward only.
+    const ok = threads.save("a", { id: DESK, title: "t", items: [], turns: turn, bindingGeneration: binding.generation, bindingCursor: 5 });
+    expect(ok?.unbound).toBeUndefined();
+    expect(turns(CONV)).toEqual(["kept?"]);
+    threads.save("a", { id: DESK, title: "t", items: [], bindingGeneration: binding.generation, bindingCursor: 2 });
+    expect(getBinding(dbFile, DESK)?.cursor).toBe(5);
+    expect(threads.boundSince("a", 0, "old")).toEqual({ rows: [], cursor: 0, trimmed: false, generation: "old", unbound: true });
+  });
+
+  it("an owner change makes every bound op report `owner-changed` and behave as unbound", async () => {
+    const { binding, owner, threads, chat, turns } = bound();
+    owner.current = { ownerId: "u2", ownerName: "Someone" };
+    expect(threads.get("a", DESK)).toMatchObject({ binding: { delivery: { state: "owner-changed" } } });
+    const res = await chat({ history: [], message: "hi", turnId: "t1", bindingGeneration: binding.generation }, 1, "a");
+    expect(res.unbound).toBe(true);
+    expect(threads.save("a", { id: DESK, title: "t", items: [], turns: [{ key: "k", role: "user", content: "x" }], bindingGeneration: binding.generation }))
+      .toMatchObject({ unbound: true });
+    expect(threads.boundSince("a", 0, binding.generation)).toMatchObject({ unbound: true, rows: [] });
+    expect(turns(CONV)).toEqual([]);
+  });
+
+  it("indexes the open chats bound to a conversation for the `saved` ping", () => {
+    const { threads } = bound();
+    expect(threads.mountsBoundTo(CONV)).toEqual([]);
+    threads.get("a", DESK);
+    expect(threads.mountsBoundTo(CONV)).toEqual(["a"]);
+    threads.release("a");
+    expect(threads.mountsBoundTo(CONV)).toEqual([]);
+  });
+});
+
+describe("routeSynced (#1000, #1576)", () => {
+  it("a `saved` ping for a bound conversation pushes `main` to its chats and still emits the sidebar event; the main log only pings Home", () => {
+    const threads = { holderOf: () => "home", isMain: (k: string) => k === "home", mountsBoundTo: (id: string) => (id === "discord:th1" ? ["a", "b"] : []) };
+    const sidebar: unknown[] = [];
+    const pings: string[] = [];
+    const out = { sidebar: (e: unknown) => sidebar.push(e), ping: (k: string) => pings.push(k) };
+    routeSynced({ surface: "discord", conversationId: "discord:th1", saved: true }, threads, out);
+    expect(pings).toEqual(["a", "b"]);
+    expect(sidebar).toEqual([{ surface: "discord", conversationId: "discord:th1", saved: true }]);
+    routeSynced({ surface: "discord", conversationId: "discord:th1" }, threads, out); // a live start/stop: sidebar only
+    routeSynced({ surface: "discord", conversationId: "discord:other", saved: true }, threads, out);
+    expect(pings).toEqual(["a", "b"]);
+    expect(sidebar).toHaveLength(3);
+    routeSynced({ surface: "discord", conversationId: MAIN_CONVERSATION_ID, saved: true }, threads, out);
+    expect(pings).toEqual(["a", "b", "home"]);
+    expect(sidebar).toHaveLength(3);
   });
 });
