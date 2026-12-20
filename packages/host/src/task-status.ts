@@ -154,6 +154,12 @@ export function applyDelegateJob(status: TaskStatus, event: DelegateEvent): void
   else status.finish(event.taskId, "failed", "Stopped", false); // the user's own Stop isn't a failure to chase
 }
 
+/** #1588: a linked chat's session bubble names its Discord thread and opens through it, never its mount — the
+ * chat it started in may be gone by the click (a detached session has none). The window shows the bound chat. */
+export function applyBoundLiveJob(status: TaskStatus, sessionId: string, agent: LiveCli, title: string, conversationId: string): void {
+  status.upsert(`live:${sessionId}`, { name: `${LIVE_AGENT_NAMES[agent]} · #${title} · on this Mac`, mountId: undefined, synced: { surface: "discord", conversationId } });
+}
+
 /** A desktop live session's events onto its bubble. Between turns it stays running but `waiting`. */
 export function applyLiveJob(status: TaskStatus, event: LiveEvent): void {
   const id = `live:${event.sessionId}`;

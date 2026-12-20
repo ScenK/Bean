@@ -253,13 +253,17 @@ test("a chat listing names the thread it's linked to, never a tombstone's (#1580
   expect(listDesktopChats(file).find((c) => c.id === A)?.linkedTo).toBeUndefined();
 });
 
-test("reconnectBinding (#1581): only the owner's plain, unarchived thread; the cursor starts at the carried block", () => {
-  for (const over of [{ owner: "u9", live: false }, { live: true }, { kind: "dm" as const, live: false }, { live: false, archived: true }]) {
+test("reconnectBinding (#1581): only the owner's unarchived thread; the cursor starts at the carried block", () => {
+  for (const over of [{ owner: "u9", live: false }, { kind: "dm" as const, live: false }, { live: false, archived: true }]) {
     const file = tmpDb();
     thread(file, over);
     expect(reconnectBinding(file, "discord", "t1", "u1", A)).toBeUndefined();
     expect(getBinding(file, A)).toBeUndefined();
   }
+  // #1589: an agent-mode Continue's thread (live_cli set) reconnects too.
+  const agentMode = tmpDb();
+  thread(agentMode, { live: true });
+  expect(reconnectBinding(agentMode, "discord", "t1", "u1", A)?.desktopId).toBe(A);
   const file = tmpDb();
   thread(file, { live: false });
   const log = new ConversationStore(file);

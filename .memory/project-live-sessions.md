@@ -17,7 +17,10 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   already exposed browser/computer tools there). Web pages are a new prompt-injection source.
 - `chatops/live-sessions.ts` `LiveSessionRegistry` binds channelId → session. While bound,
   `bot.onMessage` routes the channel's messages straight to the session (bypassing
-  `converse()` entirely) until someone says `stop` or the 30-minute idle timeout fires. The
+  `converse()` entirely) until someone says `stop` or the 30-minute idle timeout fires.
+  Rendering (throttled post/edit, rollover, seals, typing, images, final flush) lives in
+  `chatops/live-render.ts` `createLiveRenderer(sink)` (#1584) — the registry only feeds it, so a
+  host-held session can reuse the same Discord output. The
   render buffer is the source of truth: a failed Discord post/edit retries on the next
   ~1.5s tick without losing content — but this took a real bug fix to get right (see below).
 - **Four real concurrency bugs, now fixed** — all in the same class (async
@@ -26,7 +29,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
      the truncated chunk succeeded, so a rejected send (rate limit) permanently dropped up
      to ~1900 chars.
   2. `teardown()` could fire `onEnded` while a flush was still in-flight, because
-     `flushSession`'s own `rendering` guard made the teardown-triggered call a silent no-op.
+     `flush` (live-render.ts)'s own `rendering` guard made the teardown-triggered call a silent no-op.
   3. (Found post-merge by an automated PR reviewer.) On a turn-closing send
      (`closeAfterFlush`), any output that arrived *while that send was still awaited* got
      silently wiped by a blind `s.buf = ""` reset once the send resolved — the reset assumed
@@ -40,8 +43,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
      the previous turn's message above the user's new one, and a turn ending mid-edit
      orphaned its footer as a separate message.
   Now `onTurnComplete` pushes `s.buf.length` onto `s.seals` (strictly increasing offsets, one
-  per finished message) the moment the turn ends; `flushSession` re-reads `seals[0]` before
-  every send. **Important asymmetry to preserve if you touch `flushSession` again**: `s.buf`
+  per finished message) the moment the turn ends; `flush` (live-render.ts) re-reads `seals[0]` before
+  every send. **Important asymmetry to preserve if you touch `flush` (live-render.ts) again**: `s.buf`
   for the unsealed tail is the message's full cumulative content and must NOT be truncated
   after an ordinary send — only rollover chunks and sealed segments ever leave it, always via
   `consumePrefix` *after* the send succeeds, which rebases every remaining seal by what was
@@ -56,7 +59,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   both), so there's no turn boundary to signal. Don't add a pending-send counter or grace timer:
   injection/merging makes them show false typing. Discord's `effectsFor` supplies `sendTyping`
   (`.catch`ed), so its live-session typing lasts the whole turn, not just the ~10s ingress ping.
-  Same rule for the desktop's `busy` (`live-tasks.ts`, gates Continue in Discord, #725): claude's
+  Same rule for the desktop's `busy` (`live-tasks.ts`, #725): claude's
   busy follows the stream (idle at `result`, relit by onTurnStart); only per-turn CLIs keep a
   `queued` flag for a mid-turn send. A send counter stuck `busy` forever once claude merged sends.
 - **Pickup signal (#745)**: `onConsumed(n)` reports when the agent actually takes in sent
@@ -270,9 +273,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   start/resume is refused until they all stop. At most `LIVE_SESSION_CAP`
   (10) sessions at once, global — they run with permissions bypassed — counting pending starts and
   still-stopping ones; the cap refusal is `LIVE_CAP_REACHED`, shown as the chat's error row, and
-  `canStart(owner, cli)` gates the hand-off offer (any enabled live CLI still free in the chat). A
-  Continue in Discord hand-over freezes the chat's admissions (`HANDOVER_FREEZE`) until its `release`,
-  and is refused while a sibling is still starting (it would launch past the freeze). A fresh start's
+  `canStart(owner, cli)` gates the hand-off offer (any enabled live CLI still free in the chat). (The
+  Continue in Discord hand-over and its `HANDOVER_FREEZE` are gone since #1587: agent chats link.) A fresh start's
   renderer binds only the `started` whose `requestId` is its own key (a remote replay of an older
   same-agent start must not claim it); a Continue live binds only from its own `liveResume` reply
   (sends queue until then) — its `started` has no requestId. A synchronous spawn failure (a NUL byte in a turn's argv) ends
@@ -441,11 +443,10 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   unchanged). A lost anchor, or a session with no cursor of its own though it should have one (reopened,
   or turns completed and the reply trimmed), = a disclosed recap row; the caught-up row shows `buildDelta` lines. `boundLive`
   keeps rows still `pending` and Home's unacked turns.
-- Continue in Discord with several sessions: disabled until every session is idle and started (and
-  rechecked at submission; a message an agent hasn't picked up yet counts as busy — between a turn's
-  end and the queued one's start `busy` reads idle); the
-  addressed agent's session moves (its `lastExchange` is scoped to that agent — Bean's when Bean is
-  addressed); on a move the siblings `endSession` (Continue live rows), the chat goes read-only.
+- Continue in Discord with several sessions (#1587): the chat links in place — no session waits, moves or
+  ends; only Bean's own turn blocks it. `threadAgent` = the addressed agent, and the excerpt (`linkExcerpt`) is
+  its `lastExchange` (Bean's when Bean is addressed) — none while a plan runs, whose steps stay off the thread.
+  An older core without `deskContinueLink` still gets the old move (all sessions idle, siblings end, read-only).
 - Hand-off offer (#478): desktop passes `liveSessionAvailable` per request **by sender + mount**
   (chat window, a live CLI enabled, `liveTasks.canStart(owner)`) plus `liveSessionHost: "desktop"`,
   which swaps in `proposeDesktopLiveSessionTool` (offer wording, no cli/model, project optional =
@@ -497,8 +498,71 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   chat's oldest open one — in memory, derived on read; `liveBoundAttach` answers `{ sessions, threadAgent }` and the
   renderer re-asks on every `started`/`ended` in a linked chat, after each accepted Continue live (its `started` beat the
   reply and was dropped) and after a link (steering the focused session). Discord
-  doesn't route to it yet (story 12). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
+  steers it since #1585 (below). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
   A reopened linked chat groups its first pulls' rows under "While you were away · N" (`awayBatch`).
+- **Discord steers/stops the host-held thread agent (#1585)**: live-tasks publishes each linked chat's thread
+  agent through `onThreadAgent` on every change (start, running↔idle, a new pick, attach, unlink sweep, end —
+  diffed, never per output line); the host maps it to `bound-live {conversationId, generation, sessionId,
+  state, cli}` (only while the binding's generation matches) and resends all on the bot's `bound-ready`
+  (`republishBound`). The bot keeps `hostLive`, trusted only while the thread's active binding still has that
+  generation (`hostRoute` drops it otherwise — an unlink removes the binding before the host's `ended` could name
+  it); in a thread with no bot-held session, an owner line (the
+  configured owner = catalog `owner_id` = binding owner, checked on both sides — an owner change steers nothing;
+  no co-drivers — `+driver`/`drivers` refused) is appended with `appendReturningSeq`, images staged
+  under core `liveImagesDirFor(conv)`, and sent as id-only `bound-steer {seq, images?}`; `stop` → `bound-stop`.
+  Host (`bound-steer.ts`): active binding + generation, the row must be a Discord-written user row (speaker line
+  and `[image attached]` stripped), images must realpath into that conversation's staging dir (others dropped),
+  the target must be the current thread agent (`boundMount`), then the chat's running plan pauses ("Plan paused
+  — you sent a message from Discord.") before `boundSend`. Stop ends a running plan ("Stopped from Discord.")
+  and the `ended` event carries `by: "discord"` (desk row "… Stopped from Discord."). Each session keeps an
+  `origins` FIFO: `consumed` reaches the desk only for desk sends, so a phone steer can't clear "Not read yet";
+  claude's `unread` counts it like a desk send. Refusals (`no-session`/`stopping`/`queue-full`/`stale-generation`,
+  plus bot-local `unreachable`) post fixed copy and **never** run a Bean turn; the line stays in the log. An
+  `ended` bound-live is kept once: the owner's next line that isn't an actual command (`isCommandLine`:
+  "stop changing that file" is a sentence, not `stop`) gets "The session just ended — say
+  `continue`…" (`HOSTED_ENDED`), after that the thread is Bean's. Duplicate request ids: the host drops a
+  repeated `bound-steer`/`bound-stop` id (500 per bot process), the bot ignores a repeated ack. Slash commands
+  (`bot.onCommand`) route the same way (`/stop` → host stop; `/live-session`, `/continue`, `/drivers` refused),
+  `proposeLiveSessionFrom` and a card Start refuse while `hostHeld`, and any bot-held session in a bound
+  conversation is restricted (no war-room, no `+driver`). Origins are queued **before** `handle.send()` / the
+  engine call (a per-turn CLI consumes an idle send synchronously inside it) and popped on a refusal.
+- **Discord renders and starts the host-held session (#1586)**: live-tasks' `onBoundEvent` → host
+  `bound-live-event {conversationId, generation, sessionId, n, event}` (text allowed host → bot): `started{cli,
+  project}` is sent by `publish()` whenever a linked chat gets a **new** thread agent (a start, a re-pick, and every
+  one again on `republishBound` — that's the bot-ready "fresh card"), never from the session's own `started`;
+  `emit` forwards `turn-start`/`text`/`turn`/`ended` after `publish()`, so the thread hears its agent before that
+  agent's output. Never `output` (tool lines); file:// links stripped to their label (`stripFileLinks`); a plan
+  step's turn (`planTurn`: a plan's `start`, or `send(…, plan=true)`) stays off the thread. A down bot drops them.
+  Bot (`onBoundLiveEvent`): renders only events of `hostRoute`'s current session + generation (`n` ≤ last dropped)
+  with one `createLiveRenderer` per thread (`hostCards`; `dropHost` closes it); no card yet (it started before the
+  bot was ready) = dropped. Ended/failed post "… on the Mac — say `continue`"; a stop posts nothing more.
+  Starts: the bot **never spawns in a linked thread** — `startLiveSessionAction` (card Start, Continue live card)
+  and `resumeBoundLive`/`/continue`/typed `continue` (never a plain Bean turn in a linked thread) send `bound-start
+  {action, selection?: {cli, model?, project?, skill?}, seq?}`; the card's prompt goes in the log first and only its
+  `seq` crosses. Host (`answerBoundStart` → `liveTasks.boundStart`) re-validates CLI enabled, model offered,
+  project allowed, skill exists (browser skill ≠ opencode) → `invalid-selection`; one per CLI / one project / cap /
+  → `busy`; in the mount holding the desk chat, else detached under the binding (an open desk
+  chat adopts an unrequested `started` through `attachBound`). A resume reopens the binding's last ended session
+  (`lastEnded`, **in memory** — a host restart forgets it → `no-record`), lazily; a Continue live card's resume
+  carries its `sessionId` and reopens exactly that run (`findRun`: desktop row, else a bot-recorded one), never the
+  last ended one. Live content goes out only while the binding's owner is still the configured + catalog owner
+  (host `boundBinding`, same check as a steer) — a detached session runs on silently after an owner change. A
+  `turn` whose result isn't the last agent message shown since the last turn (a result-only CLI, progress prose
+  before a distinct answer, or the stream missed while the bot was down) is rendered from its result (`said`).
+  Both resumes go through one lookup (`findRun ?? findResumable`): a card-reopened bot-recorded run keeps its
+  row's surface, so `/continue` after it must find it the same way. A new thread agent still launching (no
+  handle) gets no synthetic `turn-start` — a lazy start would type forever.
+- **Agent-mode Continue links (#1587)**: an agent chat's Continue in Discord takes the link path too
+  (`deskContinueLink` + `threadAgent`, the addressed CLI; the host adds that session's CLI id via `liveTasks.cliIdOf`
+  once reported) — nothing stops, the chat stays writable, the bot catalogs the thread `live_cli` (+ id) and the
+  renderer's post-link Steer from Discord publishes the `started` card. Only Bean's own turn blocks it; agent busy /
+  unread / starting and a running plan don't (the plan stays off the thread). `liveTasks.handover`, `HANDOVER_FREEZE`
+  and the bot's `moveDeskSession` are deleted; an older shell's agent `deskContinue` is refused ("Update this Bean
+  app…"), its plain one still moves. **Unlink receipt:** `chat.unbind` (own Unlink, current generation, not
+  owner-changed) → `liveTasks.unlinkedReceipt` = the binding's `lastEnded` CLI id only while none of the chat's
+  sessions runs (held or detached) → `unlinkReceipt` appends a `discord` `delegate_runs` row + `setLiveSession`, so
+  the thread's `/continue` resumes it in the bot. The desk's own receipt for that session refuses from then (newest
+  row owns it). In memory like `lastEnded`: after a host restart there's no receipt.
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

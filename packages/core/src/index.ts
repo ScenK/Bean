@@ -137,4 +137,5 @@ export * from "./opencode-live-session.js";
 export * from "./agy-live-session.js";
 export * from "./turn-live-session.js";
 export * from "./chatops/live-sessions.js";
+export * from "./chatops/live-render.js";
 export * from "./chatops/live-session-proposals.js";

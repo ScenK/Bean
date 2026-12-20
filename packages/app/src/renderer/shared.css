@@ -460,6 +460,8 @@ button, input, textarea, select, a {
 /* A card waiting on you (#1402): a hollow ring, so it never reads as the unread dot. */
 .bean-chat-sidebar-awaiting { box-sizing: border-box; border: 1.5px solid var(--bean-accent); }
 .bean-chat-sidebar-term { flex: none; font: 600 10px/1 ui-monospace, Menlo, monospace; color: var(--bean-text-dim); }
+/* #1588: a row linked to (or adoptable as) a desk chat ↔ its Discord thread. */
+.bean-chat-sidebar-link { flex: none; font-size: 11px; line-height: 1; color: var(--bean-text-dim); }
 .bean-chat-sidebar-time,
 .bean-chat-sidebar-meta {
   flex: none;

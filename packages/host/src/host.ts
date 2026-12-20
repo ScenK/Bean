@@ -16,15 +16,17 @@ import {
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
-  saveModelMemory, getBinding, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
+  saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
+  type LiveCli,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
 import { buildChatHandler, buildChatThreadHandlers, buildModelMemoryHandlers, buildModelsHandler, routeSynced, type HomeMirror } from "./chat.js";
 import { createChatSessions } from "./chat-sessions.js";
+import { createBotHeld } from "./bot-held.js";
 import { buildChatReact } from "./chat-react.js";
 import type { ConfigUpdate, ConfigView } from "./config.js";
 import type { ChatopsBot } from "./chatops-servers.js";
@@ -36,8 +38,9 @@ import {
   buildPersonaHandlers, buildSkillProposalHandlers, buildTodoHandlers, buildSeedHandlers, buildReminderHandlers,
 } from "./handlers.js";
 import { createLiveTasks } from "./live-tasks.js";
+import { answerBoundRequest, answerBoundStart } from "./bound-steer.js";
 import { createPlanTasks, type PlanTasks } from "./plan-tasks.js";
-import { buildDeskContinueHandler, buildDeskLinkHandlers } from "./desk-continue.js";
+import { buildDeskContinueHandler, buildDeskLinkHandlers, unlinkReceipt } from "./desk-continue.js";
 import { buildSyncedChatHandlers } from "./synced-chats.js";
 import { buildMemoryHandlers } from "./memory.js";
 import { buildTranslate } from "./translate.js";
@@ -50,7 +53,7 @@ import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js"
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
-import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
+import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, type TaskJob } from "./task-status.js";
 import { createHomeBubble } from "./home-bubble.js";
 import { createRuntimeConfig } from "./runtime-config.js";
 import { busyWork, UPDATING, type CoreLatch } from "./core-update.js";
@@ -266,6 +269,22 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
   });
 
+  // A Discord request's binding (#1585): its binding, catalog row and the configured owner must all name the
+  // same owner (chat.ts `ownership`).
+  const boundBinding = (conversationId: string): { desktopId: string; generation: string } | undefined => {
+    const b = bindingFor(db, "discord", conversationId);
+    const owner = chatopsOwnerSync(dir, "discord")?.ownerId;
+    const ok = b && owner && b.ownerId === owner && new ConversationCatalog(db, "discord").get(conversationId)?.ownerId === owner;
+    return ok ? { desktopId: b.desktopId, generation: b.generation } : undefined;
+  };
+  // The Discord bot's `bound-live` sink (#1585), set once the bots start (below).
+  let boundLive: ((m: BoundLive | BoundLiveEvent) => void) | undefined;
+  // #1588: a linked chat's session bubble names its thread and opens through it (applyBoundLiveJob).
+  const boundBubble = (sessionId: string, agent: LiveCli, b: { desktopId: string } | undefined): void => {
+    const row = b && getBinding(db, b.desktopId);
+    const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
+    if (row && title !== undefined) applyBoundLiveJob(taskStatus, sessionId, agent, title, row.conversationId);
+  };
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
@@ -273,14 +292,36 @@ export async function createHost(deps: HostDeps) {
     cliModels: () => cliModels,
     scratchPath: scratchDir(dir),
     findResumable: (sessionId) => findDelegateRun(db, sessionId, undefined, "desktop"),
+    findRun: (sessionId) => {
+      const d = findDelegateRun(db, sessionId, undefined, "desktop");
+      return "run" in d ? d : findDelegateRun(db, sessionId);
+    },
     modelOffered: (cli, model) => cliOffersModel(cliModels, cli, model),
     projectAllowed,
     newId: () => randomUUID(),
     send: (event) => {
       applyLiveJob(taskStatus, event);
+      // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
+      if (event.type === "started") boundBubble(event.sessionId, event.agent, liveTasks.bindingOfSession(event.sessionId));
       if (!event.mountId) return; // a linked chat's detached session (#1582): no chat to push to
       push(event.mountId, "live", event);
       plans?.observe(event);
+    },
+    // The adopted thread's bot-recorded session (#1588), once the bot no longer runs it.
+    boundRun: (k) => {
+      const log = threads.logOf(k);
+      if (log?.kind !== "bound" || log.ownerChanged) return undefined;
+      const id = log.binding.conversationId;
+      const row = new ConversationCatalog(db, "discord").get(id);
+      return row?.liveSessionId && !bots.liveIds("discord").has(id) ? row.liveSessionId : undefined;
+    },
+    // A session linked after it started (Continue in Discord, #1588) gets its thread bubble when its chat lets go.
+    onDetached: (id, agent, b) => boundBubble(id, agent, b),
+    // The adopted thread's session the Discord bot still runs (#1588): desk starts wait for it.
+    botHeld: (k) => {
+      const log = threads.logOf(k);
+      if (log?.kind !== "bound" || log.ownerChanged || !bots.liveIds("discord").has(log.binding.conversationId)) return undefined;
+      return new ConversationCatalog(db, "discord").get(log.binding.conversationId)?.liveCli ?? "claude";
     },
     // A linked chat's sessions belong to its binding (#1582); `threads` is built below, before any release.
     boundOf: (k) => {
@@ -292,6 +333,17 @@ export async function createHost(deps: HostDeps) {
       return now !== undefined && !now.ended && now.generation === b.generation;
     },
     logBound: (b, key, content) => threads.appendLive(b.desktopId, b.generation, key, content),
+    // Discord hears who its linked thread steers (#1585) — only under the generation it was linked with.
+    onThreadAgent: (b, a) => {
+      const row = getBinding(db, b.desktopId);
+      if (row && row.generation === b.generation) boundLive?.({ type: "bound-live", conversationId: row.conversationId, generation: b.generation, ...a });
+    },
+    // Its card and replies for the linked thread (#1586) — only while that binding is still active and its owner is
+    // the configured and the catalog's one (a detached session runs on after an owner change: it stays silent there).
+    onBoundEvent: (b, sessionId, n, event) => {
+      const row = getBinding(db, b.desktopId);
+      if (row && !row.ended && row.generation === b.generation && boundBinding(row.conversationId)?.generation === b.generation) boundLive?.({ type: "bound-live-event", conversationId: row.conversationId, generation: b.generation, sessionId, n, event });
+    },
   });
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
   let plans: PlanTasks | undefined;
@@ -675,14 +727,26 @@ export async function createHost(deps: HostDeps) {
     push: (k, event) => push(k, "plan", event),
     newId: () => randomUUID(),
   });
+  // An adopted thread's session the Discord bot still runs (#1589): desk steering, and the hand-over to this host.
+  // `bots` starts last (below); these only run once the host is up.
+  const botHeld = createBotHeld({
+    boundOf: (k) => {
+      const log = threads.logOf(k);
+      return log?.kind === "bound" && !log.ownerChanged ? { conversationId: log.binding.conversationId, generation: log.binding.generation } : undefined;
+    },
+    botHolds: (id) => bots.liveIds("discord").has(id),
+    sessionOf: (id) => new ConversationCatalog(db, "discord").get(id)?.liveSessionId,
+    release: (id, generation) => bots.releaseLive(id, generation),
+    isDesktopRun: (cliId) => "run" in findDelegateRun(db, cliId, undefined, "desktop"),
+    deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
+  });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({
       listDestinations: () => listDestinations(db),
       deskContinue: (body) => bots.deskContinue("discord", body),
-      handover: (owner, sessionId) => liveTasks.handover(owner, sessionId),
       planHandover: (k) => plans?.handover(k) ?? Promise.resolve(undefined),
     }),
     deskLink: buildDeskLinkHandlers({
@@ -690,7 +754,14 @@ export async function createHost(deps: HostDeps) {
       send: (body) => bots.deskContinueLink("discord", body),
       pinned: (k) => threads.pinnedOf(k),
       bound: (k) => threads.bindingOf(k),
+      cliIdOf: (k, cli) => liveTasks.cliIdOf(k, cli),
     }),
+    // Unlink with no session running (#1587): the chat's last session gets a Discord row and is the thread's
+    // catalogued session, so the thread's Continue live takes it over (the desk's own receipt refuses it from then).
+    onUnlinked: (k, b) => {
+      const cliId = liveTasks.unlinkedReceipt(k, b);
+      if (cliId) unlinkReceipt(db, cliId, b.conversationId);
+    },
     // The owner's Discord/Teams chats (#1331): the same owner-scoped view for a local window and a remote shell.
     synced: buildSyncedChatHandlers({
       dbFile: db,
@@ -700,6 +771,10 @@ export async function createHost(deps: HostDeps) {
       liveIds: (surface) => bots.liveIds(surface),
       deskTurn: (surface, id, text) => bots.deskTurn(surface, id, text),
       deskResume: (surface, id) => bots.deskResume(surface, id),
+      boundDesktop: (id, ownerId) => {
+        const b = bindingFor(db, "discord", id);
+        return b?.ownerId === ownerId ? b.desktopId : undefined;
+      },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,
@@ -894,6 +969,7 @@ export async function createHost(deps: HostDeps) {
     },
   };
 
+  const boundTurnAt = (conversationId: string, seq: number) => turnAt(db, conversationId, seq);
   // Last: a replayed autostart may answer a sprout tap at once, so the scheduler must exist.
   const bots = await startBots({
     ...deps.bots,
@@ -921,9 +997,37 @@ export async function createHost(deps: HostDeps) {
       const k = threads.holderOf(e.desktopId);
       if (k !== undefined) push(k, "main", k);
     },
+    // Discord steers and stops a linked chat's host-held session (#1585): ids in, the text read from the log here.
+    onBoundReady: () => liveTasks.republishBound(),
+    onBoundRequest: (req) => req.type === "bound-start"
+      ? answerBoundStart(req, {
+        binding: boundBinding, turnAt: boundTurnAt, skills: loadSkills,
+        // In the chat holding the linked desk chat when one does (its pill reads "on this Mac"), else detached.
+        start: async (b, r) => {
+          // A forwarded `/continue` (#1589) while the bot runs the thread's session: it moves here first.
+          const conv = getBinding(db, b.desktopId)?.conversationId;
+          const held = conv && r.action === "resume" && r.cliId === undefined && bots.liveIds("discord").has(conv)
+            ? new ConversationCatalog(db, "discord").get(conv)?.liveSessionId : undefined;
+          if (conv && held) {
+            const moved = await botHeld.handOverThread({ conversationId: conv, generation: b.generation }, held);
+            if (moved) return { refused: moved === "resuming" ? "busy" : moved === "unreachable" ? "no-session" : moved };
+            r = { action: "resume", cliId: held };
+          }
+          const k = threads.holderOf(b.desktopId);
+          const clientId = k === undefined ? undefined : sessions.holder(k);
+          return liveTasks.boundStart(b, k !== undefined && clientId !== undefined ? { clientId, mountId: k } : undefined, r);
+        },
+      })
+      : answerBoundRequest(req, {
+        binding: boundBinding, turnAt: boundTurnAt,
+        live: liveTasks,
+        pausePlan: (k, reason) => plans?.steer(k, reason),
+        endPlan: (k, reason) => plans?.end(k, reason),
+      }),
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });
+  boundLive = (m) => bots.boundLive("discord", m);
   // The owner's daily memory digest (#859): under the scheduler lease, to every bot running now.
   deps.onQuit(startMemoryDigest({
     dbFile: db, canRun: schedulerLease.held, ownerIds: () => ownerSubjectIds(db, dir), labels: sourceLabels,
@@ -965,6 +1069,8 @@ export async function createHost(deps: HostDeps) {
     cliModels,
     enabledClis,
     projectAllowed,
+    /** #1588: the bound thread's session project for a chat mount — a terminal may open there too. */
+    boundProject: (mountId: string): string | undefined => threads.bindingOf(mountId)?.project,
     delegateTasks,
     liveTasks,
     attachments,
