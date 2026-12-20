@@ -20,6 +20,7 @@ import {
   activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
+  type LiveCli,
 } from "@bean/core";
 import { buildActionTools, routineTools } from "./action-tools.js";
 import { createAttachments } from "./attachments.js";
@@ -277,6 +278,12 @@ export async function createHost(deps: HostDeps) {
   };
   // The Discord bot's `bound-live` sink (#1585), set once the bots start (below).
   let boundLive: ((m: BoundLive | BoundLiveEvent) => void) | undefined;
+  // #1588: a linked chat's session bubble names its thread and opens through it (applyBoundLiveJob).
+  const boundBubble = (sessionId: string, agent: LiveCli, b: { desktopId: string } | undefined): void => {
+    const row = b && getBinding(db, b.desktopId);
+    const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
+    if (row && title !== undefined) applyBoundLiveJob(taskStatus, sessionId, agent, title, row.conversationId);
+  };
   const liveTasks = createLiveTasks({
     resolvedPath,
     dir,
@@ -294,12 +301,7 @@ export async function createHost(deps: HostDeps) {
     send: (event) => {
       applyLiveJob(taskStatus, event);
       // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
-      if (event.type === "started") {
-        const b = liveTasks.bindingOfSession(event.sessionId);
-        const row = b && getBinding(db, b.desktopId);
-        const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
-        if (row && title !== undefined) applyBoundLiveJob(taskStatus, event.sessionId, event.agent, title, row.conversationId);
-      }
+      if (event.type === "started") boundBubble(event.sessionId, event.agent, liveTasks.bindingOfSession(event.sessionId));
       if (!event.mountId) return; // a linked chat's detached session (#1582): no chat to push to
       push(event.mountId, "live", event);
       plans?.observe(event);
@@ -312,6 +314,8 @@ export async function createHost(deps: HostDeps) {
       const row = new ConversationCatalog(db, "discord").get(id);
       return row?.liveSessionId && !bots.liveIds("discord").has(id) ? row.liveSessionId : undefined;
     },
+    // A session linked after it started (Continue in Discord, #1588) gets its thread bubble when its chat lets go.
+    onDetached: (id, agent, b) => boundBubble(id, agent, b),
     // The adopted thread's session the Discord bot still runs (#1588): desk starts wait for it.
     botHeld: (k) => {
       const log = threads.logOf(k);

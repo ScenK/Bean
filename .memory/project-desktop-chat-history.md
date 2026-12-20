@@ -210,7 +210,8 @@ there in Bean mode (main's terminal start allows it for that mount only, `host.b
 reopens that non-desktop run only for the mount bound to it, and only while the bot isn't running it
 (`boundRun`). The sidebar hides a bound synced row (the desk row carries ⇄, from `linkedTo`); a bubble for a
 bound conversation (bot `live`, or a host session under the binding: "<CLI> · #<title> · on this Mac", its
-`mountId` dropped so a detached session's click still lands — `applyBoundLiveJob`) opens the desk chat
+`mountId` dropped so a detached session's click still lands — `applyBoundLiveJob`, at `started` and, for a session
+linked after it started, when its chat lets go of it: `liveTasks` `onDetached`) opens the desk chat
 (`openSynced` `fromBubble`). A refused adopt shows the read-only view with "Couldn't open #<title> here — showing
 it read-only." — composer disabled, no End/Continue live. While the bot still runs the session (listing `live`),
 the desk chat's agent pill is disabled with "<CLI> · running in Discord bot — available here when it ends", and

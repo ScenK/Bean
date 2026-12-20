@@ -28,6 +28,7 @@ function harness(opts: {
   findRun?: (id: string) => ResumableRun;
   boundRun?: (mountId: string) => string | undefined;
   botHeld?: (mountId: string) => "claude" | undefined;
+  onDetached?: (sessionId: string, agent: string, b: LiveBinding) => void;
   modelOffered?: (cli: string, model: string) => boolean;
   /** The child's pid once the first send spawns it (a lazy resume). */
   sendPid?: number;
@@ -68,6 +69,7 @@ function harness(opts: {
     ...(opts.findRun ? { findRun: opts.findRun } : {}),
     ...(opts.boundRun ? { boundRun: opts.boundRun } : {}),
     ...(opts.botHeld ? { botHeld: opts.botHeld } : {}),
+    ...(opts.onDetached ? { onDetached: opts.onDetached } : {}),
     ...(opts.modelOffered ? { modelOffered: opts.modelOffered } : {}),
     ...(opts.bound ? { boundOf: (k: string) => opts.bound!.get(k) } : {}),
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
@@ -954,6 +956,18 @@ describe("binding-owned sessions (#1582)", () => {
     const active = new Set(["chat-1/g1"]);
     return { bound, active, h: harness({ bound, active }) };
   };
+
+  it("a session linked after it started reports its detach, so its bubble routes by the thread (#1588)", async () => {
+    const bound = new Map<string, LiveBinding>();
+    const detached: unknown[] = [];
+    const h = harness({ bound, active: new Set(["chat-1/g1"]), onDetached: (...a) => { detached.push(a); } });
+    await h.live.start(A, { agent: "claude", projectPath: "/proj", ask: "long task" });
+    await h.live.start(B, { agent: "codex", projectPath: "/proj", ask: "unlinked" });
+    bound.set("m1", LINK); // Continue in Discord links A's chat with its session already running
+    h.live.stopMount("m1");
+    h.live.stopMount("m2");
+    expect(detached).toEqual([["s1", "claude", LINK]]);
+  });
 
   it("survive their chat's release and window close; a returning mount of the same binding takes them back", async () => {
     const { h } = linked();

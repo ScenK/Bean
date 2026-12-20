@@ -214,6 +214,8 @@ export interface LiveTasksDeps {
   /** #1588: the CLI of a session the Discord bot still runs in this mount's linked thread — no desk start or
    * resume in that chat meanwhile (Bean turns are unaffected). */
   botHeld?: (mountId: string) => LiveCli | undefined;
+  /** #1588: a session its chat let go of now runs detached under `b` — its bubble's mount route is gone. */
+  onDetached?: (sessionId: string, agent: LiveCli, b: LiveBinding) => void;
   /** Whether clis.json still offers `model` for `cli` — a resumed run's recorded model is
    * reapplied only then, else the CLI's default. Absent = never reapplied. */
   modelOffered?: (cli: LiveCli, model: string) => boolean;
@@ -458,11 +460,12 @@ export function createLiveTasks(deps: LiveTasksDeps) {
 
   // Its chat let go of it (a release, a window close, a lost shell's grace): a linked chat's session is
   // detached and runs on (#1582); any other stops.
-  const letGo = (s: Session): void => {
+  const letGo = (sessionId: string, s: Session): void => {
     const b = s.stopping ? undefined : deps.boundOf?.(s.mountId);
     if (!b) { stopSession(s); return; }
     s.bound = b;
     s.mountId = "";
+    deps.onDetached?.(sessionId, s.agent, b);
   };
 
   // A send the engine took (its origin already queued): busy now, Discord told it's running.
@@ -787,7 +790,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     /** The chat was released (evicted or discarded): its sessions go with it — a linked chat's are detached. */
     stopMount(mountId: string): void {
       mountProjects.delete(mountId);
-      for (const s of sessions.values()) if (s.mountId === mountId) letGo(s);
+      for (const [id, s] of sessions) if (s.mountId === mountId) letGo(id, s);
     },
 
     /** liveBoundAttach (#1582): a mount of a linked chat takes back the sessions detached under its binding
@@ -950,7 +953,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
 
     /** The chat window closed: no agent runs on without its chat — but a linked chat's (#1582). */
     stopClient(clientId: ClientId): void {
-      for (const s of sessions.values()) if (s.clientId === clientId && s.mountId !== "") letGo(s);
+      for (const [id, s] of sessions) if (s.clientId === clientId && s.mountId !== "") letGo(id, s);
     },
 
     /** before-quit: SIGKILL every session's process tree now — stop()'s 5s escalation would never
