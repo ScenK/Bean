@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ChatSession, commandList, type ChatPrompt, type ChatSessionApi, type ChatTasks, type SpinOff } from "./ChatSession.js";
 import type { ChatQuote } from "../../shared/chat-types.js";
 import type { TaskContext } from "@bean/core";
-import { ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY, type ThreadsProblem } from "./ChatSidebar.js";
+import { adoptTarget, ADOPT_PREFIX, ChatSidebar, cleanGroupName, SIDEBAR_INLINE_MIN, SIDEBAR_OPEN_KEY, type ThreadsProblem } from "./ChatSidebar.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { ListFoldToggle } from "../../shared/ListFold.js";
@@ -146,9 +146,16 @@ export function ChatWindow() {
   const [synced, setSynced] = useState<SyncedChatListing[]>([]);
   const [syncedShown, setSyncedShownState] = useState<string | undefined>(undefined);
   const syncedRef = useRef<string | undefined>(undefined);
-  const setSyncedShown = (key: string | undefined): void => { syncedRef.current = key; setSyncedShownState(key); };
+  // An adopt the core refused (#1588): the thread's read-only view says so.
+  const [syncedNotice, setSyncedNotice] = useState<{ key: string; text: string } | undefined>(undefined);
+  const setSyncedShown = (key: string | undefined): void => {
+    syncedRef.current = key;
+    setSyncedShownState(key);
+    setSyncedNotice((n) => (n?.key === key ? n : undefined));
+  };
   // Unsent synced-chat replies (#1197), by synced key, for this window's lifetime.
   const syncedDraftsRef = useRef(new Map<string, string>());
+  const adoptedRef = useRef(new Set<string>()); // adopt mounts whose lists were re-pulled
   // The one unsaved new chat whose draft is held hidden behind + New task chat (#1197), until its first
   // save gives it a sidebar row. Off-the-record chats never take it.
   const [draftSlot, setDraftSlotState] = useState<{ mountId: string; preview: string } | undefined>(undefined);
@@ -509,7 +516,11 @@ export function ChatWindow() {
     pendingDropRef.current = undefined;
     setOverlayOpen(false);
     const api = shownApi();
-    if (synced.some((c) => syncedKey(c) === target)) {
+    const row = synced.find((c) => syncedKey(c) === target);
+    // An owner's Discord live thread (#1588) opens as a desk chat: its linked one, or a new one (chatAdopt).
+    if (row?.boundDesktopId) { openThread(row.boundDesktopId); return; }
+    if (row?.adoptable) { openThread(adoptTarget(row.conversationId)); return; }
+    if (row) {
       // From another synced chat the desktop chat under it was already left; otherwise it decides.
       if (syncedRef.current === undefined && api) { api.open(target); return; }
       setSyncedShown(target);
@@ -540,10 +551,26 @@ export function ChatWindow() {
         shownApi()?.error("That Discord thread isn't in the sidebar — check that the Discord bot's owner is still you.");
         return;
       }
+      // A bound conversation's bubble (#1588) opens its desk chat, mounting it if it isn't open.
+      const bound = fromBubble ? (c ?? []).find((r) => syncedKey(r) === key)?.boundDesktopId : undefined;
+      if (bound !== undefined) { openThreadRef.current(bound); return; }
       setOverlayOpen(false);
       setSyncedShown(key);
       setUnread((prev) => { const u = new Set(prev); u.delete(key); return u; });
     }, () => {});
+  };
+  // A refused adopt (#1588): the empty chat it mounted stays under the thread's read-only view.
+  const adoptFailed = (conversationId: string): void => {
+    const row = synced.find((c) => c.surface === "discord" && c.conversationId === conversationId);
+    const key = syncedKey({ surface: "discord", conversationId });
+    setSyncedShown(key);
+    setSyncedNotice({ key, text: `Couldn't open #${row?.title ?? "that thread"} here — showing it read-only.` });
+    setActiveId(undefined); // a later Open here leaves the empty chat for a fresh try
+  };
+  // A desk chat bound to a conversation the Discord bot still runs a session in (#1588): that session's CLI.
+  const botHeldOf = (thread: string | undefined): SyncedChatListing["liveCli"] => {
+    const row = thread === undefined ? undefined : synced.find((c) => c.boundDesktopId === thread && c.live);
+    return row ? row.liveCli ?? "claude" : undefined;
   };
   // Its first save landed (#1197): the parked chat has a sidebar row now, so the slot frees up.
   useEffect(() => {
@@ -693,6 +720,8 @@ export function ChatWindow() {
             sessions.get(home)?.taskLinked(threadId, title);
           }}
           onOpenThread={(id) => openThreadRef.current(id)}
+          botHeldOf={botHeldOf}
+          onAdoptFailed={restoreId?.startsWith(ADOPT_PREFIX) ? () => { if (mountId === shownRef.current) adoptFailed(restoreId.slice(ADOPT_PREFIX.length)); } : undefined}
           sessions={sessions}
           hidden={mountId !== shown || syncedListing !== undefined}
           homePending={homePending}
@@ -701,6 +730,8 @@ export function ChatWindow() {
           prefillUrl={mountId === shown ? droppedUrl : undefined}
           setThreads={setThreads}
           onActive={(id, home) => {
+            // An adopted thread's first restore (#1588): its desk row exists now, and its synced row hides.
+            if (id !== undefined && restoreId?.startsWith(ADOPT_PREFIX) && !adoptedRef.current.has(mountId)) { adoptedRef.current.add(mountId); pullLists(); }
             if (mountId !== shownRef.current) return;
             setActiveId(id);
             setHomeActive(home === true);
@@ -734,6 +765,8 @@ export function ChatWindow() {
           botRunning={bots[syncedListing.surface] === true}
           version={syncedVersion}
           hasArchive={synced.some((c) => c.surface === syncedListing.surface && c.archivedFrom === syncedListing.conversationId)}
+          notice={syncedNotice && syncedNotice.key === syncedShown ? syncedNotice.text : undefined}
+          onOpenHere={() => openThread(syncedKey(syncedListing))}
           draft={syncedDraftsRef.current.get(syncedKey(syncedListing))}
           onDraft={(text) => {
             const key = syncedKey(syncedListing);

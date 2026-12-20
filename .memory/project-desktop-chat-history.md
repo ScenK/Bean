@@ -196,3 +196,20 @@ error row (never resent). Composer: bot down → read-only, live → steer, afte
 "Session ended — Continue live, or message Bean" placeholder (the Continue live button: see
 project-live-sessions.md → Desk Continue live); 4,000-char counter (renderer copy of
 `MAX_DESK_TEXT`, a test pins them equal).
+
+**Synced chats: adoption (#1588).** A synced row is `adoptable` when it's the current owner's Discord **thread**
+with `live_cli`, not archived; `boundDesktopId` = the desk chat bound to it under that owner. Clicking an
+adoptable row restores a fresh mount on the target `adopt:<conversationId>` (ChatSession `ADOPT_PREFIX`), whose
+restore calls core op `chatAdopt` instead of `chatThreadGet`: core `adoptBinding` (owner from config, never the
+request) creates or returns the bound desk chat, pinned to the mount; the first pull is from cursor 0. A new
+adoption also returns `adopted`: the thread's catalogued session (a status row with its receipt → Continue live)
+and its `delegate_runs` project, which the project gate accepts though projects.json may not list it (pill:
+"<basename> (not in your projects)"; only for that load — a reopen doesn't carry it). Host `liveTasks.resume`
+reopens that non-desktop run only for the mount bound to it, and only while the bot isn't running it
+(`boundRun`). The sidebar hides a bound synced row (the desk row carries ⇄, from `linkedTo`); a bubble for a
+bound conversation (bot `live`, or a host session started under the binding: "<CLI> · #<title> · on this Mac")
+opens the desk chat (`openSynced` `fromBubble`). A refused adopt shows the read-only view with "Couldn't open
+#<title> here — showing it read-only." While the bot still runs the session (listing `live`), the desk chat's
+agent pill is disabled with "<CLI> · running in Discord bot — available here when it ends" and agent sends /
+Continue live are refused; Bean turns work. SyncedChat: "Open here" banner only on a non-adoptable → adoptable
+transition; other Discord rows carry the "Read-only here…" footer. Teams rows untouched.

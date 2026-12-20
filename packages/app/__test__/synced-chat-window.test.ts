@@ -309,5 +309,88 @@ describe("ChatWindow synced chats", () => {
     expect(synced().querySelector(".bean-status--error")?.textContent).toBe("A live session is already running there.");
     expect((synced().querySelector("button.bean-status-action") as HTMLButtonElement).textContent).toBe("Continue live");
   });
-});
 
+  // #1588: an owner's Discord live thread opens as a desk chat linked to it.
+  describe("adoption", () => {
+    const DESK = "21111111-2222-4333-8444-555555555555";
+    const thread = { surface: "discord", conversationId: "th1", kind: "thread", title: "Fix CI", updatedAt: now, live: false, liveCli: "claude", resumable: true, archived: false, adoptable: true };
+    const adopted = {
+      id: DESK, title: "Fix CI", items: [], noteSlug: null,
+      binding: { surface: "discord", conversationId: "th1", title: "Fix CI", generation: "g1", cursor: 0, delivery: { state: "ok" } },
+      adopted: { session: { agent: "claude", sessionId: "s1" }, project: "/work/app" },
+    };
+    beforeEach(() => {
+      bean.syncedChatList!.mockResolvedValue([dm, thread]);
+      bean.chatAdopt = vi.fn(async () => adopted);
+      bean.chatBoundSince = vi.fn(async () => ({ rows: [], cursor: 0, trimmed: false, generation: "g1", delivery: { state: "ok" } }));
+      bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
+      bean.chatThreadGet = vi.fn(async () => adopted);
+    });
+    const shownChat = (): Element => root.querySelector(".bean-chat:not([hidden]):not(.bean-chat--synced)")!;
+
+    it("an adoptable row carries ⇄ and opens a desk chat with the thread's session to continue", async () => {
+      await mount();
+      const row = [...root.querySelectorAll(".bean-chat-sidebar-row")].find((r) => r.textContent?.includes("Fix CI"))!;
+      expect(row.querySelector(".bean-chat-sidebar-link")?.getAttribute("title")).toBe("Opens as a desk chat linked to this thread");
+      await openRow("Fix CI");
+      const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
+      expect(bean.chatAdopt).toHaveBeenCalledWith("th1", mountId);
+      expect(bean.syncedChatGet).not.toHaveBeenCalled();
+      expect(synced()).toBeNull();
+      expect(shownChat().textContent).toContain("Claude Code session from #Fix CI");
+      expect(bean.chatBoundSince).toHaveBeenCalledWith(0, "g1", mountId);
+    });
+
+    it("a refused adopt shows the thread read-only, saying why", async () => {
+      bean.chatAdopt = vi.fn(async () => { throw new Error("That thread can't open as a desk chat."); });
+      await mount();
+      await openRow("Fix CI");
+      expect(synced().textContent).toContain("Couldn't open #Fix CI here — showing it read-only.");
+    });
+
+    it("a bound conversation lists once, as its desk chat; its bubble opens that chat", async () => {
+      bean.syncedChatList!.mockResolvedValue([dm, { ...thread, boundDesktopId: DESK }]);
+      bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null, linkedTo: "Fix CI" }]);
+      await mount();
+      const rows = [...root.querySelectorAll(".bean-chat-sidebar-row")].filter((r) => r.textContent?.includes("Fix CI"));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.querySelector(".bean-chat-sidebar-badge")).toBeNull();
+      expect(rows[0]!.querySelector(".bean-chat-sidebar-link")).not.toBeNull();
+      bean.getPendingChatSynced = vi.fn(async () => ({ surface: "discord", conversationId: "th1" }));
+      await act(async () => { listeners.onChatShowSynced!(); });
+      await flush();
+      expect(bean.chatThreadGet).toHaveBeenCalledWith(DESK, expect.any(String));
+      expect(synced()).toBeNull();
+    });
+
+    it("while the bot still runs the session the agent pill is read-only; Bean turns aren't", async () => {
+      bean.syncedChatList!.mockResolvedValue([dm, { ...thread, live: true, boundDesktopId: DESK }]);
+      bean.chatThreadList!.mockResolvedValue([{ id: DESK, title: "Fix CI", updatedAt: now, agents: [], starred: false, groupName: null, linkedTo: "Fix CI" }]);
+      await mount();
+      await openRow("Fix CI");
+      await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th1" }); });
+      await flush();
+      expect(shownChat().textContent).toContain("Claude Code · running in Discord bot — available here when it ends");
+      expect((shownChat().querySelector(".bean-agent-seg--project, .bean-agent-seg") as HTMLButtonElement).disabled).toBe(true);
+      expect((shownChat().querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(false);
+    });
+
+    it("other rows open read-only with the footer; Open here shows only when the row turns adoptable", async () => {
+      const plain = { ...thread, conversationId: "th2", title: "Ideas", liveCli: undefined, resumable: false, adoptable: false };
+      bean.syncedChatList!.mockResolvedValue([dm, plain]);
+      await mount();
+      await openRow("Ideas");
+      expect(synced().textContent).toContain("Read-only here: only your threads with a live session open as desk chats.");
+      expect(synced().querySelector(".bean-chat-adopt-offer")).toBeNull();
+      bean.syncedChatList!.mockResolvedValue([dm, { ...plain, liveCli: "claude", adoptable: true }]);
+      await act(async () => { listeners.onSyncedChatEvent!({ surface: "discord", conversationId: "th2" }); });
+      await flush();
+      const offer = synced().querySelector(".bean-chat-adopt-offer")!;
+      expect(offer.textContent).toContain("This thread has a live session — open it as a desk chat to work on it here");
+      expect(synced().textContent).not.toContain("Read-only here");
+      await act(async () => { (offer.querySelector("button") as HTMLElement).click(); });
+      await flush();
+      expect(bean.chatAdopt).toHaveBeenCalledWith("th2", expect.any(String));
+    });
+  });
+});

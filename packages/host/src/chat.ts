@@ -7,7 +7,7 @@ import {
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
-  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus,
+  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -559,6 +559,9 @@ export type PendingChatThread = {
   unbound?: BindingEnd;
   /** An older plain Continue left it read-only (#1581) and its thread can take it back: Reconnect here. */
   reconnectable?: true;
+  /** Adopted from an owner's Discord live thread just now (#1588): the thread's last session (the desk's
+   * Continue live resumes it) and the project it ran in (`delegate_runs`). */
+  adopted?: { session?: { agent: LiveCli; sessionId: string }; project?: string };
 } | { missing: true };
 
 /** An ended binding, materialized for the desk (#1580): `summary` = the thread's latest summary and tail as
@@ -975,6 +978,26 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       pin(key, row.id);
       const view = boundOf(row.id);
       return view ? { linked: boundView(view) } : refused;
+    },
+    /** Open here (#1588): an owner's Discord live thread as a desk chat, on this fresh chat (mount) — a new
+     * desktop chat bound to it (core adoptBinding re-checks the catalog row under the configured owner), or the
+     * one already bound to it. Throws a user-facing reason when refused. */
+    adopt: (key: string, conversationId: unknown): PendingChatThread => {
+      if (typeof conversationId !== "string") throw new Error("conversation id must be a string");
+      let owner: { ownerId: string } | undefined;
+      try { owner = deps.discordOwner?.(); } catch { owner = undefined; }
+      if (!owner || threads.has(key) || unsavable.has(key)) throw new Error("This chat can't open that thread.");
+      const fresh = randomUUID();
+      const b = adoptBinding(deps.dbFile, "discord", conversationId, owner.ownerId, fresh, now());
+      if (!b) throw new Error("That thread can't open as a desk chat.");
+      const thread = get(key, b.desktopId);
+      if ("missing" in thread || b.desktopId !== fresh) return thread;
+      const row = new ConversationCatalog(deps.dbFile, "discord").get(conversationId);
+      const project = row?.liveSessionId ? delegateRunProject(deps.dbFile, row.liveSessionId) : undefined;
+      return { ...thread, adopted: {
+        ...(row?.liveCli && row.liveSessionId ? { session: { agent: row.liveCli, sessionId: row.liveSessionId } } : {}),
+        ...(project ? { project } : {}),
+      } };
     },
     /** A linked chat's agent session row (#1583): appended to its thread's log only while `generation` is still
      * its active binding under the current owner; the key makes it once-only (a desk save re-sending it adds nothing). */

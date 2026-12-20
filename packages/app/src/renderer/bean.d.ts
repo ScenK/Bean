@@ -248,6 +248,7 @@ declare global {
       chatUnbind(generation: string, mountId: string): Promise<UnbindReply>;
       /** Reconnect here (#1581): bind a chat an older plain Continue left read-only back to its thread. */
       chatReconnect(conversationId: string, mountId: string): Promise<ReconnectReply>;
+      chatAdopt(conversationId: string, mountId: string): Promise<PendingChatThread>;
       /** Home's context for a task chat spun off `anchor` (#1328): Home only; an older remote core refuses it. */
       chatGatherContext(anchor: TaskAnchor, mountId: string): Promise<TaskContext>;
       /** A reaction on a Bean message in this chat (#1286); resolves ignored when it doesn't apply. */

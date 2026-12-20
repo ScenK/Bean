@@ -21,6 +21,10 @@ export interface SyncedChatListing {
   archived: boolean;
   /** The conversation an archive came from — the live row it sits beside. */
   archivedFrom?: string;
+  /** #1588: the owner's Discord thread with a live session, not archived — it opens as a desk chat (chatAdopt). */
+  adoptable: boolean;
+  /** The desk chat it's linked to now (an active binding under this owner): the sidebar shows that row instead. */
+  boundDesktopId?: string;
 }
 
 /** What a desk turn came back with: the bot's ack, or why it never got one. */
@@ -35,6 +39,8 @@ export interface SyncedChatHandlerDeps {
   liveIds: (surface: ChatopsSurface) => ReadonlySet<string>;
   deskTurn: (surface: ChatopsSurface, conversationId: string, text: string) => Promise<DeskAckResult>;
   deskResume: (surface: ChatopsSurface, conversationId: string) => Promise<DeskAckResult>;
+  /** The desk chat bound to a Discord conversation under `ownerId` (#1588); absent = bindings aren't wired. */
+  boundDesktop?: (conversationId: string, ownerId: string) => string | undefined;
 }
 
 /** Handlers behind the synced-chat IPC. Every read and send goes through the current owner's
@@ -52,11 +58,21 @@ export function buildSyncedChatHandlers(deps: SyncedChatHandlerDeps) {
     return { row, ownerName: owners.find((o) => o.surface === surface)?.ownerName ?? "the owner" };
   };
   return {
-    list: async (): Promise<SyncedChatListing[]> => (await listed()).rows.map((r) => ({
-      surface: r.surface, conversationId: r.conversationId, kind: r.kind, title: r.title, updatedAt: r.updatedAt,
-      live: deps.liveIds(r.surface).has(r.conversationId), ...(r.liveCli ? { liveCli: r.liveCli } : {}),
-      resumable: !!r.liveSessionId, archived: !!r.archivedFrom, ...(r.archivedFrom ? { archivedFrom: r.archivedFrom } : {}),
-    })),
+    list: async (): Promise<SyncedChatListing[]> => {
+      const { rows, owners } = await listed();
+      const discordOwner = owners.find((o) => o.surface === "discord")?.ownerId;
+      return rows.map((r) => {
+        // The listing is already the current owner's: a thread with a live session, not an archive, adopts.
+        const adoptable = r.surface === "discord" && r.kind === "thread" && !!r.liveCli && !r.archivedFrom && !!deps.boundDesktop;
+        const bound = adoptable && discordOwner !== undefined ? deps.boundDesktop?.(r.conversationId, discordOwner) : undefined;
+        return {
+          surface: r.surface, conversationId: r.conversationId, kind: r.kind, title: r.title, updatedAt: r.updatedAt,
+          live: deps.liveIds(r.surface).has(r.conversationId), ...(r.liveCli ? { liveCli: r.liveCli } : {}),
+          resumable: !!r.liveSessionId, archived: !!r.archivedFrom, ...(r.archivedFrom ? { archivedFrom: r.archivedFrom } : {}),
+          adoptable, ...(bound ? { boundDesktopId: bound } : {}),
+        };
+      });
+    },
     get: async (surface: unknown, conversationId: unknown): Promise<SyncedChatRow[]> => {
       const { row, ownerName } = await find(surface, conversationId);
       return mapSyncedTranscript(deps.conversationTurns(deps.dbFile, row.conversationId), row, ownerName);

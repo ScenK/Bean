@@ -208,6 +208,9 @@ export interface LiveTasksDeps {
   findResumable?: (sessionId: string) => ResumableRun;
   /** Any surface's resumable row (a Discord Continue live card may name a bot-recorded run, #1586); absent = findResumable. */
   findRun?: (sessionId: string) => ResumableRun;
+  /** The bot-recorded session of the Discord thread this mount's chat adopted (#1588), while the bot isn't running
+   * it: the one non-desktop run the desk's Continue live may reopen (through `findRun`). */
+  boundRun?: (mountId: string) => string | undefined;
   /** Whether clis.json still offers `model` for `cli` — a resumed run's recorded model is
    * reapplied only then, else the CLI's default. Absent = never reapplied. */
   modelOffered?: (cli: LiveCli, model: string) => boolean;
@@ -669,6 +672,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
       let found: ResumableRun;
       try {
         found = deps.findResumable?.(rawId) ?? { refusal: "I have no record of that run." };
+        if ("refusal" in found && deps.findRun && deps.boundRun?.(owner.mountId) === rawId) found = deps.findRun(rawId);
       } catch {
         found = { refusal: "I have no record of that run." };
       }
@@ -765,6 +769,12 @@ export function createLiveTasks(deps: LiveTasksDeps) {
 
     /** `turn` events this session has emitted so far (a plan step settles only on the one it dispatched). */
     turnsOf: (sessionId: string): number | undefined => sessions.get(sessionId)?.turns,
+
+    /** The binding a session runs under (#1588): its chat's, or the one it's detached under. */
+    bindingOfSession: (sessionId: string): LiveBinding | undefined => {
+      const s = sessions.get(sessionId);
+      return s && bindingOf(s);
+    },
 
     /** The project this chat's live sessions (last) ran in; undefined = none yet. */
     projectOf: (mountId: string): string | undefined => mountProjects.get(mountId) ?? undefined,

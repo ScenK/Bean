@@ -84,12 +84,32 @@ interface Props {
   /** The reply typed here before a switch away (#1197): the shell keeps it for this window's lifetime. */
   draft?: string;
   onDraft: (text: string) => void;
+  /** Why this view is shown instead of a desk chat (#1588: an adopt the core refused). */
+  notice?: string;
+  /** Open here (#1588): adopt this thread as a desk chat. */
+  onOpenHere?: () => void;
+}
+
+/** #1588: the footer of a Discord row that can't open as a desk chat. */
+export const READ_ONLY_FOOT = "Read-only here: only your threads with a live session open as desk chats.";
+
+/** The Open here banner shows once the shown row turns adoptable — never for one that already was. */
+export function useAdoptOffer(adoptable: boolean): boolean {
+  const was = useRef(adoptable);
+  const [offer, setOffer] = useState(false);
+  useEffect(() => {
+    if (adoptable && !was.current) setOffer(true);
+    else if (!adoptable) setOffer(false);
+    was.current = adoptable;
+  }, [adoptable]);
+  return offer;
 }
 
 /** A Discord/Teams conversation shown in the chat window: its stored transcript, and desk turns
  * sent through the bot. Never saved to desktop history, no incognito, no memory capture — the
  * bot keeps its own (see .memory/project-desktop-chat-history.md → "Synced chats"). */
-export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive, draft = "", onDraft }: Props) {
+export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive, draft = "", onDraft, notice, onOpenHere }: Props) {
+  const offer = useAdoptOffer(listing.adoptable);
   const mountId = useMemo(() => crypto.randomUUID(), []);
   const beanName = usePersonaName();
   const surface = SURFACE_NAMES[listing.surface];
@@ -286,7 +306,14 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
           </div>
         ) : null}
         {errors.map((e) => <div key={`e${e.id}`} class="bean-status bean-status--error">{e.text}</div>)}
+        {notice ? <div class="bean-status bean-status--error">{notice}</div> : null}
       </div>
+      {offer && onOpenHere ? (
+        <div class="bean-status bean-status--info bean-chat-adopt-offer">
+          This thread has a live session — open it as a desk chat to work on it here{" "}
+          <button type="button" class="bean-status-action" onClick={onOpenHere}>Open here</button>
+        </div>
+      ) : null}
       <div class="bean-chat-input">
         {listing.archived ? null : !botRunning ? (
           <div class="bean-status bean-status--info">The {surface} bot isn't running — start it in Settings to continue this chat here.</div>
@@ -335,6 +362,7 @@ export function SyncedChat({ listing, botRunning, version, onWorking, hasArchive
           </div>
         </div>
         <div class="bean-chat-synced-foot">Cards, approvals and memory receipts stay in {surface}.</div>
+        {listing.surface === "discord" && !listing.adoptable ? <div class="bean-chat-synced-foot">{READ_ONLY_FOOT}</div> : null}
       </div>
     </div>
   );

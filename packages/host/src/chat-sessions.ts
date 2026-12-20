@@ -462,6 +462,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** Reconnect here (#1581): bind this chat to the thread an older plain Continue moved it to. */
     reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.reconnect(key(client, mountId), conversationId),
+    /** Open here (#1588): an owner's Discord live thread as a desk chat on this fresh mount. */
+    adopt: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.adopt(key(client, mountId), conversationId),
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the
     // result back) from them, however long the chat was closed.
     threadGet: (client: ClientId, mountId: unknown, id: unknown) => {

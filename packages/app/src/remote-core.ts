@@ -448,7 +448,7 @@ const SHELL_OPS: ReadonlySet<string> = new Set(Object.keys(REMOTE_OPS));
 /** Ops only the chat window makes (all mount-scoped): another window's call is refused here, as the
  * local host refuses one for a mount it doesn't hold — the core can't tell this shell's windows apart. */
 const CHAT_WINDOW_OPS = new Set([
-  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince", "chatBoundSince", "chatUnbind", "chatReconnect",
+  "chatAttach", "chatRelease", "chat", "chatStop", "chatIncognito", "chatThreadSave", "chatThreadGet", "chatMainSince", "chatBoundSince", "chatUnbind", "chatReconnect", "chatAdopt",
   "chatReact", "chatGatherContext", "rememberOnClose", "delegateStart", "chatSproutRun", "chatTodoDispatch", "delegateCancel",
   "delegateRevoke", "liveStart", "liveSend", "liveStop", "liveInterrupt", "liveResume", "liveBoundAttach", "liveBoundSelect", "chatPreviewFile", "deskContinue", "deskContinueLink", "deskContinueRelink", "planStart", "planControl",
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",

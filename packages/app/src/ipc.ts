@@ -453,6 +453,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
     chats.boundSince(e.sender.id, mountId, cursor, generation));
   ipcMain.handle(IPC.chatUnbind, (e, generation: unknown, mountId: unknown) => chats.unbind(e.sender.id, mountId, generation));
   ipcMain.handle(IPC.chatReconnect, (e, conversationId: unknown, mountId: unknown) => chats.reconnect(e.sender.id, mountId, conversationId));
+  ipcMain.handle(IPC.chatAdopt, (e, conversationId: unknown, mountId: unknown) => chats.adopt(e.sender.id, mountId, conversationId));
   ipcMain.handle(IPC.chatGatherContext, (e, anchor: unknown, mountId: unknown) => chats.gatherContext(e.sender.id, mountId, anchor));
   ipcMain.handle(IPC.chatReact, (e, req: unknown, mountId: unknown) => chats.react(e.sender.id, mountId, req));
   // The history sidebar: the host refuses any client but the chat window (same path as over SSH, #1539).

@@ -25,6 +25,8 @@ const record = (dir: string, id: string): { pid: number } | undefined => {
 function harness(opts: {
   clis?: CliName[]; cliModels?: CliModels[]; allowed?: (p: string) => Promise<boolean>; pid?: number; sendOk?: boolean;
   findResumable?: (id: string) => ResumableRun;
+  findRun?: (id: string) => ResumableRun;
+  boundRun?: (mountId: string) => string | undefined;
   modelOffered?: (cli: string, model: string) => boolean;
   /** The child's pid once the first send spawns it (a lazy resume). */
   sendPid?: number;
@@ -62,6 +64,8 @@ function harness(opts: {
     projectAllowed: opts.allowed ?? (async (p) => p === "/proj" || p === "/scratch"),
     scratchPath: "/scratch",
     ...(opts.findResumable ? { findResumable: opts.findResumable } : {}),
+    ...(opts.findRun ? { findRun: opts.findRun } : {}),
+    ...(opts.boundRun ? { boundRun: opts.boundRun } : {}),
     ...(opts.modelOffered ? { modelOffered: opts.modelOffered } : {}),
     ...(opts.bound ? { boundOf: (k: string) => opts.bound!.get(k) } : {}),
     ...(opts.active ? { bindingActive: (b: LiveBinding) => opts.active!.has(`${b.desktopId}/${b.generation}`) } : {}),
@@ -433,6 +437,15 @@ describe("createLiveTasks resume (Continue live)", () => {
     expect(h.live.send(A, "s1", "what changed?")).toEqual(SENT);
     expect(h.sent).toEqual(["what changed?"]);
     expect(record(h.dir, "s1")?.pid).toBe(4242);
+  });
+
+  it("an adopted thread's bot-recorded session resumes only in the chat that adopted it (#1588)", () => {
+    const r = resumable();
+    const findRun = (id: string) => findDelegateRun(r.file, id);
+    const h = harness({ findResumable: r.find, findRun, boundRun: (k) => (k === A.mountId ? "chatops-1" : undefined) });
+    expect(h.live.resume(B, "chatops-1")).toEqual({ error: "I have no record of that run." });
+    expect(h.live.resume(A, "chatops-1")).toMatchObject({ agent: "claude", projectPath: r.proj });
+    expect(h.reqs[0]).toMatchObject({ resume: "chatops-1" });
   });
 
   it("refuses forged, mismatched and chatops ids, a disabled CLI, and a missing lookup", () => {

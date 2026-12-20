@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
+  LIVE_AGENT_NAMES, configFile, projectsFile, skillsDir, personaFile, dbFile, remindersFile, modelMemoryFile, clisFile, routinesDir, routineStateFile, outboxDir,
   scratchDir, buildsDir, imagesDir, isValidSessionId, resumeCommand, pruneStepAttempts, listStepAttempts, retryLastEligible, CLI_NAMES, watchCliModels,
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
@@ -293,9 +293,26 @@ export async function createHost(deps: HostDeps) {
     newId: () => randomUUID(),
     send: (event) => {
       applyLiveJob(taskStatus, event);
+      // A linked chat's session (#1588): its bubble names the thread, and a detached one's click opens that chat.
+      if (event.type === "started") {
+        const b = liveTasks.bindingOfSession(event.sessionId);
+        const row = b && getBinding(db, b.desktopId);
+        const title = row && new ConversationCatalog(db, "discord").get(row.conversationId)?.title;
+        if (row && title !== undefined) {
+          taskStatus.upsert(`live:${event.sessionId}`, { name: `${LIVE_AGENT_NAMES[event.agent]} · #${title} · on this Mac`, synced: { surface: "discord", conversationId: row.conversationId } });
+        }
+      }
       if (!event.mountId) return; // a linked chat's detached session (#1582): no chat to push to
       push(event.mountId, "live", event);
       plans?.observe(event);
+    },
+    // The adopted thread's bot-recorded session (#1588), once the bot no longer runs it.
+    boundRun: (k) => {
+      const log = threads.logOf(k);
+      if (log?.kind !== "bound" || log.ownerChanged) return undefined;
+      const id = log.binding.conversationId;
+      const row = new ConversationCatalog(db, "discord").get(id);
+      return row?.liveSessionId && !bots.liveIds("discord").has(id) ? row.liveSessionId : undefined;
     },
     // A linked chat's sessions belong to its binding (#1582); `threads` is built below, before any release.
     boundOf: (k) => {
@@ -732,6 +749,10 @@ export async function createHost(deps: HostDeps) {
       liveIds: (surface) => bots.liveIds(surface),
       deskTurn: (surface, id, text) => bots.deskTurn(surface, id, text),
       deskResume: (surface, id) => bots.deskResume(surface, id),
+      boundDesktop: (id, ownerId) => {
+        const b = bindingFor(db, "discord", id);
+        return b?.ownerId === ownerId ? b.desktopId : undefined;
+      },
     }),
     secretPaths: [configFile(dir), join(dir, "discord.json"), join(dir, "teams.json")],
     onRelease: deps.onChatRelease,

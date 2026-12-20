@@ -205,6 +205,7 @@ export const IPC = {
   chatBoundSince: "bean:chat-bound-since",
   chatUnbind: "bean:chat-unbind",
   chatReconnect: "bean:chat-reconnect",
+  chatAdopt: "bean:chat-adopt",
   chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
   chatMainChanged: "bean:chat-main-changed",

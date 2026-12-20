@@ -226,6 +226,7 @@ contextBridge.exposeInMainWorld("bean", {
     ipcRenderer.invoke(IPC.chatBoundSince, cursor, generation, mountId),
   chatUnbind: (generation: string, mountId: string): Promise<UnbindReply> => ipcRenderer.invoke(IPC.chatUnbind, generation, mountId),
   chatReconnect: (conversationId: string, mountId: string): Promise<ReconnectReply> => ipcRenderer.invoke(IPC.chatReconnect, conversationId, mountId),
+  chatAdopt: (conversationId: string, mountId: string): Promise<PendingChatThread> => ipcRenderer.invoke(IPC.chatAdopt, conversationId, mountId),
   chatGatherContext: (anchor: TaskAnchor, mountId: string): Promise<TaskContext> => ipcRenderer.invoke(IPC.chatGatherContext, anchor, mountId),
   chatReact: (req: ChatReactRequest, mountId: string): Promise<ReactionOutcome> => ipcRenderer.invoke(IPC.chatReact, req, mountId),
   onChatMainChanged: (cb: (mountId: string) => void) => ipcRenderer.on(IPC.chatMainChanged, (_e, mountId: string) => cb(mountId)),

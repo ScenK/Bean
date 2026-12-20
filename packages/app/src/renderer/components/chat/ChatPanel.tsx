@@ -53,6 +53,8 @@ const MULTI_BUSY_HINT_MS = 4000;
 
 /** The running turn Stop / Esc Esc ends — an agent's (`agent`, named in the hint) or Bean's own
  * (working row). `key` changes with every turn, so an Esc armed for one never stops the next. */
+/** Copy while a Discord bot still runs an adopted thread's session (#1588). */
+export const botHeldText = (cli: LiveCli): string => `${AGENT_NAMES[cli]} · running in Discord bot — available here when it ends`;
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
 
 /** One open agent session, for the banner (one) or the roster strip (two or more, #1453). */
@@ -202,6 +204,7 @@ export function ChatPanel({
   onUnlinkThread,
   onReconnect,
   onReopen,
+  botHeld,
   onLinkAction,
   onOpenAsTask,
   initialQuote,
@@ -360,6 +363,8 @@ export function ChatPanel({
   onReconnect?: () => void;
   /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
   onReopen?: () => void;
+  /** #1588: the Discord bot still runs this adopted thread's session — the agent pill is read-only. */
+  botHeld?: LiveCli;
   /** The chip menu's Unlink (#1580), after its confirm. */
   onUnlinkThread?: () => void;
   /** A link row's Retry link / Check again (#1579). */
@@ -1616,6 +1621,12 @@ export function ChatPanel({
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></svg>
           </button>
         ) : null}
+        {botHeld ? (
+          <div class="bean-agent-banner bean-agent-banner--bot">
+            <AgentAvatar agent={botHeld} size={16} />
+            <span>{botHeldText(botHeld)}</span>
+          </div>
+        ) : null}
         {roster.length === 1 ? (() => {
           const r = roster[0]!;
           return (
@@ -1909,7 +1920,7 @@ export function ChatPanel({
           />
           <div class="bean-chat-composer-bar">
             <AgentPill
-              disabled={busy}
+              disabled={busy || botHeld !== undefined}
               mode={mode}
               liveAgents={liveAgents}
               projects={projects}

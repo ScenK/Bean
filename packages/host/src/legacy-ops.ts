@@ -34,6 +34,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatUnbind",
   // Reconnect an older plain-continued chat (#1581).
   "chatReconnect",
+  // Open an owner's Discord live thread as a desk chat (#1588).
+  "chatAdopt",
   // A linked chat's mount takes back its detached agent sessions (#1582).
   "liveBoundAttach",
   // Steer from Discord picks a linked chat's thread agent (#1583).
