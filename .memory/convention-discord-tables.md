@@ -14,7 +14,7 @@ markdown; only reply-to stitching sees the rendered text.
 
 - Live-session streams (#1085): `postStream`/`editStream` run `renderStream()` on each cumulative
   snapshot — raw text when the render would pass 2000 (core caps the raw snapshot at 1900). Core's
-  rollover (`rolloverCut` in `chatops/live-sessions.ts`) cuts before a `|`-led block with a
+  rollover (`rolloverCut` in `chatops/live-render.ts`) cuts before a `|`-led block with a
   delimiter row instead of inside it, unless the table starts the message.
 
 Epic #1083.

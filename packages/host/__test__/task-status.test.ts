@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DelegateEvent } from "../src/delegate-tasks.js";
 import type { LiveEvent } from "../src/live-tasks.js";
-import { applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, FINISHED_LINGER_MS, type TaskJob } from "../src/task-status.js";
+import { applyBoundLiveJob, applyDelegateJob, applyLiveJob, createRoutineBubbles, createTaskStatus, FINISHED_LINGER_MS, type TaskJob } from "../src/task-status.js";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -143,6 +143,18 @@ describe("job projections", () => {
   const base = { sessionId: "s1", agent: "claude" as const, mountId: "m1", seq: 0 };
   const live = (s: ReturnType<typeof createTaskStatus>, e: Record<string, unknown>): void =>
     applyLiveJob(s, { ...base, ...e } as LiveEvent);
+
+  it("a linked chat's session bubble names its thread and opens through it, not the mount it started in (#1588)", () => {
+    const s = createTaskStatus(() => {});
+    live(s, { type: "started", projectPath: "/work/repo", handedOver: 0 });
+    applyBoundLiveJob(s, "s1", "claude", "Fix CI", "th-1");
+    const [job] = s.list();
+    expect(job).toMatchObject({ name: "Claude Code · #Fix CI · on this Mac", synced: { surface: "discord", conversationId: "th-1" } });
+    expect(job!.mountId).toBeUndefined(); // the chat may be gone (detached) by the click
+    live(s, { type: "turn-start" });
+    expect(s.list()[0]).toMatchObject({ line: "Working…", name: "Claude Code · #Fix CI · on this Mac" });
+    expect(s.list()[0]!.mountId).toBeUndefined();
+  });
 
   it("applyLiveJob: a fresh start works, a turn's end waits, the next turn works again", () => {
     const s = createTaskStatus(() => {});

@@ -6,8 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test } from "vitest";
 import { ConversationCatalog, listChatopsConversations } from "../src/chatops/catalog.js";
 import {
-  adoptBinding, bindingFor, endBinding, getBinding, insertBinding, removeBinding, setCursor,
+  adoptBinding, bindingFor, endBinding, getBinding, insertBinding, materializeBinding, reconnectBinding, removeBinding, setCursor, unlinkBinding,
 } from "../src/conversation-bindings.js";
+import { ConversationStore } from "../src/chatops/conversation.js";
+import { formatSummaryBlock } from "../src/chatops/compact.js";
+import { formatCarriedBlock } from "../src/chatops/ambient.js";
 import { closeDb, openDb } from "../src/db.js";
 import { deleteDesktopChat, getDesktopChat, listDesktopChats, saveDesktopChat } from "../src/desktop-chats.js";
 
@@ -192,4 +195,90 @@ test("a Discord thread upsert stores its parent channel as scope_id; a later ups
   cat.upsert({ conversationId: "t1", place: { kind: "thread", title: "T2" }, ownerId: "u1", live: { cli: "claude" } });
   expect(cat.get("t1")).toMatchObject({ title: "T2", scopeId: "parent-1" });
   expect(listChatopsConversations(file, [{ surface: "discord", ownerId: "u1" }])[0]?.scopeId).toBe("parent-1");
+});
+
+test("unlink ends only the current generation, and leaves the log's summary plus its tail (#1580)", () => {
+  const file = tmpDb();
+  thread(file);
+  const b = bind(file, A);
+  const log = new ConversationStore(file);
+  log.append("t1", { role: "user", content: formatSummaryBlock("we picked option B") });
+  log.append("t1", { role: "user", content: "from the desk" }, { surface: "desktop", turnKey: "desktop:x" });
+  log.append("t1", { role: "user", content: "Sam: ship it tonight" }, { surface: "discord" });
+  log.append("t1", { role: "assistant", content: "Will do." }, { surface: "discord" });
+  expect(unlinkBinding(file, A, "stale-generation")).toBe(false);
+  expect(getBinding(file, A)?.ended).toBeUndefined();
+  expect(unlinkBinding(file, A, b.generation)).toBe(true);
+  expect(unlinkBinding(file, A, b.generation)).toBe(false); // already a tombstone
+  const ended = getBinding(file, A)!;
+  expect(ended.ended).toBe("unlinked");
+  expect(bindingFor(file, "discord", "t1")).toBeUndefined();
+  const summary = materializeBinding(file, ended);
+  expect(summary.startsWith("we picked option B\n\n")).toBe(true);
+  expect(summary).toContain("user: from the desk\n\nuser: Sam: ship it tonight\n\nassistant: Will do.");
+  expect(summary).not.toContain("[Summary of");
+  expect(removeBinding(file, A, ended.generation)).toBe(true);
+  expect(getBinding(file, A)).toBeUndefined();
+});
+
+test("a /new's tombstone materializes from the archive; the tail stays within the summary cap (#1580)", () => {
+  const file = tmpDb();
+  thread(file);
+  bind(file, A);
+  const log = new ConversationStore(file);
+  for (let i = 0; i < 40; i++) log.append("t1", { role: "user", content: `line ${i} ${"x".repeat(500)}` }, { surface: "discord" });
+  const { archivedId, unbound } = log.clear("t1");
+  expect(archivedId).toBeDefined();
+  expect(unbound?.desktopId).toBe(A);
+  log.append("t1", { role: "user", content: "after the reset" }, { surface: "discord" });
+  const ended = getBinding(file, A)!;
+  expect(ended).toMatchObject({ ended: "reset", archiveId: archivedId });
+  const summary = materializeBinding(file, ended);
+  expect(summary).toContain("line 39");
+  expect(summary).not.toContain("line 0 ");
+  expect(summary).not.toContain("after the reset");
+  expect(summary.length).toBeLessThanOrEqual(8000);
+  expect(materializeBinding(file, { conversationId: "t1", ended: "reset" })).toBe(""); // no archive: nothing kept
+});
+
+test("a chat listing names the thread it's linked to, never a tombstone's (#1580)", () => {
+  const file = tmpDb();
+  thread(file);
+  saveDesktopChat(file, { id: A, title: "desk", itemsJson: "[]" });
+  saveDesktopChat(file, { id: B, title: "other", itemsJson: "[]" });
+  const b = bind(file, A);
+  expect(listDesktopChats(file).find((c) => c.id === A)?.linkedTo).toBe("Fix the build");
+  expect(listDesktopChats(file).find((c) => c.id === B)?.linkedTo).toBeUndefined();
+  unlinkBinding(file, A, b.generation);
+  expect(listDesktopChats(file).find((c) => c.id === A)?.linkedTo).toBeUndefined();
+});
+
+test("reconnectBinding (#1581): only the owner's unarchived thread; the cursor starts at the carried block", () => {
+  for (const over of [{ owner: "u9", live: false }, { kind: "dm" as const, live: false }, { live: false, archived: true }]) {
+    const file = tmpDb();
+    thread(file, over);
+    expect(reconnectBinding(file, "discord", "t1", "u1", A)).toBeUndefined();
+    expect(getBinding(file, A)).toBeUndefined();
+  }
+  // #1589: an agent-mode Continue's thread (live_cli set) reconnects too.
+  const agentMode = tmpDb();
+  thread(agentMode, { live: true });
+  expect(reconnectBinding(agentMode, "discord", "t1", "u1", A)?.desktopId).toBe(A);
+  const file = tmpDb();
+  thread(file, { live: false });
+  const log = new ConversationStore(file);
+  log.append("t1", { role: "user", content: "[Scen]: before" }, { surface: "discord" });
+  log.append("t1", { role: "user", content: formatCarriedBlock("user: hi", 1) });
+  log.append("t1", { role: "user", content: "[Scen]: after" }, { surface: "discord" });
+  const seq = (openDb(file).prepare("SELECT seq FROM chatops_turns WHERE conversation_id = 't1' ORDER BY seq").all() as Array<{ seq: number }>)[1]!.seq;
+  const b = reconnectBinding(file, "discord", "t1", "u1", A)!;
+  expect(b).toMatchObject({ desktopId: A, conversationId: "t1", ownerId: "u1", cursor: seq });
+  expect(getBinding(file, A)?.cursor).toBe(seq);
+  // Already bound to another chat: refused loudly, nothing replaced.
+  expect(() => reconnectBinding(file, "discord", "t1", "u1", B)).toThrow();
+  expect(getBinding(file, B)).toBeUndefined();
+  // Compaction folded the carried block away: the cursor starts at 0.
+  const bare = tmpDb();
+  thread(bare, { live: false });
+  expect(reconnectBinding(bare, "discord", "t1", "u1", A)?.cursor).toBe(0);
 });
