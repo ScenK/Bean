@@ -11,7 +11,7 @@
   {
     "provider": "opencode",
     "models": [
-      { "id": "github-copilot/gpt-6.2-astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" },
+      { "id": "github-copilot/gpt-6.3-astra", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" },
       { "id": "github-copilot/claude-opus-5.5", "efforts": ["low", "medium", "high", "max"], "defaultEffort": "high" },
       { "id": "github-copilot/gpt-6.2-sol", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" },
       { "id": "github-copilot/gpt-6.1-sol", "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high" },
@@ -53,6 +53,17 @@
           "medium": "gemini-4-neon-medium",
           "high": "gemini-4-neon-high",
           "xhigh": "gemini-4-neon-xhigh"
+        }
+      },
+      {
+        "id": "gemini-helium",
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": "medium",
+        "effortIds": {
+          "low": "gemini-helium-low",
+          "medium": "gemini-helium-medium",
+          "high": "gemini-helium-high",
+          "xhigh": "gemini-helium-xhigh"
         }
       },
       {
