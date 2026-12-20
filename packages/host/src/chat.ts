@@ -184,6 +184,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // generation under the configured owner runs on the thread's log; else the turn runs `unbound`.
     const bound = deps.boundLog?.(mountId);
     const boundOk = bound !== undefined && !bound.ownerChanged && req.bindingGeneration === bound.binding.generation;
+    // A generation with no active binding behind it (a `/new` tombstoned it) is stale too: the shell
+    // still thinks it's public in the channel, so recall stays the channel's and the turn runs unbound.
+    const channelSafe = bound !== undefined || req.bindingGeneration !== undefined;
     const [skills, projects, persona, memories, allRoutines] = await Promise.all([
       deps.loadSkills(deps.projectSkillsDir, deps.skillsDir),
       deps.loadProjects(deps.projectsFile),
@@ -191,7 +194,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       // The owner's view, scoped in SQL like the owner's DM (#1215): shared + the owner's subjects,
       // every channel's captures, nothing expired. Members' private rows stay in Persona only.
       // A bound chat (stale or not) recalls like its channel: shared facts plus that channel's captures.
-      bound ? deps.loadMemories(deps.dbFile, null, bound.scopeId ? { source: `discord:${bound.scopeId}` } : {})
+      channelSafe ? deps.loadMemories(deps.dbFile, null, bound?.scopeId ? { source: `discord:${bound.scopeId}` } : {})
         : deps.loadMemories(deps.dbFile, ownerIds, { allSources: true }),
       deps.loadRoutines?.() ?? Promise.resolve([] as Routine[]),
     ]);
@@ -325,7 +328,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       persona,
       memories,
       ownerIds,
-      pinOwnerMemories: !bound, // the desktop is the owner's own machine (#650) — not a channel-bound chat (#1576)
+      pinOwnerMemories: !channelSafe, // the desktop is the owner's own machine (#650) — not a channel-bound chat (#1576)
       ...(memoryTools ? { memoryCategories: memoryCategories(memories) } : {}),
       deps: { chat: deps.converse, model: deps.getModel(), rankByMeaning: deps.rankByMeaning, ...(req.effort ? { effort: req.effort } : {}) },
       droppedUrl: req.droppedUrl,
@@ -352,7 +355,15 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     });
     if (newSummary) result.summary = newSummary;
     if (gapMarker) result.gapMarker = gapMarker;
-    if (bound && !boundOk) result.unbound = true;
+    if (channelSafe && !boundOk) result.unbound = true;
+    // Re-checked after the model call (#1576): a `/new` or an owner change meanwhile means this exchange
+    // belongs to the old thread, never the reset one — it isn't logged, and the turn reads as unbound.
+    let lost = false;
+    if (boundOk) {
+      const now = deps.boundLog?.(mountId);
+      lost = !now || now.ownerChanged === true || now.binding.generation !== bound.binding.generation;
+      if (lost) result.unbound = true;
+    }
     if (result.proposedSend && deps.proposeSend && mountId !== undefined) {
       result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, mountId);
       delete result.proposedSend;
@@ -377,7 +388,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // retry logs the question once); one that already ran an action tool keeps the user line, the
     // side effect's cause — never the error reply.
     const failed = result.error !== undefined && !result.stopped;
-    if (log && !(failed && !result.actionsRan)) {
+    if (log && !lost && !(failed && !result.actionsRan)) {
       // This turn and its reply join the log, keyed by the shell's turn id: the shell's own copy of
       // the user turn (a later delta, a save) then appends nothing. The next turn bounds the log.
       const quoteShown = quoteTurn ? appendDelta(log, [quoteTurn], logId)[0]?.display : undefined;

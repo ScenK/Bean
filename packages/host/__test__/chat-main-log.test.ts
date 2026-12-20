@@ -425,10 +425,11 @@ describe("a bound desk chat (#1576)", () => {
       renameDesktopChatGroup, listDesktopChats, mainLog: () => new ConversationStore(dbFile), discordOwner: () => owner.current,
     });
     const seen: ChatMessage[][] = [];
+    const during = { run: () => {} };
     const chat = buildChatHandler({
       loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
       loadMemories, appendMemories: async () => {}, deleteMemories: async () => [],
-      converse: async ({ messages }) => { seen.push(messages); return { content: "on it", toolCalls: [] }; },
+      converse: async ({ messages }) => { seen.push(messages); during.run(); return { content: "on it", toolCalls: [] }; },
       getModel: () => "m", projectSkillsDir: "/x", skillsDir: "/x", projectsFile: "/x", personaFile: "/x", projectPersonaFile: "/x", dbFile,
       mainLog: (mountId) => (mountId !== undefined && threads.isMain(mountId) ? new ConversationStore(dbFile) : undefined),
       boundLog: (mountId) => {
@@ -437,7 +438,9 @@ describe("a bound desk chat (#1576)", () => {
       },
     });
     const turns = (id: string) => new ConversationStore(dbFile).history(id).map((t) => t.content);
-    return { dbFile, owner, binding, threads, chat, seen, turns };
+    // A Discord `/new` (core `clear` → endBinding): the binding becomes a tombstone.
+    const tombstone = () => new DatabaseSync(dbFile).prepare("UPDATE conversation_bindings SET ended = 'reset'").run();
+    return { dbFile, owner, binding, threads, chat, seen, turns, during, tombstone };
   }
 
   it("appends keyed desk turns and Bean's reply under the thread id, never `main`; Home is untouched", async () => {
@@ -527,6 +530,35 @@ describe("a bound desk chat (#1576)", () => {
       .toMatchObject({ unbound: true });
     expect(threads.boundSince("a", 0, binding.generation)).toMatchObject({ unbound: true, rows: [] });
     expect(turns(CONV)).toEqual([]);
+  });
+
+  it("after `/new` tombstones the binding, the old generation runs unbound with the channel's recall only", async () => {
+    const { binding, threads, chat, seen, turns, dbFile, tombstone } = bound();
+    const at = new Date().toISOString();
+    await appendMemories(dbFile, [
+      { id: "m1", text: "SHARED-FACT", createdAt: at },
+      { id: "m4", text: "OWNER-PRIVATE-FACT", createdAt: at, subjectId: OWNER_SUBJECT },
+    ]);
+    threads.get("a", DESK);
+    tombstone();
+    expect(threads.logOf("a")).toBeUndefined();
+    const res = await chat({ history: [], message: "hi", turnId: "t1", bindingGeneration: binding.generation }, 1, "a");
+    expect(res.unbound).toBe(true);
+    const sent = JSON.stringify(seen[0]);
+    expect(sent).toContain("SHARED-FACT");
+    expect(sent).not.toContain("OWNER-PRIVATE-FACT");
+    expect(turns(CONV)).toEqual([]);
+  });
+
+  it("a `/new` during the model call keeps the exchange out of the reset thread", async () => {
+    const { binding, threads, chat, turns, during, tombstone } = bound();
+    threads.get("a", DESK);
+    during.run = tombstone;
+    const delta = [{ key: "c1", role: "assistant" as const, content: "[card: note — saved]" }];
+    const res = await chat({ history: [], message: "hi", turnId: "t1", delta, bindingGeneration: binding.generation }, 1, "a");
+    expect(res.unbound).toBe(true);
+    // The delta landed before the reset; the question and reply never do.
+    expect(turns(CONV)).toEqual(["[card: note — saved]"]);
   });
 
   it("indexes the open chats bound to a conversation for the `saved` ping", () => {

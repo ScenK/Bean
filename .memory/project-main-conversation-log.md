@@ -156,7 +156,9 @@ shares these functions under its own id instead of `main`:
 - **Turns:** a bound chat resolves the log before recall and loads `loadMemories(db, null, { source: "discord:<scopeId>" })`
   (shared only without a scope), `pinOwnerMemories: false`. Only `req.bindingGeneration` = the current one runs on
   the thread's log (same keyed flow as Home under the thread's id: delta, `boundMainLog`, `desktop:` keys,
-  #1421 failed-turn rules); stale/missing → the shell's history, `result.unbound`. No DM mirror.
+  #1421 failed-turn rules); stale/missing → the shell's history, `result.unbound`. No DM mirror. A generation
+  with no active binding behind it (`/new` tombstoned it) is stale too and keeps the channel-safe recall. The
+  binding is re-checked after `converse()`: a `/new` or owner change mid-turn keeps the exchange out of the reset log.
 - **Save:** `bindingGeneration` + `bindingCursor` flush `turns` and move the cursor (`setCursor`, forward only);
   stale/missing → the items still save, turns and cursor dropped, `ack.unbound` — never a refusal.
 - **Pull:** `chatBoundSince(cursor, generation, mountId)` (a new op, advertised in `ops`); stale generation,
