@@ -17,7 +17,10 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   already exposed browser/computer tools there). Web pages are a new prompt-injection source.
 - `chatops/live-sessions.ts` `LiveSessionRegistry` binds channelId → session. While bound,
   `bot.onMessage` routes the channel's messages straight to the session (bypassing
-  `converse()` entirely) until someone says `stop` or the 30-minute idle timeout fires. The
+  `converse()` entirely) until someone says `stop` or the 30-minute idle timeout fires.
+  Rendering (throttled post/edit, rollover, seals, typing, images, final flush) lives in
+  `chatops/live-render.ts` `createLiveRenderer(sink)` (#1584) — the registry only feeds it, so a
+  host-held session can reuse the same Discord output. The
   render buffer is the source of truth: a failed Discord post/edit retries on the next
   ~1.5s tick without losing content — but this took a real bug fix to get right (see below).
 - **Four real concurrency bugs, now fixed** — all in the same class (async
@@ -26,7 +29,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
      the truncated chunk succeeded, so a rejected send (rate limit) permanently dropped up
      to ~1900 chars.
   2. `teardown()` could fire `onEnded` while a flush was still in-flight, because
-     `flushSession`'s own `rendering` guard made the teardown-triggered call a silent no-op.
+     `flush` (live-render.ts)'s own `rendering` guard made the teardown-triggered call a silent no-op.
   3. (Found post-merge by an automated PR reviewer.) On a turn-closing send
      (`closeAfterFlush`), any output that arrived *while that send was still awaited* got
      silently wiped by a blind `s.buf = ""` reset once the send resolved — the reset assumed
@@ -40,8 +43,8 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
      the previous turn's message above the user's new one, and a turn ending mid-edit
      orphaned its footer as a separate message.
   Now `onTurnComplete` pushes `s.buf.length` onto `s.seals` (strictly increasing offsets, one
-  per finished message) the moment the turn ends; `flushSession` re-reads `seals[0]` before
-  every send. **Important asymmetry to preserve if you touch `flushSession` again**: `s.buf`
+  per finished message) the moment the turn ends; `flush` (live-render.ts) re-reads `seals[0]` before
+  every send. **Important asymmetry to preserve if you touch `flush` (live-render.ts) again**: `s.buf`
   for the unsealed tail is the message's full cumulative content and must NOT be truncated
   after an ordinary send — only rollover chunks and sealed segments ever leave it, always via
   `consumePrefix` *after* the send succeeds, which rebases every remaining seal by what was

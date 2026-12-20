@@ -70,7 +70,8 @@ import { systemControlTool } from "../system-control.js";
 import type { RunAuditMeta, RunDelegateFn, RunMeta, RunRegistry } from "./runs.js";
 import type { AuditPerson } from "../run-audit.js";
 import { LiveSessionProposalStore, type PendingLiveSession } from "./live-session-proposals.js";
-import { deliverImage, LiveSessionRegistry, type LiveSessionSink } from "./live-sessions.js";
+import { LiveSessionRegistry } from "./live-sessions.js";
+import { deliverImage, type LiveSessionSink } from "./live-render.js";
 import {
   atLeast, can, cardActionNeeds, cardTapRefusal, dmAllowed, dmRefusal, needs, parseRoleCommand, refusal, roleLine,
   ownerApprovalRefusal, routineDraftRefusal,
