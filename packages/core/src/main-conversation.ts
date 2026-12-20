@@ -5,6 +5,8 @@ import { formatSummaryBlock } from "./chatops/compact.js";
 import { parseRepliedBlock } from "./chatops/ambient.js";
 import { parseFeedbackLine } from "./chatops/reactions.js";
 import type { LiveCli } from "./live-session.js";
+import { LIVE_AGENT_NAMES } from "./handoff.js";
+import { headTail } from "./prompt.js";
 
 // One conversation across the desktop and the owner's DMs (#995): its model history is one
 // chatops_turns log under a fixed id, shared by every surface. Dark until the cutover marker is
@@ -57,6 +59,21 @@ export const desktopTurnKey = (key: string): string => `desktop:${key}`;
 export const deliveryTurnKey = (deliveryId: string): string => `delivery:${deliveryId}`;
 /** A drained Home post's idempotency key in the log. */
 export const postTurnKey = (postId: string): string => `post:${postId}`;
+
+/** A bound chat's agent session rows (#1583), appended by the host: each final under `live:<session>:<n>`
+ * (`n` = its `turn` event's count), the session's end under `live:<session>:end`. Bean's own id, not the CLI's. */
+export const liveTurnKey = (sessionId: string, n: number | "end"): string => `live:${sessionId}:${n}`;
+// The renderer's AGENT_FINAL_CHARS: the log holds an agent's final as the desk's own history would.
+const LIVE_FINAL_CHARS = 16_000;
+/** An agent's final as a bound log row — the renderer's `[Claude Code] …` history form. Undefined when blank. */
+export function liveFinalTurn(cli: LiveCli, text: string): string | undefined {
+  const t = text.trim();
+  return t ? `[${LIVE_AGENT_NAMES[cli]}] ${headTail(t, LIVE_FINAL_CHARS, (n) => `…[${n} chars omitted]`)}` : undefined;
+}
+/** A bound session's end (idle/exit, or a crash with its error) as a bound log row. */
+export const liveEndTurn = (cli: LiveCli, error?: string): string =>
+  `[${LIVE_AGENT_NAMES[cli]} ${error === undefined ? "session ended" : `stopped unexpectedly: ${error}`}]`;
+const LIVE_NAMED = new Map(Object.entries(LIVE_AGENT_NAMES).map(([cli, name]) => [name, cli as LiveCli]));
 
 /** One owner-DM log entry as a desktop display row (#1000): `seq` is its log identity (the shell
  * dedupes by it), `via` the surface that wrote it. `quote` (#1307): the message an owner line replied
@@ -186,9 +203,14 @@ function boundSince(file: string, cursor: number, ref: BoundRef): BoundSince {
     const rows = page.flatMap((r): MainDmRow[] => {
       if (r.desk || summary(r)) return [];
       if (r.live) {
-        // The agent's text, with or without the `[live session] ` prefix Discord's own finals carry.
+        // A desk session's end (#1583) is a status row; a final names its CLI (`[Claude Code] …`, liveFinalTurn);
+        // Discord's own finals carry `[live session] ` and the thread's CLI.
+        const named = /^\[([^\]]+?)\] /.exec(r.content);
+        const cli = named ? LIVE_NAMED.get(named[1]!) : undefined;
         const text = mapSyncedTurn({ role: "assistant", content: r.content }, place, ref.ownerName)[0];
-        const row: SyncedChatRow = text?.role === "agent" ? text
+        const row: SyncedChatRow = r.turn_key!.endsWith(":end") ? { role: "status", text: r.content.replace(/^\[|\]$/g, "") }
+          : cli ? { role: "agent", text: r.content.slice(named![0].length), agent: cli }
+          : text?.role === "agent" ? text
           : { role: "agent", text: r.content, ...(ref.liveCli ? { agent: ref.liveCli } : {}) };
         return [{ seq: r.seq, via: "discord", row, turnKey: r.turn_key! }];
       }

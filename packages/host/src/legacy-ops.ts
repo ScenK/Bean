@@ -36,6 +36,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "chatReconnect",
   // A linked chat's mount takes back its detached agent sessions (#1582).
   "liveBoundAttach",
+  // Steer from Discord picks a linked chat's thread agent (#1583).
+  "liveBoundSelect",
   // Continue in Discord links a plain chat (#1579).
   "deskContinueLink", "deskContinueRelink",
   // Skills, proposals and Settings destinations (#1537).

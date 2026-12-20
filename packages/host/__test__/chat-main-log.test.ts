@@ -471,6 +471,29 @@ describe("a bound desk chat (#1576)", () => {
     expect(pull.unbound).toBeUndefined();
   });
 
+  it("a bound session's rows (#1583): appended once with no window, a desk save re-sending the key adds nothing, a pull brings back exactly the missed ones", () => {
+    const { binding, threads, turns, owner } = bound();
+    threads.appendLive(DESK, binding.generation, "live:s9:1", "[Codex] seen at the desk");
+    threads.appendLive(DESK, binding.generation, "live:s9:2", "[Codex] done while closed");
+    threads.appendLive(DESK, binding.generation, "live:s9:2", "[Codex] done while closed"); // once only
+    threads.appendLive(DESK, "old", "live:s9:3", "[Codex] stale"); // another generation's: dropped
+    threads.appendLive(DESK, binding.generation, "live:s9:end", "[Codex session ended]");
+    expect(turns(CONV)).toEqual(["[Codex] seen at the desk", "[Codex] done while closed", "[Codex session ended]"]);
+    // A reopened desk's save carrying a live key appends nothing.
+    threads.get("a", DESK);
+    threads.save("a", { id: DESK, title: "t", items: [], turns: [{ key: "live:s9:1", role: "assistant", content: "[Codex] seen at the desk" }], bindingGeneration: binding.generation });
+    expect(turns(CONV)).toHaveLength(3);
+    // The pull carries each one under its key and CLI (the desk drops the one it holds); the end is a status row.
+    expect(threads.boundSince("a", 0, binding.generation).rows).toEqual([
+      { seq: 1, via: "discord", row: { role: "agent", text: "seen at the desk", agent: "codex" }, turnKey: "live:s9:1" },
+      { seq: 2, via: "discord", row: { role: "agent", text: "done while closed", agent: "codex" }, turnKey: "live:s9:2" },
+      { seq: 3, via: "discord", row: { role: "status", text: "Codex session ended" }, turnKey: "live:s9:end" },
+    ]);
+    owner.current = { ownerId: "u2", ownerName: "Other" }; // another owner's thread now: nothing more is written
+    threads.appendLive(DESK, binding.generation, "live:s9:4", "[Codex] after");
+    expect(turns(CONV)).toHaveLength(3);
+  });
+
   it("an unbound task chat still never touches a log", async () => {
     const { threads, chat, turns } = bound();
     const id = "99999999-2222-4333-8444-555555555555";

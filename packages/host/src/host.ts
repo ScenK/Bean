@@ -291,6 +291,7 @@ export async function createHost(deps: HostDeps) {
       const now = getBinding(db, b.desktopId);
       return now !== undefined && !now.ended && now.generation === b.generation;
     },
+    logBound: (b, key, content) => threads.appendLive(b.desktopId, b.generation, key, content),
   });
   // Interactive plans (#1455): bound below, once the chat threads (the Home check) exist.
   let plans: PlanTasks | undefined;

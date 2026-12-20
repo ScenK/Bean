@@ -14,7 +14,7 @@ import type { DelegateStartOpts, DelegateStartRequest } from "./delegate-tasks.j
 import type { buildDeskContinueHandler, buildDeskLinkHandlers, DeskContinueReply, DeskLinkReply } from "./desk-continue.js";
 import type { buildSyncedChatHandlers } from "./synced-chats.js";
 import type { buildSendHandlers } from "./destinations.js";
-import type { createLiveTasks, LiveBoundSession, LiveOwner } from "./live-tasks.js";
+import type { createLiveTasks, LiveBoundSnapshot, LiveOwner, ThreadAgent } from "./live-tasks.js";
 import type { buildRoutineDraftHandlers } from "./routine-drafts.js";
 import type { PlanAnswer, PlanTasks } from "./plan-tasks.js";
 import { EPISODE_IDLE_MS, toTranscript, type buildMemoryHandlers, type CloseTurn } from "./memory.js";
@@ -31,7 +31,7 @@ export interface ChatSessionsDeps {
     cancelMount: (mountId: string) => void;
     busy: (sessionId: string) => boolean;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound">> & {
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound" | "selectBound">> & {
     projectOf?: (mountId: string) => string | undefined;
   };
   /** Config/secret file paths that `previewFile` must never read. */
@@ -579,9 +579,15 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       return o ? deps.liveTasks.interrupt(o, sessionId, turns) : false;
     },
     /** A linked chat's mount takes back its detached sessions (#1582) and learns every open one it holds. */
-    liveBoundAttach: (client: ClientId, mountId: unknown): { sessions: LiveBoundSession[] } => {
+    liveBoundAttach: (client: ClientId, mountId: unknown): LiveBoundSnapshot => {
       const o = liveOwner(client, mountId);
-      return { sessions: o && deps.liveTasks.attachBound ? deps.liveTasks.attachBound(o) : [] };
+      return o && deps.liveTasks.attachBound ? deps.liveTasks.attachBound(o) : { sessions: [] };
+    },
+    /** Steer from Discord (#1583): which of a linked chat's open sessions Discord steers. */
+    liveBoundSelect: (client: ClientId, mountId: unknown, sessionId: unknown, generation: unknown): { threadAgent: ThreadAgent } | { error: string } => {
+      const o = liveOwner(client, mountId);
+      if (!o || !deps.liveTasks.selectBound) return { error: NOT_LIVE };
+      return deps.liveTasks.selectBound(o, sessionId, generation);
     },
     liveResume: (client: ClientId, mountId: unknown, sessionId: unknown, delta?: unknown) => {
       const o = liveOwner(client, mountId);

@@ -87,6 +87,7 @@ export const IPC = {
   liveInterrupt: "bean:live-interrupt",
   liveResume: "bean:live-resume",
   liveBoundAttach: "bean:live-bound-attach",
+  liveBoundSelect: "bean:live-bound-select",
   liveEvent: "bean:live-event",
   // chat window ⇄ main: an interactive plan (#1455, plan-tasks.ts) — host-run, mount-tagged state pushes.
   planStart: "bean:plan-start",

@@ -196,6 +196,49 @@ describe("ChatWindow bound chat", () => {
     expect(shownChat().textContent).toContain("done while you were away");
   });
 
+  it("#1583: a reopened linked chat shows what its session said meanwhile once, under one 'While you were away' row; a final the desk holds is never sent or added again", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: false, turns: 1, projectPath: "/proj" }], threadAgent: { sessionId: "s9", cli: "claude" } }));
+    const live = (seq: number, n: number | "end", text: string, role = "agent") => ({ seq, via: "discord", row: { role, text, ...(role === "agent" ? { agent: "claude" } : {}) }, turnKey: `live:s9:${n}` });
+    bean.chatBoundSince!
+      .mockResolvedValueOnce(page([row(1, "user", "from my phone"), live(2, 1, "done while closed")], 2, { hasMore: true }))
+      .mockResolvedValueOnce(page([live(3, "end", "Claude Code session ended", "status")], 3))
+      .mockResolvedValue(page([], 3));
+    await open();
+    await vi.waitFor(() => expect(shownChat().textContent).toContain("While you were away · 3"));
+    const mountId = bean.chatAttach!.mock.calls.at(-1)![0];
+    // A turn the desk sees live: its reply carries the key, the save leaves it to the host, a pulled copy is dropped.
+    await act(async () => { listeners.onLiveEvent!({ sessionId: "s9", agent: "claude", mountId, seq: 2, type: "turn", result: "seen at the desk", key: "live:s9:2" }); });
+    await flush();
+    bean.chatBoundSince!.mockResolvedValue(page([live(4, 2, "seen at the desk")], 4));
+    await ping();
+    expect(shownChat().textContent!.split("seen at the desk").length - 1).toBe(1);
+    expect(shownChat().textContent!.split("done while closed").length - 1).toBe(1);
+    expect(shownChat().textContent).toContain("While you were away · 3"); // later pulls aren't counted as away
+    await vi.waitFor(() => expect(bean.chatThreadSave).toHaveBeenCalled());
+    for (const [req] of bean.chatThreadSave!.mock.calls as Array<[{ turns?: Array<{ content: string }> }]>) {
+      expect((req.turns ?? []).map((t) => t.content).join("\n")).not.toContain("seen at the desk");
+    }
+  });
+
+  it("#1583: with two sessions open, the one Discord doesn't steer says so; Steer from Discord switches both", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({
+      sessions: [{ sessionId: "s9", cli: "claude", busy: false, turns: 0, projectPath: "/proj" }, { sessionId: "s8", cli: "codex", busy: false, turns: 0, projectPath: "/proj" }],
+      threadAgent: { sessionId: "s9", cli: "claude" },
+    }));
+    bean.availableClis = vi.fn(async () => ["claude", "codex"]);
+    bean.liveBoundSelect = vi.fn(async () => ({ threadAgent: { sessionId: "s8", cli: "codex" } }));
+    await open();
+    const chip = (name: string) => [...shownChat().querySelectorAll(".bean-agent-roster-chip")].find((c) => c.textContent!.includes(name))!;
+    await vi.waitFor(() => expect(chip("Codex").textContent).toContain("Not in #thread"));
+    expect(chip("Claude").textContent).toContain("on this Mac");
+    expect(chip("Claude").textContent).not.toContain("Not in");
+    await act(async () => { ([...chip("Codex").querySelectorAll("button")].find((b) => b.textContent === "Steer from Discord") as HTMLElement).click(); });
+    await flush();
+    expect(bean.liveBoundSelect).toHaveBeenCalledWith("s8", GEN, bean.chatAttach!.mock.calls.at(-1)![0]);
+    expect(chip("Claude").textContent).toContain("Not in #thread");
+    expect(chip("Codex").textContent).not.toContain("Not in");
+  });
+
   it("#1582: a reconnect after the core released the chat's mount (grace expired) reopens the thread in a fresh mount and takes its session back", async () => {
     bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 0, projectPath: "/proj" }] }));
     await open();

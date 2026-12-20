@@ -97,6 +97,7 @@ export const CHANNEL_CONTRACT = {
   liveInterrupt: core(str, str, num),
   liveResume: core(str, str, opt(arr(handoffItem))),
   liveBoundAttach: core(str),
+  liveBoundSelect: core(str, str, str),
   liveEvent: core(liveEvent),
   planStart: core(obj, str),
   planControl: core(str, oneOf(...PLAN_CONTROLS), num, str, str),

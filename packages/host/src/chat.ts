@@ -143,7 +143,8 @@ async function mirrorToDms(mirror: HomeMirror, body: string): Promise<void> {
  * owner's DMs mirror, exactly once. */
 function appendDelta(log: ConversationStore, turns: readonly KeyedTurn[], id: string = MAIN_CONVERSATION_ID): Array<{ key: string; display: string }> {
   return turns.flatMap((t) => {
-    const fresh = log.append(id, { role: t.role, content: t.content }, { surface: "desktop", turnKey: desktopTurnKey(t.key) });
+    // A `live:` key is a bound session's row the host appends itself (#1583): the same key, so a re-send adds nothing.
+    const fresh = log.append(id, { role: t.role, content: t.content }, { surface: "desktop", turnKey: t.key.startsWith("live:") ? t.key : desktopTurnKey(t.key) });
     return fresh && t.display ? [{ key: t.key, display: t.display }] : [];
   });
 }
@@ -974,6 +975,13 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       pin(key, row.id);
       const view = boundOf(row.id);
       return view ? { linked: boundView(view) } : refused;
+    },
+    /** A linked chat's agent session row (#1583): appended to its thread's log only while `generation` is still
+     * its active binding under the current owner; the key makes it once-only (a desk save re-sending it adds nothing). */
+    appendLive: (desktopId: string, generation: string, key: string, content: string): void => {
+      const b = boundOf(desktopId);
+      if (!b || b.ownerChanged || b.binding.generation !== generation) return;
+      boundStore().append(b.binding.conversationId, { role: "assistant", content }, { surface: "desktop", turnKey: key });
     },
     /** Every open bound chat (#1581): a Discord bot start/stop changes their delivery. */
     boundMounts: (): string[] => [...boundMounts.keys()],

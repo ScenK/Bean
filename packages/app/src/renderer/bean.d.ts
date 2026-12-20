@@ -5,7 +5,7 @@ import type {
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
-import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSession, LiveEvent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
+import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
@@ -46,7 +46,9 @@ declare global {
       /** Continue live from a finished delegate card: only the receipt's session id goes over. */
       liveResume(sessionId: string, mountId: string, delta?: HandoffItem[]): Promise<LiveResumeResult>;
       /** A linked chat's mount takes back its detached agent sessions (#1582). */
-      liveBoundAttach(mountId: string): Promise<{ sessions: LiveBoundSession[] }>;
+      liveBoundAttach(mountId: string): Promise<LiveBoundSnapshot>;
+      /** Steer from Discord (#1583): which of a linked chat's sessions Discord steers. */
+      liveBoundSelect(sessionId: string, generation: string, mountId: string): Promise<{ threadAgent: ThreadAgent } | { error: string }>;
       onLiveEvent(cb: (e: LiveEvent) => void): void;
       /** A confirmed PlanCard (#1455): the host re-validates it (never in Home) and runs it. */
       planStart(plan: InteractivePlan, mountId: string): Promise<{ planId: string } | { error: string }>;

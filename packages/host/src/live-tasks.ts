@@ -4,6 +4,7 @@ import {
   startLiveEngine, isLiveCli, recordRun, releaseRun, updateRunPid, killTree, killPendingGroups,
   spawnEnv, BEAN_GIT_IDENTITY, TURN_QUEUE_FULL, dbFile, isLiveSessionId, recordDelegateSession,
   cliOffersModel, cliOffersEffort, resolveWireModel, ASK_LIMIT, HANDOFF_CAPS, LIVE_AGENT_NAMES, buildHandoff, buildDelta,
+  liveTurnKey, liveFinalTurn, liveEndTurn,
 } from "@bean/core";
 import type { CliModels, CliName, HandoffItem, LiveCli, LiveSessionCallbacks, LiveSessionHandle, LiveSessionRequest, LiveSessionSpawnFn, ResumableRun } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
@@ -33,10 +34,13 @@ export type LiveEvent = { sessionId: string; agent: LiveCli; mountId: string; se
   | { type: "consumed"; count: number }
   // `images` = absolute paths of images the agent generated this turn (codex/agy) — paths only; the
   // renderer loads them through chatPreviewFile. An older shell ignores it.
-  | { type: "turn"; result: string; durationMs?: number; costUsd?: number; failed?: string; interrupted?: true; images?: string[] }
+  // `key` (#1583) = this final's bound-log key (core liveTurnKey): a linked chat's host writes it there, the
+  // desk keeps it on the reply so a pulled copy is deduped.
+  | { type: "turn"; result: string; durationMs?: number; costUsd?: number; failed?: string; interrupted?: true; images?: string[]; key?: string }
   | { type: "session"; receipt: LiveReceipt }
   // stopped = End / window close; ended = idle timeout or a clean exit on its own; failed = crash.
-  | { type: "ended"; reason: "stopped" | "ended" | "failed"; error?: string }
+  // `key` (#1583): the end's bound-log key (ended/failed only — a stop isn't logged).
+  | { type: "ended"; reason: "stopped" | "ended" | "failed"; error?: string; key?: string }
 );
 
 export type { HandoffItem };
@@ -105,6 +109,10 @@ export interface LiveBinding { desktopId: string; generation: string }
 
 /** liveBoundAttach's answer: the chat's open sessions, so a returning window shows their pill. */
 export interface LiveBoundSession { sessionId: string; cli: LiveCli; busy: boolean; turns: number; receipt?: LiveReceipt; projectPath: string; scratch?: true }
+
+/** The session Discord steers in a linked chat (#1583): the one picked with Steer from Discord, else its oldest open one. */
+export interface ThreadAgent { sessionId: string; cli: LiveCli }
+export interface LiveBoundSnapshot { sessions: LiveBoundSession[]; threadAgent?: ThreadAgent }
 
 /** The newest items that fit `caps`, oldest first, each `Who: text` passed through `shape`. */
 function pickRecent(history: readonly HandoffItem[], caps: Caps): string[] {
@@ -209,6 +217,8 @@ export interface LiveTasksDeps {
   boundOf?: (mountId: string) => LiveBinding | undefined;
   /** Whether `b` is still its chat's active binding — a detached session whose binding ended stops. */
   bindingActive?: (b: LiveBinding) => boolean;
+  /** Appends a bound session's row to its binding's thread log (#1583) — only while `b` is still current. */
+  logBound?: (b: LiveBinding, key: string, content: string) => void;
   engine?: (req: LiveSessionRequest, cbs: LiveSessionCallbacks, spawnFn?: LiveSessionSpawnFn, idleTimeoutMs?: number) => LiveSessionHandle;
   idleTimeoutMs?: number;
 }
@@ -273,6 +283,8 @@ export type LiveHandover = { cliId: string; agent: LiveCli; release: () => void 
 // Distributive, so each event variant keeps its own fields.
 type LiveEventBody = LiveEvent extends infer E ? E extends LiveEvent ? Omit<E, "sessionId" | "agent" | "mountId" | "seq"> : never : never;
 
+const sameBinding = (a: LiveBinding | undefined, b: LiveBinding): boolean => a?.desktopId === b.desktopId && a.generation === b.generation;
+
 export function createLiveTasks(deps: LiveTasksDeps) {
   const engine = deps.engine ?? startLiveEngine;
   // Keyed by session id, not chat: "one per CLI per chat" is only a check in start()/resume().
@@ -285,6 +297,25 @@ export function createLiveTasks(deps: LiveTasksDeps) {
   const handingOver = new Set<string>();
   // Chats (mounts) with a hand-over in flight: no start or resume in them until the bot's ack.
   const frozenMounts = new Set<string>();
+  // Linked chat (desktopId) → the session picked with Steer from Discord, under that binding's generation (#1583).
+  const steered = new Map<string, { generation: string; sessionId: string }>();
+
+  /** The binding a session belongs to now: its chat's while held, the one it was detached under otherwise. */
+  const bindingOf = (s: Session): LiveBinding | undefined => (s.mountId ? deps.boundOf?.(s.mountId) : s.bound);
+  // A history write must never break the session's event flow.
+  const logBound = (s: Session, key: string, content: string): void => {
+    const b = bindingOf(s);
+    if (!b || !deps.logBound) return;
+    try { deps.logBound(b, key, content); } catch (err) {
+      console.error("bean: bound live history append failed:", err instanceof Error ? err.message : String(err));
+    }
+  };
+  const threadAgentOf = (b: LiveBinding): ThreadAgent | undefined => {
+    const mine = [...sessions].filter(([, s]) => !s.stopping && sameBinding(bindingOf(s), b));
+    const pick = steered.get(b.desktopId);
+    const chosen = (pick?.generation === b.generation ? mine.find(([id]) => id === pick.sessionId) : undefined) ?? mine[0];
+    return chosen && { sessionId: chosen[0], cli: chosen[1].agent };
+  };
 
   const emit = (sessionId: string, s: Session, body: LiveEventBody): void => {
     deps.send({ ...body, sessionId, agent: s.agent, mountId: s.mountId, seq: ++s.seq } as LiveEvent);
@@ -298,8 +329,16 @@ export function createLiveTasks(deps: LiveTasksDeps) {
     sessions.delete(sessionId);
     releaseRun(deps.dir, sessionId);
     s.onEnded?.();
-    if (err) emit(sessionId, s, { type: "ended", reason: "failed", error: err.message });
-    else emit(sessionId, s, { type: "ended", reason: s.stopping ? "stopped" : "ended" });
+    // A linked chat's session logs how it ended (not a stop: End, a switch or a window close is the desk's own act).
+    const key = liveTurnKey(sessionId, "end");
+    if (err) {
+      logBound(s, key, liveEndTurn(s.agent, err.message));
+      emit(sessionId, s, { type: "ended", reason: "failed", error: err.message, key });
+    } else if (s.stopping) emit(sessionId, s, { type: "ended", reason: "stopped" });
+    else {
+      logBound(s, key, liveEndTurn(s.agent));
+      emit(sessionId, s, { type: "ended", reason: "ended", key });
+    }
   };
 
   const owns = (s: Session, o: LiveOwner): boolean => s.clientId === o.clientId && s.mountId === o.mountId;
@@ -400,8 +439,12 @@ export function createLiveTasks(deps: LiveTasksDeps) {
             s.busy = s.queued;
             s.queued = false;
             s.turns++;
+            // A linked chat's final lands on its thread's log first, so a window that isn't there loses nothing.
+            const key = liveTurnKey(sessionId, s.turns);
+            const content = liveFinalTurn(agent, t.result);
+            if (content) logBound(s, key, content);
             emit(sessionId, s, {
-              type: "turn", result: t.result,
+              type: "turn", result: t.result, key,
               ...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
               ...(t.costUsd !== undefined ? { costUsd: t.costUsd } : {}),
               ...(t.failed !== undefined ? { failed: t.failed } : {}),
@@ -626,7 +669,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
 
     /** liveBoundAttach (#1582): a mount of a linked chat takes back the sessions detached under its binding
      * (not a CLI it already has open), then answers every open session it holds. */
-    attachBound(owner: LiveOwner): LiveBoundSession[] {
+    attachBound(owner: LiveOwner): LiveBoundSnapshot {
       const b = deps.boundOf?.(owner.mountId);
       if (b) {
         for (const s of sessions.values()) {
@@ -640,7 +683,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           mountProjects.set(owner.mountId, s.projectPath);
         }
       }
-      return [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping).map(([sessionId, s]) => {
+      const list = [...sessions].filter(([, s]) => owns(s, owner) && !s.stopping).map(([sessionId, s]) => {
         const cliId = s.cliId ?? s.resumeId;
         return {
           sessionId, cli: s.agent, busy: s.busy === true || s.queued || !s.handle, turns: s.turns, projectPath: s.projectPath,
@@ -648,6 +691,19 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           ...(s.projectPath === deps.scratchPath ? { scratch: true as const } : {}),
         };
       });
+      const agent = b && threadAgentOf(b);
+      return { sessions: list, ...(agent ? { threadAgent: agent } : {}) };
+    },
+
+    /** Steer from Discord (#1583): this linked chat's session Discord steers — only under its current
+     * generation, and only one of its own open sessions. */
+    selectBound(owner: LiveOwner, sessionId: unknown, generation: unknown): { threadAgent: ThreadAgent } | { error: string } {
+      const b = deps.boundOf?.(owner.mountId);
+      if (!b || typeof generation !== "string" || b.generation !== generation) return { error: "This chat isn't linked any more." };
+      const s = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
+      if (!s || !owns(s, owner) || s.stopping) return { error: "That agent session isn't in this chat." };
+      steered.set(b.desktopId, { generation, sessionId: sessionId as string });
+      return { threadAgent: { sessionId: sessionId as string, cli: s.agent } };
     },
 
     /** A binding ended (unlink, `/new`, delete, prune): a detached session of it stops. One its chat holds

@@ -56,7 +56,9 @@ const MULTI_BUSY_HINT_MS = 4000;
 export interface StopTarget { key: string; kind: "live" | "bean"; agent?: LiveCli; stopping: boolean }
 
 /** One open agent session, for the banner (one) or the roster strip (two or more, #1453). */
-export interface RosterAgent { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean }
+export interface RosterAgent { agent: LiveCli; projectPath: string; model?: string; effort?: string; busy: boolean; continuing?: boolean; stopping?: boolean;
+  /** A linked chat's session (#1583): it runs on the host. `steers` = it is (or isn't) the one Discord steers; absent = not known. */
+  onMac?: true; steers?: boolean }
 
 /** An image to attach, wherever it came from; `path` = its file on disk, "" when it has none. */
 interface ImageSource { type: string; size: number; path: string; read: () => Promise<{ attachment: ImageAttachment; dataUrl: string }> }
@@ -213,6 +215,7 @@ export function ChatPanel({
   live,
   openAgents = [],
   roster = [],
+  onSteerFromDiscord,
   agentStates,
   offerLaunch,
   onPickAgent,
@@ -406,6 +409,8 @@ export function ChatPanel({
   stopTarget?: StopTarget;
   /** Stop `stopTarget`; a live session stays (working-row Stop, composer Esc Esc). */
   onStopTurn: () => void;
+  /** Steer from Discord (#1583): make this linked chat's `agent` session the one Discord steers. */
+  onSteerFromDiscord?: (agent: LiveCli) => void;
   /** Stop one agent's running turn (banner / roster chip); its session stays. */
   onStopAgent: (agent: LiveCli) => void;
 }) {
@@ -521,6 +526,17 @@ export function ChatPanel({
   const [escMultiAt, setEscMultiAt] = useState(false);
   const escMultiTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const multiBusy = !stopTarget && roster.filter((r) => r.busy).length >= 2;
+  // A linked chat's session (#1583): "on this Mac"; one Discord doesn't steer says so and offers to take over.
+  const linkedHint = (r: RosterAgent) => (r.onMac ? (
+    <>
+      <span class="bean-agent-banner-hint">on this Mac</span>
+      {r.steers === false && linked ? <span class="bean-agent-banner-hint">Not in #{linked.title}</span> : null}
+      {r.steers === false && onSteerFromDiscord ? (
+        <button type="button" class="bean-status-action" title="Discord's messages go to this session"
+          onClick={() => onSteerFromDiscord(r.agent)}>Steer from Discord</button>
+      ) : null}
+    </>
+  ) : null);
   const multiBusyHint = escMultiAt && multiBusy;
   const showMultiBusyHint = (): void => {
     setEscMultiAt(true);
@@ -1611,6 +1627,7 @@ export function ChatPanel({
                 {AGENT_NAMES[r.agent]} · {placeName(r.projectPath)}
                 {r.model ? ` · ${modelName(r.model)}${r.effort ? ` · ${effortLabel(r.effort)}` : ""}` : ""}
               </span>
+              {linkedHint(r)}
               {agentEscHint(r.agent)}
               {r.busy ? (
                 <button
@@ -1637,6 +1654,7 @@ export function ChatPanel({
                 <span>{AGENT_NAMES[r.agent]}</span>
                 {picks ? <span class="bean-agent-roster-model">{picks}</span> : null}
                 <span class="bean-agent-banner-hint">{r.busy || r.stopping ? "working" : "idle"}</span>
+                {linkedHint(r)}
                 {r.busy ? (
                   <button type="button" class="bean-status-action" title={`Stop ${AGENT_NAMES[r.agent]}'s turn — its session stays open`}
                     disabled={r.stopping} onClick={() => onStopAgent(r.agent)}>{r.stopping ? "Stopping…" : "Stop"}</button>

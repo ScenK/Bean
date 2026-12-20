@@ -486,7 +486,18 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   sessions whose binding is no longer active — host calls it on `/new` (`onBindingEnded`), Unlink, sidebar
   delete and the list's retention prune. Cap, idle timeout, before-quit kill and the
   boot sweep are unchanged. Renderer: a linked chat's sessions aren't close/evict work (`heldLives`) and
-  Stop & close skips `endAll`. Output while detached isn't replayed (story 10 writes it to the log).
+  Stop & close skips `endAll`. Output while detached isn't replayed — its finals reach the desk through the log (#1583, below).
+- **Bound session history + thread agent (#1583)**: live-tasks' `logBound` dep (host → `threads.appendLive`, re-checked
+  generation + owner) appends a bound session's every non-blank final as `[Claude Code] …` (core `liveFinalTurn`) under
+  `live:<Bean session id>:<n>` (`n` = its `turn` count) and its ended/failed end under `live:<id>:end` — held or
+  detached; a stop (End, switch, close) logs nothing. The `turn`/`ended` events carry the same `key`; the renderer keeps it
+  as the reply's / end row's `turnKey`, so `keyedTurns(…, bound)` never sends those finals and a pulled `live:` row it
+  holds is dropped. A renderer turn keyed `live:` is stored under that raw key (appendDelta), so a re-send adds nothing.
+  Thread agent = the session `liveBoundSelect` (Steer from Discord, generation- and owner-checked) picked, else the
+  chat's oldest open one — in memory, derived on read; `liveBoundAttach` answers `{ sessions, threadAgent }` and the
+  renderer re-asks on every `started`/`ended` in a linked chat and after a link (steering the focused session). Discord
+  doesn't route to it yet (story 12). Pills: "on this Mac", "Not in #title" + Steer from Discord on the others.
+  A reopened linked chat groups its first pulls' rows under "While you were away · N" (`awayBatch`).
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
   `desk-ack` contract as a desk turn). `bot.onDeskResume` re-derives everything: the catalog row's
   `live_cli`/`live_session_id` and `findDelegateRun` must agree on surface (`catalog.surface`), CLI and

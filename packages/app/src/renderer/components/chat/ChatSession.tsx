@@ -21,7 +21,7 @@ import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, ref
 import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
+import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
@@ -636,6 +636,10 @@ export function ChatSession({
     setItems((prev) => [...prev, ...add]);
     flushRef.current = true;
   };
+  // The session Discord steers in this linked chat (#1583), as the host last said (liveBoundAttach / liveBoundSelect).
+  const [threadAgent, setThreadAgent] = useState<string | undefined>(undefined);
+  // A reopened linked chat (#1583): the id of its "While you were away · N" row while its first pulls run.
+  const awayRef = useRef<string | undefined>(undefined);
   const pullingMainRef = useRef(false);
   const pullMainAgainRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1046,7 +1050,9 @@ export function ChatSession({
       const before = mainCursorRef.current;
       mainCursorRef.current = pull.cursor;
       const reset = binding !== undefined && pull.reset === true;
-      const next = applyMainPull(itemsRef.current, reset ? { ...pull, trimmed: true } : pull, binding?.dedupe);
+      const pulled = applyMainPull(itemsRef.current, reset ? { ...pull, trimmed: true } : pull, binding?.dedupe);
+      const next = awayRef.current ? awayBatch(itemsRef.current, pulled, awayRef.current) : pulled;
+      if (!pull.hasMore) awayRef.current = undefined;
       if (next !== itemsRef.current) {
         itemsRef.current = next;
         flushRef.current = true;
@@ -1141,6 +1147,7 @@ export function ChatSession({
       if (binding) {
         bindingRef.current = { generation: binding.generation, dedupe: binding.generation };
         setLinked(linkedOf(binding));
+        awayRef.current = newId();
         attachBound();
       }
       setReconnectable(t.reconnectable === true);
@@ -2397,6 +2404,7 @@ export function ChatSession({
     if (!bindingRef.current || caps.support("liveBoundAttach") === "no") return;
     window.bean.liveBoundAttach(mountId).then((r) => {
       if (goneRef.current) return;
+      setThreadAgent(r?.threadAgent?.sessionId);
       for (const x of r?.sessions ?? []) {
         knownSessionsRef.current.add(x.sessionId);
         const cur = livesRef.current[x.cli];
@@ -2406,6 +2414,16 @@ export function ChatSession({
         setLive(x.cli, { key: newId(), agent: x.cli, projectPath: path, sessionId: x.sessionId, turns: x.turns, busy: x.busy, queued: [], rows: [], ...(x.receipt ? { receipt: x.receipt } : {}) });
         establishProject(path);
       }
+    }, () => {});
+  };
+
+  // Steer from Discord (#1583): this linked chat's `agent` session becomes the one Discord steers.
+  const steerFromDiscord = (agent: LiveCli): void => {
+    const b = bindingRef.current;
+    const sessionId = livesRef.current[agent]?.sessionId;
+    if (!b || !sessionId) return;
+    window.bean.liveBoundSelect(sessionId, b.generation, mountId).then((r) => {
+      if (!goneRef.current && bindingRef.current === b && "threadAgent" in r) setThreadAgent(r.threadAgent.sessionId);
     }, () => {});
   };
 
@@ -2433,6 +2451,8 @@ export function ChatSession({
       }
     }
     if (!knownSessionsRef.current.has(e.sessionId)) return;
+    // A session opening or closing in a linked chat can change which one Discord steers (#1583): ask again.
+    if (bindingRef.current && (e.type === "started" || e.type === "ended")) attachBound();
     // A Continue live opens lazily — nothing runs until the first send (deliver opens the bubble).
     if (e.type === "started" && livesRef.current[agent]?.continuing) return;
     // This CLI's current session, if the event is its own (a late one from an ended session only closes bubbles).
@@ -2500,7 +2520,8 @@ export function ChatSession({
     const name = AGENT_NAMES[agent];
     // The child has exited: the receipt's Continue live is ready at once.
     const receipt = cur.receipt ? { receipt: cur.receipt } : {};
-    const row = (text: string, tone: "info" | "error"): void => setItems((prev) => [...prev, { kind: "status", id: newId(), text, tone, ...receipt }]);
+    // `key` (#1583): a linked chat's host logged this end too — a pulled copy is deduped against it.
+    const row = (text: string, tone: "info" | "error"): void => setItems((prev) => [...prev, { kind: "status", id: newId(), text, tone, ...receipt, ...(e.key ? { turnKey: e.key } : {}) }]);
     if (neverOpened && cur.resumedFrom) rejectedReceiptsRef.current.add(cur.resumedFrom);
     if (neverOpened) row(`${e.error ?? `${name} couldn't reopen that session.`} ${freshStart(agent)}`, "error");
     else if (e.reason === "failed") row(`${name} stopped unexpectedly: ${e.error ?? "no details"}.`, "error");
@@ -3489,6 +3510,10 @@ export function ChatSession({
     flushRef.current = true;
     if ("linked" in res) {
       pullMain();
+      // The session in focus when the chat links is the one Discord steers (#1583); with none, the host's pick.
+      const focused = modeRef.current;
+      if (isLiveAgent(focused) && livesRef.current[focused]?.sessionId && caps.support("liveBoundSelect") !== "no") steerFromDiscord(focused);
+      else attachBound();
       composerRef.current?.focus();
     }
   };
@@ -3628,7 +3653,10 @@ export function ChatSession({
         agentEffort={isLiveAgent(mode) ? resolveAgentSelection(runModels, mode, agentModel, agentEffort, picks[mode]?.efforts).effort : beanEffort}
         beanEfforts={beanEfforts(runModels, model)}
         openAgents={openNow.map((l) => l.agent)}
-        roster={openNow.map((l) => ({ agent: l.agent, projectPath: l.projectPath, model: l.model, effort: l.effort, busy: l.busy, continuing: l.continuing, stopping: l.stopping }))}
+        roster={openNow.map((l) => ({ agent: l.agent, projectPath: l.projectPath, model: l.model, effort: l.effort, busy: l.busy, continuing: l.continuing, stopping: l.stopping,
+          // A linked chat's sessions run on the host (#1583); `steers` is unknown until the host says which one Discord steers.
+          ...(bindingRef.current ? { onMac: true, ...(threadAgent && l.sessionId ? { steers: l.sessionId === threadAgent } : {}) } : {}) }))}
+        onSteerFromDiscord={bindingRef.current && caps.support("liveBoundSelect") !== "no" ? steerFromDiscord : undefined}
         agentStates={agentStates(clis.filter(isLiveAgent), openNow, items, rejectedReceiptsRef.current, chatProject(openNow[0]?.projectPath ?? agentProject))}
         live={live ? { agent: live.agent, projectPath: live.projectPath, model: live.model, effort: live.effort, busy: live.busy, continuing: live.continuing, stopping: live.stopping } : undefined}
         offerLaunch={(offerPath) => {
