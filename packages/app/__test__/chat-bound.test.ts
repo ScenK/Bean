@@ -211,7 +211,34 @@ describe("ChatWindow bound chat", () => {
       expect(fresh).not.toBe(old);
       expect(bean.chatThreadGet).toHaveBeenLastCalledWith(ID, fresh);
       expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
+      await flush();
       expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
+  it("#1582: a draft holds the expired chat — no remount until Reopen, so nothing unsent is lost", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [] }));
+    await open();
+    const old = bean.chatAttach!.mock.calls.at(-1)![0];
+    const ta = shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
+    await act(async () => { ta.value = "half-typed"; ta.dispatchEvent(new Event("input", { bubbles: true })); });
+    bean.chatThreadGet!.mockImplementation(async (_id: string, mountId: string) => {
+      if (mountId === old) throw new Error("unknown chat session");
+      return thread();
+    });
+    try {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+      await flush();
+      expect(bean.chatAttach!.mock.calls.at(-1)![0]).toBe(old); // still the same chat
+      expect((shownChat().querySelector("textarea.bean-input--composer") as HTMLTextAreaElement).value).toBe("half-typed");
+      const reopen = shownChat().querySelector(".bean-chat-reopen button") as HTMLButtonElement;
+      await act(async () => { reopen.click(); });
+      await flush();
+      const fresh = bean.chatAttach!.mock.calls.at(-1)![0];
+      expect(fresh).not.toBe(old);
+      expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
     } finally {
       await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
     }

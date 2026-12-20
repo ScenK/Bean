@@ -199,6 +199,7 @@ export function ChatPanel({
   onOpenLinked,
   onUnlinkThread,
   onReconnect,
+  onReopen,
   onLinkAction,
   onOpenAsTask,
   initialQuote,
@@ -354,6 +355,8 @@ export function ChatPanel({
   onOpenLinked?: (conversationId: string) => void;
   /** Reconnect here (#1581) on an older plain Continue's pointer row; absent = Open thread only. */
   onReconnect?: () => void;
+  /** The core let this chat go while the shell was away (#1582): reopen its thread in a fresh chat. */
+  onReopen?: () => void;
   /** The chip menu's Unlink (#1580), after its confirm. */
   onUnlinkThread?: () => void;
   /** A link row's Retry link / Check again (#1579). */
@@ -1571,6 +1574,12 @@ export function ChatPanel({
           Can't reach #{linked.title} in Discord (deleted or no access).{" "}
           <button type="button" class="bean-status-action" disabled={busy || offline}
             onClick={() => { if (confirm(`Unlink from #${linked.title}? This chat keeps its history.`)) onUnlinkThread(); }}>Unlink</button>
+        </div>
+      ) : null}
+      {onReopen ? (
+        <div class="bean-status bean-status--info bean-chat-reopen">
+          This chat was closed on the core while you were away — copy anything unsent, then reopen it to pick up its agent session.{" "}
+          <button type="button" class="bean-status-action" disabled={offline} onClick={onReopen}>Reopen</button>
         </div>
       ) : null}
       {/* owner changed (#1581): read-only until Unlink */}

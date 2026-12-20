@@ -609,6 +609,8 @@ export function ChatSession({
   const readOnly = (): boolean => continuedTo(itemsRef.current) !== undefined || frozenRef.current !== undefined;
   // Reconnect here (#1581): the restored chat's older plain Continue pointer can link back to its thread.
   const [reconnectable, setReconnectable] = useState(false);
+  // The core released this mount for good (a remote shell's grace ran out, #1582): Reopen mounts the thread afresh.
+  const [expired, setExpired] = useState(false);
   // Any op answered `unbound` (the binding ended or moved on): this chat goes on as an ordinary one.
   // What the thread left it (#1580) comes with the answer, or — an answer that only said `unbound` —
   // from one more pull under the old generation, which claims a tombstone if there is one.
@@ -3335,9 +3337,12 @@ export function ChatSession({
           // A lost shell's grace ran out (#1582): the core released this mount for good, but the chat's
           // sessions run on under its binding. A fresh mount of the thread restores it and takes them back;
           // a hidden chat just goes, and its next open does the same.
+          // On screen with nothing unsent, it reopens at once; otherwise it stays, with Reopen, so a draft,
+          // a queued message or a synced view over it isn't lost.
           if (goneRef.current || bindingRef.current !== binding || !/unknown chat session/.test(String(err))) return;
-          if (hiddenRef.current) onEvicted();
-          else onSwitch(t.id, false);
+          const unsent = hasDraft() || typedQueueRef.current.length > 0 || queuedSendsRef.current.length > 0 || openLives().some((l) => l.queued.length > 0);
+          if (!hiddenRef.current && !unsent) onSwitch(t.id, false);
+          else setExpired(true);
         });
         return;
       }
@@ -3715,6 +3720,7 @@ export function ChatSession({
         onOpenLinked={onOpenSynced}
         onUnlinkThread={() => void unlink()}
         onReconnect={canReconnect ? () => void reconnect() : undefined}
+        onReopen={expired && threadRef.current ? () => onSwitch(threadRef.current!.id, false) : undefined}
         onLinkAction={(id) => void linkAgain(id)}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
         initialQuote={spinOff?.quote}
