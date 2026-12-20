@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
-  parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
+  parseBindingEnded, parseChatopsActivity, parseDeskAck, parseDeskSaved, parseMirrorStatus, type BindingEnded, parseRoutineRunning, parseRoutineTrigger, type MirrorStatus,
   type ChatopsActivity, type DeskAckResult, type DeskContinue, type DeskContinueBody, type DeskContinueLink, type DeskContinueLinkBody, type DeskContinueResult, type DeskResume, type DeskTurn, type RoutineTrigger, type RoutineTriggerAnswer, type RoutineTriggerResult, type RoutineRunningResult,
 } from "@bean/core";
 
@@ -88,6 +88,8 @@ export interface ChatopsServersDeps {
   onSaved?: (bot: ChatopsBot, conversationId: string) => void;
   /** How a bound desk mirror went (#1578): ids and a fixed code only. Discord only. */
   onMirrorStatus?: (s: MirrorStatus) => void;
+  /** A `/new` ended a thread's desktop binding (#1580): ids only. Discord only. */
+  onBindingEnded?: (e: BindingEnded) => void;
   /** A bot asks the app (the scheduler host) to run or check a sprout from a tapped card (#637).
    * Absent, or throwing, answers `unavailable`. */
   onRoutineTrigger?: (bot: ChatopsBot, req: RoutineTrigger) => Promise<RoutineTriggerAnswer>;
@@ -205,6 +207,11 @@ export function createChatopsServers(deps: ChatopsServersDeps) {
       const saved = parseDeskSaved(msg);
       if (saved) {
         deps.onSaved?.(bot, saved.conversationId);
+        return;
+      }
+      const ended = bot === "discord" ? parseBindingEnded(msg) : undefined;
+      if (ended) {
+        deps.onBindingEnded?.(ended);
         return;
       }
       const mirror = bot === "discord" ? parseMirrorStatus(msg) : undefined;

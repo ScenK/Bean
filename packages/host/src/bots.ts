@@ -21,7 +21,7 @@ export interface HostBotsOptions extends Pick<ChatopsServersDeps, "serverEntries
   onSynced: (e: SyncedChatEvent) => void;
 }
 
-interface BotsDeps extends HostBotsOptions, Pick<ChatopsServersDeps, "onMirrorStatus"> {
+interface BotsDeps extends HostBotsOptions, Pick<ChatopsServersDeps, "onMirrorStatus" | "onBindingEnded"> {
   dir: string;
   builtinDir: string;
   resolvedPath: string;
@@ -68,6 +68,7 @@ export async function startBots(deps: BotsDeps) {
     },
     onSaved: (bot, conversationId) => deps.onSynced({ surface: bot, conversationId, saved: true }),
     ...(deps.onMirrorStatus ? { onMirrorStatus: deps.onMirrorStatus } : {}),
+    ...(deps.onBindingEnded ? { onBindingEnded: deps.onBindingEnded } : {}),
     send: (event) => {
       if (!event.running && liveConvs[event.bot].size > 0) {
         liveConvs[event.bot].clear();

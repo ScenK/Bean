@@ -201,6 +201,7 @@ export const IPC = {
   chatMainSince: "bean:chat-main-since",
   // A desk chat bound to a Discord thread (#1576): its thread rows past a cursor, for one binding generation.
   chatBoundSince: "bean:chat-bound-since",
+  chatUnbind: "bean:chat-unbind",
   chatGatherContext: "bean:chat-gather-context",
   chatReact: "bean:chat-react",
   chatMainChanged: "bean:chat-main-changed",

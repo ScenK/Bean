@@ -188,6 +188,7 @@ export function ChatPanel({
   onOpenContinued,
   linked,
   onOpenLinked,
+  onUnlinkThread,
   onLinkAction,
   onOpenAsTask,
   initialQuote,
@@ -341,6 +342,8 @@ export function ChatPanel({
    * and Off the record is off limits. */
   linked?: { title: string; conversationId: string };
   onOpenLinked?: (conversationId: string) => void;
+  /** The chip menu's Unlink (#1580), after its confirm. */
+  onUnlinkThread?: () => void;
   /** A link row's Retry link / Check again (#1579). */
   onLinkAction?: (id: string) => void;
   /** Home's Open as task (#1329): the staged quote spins off into a new task chat; false = refused (kept here). */
@@ -1094,6 +1097,13 @@ export function ChatPanel({
               <div class="bean-chat-linked-menu" role="menu">
                 <button type="button" role="menuitem" class="bean-btn bean-btn--ghost"
                   onClick={() => { setLinkMenu(false); onOpenLinked?.(linked.conversationId); }}>Open in Discord</button>
+                {onUnlinkThread ? (
+                  <button type="button" role="menuitem" class="bean-btn bean-btn--ghost" disabled={busy || offline}
+                    onClick={() => {
+                      setLinkMenu(false);
+                      if (confirm(`Unlink from #${linked.title}? Both keep their history. New messages won't cross over. This thread can't be linked again.`)) onUnlinkThread();
+                    }}>Unlink</button>
+                ) : null}
               </div>
             ) : null}
           </span>

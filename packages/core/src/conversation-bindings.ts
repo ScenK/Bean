@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.js";
 import { DESKTOP_CHAT_TITLE_MAX } from "./desktop-chats.js";
+import { formatSummaryBlock, SUMMARY_MAX_CHARS, SUMMARY_TURN_CHARS } from "./chatops/compact.js";
 
 /** A desktop chat's link to one owner Discord thread (see .memory/project-conversation-bindings.md).
  * `ended` set = a tombstone: the link is over but the row stays until the desk materializes it. */
@@ -132,4 +133,50 @@ export function endBinding(
 export function removeBinding(file: string, desktopId: string, generation: string): boolean {
   return openDb(file).prepare("DELETE FROM conversation_bindings WHERE desktop_id = ? AND generation = ?")
     .run(desktopId, generation).changes > 0;
+}
+
+/** Ends this desktop chat's active binding as `unlinked` (#1580) — only under `generation`. False for a
+ * stale generation, an unbound chat or one already ended. The tombstone then waits for materializeBinding. */
+export function unlinkBinding(file: string, desktopId: string, generation: string): boolean {
+  const db = openDb(file);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const b = byDesktop(db, desktopId);
+    const ok = b !== undefined && !b.ended && b.generation === generation && endBinding(db, b.surface, b.conversationId, "unlinked") !== undefined;
+    db.exec("COMMIT");
+    return ok;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+// What a materialized summary may hold: the desk's summary cap (compactHistory clips past it), and the
+// tail's share of it, so a long log summary never crowds the latest exchanges out.
+const MATERIAL_TAIL_CHARS = SUMMARY_MAX_CHARS / 2;
+
+/** The context an ended binding leaves the desk (#1580): the thread log's latest summary plus a bounded
+ * tail of its turns — read from the reset's archive when there is one — as one summary text the desk
+ * stores as its `summary` item (raw text: compactHistory wraps it in formatSummaryBlock). "" = nothing. */
+export function materializeBinding(file: string, b: Pick<Binding, "conversationId" | "archiveId" | "ended">): string {
+  const prefix = formatSummaryBlock("");
+  const id = b.ended === "reset" ? b.archiveId : b.conversationId;
+  if (!id) return "";
+  const rows = openDb(file).prepare("SELECT role, content FROM chatops_turns WHERE conversation_id = ? ORDER BY seq")
+    .all(id) as Array<{ role: string; content: string }>;
+  const at = rows.findLastIndex((r) => r.role === "user" && r.content.startsWith(prefix));
+  const summary = at >= 0 ? rows[at]!.content.slice(prefix.length).trim() : "";
+  const tail: string[] = [];
+  let size = 0;
+  for (let i = rows.length - 1; i > at; i--) {
+    const r = rows[i]!;
+    if ((r.role !== "user" && r.role !== "assistant") || !r.content.trim()) continue;
+    const line = `${r.role}: ${r.content.length > SUMMARY_TURN_CHARS ? `${r.content.slice(0, SUMMARY_TURN_CHARS)}…` : r.content}`;
+    if (size + line.length > MATERIAL_TAIL_CHARS) break;
+    size += line.length + 2;
+    tail.unshift(line);
+  }
+  const recent = tail.length ? `Latest messages in the linked Discord thread:\n\n${tail.join("\n\n")}` : "";
+  const room = SUMMARY_MAX_CHARS - recent.length - 2;
+  return [summary.length > room ? `${summary.slice(0, Math.max(0, room - 1))}…` : summary, recent].filter(Boolean).join("\n\n");
 }

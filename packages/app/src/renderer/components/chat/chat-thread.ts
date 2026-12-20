@@ -524,3 +524,19 @@ export function applyMainPull(items: ChatItem[], pull: MainPullView, gen?: strin
   if (add.length === 0 && !notice) return items;
   return [...(notice ? [{ kind: "status", id: "trim-notice", tone: "info", text: TRIM_NOTICE } satisfies ChatItem] : []), ...items, ...add];
 }
+
+/** An ended link as the desk keeps it (#1580): what the thread leaves — host `BindingEnd`. */
+export interface BindingEndView { summary: string; reason: "reset" | "unlinked"; title: string }
+
+/** What an ended link leaves a desk chat (#1580): the thread's context as a `summary` item (the model
+ * history is the latest one plus what follows it), then the row saying why it ended. */
+export function bindingEndedItems(e: BindingEndView, fallbackTitle: string): ChatItem[] {
+  const title = e.title || fallbackTitle;
+  return [
+    ...(e.summary.trim() ? [{ kind: "summary", id: newId(), text: e.summary } satisfies ChatItem] : []),
+    {
+      kind: "status", id: newId(), tone: "info",
+      text: e.reason === "reset" ? `#${title} was reset with /new in Discord — this chat is no longer linked.` : `Unlinked from #${title}`,
+    } satisfies ChatItem,
+  ];
+}

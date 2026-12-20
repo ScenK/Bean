@@ -636,7 +636,12 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                     {"\u2605"}
                   </button>
                   {active || t.starred ? null : (
-                    <button type="button" class="bean-chat-sidebar-row-delete" aria-label={`Delete "${title}"`} title="Delete" onClick={() => onDelete(t.id)}>✕</button>
+                    <button type="button" class="bean-chat-sidebar-row-delete" aria-label={`Delete "${title}"`} title="Delete"
+                      onClick={() => {
+                        // A linked chat (#1580) says what deleting it does to the link; the Discord thread stays.
+                        if (t.linkedTo !== undefined && !confirm(`Delete this desk chat? It unlinks from #${t.linkedTo}; the Discord thread stays.`)) return;
+                        onDelete(t.id);
+                      }}>✕</button>
                   )}
                 </div>
               );

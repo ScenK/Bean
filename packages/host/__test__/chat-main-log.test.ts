@@ -644,6 +644,50 @@ describe("a bound desk chat (#1576)", () => {
     threads.release("a");
     expect(threads.mountsBoundTo(CONV)).toEqual([]);
   });
+
+  it("Unlink (#1580): a stale generation is refused; the current one ends the link and hands back the thread's context once", async () => {
+    const { binding, threads, chat, turns, dbFile } = bound();
+    new ConversationStore(dbFile).append(CONV, { role: "user", content: "[Scen]: from discord" }, { surface: "discord" });
+    threads.get("a", DESK);
+    expect(threads.unbind("a", "old")).toEqual({ failed: "This chat isn't linked any more." });
+    expect(getBinding(dbFile, DESK)?.ended).toBeUndefined();
+    const end = threads.unbind("a", binding.generation);
+    expect(end).toMatchObject({ reason: "unlinked", title: "Fix the build" });
+    expect("summary" in end && end.summary).toContain("[Scen]: from discord");
+    expect(getBinding(dbFile, DESK)).toBeUndefined(); // the tombstone went with the materialization
+    expect(threads.mountsBoundTo(CONV)).toEqual([]);
+    expect(threads.unbind("a", binding.generation)).toMatchObject({ failed: expect.any(String) });
+    // The desk no longer writes to the thread's log.
+    expect((await chat({ history: [], message: "hi", turnId: "t1", bindingGeneration: binding.generation }, 1, "a")).unbound).toBe(true);
+    expect(turns(CONV)).toEqual(["[Scen]: from discord"]);
+  });
+
+  it("a `/new` (#1580): the open chat's pull under its generation gets the archive's context once; the tombstone is gone", () => {
+    const { binding, threads, dbFile } = bound();
+    const log = new ConversationStore(dbFile);
+    log.append(CONV, { role: "user", content: "[Scen]: before the reset" }, { surface: "discord" });
+    threads.get("a", DESK);
+    log.clear(CONV);
+    const pull = threads.boundSince("a", 0, binding.generation);
+    expect(pull.rows).toEqual([]);
+    expect(pull.unbound).toMatchObject({ reason: "reset", title: "Fix the build" });
+    expect(typeof pull.unbound === "object" && pull.unbound.summary).toContain("before the reset");
+    expect(getBinding(dbFile, DESK)).toBeUndefined();
+    expect(threads.boundSince("a", 0, binding.generation).unbound).toBe(true);
+  });
+
+  it("a `/new` while the chat was closed (#1580): its next open carries the context once, unbound", () => {
+    const { threads, dbFile } = bound();
+    const log = new ConversationStore(dbFile);
+    log.append(CONV, { role: "user", content: "[Scen]: said in discord" }, { surface: "discord" });
+    log.clear(CONV);
+    const got = threads.get("a", DESK);
+    expect(got).not.toHaveProperty("binding");
+    expect(got).toMatchObject({ unbound: { reason: "reset", title: "Fix the build", summary: expect.stringContaining("said in discord") } });
+    expect(getBinding(dbFile, DESK)).toBeUndefined();
+    threads.release("a");
+    expect(threads.get("a", DESK)).not.toHaveProperty("unbound");
+  });
 });
 
 describe("routeSynced (#1000, #1576)", () => {

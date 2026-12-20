@@ -11,7 +11,7 @@ import {
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
   parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutPause, processParentPort,
   sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
-  CHIME_EMOJI, outboxBeanMessage, bindingFor, parentMirrorStatus,
+  CHIME_EMOJI, outboxBeanMessage, bindingFor, parentMirrorStatus, parentBindingEnded,
 } from "@bean/core";
 import {
   ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, PermissionFlagsBits, ThreadAutoArchiveDuration,
@@ -97,6 +97,8 @@ const bot = buildTeamsBot({
   // Always on for Discord (no `liveSessions` opt-in) when a live-capable CLI (claude, codex, opencode or agy)
   // is both detected and not in config's disabledClis list.
   liveSessionsEnabled: () => clis().some(isLiveCli),
+  // A `/new` in a desk-bound thread (#1580): the app pings that desk chat.
+  onBindingEnded: parentBindingEnded,
   findDelegateRun: (sessionId, surface) => findDelegateRun(dbFile(dir), sessionId, undefined, surface),
   recordDelegateRun: (row) => recordDelegateSession(dbFile(dir), row),
   scratchPath,

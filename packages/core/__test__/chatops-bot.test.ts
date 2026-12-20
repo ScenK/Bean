@@ -4646,7 +4646,9 @@ describe("desk turns (#528)", () => {
     const subjects: (string | string[] | null | undefined)[] = [];
     let chats = 0;
     const conversations = new ConversationStore(file);
+    const ended: object[] = [];
     const { deps } = makeDeps({
+      onBindingEnded: (e) => ended.push(e),
       chat: async () => { chats++; return { content: "hello there", toolCalls: [] }; },
       loadMemories: async (s) => { subjects.push(s); return []; },
       conversations, catalog,
@@ -4667,7 +4669,7 @@ describe("desk turns (#528)", () => {
       await bot.onDeskResume({ conversationId }, async () => ({ fx: effects }), (r) => acks.push(r));
       return { acks, effects };
     };
-    return { dir, bot, catalog, conversations, liveSessions, sent, reqs, subjects, chats: () => chats, run, resume };
+    return { dir, bot, catalog, conversations, liveSessions, sent, reqs, subjects, chats: () => chats, run, resume, ended };
   }
 
   test("an unknown or ineligible conversation is refused without an echo or a turn", async () => {
@@ -4785,6 +4787,22 @@ describe("desk turns (#528)", () => {
     expect(d.liveSessions.canSteer("t1", "u1")).toBe(true);
     expect(d.liveSessions.canSteer("t1", "m1")).toBe(false);
     expect(d.catalog.get("t1")).toMatchObject({ ownerId: "u1", liveCli: "claude", liveSessionId: "sess-1" });
+  });
+
+  test("/new in a desk-bound thread archives as before, tombstones the binding and tells the host ids only (#1580)", async () => {
+    const d = deskBot({ found: ownRun });
+    bindOwner(d);
+    d.conversations.append("t1", { role: "user", content: speakerLine("Scen", "old") });
+    const b = insertBinding(openDb(dbFile(d.dir)), { desktopId: "d1", surface: "discord", conversationId: "t1", ownerId: "u1" });
+    const reset = fx();
+    await d.bot.onCommand({ conversationId: "t1", text: "new", fromId: "u1", fromName: "Scen", direct: false }, reset);
+    expect(reset.posted).toEqual(["Fresh start — I've reset my context here. The earlier conversation stays in the desktop app's chat history. · unlinked from the desk"]);
+    expect(d.ended).toEqual([{ conversationId: "t1", desktopId: "d1", generation: b.generation }]);
+    const archive = listChatopsConversations(dbFile(d.dir), [{ surface: "discord", ownerId: "u1" }]).find((r) => r.archivedFrom === "t1");
+    expect(getBinding(dbFile(d.dir), "d1")).toMatchObject({ ended: "reset", archiveId: archive!.conversationId });
+    // An unbound thread's /new reports nothing.
+    await d.bot.onCommand({ conversationId: "t1", text: "new", fromId: "u1", fromName: "Scen", direct: false }, fx());
+    expect(d.ended).toHaveLength(1);
   });
 
   test("/new archives a catalogued conversation; desk turn and resume refuse the archive", async () => {

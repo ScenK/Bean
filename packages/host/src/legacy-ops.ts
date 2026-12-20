@@ -30,6 +30,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "routinesPause",
   // A bound desk chat's thread pull (#1576).
   "chatBoundSince",
+  // Unlink a bound desk chat (#1580).
+  "chatUnbind",
   // Continue in Discord links a plain chat (#1579).
   "deskContinueLink", "deskContinueRelink",
   // Skills, proposals and Settings destinations (#1537).

@@ -898,6 +898,11 @@ export async function createHost(deps: HostDeps) {
     }),
     // A bound thread mirror's outcome (#1578): the chats bound to it hear of a delivery change.
     onMirrorStatus: (s) => { for (const k of threads.mirrorStatus(s)) push(k, "main", k); },
+    // A `/new` ended a desk chat's binding (#1580): the chat holding it pulls, and reads the tombstone.
+    onBindingEnded: (e) => {
+      const k = threads.holderOf(e.desktopId);
+      if (k !== undefined) push(k, "main", k);
+    },
     dir, builtinDir: projectDir, resolvedPath, taskStatus, onQuit: deps.onQuit, onRoutineTrigger: answerSproutTrigger,
     onRoutineRunning: liveSprouts, desktopNotify: !deps.headless,
   });

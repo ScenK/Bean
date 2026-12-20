@@ -21,7 +21,7 @@ import { allRefused, fanBlocker, fanFrame, legText, liveBlocker, projectFan, ref
 import { ASK_LIMIT, buildDelta, buildHandoff } from "@bean/core/handoff";
 import { loadAgentImages } from "./agent-images.js";
 import type { TabShortcut } from "./TerminalPane.js";
-import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary } from "./chat-thread.js";
+import { applyMainPull, applySproutEnd, boundLive, continuedTo, conversationKeys, newPostItems, normalizeForSave, pdfAskAgain, restoredPdf, restoreItems, resumesAfterGap, settleRestoredSprouts, threadTitle, withBootstrapSummary, bindingEndedItems, type BindingEndView } from "./chat-thread.js";
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
@@ -590,11 +590,25 @@ export function ChatSession({
   // The thread it's linked to (#1579), for the header chip.
   const [linked, setLinked] = useState<{ title: string; conversationId: string } | undefined>(undefined);
   // Any op answered `unbound` (the binding ended or moved on): this chat goes on as an ordinary one.
-  const unbind = (): void => {
-    if (!bindingRef.current) return;
+  // What the thread left it (#1580) comes with the answer, or — an answer that only said `unbound` —
+  // from one more pull under the old generation, which claims a tombstone if there is one.
+  const unbind = (ended?: true | BindingEndView): void => {
+    const b = bindingRef.current;
+    if (!b) return;
     bindingRef.current = undefined;
     logRef.current = false;
     setLinked(undefined);
+    if (typeof ended === "object") { keepEnded(ended); return; }
+    window.bean.chatBoundSince(mainCursorRef.current, b.generation, mountId)
+      .then((p) => { if (typeof p.unbound === "object") keepEnded(p.unbound); }, () => {});
+  };
+  // The thread's context as this chat's latest summary, and the row saying the link ended; saved now.
+  const keepEnded = (e: BindingEndView): void => {
+    if (goneRef.current) return;
+    const add = bindingEndedItems(e, threadRef.current?.title ?? "");
+    itemsRef.current = [...itemsRef.current, ...add];
+    setItems((prev) => [...prev, ...add]);
+    flushRef.current = true;
   };
   const pullingMainRef = useRef(false);
   const pullMainAgainRef = useRef(false);
@@ -984,6 +998,11 @@ export function ChatSession({
     const read: Promise<MainPull & Partial<BoundPull>> = binding
       ? window.bean.chatBoundSince(mainCursorRef.current, binding.generation, mountId) : window.bean.chatMainSince(mainCursorRef.current, mountId);
     read.then((pull) => {
+      // An ended link's context is handed out once (#1580): kept even if another answer unbound this chat meanwhile.
+      if (binding && typeof pull.unbound === "object" && pull.generation === binding.generation) {
+        if (bindingRef.current === binding) unbind(pull.unbound); else keepEnded(pull.unbound);
+        return;
+      }
       if (goneRef.current || !logRef.current || bindingRef.current !== binding) return;
       if (binding) {
         if (pull.generation !== binding.generation) return;
@@ -1115,6 +1134,11 @@ export function ChatSession({
         flushRef.current = true;
       }
       if (sprouts.changed) flushRef.current = true;
+      // Its link ended while it was closed (#1580): the thread's context and the row, kept now.
+      if (t.unbound) {
+        itemsRef.current = [...itemsRef.current, ...bindingEndedItems(t.unbound, t.title)];
+        flushRef.current = true;
+      }
       if (!hiddenRef.current) appendPosts();
       setItems(itemsRef.current);
       for (const lb of sprouts.loopbacks) void sendRef.current(lb.text, lb.display, true, undefined, lb.source);
@@ -3250,8 +3274,9 @@ export function ChatSession({
       const binding = bindingRef.current;
       if (binding && t) {
         window.bean.chatThreadGet(t.id, mountId).then((got) => {
+          if (!("missing" in got) && got.unbound && bindingRef.current !== binding) { keepEnded(got.unbound); return; }
           if (goneRef.current || bindingRef.current !== binding) return;
-          if ("missing" in got || got.binding?.generation !== binding.generation || got.binding.delivery.state === "owner-changed") unbind();
+          if ("missing" in got || got.binding?.generation !== binding.generation || got.binding.delivery.state === "owner-changed") unbind("missing" in got ? true : got.unbound);
           else pullMain();
         }, () => {});
         return;
@@ -3401,6 +3426,22 @@ export function ChatSession({
       pullMain();
       composerRef.current?.focus();
     }
+  };
+  // Unlink (#1580), confirmed in the chip menu: the host ends the binding and hands back the thread's
+  // context. A refusal means the link already ended (a `/new`): that end is read instead.
+  const unlink = async (): Promise<void> => {
+    const b = bindingRef.current;
+    if (!b) return;
+    let res: Awaited<ReturnType<typeof window.bean.chatUnbind>>;
+    try {
+      res = await window.bean.chatUnbind(b.generation, mountId);
+    } catch (err) {
+      addStatus(`Couldn't unlink: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return;
+    }
+    if ("failed" in res) unbind();
+    else if (bindingRef.current === b) unbind(res);
+    else keepEnded(res); // another answer unbound it meanwhile: this context is still the one handed out
   };
   const linkAgain = async (rowId: string): Promise<void> => {
     if (continuingRef.current) return;
@@ -3579,6 +3620,7 @@ export function ChatSession({
         onOpenContinued={continued ? () => onOpenSynced(continued.conversationId) : undefined}
         linked={linked}
         onOpenLinked={onOpenSynced}
+        onUnlinkThread={() => void unlink()}
         onLinkAction={(id) => void linkAgain(id)}
         onOpenAsTask={home && onSpinOff ? openAsTask : undefined}
         initialQuote={spinOff?.quote}

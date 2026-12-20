@@ -194,7 +194,7 @@ export function parseMirrorStatus(v: unknown): MirrorStatus | undefined {
 
 // Same guard as parentActivitySink: no parent = standalone bot, a no-op; the callback form keeps
 // a closed channel from surfacing as a process 'error' event that would kill the bot.
-const toParent = (m: DeskAck | DeskSaved | MirrorStatus): void => {
+const toParent = (m: DeskAck | DeskSaved | MirrorStatus | BindingEnded): void => {
   if (process.send && process.connected) process.send(m, undefined, {}, () => {});
 };
 
@@ -206,3 +206,17 @@ export const parentSavedSink = (conversationId: string): void => toParent({ type
 
 /** Tells the app how a bound thread mirror went (#1578). */
 export const parentMirrorStatus = (m: MirrorStatus): void => toParent(m);
+
+/** Bot → app (#1580): a `/new` in a bound thread ended its desktop binding (a `reset` tombstone). Ids
+ * only — the host pings the chat holding `desktopId`, which reads the tombstone itself. */
+export type BindingEnded = { type: "binding-ended"; conversationId: string; desktopId: string; generation: string };
+
+/** Bot → app, validated in the app. Rebuilt from known fields, so nothing extra crosses. */
+export function parseBindingEnded(v: unknown): BindingEnded | undefined {
+  const o = fields(v, "binding-ended");
+  return o && id(o.conversationId) && id(o.desktopId) && id(o.generation)
+    ? { type: "binding-ended", conversationId: o.conversationId, desktopId: o.desktopId, generation: o.generation } : undefined;
+}
+
+/** Tells the app a `/new` ended a thread's desktop binding (#1580). */
+export const parentBindingEnded = (e: Omit<BindingEnded, "type">): void => toParent({ type: "binding-ended", ...e });

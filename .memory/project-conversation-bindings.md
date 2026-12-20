@@ -15,7 +15,17 @@ to one owner Discord thread (`surface`, `conversation_id`); API in `core/src/con
   conversation (partial index `conversation_bindings_active`), so a tombstone never blocks a new bind.
   `insertBinding` replaces this desktop's own tombstone and throws on any other conflict.
 - **Lifecycle:** `deleteDesktopChat` and the `listDesktopChats` retention prune delete the binding
-  row with its chat in one `BEGIN IMMEDIATE` (so neither may be called inside another transaction).
+  row with its chat in one `BEGIN IMMEDIATE` (so neither may be called inside another transaction);
+  the sidebar confirms a linked row's delete (listing `linkedTo`), the prune is silent. The thread stays.
+- **Leaving a link (#1580):** Unlink (`chatUnbind`, generation-checked `unlinkBinding`) and a thread
+  `/new` (`clear` → `reset` tombstone + id-only `binding-ended` → host pings the holder mount) both end
+  in the host's `claimEnded`: `materializeBinding` (the log's — or the reset's archive's — latest summary
+  + a tail, ≤ the desk's 8000-char summary cap, **raw**: `compactHistory` wraps it) then `removeBinding`,
+  so it's handed out once. The desk stores it as its latest `summary` item (pulled `dm` rows are inert —
+  without it the Discord side of the context is gone). It rides `chatUnbind`, `chatBoundSince`'s
+  `unbound` object (an answer that only says `unbound: true` → the renderer pulls once more under the old
+  generation to claim) and `chatThreadGet`'s `unbound` for a chat closed at the time. Live sessions
+  aren't touched on unlink (story 9).
 - **Scope:** `chatops_conversations.scope_id` = a Discord thread's parent channel (`scopeOf`), the
   recall/permission scope. Every Discord catalog upsert passes it; an upsert without one keeps the
   stored value (`coalesce`). DMs store none.

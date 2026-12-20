@@ -329,6 +329,8 @@ export interface TeamsBotDeps {
   /** bean.db, where inbound reactions (#1282) look up Bean's sent messages and claim receipts.
    * Absent = `onReaction` ignores everything. */
   dbFile?: string;
+  /** A `/new` ended this thread's desktop binding (#1580): ids only, to the host. */
+  onBindingEnded?: (e: { conversationId: string; desktopId: string; generation: string }) => void;
   /** Owner-DM sends (#689): propose_send is offered only in the owner's real DM with the bot,
    * resolving names among this surface's destinations. Absent = never offered. */
   send?: {
@@ -2570,13 +2572,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           "For a fresh topic use a channel or a new task chat on the desktop.");
         return true;
       }
-      const archived = deps.conversations.clear(conv).archivedId;
+      const { archivedId: archived, unbound } = deps.conversations.clear(conv);
       deps.noteProposals.forgetImages(conv);
       // Also fence off pre-reset channel chatter so it can't leak back in as ambient.
       deps.conversations.setAmbientCutoff(conv, Date.now());
-      await fx.reply(archived
+      // A bound thread's desk chat hears of it (#1580): the host pings it, and it reads the tombstone.
+      if (unbound) deps.onBindingEnded?.({ conversationId: conv, ...unbound });
+      await fx.reply((archived
         ? "Fresh start — I've reset my context here. The earlier conversation stays in the desktop app's chat history."
-        : "Fresh start — I've cleared this conversation's context.");
+        : "Fresh start — I've cleared this conversation's context.") + (unbound ? " · unlinked from the desk" : ""));
       return true;
     }
     if (routineCmd) {

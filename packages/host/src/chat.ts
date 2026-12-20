@@ -7,7 +7,7 @@ import {
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
-  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus,
+  savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus,
 } from "@bean/core";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -550,7 +550,15 @@ export type PendingChatThread = {
   home?: { posts: HomePost[]; log?: true; cursor?: number };
   /** A desk chat bound to a Discord thread (#1576). */
   binding?: BoundView;
+  /** Its binding ended while it was closed (#1580): what the thread left it, read once. */
+  unbound?: BindingEnd;
 } | { missing: true };
+
+/** An ended binding, materialized for the desk (#1580): `summary` = the thread's latest summary and tail as
+ * one summary text ("" = nothing), `reason` = how it ended, `title` = the thread's. Handed out once. */
+export interface BindingEnd { summary: string; reason: "reset" | "unlinked"; title: string }
+/** Unlink's answer (#1580): the materialized context, or why it wasn't unlinked (a stale generation). */
+export type UnbindReply = BindingEnd | { failed: string };
 
 /** A sprout run a desktop chat started (#921), as its card learns it: `status` absent = still
  * running; `text` = the finish line + the run's brief, fenced as data (dispatchContext) — the
@@ -598,7 +606,7 @@ export interface MainPull extends Omit<MainSince, "cutoverAt"> { cutover?: strin
 
 /** A bound chat's thread pull (#1576): `generation` = the one asked about; `unbound` = it's stale, or the
  * chat isn't bound (any more), or its owner changed — no rows. */
-export type BoundPull = MainPull & { generation: string; hasMore?: boolean; reset?: true; unbound?: true };
+export type BoundPull = MainPull & { generation: string; hasMore?: boolean; reset?: true; unbound?: true | BindingEnd };
 
 export const cutoverLine = (name: string): string =>
   `Your Discord and Teams DMs are now part of this conversation — ${name} remembers them.`;
@@ -714,6 +722,16 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     if (b && !b.ended) boundMounts.set(key, b.conversationId);
     else boundMounts.delete(key);
   };
+  /** This chat's ended binding (a tombstone, of `generation` when given), materialized and removed —
+   * so it's handed out once (removeBinding is generation-checked: a racing claim gets undefined). */
+  const claimEnded = (id: string, generation?: string): BindingEnd | undefined => {
+    if (!deps.discordOwner) return undefined; // bindings aren't wired: no chat is bound
+    const b = getBinding(deps.dbFile, id);
+    if (!b?.ended || (generation !== undefined && b.generation !== generation)) return undefined;
+    const summary = materializeBinding(deps.dbFile, b);
+    const title = new ConversationCatalog(deps.dbFile, b.surface).get(b.conversationId)?.title ?? "";
+    return removeBinding(deps.dbFile, id, b.generation) ? { summary, reason: b.ended, title } : undefined;
+  };
   const logOf = (key: string): ChatLog => {
     const id = threads.get(key);
     if (id === undefined) return undefined;
@@ -748,7 +766,9 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     const thread = { id, title: home ? mainTitle() : row!.title, items: Array.isArray(items) ? items : [], noteSlug: row?.noteSlug ?? null };
     if (!home) {
       const b = boundOf(id);
-      return b ? { ...thread, binding: boundView(b) } : thread;
+      if (b) return { ...thread, binding: boundView(b) };
+      const ended = unsavable.has(key) ? undefined : claimEnded(id);
+      return ended ? { ...thread, unbound: ended } : thread;
     }
     if (unsavable.has(key)) return thread;
     const posts = deps.listPendingHomePosts?.(deps.dbFile) ?? [];
@@ -872,6 +892,15 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
     logOf,
     /** This chat's binding as `chatThreadGet` shows it, re-read now (#1579) — and indexed, so a bot's
      * `saved` ping for the thread reaches this chat. Undefined = not pinned, Home, or not bound. */
+    /** Unlink (#1580): ends this chat's binding under `generation` and hands back what the thread leaves it.
+     * A stale generation (the chat moved on, or a `/new` ended it first) is refused. */
+    unbind: (key: string, generation: unknown): UnbindReply => {
+      if (typeof generation !== "string") throw new Error("binding generation must be a string");
+      const id = threads.get(key);
+      if (id === undefined || isHome(id) || !unlinkBinding(deps.dbFile, id, generation)) return { failed: "This chat isn't linked any more." };
+      pin(key, id);
+      return claimEnded(id, generation) ?? { summary: "", reason: "unlinked", title: "" };
+    },
     bindingOf: (key: string): BoundView | undefined => {
       const id = threads.get(key);
       if (id === undefined || isHome(id)) return undefined;
@@ -898,7 +927,11 @@ export function buildChatThreadHandlers(deps: ChatThreadHandlerDeps) {
       const from = typeof cursor === "number" && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
       const b = logOf(key);
       if (b?.kind !== "bound" || b.ownerChanged || b.binding.generation !== generation) {
-        return { rows: [], cursor: from, trimmed: false, generation, unbound: true };
+        // This generation's tombstone (#1580, a `/new` or an unlink): its context goes with the answer.
+        const id = threads.get(key);
+        const ended = id === undefined || isHome(id) ? undefined : claimEnded(id, generation);
+        if (ended) pin(key, id!);
+        return { rows: [], cursor: from, trimmed: false, generation, unbound: ended ?? true };
       }
       return { ...mainSince(deps.dbFile, from, b.ref), generation }; // a bound pull never has a cutover line
     },

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus } from "../src/chatops/desk.js";
+import { MAX_CONTINUE_TAIL, MAX_CONTINUE_TITLE, MAX_EXCERPT_FIELD, MAX_SEED_CHARS, MAX_SEED_TURNS, parseDeskAck, parseDeskContinue, parseDeskContinueLink, parseDeskResume, parseDeskSaved, parseDeskTurn, parseMirrorStatus, parseBindingEnded } from "../src/chatops/desk.js";
 
 test("parseDeskTurn keeps only the three fields of a well-formed turn", () => {
   expect(parseDeskTurn({ type: "desk-turn", requestId: "r1", conversationId: "c1", text: "hi", fromId: "x" }))
@@ -122,4 +122,13 @@ test("parseDeskContinueLink keeps known fields and drops over-cap or malformed p
     { ...ok, lastAsk: "x".repeat(MAX_EXCERPT_FIELD + 1) },
   ]) expect(parseDeskContinueLink(bad)).toBeUndefined();
   expect(parseDeskContinueLink({ ...ok, seed: { turns: Array.from({ length: MAX_SEED_TURNS }, (_, i) => turn(i)) } })).toBeDefined();
+});
+
+test("parseBindingEnded keeps only the three ids — never text (#1580)", () => {
+  const ok = { type: "binding-ended", conversationId: "th1", desktopId: "d1", generation: "g1" };
+  expect(parseBindingEnded({ ...ok, text: "secret", summary: "x" })).toEqual(ok);
+  for (const bad of [
+    null, "binding-ended", {}, { ...ok, type: "saved" }, { ...ok, conversationId: "" }, { ...ok, desktopId: 1 },
+    { ...ok, generation: undefined }, { ...ok, generation: "g".repeat(201) },
+  ]) expect(parseBindingEnded(bad)).toBeUndefined();
 });
