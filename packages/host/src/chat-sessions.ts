@@ -31,7 +31,7 @@ export interface ChatSessionsDeps {
     cancelMount: (mountId: string) => void;
     busy: (sessionId: string) => boolean;
   };
-  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound">> & {
+  liveTasks: Pick<ReturnType<typeof createLiveTasks>, "start" | "send" | "stop" | "interrupt" | "resume" | "stopMount" | "holds"> & Partial<Pick<ReturnType<typeof createLiveTasks>, "attachBound" | "sweepBound">> & {
     projectOf?: (mountId: string) => string | undefined;
   };
   /** Config/secret file paths that `previewFile` must never read. */
@@ -447,7 +447,11 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     boundSince: (client: ClientId, mountId: unknown, cursor: unknown, generation: unknown) =>
       deps.threads.boundSince(key(client, mountId), cursor, generation),
     /** Unlink this chat from its Discord thread (#1580), for its binding generation only. */
-    unbind: (client: ClientId, mountId: unknown, generation: unknown) => deps.threads.unbind(key(client, mountId), generation),
+    unbind: (client: ClientId, mountId: unknown, generation: unknown) => {
+      const r = deps.threads.unbind(key(client, mountId), generation);
+      deps.liveTasks.sweepBound?.(); // a detached session of the link no window took back stops (#1582)
+      return r;
+    },
     /** Reconnect here (#1581): bind this chat to the thread an older plain Continue moved it to. */
     reconnect: (client: ClientId, mountId: unknown, conversationId: unknown) => deps.threads.reconnect(key(client, mountId), conversationId),
     // A restored thread carries its sprout runs' outcomes: its running cards settle (and loop the

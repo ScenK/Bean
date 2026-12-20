@@ -3331,7 +3331,14 @@ export function ChatSession({
           if (!("missing" in got) && got.binding?.generation === binding.generation && got.binding.delivery.state === "owner-changed") freeze(binding.generation, linkedOf(got.binding));
           else if ("missing" in got || got.binding?.generation !== binding.generation) unbind("missing" in got ? true : got.unbound);
           else { pullMain(); attachBound(); }
-        }, () => {});
+        }, (err: unknown) => {
+          // A lost shell's grace ran out (#1582): the core released this mount for good, but the chat's
+          // sessions run on under its binding. A fresh mount of the thread restores it and takes them back;
+          // a hidden chat just goes, and its next open does the same.
+          if (goneRef.current || bindingRef.current !== binding || !/unknown chat session/.test(String(err))) return;
+          if (hiddenRef.current) onEvicted();
+          else onSwitch(t.id, false);
+        });
         return;
       }
       pullPosts(pullMain);

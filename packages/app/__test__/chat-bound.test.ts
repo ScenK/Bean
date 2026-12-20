@@ -196,6 +196,27 @@ describe("ChatWindow bound chat", () => {
     expect(shownChat().textContent).toContain("done while you were away");
   });
 
+  it("#1582: a reconnect after the core released the chat's mount (grace expired) reopens the thread in a fresh mount and takes its session back", async () => {
+    bean.liveBoundAttach = vi.fn(async () => ({ sessions: [{ sessionId: "s9", cli: "claude", busy: true, turns: 0, projectPath: "/proj" }] }));
+    await open();
+    const old = bean.chatAttach!.mock.calls.at(-1)![0];
+    bean.chatThreadGet!.mockImplementation(async (_id: string, mountId: string) => {
+      if (mountId === old) throw new Error("Error invoking remote method 'bean:chat-thread-get': Error: unknown chat session");
+      return thread();
+    });
+    try {
+      await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+      await flush();
+      const fresh = bean.chatAttach!.mock.calls.at(-1)![0];
+      expect(fresh).not.toBe(old);
+      expect(bean.chatThreadGet).toHaveBeenLastCalledWith(ID, fresh);
+      expect(bean.liveBoundAttach).toHaveBeenLastCalledWith(fresh);
+      expect(shownChat().querySelector(".bean-agent-banner")?.textContent).toContain("Claude");
+    } finally {
+      await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+    }
+  });
+
   it("#1581: deliveryLabel", () => {
     expect(deliveryLabel({ state: "offline", waiting: 3 })).toBe("Discord offline · 3 waiting to post");
     expect(deliveryLabel({ state: "offline", waiting: 0 })).toBe("Discord offline");

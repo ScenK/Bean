@@ -478,8 +478,11 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   `threads.release` (the binding is read through the thread pin). `liveBoundAttach(mountId)` (new op, advertised
   in `ops`) re-points matching detached sessions to the returning mount (not over a CLI or project it already
   has open) and answers its open sessions; the renderer calls it after a bound restore and on `reattached`.
-  `sweepBound()` stops detached sessions whose binding is no longer active — host calls it on `/new`
-  (`onBindingEnded`), sidebar delete and the list's retention prune. Cap, idle timeout, before-quit kill and the
+  A remote shell back after its grace expired holds mount ids the core released for good (`buildChatMounts`
+  never re-attaches one): the bound chat's `reattached` sees `unknown chat session` and reopens its thread in
+  a fresh mount (shown) or evicts itself (hidden) — the restore then attaches. `sweepBound()` stops detached
+  sessions whose binding is no longer active — host calls it on `/new` (`onBindingEnded`), Unlink, sidebar
+  delete and the list's retention prune. Cap, idle timeout, before-quit kill and the
   boot sweep are unchanged. Renderer: a linked chat's sessions aren't close/evict work (`heldLives`) and
   Stop & close skips `endAll`. Output while detached isn't replayed (story 10 writes it to the log).
 - **Desk Continue live (#532)**: app→bot `desk-resume {requestId, conversationId}` only (same
