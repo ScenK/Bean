@@ -3002,7 +3002,7 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 /* Steps: numbered timeline of delegate cards */
 .bean-routines-section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .bean-routines-section-note { font-size: 12.5px; color: var(--bean-text-dim); }
-.bean-routines-steps { display: flex; flex-direction: column; gap: 12px; }
+.bean-routines-steps { display: flex; flex-direction: column; gap: 10px; }
 .bean-routines-step { display: flex; gap: 12px; align-items: stretch; }
 .bean-routines-step-rail {
   display: flex;
@@ -3062,43 +3062,163 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bean-routines-handle { font-size: 15px; color: var(--bean-text-dim); cursor: grab; user-select: none; }
+/* Steps outline (design C): flow strip, timeline of read-only rows, one open at a time. A step's
+   colour is who runs it (StepsEditor sets --step-c to a --bean-group-N token, or --bean-text-dim);
+   its label ink is mixed toward the text colour, the sidebar group chevron's rule. */
+.bean-routines-step-unit, .bean-routines-outline .bean-routines-step { --step-ink: color-mix(in oklch, var(--step-c), var(--bean-text) 35%); }
+.bean-routines-steps-bar { display: flex; justify-content: flex-end; }
+.bean-routines-view { display: inline-flex; border: 1px solid var(--bean-control-border); border-radius: 8px; overflow: hidden; }
+.bean-routines-view button {
+  height: 24px; padding: 0 10px; border: 0; background: var(--bean-surface);
+  font: 600 11.5px system-ui, sans-serif; color: var(--bean-text-dim); cursor: pointer;
+}
+.bean-routines-view button + button { border-left: 1px solid var(--bean-control-border); }
+.bean-routines-view button[aria-pressed="true"] { background: var(--bean-surface-2); color: var(--bean-text); }
+.bean-routines-view button:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: -2px; }
+
+.bean-routines-strip {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 10px; border-radius: 12px; background: var(--bean-surface-2);
+}
+/* Rule 7: past 8 steps, dots on one line — nothing wraps or scrolls. */
+.bean-routines-strip--dots { flex-wrap: nowrap; gap: 4px; overflow: hidden; }
+.bean-routines-strip-arrow, .bean-routines-strip-note, .bean-routines-strip-together { font-size: 11.5px; color: var(--bean-text-dim); }
+.bean-routines-strip-note { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bean-routines-strip-group {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px;
+  border: 1px dashed var(--bean-control-border); border-radius: 999px;
+}
+.bean-routines-seg {
+  --step-ink: color-mix(in oklch, var(--step-c), var(--bean-text) 35%);
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px 0 8px;
+  border: 0; border-radius: 999px; cursor: pointer; white-space: nowrap;
+  background: color-mix(in oklch, var(--step-c) 14%, transparent);
+  color: var(--step-ink); font: 600 12px system-ui, sans-serif;
+}
+.bean-routines-seg-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--step-c); }
+/* The segment's own ink: text-dim on the tint misses 4.5:1 in graphite. */
+.bean-routines-seg-badge { font-weight: 400; }
+.bean-routines-seg--open { box-shadow: 0 0 0 2px var(--step-c); }
+.bean-routines-seg--dot { flex: none; width: 14px; height: 14px; padding: 0; justify-content: center; background: color-mix(in oklch, var(--step-c) 30%, transparent); }
+.bean-routines-seg:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 2px; }
+
+.bean-routines-outline { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; font-size: 12.5px; line-height: 1.45; }
+.bean-routines-step-unit { display: flex; gap: 12px; }
+/* The timeline: a 2px rule between nodes; the node is an 8px dot ringed in the surface, then its colour. */
+.bean-routines-step-node { position: relative; width: 14px; flex: none; align-self: stretch; }
+.bean-routines-step-node::before {
+  content: ""; position: absolute; left: 6px; top: 18px; bottom: -4px; width: 2px; background: var(--bean-border);
+}
+.bean-routines-step-unit:last-child .bean-routines-step-node::before { display: none; }
+.bean-routines-step-node::after {
+  content: ""; position: absolute; left: 3px; top: 7px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--step-c); box-shadow: 0 0 0 3px var(--bean-surface), 0 0 0 4px var(--step-c);
+}
+.bean-routines-outline .bean-routines-step { display: block; flex: 1; min-width: 0; margin-left: -8px; border-radius: 10px; }
+/* Rule 9: one node for a parallel group, a dashed left rule, members as sub-rows. */
+.bean-routines-step-group {
+  flex: 1; min-width: 0; margin: 0 0 12px -8px; padding: 4px 0 6px 8px;
+  border-left: 2px dashed var(--bean-control-border); display: flex; flex-direction: column;
+}
+.bean-routines-step-together { font-size: 11.5px; color: var(--bean-text-dim); padding: 4px 0 2px; }
+.bean-routines-step-group .bean-routines-step { margin-left: 0; }
+
+.bean-routines-step-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.bean-routines-step-row {
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px;
+  background: none; border: 0; border-radius: 8px; padding: 4px 8px 12px; text-align: left; cursor: pointer;
+  font: inherit; color: var(--bean-text);
+}
+.bean-routines-step-group .bean-routines-step-row { padding: 4px 8px 4px 0; }
+.bean-routines-step-row:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: -2px; }
+.bean-routines-step-n { flex: none; width: 16px; font-size: 11.5px; color: var(--bean-text-dim); }
+.bean-routines-step-agent { flex: none; font-weight: 600; color: var(--step-ink); }
+.bean-routines-step-skill { flex: none; font: 11.5px ui-monospace, monospace; color: var(--bean-text-dim); }
+.bean-routines-step-meta { flex: none; font-size: 11.5px; color: var(--bean-text-dim); }
+.bean-routines-step-snippet { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--bean-text-dim); }
+.bean-routines-step-snippet--code { font: 11.5px ui-monospace, monospace; color: var(--bean-text); }
+/* Rule 8: a step with an alert says so while collapsed. */
+.bean-routines-step-alert { color: var(--bean-error); }
+.bean-routines-step-caret { flex: none; color: var(--bean-text-dim); }
+/* Today's rail glyphs, now badges on the row. */
+.bean-routines-step-edge {
+  flex: none; font-size: 11px; line-height: 1.35; color: var(--bean-text-dim);
+  border: 1px solid var(--bean-control-border); border-radius: 8px; padding: 0 6px;
+}
+.bean-routines-handle { flex: none; font-size: 13px; color: var(--bean-text-dim); cursor: grab; user-select: none; }
 .bean-routines-handle:active { cursor: grabbing; }
+/* Rule 10: the row's ⠿ shows on hover and focus; opacity, so it stays reachable. */
+.bean-routines-step-head > .bean-routines-handle { opacity: 0; }
+.bean-routines-step:hover .bean-routines-step-head > .bean-routines-handle,
+.bean-routines-step:focus-within .bean-routines-step-head > .bean-routines-handle { opacity: 1; }
+.bean-routines-handle--hint { font-size: 11.5px; }
 .bean-routines-step--dragging { opacity: 0.45; }
-.bean-routines-step--drop .bean-routines-step-card {
-  border-color: var(--bean-accent-text);
-  box-shadow: 0 0 0 1px var(--bean-accent-text);
+.bean-routines-step--drop { box-shadow: 0 0 0 1px var(--bean-accent-text); }
+
+/* Read view (C1/C3): surface-2, no border. */
+.bean-routines-step-read {
+  margin-bottom: 12px; padding: 6px 8px 10px; border-radius: 10px; background: var(--bean-surface-2);
+  display: flex; flex-direction: column; gap: 6px;
 }
-.bean-routines-step-instruction {
-  min-height: 62px;
-  resize: vertical;
-  width: 100%;
-  box-sizing: border-box;
-  font: 12px/1.55 ui-monospace, monospace;
-  color: var(--bean-text);
-  background: var(--bean-surface-2);
-  border: 1px solid var(--bean-border);
-  border-radius: 9px;
-  padding: 10px 12px;
+.bean-routines-step-read .bean-routines-step-row { padding: 0; }
+div.bean-routines-step-row { cursor: default; }
+.bean-routines-step-read > :not(.bean-routines-step-head) { margin-left: 24px; }
+.bean-routines-step-editlink {
+  flex: none; background: none; border: 0; padding: 0; cursor: pointer;
+  font: 600 12px system-ui, sans-serif; color: var(--bean-accent-text);
 }
-.bean-routines-step-actions { display: flex; align-items: center; gap: 8px; }
+.bean-routines-step-read .bean-routines-step-caret { cursor: pointer; }
+.bean-routines-step-prose { line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bean-routines-step-code {
+  display: block; font: 11.5px ui-monospace, monospace; background: var(--bean-surface);
+  padding: 4px 6px; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.bean-routines-step-fail, .bean-routines-step-ends { font-size: 11.5px; color: var(--bean-text-dim); }
+
+/* Edit panel (C2): the chat composer's own box (.bean-chat-input-shell supplies its surface, border,
+   shadow and focus glow), holding a bare textarea — exactly one box. */
+.bean-chat-input-shell.bean-routines-step-edit { margin-bottom: 12px; padding: 10px 12px 8px; gap: 8px; }
+.bean-routines-step-edit > :not(.bean-routines-step-head) { margin-left: 22px; }
+.bean-routines-step-pickers { align-items: center; gap: 2px; flex-wrap: wrap; }
+.bean-routines-step-editing { font-size: 11.5px; font-weight: 600; color: var(--bean-accent-text); }
+.bean-routines-step-edges { display: flex; align-items: center; gap: 2px 6px; flex-wrap: wrap; }
+/* Pickers restyled borderless ("Claude ▾"); a pressed toggle carries a check. */
+.bean-routines-step-edit .bean-chip-menu-trigger {
+  border: 0; background: none; padding: 2px 4px; gap: 3px;
+  font: 11.5px system-ui, sans-serif; color: var(--bean-text-dim);
+}
+.bean-routines-step-edit .bean-chip-menu-trigger .bean-routines-step-skill { font-size: 11.5px; }
+.bean-routines-step-edit .bean-chip-menu-trigger .bean-routines-step-agent { font-size: 12.5px; }
+.bean-routines-step-edit .bean-chip-menu-trigger[aria-pressed="true"] { color: var(--bean-text); }
+.bean-routines-step-edit .bean-chip-menu-trigger[aria-pressed="true"]::before { content: "✓"; }
+.bean-routines-step-edit .bean-routines-gate-chip { color: var(--bean-accent-text); }
+.bean-routines-step-edit .bean-chip-menu-trigger:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: -2px; border-radius: 6px; }
+/* Bare, like the composer's own field: no fill, border or rail; the shell's glow is the focus ring. */
+/* Not .bean-input: graphite sets that in mono, and prose must read as it does in the read view.
+   No width: the flex column's stretch fills what the 22px indent leaves. */
+.bean-routines-step-text {
+  flex: none; box-sizing: border-box; min-height: 42px; field-sizing: content; resize: none; padding: 0 2px;
+  border: 0; background: transparent; outline: none;
+  font: 12.5px/1.5 system-ui, sans-serif; color: var(--bean-text); caret-color: var(--bean-accent-text);
+}
+.bean-routines-step-text::placeholder { color: var(--bean-text-dim); }
+.bean-routines-step--command .bean-routines-step-text { font-family: ui-monospace, monospace; }
+.bean-routines-step-actions {
+  display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--bean-border); padding-top: 8px;
+}
+.bean-routines-step-edit .bean-routines-step-actions .bean-skills-spacer { margin-left: -14px; }
+.bean-routines-step-keys { font-size: 11px; color: var(--bean-text-dim); }
+.bean-routines-step-actions .bean-routines-todo-link { color: var(--bean-text-dim); }
+.bean-btn.bean-routines-step-done { height: 26px; padding: 0 14px; border-radius: 9px; font-size: 12px; }
+
 .bean-routines-add {
-  margin-left: 36px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  border: 1.5px dashed var(--bean-border);
-  border-radius: 13px;
-  padding: 11px 15px;
-  background: none;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--bean-accent-text);
+  align-self: flex-start; margin-left: 26px; display: flex; align-items: baseline; gap: 8px;
+  background: none; border: 0; padding: 0; cursor: pointer;
+  font: 600 12.5px system-ui, sans-serif; color: var(--bean-accent-text);
 }
-.bean-routines-add:hover { border-color: var(--bean-accent-text); }
-.bean-routines-add-plus { font-size: 15px; }
 .bean-routines-add-hint { font-weight: 400; color: var(--bean-text-dim); }
+.bean-routines-diagram { display: flex; align-items: baseline; gap: 8px; border-top: 1px solid var(--bean-border); padding-top: 10px; }
+.bean-routines-diagram-toggle { background: none; border: 0; padding: 0; cursor: pointer; font: 600 12px system-ui, sans-serif; color: var(--bean-text); }
 
 /* Digest sinks + footer */
 .bean-routines-sink-row {
@@ -4081,7 +4201,6 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
 .bean-rb-dest-off::before { border: 1px solid var(--bean-text-dim); box-sizing: border-box; }
 
 /* Step graph edges (#260): rail markers under the step number and the gate chip. */
-.bean-routines-step-edge { font: 700 11px ui-monospace, monospace; line-height: 1; color: var(--bean-accent-text); }
 .bean-routines-gate-chip { color: var(--bean-accent-text); border-color: var(--bean-accent-text); }
 /* Routes: a deciding step's path list, path captions, and the non-blocking fall-through warning. */
 .bean-routines-route { display: flex; flex-direction: column; gap: 6px; }

@@ -188,6 +188,37 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         await setTheme(win, theme);
         expect(await win.evaluate(SCAN), `${kind} / ${theme}`).toEqual([]);
       }
+      // The steps outline (design C): agent label ink on rows, the strip and the read view, plus the
+      // composer-styled edit panel, in both themes.
+      if (kind === "routines") {
+        await win.locator(".bean-routines-row", { hasText: "weekly" }).click();
+        await win.locator(".bean-routines-step").nth(1).locator(".bean-routines-step-row").click();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `routines steps outline / ${theme}`).toEqual([]);
+        }
+        await win.locator(".bean-routines-step").nth(1).getByRole("button", { name: "Edit", exact: true }).click();
+        await win.locator(".bean-routines-step").nth(1).locator("textarea").focus();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `routines step edit panel / ${theme}`).toEqual([]);
+          // The one box holds its field: the bare textarea stays inside the panel, and a command keeps
+          // mono while prose (step 1) is set like the read view in both themes — not graphite's mono input.
+          const fit = await win.locator(".bean-routines-step-edit").evaluate((panel) => {
+            const box = panel.getBoundingClientRect();
+            const field = panel.querySelector("textarea")!.getBoundingClientRect();
+            return field.left >= box.left && field.right <= box.right;
+          });
+          expect(fit, `edit panel textarea fits / ${theme}`).toBe(true);
+          expect(await win.locator(".bean-routines-step-edit textarea").evaluate((t) => getComputedStyle(t).fontFamily)).toMatch(/mono/i);
+        }
+        await win.locator(".bean-routines-step").nth(0).locator(".bean-routines-step-row").click();
+        await win.locator(".bean-routines-step").nth(0).getByRole("button", { name: "Edit", exact: true }).click();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.locator(".bean-routines-step-edit textarea").evaluate((t) => getComputedStyle(t).fontFamily), `prose field font / ${theme}`).not.toMatch(/mono/i);
+        }
+      }
       // #860: the Dashboard opens on a run; scan its Remembered day (the seeded memory) too.
       if (kind === "dashboard") {
         await win.locator(".bean-dash-dot--remembered").first().click();
