@@ -77,6 +77,33 @@ describe("Recipe tab panels", () => {
     expect(stepOpen(root)).toBe(false);
   });
 
+  it("a step opening while When or Report is open keeps its focus; Done returns focus to the panel's Edit", async () => {
+    routines = [sprout()];
+    const root = await mount();
+    edit(root, "report");
+    await flush();
+    // Expand step 1 while Report is open: the panel closes, focus stays on the step's row.
+    act(() => root.querySelector<HTMLElement>(".bean-routines-step-row")!.click());
+    await flush();
+    expect(panels(root)).toEqual([]);
+    expect(document.activeElement?.closest("[data-recipe-edit]")).toBeNull();
+    expect(document.activeElement?.getAttribute("data-step-row")).toBe("0");
+    // Edit the step while When is open: focus lands in the step's text, not back on When's Edit.
+    edit(root, "when");
+    await flush();
+    act(() => root.querySelector<HTMLElement>(".bean-routines-step-row")!.click());
+    await flush();
+    act(() => root.querySelector<HTMLButtonElement>(".bean-routines-step .bean-routines-step-editlink")!.click());
+    await flush();
+    expect(document.activeElement?.getAttribute("data-step-text")).toBe("0");
+    // Closing a panel itself (Done) hands focus back to its Edit link.
+    edit(root, "report");
+    await flush();
+    act(() => [...root.querySelectorAll<HTMLButtonElement>(".bean-routines-panel-edit button")].find((b) => b.textContent === "Done")!.click());
+    await flush();
+    expect(document.activeElement?.getAttribute("data-recipe-edit")).toBe("report");
+  });
+
   it("the Report read summary is today's digest line, and the edit panel repeats it live", async () => {
     routines = [sprout({ sinks: { note: true, chatops: [{ transport: "discord", channel: "111" }] } })];
     const root = await mount();

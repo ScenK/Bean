@@ -3421,6 +3421,9 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-savebar-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--bean-accent-text); flex: none; }
 .bean-routines-savebar-text { font-size: 12px; color: var(--bean-text); }
 .bean-routines-todo-link.bean-routines-discard { color: var(--bean-text-dim); }
+/* The builder panes' footers (DescribePane, BuildPane, ReviewPane in RoutineBuilder.tsx). */
+.bean-routines-footer { display: flex; align-items: center; gap: 12px; }
+.bean-routines-footer .bean-btn { flex: none; white-space: nowrap; }
 .bean-routines-digest-line {
   display: flex;
   align-items: center;

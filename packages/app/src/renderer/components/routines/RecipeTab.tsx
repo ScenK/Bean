@@ -109,13 +109,18 @@ export function RecipeTab(props: RecipeTabProps) {
   // time across When, Report and the steps (a step opening closes these, and these collapse the steps).
   const [open, setOpen] = useState<"when" | "report" | null>(null);
   const editRef = useRef<HTMLDivElement>(null);
-  const [focusEdit, setFocusEdit] = useState<"when" | "report" | null>(null);
+  // Focus goes back to a panel's Edit link only when that panel is closed (Done / ⌘↩ / Esc) — never when
+  // a step opening closes it, or the step's own focus would be taken away (AGY review P1).
+  const restoreFocus = useRef<"when" | "report" | null>(null);
   useEffect(() => {
     if (open) editRef.current?.focus();
-    else if (focusEdit) document.querySelector<HTMLElement>(`[data-recipe-edit="${focusEdit}"]`)?.focus();
+    else if (restoreFocus.current) {
+      document.querySelector<HTMLElement>(`[data-recipe-edit="${restoreFocus.current}"]`)?.focus();
+      restoreFocus.current = null;
+    }
   }, [open]);
-  const openPanel = (which: "when" | "report"): void => { setFocusEdit(which); setOpen(which); };
-  const closePanel = (): void => setOpen(null);
+  const openPanel = (which: "when" | "report"): void => { restoreFocus.current = null; setOpen(which); };
+  const closePanel = (): void => { restoreFocus.current = open; setOpen(null); };
   const panelKeys = (e: KeyboardEvent): void => {
     if (e.key === "Escape" || (e.key === "Enter" && modKey(e))) { e.preventDefault(); e.stopPropagation(); closePanel(); }
   };
