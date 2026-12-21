@@ -72,7 +72,8 @@ its dragend), and an 800ms no-dragover watchdog ([[safety-drag-mode-needs-watchd
 `application/x-bean-chat-group`). A drop pins the whole list it lands in (`reorder`); lists never dragged
 stay newest first / A→Z, and keys not in the order sort **above** the pinned ones, so a newly starred or
 regrouped chat (its place is dropped) shows on top. Stale keys are kept on purpose: the thread list also
-changes with the selected core, so pruning against it would lose the other core's order.
+changes with the selected core, so pruning against it would lose the other core's order. Known limit:
+group names (order and folds) aren't scoped per core, so two cores with a same-named group share them.
 
 **Multi-select into a group (#767).** The head's Select toggles select mode: each desktop row becomes one
 native `<label>` (checkbox + title, no row controls, not draggable, no F2), synced rows unchanged, and a

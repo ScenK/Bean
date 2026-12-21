@@ -129,6 +129,7 @@ test("hand-dragged orders: a drop pins its whole list, newcomers sit on top, und
   expect(reorder(["b", "c", "a"], ["b", "c", "a"], "a", "b", false)).toEqual(["a", "b", "c"]);
   expect(reorder(["z", "a", "y"], ["b", "c"], "a", "b", true)).toEqual(["z", "y", "b", "a", "c"]);
   expect(reorder(["b"], ["a", "b"], "a", "a", true)).toEqual(["b"]);
+  expect(reorder(["b"], ["a", "b"], "a", "gone", true)).toEqual(["b"]);
   // A renamed group keeps its place, a merge the target's.
   expect(orderAfterRename(["A", "B"], "A", "C", ["A", "B"])).toEqual(["C", "A", "B"]);
   expect(orderAfterRename(["A", "B"], "A", "B", ["A", "B"])).toEqual(["A", "B"]);

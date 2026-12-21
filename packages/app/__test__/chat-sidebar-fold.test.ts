@@ -326,12 +326,22 @@ test("drag a starred row beside another (its place, in its group or another) and
   const row = (id: string, min: number, groupName: string | null = null) => ({ id, title: id, updatedAt: new Date(Date.now() - min * 60_000).toISOString(), agents: [] as string[], starred: true, groupName });
   let threads = [row("a", 1), row("b", 2), row("c", 3), row("w1", 4, "Work"), row("w2", 5, "Work"), row("h", 6, "Home")];
   let fail = false;
+  let gate: Promise<void> | undefined;
   const none = new Set<string>();
   const draw = (): void => {
-    render(h(ChatSidebar, { threads, synced: [], activeId: undefined, busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: () => {}, onOpen: () => {}, onDelete: () => {}, onStar: async () => {}, onRename: async () => {}, onGroup, onRenameGroup: async () => {} }), root);
+    render(h(ChatSidebar, { threads, synced: [], activeId: undefined, busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: () => {}, onOpen: () => {}, onDelete: () => {}, onStar, onRename: async () => {}, onGroup, onRenameGroup }), root);
+  };
+  const onStar = async (id: string, starred: boolean): Promise<void> => {
+    threads = threads.map((t) => (t.id === id ? { ...t, starred, groupName: starred ? t.groupName : null } : t));
+    draw();
+  };
+  const onRenameGroup = async (from: string, to: string): Promise<void> => {
+    threads = threads.map((t) => (t.groupName === from ? { ...t, groupName: to } : t));
+    draw();
   };
   const onGroup = vi.fn(async (ids: string[], name: string | null) => {
     if (fail) return "nope";
+    await gate;
     threads = threads.map((t) => (ids.includes(t.id) ? { ...t, groupName: name } : t));
     draw();
     return undefined;
@@ -381,6 +391,34 @@ test("drag a starred row beside another (its place, in its group or another) and
   await act(async () => { render(null, root); });
   await act(async () => { draw(); });
   expect(shown()).toEqual(["starred", "b", "c", "group:Work", "w1", "a", "w2", "group:Home", "h"]);
+  // Another drop while a move is on its way: both hold.
+  let release!: () => void;
+  gate = new Promise((r) => { release = r; });
+  await drag(rowEl("c"), rowEl("a"), true);
+  await drag(rowEl("w2"), rowEl("w1"), false);
+  await act(async () => { release(); await gate; });
+  gate = undefined;
+  expect(shown()).toEqual(["starred", "b", "group:Work", "w2", "w1", "a", "c", "group:Home", "h"]);
+  // Grouping a selection keeps the place of a chat already in that group; the newcomer goes on top.
+  const pick = (id: string) => rowEl(id).querySelector(".bean-chat-sidebar-open")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+  await act(async () => { pick("a"); pick("h"); });
+  const name = () => root.querySelector<HTMLInputElement>('.bean-chat-sidebar-bar input[aria-label="Group name"]')!;
+  await act(async () => { name().value = "Work"; name().dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => { root.querySelector<HTMLButtonElement>('.bean-chat-sidebar-bar button[type="submit"]')!.click(); });
+  expect(shown()).toEqual(["starred", "b", "group:Work", "h", "w2", "w1", "a", "c"]);
+  // Unstarring forgets the place: starred again, "c" lists by time above the pinned "b".
+  const star = () => rowEl("c").querySelector<HTMLButtonElement>(".bean-chat-sidebar-row-star")!;
+  await act(async () => { star().click(); });
+  await act(async () => { star().click(); });
+  expect(shown()).toEqual(["starred", "c", "b", "group:Work", "h", "w2", "w1", "a"]);
+  // Merging a pinned group into another: its chats lose their places too.
+  await drag(rowEl("c"), rowEl("w1"), false);
+  await act(async () => { await onGroup(["b"], "Home"); });
+  await act(async () => { header("Work").dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true })); });
+  const rename = () => root.querySelector<HTMLInputElement>(".bean-chat-sidebar-set .bean-chat-sidebar-rename")!;
+  await act(async () => { rename().value = "Home"; rename().dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => { rename().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  expect(shown()).toEqual(["starred", "group:Home", "w2", "a", "c", "w1", "h", "b"]);
   localStorage.clear();
   root.remove();
 });

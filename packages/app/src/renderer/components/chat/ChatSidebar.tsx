@@ -121,7 +121,7 @@ const byOrder = <T,>(items: T[], key: (item: T) => string, order: string[]): T[]
  * pinned as shown; keys of other lists stay.
  * shortcut: keys of deleted chats and groups are never pruned, prune if the stored list gets slow. */
 export function reorder(order: string[], ids: string[], moved: string, target: string, after: boolean): string[] {
-  if (moved === target) return order;
+  if (moved === target || !ids.includes(target)) return order;
   const next = ids.filter((id) => id !== moved);
   next.splice(next.indexOf(target) + (after ? 1 : 0), 0, moved);
   return [...order.filter((id) => !next.includes(id)), ...next];
@@ -246,6 +246,10 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
   const [chatOrder, setChatOrder] = useStoredList(CHAT_ORDER_KEY);
   const [groupOrder, setGroupOrder] = useStoredList(GROUP_ORDER_KEY);
   const all = sidebarGroups(rows, now, chatOrder, groupOrder);
+  const allRef = useRef(all);
+  allRef.current = all;
+  /** A chat that changes section drops its hand-dragged place, so it lands on top of a pinned list. */
+  const unplace = (ids: string[]): void => setChatOrder((o) => o.filter((id) => !ids.includes(id)));
   // Search filters every listed chat (pruned ones are already gone); groups, colours and folds stay
   // keyed on the full list, so a query never prunes a fold or recolours a group.
   const [query, setQuery] = useState("");
@@ -341,12 +345,14 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     // ponytail: a failed rename then loses the group's fold (it unfolds) — an error row says why.
     setFolded((f) => foldedAfterRename(f, from, to, groupNames));
     setGroupOrder((o) => orderAfterRename(o, from, to, groupNames));
-    return onRenameGroup(from, to);
+    const done = onRenameGroup(from, to);
+    if (groupNames.includes(to)) void done.then(() => unplace(threads.flatMap((t) => (t.groupName === from ? [t.id] : []))));
+    return done;
   };
-  // A chat that changes section drops its hand-dragged place, so it lands on top of a pinned list.
   const regroup = (ids: string[], name: string | null): Promise<string | undefined> => {
+    const moved = ids.filter((id) => !threads.some((t) => t.id === id && t.starred && (t.groupName ?? null) === name));
     const done = onGroup(ids, name);
-    void done.then((err) => { if (err === undefined) setChatOrder((o) => o.filter((id) => !ids.includes(id))); });
+    void done.then((err) => { if (err === undefined) unplace(moved); });
     return done;
   };
   // Drag a starred row onto a group header (move), the Starred header (ungroup) or beside a starred
@@ -399,9 +405,12 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
       const moves = (t.groupName ?? null) !== name;
       if (rowId === undefined) { if (moves) void regroup([id], name); return; }
       const after = isPast(e, e.currentTarget as Element);
-      // The full section, not the searched or folded one on screen.
-      const ids = all.find((s) => s.key === g.key)?.threads.map((r) => r.key) ?? [];
-      const place = (): void => setChatOrder((o) => reorder(o, ids, id, rowId, after));
+      // The full section, not the searched or folded one on screen; read when placing, as another drop
+      // may land while a move is on its way.
+      const place = (): void => {
+        const ids = allRef.current.find((s) => s.key === g.key)?.threads.map((r) => r.key) ?? [];
+        setChatOrder((o) => reorder(o, ids, id, rowId, after));
+      };
       if (moves) void onGroup([id], name).then((err) => { if (err === undefined) place(); });
       else place();
     },
@@ -733,7 +742,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                     aria-pressed={t.starred}
                     aria-label={`${t.starred ? "Unstar" : "Star"} "${title}"`}
                     title={t.starred ? "Unstar chat (starred chats can't be deleted)" : "Star chat"}
-                    onClick={() => { void onStar(t.id, !t.starred).then(() => setRefocus({ id: t.id, control: "star" })); }}
+                    onClick={() => { void onStar(t.id, !t.starred).then(() => { unplace([t.id]); setRefocus({ id: t.id, control: "star" }); }); }}
                   >
                     {"\u2605"}
                   </button>
