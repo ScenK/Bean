@@ -364,7 +364,7 @@ export function RecipeTab(props: RecipeTabProps) {
           ) : null}
           {notifyOnly ? null : (
             <label class="bean-routines-sink-row bean-routines-final-step">
-              <span>Report</span>
+              <span>Each run reports</span>
               <select
                 class="bean-routines-chip-select"
                 aria-label="What each run reports"

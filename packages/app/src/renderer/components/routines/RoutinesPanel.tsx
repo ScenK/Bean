@@ -206,8 +206,6 @@ export function RoutinesPanel() {
     return to;
   };
   const [todosError, setTodosError] = useState("");
-  // Pause ▾ → Until a day… (#1566): which sprout's date picker is open in the header menu.
-  const [pickDayAt, setPickDayAt] = useState<string | undefined>(undefined);
   // The editor's tab (Recipe · Queue · History · Settings); back to Recipe on every other sprout.
   const [tab, setTab] = useState<SproutTab>("recipe");
 
@@ -510,7 +508,6 @@ export function RoutinesPanel() {
 
   // A dated pause / skip / resume (#1566): a refusal shows like the toggle's error.
   const pause = async (name: string, req: SproutPauseRequest): Promise<void> => {
-    setPickDayAt(undefined);
     let failed: string | undefined;
     try {
       const r = await window.bean.routinesPause(name, req);
@@ -532,7 +529,6 @@ export function RoutinesPanel() {
     const paused = r.enabled ? states[r.name]?.pausedUntil : undefined;
     const pausable = canPause(r);
     if (!pausable && !(paused && can("routinesPause"))) return null;
-    const key = r.name;
     const range = pauseDayRange(new Date(), zone.timeZone);
     return (
       <ChipMenu chipLabel={paused ? "Resume" : "Pause"} chipClass="bean-btn bean-btn--ghost bean-routines-pause-btn" disabled={!canWrite("routinesPause")} menuWidth={260}>
@@ -545,20 +541,22 @@ export function RoutinesPanel() {
               <>
                 <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { skipNext: true }); }}>Skip next run</button>
                 <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { resumeOn: range.min }); }}>Until tomorrow</button>
-                <button type="button" class="bean-chip-menu-row" aria-expanded={pickDayAt === key} onClick={() => setPickDayAt(pickDayAt === key ? undefined : key)}>
+                <button type="button" class="bean-chip-menu-row" onClick={() => {
+                  const day = document.querySelector<HTMLInputElement>(".bean-routines-pause-day");
+                  day?.focus();
+                  try { day?.showPicker(); } catch { /* not every engine lets a click open it */ }
+                }}>
                   Until a day…
                   <span class="bean-chip-menu-caption">Pick when it starts again</span>
                 </button>
-                {pickDayAt === key ? (
-                  <input
-                    type="date"
-                    class="bean-input bean-input--boxed bean-routines-pause-day"
-                    aria-label={`Resume ${r.name} on`}
-                    min={range.min}
-                    max={range.max}
-                    onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) { close(); void pause(r.name, { resumeOn: v }); } }}
-                  />
-                ) : null}
+                <input
+                  type="date"
+                  class="bean-input bean-input--boxed bean-routines-pause-day"
+                  aria-label={`Resume ${r.name} on`}
+                  min={range.min}
+                  max={range.max}
+                  onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) { close(); void pause(r.name, { resumeOn: v }); } }}
+                />
               </>
             ) : null}
           </div>
@@ -1060,7 +1058,7 @@ export function RoutinesPanel() {
               : pausedUntil ? <span class="bean-routines-paused">{pausedText(pausedUntil, new Date(), zone)}</span>
               : <span>{statusText(selectedState)}</span>}
             {selected && draft.todoDriven && todosSupported ? <span>{pendingCount > 0 ? `${pendingCount} queued` : "nothing queued"}</span> : null}
-            {selected && !notifyOnly && runNowNote ? <span class="bean-routines-run-note">{runNowNote}</span> : null}
+            {selected && !notifyOnly && runNowNote && !(runningCount > 0 && runNowNote === slotsText) ? <span class="bean-routines-run-note">{runNowNote}</span> : null}
           </div>
           {draft.enabled && stepProblems ? (
             <div class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</div>

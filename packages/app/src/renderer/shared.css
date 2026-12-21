@@ -3273,6 +3273,8 @@ div.bean-routines-step-row { cursor: default; }
   padding: 0 16px 0 2px; background-position: right 2px center;
 }
 .bean-routines-panel-edit .bean-routines-sentence .bean-input, .bean-routines-panel-edit .bean-routines-cron-input { padding-right: 2px; }
+.bean-routines-panel-edit .bean-routines-sentence .bean-input { width: auto; display: inline-block; }
+.bean-routines-report-col .bean-routines-sink-name { white-space: normal; }
 .bean-routines-panel-edit .bean-routines-cron-input { font: 13px ui-monospace, monospace; max-width: 220px; }
 .bean-routines-panel-edit .bean-routines-tz { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
 .bean-routines-panel-edit .bean-routines-cron-cap { font-size: 11.5px; background: none; border: 0; padding: 0; }
@@ -3360,6 +3362,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-setting-label { font-size: 12.5px; font-weight: 600; color: var(--bean-text); }
 .bean-routines-setting-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .bean-routines-setting-body .bean-routines-section-note { font-size: 11.5px; }
+.bean-routines-setting.bean-routines-listed { display: grid; margin-top: 0; gap: 16px; }
+.bean-routines-setting-body .bean-input[type="date"] { width: auto; flex: none; }
 .bean-routines-setting-body .bean-routines-sentence { font-size: 12.5px; line-height: 1.6; }
 .bean-routines-setting-body .bean-routines-chip-select {
   font: 600 12.5px sans-serif; color: var(--bean-text); background-color: transparent;
@@ -3385,7 +3389,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 /* Pause ▾ is a ChipMenu whose trigger reads as the ghost button next to Run now. */
 .bean-chip-menu-trigger.bean-routines-pause-btn { font: 600 12px sans-serif; color: var(--bean-text); background: transparent; border-radius: 9px; }
 .bean-routines-pause-menu .bean-chip-menu-caption { font-weight: 400; }
-.bean-routines-pause-day { margin: 4px 10px 6px; }
+.bean-routines-pause-day { width: auto; flex: none; margin: 2px 10px 6px; }
 .bean-routines-status-line { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; font-size: 12px; color: var(--bean-text-dim); }
 .bean-routines-status-switch { display: inline-flex; align-items: center; gap: 6px; }
 .bean-routines-status-switch .bean-skills-toggle { width: 30px; height: 18px; }
