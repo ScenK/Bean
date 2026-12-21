@@ -83,11 +83,14 @@ describe("manual editor: run report", () => {
     expect("finalStepDigest" in saves.at(-1)!).toBe(false);
   });
 
-  it("leaves a legacy sprout without the field when saved unchanged", async () => {
+  it("leaves a legacy sprout without the field when saved with an unrelated edit", async () => {
     routines = [sprout()];
     const root = await mountPanel();
     await openRow(root, "report");
     expect(report(root)!.value).toBe("digest");
+    // A clean draft has no save bar; an unrelated edit brings Save sprout back.
+    const desc = root.querySelector<HTMLTextAreaElement>(".bean-routines-desc-text")!;
+    act(() => { desc.value = "an unrelated edit"; desc.dispatchEvent(new Event("input")); });
     await save(root);
     expect("finalStepDigest" in saves.at(-1)!).toBe(false);
   });

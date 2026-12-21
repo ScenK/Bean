@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, TodoItem, WatchWindow } from "@bean/core";
 import { watchWindowText } from "@bean/core/watch-window";
 import { isFolderProblem } from "@bean/core/usage-sections";
-import { homeDmNames, sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
+import { sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
+import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { useCapabilities } from "../../shared/capabilities.js";
@@ -12,7 +13,7 @@ import { useCoreStatus } from "../../shared/core-status.js";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/host";
-import { canDesktopNotify, chatTargets, cleanChatSinks } from "./chat-sinks.js";
+import { canDesktopNotify, cleanChatSinks } from "./chat-sinks.js";
 import { stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
 import { ARCHIVED, NEEDS_FIXING, folderName, sproutSections, uncheckedSections, type SproutRow } from "./sprout-sections.js";
@@ -22,12 +23,15 @@ import { pauseDayRange, pausedText, scheduleZone } from "./core-zone.js";
 import { humanCadence } from "./cadence.js";
 import { NO_NOTIFY, RecipeTab } from "./RecipeTab.js";
 import { QueueTab } from "./QueueTab.js";
-import { HistoryTab } from "./HistoryTab.js";
+import { HistoryTab, statusText } from "./HistoryTab.js";
 import { SettingsTab } from "./SettingsTab.js";
 
 // Which sprouts have ended, and which of those are archived — a change means the definitions moved.
 const endedKeyOf = (st: Record<string, RoutineStateView>): string =>
   Object.keys(st).filter((n) => st[n]?.ended).sort().map((n) => `${n}:${st[n]!.ended!.archived}`).join("\n");
+
+type SproutTab = "recipe" | "queue" | "history" | "settings";
+const TAB_LABEL: Record<SproutTab, string> = { recipe: "Recipe", queue: "Queue", history: "History", settings: "Settings" };
 
 const emptyRoutine = (): Routine => ({
   name: "",
@@ -204,6 +208,8 @@ export function RoutinesPanel() {
   const [todosError, setTodosError] = useState("");
   // Pause… → Pick a day… (#1566): which control's date picker is open, "row:<name>" or "head:<name>".
   const [pickDayAt, setPickDayAt] = useState<string | undefined>(undefined);
+  // The editor's tab (Recipe · Queue · History · Settings); back to Recipe on every other sprout.
+  const [tab, setTab] = useState<SproutTab>("recipe");
 
   const endedKey = useRef("");
   /** Resolves with the builds it read; undefined when the read failed. */
@@ -334,6 +340,14 @@ export function RoutinesPanel() {
     setNotice("");
     setCustomCron(false);
   }, [selected, savedJson]);
+  // Pick projects… and Restore come from the rail to edit Listed under / Ends, which live in Settings.
+  useEffect(() => { setTab(selected && (pickFor === selected || restoreFor === selected) ? "settings" : "recipe"); }, [selected, creating]);
+  // "Saved ✓" stays ~2 s, then the clean save bar goes away.
+  useEffect(() => {
+    if (savedName === undefined) return;
+    const t = setTimeout(() => setSavedName(undefined), 2000);
+    return () => clearTimeout(t);
+  }, [savedName]);
   // After the reset just above, so the restored draft wins. Saving it re-enables through the host's
   // restore path (a watch re-seeds from now, a schedule restarts from now).
   useEffect(() => {
@@ -396,8 +410,8 @@ export function RoutinesPanel() {
     setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined);
   };
   // Listed under lives in the editor, so a needs-review sprout skips its review card here.
-  const pickProjects = (name: string): void => { select(name); setEditorFor(name); setPickFor(name); };
-  const restore = (name: string): void => { select(name); setEditorFor(name); setRestoreFor(name); };
+  const pickProjects = (name: string): void => { select(name); setEditorFor(name); setPickFor(name); setTab("settings"); };
+  const restore = (name: string): void => { select(name); setEditorFor(name); setRestoreFor(name); setTab("settings"); };
   // Re-read the registry right before appending, so a project added elsewhere since this window
   // loaded isn't overwritten.
   const registerFolder = async (folder: string): Promise<void> => {
@@ -548,6 +562,46 @@ export function RoutinesPanel() {
       </span>
     );
   };
+  // The header's Pause ▾ / Resume ▾ menu (A3): the same pause() calls as the row's select; while a pause
+  // is in force it leads with Resume now. Only when the sprout can pause or a pause is in force.
+  const headPauseMenu = (r: Routine) => {
+    const paused = r.enabled ? states[r.name]?.pausedUntil : undefined;
+    const pausable = canPause(r);
+    if (!pausable && !(paused && can("routinesPause"))) return null;
+    const key = `head:${r.name}`;
+    const range = pauseDayRange(new Date(), zone.timeZone);
+    return (
+      <ChipMenu chipLabel={paused ? "Resume" : "Pause"} chipClass="bean-btn bean-btn--ghost bean-routines-pause-btn" disabled={!canWrite("routinesPause")} menuWidth={260}>
+        {(close) => (
+          <div class="bean-chip-menu-list bean-routines-pause-menu" aria-label={`${paused ? "Resume" : "Pause"} ${r.name}`}>
+            {paused ? (
+              <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { resume: true }); }}>Resume now</button>
+            ) : null}
+            {pausable ? (
+              <>
+                <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { skipNext: true }); }}>Skip next run</button>
+                <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { resumeOn: range.min }); }}>Until tomorrow</button>
+                <button type="button" class="bean-chip-menu-row" aria-expanded={pickDayAt === key} onClick={() => setPickDayAt(pickDayAt === key ? undefined : key)}>
+                  Until a day…
+                  <span class="bean-chip-menu-caption">Pick when it starts again</span>
+                </button>
+                {pickDayAt === key ? (
+                  <input
+                    type="date"
+                    class="bean-input bean-input--boxed bean-routines-pause-day"
+                    aria-label={`Resume ${r.name} on`}
+                    min={range.min}
+                    max={range.max}
+                    onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) { close(); void pause(r.name, { resumeOn: v }); } }}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        )}
+      </ChipMenu>
+    );
+  };
   // "Paused until Mon, Dec 22 · Resume now" — the host only reports a pause still in force.
   const pausedLine = (r: Routine) => {
     const until = r.enabled ? states[r.name]?.pausedUntil : undefined;
@@ -668,19 +722,6 @@ export function RoutinesPanel() {
   };
 
 
-  const sinkTargets: string[] = [];
-  if (draft.sinks.note) sinkTargets.push("your Daily Dashboard");
-  const chatTargetList = chatTargets(draft.sinks.chatops);
-  const stepless = draft.steps.length === 0;
-  const dmCopies = draft.feedBrain ? homeDmNames(homeDms) : "";
-  // Inert on a notify-only watch (deliverDigest ignores it there), so the footer doesn't claim it.
-  const quiet = chatTargetList.length > 0 && draft.sinks.chatopsOnlyOnProblems === true && !(draft.watch && stepless);
-  // The chat brief sums up only ok runs with steps: never under only-on-problems, never stepless.
-  const brief = chatTargetList.length > 0 && !draft.sinks.chatopsVerbatim && !quiet && !stepless;
-  if (quiet) sinkTargets.push(`${chatTargetList.join(" and ")} only when a run needs you`);
-  else if (!brief) sinkTargets.push(...chatTargetList);
-  if (draft.sinks.notify && canNotify) sinkTargets.push("a desktop notification");
-  const briefTargets = brief ? [...chatTargetList] : [];
 
   const routineRow = (sectionKey: string, { routine: r, also, problems }: SproutRow) => sectionKey === ARCHIVED ? (
     <div
@@ -792,6 +833,29 @@ export function RoutinesPanel() {
   const savedRoutine = selected ? routines.find((r) => r.name === selected) : undefined;
   // Any edit after the save makes the draft differ from disk, so the button reverts by itself.
   const justSaved = savedName !== undefined && savedName === selected && JSON.stringify(draft) === savedJson;
+  // The save bar: a draft that differs from disk (or a new sprout) has something to save or discard.
+  const dirty = Boolean(selected) && JSON.stringify(draft) !== savedJson;
+  const pausedUntil = savedRoutine?.enabled && !restoring ? selectedState?.pausedUntil : undefined;
+  // Queue: a saved todo-driven sprout. History: a saved one. A new sprout has Recipe and Settings.
+  const tabs: SproutTab[] = ["recipe", ...(selected && draft.todoDriven ? ["queue" as const] : []), ...(selected ? ["history" as const] : []), "settings"];
+  const shownTab: SproutTab = tabs.includes(tab) ? tab : "recipe";
+  const onTabKey = (e: KeyboardEvent): void => {
+    const i = tabs.indexOf(shownTab);
+    const next = e.key === "ArrowRight" ? tabs[(i + 1) % tabs.length] : e.key === "ArrowLeft" ? tabs[(i - 1 + tabs.length) % tabs.length]
+      : e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[tabs.length - 1] : undefined;
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    document.getElementById(`bean-routines-tab-${next}`)?.focus();
+  };
+  // Discard puts the draft back to the saved sprout; on a new sprout it's Cancel, which leaves creating.
+  const discard = (): void => {
+    setError("");
+    setCustomCron(false);
+    if (selected) { if (savedRoutine) setDraft(savedRoutine); return; }
+    setCreating(false);
+    setDraft(emptyRoutine());
+  };
   const reviewing = Boolean(savedRoutine && needsReview(savedRoutine, selectedState) && editorFor !== selected);
   const buildView = selectedBuild ? builds.find((b) => b.name === selectedBuild) : undefined;
   const notifyOnly = Boolean(draft.watch) && draft.steps.length === 0;
@@ -959,125 +1023,162 @@ export function RoutinesPanel() {
           </>
         ) : (
         <>
-        <div class="bean-skills-header">
-          <div class="bean-skills-header-main">
-            {selected ? (
-              <>
-                <div class="bean-skills-title-row">
-                  <h2 class="bean-routines-name-text">{draft.name}</h2>
-                  <span class="bean-skills-badge bean-skills-badge--yours">YOURS</span>
-                </div>
-                <AutoTextarea
-                  class="bean-routines-desc-text"
-                  placeholder="Add a description…"
-                  value={draft.description ?? ""}
-                  onValue={(v) => setDraft({ ...draft, description: v || undefined })}
-                />
-              </>
-            ) : (
-              <>
-                <div class="bean-skills-title-row">
-                  <input
-                    class="bean-input bean-input--boxed bean-routines-name-input"
-                    type="text"
-                    placeholder="sprout-name"
-                    value={draft.name}
-                    onInput={(e) => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
+        <div class="bean-routines-head">
+          <div class="bean-routines-head-line">
+            <div class="bean-skills-header-main">
+              {selected ? (
+                <>
+                  <div class="bean-skills-title-row">
+                    <h2 class="bean-routines-name-text">{draft.name}</h2>
+                    <span class="bean-skills-badge bean-skills-badge--yours">YOURS</span>
+                  </div>
+                  <AutoTextarea
+                    class="bean-routines-desc-text"
+                    placeholder="Add a description…"
+                    value={draft.description ?? ""}
+                    onValue={(v) => setDraft({ ...draft, description: v || undefined })}
                   />
-                </div>
-                <AutoTextarea
-                  class="bean-input bean-input--boxed bean-routines-desc-input"
-                  placeholder="Description (optional)"
-                  value={draft.description ?? ""}
-                  onValue={(v) => setDraft({ ...draft, description: v || undefined })}
-                />
-              </>
-            )}
+                </>
+              ) : (
+                <>
+                  <div class="bean-skills-title-row">
+                    <input
+                      class="bean-input bean-input--boxed bean-routines-name-input"
+                      type="text"
+                      aria-label="Sprout name"
+                      placeholder="sprout-name"
+                      value={draft.name}
+                      onInput={(e) => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
+                    />
+                  </div>
+                  <AutoTextarea
+                    class="bean-input bean-input--boxed bean-routines-desc-input"
+                    placeholder="Description (optional)"
+                    value={draft.description ?? ""}
+                    onValue={(v) => setDraft({ ...draft, description: v || undefined })}
+                  />
+                </>
+              )}
+            </div>
+            <div class="bean-routines-head-actions">
+              {savedRoutine && !restoring ? headPauseMenu(savedRoutine) : null}
+              {selected && !notifyOnly ? (
+                <>
+                  <button
+                    type="button"
+                    class="bean-btn bean-routines-run"
+                    disabled={!canWrite(checkInsteadOfRun ? "routinesCheckNow" : "routinesRunNow") || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
+                    onClick={() => void (checkInsteadOfRun ? checkNow() : runNow())}
+                  >
+                    {checking ? "Checking…" : isRunningSelected ? "Running…" : checkInsteadOfRun ? "Check now" : "Run now"}
+                  </button>
+                  {runningCount > 0 ? (
+                    <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || !canWrite("routineStop")} onClick={() => void stopRuns()}>
+                      {isStopping ? "Stopping…" : runningCount > 1 ? `Stop all ${runningCount} runs` : "Stop"}
+                    </button>
+                  ) : null}
+                </>
+              ) : notifyOnly && savedRoutine?.watch && savedRoutine.enabled ? (
+                <button type="button" class="bean-btn bean-routines-run" disabled={checking || !canWrite("routinesCheckNow")} onClick={() => void checkNow()}>
+                  {checking ? "Checking…" : "Check now"}
+                </button>
+              ) : null}
+            </div>
           </div>
-          <div class="bean-skills-toggle-col">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={draft.enabled}
-              class={`bean-skills-toggle${draft.enabled ? " bean-skills-toggle--on" : ""}`}
-              disabled={Boolean(selected) && !canWrite("routinesSave")}
-              onClick={() => void toggleDraftEnabled()}
-            >
-              <span class="bean-skills-toggle-knob" />
-            </button>
-            <span class="bean-skills-toggle-label">{draft.enabled ? "Runs automatically" : draft.watch ? "Paused" : "On demand — runs only when you start it"}</span>
-            {savedRoutine && !restoring ? pausedLine(savedRoutine) : null}
-            {savedRoutine && !restoring && canPause(savedRoutine) ? pauseMenu(savedRoutine, "head") : null}
-            {draft.enabled && stepProblems ? (
-              <span class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</span>
-            ) : null}
+          <div class="bean-routines-status-line">
+            <span class="bean-routines-status-switch">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.enabled}
+                aria-label={`${draft.name || "This sprout"} runs automatically`}
+                class={`bean-skills-toggle${draft.enabled ? " bean-skills-toggle--on" : ""}`}
+                disabled={Boolean(selected) && !canWrite("routinesSave")}
+                onClick={() => void toggleDraftEnabled()}
+              >
+                <span class="bean-skills-toggle-knob" />
+              </button>
+              <span class="bean-routines-status-label">{draft.enabled ? "Runs automatically" : draft.watch ? "Paused" : "On demand — runs only when you start it"}</span>
+            </span>
+            {draft.watch ? (
+              <span class={watchRowSub(draft, selectedState).bad ? "bean-routines-status-bad" : undefined}>{watchRowSub(draft, selectedState).text}</span>
+            ) : draft.enabled ? <span>{humanCadence(draft.cron ?? "")}</span> : null}
+            {!selected ? <span>Not saved yet</span>
+              : runningCount > 0 ? <span class="bean-routines-status-running">● {slotsText}</span>
+              : pausedUntil ? <span class="bean-routines-paused">{pausedText(pausedUntil, new Date(), zone)}</span>
+              : <span>{statusText(selectedState)}</span>}
+            {selected && draft.todoDriven && todosSupported ? <span>{pendingCount > 0 ? `${pendingCount} queued` : "nothing queued"}</span> : null}
+            {selected && !notifyOnly && runNowNote ? <span class="bean-routines-run-note">{runNowNote}</span> : null}
+          </div>
+          {draft.enabled && stepProblems ? (
+            <div class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</div>
+          ) : null}
+          {error ? <div class="bean-routines-banner bean-status--error" role="alert">{error}</div> : null}
+          {notice ? <div class="bean-routines-banner bean-routines-banner--notice" role="status">{notice}</div> : null}
+          <div class="bean-routines-tabs" role="tablist" aria-label="Sprout" onKeyDown={onTabKey}>
+            {tabs.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`bean-routines-tab-${t}`}
+                aria-controls="bean-routines-tabpanel"
+                aria-selected={shownTab === t}
+                tabIndex={shownTab === t ? 0 : -1}
+                class={`bean-routines-tab${shownTab === t ? " bean-routines-tab--on" : ""}`}
+                onClick={() => setTab(t)}
+              >
+                {TAB_LABEL[t]}
+                {t === "queue" && pendingCount > 0 ? <span class="bean-notes-group-count">{pendingCount}</span> : null}
+              </button>
+            ))}
           </div>
         </div>
 
+        <div class="bean-routines-tabpanel" role="tabpanel" id="bean-routines-tabpanel" aria-labelledby={`bean-routines-tab-${shownTab}`}>
+        {shownTab === "recipe" ? (
         <RecipeTab
           draft={draft} setDraft={setDraft} selected={selected} creating={creating} savedRoutine={savedRoutine} selectedState={selectedState}
           status={status} notifyOnly={notifyOnly} checking={checking} notice={notice} canWrite={canWrite} checkNow={checkNow} caps={caps} zone={zone}
           customCron={customCron} setCustomCron={setCustomCron} setTrigger={setTrigger} setWatch={setWatch} setWatchKind={setWatchKind} setWatchWindow={setWatchWindow}
           skills={skills} projects={projects} catalogReady={catalogReady} clis={clis} models={models} beanName={beanName} proactivity={proactivity}
-          homeDms={homeDms} dmCopies={dmCopies} canNotify={canNotify} chatDestinations={chatDestinations} routines={routines}
+          homeDms={homeDms} canNotify={canNotify} chatDestinations={chatDestinations} routines={routines}
           sinkId={sinkId} sameSink={sameSink} refresh={refresh} reloadDestinations={reloadDestinations}
         />
-
+        ) : shownTab === "queue" ? (
         <QueueTab
           draft={draft} selected={selected} caps={caps} todosSupported={todosSupported} todos={todos} todosError={todosError}
           pendingCount={pendingCount} runningCount={runningCount} slotsText={slotsText} canWrite={canWrite} refreshTodos={refreshTodos} setError={setError}
           newTodo={newTodo} setNewTodo={setNewTodo} editingId={editingId} setEditingId={setEditingId} editText={editText} setEditText={setEditText}
           todoDragId={todoDragId} setTodoDragId={setTodoDragId} todoOverId={todoOverId} setTodoOverId={setTodoOverId}
         />
-
-
-
-
-
-        {error ? <div class="bean-status bean-status--error">{error}</div> : null}
-
-        <div class="bean-routines-divider" />
-        <div class="bean-routines-footer">
-          <span class="bean-routines-digest-line">
-            <span class="bean-routines-bean-chip" />
-            {briefTargets.length > 0
-              ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
-              : sinkTargets.length > 0
-                ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
-                : draft.feedBrain
-                  ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
-                  : "No digest sink — results stay in Dashboard."}
-          </span>
-          <span class="bean-skills-spacer" />
-          {selected && !notifyOnly ? (
-            <>
-              <button
-                type="button"
-                class="bean-btn bean-btn--ghost"
-                disabled={!canWrite(checkInsteadOfRun ? "routinesCheckNow" : "routinesRunNow") || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
-                onClick={() => void (checkInsteadOfRun ? checkNow() : runNow())}
-              >
-                {checking ? "Checking…" : isRunningSelected ? "Running…" : "Run now"}
-              </button>
-              {runningCount > 0 ? (
-                <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || !canWrite("routineStop")} onClick={() => void stopRuns()}>
-                  {isStopping ? "Stopping…" : runningCount > 1 ? `Stop all ${runningCount} runs` : "Stop"}
-                </button>
-              ) : null}
-              {runNowNote ? <span class="bean-routines-section-note">{runNowNote}</span> : null}
-            </>
-          ) : null}
-          <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
-            {saving ? "Saving…" : justSaved ? "Saved ✓" : "Save sprout"}
-          </button>
-        </div>
+        ) : shownTab === "history" ? (
+        <HistoryTab selected={selected} selectedState={selectedState} />
+        ) : (
         <SettingsTab
           draft={draft} setDraft={setDraft} selected={selected} projects={projects} ended={ended} savedRoutine={savedRoutine} notifyOnly={notifyOnly}
           can={can} canWrite={canWrite} restore={restore} setWatchNotifyOnly={setWatchNotifyOnly} setTodoDriven={setTodoDriven} dropParallel={dropParallel} remove={remove}
         />
+        )}
+        </div>
 
-        <HistoryTab selected={selected} selectedState={selectedState} />
-
+        {dirty || !selected || saving || justSaved ? (
+          <div class="bean-routines-savebar">
+            {justSaved && !saving ? (
+              <span class="bean-routines-savebar-text">Saved ✓</span>
+            ) : (
+              <>
+                <span class="bean-routines-savebar-dot" />
+                <span class="bean-routines-savebar-text">{selected ? "Unsaved changes" : "New sprout — not saved yet"}</span>
+                <span class="bean-skills-spacer" />
+                <button type="button" class="bean-routines-todo-link bean-routines-discard" disabled={saving} onClick={discard}>{selected ? "Discard" : "Cancel"}</button>
+                <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
+                  {saving ? "Saving…" : "Save sprout"}
+                </button>
+              </>
+            )}
+          </div>
+        ) : null}
         </>
         )}
       </div>

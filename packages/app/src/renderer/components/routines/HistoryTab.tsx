@@ -4,7 +4,7 @@ import type { RoutineStateView } from "@bean/host";
 // see whether it's healthy, and the Dashboard is where the whole kept history lives.
 const HISTORY_SHOWN = 3;
 
-function statusText(state: RoutineStateView | undefined): string {
+export function statusText(state: RoutineStateView | undefined): string {
   if (!state) return "not run yet";
   if (state.running) return "running…";
   if (state.missed) return "missed last run";

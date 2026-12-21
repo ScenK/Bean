@@ -1,10 +1,10 @@
 import { useMemo } from "preact/hooks";
 import type { AvailableModel, CliName, Proactivity, Project, Routine, RoutineChatopsSink, RoutineWatch, Skill, WatchWindow } from "@bean/core";
-import type { HomeDms } from "@bean/core/sprout-trigger";
+import { homeDmNames, type HomeDms } from "@bean/core/sprout-trigger";
 import type { DestinationView, RoutineStateView } from "@bean/host";
 import type { Capabilities } from "../../shared/capabilities.js";
 import { StepsEditor } from "./StepsEditor.js";
-import { isDmSink } from "./chat-sinks.js";
+import { chatTargets, isDmSink } from "./chat-sinks.js";
 import { DestinationPicker } from "./DestinationPicker.js";
 import { FINAL_STEP_HINT } from "./step-ids.js";
 import { everyMinutes, intervalText, WATCH_MINUTES, windowTooShortNote, type WatchStatus } from "./watch-status.js";
@@ -43,7 +43,6 @@ export interface RecipeTabProps {
   beanName: string;
   proactivity: Proactivity;
   homeDms: HomeDms | undefined;
-  dmCopies: string;
   canNotify: boolean;
   chatDestinations: DestinationView[];
   routines: Routine[];
@@ -58,7 +57,7 @@ export function RecipeTab(props: RecipeTabProps) {
   const {
     draft, setDraft, selected, creating, savedRoutine, selectedState, status, notifyOnly, checking, notice, canWrite, checkNow,
     caps, zone, customCron, setCustomCron, setTrigger, setWatch, setWatchKind, setWatchWindow, skills, projects, catalogReady,
-    clis, models, beanName, proactivity, homeDms, dmCopies, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations,
+    clis, models, beanName, proactivity, homeDms, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations,
   } = props;
   // --- cadence derivations --------------------------------------------------
   const sentence = toSentence(draft.cron ?? "");
@@ -85,6 +84,19 @@ export function RecipeTab(props: RecipeTabProps) {
     const [h, m] = v.split(":").map(Number) as [number, number];
     setCron(buildCron(day, h, m));
   };
+  const sinkTargets: string[] = [];
+  if (draft.sinks.note) sinkTargets.push("your Daily Dashboard");
+  const chatTargetList = chatTargets(draft.sinks.chatops);
+  const stepless = draft.steps.length === 0;
+  const dmCopies = draft.feedBrain ? homeDmNames(homeDms) : "";
+  // Inert on a notify-only watch (deliverDigest ignores it there), so the footer doesn't claim it.
+  const quiet = chatTargetList.length > 0 && draft.sinks.chatopsOnlyOnProblems === true && !(draft.watch && stepless);
+  // The chat brief sums up only ok runs with steps: never under only-on-problems, never stepless.
+  const brief = chatTargetList.length > 0 && !draft.sinks.chatopsVerbatim && !quiet && !stepless;
+  if (quiet) sinkTargets.push(`${chatTargetList.join(" and ")} only when a run needs you`);
+  else if (!brief) sinkTargets.push(...chatTargetList);
+  if (draft.sinks.notify && canNotify) sinkTargets.push("a desktop notification");
+  const briefTargets = brief ? [...chatTargetList] : [];
   // No chat sink left = the only-on-problems and verbatim rules have nothing to govern; drop them.
   const setChatops = (chatops: RoutineChatopsSink[]): void => {
     const { chatops: _c, chatopsOnlyOnProblems: _q, chatopsVerbatim: _v, ...rest } = draft.sinks;
@@ -435,6 +447,16 @@ export function RecipeTab(props: RecipeTabProps) {
               <span class="bean-routines-sink-hint">Off = post the full digest word for word</span>
             </label>
           ) : null}
+          <span class="bean-routines-digest-line">
+            <span class="bean-routines-bean-chip" />
+            {briefTargets.length > 0
+              ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
+              : sinkTargets.length > 0
+                ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
+                : draft.feedBrain
+                  ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
+                  : "No digest sink — results stay in Dashboard."}
+          </span>
         </div>
     </>
   );

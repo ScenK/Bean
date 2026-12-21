@@ -86,6 +86,16 @@ describe("RoutinesPanel queue and writes", () => {
     act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.querySelector(".bean-skills-row-name")!.textContent === name)!.click());
     await flush();
   };
+  // The queue and Settings live in their own tabs (the sprout page's tab bar).
+  const openTab = async (root: HTMLElement, label: string): Promise<void> => {
+    act(() => [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => t.textContent!.startsWith(label))!.click());
+    await flush();
+  };
+  const editDescription = async (root: HTMLElement, text: string): Promise<void> => {
+    const desc = root.querySelector<HTMLTextAreaElement>(".bean-routines-desc-text")!;
+    act(() => { desc.value = text; desc.dispatchEvent(new Event("input")); });
+    await flush();
+  };
 
   it("a failed queue read for another sprout never shows (or acts on) the last sprout's todos", async () => {
     const removed: string[] = [];
@@ -99,8 +109,10 @@ describe("RoutinesPanel queue and writes", () => {
     });
     const root = await mount(h(RoutinesPanel, null));
     await openRow(root, "alpha");
+    await openTab(root, "Queue");
     expect(root.textContent).toContain("alpha's job");
     await openRow(root, "beta");
+    await openTab(root, "Queue");
     expect(root.textContent).not.toContain("alpha's job");
     expect(root.querySelectorAll(".bean-routines-todo")).toHaveLength(0); // no row, so no Remove to submit alpha's id
     expect(root.textContent).toContain("database is locked");
@@ -113,8 +125,14 @@ describe("RoutinesPanel queue and writes", () => {
     const { RoutinesPanel: RemotePanel } = await import("../src/renderer/components/routines/RoutinesPanel.js");
     const root = await mount(h(RemotePanel, null));
     await openRow(root, "alpha");
-    for (const text of ["Save sprout", "Run now", "Delete sprout…", "Always runs", "⚡ Todo-driven"]) expect(button(root, text)?.disabled, text).toBe(true);
+    // Run now and the switch are in the header; Save sprout is in the save bar once there's an edit.
+    expect(button(root, "Save sprout")).toBeUndefined();
+    await editDescription(root, "an unsaved edit");
+    for (const text of ["Save sprout", "Run now"]) expect(button(root, text)?.disabled, text).toBe(true);
     expect(root.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
+    // Delete and Type are in the Settings tab.
+    await openTab(root, "Settings");
+    for (const text of ["Save sprout", "Delete sprout…", "Always runs", "⚡ Todo-driven"]) expect(button(root, text)?.disabled, text).toBe(true);
     expect(root.querySelector<HTMLButtonElement>(".bean-routines-row .bean-skills-pill")!.disabled).toBe(true);
   });
 });

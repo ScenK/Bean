@@ -3256,8 +3256,48 @@ div.bean-routines-step-row { cursor: default; }
   font-weight: 600;
   color: var(--bean-accent-text);
 }
-.bean-routines-footer { display: flex; align-items: center; gap: 12px; }
-.bean-routines-footer .bean-btn { flex: none; white-space: nowrap; }
+/* Sprout page shell (handoff ticket 1): header, status line, banner, tabs, save bar. */
+.bean-routines-head { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--bean-border); margin: 0 -22px; padding: 0 22px; }
+.bean-routines-head-line { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.bean-routines-head-line .bean-skills-header-main { flex: 1 1 260px; }
+.bean-routines-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.bean-routines-head-actions .bean-btn { flex: none; white-space: nowrap; height: 30px; padding: 0 14px; }
+.bean-routines-head-actions .bean-btn--ghost { border-color: var(--bean-control-border); }
+/* Pause ▾ is a ChipMenu whose trigger reads as the ghost button next to Run now. */
+.bean-chip-menu-trigger.bean-routines-pause-btn { font: 600 12px sans-serif; color: var(--bean-text); background: transparent; border-radius: 9px; }
+.bean-routines-pause-menu .bean-chip-menu-caption { font-weight: 400; }
+.bean-routines-pause-day { margin: 4px 10px 6px; }
+.bean-routines-status-line { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; font-size: 12px; color: var(--bean-text-dim); }
+.bean-routines-status-switch { display: inline-flex; align-items: center; gap: 6px; }
+.bean-routines-status-switch .bean-skills-toggle { width: 30px; height: 18px; }
+.bean-routines-status-switch .bean-skills-toggle-knob { width: 14px; height: 14px; }
+.bean-routines-status-switch .bean-skills-toggle--on .bean-skills-toggle-knob { transform: translateX(12px); }
+.bean-routines-status-label { color: var(--bean-text); font-weight: 600; }
+.bean-routines-status-running, .bean-routines-status-line .bean-routines-paused { color: var(--bean-accent-text); font-weight: 600; }
+.bean-routines-status-bad { color: var(--bean-error); font-weight: 600; }
+.bean-routines-head .bean-routines-step-missing { align-self: flex-start; margin-top: 4px; }
+.bean-routines-banner { margin-top: 4px; padding: 6px 10px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.bean-routines-banner.bean-status--error { background: color-mix(in oklch, var(--bean-error) 8%, transparent); }
+.bean-routines-banner--notice { padding: 0; color: var(--bean-text-dim); }
+.bean-routines-tabs { display: flex; gap: 22px; margin-top: 4px; overflow-x: auto; scrollbar-width: none; }
+.bean-routines-tab {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 0;
+  font: 600 13px sans-serif; color: var(--bean-text-dim); cursor: pointer;
+}
+.bean-routines-tab--on { color: var(--bean-text); border-bottom-color: var(--bean-accent-text); }
+.bean-routines-tab:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: -2px; }
+.bean-routines-tab .bean-notes-group-count { margin-left: 0; padding: 0 6px; border-radius: 999px; background: var(--bean-surface-2); color: var(--bean-text-dim); font-size: 11px; }
+.bean-routines-tabpanel { display: flex; flex-direction: column; gap: 16px; }
+.bean-routines-savebar {
+  position: sticky; bottom: -20px; z-index: 2; margin: auto -22px -20px;
+  display: flex; align-items: center; gap: 14px; padding: 10px 22px;
+  border-top: 1px solid var(--bean-border); background: var(--bean-surface-2);
+}
+.bean-routines-savebar .bean-btn { flex: none; white-space: nowrap; height: 30px; padding: 0 16px; }
+.bean-routines-savebar-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--bean-accent-text); flex: none; }
+.bean-routines-savebar-text { font-size: 12px; color: var(--bean-text); }
+.bean-routines-todo-link.bean-routines-discard { color: var(--bean-text-dim); }
 .bean-routines-digest-line {
   display: flex;
   align-items: center;
