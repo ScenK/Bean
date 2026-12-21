@@ -1098,7 +1098,7 @@ export function RoutinesPanel() {
         ) : shownTab === "queue" ? (
         <QueueTab
           draft={draft} selected={selected} caps={caps} todosSupported={todosSupported} todos={todos} todosError={todosError}
-          pendingCount={pendingCount} runningCount={runningCount} slotsText={slotsText} canWrite={canWrite} refreshTodos={refreshTodos} setError={setError}
+          pendingCount={pendingCount} runningCount={runningCount} slots={slots} watchStatus={status?.text} canWrite={canWrite} refreshTodos={refreshTodos} setError={setError}
           newTodo={newTodo} setNewTodo={setNewTodo} editingId={editingId} setEditingId={setEditingId} editText={editText} setEditText={setEditText}
           todoDragId={todoDragId} setTodoDragId={setTodoDragId} todoOverId={todoOverId} setTodoOverId={setTodoOverId}
         />

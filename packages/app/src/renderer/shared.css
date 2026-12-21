@@ -3292,6 +3292,47 @@ div.bean-routines-step-row { cursor: default; }
 .bean-routines-recipe-section .bean-routines-digest-line { color: var(--bean-text); }
 @media (max-width: 760px) { .bean-routines-report-cols { grid-template-columns: minmax(0, 1fr); } }
 
+/* Queue tab (handoff ticket 4, A2/D7): add row, then NEEDS YOU / RUNNING / UP NEXT and a folded Finished row. */
+.bean-routines-queue { display: flex; flex-direction: column; gap: 14px; }
+.bean-routines-queue .bean-routines-todo-add { margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; gap: 8px; }
+.bean-routines-queue .bean-routines-todo-add-input { flex: 1; min-width: 0; height: 34px; box-sizing: border-box; font-weight: 400; color: var(--bean-text); }
+.bean-routines-queue .bean-routines-todo-add-input::placeholder { color: var(--bean-text-dim); font-weight: 400; }
+.bean-routines-queue .bean-routines-todo-add .bean-btn { flex: none; height: 34px; padding: 0 14px; }
+.bean-routines-queue .bean-routines-queue-meta { margin-top: -8px; font-size: 12px; }
+.bean-routines-queue-empty { font-size: 12.5px; color: var(--bean-text-dim); }
+.bean-routines-queue-group { display: flex; flex-direction: column; gap: 4px; }
+.bean-routines-queue-group .bean-routines-section-note { font-size: 11.5px; }
+.bean-routines-queue-needs { color: var(--bean-error); }
+.bean-routines-queue .bean-routines-todo { border: 0; background: none; border-radius: 8px; padding: 7px 10px; }
+.bean-routines-queue .bean-routines-todo-text { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bean-routines-queue .bean-routines-todo--failed { align-items: flex-start; border: 1px solid var(--bean-border); border-radius: 12px; padding: 10px 12px; }
+.bean-routines-queue .bean-routines-todo--failed .bean-routines-todo-text { white-space: normal; }
+.bean-routines-queue .bean-routines-todo--running,
+.bean-routines-queue .bean-routines-todo--editing { background: var(--bean-surface-2); }
+.bean-routines-queue .bean-routines-todo--pending:hover, .bean-routines-queue .bean-routines-todo--pending:focus-within { background: var(--bean-surface-2); }
+.bean-routines-todo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bean-routines-todo-why { font-size: 11.5px; color: var(--bean-error); overflow-wrap: anywhere; }
+.bean-routines-todo-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--bean-text-dim); }
+.bean-routines-todo--failed .bean-routines-todo-dot { width: 8px; height: 8px; margin-top: 5px; background: var(--bean-error); }
+.bean-routines-todo--running .bean-routines-todo-dot, .bean-routines-todo--done .bean-routines-todo-dot { background: var(--bean-orb-check-ink); }
+.bean-routines-queue .bean-routines-todo--running .bean-routines-todo-chip { border: 0; background: none; padding: 0; font: 600 11.5px sans-serif; color: var(--bean-orb-check-ink); }
+.bean-routines-queue .bean-routines-todo-link { font-size: 12px; padding: 2px; }
+.bean-routines-todo-link.bean-routines-todo-quiet { color: var(--bean-text-dim); }
+/* Hover-revealed, but focusable: opacity, never display/visibility (convention-renderer-class-rename). */
+.bean-routines-todo--pending > .bean-routines-handle, .bean-routines-todo-actions { opacity: 0; display: inline-flex; gap: 8px; }
+.bean-routines-todo--pending:hover > .bean-routines-handle, .bean-routines-todo--pending:focus-within > .bean-routines-handle,
+.bean-routines-todo--pending:hover .bean-routines-todo-actions, .bean-routines-todo--pending:focus-within .bean-routines-todo-actions { opacity: 1; }
+.bean-routines-todo-edit {
+  flex: 1; min-width: 0; border: 0; border-bottom: 1px solid var(--bean-accent-text); background: transparent; outline: none;
+  padding: 2px 0; font: 12.5px sans-serif; color: var(--bean-text);
+}
+.bean-routines-todo-hint { flex: none; font-size: 11.5px; color: var(--bean-text-dim); }
+.bean-routines-queue-finished { border-top: 1px solid var(--bean-border); padding-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.bean-routines-queue-finished-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.bean-routines-queue-fold { background: none; border: 0; padding: 0; cursor: pointer; font: 600 12.5px sans-serif; color: var(--bean-text); }
+.bean-routines-queue-finished-row .bean-notes-group-count { margin-left: 0; padding: 0 7px; border-radius: 999px; background: var(--bean-surface-2); color: var(--bean-text-dim); font-size: 11px; }
+.bean-routines-queue-finished-row .bean-routines-section-note { font-size: 11.5px; }
+
 /* Sprout page shell (handoff ticket 1): header, status line, banner, tabs, save bar. */
 .bean-routines-head { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--bean-border); margin: 0 -22px; padding: 0 22px; }
 .bean-routines-head-line { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
