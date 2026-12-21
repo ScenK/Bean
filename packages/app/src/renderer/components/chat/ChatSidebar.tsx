@@ -113,19 +113,33 @@ type Refocus = { id: string; control: "star" | "rename" | "group" } | { section:
  * the header's number (Starred counts its groups' members too). */
 export interface SidebarSection { kind: "starred" | "group" | "date" | "earlier"; key: string; label: string; count: number; threads: SidebarRow[] }
 
+/** Hand-dragged order: keys not in `order` keep their given order, ahead of the placed ones. */
+const byOrder = <T,>(items: T[], key: (item: T) => string, order: string[]): T[] =>
+  [...items].sort((a, b) => order.indexOf(key(a)) - order.indexOf(key(b)));
+
+/** `order` after dropping `moved` beside `target` in the list shown as `ids`: that whole list is
+ * pinned as shown; keys of other lists stay.
+ * shortcut: keys of deleted chats and groups are never pruned, prune if the stored list gets slow. */
+export function reorder(order: string[], ids: string[], moved: string, target: string, after: boolean): string[] {
+  if (moved === target) return order;
+  const next = ids.filter((id) => id !== moved);
+  next.splice(next.indexOf(target) + (after ? 1 : 0), 0, moved);
+  return [...order.filter((id) => !next.includes(id)), ...next];
+}
+
 /** Starred desktop threads first — the ungrouped ones under "Starred", then its named groups in
- * alphabetical order (members newest first) — then the date sections over everything else. Synced
- * chats are never starred. */
-export function sidebarGroups(rows: SidebarRow[], now: Date): SidebarSection[] {
+ * alphabetical order (members newest first), both overridden by the hand-dragged orders — then the
+ * date sections over everything else. Synced chats are never starred. */
+export function sidebarGroups(rows: SidebarRow[], now: Date, chatOrder: string[] = [], groupOrder: string[] = []): SidebarSection[] {
   const isStarred = (r: SidebarRow): boolean => !r.synced && r.thread.starred;
   const loose: SidebarRow[] = [];
   const named = new Map<string, SidebarRow[]>();
-  for (const r of rows.filter(isStarred)) {
+  for (const r of byOrder(rows.filter(isStarred), (r) => r.key, chatOrder)) {
     const name = r.synced ? null : r.thread.groupName;
     if (name) named.set(name, [...(named.get(name) ?? []), r]);
     else loose.push(r);
   }
-  const groups = [...named].sort(([a], [b]) => a.localeCompare(b))
+  const groups = byOrder([...named].sort(([a], [b]) => a.localeCompare(b)), ([name]) => name, groupOrder)
     .map(([name, threads]): SidebarSection => ({ kind: "group", key: `group:${name}`, label: name, count: threads.length, threads }));
   const total = loose.length + groups.reduce((n, g) => n + g.count, 0);
   const dates = groupThreads(rows.filter((r) => !isStarred(r)), now).map((g): SidebarSection => (g.label === "Earlier"
@@ -165,6 +179,9 @@ export function groupColors(names: string[]): number[] {
 
 /** Folded starred groups, by name (absent = unfolded). */
 export const GROUP_FOLD_KEY = "bean.chat.foldedGroups";
+/** Hand-dragged order of starred chats (thread ids, all sections in one list) and of their groups (names). */
+export const CHAT_ORDER_KEY = "bean.chat.starredOrder";
+export const GROUP_ORDER_KEY = "bean.chat.groupOrder";
 /** Renderer copy of core's DESKTOP_CHAT_TITLE_MAX (node-free bundle rule) — keep in step. */
 export const GROUP_NAME_MAX = 80;
 /** Core's `desktopChatName` cleaning, so the renderer can patch rows with the stored group name. */
@@ -175,14 +192,30 @@ export function foldedAfterRename(folded: string[], from: string, to: string, na
   const rest = folded.filter((n) => n !== from);
   return names.includes(to) || !folded.includes(from) ? rest : [...rest, to];
 }
-function readFolded(): string[] {
+/** The group order after renaming `from` to `to`: `to` takes its place (a merge keeps the target's).
+ * `from` stays listed, so a failed rename keeps its place too. */
+export const orderAfterRename = (order: string[], from: string, to: string, names: string[]): string[] =>
+  names.includes(to) ? order : order.filter((n) => n !== to).flatMap((n) => (n === from ? [to, from] : [n]));
+function readList(key: string): string[] {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(GROUP_FOLD_KEY) ?? "[]");
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     return Array.isArray(v) ? v.filter((n): n is string => typeof n === "string") : [];
   } catch { return []; }
 }
+/** A string list kept in localStorage. Set by updaters, so a closure from an older render (the fold
+ * prune effect) can't undo a newer change (a rename's fold move). */
+function useStoredList(key: string): [string[], (update: (list: string[]) => string[]) => void] {
+  const [list, setList] = useState(() => readList(key));
+  return [list, (update) => setList((l) => {
+    const next = update(l);
+    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* forgotten next launch */ }
+    return next;
+  })];
+}
 /** A dragged starred row's id. Custom type only (no `text/plain`), so text fields ignore the drag. */
 export const CHAT_DRAG_TYPE = "application/x-bean-chat";
+/** A dragged group's name. */
+export const GROUP_DRAG_TYPE = "application/x-bean-chat-group";
 /** Drop-highlight silence timeout: Chromium re-fires dragover ~every 350ms over a target, so this
  * long without one means the drag's terminal events were lost (safety-drag-mode-needs-watchdog). */
 const DROP_WATCHDOG_MS = 800;
@@ -210,7 +243,9 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
   // Filtered here, not into `threads`: effects key on that prop's identity.
   const homeId = threads.find((t) => t.home)?.id;
   const rows = mergeRows(threads.filter((t) => !t.home), synced);
-  const all = sidebarGroups(rows, now);
+  const [chatOrder, setChatOrder] = useStoredList(CHAT_ORDER_KEY);
+  const [groupOrder, setGroupOrder] = useStoredList(GROUP_ORDER_KEY);
+  const all = sidebarGroups(rows, now, chatOrder, groupOrder);
   // Search filters every listed chat (pruned ones are already gone); groups, colours and folds stay
   // keyed on the full list, so a query never prunes a fold or recolours a group.
   const [query, setQuery] = useState("");
@@ -233,19 +268,13 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     else onOpen(target);
   };
   const homeHit = homeId === undefined ? undefined : hits.get(homeId);
-  const sections = q ? sidebarGroups(rows.filter((r) => rowMatches(r, q) || (!r.synced && hits.has(r.key))), now) : all;
+  const sections = q ? sidebarGroups(rows.filter((r) => rowMatches(r, q) || (!r.synced && hits.has(r.key))), now, chatOrder, groupOrder) : all;
   const groupNames = all.flatMap((s) => (s.kind === "group" ? [s.label] : []));
   const colors = groupColors(groupNames);
   // Earlier starts folded each time the sidebar mounts; the open chat stays visible inside it.
   const [earlierOpen, setEarlierOpen] = useState(false);
   // Starred groups' folds persist (localStorage); vanished names are pruned once the list has loaded.
-  const [folded, setFoldedState] = useState(readFolded);
-  // Updaters, so the prune effect (a closure from an older render) can't undo a rename's fold move.
-  const setFolded = (update: (f: string[]) => string[]): void => setFoldedState((f) => {
-    const next = update(f);
-    try { localStorage.setItem(GROUP_FOLD_KEY, JSON.stringify(next)); } catch { /* unfolded next launch */ }
-    return next;
-  });
+  const [folded, setFolded] = useStoredList(GROUP_FOLD_KEY);
   useEffect(() => {
     if (threads.length > 0 && folded.some((n) => !groupNames.includes(n))) setFolded((f) => f.filter((n) => groupNames.includes(n)));
   }, [threads]);
@@ -311,10 +340,19 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     // Moved up front: a prune between the list update and a later move would drop `from` first.
     // ponytail: a failed rename then loses the group's fold (it unfolds) — an error row says why.
     setFolded((f) => foldedAfterRename(f, from, to, groupNames));
+    setGroupOrder((o) => orderAfterRename(o, from, to, groupNames));
     return onRenameGroup(from, to);
   };
-  // Drag a starred row onto a group header (move) or the Starred header (ungroup). `over` is only a
-  // highlight: clearing it never commits a move, and nothing reads it to block clicks.
+  // A chat that changes section drops its hand-dragged place, so it lands on top of a pinned list.
+  const regroup = (ids: string[], name: string | null): Promise<string | undefined> => {
+    const done = onGroup(ids, name);
+    void done.then((err) => { if (err === undefined) setChatOrder((o) => o.filter((id) => !ids.includes(id))); });
+    return done;
+  };
+  // Drag a starred row onto a group header (move), the Starred header (ungroup) or beside a starred
+  // row (that place in its section); drag a group header to reorder the groups. `over` is only a
+  // highlight — a header's section key, or "before|after <row id or group key>" for a line: clearing
+  // it never commits a move, and nothing reads it to block clicks.
   const [over, setOver] = useState<string | undefined>(undefined);
   const overTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const clearOver = (): void => { clearTimeout(overTimer.current); setOver(undefined); };
@@ -329,28 +367,69 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
       clearTimeout(overTimer.current);
     };
   }, []);
-  const dropTarget = (g: SidebarSection) => (g.kind !== "starred" && g.kind !== "group" ? {} : {
+  const showOver = (e: DragEvent, key: string): void => {
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = "move";
+    setOver(key);
+    clearTimeout(overTimer.current);
+    overTimer.current = setTimeout(() => setOver(undefined), DROP_WATCHDOG_MS);
+  };
+  const onDragLeave = (e: DragEvent): void => {
+    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) clearOver();
+  };
+  const isPast = (e: DragEvent, el: Element): boolean => {
+    const r = el.getBoundingClientRect();
+    return e.clientY >= r.top + r.height / 2;
+  };
+  /** A section's header, or with `rowId` one of its rows, as a target for a dragged chat. */
+  const dropTarget = (g: SidebarSection, rowId?: string) => (g.kind !== "starred" && g.kind !== "group" ? {} : {
     onDragOver: (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes(CHAT_DRAG_TYPE)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      setOver(g.key);
-      clearTimeout(overTimer.current);
-      overTimer.current = setTimeout(() => setOver(undefined), DROP_WATCHDOG_MS);
+      showOver(e, rowId === undefined ? g.key : `${isPast(e, e.currentTarget as Element) ? "after" : "before"} ${rowId}`);
     },
-    onDragLeave: (e: DragEvent) => {
-      if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) clearOver();
-    },
+    onDragLeave,
     onDrop: (e: DragEvent) => {
       const id = e.dataTransfer?.getData(CHAT_DRAG_TYPE);
       if (!id) return;
       e.preventDefault();
       clearOver();
       const t = threads.find((x) => x.id === id);
+      if (!t?.starred) return;
       const name = g.kind === "group" ? g.label : null;
-      if (t?.starred && (t.groupName ?? null) !== name) void onGroup([id], name);
+      const moves = (t.groupName ?? null) !== name;
+      if (rowId === undefined) { if (moves) void regroup([id], name); return; }
+      const after = isPast(e, e.currentTarget as Element);
+      // The full section, not the searched or folded one on screen.
+      const ids = all.find((s) => s.key === g.key)?.threads.map((r) => r.key) ?? [];
+      const place = (): void => setChatOrder((o) => reorder(o, ids, id, rowId, after));
+      if (moves) void onGroup([id], name).then((err) => { if (err === undefined) place(); });
+      else place();
     },
   });
+  // A dragged group lands before the first group whose middle is below the pointer, else last. On the
+  // whole list, so the gaps between groups take the drop too.
+  const groupSpot = (e: DragEvent): { name: string; after: boolean } | undefined => {
+    const sets = [...(listRef.current?.querySelectorAll(".bean-chat-sidebar-set") ?? [])];
+    const i = sets.findIndex((el) => !isPast(e, el));
+    const name = groupNames[i === -1 ? groupNames.length - 1 : i];
+    return name === undefined ? undefined : { name, after: i === -1 };
+  };
+  const groupDrop = {
+    onDragOver: (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes(GROUP_DRAG_TYPE)) return;
+      const spot = groupSpot(e);
+      if (spot) showOver(e, `${spot.after ? "after" : "before"} group:${spot.name}`);
+    },
+    onDragLeave,
+    onDrop: (e: DragEvent) => {
+      const name = e.dataTransfer?.getData(GROUP_DRAG_TYPE);
+      if (!name) return;
+      e.preventDefault();
+      clearOver();
+      const spot = groupSpot(e);
+      if (spot && groupNames.includes(name)) setGroupOrder((o) => reorder(o, groupNames, name, spot.name, spot.after));
+    },
+  };
   // ⌘-click selection: a set of thread ids (never positions — a save ack reorders rows), only the
   // listed ones counted, so a deleted or pruned row drops out on its own. Any selection swaps New
   // chat for the group bar.
@@ -375,8 +454,12 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     if (focusNew.current) newRef.current?.focus();
     focusNew.current = false;
   }, [selecting]);
+  // The open chat's row already reads as selected, so a new selection starts with it (as in Finder);
+  // ⌘-click it to leave it out. Not when it isn't on screen (a search) or can't be grouped (Home, synced).
+  const openRow = sections.flatMap((s) => s.threads).find((r) => r.key === activeId && !r.synced)?.key;
   const toggleSelected = (id: string): void => setSelected((s) => {
-    const next = new Set(s);
+    const starting = ![...s].some((x) => threads.some((t) => t.id === x));
+    const next = new Set(starting && openRow !== undefined && openRow !== id ? [openRow] : s);
     if (!next.delete(id)) next.add(id);
     return next;
   });
@@ -386,7 +469,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     if (chosen.length > GROUP_SELECT_MAX) { setSelectError(`Group at most ${GROUP_SELECT_MAX} chats at a time.`); return; }
     setGrouping(true);
     setSelectError(undefined);
-    void onGroup(chosen, name).then((err) => {
+    void regroup(chosen, name).then((err) => {
       setGrouping(false);
       if (err !== undefined) { setSelectError(`Couldn't group those chats: ${err}`); return; }
       setSelected(new Set()); // not endSelect: focus goes to the new group's header, below
@@ -395,6 +478,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     });
   };
   const dropClass = (g: SidebarSection): string => (over === g.key ? " bean-chat-sidebar-group--drop" : "");
+  const dropLine = (key: string): string => (over === `before ${key}` ? " bean-chat-sidebar-drop--before" : over === `after ${key}` ? " bean-chat-sidebar-drop--after" : "");
   const marker = (key: string) => (working.has(key)
     ? <span class="bean-chat-sidebar-spinner" role="img" aria-label="Working" />
     : awaiting.has(key) ? <span class="bean-chat-sidebar-awaiting" role="img" aria-label="Awaiting your OK" title="Awaiting your OK" />
@@ -466,7 +550,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
           }}
         />
       </div>
-      <div class="bean-chat-sidebar-list" ref={listRef}>
+      <div class="bean-chat-sidebar-list" ref={listRef} {...groupDrop}>
         {threadsProblem?.kind === "error" ? <ReadFailed message={`Couldn't load saved chats: ${threadsProblem.message}`} retry={threadsProblem.retry} />
           : rows.length === 0 && threadsProblem ? <div class="bean-chat-sidebar-empty">{threadsProblem.kind === "loading" ? "Loading chats…" : threadsProblem.message}</div>
           : rows.length === 0 ? <div class="bean-chat-sidebar-empty">No saved chats yet.</div>
@@ -494,7 +578,13 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                 {...dropTarget(g)}
                 aria-expanded={!isFolded(g)}
                 disabled={!!q}
-                title={q ? "Clear the search to fold sections" : g.kind === "group" ? "Fold group (double-click or F2 to rename)" : undefined}
+                title={q ? "Clear the search to fold sections" : g.kind === "group" ? "Fold group (drag to reorder, double-click or F2 to rename)" : undefined}
+                draggable={g.kind === "group" && !q}
+                onDragStart={g.kind === "group" ? (e) => {
+                  if (!e.dataTransfer) return;
+                  e.dataTransfer.setData(GROUP_DRAG_TYPE, g.label);
+                  e.dataTransfer.effectAllowed = "move";
+                } : undefined}
                 onClick={() => toggleFold(g)}
                 onDblClick={g.kind === "group" ? () => startEdit(`header:${g.label}`, g.label) : undefined}
                 onKeyDown={g.kind === "group" ? (e) => {
@@ -543,7 +633,8 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                 <div
                   key={t.id}
                   data-row={t.id}
-                  class={`bean-chat-sidebar-row${active ? " bean-chat-sidebar-row--active" : ""}${live.has(t.id) ? " bean-chat-sidebar-row--live" : ""}${selected.has(t.id) ? " bean-chat-sidebar-row--selected" : ""}`}
+                  class={`bean-chat-sidebar-row${active ? " bean-chat-sidebar-row--active" : ""}${live.has(t.id) ? " bean-chat-sidebar-row--live" : ""}${selected.has(t.id) ? " bean-chat-sidebar-row--selected" : ""}${dropLine(t.id)}`}
+                  {...dropTarget(g, t.id)}
                   draggable={t.starred && draft === undefined}
                   onDragStart={t.starred && draft === undefined ? (e) => {
                     if (!e.dataTransfer) return;
@@ -564,7 +655,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                       onInput={(v) => setDrafts((d) => (editKey in d ? { ...d, [editKey]: v } : d))}
                       onSave={() => (editKey.startsWith("title:")
                         ? saveEdit(editKey, t.title, (v) => v.trim(), (v) => onRename(t.id, v), () => ({ id: t.id, control: "rename" }))
-                        : saveEdit(editKey, "", cleanGroupName, (v) => onGroup([t.id], v), () => ({ id: t.id, control: "group" })))}
+                        : saveEdit(editKey, "", cleanGroupName, (v) => regroup([t.id], v), () => ({ id: t.id, control: "group" })))}
                       onCancel={() => cancelEdit(editKey, { id: t.id, control: editKey.startsWith("title:") ? "rename" : "group" })}
                     />
                   ) : <button
@@ -627,7 +718,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                           const v = e.currentTarget.value;
                           e.currentTarget.value = t.groupName ?? "";
                           if (v === NEW_GROUP) startEdit(`group:${t.id}`, "");
-                          else void onGroup([t.id], v || null).then(() => setRefocus({ id: t.id, control: "group" }));
+                          else void regroup([t.id], v || null).then(() => setRefocus({ id: t.id, control: "group" }));
                         }}
                       >
                         <option value="">{t.groupName ? "Remove from group" : "No group"}</option>
@@ -660,7 +751,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
           </>;
           // A named group's colour fills its header and runs as a line beside its rows.
           return g.kind === "group"
-            ? <div key={g.key} class="bean-chat-sidebar-set" style={`--bean-group-color: var(--bean-group-${colors[groupNames.indexOf(g.label)] ?? 1})`}>{inner}</div>
+            ? <div key={g.key} class={`bean-chat-sidebar-set${dropLine(g.key)}`} style={`--bean-group-color: var(--bean-group-${colors[groupNames.indexOf(g.label)] ?? 1})`}>{inner}</div>
             : <Fragment key={g.key}>{inner}</Fragment>;
         })}
       </div>

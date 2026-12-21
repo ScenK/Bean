@@ -321,6 +321,70 @@ test("drag a starred row onto a group header (move) or Starred (ungroup); only s
   root.remove();
 });
 
+test("drag a starred row beside another (its place, in its group or another) and a group header beside a group; both orders persist", async () => {
+  localStorage.clear();
+  const row = (id: string, min: number, groupName: string | null = null) => ({ id, title: id, updatedAt: new Date(Date.now() - min * 60_000).toISOString(), agents: [] as string[], starred: true, groupName });
+  let threads = [row("a", 1), row("b", 2), row("c", 3), row("w1", 4, "Work"), row("w2", 5, "Work"), row("h", 6, "Home")];
+  let fail = false;
+  const none = new Set<string>();
+  const draw = (): void => {
+    render(h(ChatSidebar, { threads, synced: [], activeId: undefined, busy: false, working: none, unread: none, live: none, terminal: none, overlay: false, onNew: () => {}, onOpen: () => {}, onDelete: () => {}, onStar: async () => {}, onRename: async () => {}, onGroup, onRenameGroup: async () => {} }), root);
+  };
+  const onGroup = vi.fn(async (ids: string[], name: string | null) => {
+    if (fail) return "nope";
+    threads = threads.map((t) => (ids.includes(t.id) ? { ...t, groupName: name } : t));
+    draw();
+    return undefined;
+  });
+  document.body.appendChild(root);
+  await act(async () => { draw(); });
+  const store = new Map<string, string>();
+  const transfer = { get types() { return [...store.keys()]; }, setData: (k: string, v: string) => store.set(k, v), getData: (k: string) => store.get(k) ?? "", effectAllowed: "", dropEffect: "" };
+  const rowEl = (id: string) => root.querySelector<HTMLElement>(`[data-row="${id}"]`)!;
+  const header = (name: string) => root.querySelector<HTMLElement>(`[data-section="group:${name}"]`)!;
+  // Drags `from` onto `to`'s upper or lower half (jsdom has no layout: `box` gets a 0–10 rect).
+  const drag = async (from: Element, to: Element, after: boolean, box = to): Promise<string[]> => {
+    store.clear();
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue({ top: 0, height: 10 } as DOMRect);
+    const fire = (el: Element, type: string): void => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "dataTransfer", { value: transfer });
+      Object.defineProperty(e, "clientY", { value: after ? 9 : 1 });
+      el.dispatchEvent(e);
+    };
+    await act(async () => { fire(from, "dragstart"); fire(to, "dragover"); });
+    const line = [...root.querySelectorAll('[class*="bean-chat-sidebar-drop--"]')].map((el) => /drop--(\w+)/.exec(el.className)![1]!);
+    await act(async () => { fire(to, "drop"); });
+    expect(root.querySelector('[class*="bean-chat-sidebar-drop--"]')).toBeNull();
+    return line;
+  };
+  const shown = () => [...root.querySelectorAll<HTMLElement>("[data-section], [data-row]")].map((el) => el.dataset.section ?? el.dataset.row);
+  expect(shown()).toEqual(["starred", "a", "b", "c", "group:Home", "h", "group:Work", "w1", "w2"]);
+  // Within a section: no regroup, just the place.
+  expect(await drag(rowEl("a"), rowEl("c"), true)).toEqual(["after"]);
+  expect(onGroup).not.toHaveBeenCalled();
+  expect(shown().slice(0, 4)).toEqual(["starred", "b", "c", "a"]);
+  // Into a group at a place; a failed move changes nothing.
+  fail = true;
+  await drag(rowEl("a"), rowEl("w2"), false);
+  expect(shown().slice(0, 4)).toEqual(["starred", "b", "c", "a"]);
+  fail = false;
+  expect(await drag(rowEl("a"), rowEl("w2"), false)).toEqual(["before"]);
+  expect(onGroup).toHaveBeenLastCalledWith(["a"], "Work");
+  expect(shown()).toEqual(["starred", "b", "c", "group:Home", "h", "group:Work", "w1", "a", "w2"]);
+  // A group header drags the whole group; it isn't a chat, so no chat moves.
+  expect(await drag(header("Work"), header("Home"), false, header("Home").parentElement!)).toEqual(["before"]);
+  expect(onGroup).toHaveBeenCalledTimes(2);
+  expect(shown()).toEqual(["starred", "b", "c", "group:Work", "w1", "a", "w2", "group:Home", "h"]);
+  // A new reply doesn't lift a pinned chat, and both orders outlive the sidebar.
+  threads = threads.map((t) => (t.id === "w2" ? { ...t, updatedAt: new Date().toISOString() } : t));
+  await act(async () => { render(null, root); });
+  await act(async () => { draw(); });
+  expect(shown()).toEqual(["starred", "b", "c", "group:Work", "w1", "a", "w2", "group:Home", "h"]);
+  localStorage.clear();
+  root.remove();
+});
+
 test("⌘-click groups several chats by id: survives reorders and folds, drops vanished rows, keyboard Escape, 100 cap, failure keeps the selection", async () => {
   localStorage.clear();
   const row = (id: string, starred: boolean, groupName: string | null = null, d = 0) => ({ id, title: id, updatedAt: new Date(Date.now() - d * 1000).toISOString(), agents: [] as string[], starred, groupName });
@@ -413,7 +477,12 @@ test("⌘-click groups several chats by id: survives reorders and folds, drops v
   expect(q(".bean-chat-sidebar-bar")).toBeNull();
   expect(document.activeElement).toBe(q(".bean-chat-sidebar-new"));
   await act(async () => { pick(open("w")); });
+  // The open chat ("a") joins a selection started elsewhere; ⌘-click takes it out.
+  expect(count()).toBe("2 selected");
+  expect(picked("a") && picked("w")).toBe(true);
+  await act(async () => { pick(open("a")); });
   expect(count()).toBe("1 selected");
+  expect(picked("a")).toBe(false);
   expect(nameInput().value).toBe("");
   // A plain click drops the selection and opens the chat as usual.
   await act(async () => { open("w").click(); });
