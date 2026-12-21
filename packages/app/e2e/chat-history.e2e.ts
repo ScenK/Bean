@@ -572,6 +572,19 @@ test("chat history: drag a starred chat between groups", async () => {
     await expect(chat.locator('[data-section="starred"] + [data-row]')).toHaveAttribute("data-row", a);
     expect(groups()).toEqual({ [a]: null, [b]: "Work", [c]: null });
     await expect(chat.locator(".bean-chat-sidebar-group--drop")).toHaveCount(0);
+    // Beside a row: that place in its section, against the time order. Then group headers reorder.
+    const order = () => chat.locator("[data-section^='group:'], [data-row]").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.section ?? (el as HTMLElement).dataset.row));
+    const edge = async (id: string, end: "top" | "bottom") => ({ x: 40, y: end === "top" ? 3 : (await row(id).boundingBox())!.height - 3 });
+    await row(a).dragTo(row(b), { targetPosition: await edge(b, "bottom") });
+    await expect.poll(order).toEqual(["group:Work", b, a, c]);
+    await row(a).dragTo(row(b), { targetPosition: await edge(b, "top") });
+    await expect.poll(order).toEqual(["group:Work", a, b, c]);
+    await row(b).locator(".bean-chat-sidebar-row-group").selectOption({ label: "New group…" });
+    await chat.getByLabel('New group for "beta"').fill("Zoo");
+    await chat.keyboard.press("Enter");
+    await expect.poll(order).toEqual(["group:Work", a, "group:Zoo", b, c]);
+    await chat.locator('[data-section="group:Zoo"]').dragTo(work, { targetPosition: { x: 40, y: 3 } });
+    await expect.poll(order).toEqual(["group:Zoo", b, "group:Work", a, c]);
     // Rows still open after the drags.
     await row(a).locator(".bean-chat-sidebar-open").click();
     await expect(chat.locator(".bean-chat-sidebar-row--active")).toHaveAttribute("data-row", a);
@@ -609,7 +622,10 @@ test("chat history: multi-select chats into a group", async () => {
     await expect(chat.locator(".bean-chat-sidebar-bar")).toHaveCount(0);
     await expect(chat.locator(".bean-chat-sidebar-new")).toHaveCount(1);
     expect(state()).toEqual({ [a]: [true, "Work"], [b]: [true, null], [c]: [false, null] });
-    await open(b).click({ modifiers: ["Meta"] });
+    // The open chat counts as picked: opening beta, then ⌘-Enter on gamma, selects both.
+    await open(b).click();
+    await expect(chat.locator(".bean-chat-sidebar-row--active")).toHaveAttribute("data-row", b);
+    await expect(chat.locator(".bean-input--composer")).toBeFocused(); // the opened chat takes focus once it mounts
     await open(c).focus();
     await chat.keyboard.press("Meta+Enter");
     await expect(chat.locator(".bean-chat-sidebar-bar-count")).toHaveText("2 selected");

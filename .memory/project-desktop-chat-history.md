@@ -42,7 +42,7 @@ no groups table, a group exists while a row names it. The save upsert never list
 no holder check (like ★/rename).
 **Sidebar groups (#764).** `sidebarGroups` returns typed sections (`kind` starred/group/date/earlier,
 `key` kind-prefixed — `group:<name>`, `date:<label>` — so a group named "Earlier"/"Today"/"Starred" is
-just a group; never special-case by label). Starred = ungrouped starred rows, then groups A→Z (header
+just a group; never special-case by label). Starred = ungrouped starred rows, then groups A→Z until hand-ordered (header
 count = all starred). A starred row's Group control is a transparent native `<select>` over a ⋯ glyph
 (keyboard/VoiceOver for free; the `"\n"` value = New group…, can't be a cleaned name). Group fold state
 is `localStorage` `bean.chat.foldedGroups` (names); a rename moves the entry **before** the IPC call
@@ -61,17 +61,29 @@ draws the wrapper's left border as the line; the wrapper is unpositioned on purp
 when it equals the group above — nothing stored, so a rename can change a colour.
 
 **Drag between groups (#766).** Starred rows are `draggable` (not mid-edit) with only
-`application/x-bean-chat` set — no `text/plain`, so the composer's default drop pastes nothing. Only the
-Starred header (ungroup) and group headers (move) accept it, via the existing `chatThreadGroup`. The
-header highlight is the only drag state and never commits anything; it clears on drop, dragleave, the
+`application/x-bean-chat` set — no `text/plain`, so the composer's default drop pastes nothing. The
+Starred header (ungroup), group headers (move) and starred rows (that place in the row's section) accept
+it, via the existing `chatThreadGroup`. The highlight (header outline or insertion line) is the only drag state and never commits anything; it clears on drop, dragleave, the
 row's dragend, document-level capture `dragend`/`drop` (a save ack can remount the source row and lose
 its dragend), and an 800ms no-dragover watchdog ([[safety-drag-mode-needs-watchdog]]).
+
+**Hand-dragged order.** Starred only, renderer only, per machine: `localStorage` `bean.chat.starredOrder`,
+one flat list of `placeKey`s — `<thread id> <group>` for a chat in its section, ` <group>` for the group
+itself (group headers drag with `application/x-bean-chat-group`). The section is in the key on purpose: a
+chat that moves by any path (menu, unstar, merge, another shell) just stops matching, with nothing to
+clean up. A drop pins the whole list it lands in (`reorder`); lists never dragged stay newest first / A→Z,
+and keys not in the order sort **above** the pinned ones, so a newcomer shows on top. Stale keys are kept:
+the list also changes with the selected core, so pruning against it would lose the other core's order.
+Known limits: group names (order and folds) aren't scoped per core, so two cores with a same-named group
+share them; a drop into another group whose reply lands after the sidebar was closed keeps the move, not
+the place.
 
 **Multi-select into a group (#767).** The head's Select toggles select mode: each desktop row becomes one
 native `<label>` (checkbox + title, no row controls, not draggable, no F2), synced rows unchanged, and a
 form bar (count, name input with a `<datalist>` of groups, Group, Cancel) replaces New chat. The
 selection is a `Set` of thread ids; only ids still in `threads` count, so deleted/pruned rows drop out
-on their own. Group sends one `chatThreadGroup(ids, name)` (stars too); over `GROUP_SELECT_MAX` (100,
+on their own. A selection started by ⌘-clicking another row includes the open chat (its row already looks
+selected); ⌘-click it to drop it. Group sends one `chatThreadGroup(ids, name)` (stars too); over `GROUP_SELECT_MAX` (100,
 the host's cap) is refused in the bar. `onGroup` settles with the error message (else undefined), so a
 failure keeps the mode, selection and name. Escape: the name input's moves focus to Cancel, then the
 nav's leaves the mode — both default-prevented so the overlay stays.

@@ -416,6 +416,19 @@ button, input, textarea, select, a {
   box-shadow: inset 0 0 0 1.5px var(--bean-accent-text);
   --bean-text-dim: color-mix(in oklch, var(--bean-text) 80%, var(--bean-surface));
 }
+/* Where a dragged chat or group lands: a line on the near edge of the row or group it goes beside.
+   After the active and selected rows' own shadows, so it shows on them too. */
+.bean-chat-sidebar .bean-chat-sidebar-list .bean-chat-sidebar-drop--before { box-shadow: 0 -2px 0 var(--bean-accent-text); }
+.bean-chat-sidebar .bean-chat-sidebar-list .bean-chat-sidebar-drop--after { box-shadow: 0 2px 0 var(--bean-accent-text); }
+/* The gaps around a starred row (the list's 3px, the active card's 5px margin) belong to that row, so
+   a chat dropped between two rows isn't lost. */
+.bean-chat-sidebar-row[draggable="true"] { position: relative; }
+.bean-chat-sidebar-list > .bean-chat-sidebar-row[draggable="true"]::after,
+.bean-chat-sidebar-row--active[draggable="true"]::before,
+.bean-chat-sidebar-row--active[draggable="true"]::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 3px; }
+.bean-chat-sidebar-row--active[draggable="true"]::before { top: auto; bottom: 100%; height: 6px; }
+.bean-chat-sidebar-list .bean-chat-sidebar-row--active[draggable="true"]::after { height: 6px; }
+.bean-chat-sidebar-list > .bean-chat-sidebar-row--active[draggable="true"]::after { height: 9px; }
 .bean-chat-sidebar-open {
   flex: 1;
   min-width: 0;
