@@ -120,6 +120,13 @@ describe("gated runs", () => {
     expect(passed.record.status).toBe("ok");
   });
 
+  it("hands the goto target a long FAIL report whole, its leading findings included", async () => {
+    const report = `P1: the footer is gone\n${"detail\n".repeat(2_000)}VERDICT: FAIL`;
+    const f = fakeDelegate({ lint: [report] });
+    await runRoutine(routine([step("lint", { gate: { onFail: { goto: "fix" } } }), step("fix")]), deps(f.delegate));
+    expect(f.calls[1]!.instruction).toContain("P1: the footer is gone");
+  });
+
   const loop = (maxRounds?: number): RoutineStep[] => [
     step("impl"),
     step("review", { gate: { onFail: { goto: "impl", ...(maxRounds ? { maxRounds } : {}) } } }),

@@ -2085,6 +2085,15 @@ describe("plan evaluator and note summary turns (#1454)", async () => {
     expect(await evaluatePlanStep({ deps: capture([{ name: "plan_done", args: {} }]).deps, grant: g, output: "x" })).toEqual({ decision: "done" });
   });
 
+  it("hands the evaluator a long report whole, a leading verdict included", async () => {
+    const { deps, seen } = capture([{ name: "plan_next", args: { transition: "review:pass" } }]);
+    const output = `### Verdict: PASS\n${"per-ticket detail\n".repeat(1_000)}`;
+    await evaluatePlanStep({ deps, grant: g, output });
+    const data = String(seen[0]!.messages.find((m) => String(m.content).includes("output —"))!.content);
+    expect(data).toContain("### Verdict: PASS");
+    expect(data).not.toContain("earlier characters cut");
+  });
+
   it("keeps a byte-stable prefix across a plan's evaluator turns", async () => {
     const a = capture([]), b = capture([]);
     await evaluatePlanStep({ deps: a.deps, grant: g, output: "first output" });

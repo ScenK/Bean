@@ -1541,9 +1541,11 @@ export const PLAN_EVALUATOR_TOOLS: ToolSpec[] = [
 ];
 
 export const PLAN_NOTE_MAX = 600;
-export const PLAN_OUTPUT_MAX = 12_000;
+/** A guard against a pasted log, not a budget: a review report is whole well below it, since its
+ * verdict may lead rather than trail (a 12k cap once cut a leading PASS and paused the plan). */
+export const PLAN_OUTPUT_MAX = 200_000;
 
-/** The tail of a long output, marked — the end of an agent's turn carries its conclusion. */
+/** The tail of an over-cap output, marked. */
 const tailOf = (text: string, max: number): string =>
   text.length <= max ? text : `[… ${text.length - max} earlier characters cut]\n${text.slice(-max)}`;
 
