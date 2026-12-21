@@ -39,6 +39,10 @@ export function StepsEditor(props: {
   /** A question under step i (the brief's missing fields). */
   note?: (index: number) => string | undefined;
   addHint?: string;
+  /** One panel open at a time with the Recipe tab's When / Report: true closes any open step… */
+  collapsed?: boolean;
+  /** …and a step opening tells the tab to close its own panel. */
+  onOpen?: () => void;
 }) {
   const beanName = usePersonaName();
   // Steps run on the core's machine: on a remote core, name it instead of "this Mac".
@@ -54,7 +58,9 @@ export function StepsEditor(props: {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
   // Rule 2: one step is open at a time — expanded read-only, or editing (an editing step counts as open).
-  const [openState, setOpen] = useState<{ i: number; edit: boolean } | null>(null);
+  const [openState, setOpenState] = useState<{ i: number; edit: boolean } | null>(null);
+  const setOpen = (next: { i: number; edit: boolean } | null): void => { setOpenState(next); if (next) props.onOpen?.(); };
+  useEffect(() => { if (props.collapsed) setOpenState(null); }, [props.collapsed]);
   // A redraft (builder) or a shorter list can leave the index past the end: then nothing is open.
   const open = openState && openState.i < steps.length ? openState : null;
   // Outline (default) or Full, one global view pref ("true" = Full) — the ListFold pattern.

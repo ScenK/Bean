@@ -1,43 +1,37 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, TodoItem, WatchWindow } from "@bean/core";
-import { parseCron } from "@bean/core/cron";
 import { watchWindowText } from "@bean/core/watch-window";
 import { isFolderProblem } from "@bean/core/usage-sections";
-import { homeDmNames, sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
+import { sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
 import { PanelEmptyState } from "../../shared/PanelEmptyState.js";
+import { ChipMenu } from "../../shared/ChipMenu.js";
 import { ListFoldToggle, useListFold } from "../../shared/ListFold.js";
 import { useCliAvailability } from "../../shared/cli-availability.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useCoreRead, useOnAttached } from "../../shared/core-read.js";
 import { useCoreStatus } from "../../shared/core-status.js";
-import { stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
+import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { usePersonaName } from "../../shared/persona-name.js";
 import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/host";
-import { StepsEditor } from "./StepsEditor.js";
-import { canDesktopNotify, chatTargets, cleanChatSinks, isDmSink } from "./chat-sinks.js";
-import { DestinationPicker } from "./DestinationPicker.js";
-import { FINAL_STEP_HINT, stepProblemsText } from "./step-ids.js";
+import { canDesktopNotify, cleanChatSinks } from "./chat-sinks.js";
+import { stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
-import { ARCHIVED, NEEDS_FIXING, derivedSectionLabel, folderName, isListedUnder, sproutSections, toggleListedUnder, uncheckedSections, type SproutRow } from "./sprout-sections.js";
-import { everyMinutes, failureCount, intervalText, needsReview, WATCH_MINUTES, watchRowSub, watchStatusLine, windowTooShortNote } from "./watch-status.js";
+import { ARCHIVED, NEEDS_FIXING, folderName, sproutSections, uncheckedSections, type SproutRow } from "./sprout-sections.js";
+import { failureCount, needsReview, watchRowSub, watchStatusLine } from "./watch-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
-import { nextRunView, pauseDayRange, pausedText, scheduleZone, UNKNOWN_TZ } from "./core-zone.js";
-
-const DOW_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const pad2 = (n: number): string => String(n).padStart(2, "0");
-
-
-// The Ends picker's value: a bare date as is, a date-time (a done ending) as its local day.
-const untilDateValue = (until: string | undefined): string => {
-  if (!until) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(until)) return until;
-  const d = new Date(until);
-  return Number.isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-};
+import { pauseDayRange, pausedText, scheduleZone } from "./core-zone.js";
+import { humanCadence } from "./cadence.js";
+import { NO_NOTIFY, RecipeTab } from "./RecipeTab.js";
+import { QueueTab } from "./QueueTab.js";
+import { HistoryTab, statusText } from "./HistoryTab.js";
+import { SettingsTab } from "./SettingsTab.js";
 
 // Which sprouts have ended, and which of those are archived — a change means the definitions moved.
 const endedKeyOf = (st: Record<string, RoutineStateView>): string =>
   Object.keys(st).filter((n) => st[n]?.ended).sort().map((n) => `${n}:${st[n]!.ended!.archived}`).join("\n");
+
+type SproutTab = "recipe" | "queue" | "history" | "settings";
+const TAB_LABEL: Record<SproutTab, string> = { recipe: "Recipe", queue: "Queue", history: "History", settings: "Settings" };
 
 const emptyRoutine = (): Routine => ({
   name: "",
@@ -47,78 +41,9 @@ const emptyRoutine = (): Routine => ({
   sinks: {},
 });
 
-// --- cadence sentence model -------------------------------------------------
-// The cadence reads as "Run every <day> at <time> in local time". Those two chips
-// are dropdowns backed by a 5-field cron; anything richer than a single time on a
-// known day-set (ranges, day-of-month, months, stepped minutes) falls back to a
-// raw cron field — see toSentence()/cadenceCustom.
-
-type DaySel = "everyday" | "weekday" | "weekend" | "0" | "1" | "2" | "3" | "4" | "5" | "6";
-
-const DAY_OPTIONS: { value: DaySel; label: string }[] = [
-  { value: "everyday", label: "day" },
-  { value: "weekday", label: "weekday" },
-  { value: "weekend", label: "weekend" },
-  { value: "1", label: "Monday" },
-  { value: "2", label: "Tuesday" },
-  { value: "3", label: "Wednesday" },
-  { value: "4", label: "Thursday" },
-  { value: "5", label: "Friday" },
-  { value: "6", label: "Saturday" },
-  { value: "0", label: "Sunday" },
-];
-
-const timeLabel = (h: number, m: number): string =>
-  `${((h + 11) % 12) + 1}:${pad2(m)} ${h < 12 ? "AM" : "PM"}`;
-
-const TIME_OPTIONS: { value: string; label: string }[] = [];
-for (let h = 0; h < 24; h++) {
-  for (const m of [0, 30]) TIME_OPTIONS.push({ value: `${h}:${m}`, label: timeLabel(h, m) });
-}
-
-const dowField = (day: DaySel): string =>
-  day === "everyday" ? "*" : day === "weekday" ? "1-5" : day === "weekend" ? "0,6" : day;
-
-const buildCron = (day: DaySel, hour: number, minute: number): string =>
-  `${minute} ${hour} * * ${dowField(day)}`;
-
-interface Sentence { day: DaySel; hour: number; minute: number }
-
-// Map a cron string to the (day, time) sentence model, or null when it's richer than
-// the two chips can express — the caller then shows the raw cron field instead.
-function toSentence(cron: string): Sentence | null {
-  let spec;
-  try { spec = parseCron(cron); } catch { return null; }
-  if (spec.dayRestricted || spec.months.size !== 12) return null;
-  if (spec.hours.size !== 1 || spec.minutes.size !== 1) return null;
-  const hour = [...spec.hours][0]!;
-  const minute = [...spec.minutes][0]!;
-  if (!spec.weekdayRestricted) return { day: "everyday", hour, minute };
-  const wd = [...spec.weekdays].sort((a, b) => a - b);
-  const key = wd.join(",");
-  const day: DaySel | null =
-    key === "1,2,3,4,5" ? "weekday" : key === "0,6" ? "weekend"
-      : wd.length === 1 ? (String(wd[0]) as DaySel) : null;
-  return day ? { day, hour, minute } : null;
-}
-
-// Short cadence caption for the list rows, e.g. "Weekdays 6:30" — raw cron otherwise.
-function humanCadence(cron: string): string {
-  const s = toSentence(cron);
-  if (!s) return cron;
-  const dw = s.day === "everyday" ? "Daily" : s.day === "weekday" ? "Weekdays"
-    : s.day === "weekend" ? "Weekends" : DOW_SHORT[Number(s.day)]!;
-  return `${dw} ${s.hour}:${pad2(s.minute)}`;
-}
-
-// This panel is for editing a routine, not reading its output — the last few runs are enough to
-// see whether it's healthy, and the Dashboard is where the whole kept history lives.
-const HISTORY_SHOWN = 3;
 
 export const BUILD_INTERRUPTED = "Build interrupted (core restarted)";
 
-const NO_NOTIFY = (host: string | undefined): string =>
-  `${host ?? "this core"} can't raise a desktop notification — uncheck it`;
 
 type DotKind = "running" | "failed" | "enabled" | "paused" | "demand" | "off" | "review";
 
@@ -143,13 +68,6 @@ const pauseRefusalText = (r: Extract<SproutPauseResult, { status: "refused" }>):
   r.detail ?? (r.reason === "standby" ? "another Bean process runs sprouts for this data directory"
     : r.reason === "unpaused" ? "it isn't paused" : `refused (${r.reason})`);
 
-function statusText(state: RoutineStateView | undefined): string {
-  if (!state) return "not run yet";
-  if (state.running) return "running…";
-  if (state.missed) return "missed last run";
-  const last = state.history[0];
-  return last ? `last: ${last.status} · ${new Date(last.finishedAt).toLocaleString()}` : "not run yet";
-}
 
 // A textarea that grows to fit its content (no manual resize handle) — so the description
 // reads as flowing text in view mode and wraps/grows as you type in edit mode.
@@ -288,8 +206,8 @@ export function RoutinesPanel() {
     return to;
   };
   const [todosError, setTodosError] = useState("");
-  // Pause… → Pick a day… (#1566): which control's date picker is open, "row:<name>" or "head:<name>".
-  const [pickDayAt, setPickDayAt] = useState<string | undefined>(undefined);
+  // The editor's tab (Recipe · Queue · History · Settings); back to Recipe on every other sprout.
+  const [tab, setTab] = useState<SproutTab>("recipe");
 
   const endedKey = useRef("");
   /** Resolves with the builds it read; undefined when the read failed. */
@@ -420,6 +338,14 @@ export function RoutinesPanel() {
     setNotice("");
     setCustomCron(false);
   }, [selected, savedJson]);
+  // Pick projects… and Restore come from the rail to edit Listed under / Ends, which live in Settings.
+  useEffect(() => { setTab(selected && (pickFor === selected || restoreFor === selected) ? "settings" : "recipe"); }, [selected, creating]);
+  // "Saved ✓" stays ~2 s, then the clean save bar goes away.
+  useEffect(() => {
+    if (savedName === undefined) return;
+    const t = setTimeout(() => setSavedName(undefined), 2000);
+    return () => clearTimeout(t);
+  }, [savedName]);
   // After the reset just above, so the restored draft wins. Saving it re-enables through the host's
   // restore path (a watch re-seeds from now, a schedule restarts from now).
   useEffect(() => {
@@ -482,8 +408,8 @@ export function RoutinesPanel() {
     setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined);
   };
   // Listed under lives in the editor, so a needs-review sprout skips its review card here.
-  const pickProjects = (name: string): void => { select(name); setEditorFor(name); setPickFor(name); };
-  const restore = (name: string): void => { select(name); setEditorFor(name); setRestoreFor(name); };
+  const pickProjects = (name: string): void => { select(name); setEditorFor(name); setPickFor(name); setTab("settings"); };
+  const restore = (name: string): void => { select(name); setEditorFor(name); setRestoreFor(name); setTab("settings"); };
   // Re-read the registry right before appending, so a project added elsewhere since this window
   // loaded isn't overwritten.
   const registerFolder = async (folder: string): Promise<void> => {
@@ -582,7 +508,6 @@ export function RoutinesPanel() {
 
   // A dated pause / skip / resume (#1566): a refusal shows like the toggle's error.
   const pause = async (name: string, req: SproutPauseRequest): Promise<void> => {
-    setPickDayAt(undefined);
     let failed: string | undefined;
     try {
       const r = await window.bean.routinesPause(name, req);
@@ -598,59 +523,49 @@ export function RoutinesPanel() {
   // Only a scheduled sprout that's on has runs to pause; watch, on-demand and ended ones don't.
   const canPause = (r: Routine): boolean =>
     r.enabled && Boolean(r.cron) && !r.watch && !r.schedulePending && !states[r.name]?.ended && can("routinesPause");
-  const pauseMenu = (r: Routine, at: "row" | "head") => {
-    const key = `${at}:${r.name}`;
+  // The header's Pause ▾ / Resume ▾ menu (A3): the same pause() calls as the row's select; while a pause
+  // is in force it leads with Resume now. Only when the sprout can pause or a pause is in force.
+  const headPauseMenu = (r: Routine) => {
+    const paused = r.enabled ? states[r.name]?.pausedUntil : undefined;
+    const pausable = canPause(r);
+    if (!pausable && !(paused && can("routinesPause"))) return null;
     const range = pauseDayRange(new Date(), zone.timeZone);
     return (
-      <span class="bean-routines-pause" onClick={(e) => e.stopPropagation()}>
-        <select
-          class="bean-routines-chip-select"
-          aria-label={`Pause ${r.name}`}
-          value=""
-          disabled={!canWrite("routinesPause")}
-          onChange={(e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            (e.target as HTMLSelectElement).value = "";
-            if (v === "skip") void pause(r.name, { skipNext: true });
-            else if (v === "tomorrow") void pause(r.name, { resumeOn: range.min });
-            else if (v === "pick") setPickDayAt(key);
-          }}
-        >
-          <option value="" disabled>Pause…</option>
-          <option value="skip">Skip next run</option>
-          <option value="tomorrow">Until tomorrow</option>
-          <option value="pick">Pick a day…</option>
-        </select>
-        {pickDayAt === key ? (
-          <input
-            type="date"
-            class="bean-routines-chip-select"
-            aria-label={`Resume ${r.name} on`}
-            min={range.min}
-            max={range.max}
-            onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) void pause(r.name, { resumeOn: v }); }}
-          />
-        ) : null}
-      </span>
+      <ChipMenu chipLabel={paused ? "Resume" : "Pause"} chipClass="bean-btn bean-btn--ghost bean-routines-pause-btn" disabled={!canWrite("routinesPause")} menuWidth={260}>
+        {(close) => (
+          <div class="bean-chip-menu-list bean-routines-pause-menu" aria-label={`${paused ? "Resume" : "Pause"} ${r.name}`}>
+            {paused ? (
+              <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { resume: true }); }}>Resume now</button>
+            ) : null}
+            {pausable ? (
+              <>
+                <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { skipNext: true }); }}>Skip next run</button>
+                <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void pause(r.name, { resumeOn: range.min }); }}>Until tomorrow</button>
+                <button type="button" class="bean-chip-menu-row" onClick={() => {
+                  const day = document.querySelector<HTMLInputElement>(".bean-routines-pause-day");
+                  day?.focus();
+                  try { day?.showPicker(); } catch { /* not every engine lets a click open it */ }
+                }}>
+                  Until a day…
+                  <span class="bean-chip-menu-caption">Pick when it starts again</span>
+                </button>
+                <input
+                  type="date"
+                  class="bean-input bean-input--boxed bean-routines-pause-day"
+                  aria-label={`Resume ${r.name} on`}
+                  min={range.min}
+                  max={range.max}
+                  onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) { close(); void pause(r.name, { resumeOn: v }); } }}
+                />
+              </>
+            ) : null}
+          </div>
+        )}
+      </ChipMenu>
     );
   };
-  // "Paused until Mon, Dec 22 · Resume now" — the host only reports a pause still in force.
-  const pausedLine = (r: Routine) => {
-    const until = r.enabled ? states[r.name]?.pausedUntil : undefined;
-    if (!until) return null;
-    return (
-      <div class="bean-routines-row-sub bean-routines-paused">
-        {pausedText(until, new Date(), zone)}
-        {can("routinesPause") ? (
-          <>
-            {" · "}
-            <button type="button" class="bean-routines-todo-link" disabled={!canWrite("routinesPause")}
-              onClick={(e) => { e.stopPropagation(); void pause(r.name, { resume: true }); }}>Resume now</button>
-          </>
-        ) : null}
-      </div>
-    );
-  };
+  // A pause still in force (the host reports only those): the rail's meta line says so.
+  const rowPausedUntil = (r: Routine): string | undefined => (r.enabled ? states[r.name]?.pausedUntil : undefined);
 
   // The detail header's toggle mirrors the list-row pill, but for an existing routine it must
   // persist right away too — otherwise the next poll's refresh() overwrites the local draft
@@ -753,50 +668,7 @@ export function RoutinesPanel() {
     await refresh();
   };
 
-  // --- cadence derivations --------------------------------------------------
-  const sentence = toSentence(draft.cron ?? "");
-  const cadenceCustom = customCron || sentence === null;
-  const day: DaySel = sentence?.day ?? "everyday";
-  const timeValue = sentence ? `${sentence.hour}:${sentence.minute}` : "8:0";
-  const timeOptions = useMemo(() => {
-    if (TIME_OPTIONS.some((o) => o.value === timeValue)) return TIME_OPTIONS;
-    const [h, m] = timeValue.split(":").map(Number) as [number, number];
-    return [{ value: timeValue, label: timeLabel(h, m) }, ...TIME_OPTIONS];
-  }, [timeValue]);
-  const nrv = nextRunView(draft.cron ?? "", new Date(), zone);
 
-  // Picking a schedule is the owner choosing one: a graduated plan's placeholder (#1455) stops pending.
-  const setCron = (cron: string): void => {
-    const { schedulePending: _pending, ...rest } = draft;
-    setDraft({ ...rest, cron });
-  };
-  const setDay = (v: string): void => {
-    if (v === "custom") { setCustomCron(true); return; }
-    setCron(buildCron(v as DaySel, sentence?.hour ?? 8, sentence?.minute ?? 0));
-  };
-  const setTime = (v: string): void => {
-    const [h, m] = v.split(":").map(Number) as [number, number];
-    setCron(buildCron(day, h, m));
-  };
-
-  const sinkTargets: string[] = [];
-  if (draft.sinks.note) sinkTargets.push("your Daily Dashboard");
-  const chatTargetList = chatTargets(draft.sinks.chatops);
-  const stepless = draft.steps.length === 0;
-  const dmCopies = draft.feedBrain ? homeDmNames(homeDms) : "";
-  // Inert on a notify-only watch (deliverDigest ignores it there), so the footer doesn't claim it.
-  const quiet = chatTargetList.length > 0 && draft.sinks.chatopsOnlyOnProblems === true && !(draft.watch && stepless);
-  // The chat brief sums up only ok runs with steps: never under only-on-problems, never stepless.
-  const brief = chatTargetList.length > 0 && !draft.sinks.chatopsVerbatim && !quiet && !stepless;
-  if (quiet) sinkTargets.push(`${chatTargetList.join(" and ")} only when a run needs you`);
-  else if (!brief) sinkTargets.push(...chatTargetList);
-  // No chat sink left = the only-on-problems and verbatim rules have nothing to govern; drop them.
-  const setChatops = (chatops: RoutineChatopsSink[]): void => {
-    const { chatops: _c, chatopsOnlyOnProblems: _q, chatopsVerbatim: _v, ...rest } = draft.sinks;
-    setDraft({ ...draft, sinks: chatops.length > 0 ? { ...draft.sinks, chatops } : rest });
-  };
-  if (draft.sinks.notify && canNotify) sinkTargets.push("a desktop notification");
-  const briefTargets = brief ? [...chatTargetList] : [];
 
   const routineRow = (sectionKey: string, { routine: r, also, problems }: SproutRow) => sectionKey === ARCHIVED ? (
     <div
@@ -839,9 +711,11 @@ export function RoutinesPanel() {
       </button>
       <div class="bean-skills-row-main">
         <div class="bean-skills-row-name">{r.name}</div>
-        <div class="bean-routines-row-sub">
+        <div class={`bean-routines-row-sub${!states[r.name]?.ended && rowPausedUntil(r) ? " bean-routines-row-sub--paused" : ""}${needsReview(r, states[r.name]) ? " bean-routines-row-sub--review" : ""}`}>
           {states[r.name]?.ended ? (
             <span>{states[r.name]!.ended!.text}</span>
+          ) : rowPausedUntil(r) ? (
+            <span>‖ {pausedText(rowPausedUntil(r)!, new Date(), zone)}</span>
           ) : r.watch ? (
             <span class={watchRowSub(r, states[r.name]).bad ? "bean-routines-row-sub--bad" : undefined}>{watchRowSub(r, states[r.name]).text}</span>
           ) : (
@@ -851,16 +725,14 @@ export function RoutinesPanel() {
               {r.todoDriven ? " · ⚡ todo-driven" : ""}
             </>
           )}
-          {problems.filter((p) => p.kind === "missing-skill").map((p) => (
-            <span key={`skill${p.step}`} class="bean-routines-row-note"> · step {p.step} skill not found</span>
-          ))}
-          {problems.filter((p) => p.kind === "disabled-skill").map((p) => (
-            <span key={`off${p.step}`} class="bean-routines-row-note"> · step {p.step} skill switched off</span>
-          ))}
         </div>
-        {pausedLine(r)}
-        {canPause(r) ? pauseMenu(r, "row") : null}
-        {also.length > 0 ? <div class="bean-routines-row-sub bean-routines-row-note">also: {also.join(", ")}</div> : null}
+        {also.length > 0 ? <div class="bean-routines-row-line bean-routines-row-note">also: {also.join(", ")}</div> : null}
+        {problems.filter((p) => p.kind === "missing-skill").map((p) => (
+          <div key={`skill${p.step}`} class="bean-routines-row-line bean-routines-row-line--bad">step {p.step} skill not found</div>
+        ))}
+        {problems.filter((p) => p.kind === "disabled-skill").map((p) => (
+          <div key={`off${p.step}`} class="bean-routines-row-line bean-routines-row-line--bad">step {p.step} skill switched off</div>
+        ))}
         {sectionKey === NEEDS_FIXING ? (
           <div class="bean-routines-fix">
             {(states[r.name]?.sinkProblems ?? []).map((p) => (
@@ -908,6 +780,32 @@ export function RoutinesPanel() {
   const savedRoutine = selected ? routines.find((r) => r.name === selected) : undefined;
   // Any edit after the save makes the draft differ from disk, so the button reverts by itself.
   const justSaved = savedName !== undefined && savedName === selected && JSON.stringify(draft) === savedJson;
+  // The save bar: a draft that differs from disk (or a new sprout) has something to save or discard.
+  // The draft loads in an effect after a selection: until then it is the previous sprout's (or the empty
+  // one), and an edit typed into that frame would be overwritten — so the editor waits for it.
+  const draftStale = Boolean(selected && savedRoutine && draft.name !== selected);
+  const dirty = Boolean(selected) && JSON.stringify(draft) !== savedJson;
+  const pausedUntil = savedRoutine?.enabled && !restoring ? selectedState?.pausedUntil : undefined;
+  // Queue: a saved todo-driven sprout. History: a saved one. A new sprout has Recipe and Settings.
+  const tabs: SproutTab[] = ["recipe", ...(selected && draft.todoDriven ? ["queue" as const] : []), ...(selected ? ["history" as const] : []), "settings"];
+  const shownTab: SproutTab = tabs.includes(tab) ? tab : "recipe";
+  const onTabKey = (e: KeyboardEvent): void => {
+    const i = tabs.indexOf(shownTab);
+    const next = e.key === "ArrowRight" ? tabs[(i + 1) % tabs.length] : e.key === "ArrowLeft" ? tabs[(i - 1 + tabs.length) % tabs.length]
+      : e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[tabs.length - 1] : undefined;
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    document.getElementById(`bean-routines-tab-${next}`)?.focus();
+  };
+  // Discard puts the draft back to the saved sprout; on a new sprout it's Cancel, which leaves creating.
+  const discard = (): void => {
+    setError("");
+    setCustomCron(false);
+    if (selected) { if (savedRoutine) setDraft(savedRoutine); return; }
+    setCreating(false);
+    setDraft(emptyRoutine());
+  };
   const reviewing = Boolean(savedRoutine && needsReview(savedRoutine, selectedState) && editorFor !== selected);
   const buildView = selectedBuild ? builds.find((b) => b.name === selectedBuild) : undefined;
   const notifyOnly = Boolean(draft.watch) && draft.steps.length === 0;
@@ -942,6 +840,7 @@ export function RoutinesPanel() {
     <div class={listFolded ? "bean-skills bean-skills--folded" : "bean-skills"}>
       <ListFoldToggle folded={listFolded} onToggle={toggleListFold} listId="bean-routines-list" />
       <div class="bean-skills-list" id="bean-routines-list">
+        <div class="bean-routines-rail-title">Your sprouts · {routines.length}</div>
         <div class="bean-skills-search">
           <input
             type="text"
@@ -951,23 +850,22 @@ export function RoutinesPanel() {
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
         </div>
-        {away ? <div class="bean-routines-section-note" role="status">{away}</div> : null}
+        {away ? <div class="bean-routines-rail-banner" role="status">{away}</div> : null}
         {listError ? (
-          <div class="bean-routines-section-note bean-routines-list-error" role="alert">
+          <div class="bean-routines-rail-banner bean-routines-list-error" role="alert">
             Couldn&apos;t read the sprouts: {listError}{" "}
             <button type="button" class="bean-routines-todo-link" onClick={() => void refresh()}>Retry</button>
           </div>
         ) : null}
         {catalog.state === "error" ? (
-          <div class="bean-routines-section-note bean-routines-catalog-error" role="alert">
+          <div class="bean-routines-rail-banner bean-routines-catalog-error" role="alert">
             Couldn&apos;t read projects and skills, so nothing is checked for fixes: {catalog.message}{" "}
             <button type="button" class="bean-routines-todo-link" onClick={catalog.retry}>Retry</button>
           </div>
         ) : null}
-        <div class="bean-skills-list-label">Your sprouts · {routines.length}</div>
         {describing ? (
           <div class="bean-skills-row bean-routines-row bean-routines-row--build bean-skills-row--selected">
-            <span class="bean-skills-pill"><span class="bean-skills-pill-knob" /></span>
+            <span class="bean-routines-row-mark" aria-hidden="true">✦</span>
             <div class="bean-skills-row-main">
               <div class="bean-skills-row-name">New sprout</div>
               <div class="bean-routines-row-sub">{drafting ? "drafting…" : "describe it"}</div>
@@ -989,7 +887,7 @@ export function RoutinesPanel() {
               <div key={sec.key} class="bean-routines-section" data-section={sec.key}>
                 <button
                   type="button"
-                  class="bean-skills-list-label bean-skills-list-label--toggle bean-notes-group"
+                  class={`bean-skills-list-label bean-skills-list-label--toggle bean-notes-group bean-routines-rail-section${sec.key === NEEDS_FIXING ? " bean-routines-rail-section--bad" : ""}`}
                   aria-expanded={open}
                   disabled={searching}
                   title={searching ? "Clear the search to fold sections" : undefined}
@@ -1062,7 +960,7 @@ export function RoutinesPanel() {
             onEnabled={(note) => { void refresh().then(() => { setEditorFor(savedRoutine.name); setNotice(note); }); }}
             canWrite={canWrite}
           />
-        ) : !selected && !creating ? (
+        ) : draftStale ? null : !selected && !creating ? (
           <>
           {interrupted ? (
             <div class="bean-status bean-status--error bean-routines-build-interrupted" role="alert">
@@ -1075,739 +973,162 @@ export function RoutinesPanel() {
           </>
         ) : (
         <>
-        <div class="bean-skills-header">
-          <div class="bean-skills-header-main">
-            {selected ? (
-              <>
-                <div class="bean-skills-title-row">
-                  <h2 class="bean-routines-name-text">{draft.name}</h2>
-                  <span class="bean-skills-badge bean-skills-badge--yours">YOURS</span>
-                </div>
-                <AutoTextarea
-                  class="bean-routines-desc-text"
-                  placeholder="Add a description…"
-                  value={draft.description ?? ""}
-                  onValue={(v) => setDraft({ ...draft, description: v || undefined })}
-                />
-              </>
-            ) : (
-              <>
-                <div class="bean-skills-title-row">
-                  <input
-                    class="bean-input bean-input--boxed bean-routines-name-input"
-                    type="text"
-                    placeholder="sprout-name"
-                    value={draft.name}
-                    onInput={(e) => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
+        <div class="bean-routines-head">
+          <div class="bean-routines-head-line">
+            <div class="bean-skills-header-main">
+              {selected ? (
+                <>
+                  <div class="bean-skills-title-row">
+                    <h2 class="bean-routines-name-text">{draft.name}</h2>
+                    <span class="bean-skills-badge bean-skills-badge--yours">YOURS</span>
+                  </div>
+                  <AutoTextarea
+                    class="bean-routines-desc-text"
+                    placeholder="Add a description…"
+                    value={draft.description ?? ""}
+                    onValue={(v) => setDraft({ ...draft, description: v || undefined })}
                   />
-                </div>
-                <AutoTextarea
-                  class="bean-input bean-input--boxed bean-routines-desc-input"
-                  placeholder="Description (optional)"
-                  value={draft.description ?? ""}
-                  onValue={(v) => setDraft({ ...draft, description: v || undefined })}
-                />
-              </>
-            )}
-            {projects.length > 0 ? (
-              <div class="bean-routines-listed">
-                <div class="bean-field-label">LISTED UNDER</div>
-                <div class="bean-routines-listed-chips">
-                  {projects.map((p) => {
-                    const on = isListedUnder(draft, p.path);
-                    return (
-                      <button key={p.path} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} title={p.path}
-                        onClick={() => setDraft(toggleListedUnder(draft, p.path))}>{p.name}</button>
-                    );
-                  })}
-                  {projects.some((p) => isListedUnder(draft, p.path)) ? null : (
-                    <span class="bean-routines-section-note">Follows its steps → {derivedSectionLabel(draft, projects)}</span>
-                  )}
-                </div>
-                <span class="bean-routines-section-note">Only where this sprout appears in lists. Each step still starts in the folder set on that step.</span>
-              </div>
-            ) : null}
-            <div class="bean-routines-listed bean-routines-ends">
-              <div class="bean-field-label">ENDS</div>
-              <div class="bean-routines-listed-chips">
-                <input
-                  class="bean-input bean-input--boxed"
-                  type="date"
-                  aria-label="End date"
-                  disabled={Boolean(ended) && !draft.enabled}
-                  title={ended && !draft.enabled ? "Restore it to give it a later end date" : undefined}
-                  value={untilDateValue(draft.until)}
-                  onChange={(e) => {
-                    const v = (e.target as HTMLInputElement).value;
-                    const { until: _until, ...rest } = draft;
-                    setDraft(v ? { ...rest, until: v } : rest);
-                  }}
-                />
-                {ended && savedRoutine && !draft.enabled ? (
-                  <>
-                    <span class="bean-routines-section-note">{ended.text}</span>
-                    {can("routinesSave") ? <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={() => restore(savedRoutine.name)}>Restore</button> : null}
-                  </>
-                ) : (
-                  <span class="bean-routines-section-note">
-                    {ended && draft.enabled ? "Save to turn it back on — it starts again from now." : draft.until ? "Stops after this day." : "Blank = runs until you turn it off."}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-          <div class="bean-skills-toggle-col">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={draft.enabled}
-              class={`bean-skills-toggle${draft.enabled ? " bean-skills-toggle--on" : ""}`}
-              disabled={Boolean(selected) && !canWrite("routinesSave")}
-              onClick={() => void toggleDraftEnabled()}
-            >
-              <span class="bean-skills-toggle-knob" />
-            </button>
-            <span class="bean-skills-toggle-label">{draft.enabled ? "Runs automatically" : draft.watch ? "Paused" : "On demand — runs only when you start it"}</span>
-            {savedRoutine && !restoring ? pausedLine(savedRoutine) : null}
-            {savedRoutine && !restoring && canPause(savedRoutine) ? pauseMenu(savedRoutine, "head") : null}
-            {draft.enabled && stepProblems ? (
-              <span class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</span>
-            ) : null}
-          </div>
-        </div>
-
-        <div class="bean-skills-projects">
-          <div class="bean-routines-section-head">
-            <div class="bean-field-label">TRIGGER</div>
-            <div class="bean-rb-seg bean-rb-seg--small">
-              <button type="button" class={`bean-rb-seg-btn${draft.watch ? "" : " bean-rb-seg-btn--on"}`} onClick={() => setTrigger("schedule")}>Schedule</button>
-              <button type="button" class={`bean-rb-seg-btn${draft.watch ? " bean-rb-seg-btn--on" : ""}`} onClick={() => setTrigger("watch")}>Watch</button>
-            </div>
-          </div>
-          {draft.watch ? (
-            <>
-              <div class="bean-routines-sentence">
-                Check{" "}
-                <select class="bean-routines-chip-select" value={draft.watch.kind} onChange={(e) => setWatchKind((e.target as HTMLSelectElement).value as RoutineWatch["kind"])}>
-                  <option value="command">a command</option>
-                  <option value="feed">a feed</option>
-                </select>{" "}
-                every{" "}
-                <select
-                  class="bean-routines-chip-select"
-                  value={String(everyMinutes(draft))}
-                  onChange={(e) => setWatch({ ...draft.watch!, everyMinutes: Number((e.target as HTMLSelectElement).value) })}
-                >
-                  {[...new Set([...WATCH_MINUTES, everyMinutes(draft)])].sort((a, b) => a - b).map((m) => <option key={m} value={String(m)}>{intervalText(m)}</option>)}
-                </select>{" "}
-                <select
-                  class="bean-routines-chip-select"
-                  value={draft.watch.window ? "between" : "any"}
-                  onChange={(e) => setWatchWindow((e.target as HTMLSelectElement).value === "between" ? { from: "09:00", to: "17:00" } : undefined)}
-                >
-                  <option value="any">any time</option>
-                  <option value="between">between</option>
-                </select>{" "}
-                {draft.watch.window ? (
-                  <>
-                    <input
-                      class="bean-input bean-input--boxed"
-                      type="time"
-                      aria-label="Window start"
-                      required
-                      value={draft.watch.window.from}
-                      onChange={(e) => {
-                        const from = (e.target as HTMLInputElement).value;
-                        if (from) setWatchWindow({ ...draft.watch!.window!, from });
-                      }}
-                    />{" – "}
-                    <input
-                      class="bean-input bean-input--boxed"
-                      type="time"
-                      aria-label="Window end (blank = midnight)"
-                      value={draft.watch.window.to ?? ""}
-                      onChange={(e) => {
-                        const to = (e.target as HTMLInputElement).value;
-                        setWatchWindow({ from: draft.watch!.window!.from, ...(to ? { to } : {}) });
-                      }}
-                    />{" "}
-                  </>
-                ) : null}
-                and {notifyOnly ? "notify me" : "queue each new item"}.
-              </div>
-              {draft.watch.kind === "command" ? (
-                <textarea
-                  class="bean-routines-watch-command"
-                  spellcheck={false}
-                  placeholder={'gh search prs --review-requested=@me --state=open --json url,title --jq \'.[] | {id: .url, text: "\\(.url) \\(.title)"}\''}
-                  value={draft.watch.command}
-                  onInput={(e) => setWatch({ ...(draft.watch as Extract<RoutineWatch, { kind: "command" }>), command: (e.target as HTMLTextAreaElement).value })}
-                />
+                </>
               ) : (
-                <input
-                  class="bean-input bean-input--boxed bean-routines-watch-url"
-                  type="url"
-                  placeholder="https://www.youtube.com/feeds/videos.xml?channel_id=UC…"
-                  value={draft.watch.url}
-                  onInput={(e) => setWatch({ ...(draft.watch as Extract<RoutineWatch, { kind: "feed" }>), url: (e.target as HTMLInputElement).value })}
-                />
+                <>
+                  <div class="bean-skills-title-row">
+                    <input
+                      class="bean-input bean-input--boxed bean-routines-name-input"
+                      type="text"
+                      aria-label="Sprout name"
+                      placeholder="sprout-name"
+                      value={draft.name}
+                      onInput={(e) => setDraft({ ...draft, name: (e.target as HTMLInputElement).value })}
+                    />
+                  </div>
+                  <AutoTextarea
+                    class="bean-input bean-input--boxed bean-routines-desc-input"
+                    placeholder="Description (optional)"
+                    value={draft.description ?? ""}
+                    onValue={(v) => setDraft({ ...draft, description: v || undefined })}
+                  />
+                </>
               )}
-              {status ? (
-                <div class="bean-routines-cadence-meta">
-                  <span class={`bean-routines-next bean-routines-next--${status.tone}`}>
-                    <span class="bean-routines-next-dot" />{status.text}
-                  </span>
-                  {savedRoutine?.watch && savedRoutine.enabled ? (
-                    <button type="button" class="bean-btn bean-btn--ghost bean-routines-check" disabled={checking || !canWrite("routinesCheckNow")} onClick={() => void checkNow()}>
-                      {checking ? "Checking…" : "Check now"}
+            </div>
+            <div class="bean-routines-head-actions">
+              {savedRoutine && !restoring ? headPauseMenu(savedRoutine) : null}
+              {selected && !notifyOnly ? (
+                <>
+                  <button
+                    type="button"
+                    class="bean-btn bean-routines-run"
+                    disabled={!canWrite(checkInsteadOfRun ? "routinesCheckNow" : "routinesRunNow") || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
+                    onClick={() => void (checkInsteadOfRun ? checkNow() : runNow())}
+                  >
+                    {checking ? "Checking…" : isRunningSelected ? "Running…" : checkInsteadOfRun ? "Check now" : "Run now"}
+                  </button>
+                  {runningCount > 0 ? (
+                    <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || !canWrite("routineStop")} onClick={() => void stopRuns()}>
+                      {isStopping ? "Stopping…" : runningCount > 1 ? `Stop all ${runningCount} runs` : "Stop"}
                     </button>
                   ) : null}
-                  {notice ? <span class="bean-routines-section-note">{notice}</span> : null}
-                </div>
-              ) : null}
-              {status?.detail ? <div class={`bean-routines-watch-error bean-routines-watch-error--${status.tone}`}>{status.detail}</div> : null}
-              {draft.watch.window ? (
-                <span class="bean-routines-section-note">Times are {!caps.host ? "this Mac's local time" : zone.unknown ? `${caps.host}'s clock (${UNKNOWN_TZ})` : zone.label}. Changing the window doesn't re-seed.</span>
-              ) : null}
-              {windowTooShortNote(draft) ? <span class="bean-routines-section-note">{windowTooShortNote(draft)}</span> : null}
-              <span class="bean-routines-section-note">
-                Editing the {draft.watch.kind === "command" ? "command" : "feed URL"} re-seeds — what's there now won't fire.
-              </span>
-            </>
-          ) : (
-            <>
-            {cadenceCustom ? (
-              <div class="bean-routines-sentence">
-                Run on a{" "}
-                <span class="bean-routines-tz">custom schedule</span> —{" "}
-                <input
-                  class="bean-input bean-input--boxed bean-routines-cron-input"
-                  type="text"
-                  placeholder="cron (5 fields)"
-                  value={draft.cron}
-                  onInput={(e) => setCron((e.target as HTMLInputElement).value)}
-                />
-                {sentence ? (
-                  <button type="button" class="bean-routines-custom-link" onClick={() => setCustomCron(false)}>use the simple picker</button>
-                ) : null}
-              </div>
-            ) : (
-              <div class="bean-routines-sentence">
-                Run every{" "}
-                <select class="bean-routines-chip-select" value={day} onChange={(e) => setDay((e.target as HTMLSelectElement).value)}>
-                  {DAY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  <option value="custom">custom…</option>
-                </select>{" "}
-                at{" "}
-                <select class="bean-routines-chip-select" value={timeValue} onChange={(e) => setTime((e.target as HTMLSelectElement).value)}>
-                  {timeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>{" "}
-                <span class="bean-routines-tz">in {zone.label}</span>.
-              </div>
-            )}
-            <div class="bean-routines-cadence-meta">
-              <span class="bean-routines-cron-cap">cron&nbsp;&nbsp;{draft.cron}</span>
-              <span class={`bean-routines-next${nrv.ok ? "" : " bean-routines-next--bad"}`}>
-                <span class="bean-routines-next-dot" />{nrv.text}{draft.todoDriven ? " · only if the queue has items" : ""}
-              </span>
-            </div>
-            </>
-          )}
-        </div>
-
-        <div class="bean-routines-divider" />
-
-        <div class="bean-skills-projects">
-          <div class="bean-routines-section-head">
-            <div class="bean-field-label">TYPE</div>
-          </div>
-          {draft.watch ? (
-            <div class="bean-routines-type-row">
-              <div class="bean-routines-type-buttons">
-                <button
-                  type="button"
-                  class={`bean-btn bean-btn--ghost bean-routines-type-btn${notifyOnly ? " bean-routines-type-btn--on" : ""}`}
-                  onClick={() => setWatchNotifyOnly(true)}
-                >Just notify me</button>
-                <button
-                  type="button"
-                  class={`bean-btn bean-btn--ghost bean-routines-type-btn${notifyOnly ? "" : " bean-routines-type-btn--on"}`}
-                  onClick={() => setWatchNotifyOnly(false)}
-                >⚡ Run steps on each new item</button>
-              </div>
-              <span class="bean-routines-section-note">
-                {notifyOnly
-                  ? "each new item goes straight to the sinks below — no model, no steps"
-                  : "each new item is queued as a todo and runs the steps below"}
-              </span>
-            </div>
-          ) : (
-          <div class="bean-routines-type-row">
-            <div class="bean-routines-type-buttons">
-              <button
-                type="button"
-                class={`bean-btn bean-btn--ghost bean-routines-type-btn${draft.todoDriven ? "" : " bean-routines-type-btn--on"}`}
-                disabled={Boolean(selected) && !canWrite("routinesSave")}
-                onClick={() => void setTodoDriven(false)}
-              >Always runs</button>
-              <button
-                type="button"
-                class={`bean-btn bean-btn--ghost bean-routines-type-btn${draft.todoDriven ? " bean-routines-type-btn--on" : ""}`}
-                disabled={Boolean(selected) && !canWrite("routinesSave")}
-                onClick={() => void setTodoDriven(true)}
-              >⚡ Todo-driven</button>
-            </div>
-            <span class="bean-routines-section-note">
-              {draft.todoDriven
-                ? "runs the steps below on each queued todo — skips the run when the queue is empty"
-                : "runs the steps below on every scheduled fire"}
-            </span>
-          </div>
-          )}
-          {draft.todoDriven ? (
-            <div class="bean-routines-type-row">
-              <div class="bean-routines-sentence">
-                Run up to{" "}
-                <select
-                  class="bean-routines-chip-select"
-                  value={String(draft.maxParallel ?? 1)}
-                  onChange={(e) => {
-                    const n = Number((e.target as HTMLSelectElement).value);
-                    setDraft(n > 1 ? { ...draft, maxParallel: n } : dropParallel(draft));
-                  }}
-                >
-                  {/* 1–4 = core's MAX_PARALLEL */}
-                  {[1, 2, 3, 4].map((n) => <option key={n} value={String(n)}>{n}</option>)}
-                </select>{" "}
-                at once
-              </div>
-              <span class="bean-routines-section-note">
-                Each queued item runs and reports on its own. The skill must work in its own worktree. 2–3 keeps CLI usage limits in reach.
-              </span>
-            </div>
-          ) : null}
-        </div>
-
-        {draft.todoDriven && !selected ? (
-          // Queue needs a saved routine name to attach todos to (Task 8's original design) —
-          // but showing nothing here is indistinguishable from the feature being missing
-          // (reported: "there isn't a place I can add any todo items"). Say why instead.
-          <div class="bean-skills-projects">
-            <div class="bean-routines-section-head">
-              <div class="bean-field-label">QUEUE</div>
-            </div>
-            <span class="bean-routines-section-note">Save this sprout to start queuing todos.</span>
-          </div>
-        ) : null}
-
-        {draft.todoDriven && selected ? (
-          <div class="bean-skills-projects">
-            <div class="bean-routines-section-head">
-              <div class="bean-field-label">QUEUE</div>
-              <span class="bean-routines-section-note">
-                {draft.watch
-                  ? "the watch fills this — you can still add by hand"
-                  : "a backlog you fill — each pending item runs through the steps below"}
-              </span>
-            </div>
-            {!todosSupported ? <span class="bean-routines-section-note">{unsupportedCopy(caps)}</span> : (
-            <>
-            <div class="bean-routines-queue-meta">
-              {pendingCount} pending{runningCount > 0 ? ` · ${slotsText}` : ""}{draft.watch ? "" : " · gates this sprout"}
-            </div>
-            {todosError ? <div class="bean-routines-section-note" role="alert">{todosError}</div> : null}
-            {(() => {
-              // Reorder targets: pending items already arrive order-ASC from todosList, so this
-              // is the drag-drop sequence as-is — no re-sort.
-              const pendingOrdered = todos.filter((t) => t.status === "pending");
-              // Same splice-and-reassign shape as reorderStep, generalized to any drag distance
-              // (not just adjacent swaps) and persisted: after splicing the dragged id into its
-              // drop position, re-assign each pending item's `order` from the existing ascending
-              // sequence by position — no new integers needed, no collision risk.
-              const reorderTodoDrag = (fromId: string, toId: string): void => {
-                if (fromId === toId) return;
-                const ids = pendingOrdered.map((t) => t.id);
-                const fromIdx = ids.indexOf(fromId);
-                const toIdx = ids.indexOf(toId);
-                if (fromIdx < 0 || toIdx < 0) return;
-                const reordered = [...ids];
-                const [moved] = reordered.splice(fromIdx, 1);
-                reordered.splice(toIdx, 0, moved!);
-                const orderValues = pendingOrdered.map((t) => t.order); // already ascending
-                // A reorder cut short (#1534) can leave two equal values: spread them out from the lowest.
-                if (new Set(orderValues).size < orderValues.length) orderValues.forEach((_, i) => { orderValues[i] = orderValues[0]! + i; });
-                // One write at a time (#1534): a dropped remote call stops the rest, and the queue is read
-                // back either way, so a partial reorder shows as it is.
-                void (async () => {
-                  try {
-                    for (const [idx, id] of reordered.entries()) await window.bean.todosReorder(id, orderValues[idx]!);
-                  } catch (e) {
-                    setError(ipcErrorMessage(e) ?? "couldn't reorder the queue");
-                  }
-                  await refreshTodos();
-                })();
-              };
-              return [...todos]
-                .sort((a, b) => Number(a.status === "done" || a.status === "failed") - Number(b.status === "done" || b.status === "failed"))
-                .map((t) => {
-                  const editing = editingId === t.id;
-                  const isPending = t.status === "pending";
-                  const commitEdit = (): void => {
-                    const text = editText.trim();
-                    if (!text) return;
-                    void window.bean.todosEdit(t.id, text)
-                      .then(() => { setEditingId(null); void refreshTodos(); })
-                      .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't save the edit"));
-                  };
-                  return (
-                    <div
-                      key={t.id}
-                      class={`bean-routines-todo bean-routines-todo--${t.status}${todoDragId === t.id ? " bean-routines-todo--dragging" : ""}${todoOverId === t.id && todoDragId !== null && todoDragId !== t.id ? " bean-routines-todo--drop" : ""}`}
-                      onDragOver={(e) => { if (todoDragId !== null && isPending) { e.preventDefault(); setTodoOverId(t.id); } }}
-                      onDragLeave={() => setTodoOverId((v) => (v === t.id ? null : v))}
-                      onDrop={(e) => { e.preventDefault(); if (todoDragId !== null) reorderTodoDrag(todoDragId, t.id); setTodoDragId(null); setTodoOverId(null); }}
-                    >
-                      {editing ? (
-                        <input
-                          class="bean-input bean-input--boxed"
-                          value={editText}
-                          onInput={(e) => setEditText((e.target as HTMLInputElement).value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") commitEdit();
-                            else if (e.key === "Escape") setEditingId(null);
-                          }}
-                        />
-                      ) : (
-                        <span class="bean-routines-todo-text">{t.text}</span>
-                      )}
-                      <span class="bean-routines-todo-chip">{t.status === "running" ? "running now" : t.status}</span>
-                      {!editing && t.status === "failed" ? (
-                        <button
-                          type="button"
-                          class="bean-skills-delete-link"
-                          title={t.resultSummary}
-                          onClick={() => void window.bean.todosRetry(t.id).then(refreshTodos)
-                            .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't retry the todo"))}
-                        >Retry</button>
-                      ) : null}
-                      {!editing && isPending ? (
-                        <>
-                          <button
-                            type="button"
-                            class="bean-routines-todo-link"
-                            onClick={() => { setEditingId(t.id); setEditText(t.text); }}
-                          >Edit</button>
-                          <button
-                            type="button"
-                            class="bean-skills-delete-link"
-                            onClick={() => void window.bean.todosDelete(t.id).then(refreshTodos)
-                              .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't remove the todo"))}
-                          >Remove</button>
-                          <span
-                            class="bean-routines-handle"
-                            title="Drag to reorder"
-                            draggable
-                            onDragStart={(e) => { setTodoDragId(t.id); e.dataTransfer?.setData("text/plain", t.id); }}
-                            onDragEnd={() => { setTodoDragId(null); setTodoOverId(null); }}
-                          >⠿</span>
-                        </>
-                      ) : null}
-                    </div>
-                  );
-                });
-            })()}
-            <div class="bean-routines-todo-add">
-              <input
-                class="bean-input bean-routines-todo-add-input"
-                disabled={!canWrite("todosAdd")}
-                placeholder="+ Queue a todo"
-                value={newTodo}
-                onInput={(e) => setNewTodo((e.target as HTMLInputElement).value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newTodo.trim() && selected) {
-                    void window.bean.todosAdd(selected, newTodo)
-                      .then(() => { setNewTodo(""); void refreshTodos(); })
-                      .catch((e2) => setError(e2 instanceof Error ? e2.message : "couldn't queue the todo"));
-                  }
-                }}
-              />
-            </div>
-            {todos.some((t) => t.status === "done" || t.status === "failed") ? (
-              <button
-                type="button"
-                class="bean-skills-delete-link"
-                onClick={() => { if (selected) void window.bean.todosClearFinished(selected).then(refreshTodos)
-                  .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't clear finished todos")); }}
-              >Clear finished</button>
-            ) : null}
-            </>
-            )}
-          </div>
-        ) : null}
-
-        {notifyOnly ? null : (
-        <>
-        <div class="bean-routines-divider" />
-
-        <div class="bean-skills-projects">
-          <div class="bean-routines-section-head">
-            <div class="bean-field-label">WHAT BEAN DOES</div>
-            <span class="bean-routines-section-note">
-              {draft.steps.length} step{draft.steps.length === 1 ? "" : "s"}
-              {draft.watch ? " · run in order on each new item" : (draft.maxParallel ?? 1) > 1 ? ` · run on up to ${draft.maxParallel} queued todos at once · one digest each`
-                : draft.todoDriven ? " · run in order on each queued todo · one digest at the end" : " · run in order · one digest at the end"}
-            </span>
-          </div>
-          <StepsEditor
-            // Per sprout: the open step never follows its index into another sprout.
-            key={creating ? "new" : selected ?? ""}
-            steps={draft.steps}
-            onSteps={(steps) => setDraft({ ...draft, steps })}
-            skills={skills}
-            projects={projects}
-            projectsReady={catalogReady}
-            clis={clis}
-            models={models}
-            {...(draft.watch ? { addHint: "— runs on each new item, in order" } : {})}
-          />
-        </div>
-        </>
-        )}
-
-        <div class="bean-routines-divider" />
-
-        <div class="bean-skills-projects">
-          <div class="bean-field-label">DIGEST SINKS</div>
-          {/* Legacy sinks that no longer deliver (#1221): shown so the owner can remove them — never stripped silently. */}
-          {selectedState?.sinkProblems?.length ? (
-            <div class="bean-routines-section-note bean-routines-row-sub--bad" role="note">
-              {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
-            </div>
-          ) : null}
-          {notifyOnly ? null : (
-            <label class="bean-routines-sink-row bean-routines-final-step">
-              <span>Report</span>
-              <select
-                class="bean-routines-chip-select"
-                aria-label="What each run reports"
-                value={draft.finalStepDigest ? "final" : "digest"}
-                onChange={(e) => {
-                  const { finalStepDigest: _d, ...rest } = draft;
-                  setDraft((e.target as HTMLSelectElement).value === "final" ? { ...rest, finalStepDigest: true } : rest);
-                }}
-              >
-                <option value="digest">{beanName}&apos;s digest (default)</option>
-                <option value="final">Use final step output</option>
-              </select>
-              <span class="bean-routines-sink-hint">{FINAL_STEP_HINT[draft.finalStepDigest ? "final" : "digest"]}</span>
-            </label>
-          )}
-          <div class="bean-routines-sink-heading">For you</div>
-          {/* One Home relationship: feed Bean's proactive brain (Seeds & check-ins), never raw sprout broadcasts. */}
-          <label class="bean-routines-sink-row bean-routines-feed-brain">
-            <input
-              type="checkbox"
-              checked={draft.feedBrain === true}
-              onChange={(e) => {
-                const { feedBrain: _f, ...rest } = draft;
-                setDraft((e.target as HTMLInputElement).checked ? { ...rest, feedBrain: true } : rest);
-              }}
-            />
-            <span class="bean-routines-sink-name">Let {beanName} watch what this finds</span>
-            <span class="bean-routines-sink-hint">Seeds &amp; check-ins · leave work sprouts off.</span>
-          </label>
-          {draft.feedBrain && proactivity === "off" ? (
-            <div class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-sink-hint bean-routines-home-dms" role="note">
-              Check-ins are off in Settings — {beanName} won&apos;t plant Seeds or check in until you turn them on.
-            </div>
-          ) : draft.feedBrain && homeDms ? (
-            <div class="bean-routines-sink-row bean-routines-sink-suboption bean-routines-sink-hint bean-routines-home-dms">
-              {dmCopies
-                ? `Check-ins go to your chat with ${beanName} and ${dmCopies}. Full runs stay in Dashboard.`
-                : `Check-ins go to your chat with ${beanName}. Full runs stay in Dashboard.`}
-            </div>
-          ) : null}
-          <label class="bean-routines-sink-row">
-            <input
-              type="checkbox"
-              checked={draft.sinks.note === true}
-              onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, note: (e.target as HTMLInputElement).checked || undefined } })}
-            />
-            Save digest as a note
-          </label>
-          {/* A headless core can't raise one: offered only to uncheck a saved one (#1536). */}
-          {canNotify || draft.sinks.notify ? (
-            <label class="bean-routines-sink-row">
-              <input
-                type="checkbox"
-                checked={draft.sinks.notify === true}
-                onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, notify: (e.target as HTMLInputElement).checked || undefined } })}
-              />
-              {canNotify ? "Send a desktop notification" : `Send a desktop notification — ${NO_NOTIFY(caps.host)}`}
-            </label>
-          ) : null}
-          {draft.sinks.home !== undefined ? (
-            <div class="bean-routines-sink-row">
-              <span>Home post (retired)</span>
-              <button
-                type="button"
-                class="bean-skills-delete-link"
-                aria-label="Remove the Home sink"
-                title="Remove"
-                onClick={() => { const { home: _h, ...rest } = draft.sinks; setDraft({ ...draft, sinks: rest }); }}
-              >×</button>
-            </div>
-          ) : null}
-          <div class="bean-routines-sink-heading">Post to others</div>
-          {(["discord", "teams"] as const).map((transport) => {
-            const label = transport === "discord" ? "Discord" : "Teams";
-            const room = transport === "discord" ? "channel" : "conversation";
-            // Rows index the full list, so each row edits/removes only its own entry.
-            const all = draft.sinks.chatops ?? [];
-            const rows = all.map((c, i) => ({ c, i })).filter(({ c }) => c.transport === transport);
-            return (
-              <div key={transport} class="bean-routines-sink-group">
-                {/* Owner DMs are Home's DM copy now (#1068); a legacy DM-to-you row stays visible to remove (#1221). */}
-                {rows.map(({ c, i }) => isDmSink(c) ? (
-                  <div key={i} class="bean-routines-sink-row bean-routines-sink-suboption">
-                    <span>DM to you (retired)</span>
-                    <button
-                      type="button"
-                      class="bean-skills-delete-link"
-                      aria-label={`Remove ${label} DM to you`}
-                      title="Remove"
-                      onClick={() => setChatops(all.filter((_, j) => j !== i))}
-                    >×</button>
-                  </div>
-                ) : c.user !== undefined ? (
-                  <div key={i} class="bean-routines-sink-row bean-routines-sink-suboption">
-                    <span>{label} member DM ({c.user})</span>
-                    <button
-                      type="button"
-                      class="bean-skills-delete-link"
-                      aria-label={`Remove ${label} member DM ${c.user}`}
-                      title="Remove"
-                      onClick={() => setChatops(all.filter((_, j) => j !== i))}
-                    >×</button>
-                  </div>
-                ) : (
-                  <DestinationPicker
-                    // Per sprout and per sink: naming state never follows a row index into another sink.
-                    key={`${creating ? "new" : selected ?? ""}:${sinkId(c)}`}
-                    sink={c}
-                    label={label}
-                    room={room}
-                    destinations={chatDestinations}
-                    routines={routines}
-                    onChange={(next) => setChatops(all.map((x, j) => (j === i ? sameSink(x, next) : x)))}
-                    onRemove={() => setChatops(all.filter((_, j) => j !== i))}
-                    onNamedRaw={(id, alias) => {
-                      setChatops(all.map((x) => (x.transport === transport && x.channel?.trim() === id ? sameSink(x, { transport, alias }) : x)));
-                      void refresh();
-                      void reloadDestinations();
-                    }}
-                    reloadDestinations={reloadDestinations}
-                    canName={canWrite("destinationsName")}
-                  />
-                ))}
-                <button
-                  type="button"
-                  class="bean-routines-sink-add bean-routines-sink-suboption"
-                  onClick={() => setChatops([...all, { transport, channel: "" }])}
-                >+ Add {label} {room}</button>
-              </div>
-            );
-          })}
-          {draft.sinks.chatops?.some((c) => c.channel !== undefined) ? (
-            <div class="bean-routines-section-note">
-              A new Teams conversation needs one @mention of the bot before Bean can post there. A bad id shows up as a DM notice to you after retries.
-            </div>
-          ) : null}
-          {/* Hidden for notify-only watches: their fires are always "ok", so the rule would mute them. */}
-          {(draft.sinks.chatops?.length ?? 0) > 0 && !notifyOnly ? (
-            <label class="bean-routines-sink-row bean-routines-only-on-problems">
-              <input
-                type="checkbox"
-                checked={draft.sinks.chatopsOnlyOnProblems === true}
-                onChange={(e) => setDraft({ ...draft, sinks: { ...draft.sinks, chatopsOnlyOnProblems: (e.target as HTMLInputElement).checked || undefined } })}
-              />
-              Only message Discord and Teams when a run needs me
-            </label>
-          ) : null}
-          {(draft.sinks.chatops?.length ?? 0) > 0 && !notifyOnly ? (
-            <label class="bean-routines-sink-row bean-routines-chat-brief">
-              <input
-                type="checkbox"
-                checked={draft.sinks.chatopsVerbatim !== true}
-                onChange={(e) => {
-                  const { chatopsVerbatim: _v, ...rest } = draft.sinks;
-                  setDraft({ ...draft, sinks: (e.target as HTMLInputElement).checked ? rest : { ...rest, chatopsVerbatim: true } });
-                }}
-              />
-              Sum up as a short brief
-              <span class="bean-routines-sink-hint">Off = post the full digest word for word</span>
-            </label>
-          ) : null}
-        </div>
-
-        {error ? <div class="bean-status bean-status--error">{error}</div> : null}
-
-        <div class="bean-routines-divider" />
-        <div class="bean-routines-footer">
-          <span class="bean-routines-digest-line">
-            <span class="bean-routines-bean-chip" />
-            {briefTargets.length > 0
-              ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
-              : sinkTargets.length > 0
-                ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
-                : draft.feedBrain
-                  ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
-                  : "No digest sink — results stay in Dashboard."}
-          </span>
-          <span class="bean-skills-spacer" />
-          {selected && !notifyOnly ? (
-            <>
-              <button
-                type="button"
-                class="bean-btn bean-btn--ghost"
-                disabled={!canWrite(checkInsteadOfRun ? "routinesCheckNow" : "routinesRunNow") || isRunningSelected || checking || (emptyTodoQueue && !(checkInsteadOfRun && savedRoutine?.enabled))}
-                onClick={() => void (checkInsteadOfRun ? checkNow() : runNow())}
-              >
-                {checking ? "Checking…" : isRunningSelected ? "Running…" : "Run now"}
-              </button>
-              {runningCount > 0 ? (
-                <button type="button" class="bean-btn bean-btn--ghost bean-routines-stop" disabled={isStopping || !canWrite("routineStop")} onClick={() => void stopRuns()}>
-                  {isStopping ? "Stopping…" : runningCount > 1 ? `Stop all ${runningCount} runs` : "Stop"}
+                </>
+              ) : notifyOnly && savedRoutine?.watch && savedRoutine.enabled ? (
+                <button type="button" class="bean-btn bean-routines-run" disabled={checking || !canWrite("routinesCheckNow")} onClick={() => void checkNow()}>
+                  {checking ? "Checking…" : "Check now"}
                 </button>
               ) : null}
-              {runNowNote ? <span class="bean-routines-section-note">{runNowNote}</span> : null}
-            </>
+            </div>
+          </div>
+          <div class="bean-routines-status-line">
+            <span class="bean-routines-status-switch">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draft.enabled}
+                aria-label={`${draft.name || "This sprout"} runs automatically`}
+                class={`bean-skills-toggle${draft.enabled ? " bean-skills-toggle--on" : ""}`}
+                disabled={Boolean(selected) && !canWrite("routinesSave")}
+                onClick={() => void toggleDraftEnabled()}
+              >
+                <span class="bean-skills-toggle-knob" />
+              </button>
+              <span class="bean-routines-status-label">{draft.enabled ? "Runs automatically" : draft.watch ? "Paused" : "On demand — runs only when you start it"}</span>
+            </span>
+            {draft.watch ? (
+              <span class={watchRowSub(draft, selectedState).bad ? "bean-routines-status-bad" : undefined}>{watchRowSub(draft, selectedState).text}</span>
+            ) : draft.enabled ? <span>{humanCadence(draft.cron ?? "")}</span> : null}
+            {!selected ? <span>Not saved yet</span>
+              : runningCount > 0 ? <span class="bean-routines-status-running">● {slotsText}</span>
+              : pausedUntil ? <span class="bean-routines-paused">{pausedText(pausedUntil, new Date(), zone)}</span>
+              : <span>{statusText(selectedState)}</span>}
+            {selected && draft.todoDriven && todosSupported ? <span>{pendingCount > 0 ? `${pendingCount} queued` : "nothing queued"}</span> : null}
+            {selected && !notifyOnly && runNowNote && !(runningCount > 0 && runNowNote === slotsText) ? <span class="bean-routines-run-note">{runNowNote}</span> : null}
+          </div>
+          {draft.enabled && stepProblems ? (
+            <div class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</div>
           ) : null}
-          <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
-            {saving ? "Saving…" : justSaved ? "Saved ✓" : "Save sprout"}
-          </button>
-        </div>
-        {selected ? (
-          <button type="button" class="bean-skills-delete-link bean-routines-delete" disabled={!canWrite("routinesDelete")} onClick={() => void remove()}>Delete sprout…</button>
-        ) : null}
-
-        {selected && selectedState && selectedState.history.length > 0 ? (
-          <div class="bean-skills-projects">
-            <div class="bean-field-label">RUN HISTORY</div>
-            <div class="bean-skills-description">{statusText(selectedState)}</div>
-            {selectedState.history.slice(0, HISTORY_SHOWN).map((h, i) => (
-              <details key={i} class="bean-routines-history-entry">
-                <summary>{h.status} · {new Date(h.finishedAt).toLocaleString()}</summary>
-                <pre class="bean-routines-history-digest">{h.digest}</pre>
-              </details>
+          {error ? <div class="bean-routines-banner bean-status--error" role="alert">{error}</div> : null}
+          {notice ? <div class="bean-routines-banner bean-routines-banner--notice" role="status">{notice}</div> : null}
+          <div class="bean-routines-tabs" role="tablist" aria-label="Sprout" onKeyDown={onTabKey}>
+            {tabs.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`bean-routines-tab-${t}`}
+                aria-controls="bean-routines-tabpanel"
+                aria-selected={shownTab === t}
+                tabIndex={shownTab === t ? 0 : -1}
+                class={`bean-routines-tab${shownTab === t ? " bean-routines-tab--on" : ""}`}
+                onClick={() => setTab(t)}
+              >
+                {TAB_LABEL[t]}
+                {t === "queue" && pendingCount > 0 ? <span class="bean-notes-group-count">{pendingCount}</span> : null}
+              </button>
             ))}
-            {selectedState.history.length > HISTORY_SHOWN ? (
-              <span class="bean-routines-section-note">
-                {selectedState.history.length - HISTORY_SHOWN === 1
-                  ? "1 older run — read it in the Dashboard."
-                  : `${selectedState.history.length - HISTORY_SHOWN} older runs — read them in the Dashboard.`}
-              </span>
-            ) : null}
+          </div>
+        </div>
+
+        <div class="bean-routines-tabpanel" role="tabpanel" id="bean-routines-tabpanel" aria-labelledby={`bean-routines-tab-${shownTab}`}>
+        {shownTab === "recipe" ? (
+        <RecipeTab
+          key={creating ? "new" : selected ?? ""}
+          draft={draft} setDraft={setDraft} selected={selected} creating={creating} savedRoutine={savedRoutine} selectedState={selectedState}
+          status={status} notifyOnly={notifyOnly} checking={checking} notice={notice} canWrite={canWrite} checkNow={checkNow} caps={caps} zone={zone}
+          customCron={customCron} setCustomCron={setCustomCron} setTrigger={setTrigger} setWatch={setWatch} setWatchKind={setWatchKind} setWatchWindow={setWatchWindow}
+          skills={skills} projects={projects} catalogReady={catalogReady} clis={clis} models={models} beanName={beanName} proactivity={proactivity}
+          homeDms={homeDms} canNotify={canNotify} chatDestinations={chatDestinations} routines={routines}
+          sinkId={sinkId} sameSink={sameSink} refresh={refresh} reloadDestinations={reloadDestinations}
+        />
+        ) : shownTab === "queue" ? (
+        <QueueTab
+          draft={draft} selected={selected} caps={caps} todosSupported={todosSupported} todos={todos} todosError={todosError}
+          pendingCount={pendingCount} runningCount={runningCount} slots={slots} watchStatus={status?.text} canWrite={canWrite} refreshTodos={refreshTodos} setError={setError}
+          newTodo={newTodo} setNewTodo={setNewTodo} editingId={editingId} setEditingId={setEditingId} editText={editText} setEditText={setEditText}
+          todoDragId={todoDragId} setTodoDragId={setTodoDragId} todoOverId={todoOverId} setTodoOverId={setTodoOverId}
+        />
+        ) : shownTab === "history" ? (
+        <HistoryTab selected={selected} selectedState={selectedState} />
+        ) : (
+        <SettingsTab
+          draft={draft} setDraft={setDraft} selected={selected} projects={projects} ended={ended} savedRoutine={savedRoutine} notifyOnly={notifyOnly}
+          can={can} canWrite={canWrite} restore={restore} setWatchNotifyOnly={setWatchNotifyOnly} setTodoDriven={setTodoDriven} dropParallel={dropParallel} remove={remove}
+          reviewing={needsReview(draft, selectedState)} host={caps.host}
+        />
+        )}
+        </div>
+
+        {dirty || !selected || saving || justSaved ? (
+          <div class="bean-routines-savebar">
+            {justSaved && !saving ? null : (
+              <>
+                <span class="bean-routines-savebar-dot" />
+                <span class="bean-routines-savebar-text">{selected ? "Unsaved changes" : "New sprout — not saved yet"}</span>
+              </>
+            )}
+            <span class="bean-skills-spacer" />
+            {justSaved && !saving ? null : (
+              <button type="button" class="bean-routines-todo-link bean-routines-discard" disabled={saving} onClick={discard}>{selected ? "Discard" : "Cancel"}</button>
+            )}
+            <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
+              {saving ? "Saving…" : justSaved ? "Saved ✓" : "Save sprout"}
+            </button>
           </div>
         ) : null}
         </>
