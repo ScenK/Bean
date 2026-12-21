@@ -206,7 +206,7 @@ export function RoutinesPanel() {
     return to;
   };
   const [todosError, setTodosError] = useState("");
-  // Pause… → Pick a day… (#1566): which control's date picker is open, "row:<name>" or "head:<name>".
+  // Pause ▾ → Until a day… (#1566): which sprout's date picker is open in the header menu.
   const [pickDayAt, setPickDayAt] = useState<string | undefined>(undefined);
   // The editor's tab (Recipe · Queue · History · Settings); back to Recipe on every other sprout.
   const [tab, setTab] = useState<SproutTab>("recipe");
@@ -526,49 +526,13 @@ export function RoutinesPanel() {
   // Only a scheduled sprout that's on has runs to pause; watch, on-demand and ended ones don't.
   const canPause = (r: Routine): boolean =>
     r.enabled && Boolean(r.cron) && !r.watch && !r.schedulePending && !states[r.name]?.ended && can("routinesPause");
-  const pauseMenu = (r: Routine, at: "row" | "head") => {
-    const key = `${at}:${r.name}`;
-    const range = pauseDayRange(new Date(), zone.timeZone);
-    return (
-      <span class="bean-routines-pause" onClick={(e) => e.stopPropagation()}>
-        <select
-          class="bean-routines-chip-select"
-          aria-label={`Pause ${r.name}`}
-          value=""
-          disabled={!canWrite("routinesPause")}
-          onChange={(e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            (e.target as HTMLSelectElement).value = "";
-            if (v === "skip") void pause(r.name, { skipNext: true });
-            else if (v === "tomorrow") void pause(r.name, { resumeOn: range.min });
-            else if (v === "pick") setPickDayAt(key);
-          }}
-        >
-          <option value="" disabled>Pause…</option>
-          <option value="skip">Skip next run</option>
-          <option value="tomorrow">Until tomorrow</option>
-          <option value="pick">Pick a day…</option>
-        </select>
-        {pickDayAt === key ? (
-          <input
-            type="date"
-            class="bean-routines-chip-select"
-            aria-label={`Resume ${r.name} on`}
-            min={range.min}
-            max={range.max}
-            onChange={(e) => { const v = (e.target as HTMLInputElement).value; if (v) void pause(r.name, { resumeOn: v }); }}
-          />
-        ) : null}
-      </span>
-    );
-  };
   // The header's Pause ▾ / Resume ▾ menu (A3): the same pause() calls as the row's select; while a pause
   // is in force it leads with Resume now. Only when the sprout can pause or a pause is in force.
   const headPauseMenu = (r: Routine) => {
     const paused = r.enabled ? states[r.name]?.pausedUntil : undefined;
     const pausable = canPause(r);
     if (!pausable && !(paused && can("routinesPause"))) return null;
-    const key = `head:${r.name}`;
+    const key = r.name;
     const range = pauseDayRange(new Date(), zone.timeZone);
     return (
       <ChipMenu chipLabel={paused ? "Resume" : "Pause"} chipClass="bean-btn bean-btn--ghost bean-routines-pause-btn" disabled={!canWrite("routinesPause")} menuWidth={260}>
@@ -602,23 +566,8 @@ export function RoutinesPanel() {
       </ChipMenu>
     );
   };
-  // "Paused until Mon, Dec 22 · Resume now" — the host only reports a pause still in force.
-  const pausedLine = (r: Routine) => {
-    const until = r.enabled ? states[r.name]?.pausedUntil : undefined;
-    if (!until) return null;
-    return (
-      <div class="bean-routines-row-sub bean-routines-paused">
-        {pausedText(until, new Date(), zone)}
-        {can("routinesPause") ? (
-          <>
-            {" · "}
-            <button type="button" class="bean-routines-todo-link" disabled={!canWrite("routinesPause")}
-              onClick={(e) => { e.stopPropagation(); void pause(r.name, { resume: true }); }}>Resume now</button>
-          </>
-        ) : null}
-      </div>
-    );
-  };
+  // A pause still in force (the host reports only those): the rail's meta line says so.
+  const rowPausedUntil = (r: Routine): string | undefined => (r.enabled ? states[r.name]?.pausedUntil : undefined);
 
   // The detail header's toggle mirrors the list-row pill, but for an existing routine it must
   // persist right away too — otherwise the next poll's refresh() overwrites the local draft
@@ -764,9 +713,11 @@ export function RoutinesPanel() {
       </button>
       <div class="bean-skills-row-main">
         <div class="bean-skills-row-name">{r.name}</div>
-        <div class="bean-routines-row-sub">
+        <div class={`bean-routines-row-sub${!states[r.name]?.ended && rowPausedUntil(r) ? " bean-routines-row-sub--paused" : ""}${needsReview(r, states[r.name]) ? " bean-routines-row-sub--review" : ""}`}>
           {states[r.name]?.ended ? (
             <span>{states[r.name]!.ended!.text}</span>
+          ) : rowPausedUntil(r) ? (
+            <span>‖ {pausedText(rowPausedUntil(r)!, new Date(), zone)}</span>
           ) : r.watch ? (
             <span class={watchRowSub(r, states[r.name]).bad ? "bean-routines-row-sub--bad" : undefined}>{watchRowSub(r, states[r.name]).text}</span>
           ) : (
@@ -776,16 +727,14 @@ export function RoutinesPanel() {
               {r.todoDriven ? " · ⚡ todo-driven" : ""}
             </>
           )}
-          {problems.filter((p) => p.kind === "missing-skill").map((p) => (
-            <span key={`skill${p.step}`} class="bean-routines-row-note"> · step {p.step} skill not found</span>
-          ))}
-          {problems.filter((p) => p.kind === "disabled-skill").map((p) => (
-            <span key={`off${p.step}`} class="bean-routines-row-note"> · step {p.step} skill switched off</span>
-          ))}
         </div>
-        {pausedLine(r)}
-        {canPause(r) ? pauseMenu(r, "row") : null}
-        {also.length > 0 ? <div class="bean-routines-row-sub bean-routines-row-note">also: {also.join(", ")}</div> : null}
+        {also.length > 0 ? <div class="bean-routines-row-line bean-routines-row-note">also: {also.join(", ")}</div> : null}
+        {problems.filter((p) => p.kind === "missing-skill").map((p) => (
+          <div key={`skill${p.step}`} class="bean-routines-row-line bean-routines-row-line--bad">step {p.step} skill not found</div>
+        ))}
+        {problems.filter((p) => p.kind === "disabled-skill").map((p) => (
+          <div key={`off${p.step}`} class="bean-routines-row-line bean-routines-row-line--bad">step {p.step} skill switched off</div>
+        ))}
         {sectionKey === NEEDS_FIXING ? (
           <div class="bean-routines-fix">
             {(states[r.name]?.sinkProblems ?? []).map((p) => (
@@ -890,6 +839,7 @@ export function RoutinesPanel() {
     <div class={listFolded ? "bean-skills bean-skills--folded" : "bean-skills"}>
       <ListFoldToggle folded={listFolded} onToggle={toggleListFold} listId="bean-routines-list" />
       <div class="bean-skills-list" id="bean-routines-list">
+        <div class="bean-routines-rail-title">Your sprouts · {routines.length}</div>
         <div class="bean-skills-search">
           <input
             type="text"
@@ -899,23 +849,22 @@ export function RoutinesPanel() {
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
         </div>
-        {away ? <div class="bean-routines-section-note" role="status">{away}</div> : null}
+        {away ? <div class="bean-routines-rail-banner" role="status">{away}</div> : null}
         {listError ? (
-          <div class="bean-routines-section-note bean-routines-list-error" role="alert">
+          <div class="bean-routines-rail-banner bean-routines-list-error" role="alert">
             Couldn&apos;t read the sprouts: {listError}{" "}
             <button type="button" class="bean-routines-todo-link" onClick={() => void refresh()}>Retry</button>
           </div>
         ) : null}
         {catalog.state === "error" ? (
-          <div class="bean-routines-section-note bean-routines-catalog-error" role="alert">
+          <div class="bean-routines-rail-banner bean-routines-catalog-error" role="alert">
             Couldn&apos;t read projects and skills, so nothing is checked for fixes: {catalog.message}{" "}
             <button type="button" class="bean-routines-todo-link" onClick={catalog.retry}>Retry</button>
           </div>
         ) : null}
-        <div class="bean-skills-list-label">Your sprouts · {routines.length}</div>
         {describing ? (
           <div class="bean-skills-row bean-routines-row bean-routines-row--build bean-skills-row--selected">
-            <span class="bean-skills-pill"><span class="bean-skills-pill-knob" /></span>
+            <span class="bean-routines-row-mark" aria-hidden="true">✦</span>
             <div class="bean-skills-row-main">
               <div class="bean-skills-row-name">New sprout</div>
               <div class="bean-routines-row-sub">{drafting ? "drafting…" : "describe it"}</div>
@@ -937,7 +886,7 @@ export function RoutinesPanel() {
               <div key={sec.key} class="bean-routines-section" data-section={sec.key}>
                 <button
                   type="button"
-                  class="bean-skills-list-label bean-skills-list-label--toggle bean-notes-group"
+                  class={`bean-skills-list-label bean-skills-list-label--toggle bean-notes-group bean-routines-section-head${sec.key === NEEDS_FIXING ? " bean-routines-section-head--bad" : ""}`}
                   aria-expanded={open}
                   disabled={searching}
                   title={searching ? "Clear the search to fold sections" : undefined}

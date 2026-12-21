@@ -79,50 +79,7 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
   };
   const row = (root: HTMLElement, name: string): HTMLElement =>
     [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.querySelector(".bean-skills-row-name")?.textContent === name)!;
-  const choose = async (sel: HTMLSelectElement, value: string): Promise<void> => {
-    act(() => { sel.value = value; sel.dispatchEvent(new Event("change")); });
-    await flush();
-  };
   afterEach(() => { document.body.innerHTML = ""; calls.length = 0; });
-
-  it("is offered only on an enabled cron sprout", async () => {
-    routines = [
-      sprout("daily"), sprout("asked", { enabled: false }), sprout("feed", { cron: undefined, watch: { kind: "feed", url: "https://x.test/f" } }),
-      sprout("done", { enabled: false, until: "2026-01-01" }),
-    ];
-    states = { done: view({ ended: { archived: false, text: "Ended Jan 1" } }) };
-    const root = await mount();
-    expect(row(root, "daily").querySelector('select[aria-label="Pause daily"]')).not.toBeNull();
-    for (const n of ["asked", "feed", "done"]) expect(row(root, n).querySelector("select[aria-label^='Pause']"), n).toBeNull();
-  });
-
-  it("Until tomorrow pauses to tomorrow, shows the paused row and dot; Resume now clears it", async () => {
-    routines = [sprout("daily")];
-    states = {};
-    const root = await mount();
-    await choose(row(root, "daily").querySelector<HTMLSelectElement>('select[aria-label="Pause daily"]')!, "tomorrow");
-    expect(calls).toEqual([["daily", { resumeOn: pauseDayRange(new Date()).min }]]);
-    expect(row(root, "daily").textContent).toContain("Paused until");
-    expect(row(root, "daily").querySelector(".bean-routines-dot--paused")).not.toBeNull();
-    const resume = [...row(root, "daily").querySelectorAll("button")].find((b) => b.textContent === "Resume now")!;
-    await act(async () => { resume.click(); });
-    await flush();
-    expect(calls[1]).toEqual(["daily", { resume: true }]);
-    expect(row(root, "daily").textContent).not.toContain("Paused until");
-    expect(row(root, "daily").querySelector(".bean-routines-dot--enabled")).not.toBeNull();
-  });
-
-  it("Pick a day… opens a date picker bounded to tomorrow..a year out; a refusal shows inline", async () => {
-    routines = [sprout("daily")];
-    states = {};
-    const root = await mount();
-    await choose(row(root, "daily").querySelector<HTMLSelectElement>('select[aria-label="Pause daily"]')!, "pick");
-    const picker = row(root, "daily").querySelector<HTMLInputElement>('input[type="date"]')!;
-    expect({ min: picker.min, max: picker.max }).toEqual(pauseDayRange(new Date()));
-    await choose(row(root, "daily").querySelector<HTMLSelectElement>('select[aria-label="Pause daily"]')!, "skip");
-    expect(calls).toEqual([["daily", { skipNext: true }]]);
-    expect(root.querySelector(".bean-status--error")?.textContent).toContain("another Bean process runs sprouts");
-  });
 
   // The header's Pause ▾ / Resume ▾ menu (A3): the same pause() requests as the row.
   const openSprout = async (root: HTMLElement, name: string): Promise<void> => {
@@ -135,6 +92,52 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
     return [...root.querySelectorAll<HTMLButtonElement>(".bean-routines-pause-menu button")];
   };
   const item = (items: HTMLButtonElement[], text: string): HTMLButtonElement => items.find((b) => b.textContent!.startsWith(text))!;
+
+  it("the rail row carries no pause control on any sprout (Pause lives in the header)", async () => {
+    routines = [
+      sprout("daily"), sprout("asked", { enabled: false }), sprout("feed", { cron: undefined, watch: { kind: "feed", url: "https://x.test/f" } }),
+      sprout("done", { enabled: false, until: "2026-01-01" }),
+    ];
+    states = { done: view({ ended: { archived: false, text: "Ended Jan 1" } }) };
+    const root = await mount();
+    for (const n of ["daily", "asked", "feed", "done"]) {
+      expect(row(root, n).querySelector("select[aria-label^='Pause']"), n).toBeNull();
+      expect(row(root, n).querySelector('input[type="date"]'), n).toBeNull();
+    }
+  });
+
+  it("a paused sprout's row reads \"‖ Paused until …\" with the paused dot and no Resume now; resuming clears it", async () => {
+    routines = [sprout("daily")];
+    states = {};
+    const root = await mount();
+    await openSprout(root, "daily");
+    const pauseItems = await headMenu(root);
+    await act(async () => { item(pauseItems, "Until tomorrow").click(); });
+    await flush();
+    expect(calls).toEqual([["daily", { resumeOn: pauseDayRange(new Date()).min }]]);
+    expect(row(root, "daily").querySelector(".bean-routines-row-sub--paused")!.textContent).toMatch(/^‖ Paused until/);
+    expect(row(root, "daily").querySelector(".bean-routines-dot--paused")).not.toBeNull();
+    expect([...row(root, "daily").querySelectorAll("button")].some((b) => b.textContent === "Resume now")).toBe(false);
+    const resumeItems = await headMenu(root);
+    await act(async () => { item(resumeItems, "Resume now").click(); });
+    await flush();
+    expect(calls[1]).toEqual(["daily", { resume: true }]);
+    expect(row(root, "daily").textContent).not.toContain("Paused until");
+    expect(row(root, "daily").querySelector(".bean-routines-dot--enabled")).not.toBeNull();
+  });
+
+  it("picking a day in the header menu opens no date picker in the row", async () => {
+    routines = [sprout("daily")];
+    states = {};
+    const root = await mount();
+    await openSprout(root, "daily");
+    const items = await headMenu(root);
+    act(() => item(items, "Until a day…").click());
+    await flush();
+    expect(root.querySelector('.bean-routines-pause-menu input[type="date"]')).not.toBeNull();
+    expect(row(root, "daily").querySelector('input[type="date"]')).toBeNull();
+  });
+
 
   it("the header offers Pause ▾ only on an enabled cron sprout", async () => {
     routines = [sprout("daily"), sprout("asked", { enabled: false }), sprout("feed", { cron: undefined, watch: { kind: "feed", url: "https://x.test/f" } })];
