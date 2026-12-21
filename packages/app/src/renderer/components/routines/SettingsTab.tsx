@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import type { Project, Routine } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { derivedSectionLabel, isListedUnder, toggleListedUnder } from "./sprout-sections.js";
@@ -26,136 +27,134 @@ export interface SettingsTabProps {
   setTodoDriven: (on: boolean) => Promise<void>;
   dropParallel: (r: Routine) => Routine;
   remove: () => Promise<void>;
+  /** A needs-review sprout says Discard, as remove()'s confirm does. */
+  reviewing: boolean;
+  /** The core's host, when remote: the file it deletes lives there. */
+  host: string | undefined;
 }
 
-// The Settings tab: Listed under, Ends, Type, Parallel and Delete.
+// The Settings tab (D5): a two-column form — Listed under, Type, Parallel, Ends — and the danger row.
+// Every control keeps today's handler, note and canWrite disable.
 export function SettingsTab(props: SettingsTabProps) {
-  const { draft, setDraft, selected, projects, ended, savedRoutine, notifyOnly, can, canWrite, restore, setWatchNotifyOnly, setTodoDriven, dropParallel, remove } = props;
+  const { draft, setDraft, selected, projects, ended, savedRoutine, notifyOnly, can, canWrite, restore, setWatchNotifyOnly, setTodoDriven, dropParallel, remove, reviewing, host } = props;
+  const row = (label: string, body: ComponentChildren, cls = "") => (
+    <div class={`bean-routines-setting${cls ? ` ${cls}` : ""}`}>
+      <div class="bean-routines-setting-label">{label}</div>
+      <div class="bean-routines-setting-body">{body}</div>
+    </div>
+  );
+  const chip = (on: boolean, label: string, onClick: () => void, disabled = false) => (
+    <button type="button" class={`bean-rb-chip bean-routines-type-btn${on ? " bean-rb-chip--on bean-routines-type-btn--on" : ""}`} aria-pressed={on} disabled={disabled} onClick={onClick}>{label}</button>
+  );
+  const typeLocked = Boolean(selected) && !canWrite("routinesSave");
   return (
-    <>
-            {projects.length > 0 ? (
-              <div class="bean-routines-listed">
-                <div class="bean-field-label">LISTED UNDER</div>
-                <div class="bean-routines-listed-chips">
-                  {projects.map((p) => {
-                    const on = isListedUnder(draft, p.path);
-                    return (
-                      <button key={p.path} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} title={p.path}
-                        onClick={() => setDraft(toggleListedUnder(draft, p.path))}>{p.name}</button>
-                    );
-                  })}
-                  {projects.some((p) => isListedUnder(draft, p.path)) ? null : (
-                    <span class="bean-routines-section-note">Follows its steps → {derivedSectionLabel(draft, projects)}</span>
-                  )}
-                </div>
-                <span class="bean-routines-section-note">Only where this sprout appears in lists. Each step still starts in the folder set on that step.</span>
-              </div>
-            ) : null}
-            <div class="bean-routines-listed bean-routines-ends">
-              <div class="bean-field-label">ENDS</div>
-              <div class="bean-routines-listed-chips">
-                <input
-                  class="bean-input bean-input--boxed"
-                  type="date"
-                  aria-label="End date"
-                  disabled={Boolean(ended) && !draft.enabled}
-                  title={ended && !draft.enabled ? "Restore it to give it a later end date" : undefined}
-                  value={untilDateValue(draft.until)}
-                  onChange={(e) => {
-                    const v = (e.target as HTMLInputElement).value;
-                    const { until: _until, ...rest } = draft;
-                    setDraft(v ? { ...rest, until: v } : rest);
-                  }}
-                />
-                {ended && savedRoutine && !draft.enabled ? (
-                  <>
-                    <span class="bean-routines-section-note">{ended.text}</span>
-                    {can("routinesSave") ? <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={() => restore(savedRoutine.name)}>Restore</button> : null}
-                  </>
-                ) : (
-                  <span class="bean-routines-section-note">
-                    {ended && draft.enabled ? "Save to turn it back on — it starts again from now." : draft.until ? "Stops after this day." : "Blank = runs until you turn it off."}
-                  </span>
-                )}
-              </div>
-            </div>
-
-        <div class="bean-routines-divider" />
-
-        <div class="bean-skills-projects">
-          <div class="bean-routines-section-head">
-            <div class="bean-field-label">TYPE</div>
+    <div class="bean-routines-settings">
+      {projects.length > 0 ? row("Listed under", (
+        <>
+          <div class="bean-routines-listed-chips">
+            {projects.map((p) => {
+              const on = isListedUnder(draft, p.path);
+              return (
+                <button key={p.path} type="button" class={`bean-rb-chip${on ? " bean-rb-chip--on" : ""}`} aria-pressed={on} title={p.path}
+                  onClick={() => setDraft(toggleListedUnder(draft, p.path))}>{p.name}</button>
+              );
+            })}
           </div>
-          {draft.watch ? (
-            <div class="bean-routines-type-row">
-              <div class="bean-routines-type-buttons">
-                <button
-                  type="button"
-                  class={`bean-btn bean-btn--ghost bean-routines-type-btn${notifyOnly ? " bean-routines-type-btn--on" : ""}`}
-                  onClick={() => setWatchNotifyOnly(true)}
-                >Just notify me</button>
-                <button
-                  type="button"
-                  class={`bean-btn bean-btn--ghost bean-routines-type-btn${notifyOnly ? "" : " bean-routines-type-btn--on"}`}
-                  onClick={() => setWatchNotifyOnly(false)}
-                >⚡ Run steps on each new item</button>
-              </div>
-              <span class="bean-routines-section-note">
-                {notifyOnly
-                  ? "each new item goes straight to the sinks below — no model, no steps"
-                  : "each new item is queued as a todo and runs the steps below"}
-              </span>
-            </div>
-          ) : (
-          <div class="bean-routines-type-row">
-            <div class="bean-routines-type-buttons">
-              <button
-                type="button"
-                class={`bean-btn bean-btn--ghost bean-routines-type-btn${draft.todoDriven ? "" : " bean-routines-type-btn--on"}`}
-                disabled={Boolean(selected) && !canWrite("routinesSave")}
-                onClick={() => void setTodoDriven(false)}
-              >Always runs</button>
-              <button
-                type="button"
-                class={`bean-btn bean-btn--ghost bean-routines-type-btn${draft.todoDriven ? " bean-routines-type-btn--on" : ""}`}
-                disabled={Boolean(selected) && !canWrite("routinesSave")}
-                onClick={() => void setTodoDriven(true)}
-              >⚡ Todo-driven</button>
-            </div>
-            <span class="bean-routines-section-note">
-              {draft.todoDriven
-                ? "runs the steps below on each queued todo — skips the run when the queue is empty"
-                : "runs the steps below on every scheduled fire"}
-            </span>
-          </div>
+          {projects.some((p) => isListedUnder(draft, p.path)) ? null : (
+            <span class="bean-routines-section-note">Follows its steps → {derivedSectionLabel(draft, projects)}</span>
           )}
-          {draft.todoDriven ? (
-            <div class="bean-routines-type-row">
-              <div class="bean-routines-sentence">
-                Run up to{" "}
-                <select
-                  class="bean-routines-chip-select"
-                  value={String(draft.maxParallel ?? 1)}
-                  onChange={(e) => {
-                    const n = Number((e.target as HTMLSelectElement).value);
-                    setDraft(n > 1 ? { ...draft, maxParallel: n } : dropParallel(draft));
-                  }}
-                >
-                  {/* 1–4 = core's MAX_PARALLEL */}
-                  {[1, 2, 3, 4].map((n) => <option key={n} value={String(n)}>{n}</option>)}
-                </select>{" "}
-                at once
-              </div>
-              <span class="bean-routines-section-note">
-                Each queued item runs and reports on its own. The skill must work in its own worktree. 2–3 keeps CLI usage limits in reach.
-              </span>
-            </div>
-          ) : null}
-        </div>
+          <span class="bean-routines-section-note">Only where this sprout appears in lists. Each step still starts in the folder set on that step.</span>
+        </>
+      ), "bean-routines-listed") : null}
 
-        {selected ? (
-          <button type="button" class="bean-skills-delete-link bean-routines-delete" disabled={!canWrite("routinesDelete")} onClick={() => void remove()}>Delete sprout…</button>
-        ) : null}
-    </>
+      {row("Type", draft.watch ? (
+        <>
+          <div class="bean-routines-type-buttons">
+            {chip(notifyOnly, "Just notify me", () => setWatchNotifyOnly(true))}
+            {chip(!notifyOnly, "⚡ Run steps on each new item", () => setWatchNotifyOnly(false))}
+          </div>
+          <span class="bean-routines-section-note">
+            {notifyOnly
+              ? "each new item goes straight to the sinks below — no model, no steps"
+              : "each new item is queued as a todo and runs the steps below"}
+          </span>
+        </>
+      ) : (
+        <>
+          <div class="bean-routines-type-buttons">
+            {chip(!draft.todoDriven, "Always runs", () => void setTodoDriven(false), typeLocked)}
+            {chip(Boolean(draft.todoDriven), "⚡ Todo-driven", () => void setTodoDriven(true), typeLocked)}
+          </div>
+          <span class="bean-routines-section-note">
+            {draft.todoDriven
+              ? "runs the steps below on each queued todo — skips the run when the queue is empty"
+              : "runs the steps below on every scheduled fire"}
+          </span>
+        </>
+      ))}
+
+      {draft.todoDriven ? row("Parallel", (
+        <>
+          <div class="bean-routines-sentence">
+            Run up to{" "}
+            <select
+              class="bean-routines-chip-select"
+              value={String(draft.maxParallel ?? 1)}
+              onChange={(e) => {
+                const n = Number((e.target as HTMLSelectElement).value);
+                setDraft(n > 1 ? { ...draft, maxParallel: n } : dropParallel(draft));
+              }}
+            >
+              {/* 1–4 = core's MAX_PARALLEL */}
+              {[1, 2, 3, 4].map((n) => <option key={n} value={String(n)}>{n}</option>)}
+            </select>{" "}
+            at once
+          </div>
+          <span class="bean-routines-section-note">
+            Each queued item runs and reports on its own. The skill must work in its own worktree. 2–3 keeps CLI usage limits in reach.
+          </span>
+        </>
+      )) : null}
+
+      {row("Ends", (
+        <>
+          <div class="bean-routines-listed-chips">
+            <input
+              class="bean-input bean-input--boxed"
+              type="date"
+              aria-label="End date"
+              disabled={Boolean(ended) && !draft.enabled}
+              title={ended && !draft.enabled ? "Restore it to give it a later end date" : undefined}
+              value={untilDateValue(draft.until)}
+              onChange={(e) => {
+                const v = (e.target as HTMLInputElement).value;
+                const { until: _until, ...rest } = draft;
+                setDraft(v ? { ...rest, until: v } : rest);
+              }}
+            />
+            {ended && savedRoutine && !draft.enabled ? (
+              <>
+                <span class="bean-routines-section-note">{ended.text}</span>
+                {can("routinesSave") ? <button type="button" class="bean-routines-todo-link bean-routines-fix-btn" onClick={() => restore(savedRoutine.name)}>Restore</button> : null}
+              </>
+            ) : null}
+          </div>
+          <span class="bean-routines-section-note">
+            {ended && savedRoutine && !draft.enabled ? "Restore turns it back on with no end date; Save sprout to keep it."
+              : ended && draft.enabled ? "Save to turn it back on — it starts again from now." : draft.until ? "Stops after this day." : "Blank = runs until you turn it off."}
+          </span>
+        </>
+      ), "bean-routines-ends")}
+
+      {selected ? (
+        <div class="bean-routines-danger">
+          <span class="bean-routines-section-note">Deletes ~/.bean/routines/{selected}.json{host ? ` on ${host}` : ""}{draft.todoDriven ? " and its queue" : ""}.</span>
+          <span class="bean-skills-spacer" />
+          <button type="button" class="bean-btn bean-btn--ghost bean-routines-delete" disabled={!canWrite("routinesDelete")} onClick={() => void remove()}>
+            {reviewing ? "Discard sprout…" : "Delete sprout…"}
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }

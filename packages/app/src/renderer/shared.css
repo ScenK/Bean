@@ -3333,6 +3333,48 @@ div.bean-routines-step-row { cursor: default; }
 .bean-routines-queue-finished-row .bean-notes-group-count { margin-left: 0; padding: 0 7px; border-radius: 999px; background: var(--bean-surface-2); color: var(--bean-text-dim); font-size: 11px; }
 .bean-routines-queue-finished-row .bean-routines-section-note { font-size: 11.5px; }
 
+/* History tab (handoff ticket 5, D6): every kept run, newest first and open. */
+.bean-routines-history .bean-routines-history-entry { border-bottom: 1px solid var(--bean-border); font-size: 12.5px; color: var(--bean-text); }
+.bean-routines-history-entry summary { display: flex; align-items: center; gap: 10px; padding: 9px 4px; cursor: pointer; list-style: none; }
+.bean-routines-history-entry summary::-webkit-details-marker { display: none; }
+.bean-routines-history-entry summary::after { content: "\25b8"; margin-left: auto; font-size: 11px; color: var(--bean-text-dim); }
+.bean-routines-history-entry[open] summary::after { content: "\25be"; }
+.bean-routines-history-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--bean-orb-check-ink); }
+.bean-routines-history-status { flex: none; width: 120px; font-weight: 600; color: var(--bean-orb-check-ink); }
+.bean-routines-history-entry--needs-attention .bean-routines-history-dot { background: var(--bean-accent-text); }
+.bean-routines-history-entry--needs-attention .bean-routines-history-status { color: var(--bean-accent-text); }
+.bean-routines-history-entry--failed .bean-routines-history-dot { background: var(--bean-error); }
+.bean-routines-history-entry--failed .bean-routines-history-status { color: var(--bean-error); }
+.bean-routines-history-time { background: none; border: 0; padding: 0; font: inherit; color: var(--bean-text); }
+button.bean-routines-history-time { cursor: pointer; }
+button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-decoration: underline; }
+.bean-routines-history .bean-routines-history-digest {
+  margin: 0 0 10px 21px; padding: 10px 12px; border-radius: 10px; background: var(--bean-surface-2);
+  font: 12px/1.5 ui-monospace, monospace; color: var(--bean-text);
+}
+
+/* Settings tab (handoff ticket 5, D5): label 150px | control + dim note, rows divided by the border. */
+.bean-routines-settings { display: flex; flex-direction: column; }
+.bean-routines-setting { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--bean-border); }
+.bean-routines-setting:first-child { padding-top: 0; }
+.bean-routines-setting-label { font-size: 12.5px; font-weight: 600; color: var(--bean-text); }
+.bean-routines-setting-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bean-routines-setting-body .bean-routines-section-note { font-size: 11.5px; }
+.bean-routines-setting-body .bean-routines-sentence { font-size: 12.5px; line-height: 1.6; }
+.bean-routines-setting-body .bean-routines-chip-select {
+  font: 600 12.5px sans-serif; color: var(--bean-text); background-color: transparent;
+  border: 0; border-bottom: 1px dashed var(--bean-control-border); border-radius: 0; padding: 0 16px 0 2px; background-position: right 2px center;
+}
+.bean-routines-settings .bean-routines-type-buttons { flex-wrap: wrap; gap: 6px; }
+.bean-routines-settings .bean-routines-type-btn { min-width: 0; height: auto; }
+.bean-routines-settings .bean-rb-chip:disabled { opacity: 0.5; cursor: default; }
+.bean-routines-danger { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 16px; }
+.bean-routines-danger .bean-btn.bean-routines-delete {
+  align-self: auto; margin: 0; height: 30px; padding: 0 14px; color: var(--bean-error);
+  border-color: color-mix(in oklch, var(--bean-error) 45%, var(--bean-border));
+}
+@media (max-width: 640px) { .bean-routines-setting { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
+
 /* Sprout page shell (handoff ticket 1): header, status line, banner, tabs, save bar. */
 .bean-routines-head { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--bean-border); margin: 0 -22px; padding: 0 22px; }
 .bean-routines-head-line { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }

@@ -783,6 +783,9 @@ export function RoutinesPanel() {
   // Any edit after the save makes the draft differ from disk, so the button reverts by itself.
   const justSaved = savedName !== undefined && savedName === selected && JSON.stringify(draft) === savedJson;
   // The save bar: a draft that differs from disk (or a new sprout) has something to save or discard.
+  // The draft loads in an effect after a selection: until then it is the previous sprout's (or the empty
+  // one), and an edit typed into that frame would be overwritten — so the editor waits for it.
+  const draftStale = Boolean(selected && savedRoutine && draft.name !== selected);
   const dirty = Boolean(selected) && JSON.stringify(draft) !== savedJson;
   const pausedUntil = savedRoutine?.enabled && !restoring ? selectedState?.pausedUntil : undefined;
   // Queue: a saved todo-driven sprout. History: a saved one. A new sprout has Recipe and Settings.
@@ -959,7 +962,7 @@ export function RoutinesPanel() {
             onEnabled={(note) => { void refresh().then(() => { setEditorFor(savedRoutine.name); setNotice(note); }); }}
             canWrite={canWrite}
           />
-        ) : !selected && !creating ? (
+        ) : draftStale ? null : !selected && !creating ? (
           <>
           {interrupted ? (
             <div class="bean-status bean-status--error bean-routines-build-interrupted" role="alert">
@@ -1108,6 +1111,7 @@ export function RoutinesPanel() {
         <SettingsTab
           draft={draft} setDraft={setDraft} selected={selected} projects={projects} ended={ended} savedRoutine={savedRoutine} notifyOnly={notifyOnly}
           can={can} canWrite={canWrite} restore={restore} setWatchNotifyOnly={setWatchNotifyOnly} setTodoDriven={setTodoDriven} dropParallel={dropParallel} remove={remove}
+          reviewing={needsReview(draft, selectedState)} host={caps.host}
         />
         )}
         </div>
