@@ -1,4 +1,4 @@
-import { describe, expect, it, test } from "vitest";
+import { describe, expect, it, test, vi } from "vitest";
 import { checkPdfAttachment, converse, gapMarkerLine, MAX_PDF_BYTES, type ActionTool, type ConverseDeps, type ConverseInput, type ConvoMsg, type RoutineAuthoring, type ToolSpec } from "../src/converse.js";
 import { CARD_LEAD } from "../src/card-record.js";
 import { cardRecord } from "../src/card-record.js";
@@ -1911,6 +1911,85 @@ describe("interactive plans (#1454)", () => {
     const r2 = await conv({ latestUserText: "review it", deps: lone, delegateAvailable: true, ...desktop, planAvailable: true });
     expect(r2).toMatchObject({ reply: "fixed" });
     expect(String(sent[1]!.at(-1)!.content)).toMatch(/this plan can't run: agy isn't available here/);
+  });
+
+  // #1609: a failed plan proposal gets fixed in the same turn, and leaves a content-free log line.
+  describe("retrying a failed proposal", () => {
+    const bad = { ...planArgs, steps: [{ id: "secret-step", kind: "delegate", cli: "agy", instruction: "my private ask" }] };
+    type Reply = Awaited<ReturnType<ConverseDeps["chat"]>>;
+    const scriptedRounds = (replies: Reply[]) => {
+      const sent: { messages: ConvoMsg[]; tools: ToolSpec[] }[] = [];
+      const deps: ConverseDeps = {
+        model: "m-small",
+        chat: async ({ messages, tools }) => { sent.push({ messages: [...messages], tools }); return replies[sent.length - 1] ?? { content: "fallback", toolCalls: [] }; },
+      };
+      return { deps, sent };
+    };
+    const withWarn = async <T,>(fn: () => Promise<T>): Promise<{ result: T; lines: string[] }> => {
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const result = await fn();
+        return { result, lines: spy.mock.calls.map((c) => c.map(String).join(" ")) };
+      } finally { spy.mockRestore(); }
+    };
+
+    it("asks the model to fix an invalid plan, and a valid retry in the same turn yields the card", async () => {
+      const { deps, sent } = scriptedRounds([
+        { content: "", toolCalls: [{ id: "c1", name: "propose_plan", args: bad }] },
+        { content: "", toolCalls: [{ id: "c2", name: "propose_plan", args: planArgs }] },
+      ]);
+      const { result, lines } = await withWarn(() => conv({ latestUserText: "my private ask", deps, ...desktop, planAvailable: true }));
+      expect(result.proposedPlan).toEqual({ plan: { projectPath: "/dev/bean", steps: planArgs.steps } });
+      const fed = String(sent[1]!.messages.at(-1)!.content);
+      expect(fed).toMatch(/this plan can't run: agy isn't available here\. Fix it and call propose_plan again\./);
+      expect(fed).not.toMatch(/plain text instead/);
+      expect(lines).toEqual(["bean: propose_plan call failed (validation) — model m-small, round 1"]);
+    });
+
+    it("answers a malformed-JSON call with an error, never runs it, and lets a valid retry win", async () => {
+      const ran: unknown[] = [];
+      const { deps, sent } = scriptedRounds([
+        { content: "", toolCalls: [], malformedToolCalls: [{ id: "c1", name: "set_reminder" }, { id: "c2", name: "propose_plan" }] },
+        { content: "", toolCalls: [{ id: "c3", name: "propose_plan", args: planArgs }] },
+      ]);
+      const { result, lines } = await withWarn(() => conv({ latestUserText: "x", deps, actions: [reminderAction(ran)], ...desktop, planAvailable: true }));
+      expect(ran).toEqual([]);
+      expect(result.proposedPlan).toBeDefined();
+      const round2 = sent[1]!.messages;
+      expect(round2.at(-3)).toMatchObject({ role: "assistant", toolCalls: [{ id: "c1", name: "set_reminder", args: {} }, { id: "c2", name: "propose_plan", args: {} }] });
+      expect(round2.at(-1)).toMatchObject({ role: "tool", toolCallId: "c2", content: expect.stringMatching(/weren't valid JSON.*Call propose_plan again/) });
+      expect(sent[1]!.tools.map((t) => t.name)).toContain("propose_plan");
+      expect(lines).toEqual([
+        "bean: set_reminder call failed (malformed_arguments) — model m-small, round 1",
+        "bean: propose_plan call failed (malformed_arguments) — model m-small, round 1",
+      ]);
+    });
+
+    it("ends with a plain non-empty reply when every round's plan is invalid, and logs no user content", async () => {
+      const call = { content: "", toolCalls: [{ id: "c", name: "propose_plan", args: bad }] };
+      const { deps, sent } = scriptedRounds([call, call, call, { content: "I couldn't build that plan: agy isn't available.", toolCalls: [] }]);
+      const { result, lines } = await withWarn(() => conv({ latestUserText: "my private ask", deps, ...desktop, planAvailable: true }));
+      expect(sent).toHaveLength(4);
+      expect(sent[3]!.tools).toEqual([]);
+      expect(String(sent[3]!.messages.at(-1)!.content)).toMatch(/Tell the user plainly that the plan couldn't be built/);
+      expect(result).toMatchObject({ reply: "I couldn't build that plan: agy isn't available." });
+      expect(result.proposedPlan).toBeUndefined();
+      expect(lines).toHaveLength(3);
+      for (const l of lines) expect(l).not.toMatch(/agy|secret-step|private|\/dev\/bean/);
+    });
+
+    it("logs a fixed reason, and names a tool it didn't offer only as unknown", async () => {
+      const { deps } = scriptedRounds([
+        { content: "", toolCalls: [{ id: "c1", name: "propose_plan", args: { ...planArgs, project: "/elsewhere" } }] },
+        { content: "", toolCalls: [], malformedToolCalls: [{ id: "c2", name: "/Users/me/secret" }] },
+        { content: "done", toolCalls: [] },
+      ]);
+      const { lines } = await withWarn(() => conv({ latestUserText: "x", deps, ...desktop, planAvailable: true }));
+      expect(lines).toEqual([
+        "bean: propose_plan call failed (validation) — model m-small, round 1: unknown project",
+        "bean: unknown tool call failed (malformed_arguments) — model m-small, round 2",
+      ]);
+    });
   });
 
   it("tells propose_plan to check existing sprouts first and only mentions propose_todo when offered", async () => {

@@ -135,6 +135,7 @@ export function makeOpenAIConverseWithClient(client: ResponsesClient): ConverseD
     }, { signal });
     let content = "";
     const toolCalls: ToolCall[] = [];
+    const malformedToolCalls: { id?: string; name: string }[] = [];
     for (const item of res.output ?? []) {
       if (item.type === "message") {
         for (const part of item.content ?? []) content += part.text ?? part.refusal ?? "";
@@ -146,7 +147,8 @@ export function makeOpenAIConverseWithClient(client: ResponsesClient): ConverseD
       try {
         toolCalls.push({ id: item.call_id, name: item.name, args: JSON.parse(item.arguments ?? "{}") });
       } catch {
-        /* skip malformed tool call */
+        // Never run or partially parse it; converse() answers it with an error so the model can retry.
+        malformedToolCalls.push({ ...(item.call_id ? { id: item.call_id } : {}), name: item.name });
       }
     }
     // Anything short of a completed response must not pass silently. A failed or cancelled
@@ -160,7 +162,7 @@ export function makeOpenAIConverseWithClient(client: ResponsesClient): ConverseD
       throw new Error(`response incomplete (${res.incomplete_details?.reason ?? "unknown reason"})`);
     }
     if (res.status === "incomplete") return { content: `${content}\n\n_(cut off — the model hit its output limit.)_`, toolCalls, incomplete: true };
-    return { content, toolCalls };
+    return { content, toolCalls, ...(malformedToolCalls.length > 0 ? { malformedToolCalls } : {}) };
   };
 }
 
