@@ -1,4 +1,6 @@
-import { useMemo } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { watchWindowText } from "@bean/core/watch-window";
+import { MOD_LABEL, modKey } from "../../shared/mod-key.js";
 import type { AvailableModel, CliName, Proactivity, Project, Routine, RoutineChatopsSink, RoutineWatch, Skill, WatchWindow } from "@bean/core";
 import { homeDmNames, type HomeDms } from "@bean/core/sprout-trigger";
 import type { DestinationView, RoutineStateView } from "@bean/host";
@@ -103,16 +105,59 @@ export function RecipeTab(props: RecipeTabProps) {
     setDraft({ ...draft, sinks: chatops.length > 0 ? { ...draft.sinks, chatops } : rest });
   };
 
+  // When and Report read first; Edit opens one in place as the composer shell. One panel is open at a
+  // time across When, Report and the steps (a step opening closes these, and these collapse the steps).
+  const [open, setOpen] = useState<"when" | "report" | null>(null);
+  const editRef = useRef<HTMLDivElement>(null);
+  const [focusEdit, setFocusEdit] = useState<"when" | "report" | null>(null);
+  useEffect(() => {
+    if (open) editRef.current?.focus();
+    else if (focusEdit) document.querySelector<HTMLElement>(`[data-recipe-edit="${focusEdit}"]`)?.focus();
+  }, [open]);
+  const openPanel = (which: "when" | "report"): void => { setFocusEdit(which); setOpen(which); };
+  const closePanel = (): void => setOpen(null);
+  const panelKeys = (e: KeyboardEvent): void => {
+    if (e.key === "Escape" || (e.key === "Enter" && modKey(e))) { e.preventDefault(); e.stopPropagation(); closePanel(); }
+  };
+  const doneRow = (
+    <div class="bean-routines-step-actions bean-routines-panel-actions">
+      <span class="bean-skills-spacer" />
+      <span class="bean-routines-step-keys">{MOD_LABEL}↩ or Esc</span>
+      <button type="button" class="bean-btn bean-btn--ghost bean-routines-step-done" onClick={closePanel}>Done</button>
+    </div>
+  );
+  const editLink = (which: "when" | "report", label: string) => (
+    <button type="button" class="bean-routines-step-editlink" data-recipe-edit={which} aria-label={`Edit ${label}`} onClick={() => openPanel(which)}>Edit</button>
+  );
+  // The watch's times are on the core's clock — said the same way as today's window note.
+  const watchZone = !caps.host ? "this Mac's local time" : zone.unknown ? `${caps.host}'s clock (${UNKNOWN_TZ})` : zone.label;
+  const dayLabel = DAY_OPTIONS.find((o) => o.value === day)?.label ?? "day";
+  const digestLine = (
+    <span class="bean-routines-digest-line">
+      <span class="bean-routines-bean-chip" />
+      {briefTargets.length > 0
+        ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
+        : sinkTargets.length > 0
+          ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
+          : draft.feedBrain
+            ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
+            : "No digest sink — results stay in the Dashboard."}
+    </span>
+  );
+
   return (
     <>
-        <div class="bean-skills-projects">
-          <div class="bean-routines-section-head">
-            <div class="bean-field-label">TRIGGER</div>
-            <div class="bean-rb-seg bean-rb-seg--small">
-              <button type="button" class={`bean-rb-seg-btn${draft.watch ? "" : " bean-rb-seg-btn--on"}`} onClick={() => setTrigger("schedule")}>Schedule</button>
-              <button type="button" class={`bean-rb-seg-btn${draft.watch ? " bean-rb-seg-btn--on" : ""}`} onClick={() => setTrigger("watch")}>Watch</button>
-            </div>
-          </div>
+        <section class="bean-routines-recipe-section bean-routines-when">
+          {open === "when" ? (
+            <div class="bean-chat-input-shell bean-routines-panel-edit" ref={editRef} tabIndex={-1} onKeyDown={panelKeys}>
+              <div class="bean-routines-section-head">
+                <div class="bean-field-label">WHEN</div>
+                <span class="bean-skills-spacer" />
+                <div class="bean-rb-seg bean-rb-seg--small" role="group" aria-label="Trigger">
+                  <button type="button" aria-pressed={!draft.watch} class={`bean-rb-seg-btn${draft.watch ? "" : " bean-rb-seg-btn--on"}`} onClick={() => setTrigger("schedule")}>Schedule</button>
+                  <button type="button" aria-pressed={Boolean(draft.watch)} class={`bean-rb-seg-btn${draft.watch ? " bean-rb-seg-btn--on" : ""}`} onClick={() => setTrigger("watch")}>Watch</button>
+                </div>
+              </div>
           {draft.watch ? (
             <>
               <div class="bean-routines-sentence">
@@ -236,19 +281,50 @@ export function RecipeTab(props: RecipeTabProps) {
             )}
             <div class="bean-routines-cadence-meta">
               <span class="bean-routines-cron-cap">cron&nbsp;&nbsp;{draft.cron}</span>
-              <span class={`bean-routines-next${nrv.ok ? "" : " bean-routines-next--bad"}`}>
+              <span class={`bean-routines-next bean-routines-next--${nrv.ok ? "ok" : "bad"}`}>
                 <span class="bean-routines-next-dot" />{nrv.text}{draft.todoDriven ? " · only if the queue has items" : ""}
               </span>
+              <span class="bean-skills-spacer" />
+              {cadenceCustom ? null : <button type="button" class="bean-routines-custom-link" onClick={() => setCustomCron(true)}>Custom cron…</button>}
             </div>
             </>
           )}
-        </div>
+              {doneRow}
+            </div>
+          ) : (
+            <>
+              <div class="bean-routines-section-head">
+                <div class="bean-field-label">WHEN</div>
+                <span class="bean-skills-spacer" />
+                {editLink("when", "when it runs")}
+              </div>
+              {draft.watch ? (
+                <>
+                  <div class="bean-routines-read-sentence">
+                    Check <b>{draft.watch.kind === "feed" ? "a feed" : "a command"}</b> every <b>{intervalText(everyMinutes(draft))}</b>
+                    {draft.watch.window ? <>, <b>{watchWindowText(draft.watch.window)}</b> ({watchZone})</> : " any time"}
+                    , and {notifyOnly ? "notify me" : "queue each new item"}.
+                  </div>
+                  {status ? (
+                    <span class={`bean-routines-next bean-routines-next--${status.tone}`}><span class="bean-routines-next-dot" />{status.text}</span>
+                  ) : null}
+                  {status?.detail ? <div class={`bean-routines-watch-error bean-routines-watch-error--${status.tone}`}>{status.detail}</div> : null}
+                </>
+              ) : (
+                <>
+                  <div class="bean-routines-read-sentence">
+                    {sentence ? <>Every <b>{dayLabel}</b> at <b>{timeLabel(sentence.hour, sentence.minute)}</b></> : <>On a custom schedule (<code>{draft.cron}</code>)</>}
+                    {" "}in {zone.label}{draft.todoDriven ? ", only if the queue has items" : ""}.
+                  </div>
+                  <span class={`bean-routines-next bean-routines-next--${nrv.ok ? "ok" : "bad"}`}><span class="bean-routines-next-dot" />{nrv.text}</span>
+                </>
+              )}
+            </>
+          )}
+        </section>
 
         {notifyOnly ? null : (
-        <>
-        <div class="bean-routines-divider" />
-
-        <div class="bean-skills-projects">
+        <section class="bean-routines-recipe-section bean-skills-projects">
           <div class="bean-routines-section-head">
             <div class="bean-field-label">WHAT BEAN DOES</div>
             <span class="bean-routines-section-note">
@@ -258,6 +334,8 @@ export function RecipeTab(props: RecipeTabProps) {
             </span>
           </div>
           <StepsEditor
+            collapsed={open !== null}
+            onOpen={() => setOpen(null)}
             // Per sprout: the open step never follows its index into another sprout.
             key={creating ? "new" : selected ?? ""}
             steps={draft.steps}
@@ -269,14 +347,15 @@ export function RecipeTab(props: RecipeTabProps) {
             models={models}
             {...(draft.watch ? { addHint: "— runs on each new item, in order" } : {})}
           />
-        </div>
-        </>
+        </section>
         )}
 
-        <div class="bean-routines-divider" />
-
-        <div class="bean-skills-projects">
-          <div class="bean-field-label">DIGEST SINKS</div>
+        <section class="bean-routines-recipe-section bean-routines-report">
+          {open === "report" ? (
+            <div class="bean-chat-input-shell bean-routines-panel-edit" ref={editRef} tabIndex={-1} onKeyDown={panelKeys}>
+              <div class="bean-routines-section-head">
+                <div class="bean-field-label">REPORT</div>
+              </div>
           {/* Legacy sinks that no longer deliver (#1221): shown so the owner can remove them — never stripped silently. */}
           {selectedState?.sinkProblems?.length ? (
             <div class="bean-routines-section-note bean-routines-row-sub--bad" role="note">
@@ -301,6 +380,8 @@ export function RecipeTab(props: RecipeTabProps) {
               <span class="bean-routines-sink-hint">{FINAL_STEP_HINT[draft.finalStepDigest ? "final" : "digest"]}</span>
             </label>
           )}
+              <div class="bean-routines-report-cols">
+                <div class="bean-routines-report-col">
           <div class="bean-routines-sink-heading">For you</div>
           {/* One Home relationship: feed Bean's proactive brain (Seeds & check-ins), never raw sprout broadcasts. */}
           <label class="bean-routines-sink-row bean-routines-feed-brain">
@@ -357,6 +438,8 @@ export function RecipeTab(props: RecipeTabProps) {
               >×</button>
             </div>
           ) : null}
+                </div>
+                <div class="bean-routines-report-col">
           <div class="bean-routines-sink-heading">Post to others</div>
           {(["discord", "teams"] as const).map((transport) => {
             const label = transport === "discord" ? "Discord" : "Teams";
@@ -447,17 +530,29 @@ export function RecipeTab(props: RecipeTabProps) {
               <span class="bean-routines-sink-hint">Off = post the full digest word for word</span>
             </label>
           ) : null}
-          <span class="bean-routines-digest-line">
-            <span class="bean-routines-bean-chip" />
-            {briefTargets.length > 0
-              ? <span>Posts a brief to <b>{briefTargets.join(", ")}</b>{sinkTargets.length > 0 ? <> and a digest to <b>{sinkTargets.join(", ")}</b></> : null}{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
-              : sinkTargets.length > 0
-                ? <span>Posts a digest to <b>{sinkTargets.join(", ")}</b>{draft.feedBrain ? <> · feeds <b>{beanName}&apos;s Seeds</b></> : null}</span>
-                : draft.feedBrain
-                  ? <span>Feeds <b>{beanName}&apos;s Seeds &amp; check-ins</b> — full runs stay in Dashboard.</span>
-                  : "No digest sink — results stay in Dashboard."}
-          </span>
-        </div>
+                </div>
+              </div>
+              <div class="bean-routines-report-summary">{digestLine}</div>
+              {doneRow}
+            </div>
+          ) : (
+            <>
+              <div class="bean-routines-section-head">
+                <div class="bean-field-label">REPORT</div>
+                <span class="bean-skills-spacer" />
+                {editLink("report", "the report")}
+              </div>
+              {digestLine}
+              {selectedState?.sinkProblems?.length ? (
+                <div class="bean-routines-report-warn" role="note">
+                  {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
+                </div>
+              ) : null}
+              {draft.sinks.notify && !canNotify ? <div class="bean-routines-report-warn" role="note">{NO_NOTIFY(caps.host)}</div> : null}
+              {!notifyOnly && draft.finalStepDigest ? <div class="bean-routines-sink-hint">{FINAL_STEP_HINT.final}</div> : null}
+            </>
+          )}
+        </section>
     </>
   );
 }

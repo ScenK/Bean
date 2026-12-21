@@ -886,7 +886,7 @@ export function RoutinesPanel() {
               <div key={sec.key} class="bean-routines-section" data-section={sec.key}>
                 <button
                   type="button"
-                  class={`bean-skills-list-label bean-skills-list-label--toggle bean-notes-group bean-routines-section-head${sec.key === NEEDS_FIXING ? " bean-routines-section-head--bad" : ""}`}
+                  class={`bean-skills-list-label bean-skills-list-label--toggle bean-notes-group bean-routines-rail-section${sec.key === NEEDS_FIXING ? " bean-routines-rail-section--bad" : ""}`}
                   aria-expanded={open}
                   disabled={searching}
                   title={searching ? "Clear the search to fold sections" : undefined}
@@ -1087,6 +1087,7 @@ export function RoutinesPanel() {
         <div class="bean-routines-tabpanel" role="tabpanel" id="bean-routines-tabpanel" aria-labelledby={`bean-routines-tab-${shownTab}`}>
         {shownTab === "recipe" ? (
         <RecipeTab
+          key={creating ? "new" : selected ?? ""}
           draft={draft} setDraft={setDraft} selected={selected} creating={creating} savedRoutine={savedRoutine} selectedState={selectedState}
           status={status} notifyOnly={notifyOnly} checking={checking} notice={notice} canWrite={canWrite} checkNow={checkNow} caps={caps} zone={zone}
           customCron={customCron} setCustomCron={setCustomCron} setTrigger={setTrigger} setWatch={setWatch} setWatchKind={setWatchKind} setWatchWindow={setWatchWindow}
@@ -1113,19 +1114,19 @@ export function RoutinesPanel() {
 
         {dirty || !selected || saving || justSaved ? (
           <div class="bean-routines-savebar">
-            {justSaved && !saving ? (
-              <span class="bean-routines-savebar-text">Saved ✓</span>
-            ) : (
+            {justSaved && !saving ? null : (
               <>
                 <span class="bean-routines-savebar-dot" />
                 <span class="bean-routines-savebar-text">{selected ? "Unsaved changes" : "New sprout — not saved yet"}</span>
-                <span class="bean-skills-spacer" />
-                <button type="button" class="bean-routines-todo-link bean-routines-discard" disabled={saving} onClick={discard}>{selected ? "Discard" : "Cancel"}</button>
-                <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
-                  {saving ? "Saving…" : "Save sprout"}
-                </button>
               </>
             )}
+            <span class="bean-skills-spacer" />
+            {justSaved && !saving ? null : (
+              <button type="button" class="bean-routines-todo-link bean-routines-discard" disabled={saving} onClick={discard}>{selected ? "Discard" : "Cancel"}</button>
+            )}
+            <button type="button" class="bean-btn" disabled={saving || !canWrite("routinesSave")} onClick={() => void save()}>
+              {saving ? "Saving…" : justSaved ? "Saved ✓" : "Save sprout"}
+            </button>
           </div>
         ) : null}
         </>

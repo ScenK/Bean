@@ -49,6 +49,9 @@ const openRow = async (root: HTMLElement, name: string): Promise<void> => {
   const row = [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.textContent!.includes(name))!;
   act(() => row.click());
   await flush();
+  // The report controls live in the Report edit panel (Recipe tab): open it.
+  act(() => root.querySelector<HTMLButtonElement>('[data-recipe-edit="report"]')?.click());
+  await flush();
 };
 const report = (root: HTMLElement): HTMLSelectElement | null => root.querySelector<HTMLSelectElement>('select[aria-label="What each run reports"]');
 const pick = (sel: HTMLSelectElement, value: string): void => act(() => { sel.value = value; sel.dispatchEvent(new Event("change")); });
@@ -101,6 +104,8 @@ describe("manual editor: run report", () => {
     await openRow(root, "feed");
     const editor = [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Open in editor");
     if (editor) { act(() => editor.click()); await flush(); }
+    act(() => root.querySelector<HTMLButtonElement>('[data-recipe-edit="report"]')?.click());
+    await flush();
     expect(root.querySelector(".bean-routines-sink-heading")).not.toBeNull();
     expect(report(root)).toBeNull();
   });

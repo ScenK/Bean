@@ -3255,6 +3255,43 @@ div.bean-routines-step-row { cursor: default; }
   font-weight: 600;
   color: var(--bean-accent-text);
 }
+/* Recipe tab (handoff ticket 3, D3/D4): When · Steps · Report read views, and their edit panels,
+   which are the composer's own .bean-chat-input-shell (only spacing is set here, as for a step). */
+.bean-routines-recipe-section { display: flex; flex-direction: column; gap: 6px; }
+.bean-routines-recipe-section > .bean-routines-section-head { align-items: baseline; }
+.bean-routines-read-sentence { font-size: 13.5px; line-height: 1.5; color: var(--bean-text); overflow-wrap: anywhere; }
+.bean-routines-read-sentence code { font: 12.5px ui-monospace, monospace; }
+.bean-routines-recipe-section .bean-routines-next { font-size: 11.5px; }
+.bean-chat-input-shell.bean-routines-panel-edit { padding: 12px 14px 10px; gap: 10px; outline: none; }
+.bean-routines-panel-edit .bean-routines-sentence { font-size: 13.5px; line-height: 1.9; }
+/* Pickers in the panel read as dashed-underline words ("weekday ▾"), not boxed chips. */
+.bean-routines-panel-edit .bean-routines-chip-select,
+.bean-routines-panel-edit .bean-routines-sentence .bean-input,
+.bean-routines-panel-edit .bean-routines-cron-input {
+  font: 600 12.5px sans-serif; color: var(--bean-text);
+  background-color: transparent; border: 0; border-bottom: 1px dashed var(--bean-control-border); border-radius: 0;
+  padding: 0 16px 0 2px; background-position: right 2px center;
+}
+.bean-routines-panel-edit .bean-routines-sentence .bean-input, .bean-routines-panel-edit .bean-routines-cron-input { padding-right: 2px; }
+.bean-routines-panel-edit .bean-routines-cron-input { font: 13px ui-monospace, monospace; max-width: 220px; }
+.bean-routines-panel-edit .bean-routines-tz { font: inherit; color: inherit; background: none; border: 0; padding: 0; }
+.bean-routines-panel-edit .bean-routines-cron-cap { font-size: 11.5px; background: none; border: 0; padding: 0; }
+.bean-routines-panel-edit .bean-routines-next { font-size: 11.5px; }
+.bean-routines-panel-edit .bean-routines-custom-link { font-size: 11.5px; font-weight: 600; }
+.bean-routines-panel-edit .bean-routines-watch-command,
+.bean-routines-panel-edit .bean-routines-watch-url { background: transparent; border: 0; border-radius: 0; padding: 0 2px; min-height: 38px; field-sizing: content; resize: none; font-size: 12px; outline: none; }
+.bean-routines-panel-edit .bean-routines-watch-url { font-family: inherit; }
+.bean-routines-panel-edit .bean-routines-section-note { font-size: 11.5px; }
+.bean-routines-panel-actions { margin-top: 2px; }
+.bean-routines-report-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.bean-routines-report-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bean-routines-report-col .bean-routines-sink-heading { margin-top: 0; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.bean-routines-report-summary { border-top: 1px solid var(--bean-border); padding-top: 8px; }
+.bean-routines-report-summary .bean-routines-digest-line { font-size: 12px; }
+.bean-routines-report-warn { font-size: 12px; color: var(--bean-error); }
+.bean-routines-recipe-section .bean-routines-digest-line { color: var(--bean-text); }
+@media (max-width: 760px) { .bean-routines-report-cols { grid-template-columns: minmax(0, 1fr); } }
+
 /* Sprout page shell (handoff ticket 1): header, status line, banner, tabs, save bar. */
 .bean-routines-head { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--bean-border); margin: 0 -22px; padding: 0 22px; }
 .bean-routines-head-line { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
@@ -4485,9 +4522,9 @@ div.bean-routines-step-row { cursor: default; }
   color: var(--bean-error); background: color-mix(in oklch, var(--bean-error) 8%, transparent);
 }
 .bean-routines-rail-banner .bean-routines-todo-link { font-size: 11.5px; padding: 0; }
-.bean-routines-section-head { font: 600 11px sans-serif; letter-spacing: 0.06em; padding: 10px 8px 4px; }
-.bean-routines-section-head--bad, .bean-routines-section-head--bad:hover:not(:disabled) { color: var(--bean-error); }
-.bean-routines-section-head .bean-notes-group-count { padding: 0 6px; border-radius: 999px; background: var(--bean-surface-2); color: var(--bean-text-dim); font-size: 11px; }
+.bean-routines-rail-section { font: 600 11px sans-serif; letter-spacing: 0.06em; padding: 10px 8px 4px; }
+.bean-routines-rail-section--bad, .bean-routines-rail-section--bad:hover:not(:disabled) { color: var(--bean-error); }
+.bean-routines-rail-section .bean-notes-group-count { padding: 0 6px; border-radius: 999px; background: var(--bean-surface-2); color: var(--bean-text-dim); font-size: 11px; }
 .bean-routines-row { align-items: flex-start; padding: 7px 8px; }
 .bean-routines-row .bean-skills-pill { margin-top: 2px; }
 .bean-routines-row .bean-routines-dot { margin-top: 6px; }

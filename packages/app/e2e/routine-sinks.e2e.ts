@@ -45,6 +45,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
   try {
     const win = await openPanel(app);
     await win.locator(".bean-routines-row", { hasText: "quiet" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     const quiet = win.getByLabel(QUIET);
     await expect(quiet).not.toBeChecked();
     await quiet.check();
@@ -59,6 +60,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
 
     await win.reload();
     await win.locator(".bean-routines-row", { hasText: "quiet" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel(QUIET)).toBeChecked();
     await win.getByRole("button", { name: "Remove Discord channel" }).click();
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
@@ -70,6 +72,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
 
     await expect(win.locator(".bean-routines-fix-text", { hasText: "DM-to-you sink is retired" })).toBeVisible();
     await win.locator(".bean-routines-row", { hasText: "dm-only" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Let Bean watch what this finds")).not.toBeChecked();
     await win.getByRole("button", { name: "Remove Discord DM to you" }).click();
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
@@ -78,6 +81,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
 
     await win.locator(".bean-routines-row", { hasText: "feed-watch" }).click();
     await win.getByRole("button", { name: "Open in editor" }).click(); // never run → review view first
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Discord channel id")).toHaveValue("111");
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
     await expect(win.getByLabel("What each run reports")).toHaveCount(0);
@@ -114,9 +118,11 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("routines")),
     ]);
     await win.locator(".bean-routines-row", { hasText: "plain" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel(BRIEF)).toHaveCount(0);
 
     await win.locator(".bean-routines-row", { hasText: "brief" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     const footer = win.locator(".bean-routines-digest-line");
     await expect(win.getByLabel(BRIEF)).toBeChecked();
     await expect(footer).toContainText("Posts a brief to 1 Discord channel and a digest to your Daily Dashboard");
@@ -133,6 +139,7 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
 
     await win.reload();
     await win.locator(".bean-routines-row", { hasText: "brief" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel(BRIEF)).not.toBeChecked();
     await expect(win.getByLabel("What each run reports")).toHaveValue("final");
     await win.getByLabel("What each run reports").selectOption("digest");
@@ -179,6 +186,7 @@ test("routines: chat sinks show and edit several channels per transport", async 
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("routines")),
     ]);
     await win.locator(".bean-routines-row", { hasText: "multi" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     const discord = win.getByLabel("Discord channel id");
     await expect(discord).toHaveCount(2);
     await expect(discord.nth(0)).toHaveValue("111");
@@ -238,6 +246,7 @@ test("routines: Let Bean watch what this finds round-trips feedBrain", async () 
       avatar.evaluate(() => (window as unknown as { bean: { openComponent: (k: string) => void } }).bean.openComponent("routines")),
     ]);
     await win.locator(".bean-routines-row", { hasText: "homey" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByText("Post to your chat with Bean")).toHaveCount(0);
     await win.getByLabel("Let Bean watch what this finds").check();
     // Fixture starts with proactivity off: the editor warns that Check-ins are off in Settings.
@@ -253,12 +262,14 @@ test("routines: Let Bean watch what this finds round-trips feedBrain", async () 
 
     await win.getByRole("switch").click();
     await expect.poll(async () => (await saved()).enabled).toBe(true);
+    await win.getByRole("tab", { name: "Settings" }).click(); // Type lives in the Settings tab
     await win.getByRole("button", { name: "⚡ Todo-driven" }).click();
     await expect.poll(async () => (await saved()).todoDriven).toBe(true);
     expect((await saved()).feedBrain).toBe(true);
 
     await win.reload();
     await win.locator(".bean-routines-row", { hasText: "homey" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Let Bean watch what this finds")).toBeChecked();
     await win.getByLabel("Let Bean watch what this finds").uncheck();
     await win.getByRole("button", { name: "Save sprout" }).click();

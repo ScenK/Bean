@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import type { Routine } from "@bean/core";
+import { RoutinesPanel } from "../src/renderer/components/routines/RoutinesPanel.js";
+
+// The Recipe tab (ticket 3): When and Report read first, open in place one at a time with the steps,
+// and the Report read summary is the digest line the old footer showed. Generic, offline fixtures only.
+
+const sprout = (extra: Partial<Routine> = {}): Routine => ({
+  name: "report", enabled: false, cron: "0 9 * * 1-5", sinks: { note: true },
+  steps: [{ kind: "chat", id: "a", instruction: "write it" }, { kind: "command", id: "b", command: "true" }], ...extra,
+});
+let routines: Routine[] = [];
+const stubBean = (): void => {
+  const fixed: Record<string, unknown> = {
+    routinesState: {}, routinesBuilds: [], listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], todosList: [],
+    routinesSinkRecipients: {}, handshake: { capabilities: [] },
+  };
+  const own = { availableClis: async () => ["claude"], availableModels: async () => [] };
+  (window as unknown as { bean: unknown }).bean = new Proxy(own, {
+    get: (t, key: string) => {
+      if (key in t) return t[key as keyof typeof t];
+      if (key === "routinesList") return async () => routines;
+      if (key.startsWith("on")) return () => () => {};
+      return async () => fixed[key];
+    },
+  });
+};
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe(): void {} disconnect(): void {} };
+const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); }); };
+const mount = async (): Promise<HTMLElement> => {
+  stubBean();
+  const root = document.createElement("div");
+  document.body.append(root);
+  act(() => render(h(RoutinesPanel, null), root));
+  await flush();
+  act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.textContent!.includes("report"))!.click());
+  await flush();
+  return root;
+};
+const edit = (root: HTMLElement, which: "when" | "report"): void => act(() => root.querySelector<HTMLButtonElement>(`[data-recipe-edit="${which}"]`)!.click());
+const panels = (root: HTMLElement): string[] => [...root.querySelectorAll<HTMLElement>(".bean-routines-panel-edit .bean-field-label")].map((l) => l.textContent!);
+const stepOpen = (root: HTMLElement): boolean => root.querySelector(".bean-routines-step--open, .bean-routines-step--editing") !== null;
+afterEach(() => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; });
+
+describe("Recipe tab panels", () => {
+  it("When reads as a sentence; Edit opens the composer-shell panel, and Esc closes it", async () => {
+    routines = [sprout({ todoDriven: true })];
+    const root = await mount();
+    expect(root.querySelector(".bean-routines-when .bean-routines-read-sentence")!.textContent).toMatch(/^Every weekday at 9:00 AM in .+, only if the queue has items\.$/);
+    edit(root, "when");
+    const panel = root.querySelector<HTMLElement>(".bean-routines-when .bean-chat-input-shell")!;
+    expect(panel).not.toBeNull();
+    expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Schedule", "Watch", "Custom cron…", "Done"]));
+    act(() => { panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(panels(root)).toEqual([]);
+  });
+
+  it("one panel is open at a time across When, Report and the steps", async () => {
+    routines = [sprout()];
+    const root = await mount();
+    edit(root, "when");
+    expect(panels(root)).toEqual(["WHEN"]);
+    edit(root, "report");
+    expect(panels(root)).toEqual(["REPORT"]);
+    // Opening a step closes Report…
+    act(() => root.querySelector<HTMLElement>(".bean-routines-step-row")!.click());
+    await flush();
+    expect(stepOpen(root)).toBe(true);
+    expect(panels(root)).toEqual([]);
+    // …and opening When collapses the step.
+    edit(root, "when");
+    await flush();
+    expect(panels(root)).toEqual(["WHEN"]);
+    expect(stepOpen(root)).toBe(false);
+  });
+
+  it("the Report read summary is today's digest line, and the edit panel repeats it live", async () => {
+    routines = [sprout({ sinks: { note: true, chatops: [{ transport: "discord", channel: "111" }] } })];
+    const root = await mount();
+    const line = (): string => root.querySelector(".bean-routines-report .bean-routines-digest-line")!.textContent!;
+    expect(line()).toBe("Posts a brief to 1 Discord channel and a digest to your Daily Dashboard");
+    edit(root, "report");
+    const brief = root.querySelector<HTMLInputElement>(".bean-routines-chat-brief input")!;
+    act(() => { brief.checked = false; brief.dispatchEvent(new Event("change")); });
+    expect(root.querySelectorAll(".bean-routines-digest-line")).toHaveLength(1);
+    expect(line()).toBe("Posts a digest to your Daily Dashboard, 1 Discord channel");
+  });
+
+  it("with no sink the read view says results stay in the Dashboard", async () => {
+    routines = [sprout({ sinks: {} })];
+    const root = await mount();
+    expect(root.querySelector(".bean-routines-report .bean-routines-digest-line")!.textContent).toBe("No digest sink — results stay in the Dashboard.");
+  });
+});

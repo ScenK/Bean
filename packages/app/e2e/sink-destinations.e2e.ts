@@ -38,6 +38,7 @@ test("sink destinations: pick by name, save, reopen shows the name; an unknown n
   try {
     const win = await openRoutines(app);
     await row(win, "pick").click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await win.getByRole("button", { name: "+ Add Discord channel" }).click();
     await win.getByLabel("Discord destination").selectOption({ label: "general" });
     // Picking an unnamed conversation names it after its label; the name stays editable.
@@ -53,15 +54,20 @@ test("sink destinations: pick by name, save, reopen shows the name; an unknown n
     expect(listDestinations(dbFile(beanDir)).find((d) => d.conversationId === "c1")?.alias).toBe("Team chat");
     // Naming state stays with its sprout: another sprout's row shows no name field.
     await row(win, "ghost").click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByRole("textbox", { name: "Destination name" })).toHaveCount(0);
 
     await win.reload();
     await row(win, "pick").click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Discord destination")).toHaveValue("alias:Team chat");
     await expect(win.getByLabel("Discord destination").locator("option:checked")).toHaveText("Team chat");
 
     await row(win, "ghost").click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Discord destination").locator("option:checked")).toHaveText("Gone (unknown)");
+    // A clean draft has no save bar: an unrelated edit brings Save sprout back.
+    await win.locator(".bean-routines-desc-text").fill("an unrelated edit");
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect(win.getByText(/"Gone" isn't known/).first()).toBeVisible();
   } finally {
@@ -85,6 +91,7 @@ test("sink destinations: Name it on a raw id names the conversation and rewrites
   try {
     const win = await openRoutines(app);
     await row(win, "one").click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Discord channel id")).toHaveValue("c1");
     await win.getByRole("button", { name: "Name it" }).click();
     // Lists the sprouts it rewrites before doing it.
@@ -99,6 +106,7 @@ test("sink destinations: Name it on a raw id names the conversation and rewrites
 
     // An id Bean has never seen still works, with no Name it.
     await row(win, "other").click();
+    await win.getByRole("button", { name: "Edit the report" }).click(); // sink controls live in the Report edit panel
     await expect(win.getByLabel("Discord channel id")).toHaveValue("c9");
     await expect(win.getByRole("button", { name: "Name it" })).toHaveCount(0);
   } finally {
