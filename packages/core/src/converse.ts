@@ -106,6 +106,8 @@ export interface ConverseDeps {
     toolCalls: ToolCall[];
     /** The model hit its output limit: `content` is partial (and carries a visible cut-off note). */
     incomplete?: true;
+    /** Calls whose arguments weren't valid JSON — never in `toolCalls`, never run. Only converse() reads it. */
+    malformedToolCalls?: { id?: string; name: string }[];
   }>;
   model: string;
   /** Reasoning effort for this chat's turns (the composer pill); absent = the model's default. */
@@ -221,6 +223,11 @@ export interface ProposedLiveSession {
    * project and CLI are locked to the row; `instruction` is the recorded run's, shown on the card. */
   resume?: { sessionId: string; projectPath: string; instruction: string; cli: LiveCli };
 }
+/** Plan validation reasons safe to log: fixed text, no model-supplied ids, names or paths. */
+const FIXED_PLAN_REASONS: ReadonlySet<string> = new Set([
+  "unknown project", "the plan must be an object", "the plan needs a project", "the plan needs at least one step",
+]);
+
 /** A confirm-first interactive plan (#1454): validated by `describePlanError`, its project one of the
  * offered ones (or the scratch workspace). The host canonicalizes the project and holds the grant. */
 export interface ProposedPlan { plan: InteractivePlan }
@@ -1174,10 +1181,12 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
   for (let round = 0; round < 3; round++) {
     if (signal?.aborted) return stopped();
     let toolCalls: ToolCall[] = [];
+    let malformed: { id?: string; name: string }[] = [];
     try {
       const res = await untilAbort(deps.chat({ model: deps.model, messages, tools, webSearch, signal, ...(input.cacheKey ? { cacheKey: input.cacheKey } : {}), ...(deps.effort ? { effort: deps.effort } : {}) }), signal);
       content = res.content;
       toolCalls = res.toolCalls;
+      malformed = res.malformedToolCalls ?? [];
     } catch (err) {
       if (signal?.aborted) return stopped();
       // The cause matters: a bad key, a 404 model id, a 429, and a 400 over unsupported
@@ -1199,6 +1208,11 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     // Leaving a tool out of the list isn't a gate on its own: a call to a tool this turn didn't
     // offer is refused, never acted on (propose_run keeps its own, more specific refusal below).
     const offered = new Set(tools.map((t) => t.name));
+    // One line per failed proposal (#1609), so an intermittent "no card" turn can be told apart
+    // afterwards. Never prompts, replies, arguments or paths: a model-named tool we didn't offer is
+    // "unknown", and only fixed reasons are logged (most plan errors quote step ids or CLI names).
+    const logFailed = (tool: string, kind: "malformed_arguments" | "validation", reason?: string): void =>
+      console.warn(`bean: ${offered.has(tool) ? tool : "unknown tool"} call failed (${kind}) — model ${deps.model}, round ${round + 1}${reason && FIXED_PLAN_REASONS.has(reason) ? `: ${reason}` : ""}`);
     const stray = toolCalls.find((c) => c.name !== "propose_run" && !offered.has(c.name));
     if (stray) {
       reject(stray, `${stray.name} is not available here.`);
@@ -1421,8 +1435,16 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       });
     }
 
+    // Like propose_routine: an invalid plan goes back to the model to fix while rounds remain; on
+    // the last one the closing no-tools call tells the user plainly it couldn't be built.
     if (planCall && planProblem) {
-      reject(planCall, `this plan can't run: ${planProblem}.`);
+      logFailed(planCall.name, "validation", planProblem);
+      messages.push({ role: "assistant", content, toolCalls: [planCall] });
+      messages.push({
+        role: "tool",
+        content: `error: this plan can't run: ${planProblem}. ${round < 2 ? "Fix it and call propose_plan again." : "Tell the user plainly that the plan couldn't be built, and why."}`,
+        toolCallId: planCall.id ?? planCall.name,
+      });
       continue;
     }
 
@@ -1438,6 +1460,20 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     }
 
     const actionCalls = toolCalls.filter((c) => actionByName.has(c.name));
+    // A call whose arguments weren't JSON never runs (the adapter never parsed it); when nothing
+    // else won the round, the model gets an error per call and another round to retry it.
+    if (actionCalls.length === 0 && malformed.length > 0) {
+      for (const m of malformed) logFailed(m.name, "malformed_arguments");
+      messages.push({ role: "assistant", content, toolCalls: malformed.map((m) => ({ ...m, args: {} })) });
+      for (const m of malformed) {
+        messages.push({
+          role: "tool",
+          content: `error: the arguments weren't valid JSON, so nothing ran. ${round < 2 ? `Call ${m.name} again with valid JSON arguments.` : "Tell the user plainly that it couldn't be done."}`,
+          toolCallId: m.id ?? m.name,
+        });
+      }
+      continue;
+    }
     if (actionCalls.length === 0) return { reply: content, model: deps.model };
 
     messages.push({ role: "assistant", content, toolCalls });

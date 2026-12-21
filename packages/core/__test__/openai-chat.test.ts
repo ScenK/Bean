@@ -144,7 +144,7 @@ test("converse adapter passes plain-string user content through unchanged", asyn
   expect(seen.args?.input).toEqual([{ role: "user", content: "hi" }]);
 });
 
-test("converse adapter skips a tool call with malformed arguments", async () => {
+test("converse adapter reports a tool call with malformed arguments apart from toolCalls", async () => {
   const { client } = fakeResponses([
     { type: "function_call", call_id: "c1", name: "propose_run", arguments: "{not json" },
   ]);
@@ -152,6 +152,7 @@ test("converse adapter skips a tool call with malformed arguments", async () => 
   const out = await chat({ model: "m", messages: [], tools: [] });
   expect(out.content).toBe("");
   expect(out.toolCalls).toHaveLength(0);
+  expect(out.malformedToolCalls).toEqual([{ id: "c1", name: "propose_run" }]);
 });
 
 test("converse adapter strips empty tool enums, which /v1/responses answers with silence", async () => {
