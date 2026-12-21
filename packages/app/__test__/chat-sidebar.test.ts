@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { DESKTOP_CHAT_TITLE_MAX } from "@bean/core";
-import { cleanGroupName, foldedAfterRename, GROUP_COLORS, groupColors, GROUP_NAME_MAX, groupThreads, mergeRows, orderAfterRename, reorder, sidebarGroups, withSaveAck } from "../src/renderer/components/chat/ChatSidebar.js";
+import { cleanGroupName, foldedAfterRename, GROUP_COLORS, groupColors, GROUP_NAME_MAX, groupThreads, mergeRows, orderAfterRename, placeKey, reorder, sidebarGroups, withSaveAck } from "../src/renderer/components/chat/ChatSidebar.js";
 import { composerState, kindChip, liveTurnRunning } from "../src/renderer/components/chat/SyncedChat.js";
 import type { ChatItem } from "../src/renderer/shared/chat-types.js";
 
@@ -122,8 +122,10 @@ test("Starred holds its ungrouped rows, then named groups A→Z; keys never coll
 test("hand-dragged orders: a drop pins its whole list, newcomers sit on top, undragged lists stay by time", () => {
   const s = (id: string, d: number, groupName: string | null = null) => ({ ...t(id, at(new Date(2026, 9, d, 12))), starred: true, groupName });
   const threads = [s("new", 29, "Work"), s("w1", 28, "Work"), s("w2", 27, "Work"), s("h1", 26, "Home"), s("h2", 25, "Home"), s("x", 24, "Extra")];
-  const shown = (chats: string[], groups: string[]) => sidebarGroups(mergeRows(threads, []), now, chats, groups).slice(1).map((g) => [g.label, g.threads.map((r) => r.key)]);
-  expect(shown(["w2", "w1"], ["Work", "Home"])).toEqual([["Extra", ["x"]], ["Work", ["new", "w2", "w1"]], ["Home", ["h1", "h2"]]]);
+  const shown = (...order: string[]) => sidebarGroups(mergeRows(threads, []), now, order).slice(1).map((g) => [g.label, g.threads.map((r) => r.key)]);
+  expect(shown("w2 Work", "w1 Work", " Work", " Home")).toEqual([["Extra", ["x"]], ["Work", ["new", "w2", "w1"]], ["Home", ["h1", "h2"]]]);
+  // A place in another section (moved since, maybe by another shell) doesn't count.
+  expect(shown("w1 Home", "w1 ", "h2 Home")[2]).toEqual(["Work", ["new", "w1", "w2"]]);
   // Down, up, from another list (its other keys stay), onto itself.
   expect(reorder([], ["a", "b", "c"], "a", "c", true)).toEqual(["b", "c", "a"]);
   expect(reorder(["b", "c", "a"], ["b", "c", "a"], "a", "b", false)).toEqual(["a", "b", "c"]);
@@ -131,8 +133,9 @@ test("hand-dragged orders: a drop pins its whole list, newcomers sit on top, und
   expect(reorder(["b"], ["a", "b"], "a", "a", true)).toEqual(["b"]);
   expect(reorder(["b"], ["a", "b"], "a", "gone", true)).toEqual(["b"]);
   // A renamed group keeps its place, a merge the target's.
-  expect(orderAfterRename(["A", "B"], "A", "C", ["A", "B"])).toEqual(["C", "A", "B"]);
-  expect(orderAfterRename(["A", "B"], "A", "B", ["A", "B"])).toEqual(["A", "B"]);
+  const order = [placeKey("", "A"), placeKey("x", "A b"), placeKey("x", "A"), placeKey("y", null), placeKey("x", "C")];
+  expect(orderAfterRename(order, "A", "C", ["A", "B"])).toEqual([" C", " A", "x A b", "x C", "x A", "y "]);
+  expect(orderAfterRename(order, "A", "B", ["A", "B"])).toEqual(order);
 });
 
 test("a group rename moves its fold, but a merge keeps the target's; names clean like core's", () => {

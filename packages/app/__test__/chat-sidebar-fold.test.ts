@@ -406,19 +406,18 @@ test("drag a starred row beside another (its place, in its group or another) and
   await act(async () => { name().value = "Work"; name().dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => { root.querySelector<HTMLButtonElement>('.bean-chat-sidebar-bar button[type="submit"]')!.click(); });
   expect(shown()).toEqual(["starred", "b", "group:Work", "h", "w2", "w1", "a", "c"]);
-  // Unstarring forgets the place: starred again, "c" lists by time above the pinned "b".
+  // Unstarred and starred again, "c" is out of Work and back at its old place in Starred, below "b".
   const star = () => rowEl("c").querySelector<HTMLButtonElement>(".bean-chat-sidebar-row-star")!;
   await act(async () => { star().click(); });
   await act(async () => { star().click(); });
-  expect(shown()).toEqual(["starred", "c", "b", "group:Work", "h", "w2", "w1", "a"]);
-  // Merging a pinned group into another: its chats lose their places too.
-  await drag(rowEl("c"), rowEl("w1"), false);
+  expect(shown()).toEqual(["starred", "b", "c", "group:Work", "h", "w2", "w1", "a"]);
+  // Merging a pinned group into another: its chats list by time there.
   await act(async () => { await onGroup(["b"], "Home"); });
   await act(async () => { header("Work").dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true })); });
   const rename = () => root.querySelector<HTMLInputElement>(".bean-chat-sidebar-set .bean-chat-sidebar-rename")!;
   await act(async () => { rename().value = "Home"; rename().dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => { rename().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  expect(shown()).toEqual(["starred", "group:Home", "w2", "a", "c", "w1", "h", "b"]);
+  expect(shown()).toEqual(["starred", "c", "group:Home", "w2", "a", "b", "w1", "h"]);
   localStorage.clear();
   root.remove();
 });

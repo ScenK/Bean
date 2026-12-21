@@ -67,13 +67,16 @@ it, via the existing `chatThreadGroup`. The highlight (header outline or inserti
 row's dragend, document-level capture `dragend`/`drop` (a save ack can remount the source row and lose
 its dragend), and an 800ms no-dragover watchdog ([[safety-drag-mode-needs-watchdog]]).
 
-**Hand-dragged order.** Starred only, renderer only, per machine: `localStorage` `bean.chat.starredOrder`
-(thread ids, every section in one flat list) and `bean.chat.groupOrder` (names; group headers drag with
-`application/x-bean-chat-group`). A drop pins the whole list it lands in (`reorder`); lists never dragged
-stay newest first / A→Z, and keys not in the order sort **above** the pinned ones, so a newly starred or
-regrouped chat (its place is dropped) shows on top. Stale keys are kept on purpose: the thread list also
-changes with the selected core, so pruning against it would lose the other core's order. Known limit:
-group names (order and folds) aren't scoped per core, so two cores with a same-named group share them.
+**Hand-dragged order.** Starred only, renderer only, per machine: `localStorage` `bean.chat.starredOrder`,
+one flat list of `placeKey`s — `<thread id> <group>` for a chat in its section, ` <group>` for the group
+itself (group headers drag with `application/x-bean-chat-group`). The section is in the key on purpose: a
+chat that moves by any path (menu, unstar, merge, another shell) just stops matching, with nothing to
+clean up. A drop pins the whole list it lands in (`reorder`); lists never dragged stay newest first / A→Z,
+and keys not in the order sort **above** the pinned ones, so a newcomer shows on top. Stale keys are kept:
+the list also changes with the selected core, so pruning against it would lose the other core's order.
+Known limits: group names (order and folds) aren't scoped per core, so two cores with a same-named group
+share them; a drop into another group whose reply lands after the sidebar was closed keeps the move, not
+the place.
 
 **Multi-select into a group (#767).** The head's Select toggles select mode: each desktop row becomes one
 native `<label>` (checkbox + title, no row controls, not draggable, no F2), synced rows unchanged, and a

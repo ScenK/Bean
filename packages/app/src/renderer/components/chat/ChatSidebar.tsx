@@ -113,13 +113,17 @@ type Refocus = { id: string; control: "star" | "rename" | "group" } | { section:
  * the header's number (Starred counts its groups' members too). */
 export interface SidebarSection { kind: "starred" | "group" | "date" | "earlier"; key: string; label: string; count: number; threads: SidebarRow[] }
 
+/** What the hand-dragged order lists: a chat in its section (`""` = ungrouped), or with no id the group
+ * itself. A chat's place holds only while it is in that section. Thread ids have no spaces. */
+export const placeKey = (id: string, group: string | null | undefined): string => `${id} ${group ?? ""}`;
+const rowPlace = (r: SidebarRow): string => placeKey(r.key, r.synced ? null : r.thread.groupName);
 /** Hand-dragged order: keys not in `order` keep their given order, ahead of the placed ones. */
 const byOrder = <T,>(items: T[], key: (item: T) => string, order: string[]): T[] =>
   [...items].sort((a, b) => order.indexOf(key(a)) - order.indexOf(key(b)));
 
 /** `order` after dropping `moved` beside `target` in the list shown as `ids`: that whole list is
  * pinned as shown; keys of other lists stay.
- * shortcut: keys of deleted chats and groups are never pruned, prune if the stored list gets slow. */
+ * shortcut: keys of gone chats, groups and memberships are never pruned, prune if the stored list gets slow. */
 export function reorder(order: string[], ids: string[], moved: string, target: string, after: boolean): string[] {
   if (moved === target || !ids.includes(target)) return order;
   const next = ids.filter((id) => id !== moved);
@@ -128,18 +132,18 @@ export function reorder(order: string[], ids: string[], moved: string, target: s
 }
 
 /** Starred desktop threads first — the ungrouped ones under "Starred", then its named groups in
- * alphabetical order (members newest first), both overridden by the hand-dragged orders — then the
+ * alphabetical order (members newest first), both overridden by the hand-dragged order — then the
  * date sections over everything else. Synced chats are never starred. */
-export function sidebarGroups(rows: SidebarRow[], now: Date, chatOrder: string[] = [], groupOrder: string[] = []): SidebarSection[] {
+export function sidebarGroups(rows: SidebarRow[], now: Date, order: string[] = []): SidebarSection[] {
   const isStarred = (r: SidebarRow): boolean => !r.synced && r.thread.starred;
   const loose: SidebarRow[] = [];
   const named = new Map<string, SidebarRow[]>();
-  for (const r of byOrder(rows.filter(isStarred), (r) => r.key, chatOrder)) {
+  for (const r of byOrder(rows.filter(isStarred), rowPlace, order)) {
     const name = r.synced ? null : r.thread.groupName;
     if (name) named.set(name, [...(named.get(name) ?? []), r]);
     else loose.push(r);
   }
-  const groups = byOrder([...named].sort(([a], [b]) => a.localeCompare(b)), ([name]) => name, groupOrder)
+  const groups = byOrder([...named].sort(([a], [b]) => a.localeCompare(b)), ([name]) => placeKey("", name), order)
     .map(([name, threads]): SidebarSection => ({ kind: "group", key: `group:${name}`, label: name, count: threads.length, threads }));
   const total = loose.length + groups.reduce((n, g) => n + g.count, 0);
   const dates = groupThreads(rows.filter((r) => !isStarred(r)), now).map((g): SidebarSection => (g.label === "Earlier"
@@ -179,9 +183,8 @@ export function groupColors(names: string[]): number[] {
 
 /** Folded starred groups, by name (absent = unfolded). */
 export const GROUP_FOLD_KEY = "bean.chat.foldedGroups";
-/** Hand-dragged order of starred chats (thread ids, all sections in one list) and of their groups (names). */
-export const CHAT_ORDER_KEY = "bean.chat.starredOrder";
-export const GROUP_ORDER_KEY = "bean.chat.groupOrder";
+/** Hand-dragged order of starred chats and of their groups: `placeKey`s, all lists in one. */
+export const STARRED_ORDER_KEY = "bean.chat.starredOrder";
 /** Renderer copy of core's DESKTOP_CHAT_TITLE_MAX (node-free bundle rule) — keep in step. */
 export const GROUP_NAME_MAX = 80;
 /** Core's `desktopChatName` cleaning, so the renderer can patch rows with the stored group name. */
@@ -192,10 +195,13 @@ export function foldedAfterRename(folded: string[], from: string, to: string, na
   const rest = folded.filter((n) => n !== from);
   return names.includes(to) || !folded.includes(from) ? rest : [...rest, to];
 }
-/** The group order after renaming `from` to `to`: `to` takes its place (a merge keeps the target's).
- * `from` stays listed, so a failed rename keeps its place too. */
+/** The order after renaming group `from` to `to`: it and its chats keep their places (a merge keeps the
+ * target's). `from`'s stay listed, so a failed rename keeps them too. */
 export const orderAfterRename = (order: string[], from: string, to: string, names: string[]): string[] =>
-  names.includes(to) ? order : order.filter((n) => n !== to).flatMap((n) => (n === from ? [to, from] : [n]));
+  names.includes(to) ? order : order.flatMap((k) => {
+    const id = k.slice(0, k.indexOf(" "));
+    return k === placeKey(id, from) ? [placeKey(id, to), k] : k === placeKey(id, to) ? [] : [k];
+  });
 function readList(key: string): string[] {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
@@ -243,13 +249,10 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
   // Filtered here, not into `threads`: effects key on that prop's identity.
   const homeId = threads.find((t) => t.home)?.id;
   const rows = mergeRows(threads.filter((t) => !t.home), synced);
-  const [chatOrder, setChatOrder] = useStoredList(CHAT_ORDER_KEY);
-  const [groupOrder, setGroupOrder] = useStoredList(GROUP_ORDER_KEY);
-  const all = sidebarGroups(rows, now, chatOrder, groupOrder);
+  const [order, setOrder] = useStoredList(STARRED_ORDER_KEY);
+  const all = sidebarGroups(rows, now, order);
   const allRef = useRef(all);
   allRef.current = all;
-  /** A chat that changes section drops its hand-dragged place, so it lands on top of a pinned list. */
-  const unplace = (ids: string[]): void => setChatOrder((o) => o.filter((id) => !ids.includes(id)));
   // Search filters every listed chat (pruned ones are already gone); groups, colours and folds stay
   // keyed on the full list, so a query never prunes a fold or recolours a group.
   const [query, setQuery] = useState("");
@@ -272,7 +275,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     else onOpen(target);
   };
   const homeHit = homeId === undefined ? undefined : hits.get(homeId);
-  const sections = q ? sidebarGroups(rows.filter((r) => rowMatches(r, q) || (!r.synced && hits.has(r.key))), now, chatOrder, groupOrder) : all;
+  const sections = q ? sidebarGroups(rows.filter((r) => rowMatches(r, q) || (!r.synced && hits.has(r.key))), now, order) : all;
   const groupNames = all.flatMap((s) => (s.kind === "group" ? [s.label] : []));
   const colors = groupColors(groupNames);
   // Earlier starts folded each time the sidebar mounts; the open chat stays visible inside it.
@@ -344,16 +347,8 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     // Moved up front: a prune between the list update and a later move would drop `from` first.
     // ponytail: a failed rename then loses the group's fold (it unfolds) — an error row says why.
     setFolded((f) => foldedAfterRename(f, from, to, groupNames));
-    setGroupOrder((o) => orderAfterRename(o, from, to, groupNames));
-    const done = onRenameGroup(from, to);
-    if (groupNames.includes(to)) void done.then(() => unplace(threads.flatMap((t) => (t.groupName === from ? [t.id] : []))));
-    return done;
-  };
-  const regroup = (ids: string[], name: string | null): Promise<string | undefined> => {
-    const moved = ids.filter((id) => !threads.some((t) => t.id === id && t.starred && (t.groupName ?? null) === name));
-    const done = onGroup(ids, name);
-    void done.then((err) => { if (err === undefined) unplace(moved); });
-    return done;
+    setOrder((o) => orderAfterRename(o, from, to, groupNames));
+    return onRenameGroup(from, to);
   };
   // Drag a starred row onto a group header (move), the Starred header (ungroup) or beside a starred
   // row (that place in its section); drag a group header to reorder the groups. `over` is only a
@@ -403,13 +398,13 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
       if (!t?.starred) return;
       const name = g.kind === "group" ? g.label : null;
       const moves = (t.groupName ?? null) !== name;
-      if (rowId === undefined) { if (moves) void regroup([id], name); return; }
+      if (rowId === undefined) { if (moves) void onGroup([id], name); return; }
       const after = isPast(e, e.currentTarget as Element);
       // The full section, not the searched or folded one on screen; read when placing, as another drop
       // may land while a move is on its way.
       const place = (): void => {
-        const ids = allRef.current.find((s) => s.key === g.key)?.threads.map((r) => r.key) ?? [];
-        setChatOrder((o) => reorder(o, ids, id, rowId, after));
+        const shown = allRef.current.find((s) => s.key === g.key)?.threads.map(rowPlace) ?? [];
+        setOrder((o) => reorder(o, shown, placeKey(id, name), placeKey(rowId, name), after));
       };
       if (moves) void onGroup([id], name).then((err) => { if (err === undefined) place(); });
       else place();
@@ -436,7 +431,9 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
       e.preventDefault();
       clearOver();
       const spot = groupSpot(e);
-      if (spot && groupNames.includes(name)) setGroupOrder((o) => reorder(o, groupNames, name, spot.name, spot.after));
+      if (spot && groupNames.includes(name)) {
+        setOrder((o) => reorder(o, groupNames.map((n) => placeKey("", n)), placeKey("", name), placeKey("", spot.name), spot.after));
+      };
     },
   };
   // ⌘-click selection: a set of thread ids (never positions — a save ack reorders rows), only the
@@ -478,7 +475,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
     if (chosen.length > GROUP_SELECT_MAX) { setSelectError(`Group at most ${GROUP_SELECT_MAX} chats at a time.`); return; }
     setGrouping(true);
     setSelectError(undefined);
-    void regroup(chosen, name).then((err) => {
+    void onGroup(chosen, name).then((err) => {
       setGrouping(false);
       if (err !== undefined) { setSelectError(`Couldn't group those chats: ${err}`); return; }
       setSelected(new Set()); // not endSelect: focus goes to the new group's header, below
@@ -664,7 +661,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                       onInput={(v) => setDrafts((d) => (editKey in d ? { ...d, [editKey]: v } : d))}
                       onSave={() => (editKey.startsWith("title:")
                         ? saveEdit(editKey, t.title, (v) => v.trim(), (v) => onRename(t.id, v), () => ({ id: t.id, control: "rename" }))
-                        : saveEdit(editKey, "", cleanGroupName, (v) => regroup([t.id], v), () => ({ id: t.id, control: "group" })))}
+                        : saveEdit(editKey, "", cleanGroupName, (v) => onGroup([t.id], v), () => ({ id: t.id, control: "group" })))}
                       onCancel={() => cancelEdit(editKey, { id: t.id, control: editKey.startsWith("title:") ? "rename" : "group" })}
                     />
                   ) : <button
@@ -727,7 +724,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                           const v = e.currentTarget.value;
                           e.currentTarget.value = t.groupName ?? "";
                           if (v === NEW_GROUP) startEdit(`group:${t.id}`, "");
-                          else void regroup([t.id], v || null).then(() => setRefocus({ id: t.id, control: "group" }));
+                          else void onGroup([t.id], v || null).then(() => setRefocus({ id: t.id, control: "group" }));
                         }}
                       >
                         <option value="">{t.groupName ? "Remove from group" : "No group"}</option>
@@ -742,7 +739,7 @@ export function ChatSidebar({ threads, threadsProblem, synced, activeId, busy, w
                     aria-pressed={t.starred}
                     aria-label={`${t.starred ? "Unstar" : "Star"} "${title}"`}
                     title={t.starred ? "Unstar chat (starred chats can't be deleted)" : "Star chat"}
-                    onClick={() => { void onStar(t.id, !t.starred).then(() => { unplace([t.id]); setRefocus({ id: t.id, control: "star" }); }); }}
+                    onClick={() => { void onStar(t.id, !t.starred).then(() => setRefocus({ id: t.id, control: "star" })); }}
                   >
                     {"\u2605"}
                   </button>
