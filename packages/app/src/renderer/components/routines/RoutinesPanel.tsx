@@ -1559,6 +1559,8 @@ export function RoutinesPanel() {
             </span>
           </div>
           <StepsEditor
+            // Per sprout: the open step never follows its index into another sprout.
+            key={creating ? "new" : selected ?? ""}
             steps={draft.steps}
             onSteps={(steps) => setDraft({ ...draft, steps })}
             skills={skills}

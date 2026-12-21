@@ -50,12 +50,16 @@ test("flow canvas: full panel width, capped height that scrolls", async () => {
     const editor = await open(app, "routines");
     await editor.locator(".bean-routines-row", { hasText: "weekly" }).click();
     await expect(editor.locator(".bean-routines-step")).toHaveCount(3);
+    // The diagram sits in a fold under the outline (design C); open it.
+    await editor.getByRole("button", { name: "▸ Show the diagram" }).click();
     const short = await measure(editor.locator(".bean-flow"));
     expect(Math.abs(short.width - short.parentContent)).toBeLessThanOrEqual(2);
     expect(short.scrollHeight).toBeLessThanOrEqual(short.clientHeight);
 
     await editor.locator(".bean-routines-row", { hasText: "long" }).click();
     await expect(editor.locator(".bean-routines-step")).toHaveCount(10);
+    // Selecting another sprout remounts the steps editor, so the fold starts closed again.
+    await editor.getByRole("button", { name: "▸ Show the diagram" }).click();
     await expectFullWidthAndScrolls(editor.locator(".bean-flow"));
     await editor.locator(".bean-flow").focus();
     await expect(editor.locator(".bean-flow")).toBeFocused();
@@ -90,6 +94,7 @@ test("flow canvas: a parallel group is a labelled frame", async () => {
     };
     const editor = await open("routines");
     await editor.locator(".bean-routines-row", { hasText: "fan" }).click();
+    await editor.getByRole("button", { name: "▸ Show the diagram" }).click();
     await expect(editor.locator(".bean-flow .bean-flow-group")).toHaveCount(1);
     await expect(editor.locator(".bean-flow .bean-flow-group-label")).toHaveText("⫴ together · 2");
   } finally {

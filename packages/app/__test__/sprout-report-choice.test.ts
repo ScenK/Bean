@@ -154,6 +154,10 @@ describe("command step help", () => {
       steps: [{ kind: "chat", id: "a", instruction: "a" }, { kind: "command", id: "b", command: "true" }],
       onSteps: () => {}, skills: [], projects: [], clis: ["claude"], models: [],
     }), root));
+    // Only the command step's edit panel offers it: open step 2, then Edit.
+    expect(root.querySelectorAll(".bean-routines-command-help")).toHaveLength(0);
+    act(() => root.querySelectorAll<HTMLButtonElement>(".bean-routines-step-row")[1]!.click());
+    act(() => root.querySelector<HTMLButtonElement>(".bean-routines-step-editlink")!.click());
     const help = root.querySelectorAll(".bean-routines-command-help");
     expect(help).toHaveLength(1);
     const text = help[0]!.textContent!;
