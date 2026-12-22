@@ -355,7 +355,7 @@ describe("agent-mode helpers", () => {
     ];
     const r = buildHandoff(handoffItems(items), "go");
     if ("error" in r) throw new Error(r.error);
-    expect(r.lines).toEqual(["User → Codex: a", `Codex: ${"b".repeat(HANDOFF_CAPS.itemChars - "… [truncated]".length)}… [truncated]`]);
+    expect(r.lines).toEqual(["User → Codex: a", expect.stringMatching(/^Codex: b+\n… \[\d+ chars omitted\] …\nb+$/)]);
     expect(r.prompt).toContain(r.lines.join("\n\n"));
   });
 });

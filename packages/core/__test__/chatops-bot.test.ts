@@ -6277,6 +6277,27 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
     ]);
   });
 
+  test.each(["done", "failed"] as const)("a long %s report reaches Bean's turn; the saved record keeps 4,000 (#1625)", async (how) => {
+    const run = async (report: string) => {
+      const seen: string[][] = [];
+      const { delegateCalls, asked, deps } = await confirmed(outcomeChat(seen, () => false));
+      if (how === "done") delegateCalls[0]!.cb.onDone(report, "sess-1");
+      else delegateCalls[0]!.cb.onError(new Error("blocked"), report);
+      await vi.waitFor(() => expect(asked.posted).toHaveLength(1));
+      const saved = deps.conversations.history("c1").map((m) => String(m.content));
+      return { turn: seen[0]!.find((c) => c.includes(OUTCOME_ASK))!, saved };
+    };
+    const whole = `START${"r".repeat(11_990)}END`;
+    const { turn, saved } = await run(whole);
+    expect(turn).toContain(`<<<\n${whole}\n>>>`);
+    const kept = saved.find((c) => c.includes("STARTr"))!;
+    expect(kept).toContain("(trimmed)");
+    expect(kept.length).toBeLessThan(4_500);
+    expect(saved.some((c) => c.includes("rEND"))).toBe(false);
+    const { turn: cut } = await run(`START${"r".repeat(20_000)}END`);
+    expect(cut).toMatch(/STARTr+\n…\[\d+ chars omitted[^\n]*\nr+END\n>>>/);
+  });
+
   test("claude answered but never exited (unconfirmed): Bean takes its turn with no session to follow up (#1505)", async () => {
     const seen: string[][] = [];
     const { delegateCalls, asked } = await confirmed(outcomeChat(seen, () => true));

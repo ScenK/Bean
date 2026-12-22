@@ -55,7 +55,7 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   isn't the plan's is never sent to (a resumed one in another project is stopped); a `consumed` message
   keeps the session busy until its turn completes; Resume/Skip/approve wait for a paused step's command
   to exit; an off-the-record chat has no `threadOf` (no grant, a running plan stops); the delta is
-  budgeted with the real `buildHandoff`/`buildDelta` framing.
+  bounded only by the `buildHandoff`/`buildDelta` framing (#1625), which marks what it cuts or drops.
 - **Round-3 fixes:** a fresh plan agent start passes the grant's canonical `pin` to `liveTasks.start`,
   which refuses a path that now resolves elsewhere; a Skip that ends the plan marks its note finale
   pending at once (`active: note`), so Stop / a steer / a drop cancel it before any summary call.

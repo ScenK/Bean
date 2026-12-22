@@ -215,7 +215,7 @@ own process group, timeout SIGKILLs the group) in `project`, else the same scrat
 step would use, with the host's resolved login-shell PATH. No model/memories/skill — the validator
 rejects `skill`/`model`/`cli`/`instruction` on it. Verdict = exit code (0 PASS, else FAIL), never
 the output text; ungated non-zero = failed step, gated = FAIL routed by the gate with the output
-tail (capped 16k) as feedback; timeout = hard step error. Todo runs get `BEAN_TODO_ID`/`BEAN_TODO_TEXT`
+tail (capped 32k; `omitted` counts the cut outside `output`, shown in the step header, never in the file or `ROUTE:` text) as feedback; timeout = hard step error. Todo runs get `BEAN_TODO_ID`/`BEAN_TODO_TEXT`
 env. No run reservation (a check reads the tree). Not creatable from chatops — same trust as a
 watch command.
 After the pass's first step (#1387) a command also gets `BEAN_PRIOR_OUTPUT_FILE`: a 0600 temp file

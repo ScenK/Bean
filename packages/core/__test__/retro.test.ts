@@ -118,6 +118,42 @@ test("labels attempts by stable step id and keeps a huge run's first attempts wi
   expect(out.length).toBeLessThan(45_000);
 });
 
+/** run_history's text for one run with these attempts. */
+const shown = (attempts: StepAttempt[]): Promise<string> => retroSession({
+  history: async () => ({ routine: devLoop, runs: [{ record: record("run-1", "failed"), attempts }] }), save: () => {},
+}, "r", (name) => ({ name, description: "", body: skillBody(name) }), () => new Date()).tool.run({ routine: "dev-loop" });
+const quotes = (out: string): string[] => [...out.matchAll(/ {2}<<<\n([\s\S]*?)\n {2}>>>/g)].map((m) => m[1]!);
+
+test("attempts share the history budget: short ones whole, long ones as much as fits, cuts marked (#1625)", async () => {
+  const out = await shown([
+    attempt("run-1", { output: "TOP blocker\nVERDICT: FAIL" }), attempt("run-1", { output: "a".repeat(12_000) }),
+    attempt("run-1", { output: `START${"b".repeat(50_000)}END` }),
+  ]);
+  const [short, mid, long] = quotes(out);
+  expect(short).toBe("TOP blocker\nVERDICT: FAIL");
+  expect(mid).toBe("a".repeat(12_000));
+  expect(long).toMatch(/^b+END$/);
+  expect(long!.length).toBeGreaterThan(27_000);
+  expect(out.match(/start was cut/g)).toHaveLength(1);
+  expect(out).toContain("start was cut (50008 chars in all)");
+  expect(out).not.toContain("omitted — size cap");
+  expect(out.length).toBeLessThan(41_000);
+});
+
+test("a huge run still shows 25 attempts of about 1,500 characters, each marked as cut", async () => {
+  const out = await shown(Array.from({ length: 40 }, (_, i) => attempt("run-1", { round: i + 1, output: "x".repeat(5_000) })));
+  expect(quotes(out)).toHaveLength(25);
+  expect(out.match(/start was cut/g)).toHaveLength(25);
+  expect(quotes(out)[0]!.length).toBeGreaterThan(1_400);
+});
+
+test("an output already cut when it was saved says its start may be missing", async () => {
+  expect(await shown([attempt("run-1", { output: "x".repeat(20_000) })])).toContain("start may be missing");
+  expect(await shown([attempt("run-1", { kind: "command", output: `${"x".repeat(32_000)}\n(exit 1)` })])).toContain("start may be missing");
+  expect(await shown([attempt("run-1", { output: "x".repeat(80_000) })])).toContain("start was cut (over 80000 chars in all)");
+  expect(await shown([attempt("run-1", { output: "x".repeat(19_000) })])).not.toMatch(/start (may|was)/);
+});
+
 test("saves a valid proposal with the effective body's hash and strips the block from the digest", async () => {
   const { result, saved } = await retro([history, { content: block([proposal()]), toolCalls: [] }]);
   expect(saved[0]).toMatchObject({

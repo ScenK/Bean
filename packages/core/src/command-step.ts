@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:os";
 
-/** What a routine command step reports: the exit code and a capped stdout+stderr tail. */
-export interface CommandStepOutcome { exitCode: number; output: string }
+/** What a routine command step reports: the exit code and a capped stdout+stderr tail. `omitted` = chars
+ * cut from the start (absent = whole) — kept out of `output`, which feeds files and `ROUTE:` parsing raw. */
+export interface CommandStepOutcome { exitCode: number; output: string; omitted?: number }
 
 export interface ShellCommandOptions {
   cwd: string;
@@ -15,7 +16,7 @@ export interface ShellCommandOptions {
   spawnFn?: (command: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; detached: true; stdio: ["ignore", "pipe", "pipe"] }) => ChildProcess;
 }
 
-export const COMMAND_OUTPUT_CAP = 16_000;
+export const COMMAND_OUTPUT_CAP = 32_000;
 
 // Process groups of running command steps. Detached, so they'd outlive Bean (and its timeout)
 // on quit — killAllCommands() is the quit-time backstop, like killAllDelegates().
@@ -47,8 +48,11 @@ export function runShellCommand(command: string, opts: ShellCommandOptions): Pro
     const pid = child.pid;
     if (pid) liveGroups.add(pid);
     let tail = "";
+    let omitted = 0;
     const take = (chunk: Buffer | string): void => {
-      tail = (tail + chunk.toString()).slice(-COMMAND_OUTPUT_CAP);
+      const all = tail + chunk.toString();
+      tail = all.slice(-COMMAND_OUTPUT_CAP);
+      omitted += all.length - tail.length;
     };
     child.stdout?.on("data", take);
     child.stderr?.on("data", take);
@@ -72,7 +76,7 @@ export function runShellCommand(command: string, opts: ShellCommandOptions): Pro
         return;
       }
       const exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
-      resolve({ exitCode, output: tail });
+      resolve({ exitCode, output: tail, ...(omitted ? { omitted } : {}) });
     });
   });
 }

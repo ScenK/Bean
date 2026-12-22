@@ -350,17 +350,19 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   each with `sessionId`, `agent`, per-session `seq`). Main checks the sender is the chat window,
   the CLI is enabled, the project is configured or `scratchDir`, and sizes (`ASK_LIMIT` 32000 —
   fits a renderer-composed `/skill` prompt; optional `label` ≤2000 is the run-log instruction).
-- Handoff (core `handoff.ts`, node-free `@bean/core/handoff`, #1450): `buildHandoff` (≤20 items /
-  24k / 12k per item) and `buildDelta` (≤20 / 24k / 16k, what an agent missed; #1507)
+- Handoff (core `handoff.ts`, node-free `@bean/core/handoff`, #1450): `buildHandoff` and `buildDelta`
+  (what an agent missed) take ≤20 items / 64k / 32k per item (#1625, start and end kept) and
   fence the items with `quoteFence` as data, then the ask. The char cap covers the whole block
-  (header, fences, separators, `… [truncated]` and `[earlier messages omitted]` markers); the ask
-  is bounded separately (`ASK_LIMIT`, rejected, never cut). The renderer's "Handed over N" row runs
+  (header, fences, separators, `… [N chars omitted] …` and `[earlier messages omitted]` markers); the ask
+  is bounded separately (`ASK_LIMIT`, rejected, never cut). The whole prompt also stays within
+  `PROMPT_BYTES` (120k UTF-8 bytes, CJK is 3 per char): per-turn CLIs get it as one argv string, which
+  Linux caps at 128KB, CLI rules included — raise the char caps freely, never that one. The renderer's "Handed over N" row runs
   the same function on the same items and shows its `lines` — never re-derive the preview. A user
   item's `to` labels it `User → Codex`. Memories/persona never go in.
 - **Catch-up delta wire (#1451)**: `liveSend(…, delta?)` / `liveResume(…, delta?)` take the items the
   agent missed. Host-framed **at dispatch**, never at send: the engine calls `req.frameTurn` when a
   sent turn goes out (claude on write; per-turn CLIs when the possibly merged queued turn spawns), so a
-  24k delta never counts against the 4k `TURN_QUEUE_LIMIT` (only the raw ask does). A resume stages its
+  delta never counts against the 4k `TURN_QUEUE_LIMIT` (only the raw ask does). A resume stages its
   delta on the session until the first accepted send; each send `mergeDelta`s into the staged items
   (the overlap the renderer repeats — its cursor moves only on a completed turn — goes in once), and a
   refused send restores them. `liveSend` answers `{ caughtUp, truncated } | { error }`. Optional trailing
@@ -390,7 +392,9 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
     head+tail (no marker) with `originalLength`; the renderer's loopback trims once to 16k
     (`DESKTOP_DELEGATE_FINAL_MAX`, the *fenced* body included) so the omitted count is exact and markers
     never nest. A restored chat's loopback has no `source` — `isOutcomeTurn` (its display label) finds
-    it. ChatOps keeps the 4k head-only default.
+    it. ChatOps
+    judges the same 16k (#1625, the turn is never saved); its history record and posted failure keep the 4k
+    head-only default.
   - The renderer adopts a session id from the `started` event (or liveStart's result) only for
     that CLI's current start; events for any other id are ignored. A start ended before its id arrived
     is stopped once the id lands. `start()` ignores a *stopping* session in the one-per-CLI
