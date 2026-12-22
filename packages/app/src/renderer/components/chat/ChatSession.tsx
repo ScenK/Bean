@@ -136,6 +136,11 @@ type PlanItem = Extract<ChatItem, { kind: "plan" }>;
 export const activePlan = (items: readonly ChatItem[]): PlanItem | undefined =>
   items.findLast((it): it is PlanItem => it.kind === "plan" && (it.state === "starting" || (it.planId !== undefined && !planEnded(it))));
 
+/** The plan the status rail follows: the active one, then still that one (`last`) once it ends — so a
+ * plan restored already ended never gets a rail. */
+export const railPlan = (items: readonly ChatItem[], last: string | undefined): PlanItem | undefined =>
+  activePlan(items) ?? items.find((it): it is PlanItem => it.kind === "plan" && it.id === last && planEnded(it));
+
 /** A link's excerpt (#1189): the last exchange — none while a plan runs, whose steps stay off the thread (#1587). */
 export const linkExcerpt = (items: ChatItem[], agent?: LiveCli): { lastAsk?: string; lastFinal?: string } =>
   activePlan(items) ? {} : lastExchange(items, agent);
@@ -3251,6 +3256,9 @@ export function ChatSession({
   // The addressed agent's session — the banner, chip and Stop are about it.
   const live = isLiveAgent(mode) ? lives[mode] : undefined;
   const plan = activePlan(items);
+  const railIdRef = useRef<string | undefined>(undefined);
+  const rail = railPlan(items, railIdRef.current);
+  railIdRef.current = rail?.id;
   // The plan card's note Open needs Notes on this core, its Save as Sprout `planGraduate` (#1540).
   const caps = useCapabilities();
   const canOpenNote = caps.support("listNotes") === "yes";
@@ -3803,6 +3811,7 @@ export function ChatSession({
         onRoutineDraftSave={(id) => void saveRoutineDraft(id)}
         onRoutineDraftDismiss={dismissRoutineDraft}
         planBar={plan ? <PlanBar item={plan} onControl={(action) => void controlPlan(plan.id, action)} /> : null}
+        rail={rail}
         renderPlan={(it) => (
           <PlanCard
             item={it}

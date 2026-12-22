@@ -1,4 +1,5 @@
-import { useState } from "preact/hooks";
+import type { RefObject } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { PlanStep } from "@bean/core";
 import type { PlanStepStatus } from "@bean/host";
 import { cardHead, cardStatus, type CardTone } from "./CardBubble.js";
@@ -88,7 +89,7 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart,
   };
   const done = item.planId !== undefined && run?.state === "done";
   return (
-    <div class="bean-card bean-plan-card">
+    <div class="bean-card bean-plan-card" data-item-id={item.id}>
       {cardHead(`Plan · ${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}`, projectName, state ? cardStatus(state[0], state[1], run?.reason) : null)}
       <ol class="bean-plan-steps">
         {plan.steps.map((step, i) => {
@@ -226,6 +227,88 @@ export function PlanBar({ item, onControl }: {
           {btn(pausedKind(item) === "failed" ? "Retry" : pausedKind(item) === "command" ? "Run again" : "Resume", "resume")}{btn("Skip", "skip")}{btn("Stop", "stop")}
         </>
       )}
+    </div>
+  );
+}
+
+const NODE: Partial<Record<PlanStepStatus, string>> = { passed: "✓", waiting: "!", failed: "✕", skipped: "–" };
+
+/** The step a plan is at, or failed at (the host drops `stepIndex` once it ends); -1 = none. */
+const planAt = ({ run }: PlanItem): number =>
+  run?.stepIndex ?? (run?.state === "failed" ? run.steps.findIndex((s) => s.status === "failed") : -1);
+
+/** The rail's footer: `Running · step 3 of 4`, `Finished · 4 steps`. */
+export function railWhere(item: PlanItem): string {
+  const at = planAt(item);
+  const n = item.plan.steps.length;
+  return `${planCardState(item)?.[0] ?? ""} · ${at >= 0 ? `step ${at + 1} of ${n}` : `${n} step${n === 1 ? "" : "s"}`}`;
+}
+
+/** Every step's status, floating over the transcript while the plan's card is scrolled off above.
+ * An ended plan's rail goes for good once its card was seen. Mounted (keyed by plan) under `railPlan`. */
+export function PlanRail({ item, items, scrollRef, onShow }: {
+  item: PlanItem;
+  items: readonly ChatItem[];
+  scrollRef: RefObject<HTMLElement | null>;
+  onShow: () => void;
+}) {
+  // The transcript's height while the rail shows, else 0.
+  const [room, setRoom] = useState(0);
+  const seen = useRef(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const at = planAt(item);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    // Started but no push yet also reads as ended to planEnded.
+    const ended = planEnded(item) && !(item.state === "started" && !item.run);
+    const measure = (): void => {
+      const card = scroller.querySelector(`[data-item-id="${CSS.escape(item.id)}"]`)?.getBoundingClientRect();
+      const view = scroller.getBoundingClientRect();
+      if (!card?.height || !view.height) return; // a hidden chat measures zero
+      const visible = Math.min(card.bottom, view.bottom) - Math.max(card.top, view.top);
+      // Half of what fits: a sliver of the card doesn't show how the plan ended.
+      if (ended && !document.hidden && visible >= Math.min(card.height, view.height) / 2) seen.current = true;
+      setRoom(!seen.current && card.bottom <= view.top ? view.height : 0);
+    };
+    scroller.addEventListener("scroll", measure);
+    document.addEventListener("visibilitychange", measure); // it ended while the window was away
+    // Its first callback is the measure for this change, after layout. (jsdom has no ResizeObserver.)
+    const resized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    resized?.observe(scroller);
+    return () => {
+      scroller.removeEventListener("scroll", measure);
+      document.removeEventListener("visibilitychange", measure);
+      resized?.disconnect();
+    };
+  }, [items]);
+  // A window too short for every node keeps the current one in view, above the footer when that's open.
+  useEffect(() => {
+    const el = button.current;
+    const row = el?.children[at] as HTMLElement | undefined;
+    const foot = el?.lastElementChild as HTMLElement | null | undefined;
+    if (el && row && foot) el.scrollTop = row.offsetTop + row.offsetHeight + 4 + foot.offsetHeight - el.clientHeight;
+  }, [room, at]);
+  if (!room) return null;
+  const where = railWhere(item);
+  return (
+    <div class="bean-plan-rail-slot">
+      <button ref={button} type="button" class="bean-plan-rail" style={{ "--rail-room": `${room}px` }} aria-label={`Plan: ${where}. Show plan`} onClick={onShow}>
+        {item.plan.steps.map((step, i) => {
+          const s = item.run?.steps.find((x) => x.id === step.id);
+          return (
+            <span key={step.id} class={`bean-plan-rail-row bean-plan-rail-row--${s?.status ?? "pending"}`}>
+              <span class="bean-plan-rail-text">
+                <span class="bean-plan-step-label">{step.kind === "delegate" ? AGENT_NAMES[step.cli] : "Check"}</span>
+                <span class="bean-plan-rail-what">{step.kind === "command" ? step.command : step.instruction}</span>
+                <span class="bean-plan-step-state">{stepWord(step, s)}</span>
+              </span>
+              <span class="bean-plan-rail-node">{(s && NODE[s.status]) ?? i + 1}</span>
+            </span>
+          );
+        })}
+        <span class="bean-plan-rail-foot"><span>{where}</span><span class="bean-plan-rail-show">Show plan ↑</span></span>
+      </button>
     </div>
   );
 }

@@ -4,9 +4,9 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { InteractivePlan } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
-import { failLine, PlanBar, PlanCard, sproutDisclosure } from "../src/renderer/components/chat/PlanCard.js";
+import { failLine, PlanBar, PlanCard, PlanRail, railWhere, sproutDisclosure } from "../src/renderer/components/chat/PlanCard.js";
 import { AgentPill } from "../src/renderer/components/chat/AgentPill.js";
-import { activePlan, planRows } from "../src/renderer/components/chat/ChatSession.js";
+import { activePlan, planRows, railPlan } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
 import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
@@ -123,6 +123,113 @@ describe("PlanCard (#1456)", () => {
     expect(bar(card({ state: "started", planId: "p1", run: runOf(ev({ state: "paused", stepIndex: 1, active: undefined, reason: "Paused by you.",
       steps: [{ id: "impl", status: "passed", rounds: 1 }, { id: "test", status: "pending", rounds: 0 }, { id: "push", status: "pending", rounds: 0 }] })) })))
       .toContain("may have finished meanwhile; Run again repeats itRun againSkipStop");
+  });
+});
+
+describe("PlanRail", () => {
+  const started = (over: Partial<PlanStateEvent> = {}, id = "c1"): PlanItem => card({ id, state: "started", planId: `p-${id}`, run: runOf(ev(over)) });
+  const done = { state: "done" as const, stepIndex: null, active: undefined };
+  /** A 400px transcript at y=100 with the card's top at `top` in it; `move` scrolls the card. */
+  const rail = (item: PlanItem, top = -300) => {
+    const scroller = document.createElement("div");
+    const cardEl = scroller.appendChild(document.createElement("div"));
+    cardEl.dataset.itemId = item.id;
+    const box = { height: 400, top };
+    scroller.getBoundingClientRect = () => ({ top: 100, bottom: 100 + box.height, height: box.height }) as DOMRect;
+    cardEl.getBoundingClientRect = () => (box.height ? { top: 100 + box.top, bottom: 300 + box.top, height: 200 } : { top: 0, bottom: 0, height: 0 }) as DOMRect;
+    const root = document.createElement("div");
+    let shows = 0;
+    const show = (it: PlanItem): void => act(() => render(h(PlanRail, { item: it, items: [it], scrollRef: { current: scroller }, onShow: () => { shows++; } }), root));
+    const move = (to: number, height = 400): void => { Object.assign(box, { top: to, height }); act(() => { scroller.dispatchEvent(new Event("scroll")); }); };
+    show(item);
+    move(top);
+    return { root, show, move, shows: () => shows, button: () => root.querySelector("button") };
+  };
+
+  it("a node and a word per status, and the loop's round", () => {
+    const steps = (["passed", "running", "waiting", "failed", "pending", "skipped"] as const).map((status, i) => ({ id: `s${i}`, status, rounds: i === 1 ? 1 : 0 }));
+    const item: PlanItem = { ...started({ steps, stepIndex: 1 }), plan: { projectPath: "/p", steps: steps.map(({ id }, i) => (i === 1
+      ? { kind: "command", id, command: "pnpm test", gate: { onFail: { goto: "s0", maxRounds: 3 } } }
+      : { kind: "delegate", id, cli: "claude", instruction: "do it" })) } };
+    const { root } = rail(item);
+    expect([...root.querySelectorAll(".bean-plan-rail-node")].map((n) => n.textContent)).toEqual(["✓", "2", "!", "✕", "5", "–"]);
+    expect([...root.querySelectorAll(".bean-plan-rail-text")].map((n) => [...n.children].map((c) => c.textContent))).toEqual([
+      ["Claude Code", "do it", "done"], ["Check", "pnpm test", "round 2/3"], ["Claude Code", "do it", "waiting for you"],
+      ["Claude Code", "do it", "failed"], ["Claude Code", "do it", ""], ["Claude Code", "do it", "skipped"],
+    ]);
+    expect(root.querySelector("[role=status]")).toBeNull(); // PlanBar is the live region
+  });
+
+  it("the footer per state", () => {
+    expect(railWhere(card({ state: "starting" }))).toBe("Starting… · 3 steps");
+    expect(railWhere(started({ stepIndex: 2 }))).toBe("Running · step 3 of 3");
+    expect(railWhere(started({ state: "paused", stepIndex: 1 }))).toBe("Paused · step 2 of 3");
+    expect(railWhere(started({ state: "checkpoint", stepIndex: 2 }))).toBe("Waiting for you · step 3 of 3");
+    expect(railWhere(started(done))).toBe("Finished · 3 steps");
+    expect(railWhere(started({ ...done, state: "failed", steps: [{ id: "impl", status: "passed", rounds: 0 }, { id: "test", status: "failed", rounds: 1 }, { id: "push", status: "pending", rounds: 0 }] })))
+      .toBe("Failed · step 2 of 3");
+    expect(railWhere(started({ ...done, state: "stopped" }))).toBe("Stopped · 3 steps");
+    expect(railWhere(started({ ...done, state: "interrupted" }))).toBe("Interrupted · 3 steps");
+  });
+
+  it("shows only while the card is above; one labelled button jumps to it", () => {
+    const r = rail(started());
+    expect(r.button()?.getAttribute("aria-label")).toBe("Plan: Running · step 1 of 3. Show plan");
+    r.button()!.click();
+    expect(r.shows()).toBe(1);
+    r.move(-100); // partly in view
+    expect(r.button()).toBeNull();
+    r.move(500); // below
+    expect(r.button()).toBeNull();
+    r.move(-300); // a running plan's rail comes back
+    expect(r.button()).not.toBeNull();
+  });
+
+  it("stays once the plan ends off screen, and goes for good once the card was seen", () => {
+    const r = rail(started());
+    r.show(started(done));
+    r.move(-300);
+    expect(r.button()?.getAttribute("aria-label")).toBe("Plan: Finished · 3 steps. Show plan");
+    r.move(0, 0); // a hidden chat measures zero: not seen
+    r.move(-190); // a 10px sliver: not seen
+    r.move(-300);
+    expect(r.button()).not.toBeNull();
+    r.move(0);
+    r.move(-300);
+    expect(r.button()).toBeNull();
+  });
+
+  it("a plan that ended while the window was away is seen on return, not before", () => {
+    const r = rail(started(done), -300);
+    let away = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => away });
+    try {
+      r.move(0);
+      r.move(-300);
+      expect(r.button()).not.toBeNull();
+      r.move(0);
+      away = false;
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      r.move(-300);
+      expect(r.button()).toBeNull();
+    } finally { delete (document as { hidden?: boolean }).hidden; }
+  });
+
+  it("a plan started but not pushed yet isn't an ended one: seeing its card keeps the rail", () => {
+    const r = rail(card({ state: "started", planId: "p1" }), 0);
+    r.show(started());
+    r.move(-300);
+    expect(r.button()).not.toBeNull();
+  });
+
+  it("follows the active plan, keeps it once ended, moves to a newer one; never a restored ended plan", () => {
+    const ended = started(done);
+    expect(railPlan([ended], undefined)).toBeUndefined();
+    expect(railPlan([started()], undefined)?.id).toBe("c1");
+    expect(railPlan([ended], "c1")).toBe(ended);
+    expect(railPlan([ended, card({ id: "c2" })], "c1")?.id).toBe("c1"); // a proposal isn't running yet
+    expect(railPlan([ended, started({}, "c2")], "c1")?.id).toBe("c2");
+    expect(railPlan([card()], "c1")).toBeUndefined(); // its start failed: back to a proposal
   });
 });
 
