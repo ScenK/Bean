@@ -329,9 +329,12 @@ export type ReminderShiftResult =
   | { outcome: "missing" | "one-off" };
 
 /** Skips, pauses or resumes an owner series (#1630) by moving its `at`; the schedule then carries on by
- * itself. Untargeted only: a member's (targeted) id reads as missing, as in {@link cancelOwnerReminder}. */
-export function shiftReminder(file: string, id: string, shift: ReminderShift, now: Date = new Date()): Promise<ReminderShiftResult> {
+ * itself. Untargeted only: a member's (targeted) id reads as missing, as in {@link cancelOwnerReminder}.
+ * The clock and `signal` (rejects, nothing changed) are read under the lock, which may have been waited for. */
+export function shiftReminder(file: string, id: string, shift: ReminderShift, nowArg?: Date, signal?: AbortSignal): Promise<ReminderShiftResult> {
   return updateReminders(file, (reminders): ReminderShiftResult => {
+    signal?.throwIfAborted();
+    const now = nowArg ?? new Date();
     const r = reminders.find((x) => x.id === id && !x.firedAt && x.target === undefined);
     if (!r) return { outcome: "missing" };
     if (!isValidRepeat(r.repeat)) return { outcome: "one-off" };

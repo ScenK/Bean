@@ -32,6 +32,7 @@ const handlerFor = (calls: Array<{ name: string; args: unknown }>, results: stri
     loadMemories: async () => [], appendMemories: async () => {}, deleteMemories: async () => [], dbFile: "/b/memory.json",
     actions: buildActionTools({ remindersFile: file(), dbFile: "/b/memory.json", systemControls: () => false }),
     remindersFile: file(),
+    isHome: (mountId) => mountId === "home",
   };
   return buildChatHandler(deps);
 };
@@ -108,7 +109,7 @@ test("pause_reminder (#1630): a typed turn skips, pauses and resumes, tracking o
   const tracked: string[] = [];
   for (const args of [{ skipDate: "2026-12-12" }, { skipDate: "2026-12-12" }, { resumeOn: "2026-12-14" }, { resume: true }, { resume: true }]) {
     await handlerFor([{ name: "pause_reminder", args: { id: "s", ...args } }], results)(
-      { history: [], message: "change it", source: "typed", incognito: true }, undefined, "m1", undefined, undefined, undefined, tracked);
+      { history: [], message: "change it", source: "typed", incognito: true }, undefined, "home", undefined, undefined, undefined, tracked);
   }
   expect(results).toEqual([
     "skipped Sat, Dec 12, 8:30 AM; next time is Sun, Dec 13, 8:30 AM: stand-up",

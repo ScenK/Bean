@@ -1,6 +1,6 @@
 process.env.TZ = "America/Toronto";
 
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -129,4 +129,26 @@ test("pause_reminder takes exactly one valid action; anything else, or a stopped
   await saveReminders(file, [series({ ...daily, until: "2026-07-03" }, iso(3, 8, 30))]);
   expect(await tool.run({ id: "s", skipDate: "2026-07-03" })).toMatch(/^nothing changed: .*end date.*still Fri, Jul 3, 8:30 AM.*stop the whole series/);
   expect(lines).toEqual([]);
+});
+
+test("a stop, or the reminder coming due, while waiting for the file lock changes nothing", async () => {
+  const entry = series(daily, iso(3, 8, 30));
+  const file = await fileWith(entry);
+  const tool = pauseReminderTool(file, () => { throw new Error("no line expected"); });
+  const skip = { id: "s", skipDate: "2026-07-03" };
+
+  await writeFile(`${file}.lock`, "");
+  const stop = new AbortController();
+  const stopped = tool.run(skip, { signal: stop.signal });
+  stop.abort();
+  await rm(`${file}.lock`);
+  await expect(stopped).rejects.toThrow();
+  expect(await loadReminders(file)).toEqual([entry]);
+
+  await writeFile(`${file}.lock`, "");
+  const late = tool.run(skip);
+  vi.setSystemTime(local(3, 8, 30));
+  await rm(`${file}.lock`);
+  expect(await late).toMatch(/^nothing changed: it was due Fri, Jul 3, 8:30 AM/);
+  expect(await loadReminders(file)).toEqual([entry]);
 });

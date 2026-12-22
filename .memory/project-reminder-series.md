@@ -26,8 +26,8 @@ Cancel. After sleep there's one catch-up ping (latest missed occurrence), never 
   time), so a skip reads as paused too. Resume recalculates from now, never restores the old `at`: that may
   have passed, and would fire at once. A due series refuses all three (the 30 s loop is about to fire it).
   A host time zone change can mislabel a series as paused until it next fires; accepted.
-- `pause_reminder` (one tool, core `pauseReminderTool`): typed Home turns and the owner's own DM only,
-  never in `buildActionTools` (unattended Sprout steps' source list). It records its own history line.
+- `pause_reminder` (one tool, core `pauseReminderTool`): typed Home turns (`isHome`, not task or
+  Discord-bound chats) and the owner's own DM only, never in `buildActionTools` (unattended Sprout steps' source list). It records its own history line.
 - Home's Reminders chip (#1364): `listOwnerReminders` / `cancelOwnerReminder` (core), via host
   `reminders` handlers, the `listReminders` / `cancelReminder` channels and `REMOTE_OPS`. Owner's
   untargeted reminders only — the check sits inside the `updateReminders` lock, and a member's id

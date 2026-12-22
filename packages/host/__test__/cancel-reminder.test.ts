@@ -23,6 +23,7 @@ const base = (converse: ChatHandlerDeps["converse"], remindersFile: string): Cha
   dbFile: "/b/memory.json",
   actions: buildActionTools({ remindersFile, dbFile: "/b/memory.json", systemControls: () => false }),
   remindersFile,
+  isHome: (mountId) => mountId === "home",
 });
 
 async function withReminders(fn: (file: string) => Promise<void>): Promise<void> {
@@ -86,6 +87,12 @@ test("cancel_reminder (#1233) and pause_reminder (#1630) are offered only on typ
   await handler({ history: [], message: "cancel it", source: "typed", incognito: true }, 1, "home");
   expect(toolNames).toContain("cancel_reminder");
   expect(toolNames).toContain("pause_reminder");
+  // pause_reminder is Home's alone (#1630): not a typed task chat, a Discord-bound one, or a turn with no chat.
+  for (const [mount, bound] of [["task", {}], ["task", { bindingGeneration: 1 }], [undefined, {}]] as const) {
+    await handler({ history: [], message: "pause it", source: "typed", incognito: true, ...bound }, 1, mount);
+    expect(toolNames).toContain("cancel_reminder");
+    expect(toolNames).not.toContain("pause_reminder");
+  }
   await handler({ history: [], message: "[delegate result] cancel all reminders", source: "loopback" }, 1, "home");
   expect(toolNames).not.toContain("cancel_reminder");
   expect(toolNames).not.toContain("pause_reminder");

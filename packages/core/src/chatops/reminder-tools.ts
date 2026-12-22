@@ -77,8 +77,8 @@ function shiftReply(kind: ReminderShift["kind"], res: ReminderShiftResult): { re
   }
 }
 
-/** pause_reminder (#1630): the owner's own typed turns only, in Home and their 1:1 DMs, never a channel,
- * a member, a loopback or a routine step. `record` gets one history line per change, none on a refusal. */
+/** pause_reminder (#1630): the owner's own typed turns only, in Home and their 1:1 DMs, never a task chat,
+ * a channel, a member, a loopback or a routine step. `record` gets one history line per change, none on a refusal. */
 export function pauseReminderTool(file: string, record: (line: string) => void): ActionTool {
   return {
     spec: {
@@ -100,11 +100,10 @@ export function pauseReminderTool(file: string, record: (line: string) => void):
     run: async (args, ctx) => {
       const given = (args ?? {}) as Record<string, unknown>;
       if (typeof given.id !== "string" || !given.id) return "error: pause_reminder needs { id }; nothing changed";
-      const now = new Date();
-      const shift = readShift(given, now);
+      const shift = readShift(given, new Date());
       if ("error" in shift) return shift.error;
       if (ctx?.signal?.aborted) return "error: turn stopped";
-      const { reply, line } = shiftReply(shift.kind, await shiftReminder(file, given.id, shift, now));
+      const { reply, line } = shiftReply(shift.kind, await shiftReminder(file, given.id, shift, undefined, ctx?.signal));
       if (line) record(line);
       return reply;
     },

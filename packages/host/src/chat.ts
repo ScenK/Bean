@@ -91,7 +91,9 @@ export interface ChatHandlerDeps {
   schedule?: (mountId: string | undefined) => Promise<ScheduleEvent[] | undefined>;
   /** plant_seed (#1172), resolve_seed (#1235) and mute_event (#1420) for this chat (mount): Home only; offered on typed turns. */
   seedTools?: (mountId: string | undefined) => ActionTool[];
-  /** Enables cancel_reminder (#1233) and pause_reminder (#1630) over this file: typed turns only — never a loopback, skill prompt or routine step. */
+  /** Whether this chat (mount) is Home: pause_reminder (#1630) is offered there only, on typed turns; needs `remindersFile`. */
+  isHome?: (mountId: string | undefined) => boolean;
+  /** Enables cancel_reminder (#1233) over this file: typed turns only — never a loopback, skill prompt or routine step. */
   remindersFile?: string;
   /** Enables search_chats (#1629): the thread a chat (mount) is pinned to, which its search leaves out.
    * Offered on typed turns, never in a chat linked to a Discord thread (its replies are public there). */
@@ -273,7 +275,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
-    const pauseTool = req.source === "typed" && deps.remindersFile !== undefined ? pauseReminderTool(deps.remindersFile, (line) => tracked?.push(line)) : undefined;
+    const pauseTool = req.source === "typed" && deps.remindersFile !== undefined && deps.isHome?.(mountId) ? pauseReminderTool(deps.remindersFile, (line) => tracked?.push(line)) : undefined;
     const { currentThread } = deps;
     const searchTool = req.source === "typed" && !channelSafe && currentThread
       ? searchChatsTool(deps.dbFile, () => currentThread(mountId)) : undefined;
