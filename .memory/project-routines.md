@@ -219,7 +219,7 @@ tail (capped 16k) as feedback; timeout = hard step error. Todo runs get `BEAN_TO
 env. No run reservation (a check reads the tree). Not creatable from chatops — same trust as a
 watch command.
 After the pass's first step (#1387) a command also gets `BEAN_PRIOR_OUTPUT_FILE`: a 0600 temp file
-holding the previous committed step's raw output (a command's without `(exit N)`), not cut to the 4k
+holding the previous committed step's raw output (a command's without `(exit N)`), not cut to the
 chaining cap — how a `mode: "plan"` delegate (it can't write files) hands a verdict to a publisher.
 Unlinked in `finally` on every exit path; a parallel group's members all get the pre-group step's.
 

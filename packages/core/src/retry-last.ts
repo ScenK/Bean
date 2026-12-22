@@ -51,7 +51,9 @@ export function retryLastEligible(
     });
   }
   // A command step reads the previous step's whole output, and the saved one may have been cut.
-  if (last.kind === "command" && reused[n - 2]!.output.length >= STEP_OUTPUT_CAP) {
+  // Exactly 20,000 = cut by the cap before #1571 (attempts saved by older versions).
+  const saved = reused[n - 2]!.output.length;
+  if (last.kind === "command" && (saved >= STEP_OUTPUT_CAP || saved === 20_000)) {
     return no("the step before it said too much to hand over again");
   }
   return { ok: true, seed: { from: run.startedAt, steps: reused } };
