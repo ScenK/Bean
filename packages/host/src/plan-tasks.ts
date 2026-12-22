@@ -234,6 +234,15 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     return true;
   };
 
+  /** The chat continues in Discord: an expired plan isn't offered any more (one still on is untouched). */
+  const withdraw = (k: string, e: Entry): void => {
+    expire(k, e);
+    if (!continuable(e)) return;
+    e.withdrawn = true;
+    e.cause = "user";
+    emit(k, e);
+  };
+
   /** Re-armed on every push, so it always follows the grant's state. */
   const watchIdle = (k: string, e: Entry): void => {
     clearTimeout(e.idleTimer);
@@ -574,6 +583,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
           if (deps.threadOf(k) !== e.thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
           const a = await admit(k, e.grant.plan);
           if ("error" in a) return a;
+          if (!continuable(e)) return { error: REFUSAL_TEXT.state }; // withdrawn while it was being checked
           const old = e.grant.id;
           const r = continueExpiredPlan(e.grant, { id: deps.newId(), actorId: DESKTOP_ACTOR }, now());
           if (!r.ok) return { error: REFUSAL_TEXT[r.reason] };
@@ -689,9 +699,16 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         return "A plan is running in this chat — pause or stop it first.";
       }
       if (e.grant.state === "paused") invalidate(k, e, "cancel", "user", "Ended — the chat moved to Discord.");
-      if (continuable(e)) { e.withdrawn = true; e.cause = "user"; emit(k, e); }
+      withdraw(k, e);
       await e.loop;
       return undefined;
+    },
+
+    /** The chat was linked to a Discord thread (#1579): it stays here and its plans go on, but an expired one
+     * can't be continued any more. */
+    linked(k: string): void {
+      const e = entries.get(k);
+      if (e) withdraw(k, e);
     },
 
     /** The chat was released (closed, evicted, its shell's grace ran out): the plan ends with it. */

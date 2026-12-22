@@ -28,7 +28,8 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   paused there first) can be picked up, and always as a **new** grant (`continueExpiredPlan`: new id, no approvals,
   rounds kept) waiting at that checkpoint again — never a revived one. The host entry keeps its outputs and sessions;
   pushes say `continuable` (the offer) and `replaces` (the card's rebind; that old id only re-pushes state). `start` and
-  `continueExpired` share `admit()`. The offer ends with the chat, a newer plan, or Continue in Discord. Commands refuse every default-ignorable/format char.
+  `continueExpired` share `admit()`. The offer ends with the chat, a newer plan, or Continue in Discord — a link (`linked`, on link or relink; plans still on are
+  untouched) as much as an older core's move (`handover`). Commands refuse every default-ignorable/format char.
 - **Bean's two plan turns** (`converse.ts`): `evaluatePlanStep` (only `plan_next`/`plan_pause`/
   `plan_done`; anything else = `invalid`, host pauses) and `summarizePlanNote` (zero tools, web search
   off; host writes the note). Both read output only as `quoteFence()`d user data after a constant

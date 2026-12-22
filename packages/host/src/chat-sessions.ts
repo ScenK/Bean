@@ -646,13 +646,17 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       const k = key(client, mountId);
       if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
       if (deps.threads.pinnedOf(k) === HOME_THREAD_ID) return { failed: HOME_CONTINUE_REFUSED };
-      return deps.deskLink.link(k, deps.memory.isIncognito(k), req);
+      const r = await deps.deskLink.link(k, deps.memory.isIncognito(k), req);
+      if ("linked" in r) deps.plans?.linked(k);
+      return r;
     },
     /** Retry link / Check again (#1579): never a second thread. */
     deskContinueRelink: async (client: ClientId, mountId: unknown): Promise<DeskLinkReply> => {
       const k = key(client, mountId);
       if (!deps.deskLink) return { failed: "Continue in Discord isn't available." };
-      return deps.deskLink.relink(k, deps.memory.isIncognito(k));
+      const r = await deps.deskLink.relink(k, deps.memory.isIncognito(k));
+      if ("linked" in r) deps.plans?.linked(k);
+      return r;
     },
     /** A confirmed PlanCard (#1455): the host validates the plan again and holds its grant; never Home. */
     planStart: (client: ClientId, mountId: unknown, plan: unknown): Promise<{ planId: string } | { error: string }> => {

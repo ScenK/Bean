@@ -5,6 +5,7 @@ import { buildDelta, buildHandoff, HOME_THREAD_ID, PLAN_IDLE_MS, PROMPT_BYTES, t
 import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { buildDeskLinkHandlers } from "../src/desk-continue.js";
 
 const K = "mount-1";
 const CLIENT = 7;
@@ -845,6 +846,18 @@ describe("continuing an expired plan (#1643)", () => {
     expect(await press(t)).toEqual({ error: expect.any(String) });
   });
 
+  it("a link landing during the project check refuses it", async () => {
+    let check: () => Promise<boolean> = async () => true;
+    const t = await expired({ allowed: () => check() });
+    const gate = deferred<boolean>();
+    check = () => gate.promise;
+    const pressed = press(t);
+    t.plans.linked(K);
+    gate.resolve(true);
+    expect(await pressed).toEqual({ error: expect.any(String) });
+    expect(t.last()).toMatchObject({ planId: "plan-1", state: "interrupted" });
+  });
+
   it("another plan in the chat ends the offer", async () => {
     const t = await expired();
     expect(await t.plans.start(K, plan)).toEqual({ planId: "plan-2" });
@@ -855,7 +868,7 @@ describe("continuing an expired plan (#1643)", () => {
 
 describe("chat sessions drive the plan's lifecycle (#1455)", () => {
   const M = "a0000000-0000-4000-8000-000000000001";
-  function sessionsWith(refuseStart?: () => string | undefined) {
+  function sessionsWith(over: Partial<Parameters<typeof createChatSessions>[0]> = {}) {
     const plans = {
       start: vi.fn(async () => ({ planId: "p" })), control: vi.fn(async () => ({ ok: true as const })), graduate: vi.fn(async () => ({ ok: true as const })),
       steer: vi.fn(), disconnected: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), handover: vi.fn(), observe: vi.fn(),
@@ -874,7 +887,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
       liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), stopMount: vi.fn(), holds: () => false } as never,
       push: vi.fn(),
       plans: plans as never,
-      ...(refuseStart ? { refuseStart } : {}),
+      ...over,
     });
     sessions.attach(CLIENT, M);
     return { sessions, plans };
@@ -897,8 +910,39 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     expect(plans.steer).toHaveBeenCalledTimes(8);
   });
 
+  it("linking the chat to Discord, at once or on a retry, withdraws an expired plan's offer and leaves a waiting one (#1643)", async () => {
+    vi.useFakeTimers();
+    try {
+      const plan: InteractivePlan = { projectPath: P, steps: [{ kind: "command", id: "ship", command: "make ship", checkpoint: "push" }] };
+      for (const via of ["link", "relink"] as const) for (const state of ["interrupted", "checkpoint"] as const) {
+        const t = setup();
+        let bound = false;
+        const deskLink = buildDeskLinkHandlers({
+          listDestinations: () => [{ surface: "discord", kind: "channel", conversationId: "c1" }] as never,
+          send: async () => { bound = via === "link"; return { partial: true, threadId: "t1" } as never; },
+          pinned: () => TASK, bound: () => (bound ? {} as never : undefined),
+        });
+        const { sessions } = sessionsWith({ plans: t.plans, deskLink });
+        await t.plans.start(M, plan);
+        if (state === "interrupted") await vi.advanceTimersByTimeAsync(PLAN_IDLE_MS);
+        const first = await sessions.deskContinueLink(CLIENT, M, { channelId: "c1", title: "Ship", turns: [] });
+        if (via === "relink") {
+          expect(first).toEqual({ unlinked: { threadId: "t1" } });
+          expect(t.last().continuable).toBe(state === "interrupted" ? true : undefined); // not linked yet: still offered
+          bound = true;
+          expect(await sessions.deskContinueRelink(CLIENT, M)).toHaveProperty("linked");
+        } else expect(first).toHaveProperty("linked");
+        expect(t.last(), `${via} ${state}`).toMatchObject({ planId: "plan-1", state });
+        expect(t.last().continuable).toBeUndefined();
+        const r = await sessions.planControl(CLIENT, M, "plan-1", state === "interrupted" ? "continueExpired" : "approve", t.last().generation, "ship");
+        expect(r).toEqual(state === "interrupted" ? { error: expect.any(String) } : { ok: true });
+        t.plans.release(M);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("a core update refuses continuing an expired plan (#1643)", async () => {
-    const { sessions, plans } = sessionsWith(() => "Bean is updating.");
+    const { sessions, plans } = sessionsWith({ refuseStart: () => "Bean is updating." });
     expect(await sessions.planControl(CLIENT, M, "p", "continueExpired", 1, "")).toEqual({ error: "Bean is updating." });
     expect(plans.control).not.toHaveBeenCalled();
   });
