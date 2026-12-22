@@ -39,6 +39,10 @@ describe("retryLastEligible", () => {
     expect(res.seed.steps.map((s) => [s.index, s.output, s.summary, s.stepId])).toEqual([[0, "out 0", "sum 0", "fetch"], [1, "out 1", "sum 1", "sum"]]);
   });
 
+  const beforeCommand = (chars: number): [Routine, RunRecord, StepAttempt[]] => {
+    const s: RoutineStep[] = [three[0]!, three[1]!, { kind: "command", command: "echo hi" }];
+    return [routine(s), record(s), attempts(3).map((a) => (a.stepIndex === 1 ? { ...a, output: "x".repeat(chars) } : a))];
+  };
   const ineligible: [string, () => [Routine, RunRecord, StepAttempt[]]][] = [
     ["a failed middle step", () => [routine(three), record(three, { steps: record(three).steps.map((s, i) => ({ ...s, ok: i === 0 })) }), attempts(3)]],
     ["a gate", () => { const s = three.map((x, i) => (i === 1 ? { ...x, gate: { onFail: "stop" as const } } : x)); return [routine(s), record(s), attempts(3)]; }],
@@ -52,11 +56,12 @@ describe("retryLastEligible", () => {
     ["a record without a hash", () => { const { stepsHash: _, ...r } = record(three); return [routine(three), r, attempts(3)]; }],
     ["a todo run (attempts carry a todo id)", () => [routine(three), record(three), attempts(3).map((a) => ({ ...a, todoId: "t1" }))]],
     ["a missing earlier attempt", () => [routine(three), record(three), attempts(3).filter((a) => a.stepIndex !== 1)]],
-    ["a command last step whose prior saved output hit the cap", () => {
-      const s: RoutineStep[] = [three[0]!, three[1]!, { kind: "command", command: "echo hi" }];
-      return [routine(s), record(s), attempts(3).map((a) => (a.stepIndex === 1 ? { ...a, output: "x".repeat(STEP_OUTPUT_CAP) } : a))];
-    }],
+    ["a command last step whose prior saved output hit the cap", () => beforeCommand(STEP_OUTPUT_CAP)],
+    ["a command last step whose prior output was cut by the old 20,000 cap", () => beforeCommand(20_000)],
   ];
+  it("is eligible for a command last step after a whole output longer than the old cap", () => {
+    expect(retryLastEligible(...beforeCommand(30_000)).ok).toBe(true);
+  });
   it.each(ineligible)("is not eligible for %s", (_, build) => {
     const res = retryLastEligible(...build());
     expect(res.ok).toBe(false);

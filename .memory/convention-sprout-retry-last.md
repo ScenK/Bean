@@ -6,7 +6,7 @@ sequence qualifies (no gate/route/next/alongside, not todo-driven, last step doe
 sprout's **newest** run, only when its last step alone failed, it wasn't stopped (`RunRecord.stopped`), its
 `stepsHash` equals the current steps' hash (older records have none — never eligible), and every earlier step
 has an ok attempt. A command last step also needs the previous saved output under `STEP_OUTPUT_CAP`
-(80k; it reads it uncapped, and the saved copy is the tail). Keep that cap at least `PRIOR_OUTPUT_CAP`, so a
+(80k; it reads it uncapped, and the saved copy is the tail) and not exactly 20,000 long (cut by the pre-#1571 cap). Keep that cap at least `PRIOR_OUTPUT_CAP`, so a
 retried agent step is handed what the full run handed it (#1571). A command attempt saves its stdout untrimmed + `\n(exit N)` (`rawCommandOutput`) so the retry hands the next command the same bytes; attempts carrying a `todoId` are refused.
 
 The retry is a normal run (new id, usual sinks); reused steps keep their record summary, carry
