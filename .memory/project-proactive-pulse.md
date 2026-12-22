@@ -13,6 +13,11 @@
 - `mind_items.version` bumps on every write; pulse writes carry the snapshot's version, owner
   Done / Let it go / Undo don't — so the owner always wins. `reconciled_at` = the pulse's last write;
   `updated_at > reconciled_at` means the owner touched it (counts as answering a check-in).
+- Pulse never echoes the chat: a pass woken only by the owner's turns or Seed changes (`silent`: no new
+  run, new expiry, `unpostedSince` or 2 h recheck) updates Seeds but can't post and writes no
+  `unpostedSince` (a catch-up would post the echo later). Expiry counts only when `until` passed since
+  `lastPulseAt` — `endReason` stays "expired" for good. A run's `NEW` tag is about the report, not its
+  items (the Butler relists the same unsorted mail every run); `PULSE_SYSTEM` says so.
 - No auto-backoff: Bean never silently downgrades the owner's `config.proactivity` dial (being
   away or busy shouldn't silently turn down settings).
 - Quiet hours (22:00–07:00 local) and per-level post cooldown (`PULSE_POST_COOLDOWN_MINUTES`:
