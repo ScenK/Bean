@@ -12,6 +12,8 @@ import { makeReminderTools, reminderInConversation, reminderSetLine } from "./re
 import { makeTodoTools } from "./todo-tools.js";
 import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
+import { searchChatsTool } from "../chat-search.js";
+import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
   chatRoutineProblem, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
@@ -3330,6 +3332,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           ...(scope === "private" ? { subjectId: isOwner ? OWNER_SUBJECT : msg.fromId } : {}),
           ...(isOwner ? { dedupeSubjectIds: [OWNER_SUBJECT, msg.fromId, ...(Array.isArray(recall) ? recall : [])] } : {}),
           categorize: ownerDm,
+          isOwner,
           classifier: { chat: deps.chat, model: deps.model },
         });
         // Delivery goes where it was asked: the owner's DM → no target (the owner's main channel: desktop
@@ -3428,11 +3431,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const switchTool = ownerDm && deps.routines
           ? setSproutEnabledTool(await deps.routines.load(), { load: deps.routines.load, save: deps.routines.save, ...(extend ? { extend } : {}), ...(pause ? { pause } : {}) })
           : undefined;
+        // search_chats (#1629): the owner's own 1:1 only, and not in converseBase (the chat-skill follow-up
+        // reuses it). On the main conversation this chat *is* Home, so Home is left out.
+        const searchTool = ownerDm && deps.dbFile
+          ? searchChatsTool(deps.dbFile, () => (hid === MAIN_CONVERSATION_ID ? HOME_THREAD_ID : undefined)) : undefined;
         const result = await converse({
           ...converseBase,
           seeds,
           actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
-            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(switchTool ? [switchTool] : [])],
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

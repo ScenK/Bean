@@ -1,6 +1,6 @@
 import {
   converse, checkPdfAttachment, isArchived, setSproutEnabledTool, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
-  checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, threadDispatches, type SproutRunBlock,
+  checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, searchChatsTool, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
@@ -91,6 +91,9 @@ export interface ChatHandlerDeps {
   seedTools?: (mountId: string | undefined) => ActionTool[];
   /** Enables cancel_reminder (#1233) over this file: typed turns only — never a loopback, skill prompt or routine step. */
   remindersFile?: string;
+  /** Enables search_chats (#1629): the thread a chat (mount) is pinned to, which its search leaves out.
+   * Offered on typed turns, never in a chat linked to a Discord thread (its replies are public there). */
+  currentThread?: (mountId: string | undefined) => string | undefined;
   /** The save behind set_sprout_enabled (#1234) for this chat (mount): Home only (the host's
    * `routines.save`, in the scheduler's per-sprout lane); offered on typed turns, needs `loadRoutines`. */
   sproutSwitch?: (mountId: string | undefined) => {
@@ -249,6 +252,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
           ...(saveScope(req.message, true) === "private" ? { subjectId: OWNER_SUBJECT } : {}),
           dedupeSubjectIds: ownerIds,
           categorize: true, // the desktop is the owner's own machine (#648)
+          isOwner: true,
           classifier: { chat: deps.converse, model: deps.getModel() },
         })
       : undefined;
@@ -267,6 +271,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
+    const { currentThread } = deps;
+    const searchTool = req.source === "typed" && !channelSafe && currentThread
+      ? searchChatsTool(deps.dbFile, () => currentThread(mountId)) : undefined;
     // A repeating reminder (#1357) only on a typed turn: the shared set_reminder refuses `repeat`.
     const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
@@ -292,7 +299,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         return out;
       },
     });
-    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : [])];
+    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : []), ...(searchTool ? [searchTool] : [])];
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.
     // Home-only behavior (DM mirror, reply reactions) stays keyed on `home`.

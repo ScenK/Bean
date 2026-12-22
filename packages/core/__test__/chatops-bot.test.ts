@@ -3904,6 +3904,46 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store[0]?.enabled).toBe(false);
   });
 
+  test("search_chats (#1629) is offered in the owner's 1:1 only, never in the chat-skill follow-up; on the main conversation Home is left out", async () => {
+    const h = setup(routineJson);
+    const { saveDesktopChat, HOME_THREAD_ID } = await import("../src/desktop-chats.js");
+    h.deps.dbFile = join(mkdtempSync(join(tmpdir(), "bean-search-")), "bean.db");
+    const items = JSON.stringify([{ kind: "user", id: "1", text: "the garage router" }]);
+    saveDesktopChat(h.deps.dbFile, { id: "11111111-1111-4111-8111-111111111111", title: "Network options", itemsJson: items });
+    saveDesktopChat(h.deps.dbFile, { id: HOME_THREAD_ID, title: "Home", itemsJson: items });
+    h.deps.loadSkills = async () => [{ name: "summarize", description: "d", body: "SUM BODY", target: "chat", enabled: true }];
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      if (/run summarize/.test(String(last?.content))) return { content: "", toolCalls: [{ name: "propose_run", args: { skill: "summarize", instruction: "go" } }] };
+      return names.includes("search_chats")
+        ? { content: "", toolCalls: [{ id: "1", name: "search_chats", args: { query: "router" } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    const ask = { ...msg, text: "which router did we pick?" };
+    await bot.onMessage({ ...ask, scopeId: "s1" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...ask, fromId: "mia", fromName: "Mia", direct: true }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: ask.text }, fx()); // an admin
+    expect(h.offered.length).toBeGreaterThanOrEqual(3);
+    expect(h.offered.every((n) => !n.includes("search_chats"))).toBe(true);
+    await bot.onMessage({ ...ask, direct: true }, fx());
+    expect(results).toHaveLength(1);
+    expect(results[0]).toContain('Chat "Network options"');
+    expect(results[0]).toContain('Chat "Home"'); // this DM has its own history
+    h.offered.length = 0;
+    await bot.onMessage({ ...msg, direct: true, text: "run summarize" }, fx());
+    expect(h.offered.map((n) => n.includes("search_chats"))).toEqual([true, false]);
+    h.deps.catalog = new ConversationCatalog(h.deps.dbFile, "discord");
+    h.deps.mainLog = { surface: "discord", cutover: () => ({}) as never };
+    await buildTeamsBot(h.deps).onMessage({ ...ask, direct: true }, fx());
+    expect(results[1]).toContain('Chat "Network options"');
+    expect(results[1]).not.toContain('Chat "Home"');
+  });
+
   test("resolve_seed (#1235) is offered in the owner's 1:1 only and names a still-on source sprout", async () => {
     const h = setup(routineJson, [{ ...(routineJson as Routine) }]);
     const resolved: string[] = [];

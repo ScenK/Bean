@@ -56,6 +56,14 @@ with routine chat steps, which read untrusted pages. `chat.ts` builds it from `d
 `source === "typed"` turns only (like `plant_seed`), and tracks `[reminder cancelled: <text>]`. A
 destructive or owner-only desktop tool goes the same way, never into the shared list.
 
+**`search_chats` (#1629, core `chat-search.ts`)** reads the owner's saved desktop chats and goes the same way:
+typed desktop turns (remote shells too) and the owner's own Discord/Teams DM only — not in the shared list, not in
+the bot's `converseBase` (the chat-skill follow-up reuses that), and not in a desktop chat linked to a Discord
+thread, whose replies are public there. It reads what sidebar search reads (`SHOWN_ITEMS` in `desktop-chats.ts`,
+one filter for both), applies the 90-day cutoff itself (expired rows are deleted only when the list loads), and
+leaves out the current chat (Home, for a DM on the main conversation). A forgotten fact can resurface from its
+chat: accepted by the owner, so the owner's `forget_memory` result asks Bean to say the chat may still be saved.
+
 **Web search is not an ActionTool.** It's the provider's built-in tool, passed as
 `webSearch: true` on `ConverseDeps["chat"]` (not in `tools: ToolSpec[]`) and appended as
 `{ type: "web_search" }` by `openai-chat.ts`. OpenAI runs it inside the same response, so

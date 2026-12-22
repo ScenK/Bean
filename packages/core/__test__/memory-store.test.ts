@@ -310,6 +310,19 @@ test("a non-owner's mixed forget names and returns only the rows SQL actually de
   expect((await loadMemories(file)).map((x) => x.id)).toEqual(["s"]);
 });
 
+test("the owner's forget says the original chat may still be saved, only after a real deletion (#1629)", async () => {
+  const run = async (isOwner: boolean, gone: string[], ids: string[], verdict = true): Promise<string> => makeMemoryTools({
+    append: async () => {}, forget: async () => gone, memories: [m("a", "uses vitest"), m("b", "uses zed")], projects: [], isOwner,
+    latestUserText: "forget it", classifier: fakeClassifier(JSON.stringify({ remember: false, forget: verdict })).classifier,
+  }).tools[1]!.run({ ids });
+  expect(await run(true, ["a"], ["a"])).toMatch(/^Forgot: "uses vitest"\. .*original chat may still be saved/);
+  expect(await run(true, ["a"], ["a", "b"])).toMatch(/weren't removed.*original chat may still be saved/);
+  expect(await run(false, ["a"], ["a"])).toBe('Forgot: "uses vitest".');
+  expect(await run(true, [], ["a"])).not.toMatch(/original chat/); // nothing went
+  expect(await run(true, ["a"], ["nope"])).not.toMatch(/original chat/); // no such id
+  expect(await run(true, ["a"], ["a"], false)).not.toMatch(/original chat/); // refused
+});
+
 test("a pre-scoping bean.db gains subject_id on open; old rows read as shared everywhere", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const { mkdir } = await import("node:fs/promises");
