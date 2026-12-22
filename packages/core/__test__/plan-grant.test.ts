@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  advancePlan, allowedTransitions, approveCheckpoint, createPlanGrant, currentStep, describePlanError, finishPlan,
-  invalidatePlan, planOutline, PLAN_IDLE_MS, resumePlan, skipPlanStep, touchPlan, type InteractivePlan, type PlanGrant,
+  advancePlan, allowedTransitions, approveCheckpoint, continueExpiredPlan, createPlanGrant, currentStep, describePlanError, finishPlan,
+  invalidatePlan, isPlanContinuable, oneMoreRound, planOutline, PLAN_IDLE_MS, resumePlan, skipPlanStep, touchPlan, type InteractivePlan, type PlanGrant,
 } from "../src/plan-grant.js";
 
 const P = "/dev/bean";
@@ -261,6 +261,67 @@ describe("PlanGrant", () => {
       expect(invalidatePlan(g, "steering", late - 1).expired).toBeUndefined();
     }
     expect(invalidatePlan(grant(), "steering", late).expired).toBeUndefined(); // it was running
+  });
+
+  describe("continuing an expired plan (#1643)", () => {
+    const late = T0 + PLAN_IDLE_MS;
+    const ship: InteractivePlan = { projectPath: P, steps: [
+      { kind: "command", id: "build", command: "make" },
+      { kind: "command", id: "ship", command: "make ship", checkpoint: "push", gate: { onFail: { goto: "build", maxRounds: 1 } } },
+    ] };
+    const waiting = (): PlanGrant => step(grant(ship), "build:pass", T0);
+    const next = (g: PlanGrant, at = late + 1, actorId = "owner") => continueExpiredPlan(g, { id: "g2", actorId }, at);
+    const ok = (r: ReturnType<typeof next>): PlanGrant => { if (!r.ok) throw new Error(r.reason); return r.grant; };
+
+    it("a new grant waits for approval again: no approval carried, the old one still ended", () => {
+      for (const old of [
+        invalidatePlan(waiting(), "expiry", late, "Expired"),
+        invalidatePlan(waiting(), "steering", late),
+        invalidatePlan(invalidatePlan(waiting(), "steering", T0, "Paused"), "expiry", late),
+      ]) {
+        const g = ok(next(old));
+        expect(g).toMatchObject({
+          id: "g2", state: "checkpoint", current: "ship", generation: old.generation + 1, createdAt: late + 1, lastActivity: late + 1,
+          approved: [], settled: { build: 1 }, dispatches: old.dispatches,
+        });
+        for (const k of ["reason", "expired", "unstarted"]) expect(g).not.toHaveProperty(k);
+        expect(g.plan).toBe(old.plan);
+        expect(old.state).toBe("interrupted");
+        expect(approveCheckpoint(g, { stepId: "ship", generation: old.generation, actorId: "owner" }, late + 2)).toEqual({ ok: false, reason: "stale" });
+      }
+    });
+
+    it("rounds are kept: a gate that used them all stops at its next fail", () => {
+      const wait = waiting();
+      const used: PlanGrant = { ...wait, settled: { build: 2, ship: 1 } };
+      const g = ok(next(invalidatePlan(used, "expiry", late)));
+      const run = approveCheckpoint(g, { stepId: "ship", generation: g.generation, actorId: "owner" }, late + 2);
+      expect(step(ok(run), "ship:fail", late + 3)).toMatchObject({ state: "paused", exhausted: true, settled: { build: 2, ship: 2 } });
+    });
+
+    it("refuses a wrong actor, a plan that isn't expired, and a step that had started", () => {
+      const old = invalidatePlan(waiting(), "expiry", late);
+      expect(next(old, late + 1, "guest")).toEqual({ ok: false, reason: "actor" });
+      for (const g of [waiting(), invalidatePlan(waiting(), "steering", T0), invalidatePlan(waiting(), "cancel", late), invalidatePlan(waiting(), "release", late)]) {
+        expect(next(g)).toEqual({ ok: false, reason: "state" });
+      }
+      const w = waiting();
+      const approved = ok(approveCheckpoint(w, { stepId: "ship", generation: w.generation, actorId: "owner" }, T0));
+      expect(next(invalidatePlan(invalidatePlan(approved, "steering", T0), "expiry", late))).toEqual({ ok: false, reason: "state" });
+      // Its gate ran out of rounds: it ran, so there's nothing unstarted to pick up.
+      expect(next(invalidatePlan(step(approved, "ship:fail", T0), "expiry", late))).toEqual({ ok: false, reason: "state" });
+    });
+
+    it("Resume and Skip drop the mark; pausing keeps it until expiry", () => {
+      const paused = invalidatePlan(waiting(), "steering", T0);
+      expect(paused.unstarted).toBe(true);
+      expect(isPlanContinuable(paused)).toBe(false);
+      for (const r of [
+        resumePlan(paused, { actorId: "owner" }, T0),
+        skipPlanStep(paused, { actorId: "owner", generation: paused.generation }, T0),
+        oneMoreRound({ ...paused, exhausted: true }, { actorId: "owner", generation: paused.generation }, T0),
+      ]) expect(ok(r)).not.toHaveProperty("unstarted");
+    });
   });
 
   it("maps every invalidation to its state and leaves an ended plan alone", () => {

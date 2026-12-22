@@ -16,6 +16,9 @@ const ENDED: ReadonlySet<PlanRun["state"]> = new Set(["done", "stopped", "failed
 export const planEnded = (it: PlanItem): boolean =>
   it.state !== "pending" && it.state !== "starting" && (it.state !== "started" || !it.run || ENDED.has(it.run.state));
 
+/** An expired plan its card can still pick up (#1643). */
+export const planOffered = (it: PlanItem): boolean => it.planId !== undefined && it.run?.continuable === true;
+
 /** The plan's card state as a dot and a word (null while it still waits on Start). */
 export function planCardState(it: PlanItem): [string, CardTone] | null {
   if (it.state === "pending") return null;
@@ -60,7 +63,7 @@ export function stepWord(step: PlanStep, s: { status: PlanStepStatus; rounds: nu
 /** Bean's propose_plan (#1456): a compact numbered checklist — never StepFlow — that updates in place
  * while the host runs it. Edits go through a reply to Bean (a new card), so there is no inline editor.
  * Commands show in full, verbatim: they run exactly as shown. */
-export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart, onCancel, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
+export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart, onCancel, onContinue, onUndoNote, onOpenNote, onGraduate, onSetSchedule }: {
   item: PlanItem;
   projectName: string;
   /** The core lists notes, so the note receipt offers Open. */
@@ -69,6 +72,8 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart,
   canGraduate: boolean;
   onStart: () => void;
   onCancel: () => void;
+  /** Picks up an expired plan at the step that waited for approval; resolves once the core answered. */
+  onContinue: () => Promise<void>;
   onUndoNote: () => void;
   onOpenNote: () => void;
   /** Resolves to an error to show, or undefined once saved. */
@@ -80,6 +85,7 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart,
   const [saving, setSaving] = useState<"ask" | "busy" | undefined>(undefined);
   const [name, setName] = useState(plan.noteFinale?.title ?? "");
   const [error, setError] = useState<string | undefined>(undefined);
+  const [continuing, setContinuing] = useState(false);
   const graduate = async (): Promise<void> => {
     if (!name.trim()) return;
     setSaving("busy");
@@ -136,6 +142,15 @@ export function PlanCard({ item, projectName, canOpenNote, canGraduate, onStart,
           <button type="button" class="bean-btn" onClick={onStart}>Start</button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onCancel}>Cancel</button>
         </div>
+      ) : null}
+      {planOffered(item) ? (
+        <>
+          <div class="bean-offer-ask" role="note">The project may have changed since the earlier steps ran.</div>
+          <div class="bean-card-actions">
+            <button type="button" class="bean-btn" disabled={continuing}
+              onClick={() => { setContinuing(true); void onContinue().finally(() => setContinuing(false)); }}>Continue from step {(run?.expired?.stepIndex ?? 0) + 1}…</button>
+          </div>
+        </>
       ) : null}
       {item.sprout ? (
         <div class="bean-status bean-status--done">
@@ -245,7 +260,7 @@ export function railWhere(item: PlanItem): string {
 }
 
 /** Every step's status, floating over the transcript from the plan's start, wherever its card is.
- * An ended plan's rail goes for good once its card was seen. Mounted (keyed by plan) under `railPlan`. */
+ * An ended plan's rail goes once its card was seen. Mounted (keyed by plan) under `railPlan`. */
 export function PlanRail({ item, items, scrollRef, onShow }: {
   item: PlanItem;
   items: readonly ChatItem[];
@@ -268,7 +283,8 @@ export function PlanRail({ item, items, scrollRef, onShow }: {
       if (!card?.height || !view.height) return; // a hidden chat measures zero
       const visible = Math.min(card.bottom, view.bottom) - Math.max(card.top, view.top);
       // Half of what fits: a sliver of the card doesn't show how the plan ended.
-      if (ended && !document.hidden && visible >= Math.min(card.height, view.height) / 2) seen.current = true;
+      if (!ended) seen.current = false; // an expired plan was continued: it's on again
+      else if (!document.hidden && visible >= Math.min(card.height, view.height) / 2) seen.current = true;
       setRoom(seen.current ? 0 : view.height);
     };
     scroller.addEventListener("scroll", measure);

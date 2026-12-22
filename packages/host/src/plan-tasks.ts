@@ -1,5 +1,5 @@
 import {
-  advancePlan, approveCheckpoint, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
+  advancePlan, approveCheckpoint, continueExpiredPlan, isPlanContinuable, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
   isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
@@ -41,6 +41,10 @@ export interface PlanStateEvent {
   exhausted?: true;
   /** Ended by sitting idle at this step (0-based) — only then; `stepIndex` is null like any ended plan's. */
   expired?: { stepIndex: number };
+  /** This expired plan can be picked up at that step (`continueExpired`, #1643). */
+  continuable?: true;
+  /** The id of the expired plan this one continues: its card moves to `planId`. */
+  replaces?: string;
   /** A command step that just settled (#1456): pushed once, on the next state push after it — the
    * chat shows its output's tail (collapsed on a pass, open on a fail). */
   command?: { stepId: string; exitCode: number; tail: string };
@@ -50,8 +54,9 @@ export interface PlanStateEvent {
 
 /** `status` (#1456) moves nothing: it re-pushes the plan's state — a reattached remote shell reconciles. */
 /** `oneMore` = one more loop of a backward gate that ran out of rounds (core oneMoreRound). */
-export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote" | "status" | "oneMore";
-export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status", "oneMore"];
+/** `continueExpired` = a new grant for a `continuable` plan, waiting for approval again (core continueExpiredPlan). */
+export type PlanControl = "pause" | "resume" | "retry" | "skip" | "stop" | "approve" | "undoNote" | "status" | "oneMore" | "continueExpired";
+export const PLAN_CONTROLS: readonly PlanControl[] = ["pause", "resume", "retry", "skip", "stop", "approve", "undoNote", "status", "oneMore", "continueExpired"];
 /** `gone` = this chat holds no grant for that plan any more (a core restart, a release): the card is over. */
 export type PlanAnswer = { ok: true } | { error: string; gone?: true };
 
@@ -106,6 +111,10 @@ interface Entry {
   grant: PlanGrant;
   /** The task chat thread the grant was made in (never Home). */
   thread: string;
+  /** The expired plan `grant` continues. */
+  replaces?: string;
+  /** The chat moved to Discord: an expired plan isn't offered any more. */
+  withdrawn?: true;
   /** canonicalPath(projectPath) at grant time: where every command runs. */
   pin: string;
   statuses: Map<string, PlanStepStatus>;
@@ -151,6 +160,10 @@ const REFUSAL_TEXT: Record<PlanRefusal, string> = {
   approved: "That step was already approved.",
 };
 
+const continuable = (e: Entry): boolean => !e.withdrawn && isPlanContinuable(e.grant);
+const refusalText = (e: Entry, reason: PlanRefusal): string =>
+  (reason === "expired" || reason === "ended") && continuable(e) ? "This plan sat idle too long — continue it from its card." : REFUSAL_TEXT[reason];
+
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 export function createPlanTasks(deps: PlanTasksDeps) {
@@ -179,6 +192,8 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       ...(command ? { command } : {}),
       ...(g.exhausted ? { exhausted: true as const } : {}),
       ...(g.expired ? { expired: { stepIndex: index } } : {}),
+      ...(continuable(e) ? { continuable: true as const } : {}),
+      ...(e.replaces !== undefined ? { replaces: e.replaces } : {}),
       ...(reason !== undefined ? { reason } : {}),
       cause: e.cause,
     });
@@ -217,6 +232,15 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     const step = g.plan.steps.findIndex((s) => s.id === g.current) + 1;
     invalidate(k, e, "expiry", "system", `Expired at step ${step} — ${g.state === "checkpoint" ? "waiting for approval" : "paused"}`);
     return true;
+  };
+
+  /** The chat continues in Discord: an expired plan isn't offered any more (one still on is untouched). */
+  const withdraw = (k: string, e: Entry): void => {
+    expire(k, e);
+    if (!continuable(e)) return;
+    e.withdrawn = true;
+    e.cause = "user";
+    emit(k, e);
   };
 
   /** Re-armed on every push, so it always follows the grant's state. */
@@ -445,37 +469,43 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     });
   };
 
+  /** Whether `plan` may get a grant in this chat now — a start and a continue pass the same checks. */
+  const admit = async (k: string, plan: InteractivePlan): Promise<{ thread: string } | { error: string }> => {
+    const who = identityRefusal(k);
+    if (who) return { error: who };
+    if (frozen.has(k)) return { error: "This chat is moving to Discord." };
+    if (admitting.has(k)) return { error: "A plan is already starting in this chat." };
+    const old = entries.get(k);
+    if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return { error: "This chat is already running a plan — stop it first." };
+    if (old?.cmd) return { error: "The last plan's command is still stopping — try again in a moment." };
+    const off = plan.steps.find((s) => s.kind === "delegate" && (!isLiveCli(s.cli) || !deps.enabledClis().includes(s.cli)));
+    if (off?.kind === "delegate") return { error: `${LIVE_AGENT_NAMES[off.cli] ?? off.cli} isn't installed or is turned off in Settings.` };
+    const thread = deps.threadOf(k)!;
+    const token = { cancelled: false };
+    admitting.set(k, token);
+    let allowed = false;
+    try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ } finally { admitting.delete(k); }
+    if (!allowed) return { error: "That project isn't configured in Bean." };
+    // Re-checked after the await: the user may have acted, the shell dropped, the chat moved to Discord,
+    // been re-pinned (Home) or released meanwhile — a stale confirm never becomes a grant.
+    if (token.cancelled || frozen.has(k)) return { error: "The plan didn't start — the chat changed while it was being checked." };
+    if (deps.threadOf(k) !== thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
+    if (deps.holder(k) === undefined) return { error: "The chat closed." };
+    if (entries.get(k) !== old) return { error: "This chat is already running a plan — stop it first." };
+    return { thread };
+  };
+
   return {
     /** A confirmed PlanCard: validated again here (the renderer's copy is untrusted), refused in Home. */
     async start(k: string, raw: unknown): Promise<{ planId: string } | { error: string }> {
-      const who = identityRefusal(k);
-      if (who) return { error: who };
-      if (frozen.has(k)) return { error: "This chat is moving to Discord." };
-      if (admitting.has(k)) return { error: "A plan is already starting in this chat." };
-      const old = entries.get(k);
-      if (old && (!isPlanEnded(old.grant) || old.active !== undefined)) return { error: "This chat is already running a plan — stop it first." };
-      if (old?.cmd) return { error: "The last plan's command is still stopping — try again in a moment." };
       const problem = describePlanError(raw);
       if (problem) return { error: `This plan can't run: ${problem}.` };
       const plan = structuredClone(raw) as InteractivePlan;
-      const off = plan.steps.find((s) => s.kind === "delegate" && (!isLiveCli(s.cli) || !deps.enabledClis().includes(s.cli)));
-      if (off?.kind === "delegate") return { error: `${LIVE_AGENT_NAMES[off.cli] ?? off.cli} isn't installed or is turned off in Settings.` };
-      const thread = deps.threadOf(k)!;
-      const token = { cancelled: false };
-      admitting.set(k, token);
-      let allowed = false;
-      try { allowed = await deps.projectAllowed(plan.projectPath); } catch { /* not allowed */ } finally { admitting.delete(k); }
-      if (!allowed) return { error: "That project isn't configured in Bean." };
-      // Re-checked after the await: the user may have acted, the shell dropped, the chat moved to Discord,
-      // been re-pinned (Home) or released meanwhile — a stale confirm never becomes a grant.
-      if (token.cancelled || frozen.has(k)) return { error: "The plan didn't start — the chat changed while it was being checked." };
-      if (deps.threadOf(k) !== thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
-      if (deps.holder(k) === undefined) return { error: "The chat closed." };
-      const cur = entries.get(k);
-      if (cur !== old) return { error: "This chat is already running a plan — stop it first." };
+      const a = await admit(k, plan);
+      if ("error" in a) return a;
       const grant = createPlanGrant(plan, { id: deps.newId(), projectPath: plan.projectPath, actorId: DESKTOP_ACTOR, scopeKey: k }, now());
       const e: Entry = {
-        grant, thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
+        grant, thread: a.thread, pin: canonicalPath(plan.projectPath), statuses: new Map(), outputs: [], seen: new Map(),
         sessions: new Set(), cliIds: new Map(), think: new AbortController(), loop: Promise.resolve(), cause: "user",
       };
       entries.set(k, e);
@@ -489,16 +519,21 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       const e = entries.get(k);
       if (!e) return { error: "This plan isn't running on the core any more.", gone: true };
       // Every control names the plan it was pressed on: a card of an earlier plan in this chat moves nothing.
+      if (planId === e.replaces && (action === "continueExpired" || action === "status")) {
+        // Already continued (a double press, or a reply lost in a drop): the card learns its new plan.
+        if (!expire(k, e)) emit(k, e);
+        return { ok: true };
+      }
       if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (!PLAN_CONTROLS.includes(action as PlanControl)) return { error: "Unknown plan control." };
       const gen = typeof generation === "number" ? generation : NaN;
-      if (action !== "stop" && expire(k, e)) return action === "status" ? { ok: true } : { error: REFUSAL_TEXT.expired };
+      if (action !== "stop" && expire(k, e)) return action === "status" ? { ok: true } : { error: refusalText(e, "expired") };
       const at = now();
       // A paused step's command may still be finishing: nothing moves on until its process group is gone.
       const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore";
       if (moving && e.cmd) return { error: "The last command is still finishing — try again once it stops." };
       const take = (r: { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal }, mark?: PlanStepStatus): PlanAnswer => {
-        if (!r.ok) return { error: REFUSAL_TEXT[r.reason] };
+        if (!r.ok) return { error: refusalText(e, r.reason) };
         clearTimeout(e.idleTimer); // a Skip that ends the plan pushes only after its finale
         if (mark && e.grant.current !== null) e.statuses.set(e.grant.current, mark);
         e.grant = r.grant;
@@ -541,6 +576,23 @@ export function createPlanTasks(deps: PlanTasksDeps) {
           // The exhausted check's review goes to the step that fixes, not back to the check itself.
           if (r.ok && e.review && r.grant.current !== null) e.review = { stepId: r.grant.current, text: e.review.text };
           return take(r);
+        }
+        case "continueExpired": {
+          if (e.grant.generation !== gen) return { error: REFUSAL_TEXT.stale };
+          if (!continuable(e)) return { error: REFUSAL_TEXT.state };
+          if (deps.threadOf(k) !== e.thread) return { error: identityRefusal(k) ?? PLAN_MOVED };
+          const a = await admit(k, e.grant.plan);
+          if ("error" in a) return a;
+          if (!continuable(e)) return { error: REFUSAL_TEXT.state }; // withdrawn while it was being checked
+          const old = e.grant.id;
+          const r = continueExpiredPlan(e.grant, { id: deps.newId(), actorId: DESKTOP_ACTOR }, now());
+          if (!r.ok) return { error: REFUSAL_TEXT[r.reason] };
+          e.grant = r.grant;
+          e.replaces = old;
+          e.pin = canonicalPath(r.grant.projectPath);
+          e.cause = "user";
+          emit(k, e); // back at its checkpoint: nothing runs until the user approves it
+          return { ok: true };
         }
         case "approve":
           return take(approveCheckpoint(e.grant, { stepId: typeof stepId === "string" ? stepId : "", generation: gen, actorId: DESKTOP_ACTOR }, at));
@@ -647,8 +699,16 @@ export function createPlanTasks(deps: PlanTasksDeps) {
         return "A plan is running in this chat — pause or stop it first.";
       }
       if (e.grant.state === "paused") invalidate(k, e, "cancel", "user", "Ended — the chat moved to Discord.");
+      withdraw(k, e);
       await e.loop;
       return undefined;
+    },
+
+    /** The chat was linked to a Discord thread (#1579): it stays here and its plans go on, but an expired one
+     * can't be continued any more. */
+    linked(k: string): void {
+      const e = entries.get(k);
+      if (e) withdraw(k, e);
     },
 
     /** The chat was released (closed, evicted, its shell's grace ran out): the plan ends with it. */

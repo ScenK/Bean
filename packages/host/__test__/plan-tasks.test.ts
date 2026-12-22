@@ -5,6 +5,7 @@ import { buildDelta, buildHandoff, HOME_THREAD_ID, PLAN_IDLE_MS, PROMPT_BYTES, t
 import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
+import { buildDeskLinkHandlers } from "../src/desk-continue.js";
 
 const K = "mount-1";
 const CLIENT = 7;
@@ -23,7 +24,7 @@ const TASK = "b0000000-0000-4000-8000-000000000001";
 
 function setup(opts: {
   thread?: () => string | undefined; decisions?: PlanDecision[]; archive?: () => boolean; refuse?: () => string | undefined;
-  allowed?: (p: string) => Promise<boolean>; summarize?: (signal: AbortSignal) => Promise<{ body: string } | { error: string }>;
+  clis?: () => LiveCli[]; allowed?: (p: string) => Promise<boolean>; summarize?: (signal: AbortSignal) => Promise<{ body: string } | { error: string }>;
 } = {}) {
   const sessions = new Map<string, FakeSession>();
   let n = 0;
@@ -67,15 +68,16 @@ function setup(opts: {
   const createSprout = vi.fn(async (_r: Routine) => {});
   const pushes: PlanStateEvent[] = [];
   let holder: number | undefined = CLIENT;
+  let ids = 0;
   const plans = createPlanTasks({
     live, runCommand, evaluate, summarize, saveNote, archiveNote, createSprout,
     holder: () => holder,
     threadOf: opts.thread ?? (() => TASK),
     ...(opts.refuse ? { refuseStart: opts.refuse } : {}),
-    enabledClis: () => ["claude", "codex"],
+    enabledClis: opts.clis ?? (() => ["claude", "codex"]),
     projectAllowed: opts.allowed ?? (async (p) => p === P),
     push: (_k, e) => pushes.push(e),
-    newId: () => "plan-1",
+    newId: () => `plan-${++ids}`,
   });
   /** The agent's turn on `id` ends with `result`. */
   const finish = (id: string, result: string, extra: { failed?: string; interrupted?: true } = {}): void => {
@@ -691,9 +693,182 @@ describe("idle expiry (#1642)", () => {
   });
 });
 
+describe("continuing an expired plan (#1643)", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+  type T = ReturnType<typeof setup>;
+  const plan: InteractivePlan = { projectPath: P, steps: [
+    { kind: "delegate", id: "impl", cli: "claude", instruction: "implement" },
+    { kind: "command", id: "test", command: "pnpm test" },
+    { kind: "delegate", id: "ship", cli: "claude", instruction: "push it", checkpoint: "push" },
+    { kind: "command", id: "check", command: "pnpm check" },
+  ] };
+  const press = (t: T, id = "plan-1", generation = t.last().generation) => t.plans.control(K, id, "continueExpired", generation, "");
+  const approve = (t: T, id: string, generation = t.last().generation) => t.plans.control(K, id, "approve", generation, "ship");
+  const waiting = async (opts: Parameters<typeof setup>[0] = {}) => {
+    const t = setup(opts);
+    await t.plans.start(K, plan);
+    await tick();
+    t.plans.observe({ type: "session", sessionId: "s1", agent: "claude", mountId: K, seq: 1, receipt: { sessionId: "cli-1", agent: "claude", label: "c" } });
+    t.finish("s1", "implemented");
+    await tick();
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "all green" });
+    await tick();
+    expect(t.last()).toMatchObject({ state: "checkpoint", stepIndex: 2 });
+    return t;
+  };
+  const expired = async (opts: Parameters<typeof setup>[0] = {}) => {
+    const t = await waiting(opts);
+    await tick(PLAN_IDLE_MS);
+    expect(t.last()).toMatchObject({ planId: "plan-1", state: "interrupted", expired: { stepIndex: 2 }, continuable: true });
+    return t;
+  };
+
+  it("waits for approval again under a new id, then resumes the closed session with what it missed", async () => {
+    const t = await expired();
+    const old = t.last().generation;
+    t.sessions.delete("s1"); // idle too: the agent's session closed
+    expect(await approve(t, "plan-1")).toEqual({ error: expect.stringMatching(/from its card/) });
+    expect(await press(t)).toEqual({ ok: true });
+    await tick();
+    expect(t.last()).toMatchObject({ planId: "plan-2", replaces: "plan-1", state: "checkpoint", stepIndex: 2, cause: "user" });
+    expect(t.last().steps.map((s) => s.status)).toEqual(["passed", "passed", "waiting", "pending"]);
+    for (const k of ["continuable", "expired", "reason"]) expect(t.last()).not.toHaveProperty(k);
+    expect([t.started.length, t.sent.length, t.commands.length]).toEqual([1, 0, 1]);
+    // Neither the old plan's approval nor one at its generation runs anything.
+    expect(await approve(t, "plan-1")).toMatchObject({ gone: true });
+    expect(await approve(t, "plan-2", old)).toEqual({ error: expect.any(String) });
+    expect(t.sent).toHaveLength(0);
+
+    t.live.resume.mockImplementationOnce(() => {
+      t.sessions.set("s9", { agent: "claude", turns: 0, busy: false, mountId: K });
+      return { sessionId: "s9", agent: "claude", projectPath: P };
+    });
+    expect(await approve(t, "plan-2")).toEqual({ ok: true });
+    await tick();
+    expect(t.live.resume).toHaveBeenCalledWith(expect.anything(), "cli-1", [expect.objectContaining({ text: expect.stringContaining("all green") })]);
+    expect(t.sent).toEqual([expect.objectContaining({ id: "s9", text: "push it" })]);
+    t.finish("s9", "pushed");
+    await tick();
+    expect(t.commands.map((c) => c.command)).toEqual(["pnpm test", "pnpm check"]);
+    t.commands[1]!.result.resolve({ exitCode: 0, output: "" });
+    await tick();
+    expect(t.last()).toMatchObject({ state: "done", replaces: "plan-1" });
+  });
+
+  it("expires and continues a second time", async () => {
+    const t = await expired();
+    await press(t);
+    await tick(PLAN_IDLE_MS);
+    expect(t.last()).toMatchObject({ planId: "plan-2", state: "interrupted", continuable: true, replaces: "plan-1" });
+    expect(await press(t, "plan-2")).toEqual({ ok: true });
+    expect(t.last()).toMatchObject({ planId: "plan-3", state: "checkpoint", replaces: "plan-2" });
+  });
+
+  it("a double press makes one grant; the replaced id only re-pushes the state", async () => {
+    const t = await expired();
+    const gen = t.last().generation;
+    const [a, b] = await Promise.all([press(t), press(t)]);
+    expect(a).toEqual({ ok: true });
+    expect(b).toEqual({ error: expect.stringMatching(/already starting/) });
+    for (const action of ["continueExpired", "status"]) {
+      const n = t.pushes.length;
+      expect(await t.plans.control(K, "plan-1", action, gen, "")).toEqual({ ok: true });
+      expect(t.pushes).toHaveLength(n + 1);
+      expect(t.last()).toMatchObject({ planId: "plan-2", state: "checkpoint" });
+    }
+    for (const action of ["stop", "skip", "resume", "pause"]) expect(await t.plans.control(K, "plan-1", action, gen, "")).toMatchObject({ gone: true });
+    expect(t.last()).toMatchObject({ planId: "plan-2", state: "checkpoint" });
+  });
+
+  it("offered after a pause at the checkpoint, never after one mid-step", async () => {
+    const t = await waiting();
+    t.plans.steer(K);
+    await tick(PLAN_IDLE_MS);
+    expect(t.last()).toMatchObject({ expired: { stepIndex: 2 }, continuable: true });
+    t.plans.steer(K); // typing doesn't withdraw it
+    expect(await press(t)).toEqual({ ok: true });
+
+    const m = await waiting();
+    await approve(m, "plan-1");
+    await tick();
+    m.plans.steer(K);
+    await tick(PLAN_IDLE_MS);
+    expect(m.last()).toMatchObject({ state: "interrupted", expired: { stepIndex: 2 } });
+    expect(m.last().continuable).toBeUndefined();
+    expect(await press(m)).toEqual({ error: expect.any(String) });
+    expect(m.last().planId).toBe("plan-1");
+  });
+
+  it("a refusal says why, starts nothing and keeps the offer", async () => {
+    let project = true;
+    let clis: LiveCli[] = ["claude"];
+    let thread: string | undefined = TASK;
+    const t = await expired({ allowed: async () => project, clis: () => clis, thread: () => thread });
+    const n = t.pushes.length;
+    project = false;
+    expect(await press(t)).toEqual({ error: expect.stringMatching(/isn't configured/) });
+    project = true;
+    clis = ["codex"];
+    expect(await press(t)).toEqual({ error: expect.stringMatching(/turned off/) });
+    clis = ["claude"];
+    for (const [to, why] of [[HOME_THREAD_ID, HOME_PLAN_REFUSED], [undefined, PLAN_UNSAVED], ["b0000000-0000-4000-8000-000000000002", expect.stringMatching(/changed/)]] as const) {
+      thread = to;
+      expect(await press(t)).toEqual({ error: why });
+    }
+    thread = TASK;
+    expect(await press(t, "plan-1", 0)).toEqual({ error: expect.any(String) });
+    expect(t.pushes).toHaveLength(n);
+    expect(await press(t)).toEqual({ ok: true });
+  });
+
+  it("a steer, drop, move or re-pin during the project check cancels it", async () => {
+    for (const act of ["disconnected", "steer", "freeze", "repin"] as const) {
+      let check: () => Promise<boolean> = async () => true;
+      let thread = TASK;
+      const t = await expired({ allowed: () => check(), thread: () => thread });
+      const gate = deferred<boolean>();
+      check = () => gate.promise;
+      const pressed = press(t);
+      if (act === "repin") thread = HOME_THREAD_ID; else t.plans[act](K);
+      gate.resolve(true);
+      expect(await pressed, act).toEqual({ error: expect.any(String) });
+      expect(t.last(), act).toMatchObject({ planId: "plan-1", continuable: true });
+    }
+  });
+
+  it("Continue in Discord withdraws the offer", async () => {
+    const t = await expired();
+    expect(await t.plans.handover(K)).toBeUndefined();
+    expect(t.last()).toMatchObject({ state: "interrupted", expired: { stepIndex: 2 } });
+    expect(t.last().continuable).toBeUndefined();
+    expect(await press(t)).toEqual({ error: expect.any(String) });
+  });
+
+  it("a link landing during the project check refuses it", async () => {
+    let check: () => Promise<boolean> = async () => true;
+    const t = await expired({ allowed: () => check() });
+    const gate = deferred<boolean>();
+    check = () => gate.promise;
+    const pressed = press(t);
+    t.plans.linked(K);
+    gate.resolve(true);
+    expect(await pressed).toEqual({ error: expect.any(String) });
+    expect(t.last()).toMatchObject({ planId: "plan-1", state: "interrupted" });
+  });
+
+  it("another plan in the chat ends the offer", async () => {
+    const t = await expired();
+    expect(await t.plans.start(K, plan)).toEqual({ planId: "plan-2" });
+    expect(t.last().replaces).toBeUndefined();
+    expect(await press(t)).toMatchObject({ gone: true });
+  });
+});
+
 describe("chat sessions drive the plan's lifecycle (#1455)", () => {
   const M = "a0000000-0000-4000-8000-000000000001";
-  function sessionsWith() {
+  function sessionsWith(over: Partial<Parameters<typeof createChatSessions>[0]> = {}) {
     const plans = {
       start: vi.fn(async () => ({ planId: "p" })), control: vi.fn(async () => ({ ok: true as const })), graduate: vi.fn(async () => ({ ok: true as const })),
       steer: vi.fn(), disconnected: vi.fn(), release: vi.fn(), isWorking: vi.fn(() => true), handover: vi.fn(), observe: vi.fn(),
@@ -712,6 +887,7 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
       liveTasks: { start: vi.fn(async () => ({ error: "x" })), send: vi.fn(() => ({ error: "x" })), stop: vi.fn(), interrupt: vi.fn(), resume: vi.fn(() => ({ error: "x" })), stopMount: vi.fn(), holds: () => false } as never,
       push: vi.fn(),
       plans: plans as never,
+      ...over,
     });
     sessions.attach(CLIENT, M);
     return { sessions, plans };
@@ -732,6 +908,43 @@ describe("chat sessions drive the plan's lifecycle (#1455)", () => {
     expect(plans.steer).toHaveBeenCalledWith(M);
     sessions.incognito(CLIENT, M, true); // off the record: the plan stops at its next step
     expect(plans.steer).toHaveBeenCalledTimes(8);
+  });
+
+  it("linking the chat to Discord, at once or on a retry, withdraws an expired plan's offer and leaves a waiting one (#1643)", async () => {
+    vi.useFakeTimers();
+    try {
+      const plan: InteractivePlan = { projectPath: P, steps: [{ kind: "command", id: "ship", command: "make ship", checkpoint: "push" }] };
+      for (const via of ["link", "relink"] as const) for (const state of ["interrupted", "checkpoint"] as const) {
+        const t = setup();
+        let bound = false;
+        const deskLink = buildDeskLinkHandlers({
+          listDestinations: () => [{ surface: "discord", kind: "channel", conversationId: "c1" }] as never,
+          send: async () => { bound = via === "link"; return { partial: true, threadId: "t1" } as never; },
+          pinned: () => TASK, bound: () => (bound ? {} as never : undefined),
+        });
+        const { sessions } = sessionsWith({ plans: t.plans, deskLink });
+        await t.plans.start(M, plan);
+        if (state === "interrupted") await vi.advanceTimersByTimeAsync(PLAN_IDLE_MS);
+        const first = await sessions.deskContinueLink(CLIENT, M, { channelId: "c1", title: "Ship", turns: [] });
+        if (via === "relink") {
+          expect(first).toEqual({ unlinked: { threadId: "t1" } });
+          expect(t.last().continuable).toBe(state === "interrupted" ? true : undefined); // not linked yet: still offered
+          bound = true;
+          expect(await sessions.deskContinueRelink(CLIENT, M)).toHaveProperty("linked");
+        } else expect(first).toHaveProperty("linked");
+        expect(t.last(), `${via} ${state}`).toMatchObject({ planId: "plan-1", state });
+        expect(t.last().continuable).toBeUndefined();
+        const r = await sessions.planControl(CLIENT, M, "plan-1", state === "interrupted" ? "continueExpired" : "approve", t.last().generation, "ship");
+        expect(r).toEqual(state === "interrupted" ? { error: expect.any(String) } : { ok: true });
+        t.plans.release(M);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a core update refuses continuing an expired plan (#1643)", async () => {
+    const { sessions, plans } = sessionsWith({ refuseStart: () => "Bean is updating." });
+    expect(await sessions.planControl(CLIENT, M, "p", "continueExpired", 1, "")).toEqual({ error: "Bean is updating." });
+    expect(plans.control).not.toHaveBeenCalled();
   });
 
   it("controls are mount-checked; a drop pauses, a release ends the plan", async () => {

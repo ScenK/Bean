@@ -131,6 +131,9 @@ export interface PlanGrant {
   readonly exhausted?: true;
   /** Ended by sitting idle while paused or at a checkpoint; `current` is the step it waited at. */
   readonly expired?: true;
+  /** Paused or expired while waiting at a checkpoint: the step at `current` never started in this entry, so
+   * an expired plan can be continued there (`continueExpiredPlan`). Resume, Skip and One more drop it. */
+  readonly unstarted?: true;
 }
 
 const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, settled: Object.freeze({ ...g.settled }), approved: Object.freeze([...g.approved]) });
@@ -277,7 +280,7 @@ export function resumePlan(g: PlanGrant, req: { actorId: string }, now: number):
   if (isPlanExpired(g, now)) return no("expired");
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
-  const { reason: _r, exhausted: _x, ...rest } = g;
+  const { reason: _r, exhausted: _x, unstarted: _u, ...rest } = g;
   const next = freeze({ ...rest, generation: g.generation + 1 });
   // The paused step starts over: re-entering re-checks its checkpoint and spends its dispatch again.
   return { ok: true, grant: enter(next, g.current, now) };
@@ -297,7 +300,7 @@ export function skipPlanStep(g: PlanGrant, req: { actorId: string; generation: n
   if (req.actorId !== g.actorId) return no("actor");
   if (g.state !== "paused") return no("state");
   if (g.current === null) return no("step");
-  const { reason: _r, exhausted: _x, ...rest } = g;
+  const { reason: _r, exhausted: _x, unstarted: _u, ...rest } = g;
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), following(g.plan, g.current), now) };
 }
 
@@ -313,7 +316,7 @@ export function oneMoreRound(g: PlanGrant, req: { actorId: string; generation: n
   const onFail = step?.gate?.onFail;
   // Only right after the gate ran out (not an extra round paused before it settled again).
   if (!g.exhausted || !step || typeof onFail !== "object") return no("transition");
-  const { reason: _r, exhausted: _x, ...rest } = g;
+  const { reason: _r, exhausted: _x, unstarted: _u, ...rest } = g;
   return { ok: true, grant: enter(freeze({ ...rest, generation: g.generation + 1 }), onFail.goto, now) };
 }
 
@@ -337,7 +340,21 @@ export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number,
     ...g, state, generation: g.generation + 1, lastActivity: expired ? g.lastActivity : now,
     ...(reason !== undefined ? { reason } : {}),
     ...(isPlanWaiting(g) && expired && (why === "expiry" || why === "steering") ? { expired: true as const } : {}),
+    ...(g.state === "checkpoint" && (why === "expiry" || why === "steering") ? { unstarted: true as const } : {}),
   });
+}
+
+/** An expired plan whose step never started (it waited for approval), so it can be picked up there. */
+export const isPlanContinuable = (g: PlanGrant): boolean => g.state === "interrupted" && g.expired === true && g.unstarted === true;
+
+/** Pick up an expired plan at the step that waited for approval, by the one who confirmed it: a **new**
+ * grant for the same plan, back at that checkpoint and asking again — the old one is never revived.
+ * Settled rounds carry over, approvals don't. */
+export function continueExpiredPlan(g: PlanGrant, req: { id: string; actorId: string }, now: number): PlanResult {
+  if (req.actorId !== g.actorId) return no("actor");
+  if (!isPlanContinuable(g)) return no("state");
+  const { reason: _r, expired: _e, unstarted: _u, ...rest } = g;
+  return { ok: true, grant: enter(freeze({ ...rest, id: req.id, generation: g.generation + 1, createdAt: now, approved: [] }), g.current, now) };
 }
 
 /** The plan as the evaluator and agents may see it: every step's id, kind and agent, and its

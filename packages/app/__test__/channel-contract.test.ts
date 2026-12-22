@@ -42,6 +42,11 @@ describe("service contract (#807)", () => {
     // Plans (#1455): controls go over the wire; saving one as a Sprout too since #1539 (mount-checked).
     for (const k of ["planStart", "planControl"]) expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(true);
     expect(Object.hasOwn(REMOTE_OPS, "planGraduate")).toBe(true);
+    for (const [action, ok] of [["continueExpired", true], ["cancel", false]] as const) { // #1643
+      const args = ["p", action, 1, "", "m"];
+      expect(contractRefusal(IPC.planControl, args, []) === undefined, action).toBe(ok);
+      expect(argsOk(REMOTE_OPS.planControl!.args, args.slice(0, REMOTE_OPS.planControl!.args.length)), action).toBe(ok);
+    }
   });
 
   it("Take back / Check again / Take over (#1379) are the shell's own, never sent to a core", () => {
