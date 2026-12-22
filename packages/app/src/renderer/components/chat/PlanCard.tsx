@@ -244,7 +244,7 @@ export function railWhere(item: PlanItem): string {
   return `${planCardState(item)?.[0] ?? ""} · ${at >= 0 ? `step ${at + 1} of ${n}` : `${n} step${n === 1 ? "" : "s"}`}`;
 }
 
-/** Every step's status, floating over the transcript while the plan's card is scrolled off above.
+/** Every step's status, floating over the transcript from the plan's start, wherever its card is.
  * An ended plan's rail goes for good once its card was seen. Mounted (keyed by plan) under `railPlan`. */
 export function PlanRail({ item, items, scrollRef, onShow }: {
   item: PlanItem;
@@ -269,7 +269,7 @@ export function PlanRail({ item, items, scrollRef, onShow }: {
       const visible = Math.min(card.bottom, view.bottom) - Math.max(card.top, view.top);
       // Half of what fits: a sliver of the card doesn't show how the plan ended.
       if (ended && !document.hidden && visible >= Math.min(card.height, view.height) / 2) seen.current = true;
-      setRoom(!seen.current && card.bottom <= view.top ? view.height : 0);
+      setRoom(seen.current ? 0 : view.height);
     };
     scroller.addEventListener("scroll", measure);
     document.addEventListener("visibilitychange", measure); // it ended while the window was away
@@ -307,7 +307,7 @@ export function PlanRail({ item, items, scrollRef, onShow }: {
             </span>
           );
         })}
-        <span class="bean-plan-rail-foot"><span>{where}</span><span class="bean-plan-rail-show">Show plan ↑</span></span>
+        <span class="bean-plan-rail-foot"><span>{where}</span><span class="bean-plan-rail-show">Show plan</span></span>
       </button>
     </div>
   );
