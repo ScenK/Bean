@@ -134,7 +134,7 @@ export function DashboardPanel() {
   const [notice, setNotice] = useState("");
   // The card whose Retry/Run again set `notice` — the only one that shows it.
   const [noticeAt, setNoticeAt] = useState("");
-  // The cards whose todo was re-queued: each keeps its Queued button and line, whatever `notice` says next.
+  // The re-queued todos, by id: every card of one keeps its Queued button and line, whatever `notice` says next.
   const [queued, setQueued] = useState<string[]>([]);
   // Full step outputs live in bean.db, not the run record — fetched when a run's steps are opened.
   // Keyed by recordId; `openOutputs` is which show.
@@ -370,21 +370,28 @@ export function DashboardPanel() {
     setNotice("");
     setNoticeAt(at);
     try {
-      const list = run.recordId ? attempts[run.recordId] ?? await window.bean.routinesAttempts(run.recordId) : undefined;
+      const runId = run.recordId;
+      const list = runId ? attempts[runId] ?? await window.bean.routinesAttempts(runId) : undefined;
+      if (runId && list) setAttempts((prev) => ({ ...prev, [runId]: list })); // isQueued reads the cards' todo ids from it
       const todoId = stepAttempt(step, run.steps.length, list)?.todoId;
       if (!todoId) {
         setNotice("Can't tell which todo this was — retry it in the Sprouts panel.");
         return;
       }
       await window.bean.todosRetry(todoId);
-      setQueued((prev) => [...prev, at]);
+      setQueued((prev) => [...prev, todoId]);
     } catch (err) {
       setNotice(ipcErrorMessage(err) ?? "couldn't retry the todo");
     }
   };
 
-  const cardNotice = (at: string) => {
-    const text = queued.includes(at) ? QUEUED : noticeAt === at ? notice : "";
+  const isQueued = (run: DashRun, step: DashStep | undefined): boolean => {
+    const todoId = step && run.recordId ? stepAttempt(step, run.steps.length, attempts[run.recordId])?.todoId : undefined;
+    return todoId !== undefined && queued.includes(todoId);
+  };
+
+  const cardNotice = (at: string, run: DashRun, step: DashStep | undefined) => {
+    const text = isQueued(run, step) ? QUEUED : noticeAt === at ? notice : "";
     return text ? <span class={`bean-dash-notice${text === QUEUED || text === STARTED ? " bean-dash-notice--ok" : ""}`}>{text}</span> : null;
   };
 
@@ -534,11 +541,11 @@ export function DashboardPanel() {
               ) : null}
               <div class="bean-dash-card-actions">
                 {(attention.step?.todo !== undefined ? canRetryTodo : canRunNow) ? (
-                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || queued.includes(`${run.id}-attention`) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
-                    {queued.includes(`${run.id}-attention`) ? "Queued" : rerunning ? "Starting…" : "Retry"}
+                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || isQueued(run, attention.step) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
+                    {isQueued(run, attention.step) ? "Queued" : rerunning ? "Starting…" : "Retry"}
                   </button>
                 ) : null}
-                {cardNotice(`${run.id}-attention`)}
+                {cardNotice(`${run.id}-attention`, run, attention.step)}
               </div>
             </div>
           ))]
@@ -610,13 +617,13 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning || Boolean(away) || queued.includes(`${run.id}-need-${s.index}`) || (sproutRunning && s.todo === undefined)}
+                  disabled={rerunning || Boolean(away) || isQueued(run, s) || (sproutRunning && s.todo === undefined)}
                   onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
                 >
-                  {queued.includes(`${run.id}-need-${s.index}`) ? "Queued" : rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
+                  {isQueued(run, s) ? "Queued" : rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
                 </button>
               ) : null}
-              {cardNotice(`${run.id}-need-${s.index}`)}
+              {cardNotice(`${run.id}-need-${s.index}`, run, s)}
             </div>
             {retryLast ? <div class="bean-dash-meta">The last step may already have done some of its work.</div> : null}
           </div>

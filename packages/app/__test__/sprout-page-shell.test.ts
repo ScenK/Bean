@@ -72,9 +72,10 @@ describe("sprout page tabs", () => {
     await openRow(root, "feed");
     await act(async () => { root.querySelector<HTMLButtonElement>(".bean-routines-run")!.click(); });
     await flush();
-    expect(root.querySelector(".bean-routines-banner--notice")!.textContent).toBe("Last check: 1 new");
+    expect(root.querySelector(".bean-routines-banner--notice")!.textContent).toBe("Last manual check: 1 new");
     expect(root.textContent!.match(/1 new/g)).toHaveLength(1);
     expect(root.querySelector(".bean-routines-run-note")!.textContent).toBe("checks the watch now");
+    expect(root.textContent).not.toContain("nothing new"); // the empty queue never contradicts it
   });
 
   it("a new sprout gets Recipe and Settings only", async () => {

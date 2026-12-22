@@ -450,7 +450,7 @@ export function RoutinesPanel() {
     setChecking(true);
     try {
       const r = await window.bean.routinesCheckNow(selected);
-      setNotice(r.error ? "" : `Last check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
+      setNotice(r.error ? "" : `Last manual check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
       if (r.error && !r.error.includes("fail")) setError(r.error);
       await refresh();
     } catch (e) {

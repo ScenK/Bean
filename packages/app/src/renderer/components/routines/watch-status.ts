@@ -106,7 +106,8 @@ export function watchStatusLine(r: Routine, s: RoutineStateView | undefined, now
     return { tone: "ok", text: `${every} · ${checked} · ${lastFire ? `last new item ${agoText(lastFire, now)}` : "nothing new yet"}${note}` };
   }
   const queued = (s.queue?.pending ?? 0) + (s.queue?.running ?? 0);
-  return { tone: "ok", text: `${every} · ${checked} · ${queued > 0 ? `${queued} queued` : "nothing new"}${note}` };
+  // An empty queue doesn't say what the check found, so it adds nothing.
+  return { tone: "ok", text: `${every} · ${checked}${queued > 0 ? ` · ${queued} queued` : ""}${note}` };
 }
 
 /** List-row caption: "Watch · 5m · ⚡ todo-driven", "Watch · 15m · 20:00–06:00 · ⚡ todo-driven", "Watch · 15m · notify only", "… · check failing". */

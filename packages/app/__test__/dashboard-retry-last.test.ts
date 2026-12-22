@@ -120,6 +120,19 @@ test("a re-queued todo reads as success and its button settles on Queued; a refu
   expect([retryBtn().textContent, retryBtn().disabled]).toEqual(["Queued", true]);
 });
 
+test("re-queueing a todo settles every card of it, not another todo's", async () => {
+  const rec = run("[todo: ship it] boom");
+  rec.steps = ["ship it", "ship it", "other"].map((t) => ({ kind: "chat", ok: false, summary: `[todo: ${t}] boom` }));
+  const { root } = await mount({ history: [rec] });
+  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  bean.routinesAttempts = async () => ["t1", "t1", "t2"].map((todoId, stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: false, output: "out", todoId }));
+  bean.todosRetry = async () => {};
+  const btn = [...root.querySelectorAll("button")].find((b) => b.textContent === "Retry todo")!;
+  await act(async () => { btn.click(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(buttons(root).filter((b) => b !== "Ask Bean")).toEqual(["Queued", "Queued", "Retry todo"]);
+  expect(root.querySelectorAll(".bean-dash-notice--ok")).toHaveLength(2);
+});
+
 test("an older remote core (no ops in its handshake) never shows Retry last step — nor Run from the start (#1532)", async () => {
   const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" });
   await act(async () => { pushStatus?.({ kind: "remote", host: "me@box", state: "attached" } as CoreStatus); });
