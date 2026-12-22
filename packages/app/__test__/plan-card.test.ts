@@ -172,17 +172,25 @@ describe("PlanRail", () => {
     expect(railWhere(started({ ...done, state: "interrupted" }))).toBe("Interrupted · 3 steps");
   });
 
-  it("shows only while the card is above; one labelled button jumps to it", () => {
-    const r = rail(started());
+  it("shows from the start, wherever the card is; one labelled button jumps to it", () => {
+    const r = rail(card({ state: "starting" }), 0); // the card in full view
+    expect(r.button()?.getAttribute("aria-label")).toBe("Plan: Starting… · 3 steps. Show plan");
+    r.show(started());
     expect(r.button()?.getAttribute("aria-label")).toBe("Plan: Running · step 1 of 3. Show plan");
     r.button()!.click();
     expect(r.shows()).toBe(1);
-    r.move(-100); // partly in view
-    expect(r.button()).toBeNull();
-    r.move(500); // below
-    expect(r.button()).toBeNull();
-    r.move(-300); // a running plan's rail comes back
+    for (const top of [-300, -100, 500]) { // above, partly in view, below
+      r.move(top);
+      expect(r.button()).not.toBeNull();
+    }
+  });
+
+  it("goes when the plan ends with its card in view", () => {
+    const r = rail(started(), 0);
     expect(r.button()).not.toBeNull();
+    r.show(started(done));
+    r.move(0);
+    expect(r.button()).toBeNull();
   });
 
   it("stays once the plan ends off screen, and goes for good once the card was seen", () => {
