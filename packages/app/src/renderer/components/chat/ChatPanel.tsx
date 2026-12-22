@@ -126,6 +126,10 @@ export function deliveryLabel(d: BoundDelivery): string {
   return "";
 }
 
+// Built once: every bubble formats its time on every render.
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clock = (at: string): string => CLOCK.format(new Date(at));
+
 export function ChatPanel({
   hidden,
   homePosts = false,
@@ -1092,7 +1096,6 @@ export function ChatPanel({
     if (!t || source === undefined) return null;
     return <TranslationBubble t={t} beanName={beanName} user={user} follow={() => atBottomRef.current} onRetry={() => translations.retry(it.id, source)} />;
   };
-  const clock = (at: string): string => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   // Every message bubble's time; a message saved before times were kept shows none.
   const sentAt = (at: string | undefined) => (at ? <div class="bean-bubble-time">{clock(at)}</div> : null);
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
