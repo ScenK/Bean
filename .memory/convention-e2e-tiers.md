@@ -17,6 +17,11 @@ Who runs the suite:
   task's job: it is the **E2E Patrol** sprout's input.
 - **Dev sessions** — never the full suite; optionally the specs covering the diff.
 
+Local runs stay in the background: `launchBean` loads `e2e/fixtures/background.cjs` (`electron -r`) —
+windows are real but transparent, click-through and never take focus (`isFocused()` is faked). CI
+shows real windows; `CI=1` does so locally, to watch a spec or rule the hook out. A spec that starts
+Electron itself passes `backgroundArgs`; a packaged build (`BEAN_E2E_EXECUTABLE`) has no `-r` and shows.
+
 Quarantine (`packages/app/e2e/quarantine.json`, read by `playwright.config.ts` as `grepInvert` on
 file + exact title — never a substring):
 
