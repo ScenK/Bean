@@ -13,7 +13,7 @@ latest user.
 - **Linked note** — its own framed user message right after the leading system message, so a
   save-in-place re-bills only what follows it (saved text never rides in system — see
   [safety-saved-text-never-system](safety-saved-text-never-system.md)).
-- **Attached documents** (`ConverseInput.documents`, PDFs as `input_file` parts) — one framed
+- **Attached documents** (`ConverseInput.documents`, PDFs as `input_file` parts, text files as fenced text) — one framed
   user message after the linked note, before history. Chat-scoped, re-sent every turn (unlike
   latest-turn-only images), so the prefix breaks only when the attached set changes.
 - **Recall** (`What you remember`, selection depends on `latestUserText`) — its own user

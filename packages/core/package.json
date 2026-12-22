@@ -53,6 +53,10 @@
       "types": "./dist/delegate-grant.d.ts",
       "default": "./dist/delegate-grant.js"
     },
+    "./text-document": {
+      "types": "./dist/text-document.d.ts",
+      "default": "./dist/text-document.js"
+    },
     "./agent-image-links": {
       "types": "./dist/agent-image-links.d.ts",
       "default": "./dist/agent-image-links.js"

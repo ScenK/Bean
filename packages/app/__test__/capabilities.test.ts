@@ -65,6 +65,23 @@ describe("useCapabilities().support", () => {
     expect(caps.support("translate")).toBe("no");
   });
 
+  it("textDocuments (#1628): unknown until the handshake, then only a core that announces it; a local core always", async () => {
+    expect(caps.textDocuments).toBe("unknown");
+    answerStatus({ kind: "remote", host: "me@box", state: "attached" });
+    await flush();
+    expect(caps.textDocuments).toBe("unknown");
+    handshakes[0]!(hs("1.0.0", []));
+    await flush();
+    expect(caps.textDocuments).toBe("no");
+    await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "reconnecting" }); });
+    await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "attached" }); });
+    handshakes[1]!({ ...hs("2.0.0", []), textDocuments: true });
+    await flush();
+    expect(caps.textDocuments).toBe("yes");
+    await act(async () => { statusCb!({ kind: "local" }); });
+    expect(caps.textDocuments).toBe("yes");
+  });
+
   it("a stale handshake answer is dropped; a local core runs everything", async () => {
     answerStatus({ kind: "remote", host: "me@box", state: "attached" });
     await flush();

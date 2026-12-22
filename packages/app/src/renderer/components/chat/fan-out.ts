@@ -55,7 +55,7 @@ export type FanSkill = { kind: "unknown"; slug: string } | { kind: "ambiguous"; 
 
 /** The synchronous all-or-nothing pre-flight for a multi-`@` send (`to` has 2+ recipients, Bean may be
  * one): the composer hint that holds it, or undefined = it may go. `skill` = the `/skill` it names,
- * resolved once; `images` = Bean's image chips ride it; `pdfNoPath` = a pending PDF with no file path
+ * resolved once; `images` = Bean's image chips ride it; `pdfNoPath` = a pending document with no file path
  * while Bean is a recipient (the agents would get nothing); `askFor` = the composed text one leg sends. */
 export function fanBlocker(input: {
   to: readonly AgentId[]; bare: boolean; skill?: FanSkill; images: boolean; pdfNoPath?: boolean; enabled: readonly string[];
@@ -73,7 +73,7 @@ export function fanBlocker(input: {
     if (skill.browser && live.includes("opencode")) return `"${skill.name}" needs the browser; opencode can't — leave @opencode out.`;
     if (input.images) return "Send /skills without images — attach them in the next message.";
   }
-  if (input.pdfNoPath) return `That PDF has no file path ${names(live)} can open — message ${AGENT_NAMES.bean} on its own.`;
+  if (input.pdfNoPath) return `That document has no file path ${names(live)} can open — message ${AGENT_NAMES.bean} on its own.`;
   return liveBlocker({ to: live, exiting: input.exiting, askFor: input.askFor });
 }
 

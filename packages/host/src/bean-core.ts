@@ -158,7 +158,7 @@ try {
     // `ops` (#1531): what this core runs, so a newer shell hides what it doesn't. `Intl` already honors
     // `TZ`, POSIX strings like EST5EDT included.
     handshake: buildHandshake(version, process.platform, [], {
-      ops: Object.keys(REMOTE_OPS), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: false,
+      ops: Object.keys(REMOTE_OPS), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: false, textDocuments: true,
     }),
     attachments: host.attachments,
     handlers: host.handlers,

@@ -50,6 +50,8 @@ export interface HandshakeExtra {
   tz?: string;
   /** Whether the core can raise a desktop notification on the shell's own machine (a local core). */
   desktopNotify?: boolean;
+  /** Whether `chat` reads an attached text file (#1628); absent = an older core that takes only PDFs. */
+  textDocuments?: boolean;
 }
 
 export interface Handshake extends HandshakeExtra {
@@ -65,6 +67,7 @@ export const buildHandshake = (core: string, platform: string, capabilities: Cap
   ...(extra.ops !== undefined ? { ops: [...extra.ops] } : {}),
   ...(extra.tz !== undefined ? { tz: extra.tz } : {}),
   ...(extra.desktopNotify !== undefined ? { desktopNotify: extra.desktopNotify } : {}),
+  ...(extra.textDocuments !== undefined ? { textDocuments: extra.textDocuments } : {}),
 });
 
 /** A wire list of short names: an array of at most `max` strings of 1–64 chars, deduplicated; else undefined. */
@@ -101,7 +104,8 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
   // The additive fields (#1531): absent stays absent, a malformed one fails the whole handshake.
   const ops = v.ops === undefined ? undefined : nameList(v.ops, 512);
   if ((v.ops !== undefined && !ops) || (v.tz !== undefined && !(typeof v.tz === "string" && validTz(v.tz)))
-    || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")) {
+    || (v.desktopNotify !== undefined && typeof v.desktopNotify !== "boolean")
+    || (v.textDocuments !== undefined && typeof v.textDocuments !== "boolean")) {
     return { ok: false, reason: "malformed", message: "The core sent a malformed handshake." };
   }
   const known = caps.filter((c): c is Capability => (CAPABILITIES as readonly unknown[]).includes(c));
@@ -111,6 +115,7 @@ export function checkHandshake(v: unknown, expected = CONTRACT_VERSION): Handsha
       ...buildHandshake(v.core, v.platform, known, {
         ...(ops ? { ops } : {}), ...(v.tz !== undefined ? { tz: v.tz as string } : {}),
         ...(v.desktopNotify !== undefined ? { desktopNotify: v.desktopNotify as boolean } : {}),
+        ...(v.textDocuments !== undefined ? { textDocuments: v.textDocuments as boolean } : {}),
       }),
       contract: v.contract,
     },

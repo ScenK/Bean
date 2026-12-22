@@ -19,6 +19,7 @@ describe("chat Translate (#1323)", () => {
     expect(translatableText({ kind: "user", id: "u", text: "还没读", beanQueued: true })).toBe("还没读");
     expect(translatableText({ kind: "user", id: "u", text: "(image)" })).toBeUndefined();
     expect(translatableText({ kind: "user", id: "u", text: "(PDF)" })).toBeUndefined();
+    expect(translatableText({ kind: "user", id: "u", text: "(file)" })).toBeUndefined();
     expect(translatableText({ kind: "reply", id: "r", text: "done", display: "shown" })).toBe("shown");
     expect(translatableText({ kind: "reply", id: "r", text: "par", streaming: true })).toBeUndefined();
     expect(translatableText({ kind: "reply", id: "r", text: "", tail: ["Read a.ts"] })).toBeUndefined();

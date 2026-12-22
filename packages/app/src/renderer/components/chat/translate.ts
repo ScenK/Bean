@@ -13,8 +13,8 @@ export function translatableText(it: ChatItem): string | undefined {
   else if (it.kind === "reply") text = it.streaming ? undefined : it.display ?? it.text;
   else if (it.kind === "post") text = it.text;
   else if (it.kind === "dm") text = it.role === "status" ? undefined : it.text;
-  // A bare image/PDF send's stand-in text is nothing to translate.
-  if (!text?.trim() || text === "(image)" || text === "(PDF)") return undefined;
+  // A bare image/document send's stand-in text is nothing to translate.
+  if (!text?.trim() || text === "(image)" || text === "(PDF)" || text === "(file)") return undefined;
   return text;
 }
 

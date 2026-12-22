@@ -449,6 +449,12 @@ describe("PDF attachments in saved threads (#731)", () => {
     expect(normalizeForSave(restoreItems(saved))[0]).toMatchObject({ text: "summarise\n[PDF attached: report.pdf]" });
   });
 
+  it("a text file is marked as a file, and asked for again (#1628)", () => {
+    const saved = normalizeForSave([{ kind: "user", id: "u1", text: "sum", pdf: { name: "notes [1].md", size: 9 }, source: "typed" }]);
+    expect(saved[0]).toMatchObject({ text: "sum\n[File attached: notes [1].md]" });
+    expect(restoredPdf(restoreItems(saved))).toBe("notes [1].md");
+  });
+
   it("a restored chat asks for the PDF again, once", () => {
     const restored = restoreItems(normalizeForSave(items));
     expect(restoredPdf(restored)).toBe("report.pdf");

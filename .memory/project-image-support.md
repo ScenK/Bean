@@ -60,10 +60,16 @@
   every Bean turn sends `documents` (one still staged skips outcome turns: they draw no chip) (core re-sends them as one framed message before history). Bytes
   never touch a `ChatItem`: the attaching user item has `pdf: { name, size }`, saved as
   `[PDF attached: name]`; a restored chat gets one "drop it again" row (`restoredPdf` dedupes). The host
-  (`chat.ts`) runs `checkPdfAttachment` before `converse()`; a thrown check or a `result.error` on a PDF turn
+  (`chat.ts`) runs `checkDocuments` before `converse()`; a thrown check or a `result.error` on a PDF turn
   unpins it so one bad file can't sink every later turn.
+- **Text files (#1628: `.txt`/`.md`/`.csv`, by extension — the reported type is often blank) share the PDF pin**
+  (`pdfRef`, `ChatItem.pdf`, `documents`; one document per chat). `@bean/core/text-document` is node-free and
+  holds the 1 MB / UTF-8 / no-NUL check for both sides: the renderer on drop, the host every turn
+  (`checkDocuments`). The model gets the text whole, `quoteFence`d, as a text part. Saved as `[File attached: name]`
+  (`documentMarker`). A remote core announces it as `Handshake.textDocuments`; without it a text drop says to
+  update the core. A folder also reports a blank type, so `hasFolder` keeps `notes.md/` on the path route.
 - **Agent-mode PDFs (#732) are path-only text** — no staging, no Bean call. A Finder drop inserts the
-  path; a paste/browser drag (no path) gets `PDF_NO_PATH`. A *pending* (unsent) pin carried into an
+  path; a paste/browser drag (no path) gets `DOC_NO_PATH`. A *pending* (unsent) pin carried into an
   agent (`takePendingPdf`) leaves Bean: `/claude <ask>` prefixes its path, a mode switch refills the
   composer with it. A *sent* pin stays for Bean; the handoff marks the turn
   `[PDF attached: name — not handed over]`.

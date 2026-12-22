@@ -3801,6 +3801,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   padding: 0 2px;
 }
 
+.bean-chat-pending-file .bean-chat-file-path { text-decoration: underline; }
+
 /* Keyboard focus must stay visible: a few inputs clear the UA outline for the wrapper look.
    Last rule in the file so it wins the specificity tie with those `outline: none` blocks. */
 :where(button, a, input[type="checkbox"], [tabindex]):focus-visible {

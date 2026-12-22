@@ -1,4 +1,5 @@
 import type { PlanStateEvent } from "@bean/host";
+import { isTextDocument, MAX_TEXT_DOCUMENT_BYTES } from "@bean/core/text-document";
 import type { CliName, InteractivePlan, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -18,13 +19,21 @@ export function imageFileGuard(type: string, size: number, attachedCount = 0): s
 // Renderer copy of core's MAX_PDF_BYTES / MAX_PDFS_PER_CHAT (converse.ts) — keep in step.
 export const PDF_MIME = "application/pdf";
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
-/** A PDF pinned to a chat (`path` = its file on disk, "" when it has none): re-sent with every Bean turn until removed, replaced, unpinned or closed. */
+/** A document (PDF or text file) pinned to a chat (`path` = its file on disk, "" when it has none): re-sent with every Bean turn until removed, replaced, unpinned or closed. */
 export interface PinnedPdf { data: string; filename: string; size: number; path: string }
-/** Agent mode: a PDF the agent can't read because it has no file on disk (a paste, a browser drag). */
-export const PDF_NO_PATH = "That PDF has no file path the agent can open — attach it for Bean instead.";
-/** Error message for PDFs that can't be attached, or null. `count` = PDFs in this one drop/paste. */
-export function pdfFileGuard(size: number, count = 1): string | null {
-  if (count > 1) return "Only one PDF can be attached per chat.";
+/** Agent mode: a document the agent can't read because it has no file on disk (a paste, a browser drag). */
+export const DOC_NO_PATH = "That document has no file path the agent can open — attach it for Bean instead.";
+/** A file that attaches as a document: a PDF by its reported type, a text file by its extension. */
+export const isDocument = (type: string, name: string): boolean => type === PDF_MIME || isTextDocument(name);
+/** A path's last segment, POSIX or Windows. */
+export const baseName = (path: string): string => path.split(/[/\\]/).pop() ?? "";
+/** A folder in the drop or paste: it reports a blank type, so one named `notes.md` would pass for a text file. */
+export const hasFolder = (dt: DataTransfer | null): boolean =>
+  [...(dt?.items ?? [])].some((i) => i.webkitGetAsEntry?.()?.isDirectory === true);
+/** Error message for documents that can't be attached, or null. `count` = documents in this one drop/paste. */
+export function docFileGuard(name: string, size: number, count = 1): string | null {
+  if (count > 1) return "Only one document can be attached per chat.";
+  if (isTextDocument(name)) return size === 0 ? "That file is empty." : size > MAX_TEXT_DOCUMENT_BYTES ? "Text files must be 1 MB or smaller." : null;
   if (size > MAX_PDF_BYTES) return "PDFs must be 10 MB or smaller.";
   return null;
 }
@@ -32,7 +41,7 @@ export function pdfFileGuard(size: number, count = 1): string | null {
 export const formatSize = (bytes: number): string =>
   bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
-/** Read a picked image (or PDF — any file reads the same) into an attachment + full data URL for its composer thumbnail. */
+/** Read a picked image (or document — any file reads the same) into an attachment + full data URL for its composer thumbnail. */
 export function readImageFile(file: File): Promise<{ attachment: ImageAttachment; dataUrl: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -100,7 +109,7 @@ export type ChatItem =
   // `images` are data URLs for attached-image thumbnails; presence also drives the
   // "[image attached]" history placeholder (the bytes go only to the current turn's API call).
   // `source` = provenance for memory extraction: only "typed" turns are the user's own words.
-  // `pdf` = the PDF this turn attached (name + size only — the bytes live in ChatSession's pin).
+  // `pdf` = the document (PDF or text file) this turn attached (name + size only — the bytes live in ChatSession's pin).
   // `pending` (#746) = per live agent, the LiveState.key of the session it was sent to, until that agent
   // picks it up ("Not read yet"); an entry goes once picked up, the map once empty. `beanQueued` = a
   // composer message waiting for Bean's turn (#1435). Both transient: never saved.

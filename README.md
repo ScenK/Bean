@@ -47,7 +47,7 @@ Nothing runs without a confirmation card: skill, project, harness/model, exact p
 Bean reads each conversation once it goes quiet and saves what's durable (about you, your projects, your taste) to local SQLite with one-tap Undo. Overnight, **Dream** consolidates duplicates and lets go of stale facts under strict code guardrails.
 
 🎯 **Drop a link, get the right skill.**
-Drag a URL, image, or PDF onto the avatar and Bean blooms open its skills, so you drop it straight onto the one that should handle it. Skills are just markdown files — adding a new ability is writing a note, not code.
+Drag a URL, image, PDF, or text file onto the avatar and Bean blooms open its skills, so you drop it straight onto the one that should handle it. Skills are just markdown files — adding a new ability is writing a note, not code.
 
 💬 **Reach it from anywhere.**
 Wire Bean up to **Discord** or **Microsoft Teams** and message it from your phone or work chat. Run delegates, host live agent sessions in a channel, carry desktop chats into Discord, or let Sprouts post briefs where you want them.

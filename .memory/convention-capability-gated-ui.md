@@ -10,7 +10,7 @@ local core is assumed to have them until its handshake answers.
 - **Gated:** pty pane + toggle (`pty`); Cmd+click paths/anchors (`pathOpen`; URLs need `pty`'s
   `terminalOpenLink`); Show/Reveal in Finder become Copy path; project Browse… and launch chips;
   Settings' Terminal/Editor rows (`terminalHandoff`); system controls only when `platform === "darwin"`,
-  named for the core host. A dropped/inserted local path is refused with a hint; images/PDFs still attach.
+  named for the core host. A dropped/inserted local path is refused with a hint; images/PDFs still attach (text files when `caps.textDocuments`).
 - **Settings saves a patch** (`ConfigUpdate = Partial<ConfigFields>`, `runtime.apply` merges): only the
   fields the window shows, and the key only once edited — an omitted key is kept. Don't go back to
   sending the whole form; a remote `getConfig` returns `openaiApiKey: ""`.

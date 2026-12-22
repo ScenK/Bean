@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { botHeldText, ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
 import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
@@ -29,6 +29,7 @@ import { PlanBar, PlanCard, planEnded } from "./PlanCard.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
+import { isTextDocument } from "@bean/core/text-document";
 import { sproutCheckText } from "@bean/core/sprout-trigger";
 import { CARD_LEAD } from "@bean/core/card-record";
 import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
@@ -943,14 +944,14 @@ export function ChatSession({
   /** A restored chat's saved note link whose lookup failed (#1541): sent on every save until a link replaces it or ✕ drops it. */
   const unresolvedNoteSlugRef = useRef<string | undefined>(undefined);
   useEffect(() => { if (linkedNote) unresolvedNoteSlugRef.current = undefined; }, [linkedNote]);
-  // The chat's pinned PDF (#731): its bytes ride on every Bean turn (core re-sends documents each
+  // The chat's pinned document (a PDF, #731, or a text file, #1628): its bytes ride on every Bean turn (core re-sends documents each
   // turn) and never on a ChatItem, so no save carries them. `sent` = a turn already attached it.
   const [pdf, setPdfState] = useState<(PinnedPdf & { sent: boolean }) | undefined>(undefined);
   const pdfRef = useRef<(PinnedPdf & { sent: boolean }) | undefined>(undefined);
   const setPdf = (p: (PinnedPdf & { sent: boolean }) | undefined): void => { pdfRef.current = p; setPdfState(p); };
   const attachPdf = (next: PinnedPdf): void => {
     const old = pdfRef.current;
-    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one PDF per chat.`, "info");
+    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one document per chat.`, "info");
     setPdf({ ...next, sent: false });
   };
   const removePdf = (): void => {
@@ -964,7 +965,7 @@ export function ChatSession({
     const doc = pdfRef.current;
     if (!doc || doc.sent) return undefined;
     setPdf(undefined);
-    if (!doc.path) addStatus(PDF_NO_PATH, "info");
+    if (!doc.path) addStatus(DOC_NO_PATH, "info");
     return doc.path || undefined;
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
@@ -1449,8 +1450,9 @@ export function ChatSession({
       lastTurnOkRef.current = !failed && !res.stopped && !(beanTurnRef.current?.id === turnId && beanTurnRef.current.stopping);
       if (doc && failed) {
         unpinFailed();
-        res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — it may have too many pages or be password-protected, ` +
-          "or this model doesn't take files. I've unpinned it; drop it again to retry.";
+        const why = isTextDocument(doc.filename) ? "it may be too long for this model"
+          : "it may have too many pages or be password-protected, or this model doesn't take files";
+        res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — ${why}. I've unpinned it; drop it again to retry.`;
       }
       // Forgotten facts go to close catch-up as already handled, so closing doesn't re-save them.
       rejectedMemoriesRef.current.push(...(res.forgotten ?? []).map((m) => m.text));
@@ -1531,7 +1533,7 @@ export function ChatSession({
       setStatus("idle");
       if (hiddenRef.current) onUnread();
     } catch (err) {
-      // Main refuses a document that isn't a real PDF (or is oversize): say so and unpin it.
+      // Main refuses a document that isn't a real PDF or readable text (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
       lastTurnOkRef.current = false;
@@ -3342,7 +3344,7 @@ export function ChatSession({
     || (pdfRef.current !== undefined && !pdfRef.current.sent) || quoteRef.current !== undefined;
   // + New task chat's one-line preview of a parked draft.
   const draftPreview = (): string => (composerRef.current?.value.trim().split("\n")[0] ?? "").slice(0, 80)
-    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? "📄 PDF" : "")
+    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? `📄 ${pdfRef.current.filename}` : "")
     || (quoteRef.current ? `${quoteRef.current.from === "seed" ? "🌱" : "↩"} ${quoteRef.current.text.split("\n")[0]}`.slice(0, 80) : "");
   const holdsSlot = (): boolean => draftSlot() === mountId && !unsavableRef.current;
 
@@ -3756,7 +3758,7 @@ export function ChatSession({
         delegateCli={delegateCli}
         onSlashOpen={refreshCatalogs}
         onSend={onComposerSend}
-        pdf={pdf ? { filename: pdf.filename, size: pdf.size, sent: pdf.sent } : undefined}
+        pdf={pdf ? { filename: pdf.filename, size: pdf.size, path: pdf.path, sent: pdf.sent } : undefined}
         onAttachPdf={attachPdf}
         onRemovePdf={removePdf}
         imageLabels={imageLabelsRef.current}

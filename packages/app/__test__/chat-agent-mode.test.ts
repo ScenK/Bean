@@ -13,7 +13,7 @@ import { buildHandoff, HANDOFF_CAPS } from "@bean/core/handoff";
 import { MEMORY_LOOPBACK_CHARS } from "@bean/core/prompt";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 import { AGENT_NAMES } from "../src/renderer/shared/AgentAvatar.js";
-import { PDF_NO_PATH, type AgentId, type ChatItem } from "../src/renderer/shared/chat-types.js";
+import { DOC_NO_PATH, type AgentId, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import { normalizeForSave, restoreItems } from "../src/renderer/components/chat/chat-thread.js";
 import type { LiveEvent } from "@bean/host";
 import type { DelegateEvent } from "@bean/host";
@@ -1923,7 +1923,7 @@ describe("ChatWindow agent mode", () => {
         expect(composer().value).toBe("/Users/me/r.pdf ");
         composer().value = "";
         await paste(pdf());
-        expect(root.textContent).toContain(PDF_NO_PATH);
+        expect(root.textContent).toContain(DOC_NO_PATH);
         expect(composer().value).toBe("");
         expect(bean.chat).not.toHaveBeenCalled();
         expect(bean.liveStart).not.toHaveBeenCalled();
@@ -1944,7 +1944,126 @@ describe("ChatWindow agent mode", () => {
         await send("@claude look");
         await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalled());
         expect((bean.liveStart!.mock.calls[0]![0] as { ask: string }).ask).not.toContain("report.pdf");
-        expect(root.textContent).toContain(PDF_NO_PATH);
+        expect(root.textContent).toContain(DOC_NO_PATH);
+      });
+
+      describe("text files (#1628)", () => {
+        // A blank type, as Finder reports many of these.
+        const text = (body: BlobPart = "a,b\n1,2\n", name = "Budget.CSV"): File => new File([body], name);
+        const chip = (): Element | null => root.querySelector(".bean-chat-pending-file");
+        const remote = async (textDocuments?: boolean): Promise<void> => {
+          bean.handshake = vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "linux", capabilities: [], ...(textDocuments ? { textDocuments } : {}) }));
+          await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
+          await act(async () => { listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }); });
+          await flush();
+        };
+        // Through "none", so the window reads this core's handshake again (it is kept module-wide).
+        const local = async (): Promise<void> => {
+          bean.handshake = vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: ["systemControls", "terminalHandoff", "pty", "pathOpen"], textDocuments: true }));
+          await act(async () => { listeners.onCoreStatus!({ kind: "none" }); });
+          await act(async () => { listeners.onCoreStatus!({ kind: "local" }); });
+          await flush();
+        };
+        const mountLocal = async (): Promise<void> => { await mount(); await local(); await flush(); };
+
+        it("drop, avatar drop and paste pin one document, re-sent every turn; a new one replaces it", async () => {
+          await mountLocal();
+          await drop(text());
+          await vi.waitFor(() => expect(chip()?.textContent).toContain("Budget.CSV · 1 KB"));
+          expect(chip()?.textContent).not.toContain("Use path"); // no path on disk
+          expect(bean.chat).not.toHaveBeenCalled();
+          await send("what stands out?");
+          await send("and now?");
+          const doc = { data: btoa("a,b\n1,2\n"), filename: "Budget.CSV" };
+          expect(bean.chat!.mock.calls.map((c) => (c[0] as { documents?: unknown }).documents)).toEqual([[doc], [doc]]);
+          await paste(text("# hi", "n.md"));
+          await vi.waitFor(() => expect(chip()?.textContent).toContain("n.md"));
+          expect(root.textContent).toContain("n.md replaces Budget.CSV — Bean reads only one document per chat.");
+        });
+
+        it("an avatar drop attaches in Bean mode and is typed as its path in agent mode", async () => {
+          await mountLocal();
+          const dropped = [{ path: "/Users/me/n.txt", mimeType: "", size: 2, data: btoa("hi") }];
+          await act(async () => { listeners.onComponentDroppedUrl!(dropped); });
+          await vi.waitFor(() => expect(chip()?.textContent).toContain("n.txt"));
+          // Picked in the pill, the chat stays blank, so the next drop lands in it rather than a new one.
+          await act(async () => { root.querySelector<HTMLButtonElement>(".bean-agent-seg--agent")!.click(); });
+          await act(async () => { [...document.querySelectorAll<HTMLButtonElement>(".bean-chip-menu-row")].find((b) => b.textContent!.includes("Claude Code"))!.click(); });
+          await flush();
+          expect(composer().value).toBe("/Users/me/n.txt"); // the pending file went over as its path
+          composer().value = "";
+          await act(async () => { listeners.onComponentDroppedUrl!([...dropped]); });
+          await flush();
+          expect(composer().value).toBe("/Users/me/n.txt ");
+          composer().value = "";
+          bean.getPathForFile!.mockReturnValueOnce("/Users/me/n.txt");
+          await drop(text("hi", "n.txt"));
+          expect(composer().value).toBe("/Users/me/n.txt ");
+          expect(chip()).toBeNull();
+        });
+
+        it("refuses what it can't read whole, saying why; two documents or a folder never attach", async () => {
+          await mountLocal();
+          for (const [file, why] of [
+            [text("x".repeat(1024 * 1024 + 1)), "1 MB or smaller"], [text(""), "empty"],
+            [text(new Uint8Array([97, 0, 98])), "isn't plain text"], [text(new Uint8Array([0xff, 0x41])), "isn't UTF-8"],
+          ] as const) {
+            await drop(file);
+            await vi.waitFor(() => expect(root.querySelector(".bean-status--error")?.textContent).toContain(why));
+            expect(chip()).toBeNull();
+          }
+          const dropOf = async (dt: unknown): Promise<void> => {
+            const ev = new Event("drop", { bubbles: true, cancelable: true });
+            Object.defineProperty(ev, "dataTransfer", { value: dt });
+            await act(async () => { composer().dispatchEvent(ev); });
+            await flush();
+          };
+          await dropOf({ files: [text(), pdf()] });
+          expect(root.textContent).toContain("Only one document can be attached per chat.");
+          bean.getPathForFile!.mockReturnValueOnce("/Users/me/notes.md");
+          await dropOf({ files: [text("", "notes.md")], items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }] });
+          expect(composer().value).toBe("/Users/me/notes.md ");
+          expect(chip()).toBeNull();
+        });
+
+        it("Use path instead swaps the file for its path; a rejected turn unpins it with fitting words", async () => {
+          await mountLocal();
+          bean.getPathForFile!.mockReturnValueOnce("/Users/me/b.csv");
+          await drop(text("a", "b.csv"));
+          await vi.waitFor(() => expect(chip()).not.toBeNull());
+          composer().value = "read";
+          composer().setSelectionRange(4, 4);
+          await act(async () => { ([...root.querySelectorAll("button")].find((b) => b.textContent === "Use path instead"))!.click(); });
+          expect(composer().value).toBe("read /Users/me/b.csv ");
+          expect(chip()).toBeNull();
+          composer().value = "";
+          await drop(text("a", "b.csv"));
+          await vi.waitFor(() => expect(chip()).not.toBeNull());
+          bean.chat!.mockResolvedValueOnce({ reply: "Failed.", model: "m", error: "too long" });
+          await send("sum");
+          await vi.waitFor(() => expect(root.textContent).toContain("I couldn't read b.csv — it may be too long for this model."));
+          expect(root.textContent).not.toMatch(/password-protected|too many pages/);
+          expect(chip()).toBeNull();
+        });
+
+        it("a remote core reads one only when its handshake says so; an older one still takes PDFs", async () => {
+          await mount();
+          try {
+            await remote();
+            await drop(text());
+            expect(root.textContent).toContain("The core on me@box is too old to read text files — update it");
+            expect(chip()).toBeNull();
+            await drop(pdf());
+            await vi.waitFor(() => expect(chip()?.textContent).toContain("r.pdf"));
+            await remote(true);
+            bean.getPathForFile!.mockReturnValueOnce("/Users/me/Budget.CSV");
+            await drop(text());
+            await vi.waitFor(() => expect(chip()?.textContent).toContain("Budget.CSV"));
+            expect(chip()?.textContent).not.toContain("Use path");
+          } finally {
+            await local();
+          }
+        });
       });
 
       it("@claude <ask> is measured with the pending PDF's path: too long holds the draft and keeps the PDF (#1512)", async () => {
@@ -2077,7 +2196,7 @@ describe("ChatWindow agent mode", () => {
         await mount();
         await paste(pdf());
         await send("@bean @claude sum it");
-        expect(root.textContent).toContain("That PDF has no file path");
+        expect(root.textContent).toContain("That document has no file path");
         expect(composer().value).toBe("@bean @claude sum it");
         expect(bean.chat).not.toHaveBeenCalled();
         expect(bean.liveStart).not.toHaveBeenCalled();
@@ -2122,7 +2241,7 @@ describe("ChatWindow agent mode", () => {
         await send("@claude sum it up");
         await vi.waitFor(() => expect(bean.liveStart).toHaveBeenCalled());
         expect(bean.liveStart!.mock.calls[0]![0].ask).toBe("sum it up");
-        expect(root.textContent).toContain(PDF_NO_PATH);
+        expect(root.textContent).toContain(DOC_NO_PATH);
       });
 
       it("a bare /claude puts a pending PDF's path in the composer; a sent one is marked in the hand-off, never its path", async () => {
@@ -2755,16 +2874,16 @@ describe("ChatWindow agent mode", () => {
       });
 
       it("a Finder path dropped into the draft closes the picker at once, and the strip follows the new text", async () => {
-        bean.getPathForFile = vi.fn(() => "/tmp/a.txt");
+        bean.getPathForFile = vi.fn(() => "/tmp/a.json");
         await mount();
         await send("@claude fix it");
         expect(picker()).toContain("Pick a project for Claude Code:");
         composer().selectionStart = composer().selectionEnd = 0;
         const drop = new Event("drop", { bubbles: true, cancelable: true });
-        Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["x"], "a.txt", { type: "text/plain" })] } });
+        Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["x"], "a.json", { type: "application/json" })] } });
         await act(async () => { composer().dispatchEvent(drop); });
         await flush();
-        expect(composer().value).toBe("/tmp/a.txt @claude fix it");
+        expect(composer().value).toBe("/tmp/a.json @claude fix it");
         expect(picker()).toBeUndefined();
         expect(strip()).toContain("→ Claude Code"); // an @claude anywhere still routes (#1512)
         expect(bean.liveStart).not.toHaveBeenCalled();
