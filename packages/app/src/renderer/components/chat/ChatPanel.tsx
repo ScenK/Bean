@@ -12,6 +12,7 @@ import { SendCard } from "./SendCard.js";
 import { RoutineDraftCard } from "./RoutineDraftCard.js";
 import { LiveOfferCard } from "./LiveOfferCard.js";
 import { DelegateCard } from "./DelegateCard.js";
+import { PlanRail } from "./PlanCard.js";
 import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
@@ -200,6 +201,7 @@ export function ChatPanel({
   continueButton,
   continued,
   planBar,
+  rail,
   renderPlan,
   onOpenContinued,
   linked,
@@ -357,6 +359,8 @@ export function ChatPanel({
   continueButton?: ComponentChildren;
   /** The running plan's bar above the composer (#1456, PlanBar). */
   planBar?: ComponentChildren;
+  /** The plan the status rail follows (ChatSession's railPlan). */
+  rail?: Extract<ChatItem, { kind: "plan" }>;
   /** A propose_plan card (#1456, PlanCard) — ChatSession owns its actions. */
   renderPlan: (it: Extract<ChatItem, { kind: "plan" }>) => ComponentChildren;
   /** The thread this chat moved to: read-only, Open thread instead of a composer. */
@@ -1055,7 +1059,7 @@ export function ChatPanel({
   };
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
   const quoteFrom = (q: ChatQuote): string => (q.from === "seed" ? "🌱 About a seed" : q.from === "user" ? "You" : agentLabel(q.from, beanName));
-  // Scrolls the quoted message into view and flashes it; nothing when it has left the chat.
+  // Scrolls the quoted message (or the rail's plan card) into view and flashes it; nothing when it has left the chat.
   const jumpTo = (id: string): void => {
     const el = id ? scrollRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`) : null;
     if (!el) return;
@@ -1175,7 +1179,7 @@ export function ChatPanel({
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 10 3 2-3 2" /><path d="M13 15h4" /></svg>
         </button> : null}
       </div>
-      <div class="bean-chat-scroll" ref={scrollRef} onScroll={onScroll}>
+      <div class={`bean-chat-scroll${rail ? " bean-chat-scroll--rail" : ""}`} ref={scrollRef} onScroll={onScroll}>
         {items.length === 0 && home ? (
           <PanelEmptyState message={beanName}>
             <div class="bean-panel-empty-text">Sprouts set to post to your chat with {beanName} land here.</div>
@@ -1605,6 +1609,8 @@ export function ChatPanel({
           );
         }))}
       </div>
+      {/* After the transcript, so Shift+Tab from the composer meets it before the card it stands in for. */}
+      {rail ? <PlanRail key={rail.id} item={rail} items={items} scrollRef={scrollRef} onShow={() => jumpTo(rail.id)} /> : null}
       {linked?.delivery?.state === "unreachable" && onUnlinkThread ? (
         <div class="bean-status bean-status--error bean-chat-unreachable">
           Can't reach #{linked.title} in Discord (deleted or no access).{" "}

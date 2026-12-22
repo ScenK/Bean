@@ -1356,6 +1356,49 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-plan-receipt { margin-top: 6px; }
 .bean-plan-graduate { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .bean-plan-bar { flex-wrap: wrap; }
+/* PlanRail: a pill over the transcript's top right. Nodes hang off its right edge, so it grows left (and
+   its footer down) without moving them. The slot has no height, at the transcript's bottom edge. */
+.bean-chat-scroll--rail { padding-right: 58px; }
+.bean-plan-rail-slot { position: relative; flex: none; height: 0; z-index: 3; }
+.bean-plan-rail {
+  --rail-top: 14px;
+  --rail-max: calc(var(--rail-room) - var(--rail-top) - 14px);
+  position: absolute; top: calc(var(--rail-top) - var(--rail-room)); right: 14px; box-sizing: border-box;
+  /* Collapsed leaves the footer's 32px free, so opening it never covers a node. */
+  width: 30px; max-width: calc(100% - 28px); max-height: calc(var(--rail-max) - 32px); overflow: hidden auto;
+  display: flex; flex-direction: column; gap: 8px; padding: 4px;
+  background: var(--bean-surface); border: 1px solid var(--bean-border); border-radius: 15px;
+  box-shadow: 0 6px 20px -12px oklch(0.4 0.05 50 / 0.35); transition: border-color 0.15s ease;
+  color: var(--bean-text-dim); font: inherit; font-size: 12px; line-height: 20px; text-align: left; cursor: pointer;
+}
+.bean-plan-rail::-webkit-scrollbar { display: none; }
+/* Below the find bar, which floats over the same corner. */
+.bean-chat-window:has(> .bean-find) .bean-plan-rail { --rail-top: 54px; }
+.bean-plan-rail:is(:hover, :focus-visible) { width: 300px; max-height: var(--rail-max); }
+.bean-plan-rail:hover { border-color: var(--bean-control-border); }
+.bean-plan-rail:focus-visible { outline: 2px solid var(--bean-accent-text); outline-offset: 2px; }
+.bean-plan-rail:not(:hover, :focus-visible) :is(.bean-plan-rail-text, .bean-plan-rail-foot) { display: none; }
+.bean-plan-rail-row { position: relative; flex: none; display: flex; justify-content: flex-end; gap: 8px; height: 20px; }
+.bean-plan-rail-row + .bean-plan-rail-row::before { content: ""; position: absolute; top: -8px; right: 9px; width: 2px; height: 8px; background: var(--bean-border); }
+.bean-plan-rail-text { flex: 1; min-width: 0; display: flex; gap: 6px; padding-left: 8px; white-space: nowrap; }
+.bean-plan-rail-text > * { flex: none; }
+.bean-plan-rail-text > .bean-plan-rail-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bean-plan-rail-node {
+  flex: none; box-sizing: border-box; width: 20px; height: 20px; border: 1.5px solid var(--bean-border); border-radius: 50%;
+  display: grid; place-items: center; font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.bean-plan-rail-row:is(.bean-plan-rail-row--running, .bean-plan-rail-row--waiting) :is(.bean-plan-rail-node, .bean-plan-step-state) { color: var(--bean-accent-text); border-color: currentColor; }
+.bean-plan-rail-row--failed :is(.bean-plan-rail-node, .bean-plan-step-state) { color: var(--bean-error); border-color: currentColor; }
+.bean-plan-rail-row--passed .bean-plan-rail-node { color: var(--bean-orb-check-ink); border-color: transparent; background: color-mix(in oklch, var(--bean-orb-check-ink) 14%, transparent) border-box; }
+.bean-plan-rail-row--waiting .bean-plan-rail-node { background: color-mix(in oklch, var(--bean-accent) 22%, transparent); }
+.bean-plan-rail-row--running .bean-plan-rail-node { animation: bean-plan-rail-pulse 1.4s ease-in-out infinite; }
+@keyframes bean-plan-rail-pulse { 50% { box-shadow: 0 0 0 3px color-mix(in oklch, var(--bean-accent) 28%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .bean-plan-rail-row--running .bean-plan-rail-node { animation: none; } }
+.bean-plan-rail-foot {
+  position: sticky; bottom: -4px; flex: none; display: flex; justify-content: space-between; gap: 12px; margin-bottom: -4px;
+  padding: 7px 6px 4px 8px; border-top: 1px solid var(--bean-border); background: var(--bean-surface); line-height: 16px; white-space: nowrap;
+}
+.bean-plan-rail-show { font-weight: 600; color: var(--bean-accent-text); }
 /* SendCard (propose_send): destination picker, the picked row, the body as it will post. */
 .bean-send-pick { display: flex; flex-direction: column; gap: 4px; }
 .bean-send-select {
