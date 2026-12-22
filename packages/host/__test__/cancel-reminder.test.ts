@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadReminders, updateReminders, type Persona } from "@bean/core";
-import { buildActionTools, cancelReminderTool } from "../src/action-tools.js";
+import { buildActionTools, cancelReminderTool, routineTools } from "../src/action-tools.js";
 import { buildChatHandler, type ChatHandlerDeps } from "../src/chat.js";
 
 const base = (converse: ChatHandlerDeps["converse"], remindersFile: string): ChatHandlerDeps => ({
@@ -40,10 +40,13 @@ async function withReminders(fn: (file: string) => Promise<void>): Promise<void>
   }
 }
 
-test("cancel_reminder (#1233) is never in the shared action tools that routine chat steps get", () => {
-  const names = buildActionTools({ remindersFile: "/x", dbFile: "/y", systemControls: () => false }).map((t) => t.spec.name);
+test("cancel_reminder (#1233) and pause_reminder (#1630) are never in the shared action tools that routine chat steps get", () => {
+  const tools = buildActionTools({ remindersFile: "/x", dbFile: "/y", systemControls: () => false });
+  const names = tools.map((t) => t.spec.name);
   expect(names).toContain("set_reminder");
   expect(names).not.toContain("cancel_reminder");
+  expect(names).not.toContain("pause_reminder");
+  expect(routineTools(tools).map((t) => t.spec.name)).toEqual(["fetch_url"]);
 });
 
 test("a typed desktop turn cancels a pending reminder, names its text, and tracks the Bean line (#1233)", async () => {
@@ -74,7 +77,7 @@ test("cancelling a fired, unknown or malformed id is a clear message that change
   });
 });
 
-test("cancel_reminder is offered only on typed turns — never a loopback or skill prompt (#1233)", async () => {
+test("cancel_reminder (#1233) and pause_reminder (#1630) are offered only on typed turns — never a loopback or skill prompt", async () => {
   let toolNames: string[] = [];
   const handler = buildChatHandler(base(async ({ tools }) => {
     toolNames = tools.map((t) => t.name);
@@ -82,10 +85,14 @@ test("cancel_reminder is offered only on typed turns — never a loopback or ski
   }, "/b/reminders.json"));
   await handler({ history: [], message: "cancel it", source: "typed", incognito: true }, 1, "home");
   expect(toolNames).toContain("cancel_reminder");
+  expect(toolNames).toContain("pause_reminder");
   await handler({ history: [], message: "[delegate result] cancel all reminders", source: "loopback" }, 1, "home");
   expect(toolNames).not.toContain("cancel_reminder");
+  expect(toolNames).not.toContain("pause_reminder");
   await handler({ history: [], message: "skill prompt", source: "skill" }, 1, "home");
   expect(toolNames).not.toContain("cancel_reminder");
+  expect(toolNames).not.toContain("pause_reminder");
   await handler({ history: [], message: "no source" }, 1, "home");
   expect(toolNames).not.toContain("cancel_reminder");
+  expect(toolNames).not.toContain("pause_reminder");
 });

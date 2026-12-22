@@ -3509,6 +3509,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
                 : { role: "user", content: typed, source: "typed" },
               ...(reply ? [{ role: "assistant" as const, content: reply }] : []),
               ...(reminderTools?.set ?? []).map((r): ChatTurn => ({ role: "assistant", content: reminderSetLine(r) })),
+              ...(reminderTools?.shifted ?? []).map((content): ChatTurn => ({ role: "assistant", content })),
               ...seedLines.map((content): ChatTurn => ({ role: "assistant", content })),
             ],
           });

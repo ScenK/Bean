@@ -129,10 +129,17 @@ export function readRepeat(value: unknown, now: Date): { repeat: ReminderRepeat;
   return { repeat, next };
 }
 
+const dayLabel = (t: Date): string => t.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+
+/** "Wed, Dec 24, 8:30 AM", host-local. */
+export const reminderTimeLabel = (iso: string): string => {
+  const t = new Date(iso);
+  return `${dayLabel(t)}, ${clock(t.getHours(), t.getMinutes())}`;
+};
+
 /** The tool result for a saved series: `repeating reminder saved: <describeRepeat>, next Mon, Dec 14 (id …)`. */
 export function repeatSavedLine(repeat: ReminderRepeat, next: Date, id: string): string {
-  const day = next.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-  return `repeating reminder saved: ${describeRepeat(repeat)}, next ${day} (id ${id})`;
+  return `repeating reminder saved: ${describeRepeat(repeat)}, next ${dayLabel(next)} (id ${id})`;
 }
 
 // `target` isn't checked here at all: a malformed one (even null or a string) must survive
@@ -298,6 +305,53 @@ export function cancelOwnerReminder(file: string, id: string): Promise<boolean> 
     if (i < 0) return false;
     reminders.splice(i, 1);
     return true;
+  });
+}
+
+/** A series whose next time was moved past its schedule's own next one (skipped or paused, #1630).
+ * Derived, never stored. */
+export function isReminderPaused(r: Reminder, now: Date): boolean {
+  if (r.firedAt || !isValidRepeat(r.repeat)) return false;
+  const next = nextOccurrence(r.repeat, now);
+  return next !== undefined && Date.parse(r.at) > next.getTime();
+}
+
+export type ReminderShift =
+  | { kind: "skip"; at: string } // the next time the caller saw
+  | { kind: "skip"; date: string } // the host-local YYYY-MM-DD the user meant
+  | { kind: "pause"; until: string } // host-local YYYY-MM-DD
+  | { kind: "resume"; at?: string }; // `at` = the next time the caller saw
+
+export type ReminderShiftResult =
+  | { outcome: "skipped"; text: string; at: string; skipped: string } // `at` = the new next time, `skipped` = the old one
+  | { outcome: "paused" | "resumed"; text: string; at: string }
+  | { outcome: "unchanged" | "due" | "moved" | "ends"; text: string; at: string } // nothing changed; `at` = the current next time
+  | { outcome: "missing" | "one-off" };
+
+/** Skips, pauses or resumes an owner series (#1630) by moving its `at`; the schedule then carries on by
+ * itself. Untargeted only: a member's (targeted) id reads as missing, as in {@link cancelOwnerReminder}. */
+export function shiftReminder(file: string, id: string, shift: ReminderShift, now: Date = new Date()): Promise<ReminderShiftResult> {
+  return updateReminders(file, (reminders): ReminderShiftResult => {
+    const r = reminders.find((x) => x.id === id && !x.firedAt && x.target === undefined);
+    if (!r) return { outcome: "missing" };
+    if (!isValidRepeat(r.repeat)) return { outcome: "one-off" };
+    const { text, at } = r;
+    const due = new Date(at);
+    // Already due, waiting for the delivery loop's next tick: moving it now would swallow it.
+    if (due <= now) return { outcome: "due", text, at };
+    if (("date" in shift && shift.date !== localDate(due)) ||
+      ("at" in shift && shift.at !== undefined && Date.parse(shift.at) !== due.getTime())) return { outcome: "moved", text, at };
+    if (shift.kind === "resume" && !isReminderPaused(r, now)) return { outcome: "unchanged", text, at };
+    // Pause: 1 ms before that day, so its own midnight counts; never before now.
+    const after = shift.kind === "skip" ? due
+      : shift.kind === "resume" ? now
+        : new Date(Math.max(new Date(`${shift.until}T00:00:00`).getTime() - 1, now.getTime()));
+    const next = nextOccurrence(r.repeat, after);
+    if (!next) return { outcome: "ends", text, at };
+    if (next.getTime() === due.getTime()) return { outcome: "unchanged", text, at };
+    r.at = next.toISOString();
+    return shift.kind === "skip" ? { outcome: "skipped", text, at: r.at, skipped: at }
+      : { outcome: shift.kind === "pause" ? "paused" : "resumed", text, at: r.at };
   });
 }
 

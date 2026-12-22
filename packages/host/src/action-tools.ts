@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  cancelReminder, describeRepeat, extractPageText, isValidRepeat, loadReminders, readRepeat, repeatSavedLine, REPEAT_HINT, REPEAT_PARAMETER,
+  cancelReminder, describeRepeat, extractPageText, isReminderPaused, isValidRepeat, loadReminders, readRepeat, repeatSavedLine, REPEAT_HINT, REPEAT_PARAMETER,
   retrieveNoteTool, safeFetch, searchNotes, systemControlTool, updateReminders,
   type ActionTool,
 } from "@bean/core";
@@ -55,12 +55,13 @@ export function buildActionTools(deps: { remindersFile: string; dbFile: string; 
     {
       spec: {
         name: "list_reminders",
-        description: "List the user's pending (not yet fired) reminders. A repeating one shows its `schedule`; its `at` is the next time.",
+        description: "List the user's pending (not yet fired) reminders. A repeating one shows its `schedule`; its `at` is the next time; `paused` = skipped or paused until then.",
         parameters: { type: "object", properties: {} },
       },
       run: async () => {
+        const now = new Date();
         const pending = (await loadReminders(deps.remindersFile)).filter((r) => !r.firedAt)
-          .map((r) => (r.repeat !== undefined && isValidRepeat(r.repeat) ? { ...r, schedule: describeRepeat(r.repeat) } : r));
+          .map((r) => (r.repeat !== undefined && isValidRepeat(r.repeat) ? { ...r, schedule: describeRepeat(r.repeat), ...(isReminderPaused(r, now) ? { paused: true } : {}) } : r));
         return pending.length === 0 ? "no pending reminders" : JSON.stringify(pending);
       },
     },

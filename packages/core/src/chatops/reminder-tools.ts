@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ActionTool } from "../converse.js";
 import {
-  cancelReminder, describeRepeat, isValidRepeat, loadReminders, readRepeat, repeatSavedLine, REPEAT_HINT, REPEAT_PARAMETER, updateReminders,
-  type Reminder, type ReminderTarget,
+  cancelReminder, describeRepeat, isReminderPaused, isValidRepeat, loadReminders, readRepeat, reminderTimeLabel, repeatSavedLine,
+  REPEAT_HINT, REPEAT_PARAMETER, shiftReminder, updateReminders,
+  type Reminder, type ReminderShift, type ReminderShiftResult, type ReminderTarget,
 } from "../reminders.js";
+import { resumeOnProblem } from "../sprout-switch.js";
 
 export interface ReminderToolDeps {
   file: string;
@@ -36,12 +38,87 @@ export const reminderSetLine = (r: Reminder): string =>
 const REPEAT_REFUSED = "error: a repeating reminder can only be set by the owner in their own DM with Bean (Discord DM or Teams 1:1); " +
   "nothing was saved — tell the user, and offer a one-off reminder instead";
 
-/** Per-turn chatops set_reminder / list_reminders / cancel_reminder. `set` collects what this
+/** pause_reminder's args as a shift, exactly one action, or the refusal. */
+function readShift(args: Record<string, unknown>, now: Date): ReminderShift | { error: string } {
+  const actions = Object.keys(args).filter((k) => k !== "id" && args[k] !== undefined);
+  const { skipDate, resumeOn, resume } = args;
+  if (actions.length === 1) {
+    if (typeof skipDate === "string") return { kind: "skip", date: skipDate };
+    if (resume === true) return { kind: "resume" };
+    if (resumeOn !== undefined) {
+      const problem = resumeOnProblem(resumeOn, now);
+      return problem ? { error: `error: ${problem}; nothing changed` } : { kind: "pause", until: resumeOn as string };
+    }
+  }
+  return { error: "error: pause_reminder needs { id } and exactly one of skipDate, resumeOn or resume: true; nothing changed" };
+}
+
+/** The tool's answer, and the history line when something changed. */
+function shiftReply(kind: ReminderShift["kind"], res: ReminderShiftResult): { reply: string; line?: string } {
+  if (!("at" in res)) {
+    return { reply: res.outcome === "missing"
+      ? "nothing changed: no such pending reminder of the owner's (it may have already fired or been cancelled)"
+      : "nothing changed: that reminder doesn't repeat, so it can't be skipped, paused or resumed" };
+  }
+  const { text } = res;
+  const next = reminderTimeLabel(res.at);
+  switch (res.outcome) {
+    case "skipped": {
+      const day = reminderTimeLabel(res.skipped);
+      return { reply: `skipped ${day}; next time is ${next}: ${text}`, line: `[repeating reminder skipped for ${day.slice(0, day.lastIndexOf(","))}, next ${next}: ${text}]` };
+    }
+    case "paused":
+    case "resumed":
+      return { reply: `${res.outcome}; next time is ${next}: ${text}`, line: `[repeating reminder ${res.outcome}, next ${next}: ${text}]` };
+    case "due": return { reply: `nothing changed: it was due ${next} and is about to go off; try again after it fires: ${text}` };
+    case "moved": return { reply: `nothing changed: the next time is ${next}, and only the next one can be skipped: ${text}` };
+    case "ends": return { reply: `nothing changed: that leaves no time before the series' end date; the next time is still ${next}. The user can stop the whole series instead: ${text}` };
+    case "unchanged": return { reply: `nothing changed: ${kind === "resume" ? "it isn't paused" : "nothing falls before that day"}; the next time is still ${next}: ${text}` };
+  }
+}
+
+/** pause_reminder (#1630): the owner's own typed turns only, in Home and their 1:1 DMs, never a channel,
+ * a member, a loopback or a routine step. `record` gets one history line per change, none on a refusal. */
+export function pauseReminderTool(file: string, record: (line: string) => void): ActionTool {
+  return {
+    spec: {
+      name: "pause_reminder",
+      description: "Skip a repeating reminder's next time, pause it until a day, or resume it, by id (from list_reminders). " +
+        "Pass exactly one of skipDate, resumeOn or resume. The schedule carries on by itself afterwards. " +
+        "Only the next time can be skipped. To end the series for good, use cancel_reminder.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "the repeating reminder's id" },
+          skipDate: { type: "string", description: "skip its next time: the day the user meant, YYYY-MM-DD — their day, even if the next time is another one" },
+          resumeOn: { type: "string", description: "pause it: the day it picks up again, YYYY-MM-DD, after today and at most a year out — only a day the user named" },
+          resume: { type: "boolean", description: "true = undo a skip or pause now" },
+        },
+        required: ["id"],
+      },
+    },
+    run: async (args, ctx) => {
+      const given = (args ?? {}) as Record<string, unknown>;
+      if (typeof given.id !== "string" || !given.id) return "error: pause_reminder needs { id }; nothing changed";
+      const now = new Date();
+      const shift = readShift(given, now);
+      if ("error" in shift) return shift.error;
+      if (ctx?.signal?.aborted) return "error: turn stopped";
+      const { reply, line } = shiftReply(shift.kind, await shiftReminder(file, given.id, shift, now));
+      if (line) record(line);
+      return reply;
+    },
+  };
+}
+
+/** Per-turn chatops set_reminder / list_reminders / cancel_reminder, plus pause_reminder in the owner's
+ * own DM (`shifted` = its history lines). `set` collects what this
  * turn saved so the surface can post a receipt with a Cancel (a series: Stop repeating) button.
  * A series (`repeat`, #1358) only in the owner's own DM — the owner's main channel, like Home; the
  * tools exist only on a real message's turn (outcome and internal turns get none). */
-export function makeReminderTools(deps: ReminderToolDeps): { tools: ActionTool[]; set: Reminder[] } {
+export function makeReminderTools(deps: ReminderToolDeps): { tools: ActionTool[]; set: Reminder[]; shifted: string[] } {
   const set: Reminder[] = [];
+  const shifted: string[] = [];
   const mine = (r: Reminder): boolean => deps.isOwner || r.setBy === deps.setBy;
   const ownerDm = deps.target === undefined && deps.isOwner && deps.direct;
   const here = (target: unknown): boolean =>
@@ -90,12 +167,16 @@ export function makeReminderTools(deps: ReminderToolDeps): { tools: ActionTool[]
       spec: {
         name: "list_reminders",
         description: "List the speaker's pending (not yet fired) reminders; in a channel, only this channel's reminders. " +
-          "A repeating one shows its `schedule`; its `at` is the next time.",
+          "A repeating one shows its `schedule`; its `at` is the next time; `paused` = skipped or paused until then.",
         parameters: { type: "object", properties: {} },
       },
       run: async () => {
-        const pending = (await loadReminders(deps.file)).filter((r) => !r.firedAt && mine(r) && here(r.target))
-          .map(({ id, text, at, repeat }) => ({ id, text, at, ...(isValidRepeat(repeat) ? { schedule: describeRepeat(repeat) } : {}) }));
+        const now = new Date();
+        const pending = (await loadReminders(deps.file)).filter((r) => !r.firedAt && mine(r) && here(r.target)).map((r) => ({
+          id: r.id, text: r.text, at: r.at,
+          ...(isValidRepeat(r.repeat) ? { schedule: describeRepeat(r.repeat) } : {}),
+          ...(isReminderPaused(r, now) ? { paused: true } : {}),
+        }));
         return pending.length === 0 ? "no pending reminders" : JSON.stringify(pending);
       },
     },
@@ -117,6 +198,7 @@ export function makeReminderTools(deps: ReminderToolDeps): { tools: ActionTool[]
         return res.outcome === "forbidden" ? "error: that reminder was set by someone else" : "no such pending reminder";
       },
     },
+    ...(ownerDm ? [pauseReminderTool(deps.file, (line) => shifted.push(line))] : []),
   ];
-  return { tools, set };
+  return { tools, set, shifted };
 }

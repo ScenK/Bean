@@ -101,3 +101,35 @@ test("one-off set_reminder is unchanged", async () => {
   const [r] = await loadReminders(file());
   expect(r).toEqual({ id: expect.any(String), text: "call mom", at: "2026-12-12T09:00:00-05:00" });
 });
+
+test("pause_reminder (#1630): a typed turn skips, pauses and resumes, tracking one line each and none on a refusal", async () => {
+  await updateReminders(file(), (all) => { all.push({ id: "s", text: "stand-up", at: new Date(2026, 11, 12, 8, 30).toISOString(), repeat: { time: "08:30", days: "daily" } }); });
+  const results: string[] = [];
+  const tracked: string[] = [];
+  for (const args of [{ skipDate: "2026-12-12" }, { skipDate: "2026-12-12" }, { resumeOn: "2026-12-14" }, { resume: true }, { resume: true }]) {
+    await handlerFor([{ name: "pause_reminder", args: { id: "s", ...args } }], results)(
+      { history: [], message: "change it", source: "typed", incognito: true }, undefined, "m1", undefined, undefined, undefined, tracked);
+  }
+  expect(results).toEqual([
+    "skipped Sat, Dec 12, 8:30 AM; next time is Sun, Dec 13, 8:30 AM: stand-up",
+    "nothing changed: the next time is Sun, Dec 13, 8:30 AM, and only the next one can be skipped: stand-up",
+    "paused; next time is Mon, Dec 14, 8:30 AM: stand-up",
+    "resumed; next time is Sat, Dec 12, 8:30 AM: stand-up",
+    "nothing changed: it isn't paused; the next time is still Sat, Dec 12, 8:30 AM: stand-up",
+  ]);
+  expect(tracked).toEqual([
+    "[repeating reminder skipped for Sat, Dec 12, next Sun, Dec 13, 8:30 AM: stand-up]",
+    "[repeating reminder paused, next Mon, Dec 14, 8:30 AM: stand-up]",
+    "[repeating reminder resumed, next Sat, Dec 12, 8:30 AM: stand-up]",
+  ]);
+});
+
+test("list_reminders marks a paused series (#1630)", async () => {
+  await updateReminders(file(), (all) => {
+    all.push({ id: "p", text: "a", at: new Date(2026, 11, 14, 8, 30).toISOString(), repeat: { time: "08:30", days: "daily" } });
+    all.push({ id: "n", text: "b", at: new Date(2026, 11, 12, 8, 30).toISOString(), repeat: { time: "08:30", days: "daily" } });
+  });
+  const list = buildActionTools({ remindersFile: file(), dbFile: "/b/m", systemControls: () => false }).find((t) => t.spec.name === "list_reminders")!;
+  const shown = JSON.parse(await list.run({})) as Array<Record<string, unknown>>;
+  expect(shown.map((r) => r.paused)).toEqual([true, undefined]);
+});
