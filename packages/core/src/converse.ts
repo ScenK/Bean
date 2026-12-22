@@ -17,6 +17,7 @@ import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
 import type { SproutRunPlan } from "./sprout-trigger.js";
 import { seedsData, type MindItem } from "./mind-store.js";
+import { scheduleData, type ScheduleEvent } from "./pulse-schedule.js";
 import { noteLineDiff } from "./note-diff.js";
 import { describePlanError, planOutline, allowedTransitions, type InteractivePlan, type PlanGrant } from "./plan-grant.js";
 
@@ -992,6 +993,9 @@ export interface ConverseInput {
   /** The main conversation's active Seeds (Home, the owner's DM; #1157): one framed read-only data
    * message after the recall. Absent / empty = none. */
   seeds?: MindItem[];
+  /** Pulse's tracked calendar events, for the same turns as `seeds` (#1420): one framed data message.
+   * Absent = none sent; empty (or nothing fresh) = Bean is told the schedule is unknown. */
+  schedule?: ScheduleEvent[];
   /** Abort the turn: the model call and any running action are abandoned promptly and the
    * result is `{ reply: "", stopped: true }`. Absent = the turn can't be stopped. */
   signal?: AbortSignal;
@@ -1071,6 +1075,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     sendAvailable = false,
     activeSession,
     seeds = [],
+    schedule,
     signal,
     planAvailable = false,
   } = input;
@@ -1132,6 +1137,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ...history.map((t): ConvoMsg => ({ role: t.role, content: t.content })),
     ...(recall ? [{ role: "user", content: recall } satisfies ConvoMsg] : []),
     ...(seeds.length > 0 ? [{ role: "user", content: seedsData(seeds) } satisfies ConvoMsg] : []),
+    ...(schedule ? [{ role: "user", content: scheduleData(schedule, now()) } satisfies ConvoMsg] : []),
     ...(activeSession && delegateOffered ? [{ role: "user", content: activeSessionData(activeSession) } satisfies ConvoMsg] : []),
     ...(contextParts.length > 0
       ? [{ role: "system", content: contextParts.join("\n\n") } satisfies ConvoMsg]

@@ -21,6 +21,7 @@ import {
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
 import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
+import { muteEventTool, mutedLine, type ScheduleEvent } from "../pulse-schedule.js";
 import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
@@ -305,6 +306,10 @@ export interface TeamsBotDeps {
   /** Backs resolve_seed in the owner's own 1:1 (#1235): the active seed with that key, closed
    * owner-wins; undefined = none active, "off" while the dial hides Seeds. */
   resolveSeed?: (topicKey: string, status: "done" | "dismissed") => Promise<MindItem | undefined | "off">;
+  /** Pulse's tracked calendar events for the owner's 1:1 (#1420); undefined while the dial is off. */
+  schedule?: () => Promise<ScheduleEvent[] | undefined>;
+  /** mute_event for the owner's 1:1 (#1420); "off" while the dial is off. */
+  muteEvent?: (id: string, muted: boolean) => Promise<ScheduleEvent | undefined | "off">;
   /** Active chat-bridged agent sessions; while a channel is bound, its messages bypass converse. */
   liveSessions: LiveSessionRegistry;
   /** Where a steer's images are staged for the agent to read by path, one subdir per
@@ -3401,6 +3406,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         };
         // Seeds are the owner's (#1157): their own 1:1 only; an unreadable list = none.
         const seeds = ownerDm ? await deps.seeds?.().catch(() => []) ?? [] : [];
+        const schedule = ownerDm ? await deps.schedule?.().catch(() => undefined) : undefined;
         // Seeds this turn planted, reworded or crossed off, for the DM episode (#1213); a refused one isn't.
         const seedLines: string[] = [];
         const plantSeed = deps.plantSeed && (async (seed: { topicKey: string; text: string }): Promise<PlantOutcome | "off"> => {
@@ -3411,6 +3417,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const resolveSeed = deps.resolveSeed && (async (key: string, status: "done" | "dismissed"): Promise<MindItem | undefined | "off"> => {
           const out = await deps.resolveSeed!(key, status);
           if (out && out !== "off") seedLines.push(`[seed ${status}: ${out.topicKey}]`);
+          return out;
+        });
+        const muteEvent = deps.muteEvent && (async (id: string, muted: boolean): Promise<ScheduleEvent | undefined | "off"> => {
+          const out = await deps.muteEvent!(id, muted);
+          if (out && out !== "off") seedLines.push(`[${mutedLine(out)}]`);
           return out;
         });
         // Pause/resume by asking (#1234): the owner's own 1:1 only, like plant_seed — never a channel or a member.
@@ -3438,8 +3449,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const result = await converse({
           ...converseBase,
           seeds,
+          ...(schedule ? { schedule } : {}),
           actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
-            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : [])],
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

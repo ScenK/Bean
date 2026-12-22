@@ -4,7 +4,7 @@ import {
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
-  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
+  DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
   savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
@@ -87,7 +87,9 @@ export interface ChatHandlerDeps {
   boundLog?: (mountId: string | undefined) => BoundLog | undefined;
   /** The active Seeds this chat (mount) sees (#1157): Home only, none when the dial is off. */
   seeds?: (mountId: string | undefined) => Promise<MindItem[]>;
-  /** plant_seed (#1172) and resolve_seed (#1235) for this chat (mount): Home only; offered on typed turns. */
+  /** Pulse's tracked calendar events for this chat (mount) (#1420): Home only, undefined when the dial is off. */
+  schedule?: (mountId: string | undefined) => Promise<ScheduleEvent[] | undefined>;
+  /** plant_seed (#1172), resolve_seed (#1235) and mute_event (#1420) for this chat (mount): Home only; offered on typed turns. */
   seedTools?: (mountId: string | undefined) => ActionTool[];
   /** Enables cancel_reminder (#1233) over this file: typed turns only — never a loopback, skill prompt or routine step. */
   remindersFile?: string;
@@ -278,7 +280,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
-    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
+    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "mute_event", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
       ...t,
       run: async (args, ctx) => {
         const out = await t.run(args, ctx);
@@ -290,6 +292,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
         const resolved = /^seed (done|dismissed): \[(.*?)\] /.exec(out);
         if (t.spec.name === "resolve_seed" && resolved) tracked?.push(`[seed ${resolved[1]}: ${resolved[2]}]`);
+        const muted = /^heads-up (?:muted|back on): .*/.exec(out)?.[0];
+        if (t.spec.name === "mute_event" && muted) tracked?.push(`[${muted}]`);
         const cancelled = /^reminder cancelled: (.*)$/s.exec(out)?.[1];
         if (t.spec.name === "cancel_reminder" && cancelled) tracked?.push(`[reminder cancelled: ${cancelled}]`);
         const switched = /^(Paused|Resumed|Skipped) "([^"]*)"/.exec(out);
@@ -349,10 +353,13 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // An unreadable list never fails the turn: it just has none.
     let seeds: MindItem[] = [];
     try { seeds = (await deps.seeds?.(mountId)) ?? []; } catch { /* none this turn */ }
+    let schedule: ScheduleEvent[] | undefined;
+    try { schedule = await deps.schedule?.(mountId); } catch { /* none this turn */ }
     const result = await converse({
       cacheKey: "converse-desktop",
       history,
       seeds,
+      ...(schedule ? { schedule } : {}),
       latestUserText: req.message,
       gapMarker,
       latestUserImages: req.images,

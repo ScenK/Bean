@@ -21,6 +21,16 @@ pass (to ingest schedule changes); heartbeats and cooldown catch-ups don't. Toda
 past the cooldown once per local day (core asks for overview-only then) and starts no cooldown
 unless the pass also changed Seeds.
 
+**Chat reads it too (#1420).** Home turns and the owner's 1:1 carry `scheduleData` (a fenced user-role message
+next to `seedsData`; nothing while `proactivity` is `off`): events not yet ended, from runs at most 24h old, max 12,
+each with its sync time. Never build it on `scheduleBlocks` (drops in-progress, muted and overnight tentative
+events). Nothing fresh → the message still rides and says *unknown, not empty*.
+
+**Mute.** `mute_event` (typed Home turns, owner's 1:1) sets `mutedForStartAt`: kept by a reconcile while `start` is
+unchanged, dropped when it moves — don't reuse `nudgedForStartAt`, whose events still list and time a block.
+`scheduleBlocks` leaves muted events out; `scheduleDigest` lists them separately so Pulse keeps the key and
+stays silent. Known limit: a run reporting the event under another key loses the mute.
+
 **All-day items stay out of the track.** `calendar-brief` lists them under an "All-day" heading so they
 reach today's overview as text only; Pulse never turns them into `events` (no T−10 nudge for a
 deadline), and `parseScheduleEvents` drops any span ≥ 23h as the code-side guard. No fresh calendar run = schedule unknown — the overview must not claim an empty day.

@@ -205,6 +205,8 @@ const PULSE_SYSTEM = [
   "but never in events. If no NEW run read the calendar, the schedule is unknown, not empty — never say",
   "there is nothing scheduled, and leave includesMorningSchedule false. Bean's tracked schedule below is reminded separately:",
   "don't restate a block already reminded, and fold a block starting within 15 minutes into a check-in.",
+  "An event marked muted by the owner is one they called off or don't want to hear about: never bring it up in a",
+  "check-in or overview unless a NEW run moved it, but still reuse its key in events.",
 ].join("\n");
 
 const fenced = (label: string, body: string): ConvoMsg =>
