@@ -16,7 +16,8 @@ const REFUSED: Partial<Record<ReminderShiftResult["outcome"], string>> = {
 
 /** Home's Reminders popover (#1364): each pending reminder with Cancel, or Stop repeating for a series
  * (the Discord/Teams receipt wording), no confirm. A series also gets Skip next, Undo or Resume now
- * (#1631), when the core can. Closes on Esc or an outside click. */
+ * (#1631), when the core can. Closes on Esc or an outside click,
+ * and by itself once the list is empty — unless an error is showing. */
 export function RemindersPopover({ items, onClose }: { items: ReminderView[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
@@ -41,6 +42,10 @@ export function RemindersPopover({ items, onClose }: { items: ReminderView[]; on
       document.removeEventListener("mousedown", down);
     };
   }, []);
+
+  // Waits for a call in flight: its error may land after a re-read (window focus) emptied the list.
+  const done = items.length === 0 && !error && busy.size === 0;
+  useEffect(() => { if (done) onClose(); }, [done]);
 
   /** One call at a time per row, held until the list is re-read so the next click sends the new time. */
   const run = async (r: ReminderView, call: () => Promise<void>, failed: string): Promise<void> => {
