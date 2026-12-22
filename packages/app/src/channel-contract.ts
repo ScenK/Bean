@@ -282,6 +282,7 @@ export const CHANNEL_CONTRACT = {
   editSeed: core(str, str, num),
   listReminders: core(),
   cancelReminder: core(str),
+  shiftReminder: core(str, oneOf("skip", "resume"), str),
   checkForUpdate: shell,
   installUpdate: shell,
   openUpdateReleasePage: shell,

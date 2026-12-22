@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { ReminderView } from "@bean/core";
+import type { ReminderShiftResult, ReminderView } from "@bean/core";
 import { ChatWindow } from "../src/renderer/components/chat/ChatWindow.js";
 
 describe("Home Reminders (#1364)", () => {
@@ -45,6 +45,9 @@ describe("Home Reminders (#1364)", () => {
       // The dial is off: Seeds hide, Reminders don't.
       getConfig: vi.fn(async () => ({ proactivity: "off" })),
       listReminders: vi.fn(async () => list),
+      coreStatus: vi.fn(async () => ({ kind: "local" })),
+      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] })),
+      shiftReminder: vi.fn(async (): Promise<ReminderShiftResult> => ({ outcome: "missing" })),
       cancelReminder: vi.fn(async (id: string) => { const had = list.some((r) => r.id === id); list = list.filter((r) => r.id !== id); return had; }),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
@@ -74,6 +77,101 @@ describe("Home Reminders (#1364)", () => {
     bean.cancelReminder!.mockResolvedValueOnce(false);
     await click(rows()[0]!.querySelector(".bean-reminder-cancel"));
     expect(chip()).toBeNull();
+  });
+
+  const NEXT = "2026-12-15T13:30:00Z";
+  const meds = (): HTMLElement => shownChat().querySelector<HTMLElement>(".bean-reminders-pop .bean-reminder")!;
+  const when = (): string => meds().querySelector(".bean-reminder-when")!.textContent!;
+  const actions = (row: Element = meds()): string => row.querySelector(".bean-seed-actions")!.textContent!;
+  const button = (label: string): HTMLButtonElement | undefined => [...meds().querySelectorAll("button")].find((b) => b.textContent === label);
+  const alert = (): string | undefined => shownChat().querySelector(".bean-reminders-pop [role=alert]")?.textContent ?? undefined;
+  const setMeds = (patch: Partial<ReminderView>): void => { list = list.map((r) => (r.id === "meds" ? { ...r, ...patch } : r)); };
+  const openPopover = async (): Promise<void> => { await openHome(); await click(chip()); };
+
+  it("Skip next → Skipped · Undo → back; reopened, a skip reads as paused with Resume now (#1631)", async () => {
+    const AT = list[0]!.at;
+    bean.shiftReminder!.mockImplementation(async (_id: string, action: string): Promise<ReminderShiftResult> => {
+      if (action === "skip") { setMeds({ at: NEXT, paused: true }); return { outcome: "skipped", text: "take meds", at: NEXT, skipped: AT }; }
+      setMeds({ at: AT, paused: undefined });
+      return { outcome: "resumed", text: "take meds", at: AT };
+    });
+    await openPopover();
+    const plain = when();
+    expect(plain).toMatch(/^Next /);
+    expect(actions()).toBe("Skip nextStop repeating");
+    expect(actions(meds().nextElementSibling!)).toBe("Cancel"); // a one-off is unchanged
+
+    await click(button("Skip next"));
+    expect(bean.shiftReminder).toHaveBeenLastCalledWith("meds", "skip", AT);
+    expect(when()).toMatch(/^Next /);
+    expect(when()).not.toBe(plain);
+    expect(actions()).toBe("Skipped · UndoStop repeating");
+
+    // A double-click's second click lands on Undo: ignored.
+    await act(async () => { button("Undo")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })); });
+    await flush();
+    expect(bean.shiftReminder).toHaveBeenCalledTimes(1);
+
+    await click(button("Undo"));
+    expect(bean.shiftReminder).toHaveBeenLastCalledWith("meds", "resume", NEXT);
+    expect(when()).toBe(plain);
+    expect(actions()).toBe("Skip nextStop repeating");
+
+    await click(button("Skip next"));
+    await click(chip());
+    await click(chip());
+    expect(when()).toMatch(/^Paused · Next .* · Weekdays/);
+    expect(actions()).toBe("Resume nowStop repeating");
+    await click(button("Resume now"));
+    expect(bean.shiftReminder).toHaveBeenLastCalledWith("meds", "resume", NEXT);
+    expect(actions()).toBe("Skip nextStop repeating");
+  });
+
+  it("a row's buttons are disabled while its call runs; other rows stay live", async () => {
+    let answer!: (r: ReminderShiftResult) => void;
+    bean.shiftReminder!.mockImplementation(() => new Promise((r) => { answer = r; }));
+    await openPopover();
+    await click(button("Skip next"));
+    expect([...meds().querySelectorAll("button")].map((b) => b.disabled)).toEqual([true, true]);
+    expect(meds().nextElementSibling!.querySelector("button")!.disabled).toBe(false);
+    await click(button("Skip next"));
+    expect(bean.shiftReminder).toHaveBeenCalledTimes(1);
+    answer({ outcome: "unchanged", text: "take meds", at: list[0]!.at });
+    await flush();
+    expect([...meds().querySelectorAll("button")].map((b) => b.disabled)).toEqual([false, false]);
+    expect(alert()).toBeUndefined();
+  });
+
+  it("each refusal and a failed call show in the error line, and the list is re-read", async () => {
+    await openPopover();
+    const at = list[0]!.at;
+    for (const [outcome, text] of [
+      ["ends", /no later time before its end date.*Stop repeating/], ["due", /about to go off/], ["moved", /next time changed/],
+      ["missing", /already fired or was cancelled/],
+    ] as const) {
+      bean.shiftReminder!.mockResolvedValueOnce({ outcome, text: "take meds", at });
+      const reads = bean.listReminders!.mock.calls.length;
+      await click(button("Skip next"));
+      expect(alert(), outcome).toMatch(text);
+      expect(bean.listReminders!.mock.calls.length, outcome).toBe(reads + 1);
+    }
+    bean.shiftReminder!.mockRejectedValueOnce(new Error("offline"));
+    await click(button("Skip next"));
+    expect(alert()).toBe("Couldn't change that reminder.");
+    expect(button("Skip next")!.disabled).toBe(false);
+  });
+
+  it("a core that can't shift keeps Stop repeating alone", async () => {
+    vi.resetModules(); // capabilities are module-wide: a fresh window, attached to an older core
+    bean.coreStatus!.mockResolvedValue({ kind: "remote", host: "me@box", state: "attached" });
+    bean.handshake!.mockResolvedValue({ contract: 10, core: "1.0.0", platform: "linux", capabilities: [], ops: ["listReminders", "cancelReminder"] });
+    const { RemindersPopover } = await import("../src/renderer/components/chat/RemindersPopover.js");
+    await act(async () => { render(h(RemindersPopover, { items: list, onClose: () => {} }), root); });
+    await flush();
+    expect(bean.handshake).toHaveBeenCalled();
+    expect([...root.querySelectorAll(".bean-seed-actions")].map((a) => a.textContent)).toEqual(["Stop repeating", "Cancel"]);
+    await click(root.querySelector(".bean-reminder-cancel"));
+    expect(bean.cancelReminder).toHaveBeenCalledWith("meds");
   });
 
   it("no chip when nothing is pending", async () => {

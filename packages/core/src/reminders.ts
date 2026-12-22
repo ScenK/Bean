@@ -281,18 +281,20 @@ export function cancelReminder(file: string, id: string, setBy?: string): Promis
   });
 }
 
-/** A pending reminder as Home's Reminders popover shows it (#1364); `schedule` only on a valid series. */
-export interface ReminderView { id: string; text: string; at: string; schedule?: string }
+/** A pending reminder as Home's Reminders popover shows it (#1364); `schedule` only on a valid series,
+ * `paused` only on a skipped or paused one ({@link isReminderPaused}, on the core's clock). */
+export interface ReminderView { id: string; text: string; at: string; schedule?: string; paused?: true }
 
 /** The owner's pending reminders — untargeted ones, set in Home or an owner DM — soonest first.
  * Members' channel/DM reminders (a `target`) never show up here. */
-export async function listOwnerReminders(file: string): Promise<ReminderView[]> {
+export async function listOwnerReminders(file: string, now: Date = new Date()): Promise<ReminderView[]> {
   return (await loadReminders(file))
     .filter((r) => !r.firedAt && r.target === undefined)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .map((r) => ({
       id: r.id, text: r.text, at: r.at,
       ...(r.repeat !== undefined && isValidRepeat(r.repeat) ? { schedule: describeRepeat(r.repeat) } : {}),
+      ...(isReminderPaused(r, now) ? { paused: true as const } : {}),
     }));
 }
 
