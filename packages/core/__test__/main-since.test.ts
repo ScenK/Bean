@@ -49,10 +49,10 @@ describe("mainSince", () => {
     add("user", '[reaction: 🌱 from Scen on "seed"]', "discord"); // 5: not feedback
     add("assistant", '[reaction: 👍 from Scen on "bean"]', "discord"); // 6: Bean's own text
     expect(mainSince(file, 0).rows).toEqual([
-      { seq: 1, via: "discord", row: { role: "status", text: "👍 on “the plan…”" } },
-      { seq: 2, via: "teams", row: { role: "status", text: "❤️ on “ok”" } },
-      { seq: 4, via: "discord", row: { role: "user", text: '[reaction: 👍 from Scen on "typed"]' } },
-      { seq: 6, via: "discord", row: { role: "bean", text: '[reaction: 👍 from Scen on "bean"]' } },
+      { seq: 1, via: "discord", at: expect.any(String), row: { role: "status", text: "👍 on “the plan…”" } },
+      { seq: 2, via: "teams", at: expect.any(String), row: { role: "status", text: "❤️ on “ok”" } },
+      { seq: 4, via: "discord", at: expect.any(String), row: { role: "user", text: '[reaction: 👍 from Scen on "typed"]' } },
+      { seq: 6, via: "discord", at: expect.any(String), row: { role: "bean", text: '[reaction: 👍 from Scen on "bean"]' } },
     ]);
   });
 
@@ -68,10 +68,10 @@ describe("mainSince", () => {
     add("user", "[sprout \"x\" posted]: <<<\nnews\n>>>"); // 7: a drained post (no surface)
     const pull = mainSince(file, 0);
     expect(pull.rows).toEqual([
-      { seq: 3, via: "discord", row: { role: "user", text: "from my phone" } },
-      { seq: 4, via: "discord", row: { role: "bean", text: "got it" } },
-      { seq: 5, via: "teams", row: { role: "status", text: "Card: note — saved" } },
-      { seq: 6, via: "discord", row: { role: "agent", text: "all done" } },
+      { seq: 3, via: "discord", at: expect.any(String), row: { role: "user", text: "from my phone" } },
+      { seq: 4, via: "discord", at: expect.any(String), row: { role: "bean", text: "got it" } },
+      { seq: 5, via: "teams", at: expect.any(String), row: { role: "status", text: "Card: note — saved" } },
+      { seq: 6, via: "discord", at: expect.any(String), row: { role: "agent", text: "all done" } },
     ]);
     expect(pull).toMatchObject({ cursor: 7, trimmed: false, cutoverAt: "2026-11-20T00:00:00.000Z" });
     expect(mainSince(file, 4).rows.map((r) => r.seq)).toEqual([5, 6]);
@@ -146,12 +146,12 @@ describe("mainSince (bound)", () => {
     const out = mainSince(file, 0, ref);
     expect(out).toEqual({
       rows: [
-        { seq: 2, via: "discord", row: { role: "user", text: "legacy line" } },
-        { seq: 3, via: "discord", row: { role: "bean", text: "legacy reply" } },
-        { seq: 5, via: "discord", row: { role: "agent", text: "agent says hi", agent: "claude" }, turnKey: "live:abc" },
-        { seq: 7, via: "discord", row: { role: "user", text: "from discord", name: "Ann" } },
-        { seq: 8, via: "discord", row: { role: "agent", text: "final", agent: "claude" } },
-        { seq: 9, via: "discord", row: { role: "status", text: "👍 on “legacy reply”" } },
+        { seq: 2, via: "discord", at: expect.any(String), row: { role: "user", text: "legacy line" } },
+        { seq: 3, via: "discord", at: expect.any(String), row: { role: "bean", text: "legacy reply" } },
+        { seq: 5, via: "discord", at: expect.any(String), row: { role: "agent", text: "agent says hi", agent: "claude" }, turnKey: "live:abc" },
+        { seq: 7, via: "discord", at: expect.any(String), row: { role: "user", text: "from discord", name: "Ann" } },
+        { seq: 8, via: "discord", at: expect.any(String), row: { role: "agent", text: "final", agent: "claude" } },
+        { seq: 9, via: "discord", at: expect.any(String), row: { role: "status", text: "👍 on “legacy reply”" } },
       ],
       cursor: 9, trimmed: false,
     });
@@ -175,7 +175,7 @@ describe("mainSince (bound)", () => {
     expect(first).toMatchObject({ cursor: 200, hasMore: true, trimmed: false });
     const second = mainSince(file, first.cursor, ref);
     expect(second).toEqual({
-      rows: [{ seq: 201, via: "discord", row: { role: "user", text: "replying" }, quote: { from: "bean", text: "the plan" } }],
+      rows: [{ seq: 201, via: "discord", at: expect.any(String), row: { role: "user", text: "replying" }, quote: { from: "bean", text: "the plan" } }],
       cursor: 202, trimmed: false,
     });
     expect(mainSince(file, second.cursor, ref)).toEqual({ rows: [], cursor: 202, trimmed: false });
@@ -188,7 +188,7 @@ describe("mainSince (bound)", () => {
     store.clear("t1");
     add("user", "[Scen]: fresh", { surface: "discord" });
     expect(mainSince(file, 2, ref)).toEqual({ rows: [], cursor: 1, trimmed: false, reset: true });
-    expect(mainSince(file, 0, ref).rows).toEqual([{ seq: 1, via: "discord", row: { role: "user", text: "fresh" } }]);
+    expect(mainSince(file, 0, ref).rows).toEqual([{ seq: 1, via: "discord", at: expect.any(String), row: { role: "user", text: "fresh" } }]);
   });
 
   test("compaction past the cursor is trimmed", () => {
@@ -196,7 +196,7 @@ describe("mainSince (bound)", () => {
     for (let i = 1; i <= 5; i++) add("assistant", `r${i}`, { surface: "discord" });
     store.replaceOldest("t1", store.oldest("t1", 3), { role: "user", content: formatSummaryBlock("s") });
     expect(mainSince(file, 0, ref)).toEqual({
-      rows: [4, 5].map((seq) => ({ seq, via: "discord", row: { role: "bean", text: `r${seq}` } })), cursor: 5, trimmed: true,
+      rows: [4, 5].map((seq) => ({ seq, via: "discord", at: expect.any(String), row: { role: "bean", text: `r${seq}` } })), cursor: 5, trimmed: true,
     });
   });
 });

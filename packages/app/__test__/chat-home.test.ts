@@ -184,7 +184,7 @@ describe("ChatWindow Home", () => {
   });
 
   it("#1000: shows the owner's DM exchanges labelled, once each, never in the delta or close-time memory", async () => {
-    const dm = (seq: number, role: string, text: string, via = "discord") => ({ seq, via, row: { role, text } });
+    const dm = (seq: number, role: string, text: string, via = "discord") => ({ seq, via, at: "2026-11-21T08:36:00.000Z", row: { role, text } });
     const cutover = "Your Discord and Teams DMs are now part of this conversation — Bean remembers them.";
     bean.chatThreadGet!.mockResolvedValue({ ...homeThread([]), home: { posts: [], log: true, cursor: 0 } });
     bean.chatMainSince!
@@ -197,6 +197,7 @@ describe("ChatWindow Home", () => {
     expect(bean.chatMainSince).toHaveBeenCalledWith(0, expect.any(String));
     expect(chat.querySelector(".bean-dm .bean-bubble--user")?.textContent).toContain("from my phone");
     expect(chat.querySelector(".bean-dm-via")?.textContent).toBe("via Discord");
+    expect([...chat.querySelectorAll(".bean-dm .bean-bubble-time, .bean-chat-stack .bean-bubble-time")]).toHaveLength(2);
     expect(chat.textContent).toContain("got it");
     expect(chat.textContent).toContain(cutover);
     await vi.waitFor(() => expect(bean.chatThreadSave!.mock.calls.at(-1)?.[0]).toMatchObject({ mainCursor: 3 }));

@@ -215,7 +215,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       return Number.isSafeInteger(it.seq) && (it.via === "discord" || it.via === "teams") && typeof it.text === "string"
         && (it.role === "user" || it.role === "bean" || it.role === "agent" || it.role === "status")
         ? {
-          kind: "dm", id: it.id, seq: it.seq, via: it.via, role: it.role, text: cap(it.text),
+          kind: "dm", id: it.id, seq: it.seq, via: it.via, role: it.role, text: cap(it.text), ...validAt(it.at),
           ...(it.agent === "claude" || it.agent === "codex" || it.agent === "opencode" || it.agent === "agy" ? { agent: it.agent } : {}),
           ...dmQuote(it.role, it.quote),
           ...(typeof it.gen === "string" && it.gen ? { gen: it.gen } : {}),
@@ -494,7 +494,7 @@ export function newPostItems(items: readonly ChatItem[], posts: ReadonlyArray<Po
 export interface MainPullView {
   rows: ReadonlyArray<{
     seq: number; via: "discord" | "teams"; row: { role: "user" | "bean" | "agent" | "status"; text: string; agent?: LiveCli; name?: string };
-    quote?: { from: "bean" | "user"; text: string }; turnKey?: string;
+    quote?: { from: "bean" | "user"; text: string }; turnKey?: string; at?: string;
   }>;
   trimmed: boolean;
   cutover?: string;
@@ -512,13 +512,13 @@ export function applyMainPull(items: ChatItem[], pull: MainPullView, gen?: strin
   if (pull.cutover && !items.some((it) => it.kind === "status" && it.text === pull.cutover)) {
     add.push({ kind: "status", id: newId(), tone: "info", text: pull.cutover });
   }
-  for (const { seq, via, row, quote, turnKey } of pull.rows) {
+  for (const { seq, via, row, quote, turnKey, at } of pull.rows) {
     if (held.has(seq) || (turnKey && keys.has(turnKey))) continue;
     held.add(seq);
     if (turnKey) keys.add(turnKey);
     add.push({
       kind: "dm", id: newId(), seq, via, role: row.role, text: cap(row.text), ...(row.agent ? { agent: row.agent } : {}), ...dmQuote(row.role, quote),
-      ...(gen ? { gen } : {}), ...(row.role === "user" && row.name ? { name: cap(row.name) } : {}), ...(turnKey ? { turnKey } : {}),
+      ...validAt(at), ...(gen ? { gen } : {}), ...(row.role === "user" && row.name ? { name: cap(row.name) } : {}), ...(turnKey ? { turnKey } : {}),
     });
   }
   const notice = pull.trimmed && !items.some(isTrimNotice);

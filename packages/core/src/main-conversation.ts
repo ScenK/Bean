@@ -80,6 +80,8 @@ const LIVE_NAMED = new Map(Object.entries(LIVE_AGENT_NAMES).map(([cli, name]) =>
  * to on its platform, read from the replied-to block saved just before it. */
 export interface MainDmRow {
   seq: number; via: "discord" | "teams"; row: SyncedChatRow; quote?: DmQuote;
+  /** When the log stored it (ISO) — the desk's bubble time. Absent from an older core. */
+  at?: string;
   /** A bound log's `live:` row (#1575): its key, so the desk dedupes it against its own items. */
   turnKey?: string;
 }
@@ -129,8 +131,8 @@ export function mainSince(file: string, cursor: number, ref?: BoundRef): BoundSi
         "FROM chatops_turns WHERE conversation_id = ? AND seq > ?",
     ).get(SUMMARY_PREFIX.length, SUMMARY_PREFIX, MAIN_CONVERSATION_ID, from) as { newest: number | null; n: number; dms: number; summaries: number };
     const recent = db.prepare(
-      `SELECT seq, role, content, surface FROM chatops_turns WHERE conversation_id = ? AND seq > ? AND ${DM} ORDER BY seq DESC LIMIT ?`,
-    ).all(MAIN_CONVERSATION_ID, from, MAX_PULL) as unknown as Array<{ seq: number; role: string; content: string; surface: "discord" | "teams" }>;
+      `SELECT seq, role, content, surface, created_at FROM chatops_turns WHERE conversation_id = ? AND seq > ? AND ${DM} ORDER BY seq DESC LIMIT ?`,
+    ).all(MAIN_CONVERSATION_ID, from, MAX_PULL) as unknown as Array<{ seq: number; role: string; content: string; surface: "discord" | "teams"; created_at: string }>;
     const earlierDm = db.prepare(`SELECT 1 FROM chatops_turns WHERE conversation_id = ? AND seq <= ? AND ${DM} LIMIT 1`).get(MAIN_CONVERSATION_ID, from);
     const meta = db.prepare("SELECT value FROM memory_meta WHERE key = ?").get(MAIN_CUTOVER_KEY) as { value: string } | undefined;
     const newest = stats.newest ?? from;
@@ -145,7 +147,7 @@ export function mainSince(file: string, cursor: number, ref?: BoundRef): BoundSi
     const rows = recent.reverse().flatMap((r) => dmDisplay(r, { kind: "dm" }, "")
       .map((row): MainDmRow => {
         const quote = row.role === "user" ? quoteFor(r.seq, r.surface) : undefined;
-        return { seq: r.seq, via: r.surface, row, ...(quote ? { quote } : {}) };
+        return { seq: r.seq, via: r.surface, row, at: r.created_at, ...(quote ? { quote } : {}) };
       }));
     // The cutover line goes with the first pull that has something for it to be about — the first DM
     // after the merge, or the folded summary — whatever desktop turns moved the cursor first. A fresh
@@ -188,9 +190,9 @@ function boundSince(file: string, cursor: number, ref: BoundRef): BoundSince {
     const newest = (db.prepare("SELECT MAX(seq) AS newest FROM chatops_turns WHERE conversation_id = ?").get(id) as { newest: number | null }).newest ?? 0;
     if (from > newest) return { rows: [], cursor: newest, trimmed: false, reset: true };
     const page = db.prepare(
-      `SELECT seq, role, content, surface, turn_key, ${DESK_KEY} AS desk, ${LIVE_KEY} AS live FROM chatops_turns ` +
+      `SELECT seq, role, content, surface, turn_key, created_at, ${DESK_KEY} AS desk, ${LIVE_KEY} AS live FROM chatops_turns ` +
         "WHERE conversation_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-    ).all(id, from, MAX_PULL) as unknown as Array<{ seq: number; role: string; content: string; surface: string | null; turn_key: string | null; desk: number | null; live: number | null }>;
+    ).all(id, from, MAX_PULL) as unknown as Array<{ seq: number; role: string; content: string; surface: string | null; turn_key: string | null; desk: number | null; live: number | null; created_at: string }>;
     const last = page[page.length - 1]?.seq ?? from;
     // The replied-to block just before an owner line, among Discord's rows only — at any seq, so a
     // quote saved on an earlier page still captions its line.
@@ -212,11 +214,11 @@ function boundSince(file: string, cursor: number, ref: BoundRef): BoundSince {
           : cli ? { role: "agent", text: r.content.slice(named![0].length), agent: cli }
           : text?.role === "agent" ? text
           : { role: "agent", text: r.content, ...(ref.liveCli ? { agent: ref.liveCli } : {}) };
-        return [{ seq: r.seq, via: "discord", row, turnKey: r.turn_key! }];
+        return [{ seq: r.seq, via: "discord", row, at: r.created_at, turnKey: r.turn_key! }];
       }
       return dmDisplay(r, place, ref.ownerName).map((row): MainDmRow => {
         const quote = row.role === "user" ? quoteOf(before.get(id, r.seq)) : undefined;
-        return { seq: r.seq, via: "discord", row, ...(quote ? { quote } : {}) };
+        return { seq: r.seq, via: "discord", row, at: r.created_at, ...(quote ? { quote } : {}) };
       });
     });
     return {
