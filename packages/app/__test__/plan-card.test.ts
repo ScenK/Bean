@@ -99,6 +99,22 @@ describe("PlanCard (#1456)", () => {
     expect(root.textContent).toContain("The note wasn't written: quota");
   });
 
+  it("an expired plan names its step on the card and rail, has no bar or notice, and survives a restore (#1642)", () => {
+    const e = ev({ state: "interrupted", stepIndex: null, active: undefined, expired: { stepIndex: 2 }, reason: "Expired at step 3 — waiting for approval" });
+    const live = card({ state: "started", planId: "p1", run: runOf(e) });
+    const [restored] = restoreItems(JSON.parse(JSON.stringify([live]))) as PlanItem[];
+    for (const item of [live, restored!]) {
+      const root = mount(item);
+      expect(root.querySelector("[role=status]")?.firstChild?.textContent).toBe("Expired");
+      expect(root.textContent).toContain("Expired at step 3 — waiting for approval");
+      expect(railWhere(item)).toBe("Expired · step 3 of 3");
+      const bar = document.createElement("div");
+      act(() => render(h(PlanBar, { item, onControl: noop }), bar));
+      expect(bar.textContent).toBe("");
+    }
+    expect(planNotice(e)).toBeUndefined();
+  });
+
   it("the bar: progress and controls by state; gone once the plan ends", () => {
     const bar = (item: PlanItem): string => {
       const root = document.createElement("div");

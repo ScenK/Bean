@@ -247,6 +247,22 @@ describe("PlanGrant", () => {
     expect(resumePlan(gone, { actorId: "owner" }, T0 + PLAN_IDLE_MS)).toEqual({ ok: false, reason: "ended" });
   });
 
+  it("marks `expired` only on a waiting plan that idled out, keeping its step", () => {
+    const late = T0 + PLAN_IDLE_MS;
+    const paused = invalidatePlan(grant(), "steering", T0);
+    const checkpoint = createPlanGrant({ projectPath: P, steps: [{ kind: "command", id: "ship", command: "true", checkpoint: "push" }] },
+      { id: "c", projectPath: P, actorId: "owner", scopeKey: "m" }, T0);
+    expect(checkpoint.state).toBe("checkpoint");
+    for (const g of [paused, checkpoint]) {
+      for (const why of ["expiry", "steering"] as const) {
+        expect(invalidatePlan(g, why, late)).toMatchObject({ state: "interrupted", expired: true, current: g.current });
+      }
+      for (const why of ["cancel", "failure", "release"] as const) expect(invalidatePlan(g, why, late).expired).toBeUndefined();
+      expect(invalidatePlan(g, "steering", late - 1).expired).toBeUndefined();
+    }
+    expect(invalidatePlan(grant(), "steering", late).expired).toBeUndefined(); // it was running
+  });
+
   it("maps every invalidation to its state and leaves an ended plan alone", () => {
     const g = grant();
     expect(invalidatePlan(g, "failure", T0).state).toBe("failed");

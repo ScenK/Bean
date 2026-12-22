@@ -30,7 +30,7 @@ export function planCardState(it: PlanItem): [string, CardTone] | null {
     case "done": return it.run?.reason ? ["Finished — no note", "idle"] : ["Finished", "done"];
     case "failed": return ["Failed", "failed"];
     case "stopped": return ["Stopped", "idle"];
-    case "interrupted": return ["Interrupted", "idle"];
+    case "interrupted": return [it.run?.expired ? "Expired" : "Interrupted", "idle"];
   }
 }
 
@@ -233,9 +233,9 @@ export function PlanBar({ item, onControl }: {
 
 const NODE: Partial<Record<PlanStepStatus, string>> = { passed: "✓", waiting: "!", failed: "✕", skipped: "–" };
 
-/** The step a plan is at, or failed at (the host drops `stepIndex` once it ends); -1 = none. */
+/** The step a plan is at, or expired or failed at (the host drops `stepIndex` once it ends); -1 = none. */
 const planAt = ({ run }: PlanItem): number =>
-  run?.stepIndex ?? (run?.state === "failed" ? run.steps.findIndex((s) => s.status === "failed") : -1);
+  run?.stepIndex ?? run?.expired?.stepIndex ?? (run?.state === "failed" ? run.steps.findIndex((s) => s.status === "failed") : -1);
 
 /** The rail's footer: `Running · step 3 of 4`, `Finished · 4 steps`. */
 export function railWhere(item: PlanItem): string {

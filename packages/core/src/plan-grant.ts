@@ -97,6 +97,8 @@ export function describePlanError(v: unknown): string | null {
 export type PlanState = "running" | "paused" | "checkpoint" | "done" | "stopped" | "failed" | "interrupted";
 const ENDED: ReadonlySet<PlanState> = new Set(["done", "stopped", "failed", "interrupted"]);
 export const isPlanEnded = (g: PlanGrant): boolean => ENDED.has(g.state);
+/** Waiting on the user — the only states that age into expiry on their own. */
+export const isPlanWaiting = (g: PlanGrant): boolean => g.state === "paused" || g.state === "checkpoint";
 
 /** A confirmed plan's authority. Immutable (frozen; every helper returns a new one) and memory-only: a
  * restart drops it (fail closed). `generation` is bumped by every pause, resume and invalidation, so a
@@ -127,6 +129,8 @@ export interface PlanGrant {
   /** Paused because a backward gate ran out of rounds just now (#1456) — the only pause One more accepts.
    * Resume, Skip and One more drop it; a later pause of an extra round never sets it. */
   readonly exhausted?: true;
+  /** Ended by sitting idle while paused or at a checkpoint; `current` is the step it waited at. */
+  readonly expired?: true;
 }
 
 const freeze = (g: PlanGrant): PlanGrant => Object.freeze({ ...g, settled: Object.freeze({ ...g.settled }), approved: Object.freeze([...g.approved]) });
@@ -332,6 +336,7 @@ export function invalidatePlan(g: PlanGrant, why: PlanInvalidation, now: number,
   return freeze({
     ...g, state, generation: g.generation + 1, lastActivity: expired ? g.lastActivity : now,
     ...(reason !== undefined ? { reason } : {}),
+    ...(isPlanWaiting(g) && expired && (why === "expiry" || why === "steering") ? { expired: true as const } : {}),
   });
 }
 

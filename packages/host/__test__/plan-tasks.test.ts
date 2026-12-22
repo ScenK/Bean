@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeRoutineError, type InteractivePlan, type LiveCli, type PlanDecision, type Routine } from "@bean/core";
 import { createPlanTasks, HOME_PLAN_REFUSED, PLAN_UNSAVED, type PlanStateEvent } from "../src/plan-tasks.js";
-import { buildDelta, buildHandoff, HOME_THREAD_ID, PROMPT_BYTES, type CommandStepOutcome, type HandoffItem } from "@bean/core";
+import { buildDelta, buildHandoff, HOME_THREAD_ID, PLAN_IDLE_MS, PROMPT_BYTES, type CommandStepOutcome, type HandoffItem } from "@bean/core";
 import type { LiveOwner } from "../src/live-tasks.js";
 import { buildChatThreadHandlers } from "../src/chat.js";
 import { createChatSessions } from "../src/chat-sessions.js";
@@ -585,6 +585,109 @@ describe("plan executor (#1455)", () => {
     t.plans.release(K);
     expect(t.commands[0]!.signal.aborted).toBe(true);
     expect(await t.plans.control(K, "plan-1", "resume", 9, "")).toEqual({ error: expect.any(String), gone: true });
+  });
+});
+
+describe("idle expiry (#1642)", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+  const steps: InteractivePlan["steps"] = [
+    { kind: "command", id: "build", command: "make" },
+    { kind: "command", id: "ship", command: "make ship", checkpoint: "push" },
+  ];
+  /** A plan waiting at step 2's checkpoint, or paused at step 1. */
+  const waiting = async (at: "checkpoint" | "paused") => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps });
+    await tick();
+    t.commands[0]!.result.resolve({ exitCode: at === "checkpoint" ? 0 : 1, output: "" });
+    await tick();
+    expect(t.last().state).toBe(at);
+    return t;
+  };
+  const ended = {
+    checkpoint: { state: "interrupted", stepIndex: null, expired: { stepIndex: 1 }, reason: "Expired at step 2 — waiting for approval", cause: "system" },
+    paused: { state: "interrupted", stepIndex: null, expired: { stepIndex: 0 }, reason: "Expired at step 1 — paused", cause: "system" },
+  };
+
+  it.each(["checkpoint", "paused"] as const)("a %s plan expires on time, pushed once with its step", async (at) => {
+    const t = await waiting(at);
+    const before = t.pushes.length;
+    await tick(PLAN_IDLE_MS - 1);
+    expect(t.pushes).toHaveLength(before);
+    await tick(1);
+    expect(t.last()).toMatchObject(ended[at]);
+    await tick(PLAN_IDLE_MS);
+    expect(t.pushes).toHaveLength(before + 1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a running step is never expired, however long it takes", async () => {
+    const t = setup();
+    await t.plans.start(K, { projectPath: P, steps });
+    await tick(2 * PLAN_IDLE_MS);
+    expect(t.last().state).toBe("running");
+    t.commands[0]!.result.resolve({ exitCode: 0, output: "" });
+    await tick();
+    expect(t.last().state).toBe("checkpoint");
+  });
+
+  it("approve, resume, a Skip to the end, stop and release clear the timer", async () => {
+    const act = {
+      approve: ["checkpoint", (t) => t.plans.control(K, "plan-1", "approve", t.last().generation, "ship")],
+      resume: ["paused", (t) => t.plans.control(K, "plan-1", "resume", t.last().generation, "")],
+      stop: ["paused", (t) => t.plans.control(K, "plan-1", "stop", t.last().generation, "")],
+      release: ["checkpoint", (t) => t.plans.release(K)],
+    } satisfies Record<string, ["checkpoint" | "paused", (t: ReturnType<typeof setup>) => unknown]>;
+    for (const [name, [at, run]] of Object.entries(act)) {
+      const t = await waiting(at);
+      expect(vi.getTimerCount(), name).toBe(1);
+      await run(t);
+      await tick();
+      expect(vi.getTimerCount(), name).toBe(0);
+      await tick(PLAN_IDLE_MS);
+      expect(t.pushes.some((p) => p.expired), name).toBe(false);
+    }
+    // The end is pushed only after the note finale: the timer is gone before that.
+    const t = setup({ summarize: () => new Promise(() => {}) });
+    await t.plans.start(K, { projectPath: P, steps: [steps[0]!], noteFinale: { title: "n" } });
+    await tick();
+    t.commands[0]!.result.resolve({ exitCode: 1, output: "" });
+    await tick();
+    expect(await t.plans.control(K, "plan-1", "skip", t.last().generation, "")).toEqual({ ok: true });
+    await tick();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a clock that jumped (sleep) expires the plan at the next check, within a minute", async () => {
+    const t = await waiting("checkpoint");
+    await tick(5_000);
+    vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
+    expect(t.last().state).toBe("checkpoint");
+    await tick(60_000);
+    expect(t.last()).toMatchObject(ended.checkpoint);
+  });
+
+  it.each(["checkpoint", "paused"] as const)("a control, steer or drop on an expired %s plan before the timer says the same", async (at) => {
+    const control = (action: string) => (t: ReturnType<typeof setup>) => t.plans.control(K, "plan-1", action, t.last().generation, "ship");
+    const acts: ((t: ReturnType<typeof setup>) => unknown)[] = [
+      ...["approve", "resume", "skip", "pause", "status"].map(control), (t) => t.plans.steer(K), (t) => t.plans.disconnected(K),
+    ];
+    for (const act of acts) {
+      const t = await waiting(at);
+      const before = t.pushes.length;
+      vi.setSystemTime(Date.now() + PLAN_IDLE_MS);
+      await act(t);
+      await tick(60_000);
+      expect(t.last()).toMatchObject(ended[at]);
+      expect(t.pushes).toHaveLength(before + 1);
+    }
+    const t = await waiting(at);
+    vi.setSystemTime(Date.now() + PLAN_IDLE_MS);
+    expect(await control("stop")(t)).toEqual({ ok: true });
+    expect(t.last()).toMatchObject({ state: "stopped", reason: "Stopped by you." });
+    expect(t.last().expired).toBeUndefined();
   });
 });
 

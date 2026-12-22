@@ -20,7 +20,10 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   one entry; a loop or Resume re-asks. Unapproved push instructions stay out of `planOutline`.
   `maxRounds` counts settled outcomes (`settled`), not starts — Resume spends no round. Counters are
   read own-property only (a step id can be `constructor`). Idle 30 min = expired, never revived —
-  steering an expired grant interrupts it. Commands refuse every default-ignorable/format char.
+  steering an expired grant interrupts it. The host pushes the expiry on time (#1642): a waiting plan (`paused` /
+  `checkpoint`, never `running`) re-checks the wall clock at least every minute, so sleep delays it by a minute at
+  most. The push carries `expired: { stepIndex }` and a fixed reason; a control, steer or drop that gets there
+  first says the same (Stop still stops). No desktop notification. Commands refuse every default-ignorable/format char.
 - **Bean's two plan turns** (`converse.ts`): `evaluatePlanStep` (only `plan_next`/`plan_pause`/
   `plan_done`; anything else = `invalid`, host pauses) and `summarizePlanNote` (zero tools, web search
   off; host writes the note). Both read output only as `quoteFence()`d user data after a constant
