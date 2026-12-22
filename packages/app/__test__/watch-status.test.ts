@@ -13,7 +13,7 @@ const st = (over: Partial<RoutineStateView> = {}): RoutineStateView => ({ histor
 
 describe("watch status wording", () => {
   it("idle / first failure / escalated", () => {
-    expect(watchStatusLine(r(), st({ lastPoll: ago(2) }), now).text).toBe("Checks every 5 min · last checked 2m ago · nothing new");
+    expect(watchStatusLine(r(), st({ lastPoll: ago(2) }), now).text).toBe("Checks every 5 min · last checked 2m ago");
     const first = watchStatusLine(r(), st({ lastPoll: ago(2), pollError: "exit 4", pollFailures: 1 }), now);
     expect(first).toMatchObject({ tone: "warn", text: "Last check failed · 2m ago · retrying in 3m", detail: "exit 4" });
     expect(watchStatusLine(r(), st({ lastPoll: ago(18), pollError: "302", pollFailures: 4 }), now))
@@ -50,7 +50,7 @@ describe("watch intervals", () => {
 
   it("daily watches say so in the status line, row caption, and retry hint", () => {
     const daily = r({ watch: { kind: "command", command: "c", everyMinutes: 1440 } });
-    expect(watchStatusLine(daily, st({ lastPoll: ago(2) }), now).text).toBe("Checks every day · last checked 2m ago · nothing new");
+    expect(watchStatusLine(daily, st({ lastPoll: ago(2) }), now).text).toBe("Checks every day · last checked 2m ago");
     expect(watchRowSub(daily, st()).text).toBe("Watch · 1d · ⚡ todo-driven");
     expect(watchStatusLine(daily, st({ lastPoll: ago(60), pollError: "x" }), now).text).toBe("Last check failed · 1h ago · retrying in 23h");
     const hourly = r({ watch: { kind: "command", command: "c", everyMinutes: 120 } });
@@ -71,7 +71,7 @@ describe("watch window wording", () => {
     expect(watchRowSub(w, st()).text).toBe("Watch · 15m · 20:00–06:00 · ⚡ todo-driven");
     expect(watchDashboardText(w, st({ lastPoll: before(180) }), at14)).toBe("next check 20:00 · checked 3h ago");
     expect(watchStatusLine(win({ from: "09:00", to: "17:00" }), st({ lastPoll: before(2) }), at14).text)
-      .toBe("Checks every 15 min, 09:00–17:00 · last checked 2m ago · nothing new");
+      .toBe("Checks every 15 min, 09:00–17:00 · last checked 2m ago");
   });
 
   it("retry waits for the window to open", () => {

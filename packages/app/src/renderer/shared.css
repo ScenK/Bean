@@ -4123,6 +4123,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 }
 .bean-dash-digest-body .bean-md > :first-child { margin-top: 0; }
 .bean-dash-notice { font-size: 12.5px; color: var(--bean-error); }
+.bean-dash-notice--ok { color: var(--bean-orb-check-ink); }
 /* Rail hierarchy: routine header, day subheader, then its runs. Indent is the only thing
    carrying the nesting — the headers reuse the Notes panel's group chrome. */
 .bean-dash-row--nested { margin-left: 14px; }

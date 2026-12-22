@@ -62,7 +62,7 @@ test("a run the core flags gets Retry last step beside Run from the start, busy 
   await act(async () => { finish({ started: true }); await new Promise((r) => setTimeout(r, 0)); });
   expect(buttons(root)).toContain("Retry last step");
   // #1534: the answer is the admission — the run goes on in the core.
-  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Started — running in background");
+  expect(root.querySelector(".bean-dash-notice--ok")?.textContent).toBe("Started — running in background");
 });
 
 test("local: once the polled state says the sprout runs, Retry last step and Run from the start wait for it (#1534)", async () => {
@@ -98,6 +98,39 @@ test("without the core's flag only Run from the start shows; a todo card keeps R
   document.body.innerHTML = "";
   const todo = await mount({ history: [run("[todo: ship it] boom")], retryLast: "rec-1" });
   expect(buttons(todo.root)).toEqual(["Ask Bean", "Retry todo"]);
+});
+
+test("a re-queued todo reads as success and its button settles on Queued; a refusal stays an error with Retry", async () => {
+  const { root } = await mount({ history: [run("[todo: ship it] boom")] });
+  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  bean.routinesAttempts = async () => [0, 1, 2].map((stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: stepIndex < 2, output: "out", todoId: "t1" }));
+  const todosRetry = vi.fn(async (_id: string) => {}).mockRejectedValueOnce(new Error("only failed todos can be retried"));
+  bean.todosRetry = todosRetry;
+  const retryBtn = (): HTMLButtonElement => root.querySelector<HTMLButtonElement>(".bean-dash-card-actions .bean-btn--ghost")!;
+  const click = (): Promise<void> => act(async () => { retryBtn().click(); await new Promise((r) => setTimeout(r, 0)); }) as Promise<void>;
+
+  await click();
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toContain("only failed todos can be retried");
+  expect(root.querySelector(".bean-dash-notice")?.classList.contains("bean-dash-notice--ok")).toBe(false);
+  expect([retryBtn().textContent, retryBtn().disabled]).toEqual(["Retry todo", false]);
+
+  await click();
+  expect(todosRetry).toHaveBeenLastCalledWith("t1");
+  expect(root.querySelector(".bean-dash-notice--ok")?.textContent).toBe("Queued again — it runs on the sprout's next pass.");
+  expect([retryBtn().textContent, retryBtn().disabled]).toEqual(["Queued", true]);
+});
+
+test("re-queueing a todo settles every card of it, not another todo's", async () => {
+  const rec = run("[todo: ship it] boom");
+  rec.steps = ["ship it", "ship it", "other"].map((t) => ({ kind: "chat", ok: false, summary: `[todo: ${t}] boom` }));
+  const { root } = await mount({ history: [rec] });
+  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  bean.routinesAttempts = async () => ["t1", "t1", "t2"].map((todoId, stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: false, output: "out", todoId }));
+  bean.todosRetry = async () => {};
+  const btn = [...root.querySelectorAll("button")].find((b) => b.textContent === "Retry todo")!;
+  await act(async () => { btn.click(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(buttons(root).filter((b) => b !== "Ask Bean")).toEqual(["Queued", "Queued", "Retry todo"]);
+  expect(root.querySelectorAll(".bean-dash-notice--ok")).toHaveLength(2);
 });
 
 test("an older remote core (no ops in its handshake) never shows Retry last step — nor Run from the start (#1532)", async () => {
