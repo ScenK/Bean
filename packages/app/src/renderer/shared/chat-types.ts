@@ -191,7 +191,7 @@ export type ChatItem =
       run?: Omit<PlanStateEvent, "mountId" | "planId" | "command">; error?: string; sprout?: string }
   // `open` = its details start expanded (a failed plan check's output tail).
   | { kind: "status"; id: string; text: string; tone: "info" | "done" | "error"; details?: string[]; open?: true;
-      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true };
+      receipt?: { sessionId: string; agent: LiveCli; label: string }; exiting?: string; retry?: { turn: string; edit?: true; doc?: string };
       /** A live session's end row (#1583): its bound-log key (`live:<session>:end`), so a pulled copy is deduped. */
       turnKey?: string;
       /** A fan-out leg that didn't land (#1512): Retry resends that row to that agent. Session-scoped, never saved. */

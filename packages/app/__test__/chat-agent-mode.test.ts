@@ -2104,7 +2104,26 @@ describe("ChatWindow agent mode", () => {
           expect(docsSent().at(-1)).toEqual(["second", undefined]);
         });
 
-        it("Try again takes the same file dropped again", async () => {
+        it("a file dropped while a mixed send stages its images holds that send (#1513)", async () => {
+          bean.availableClis!.mockResolvedValue(["claude", "codex"]);
+          await mountLocal();
+          let staged!: (p: string) => void;
+          bean.chatStageImage = vi.fn(() => new Promise<string>((r) => { staged = r; }));
+          await drop(png());
+          await vi.waitFor(() => expect(root.querySelector(".bean-chat-pending-image")).not.toBeNull());
+          await send("@bean @claude look");
+          bean.getPathForFile!.mockReturnValueOnce("/Users/me/late.md");
+          await pin("late.md");
+          await act(async () => { staged("/tmp/bean-images-x/staged.png"); });
+          await flush();
+          expect(bean.chat).not.toHaveBeenCalled();
+          expect(bean.liveStart).not.toHaveBeenCalled();
+          expect(root.textContent).toContain("The attached document changed while the images were attached — nothing was sent.");
+          expect(composer().value).toBe("@bean @claude look");
+          expect(chip()?.textContent).toContain("late.md");
+        });
+
+        it("Try again takes the same file dropped again, for a follow-up too", async () => {
           await mountLocal();
           await pin("a.md");
           bean.chat!.mockResolvedValueOnce({ reply: "Failed.", model: "m", error: "boom" });
@@ -2113,6 +2132,11 @@ describe("ChatWindow agent mode", () => {
           await pin("a.md");
           await click("Try again");
           expect(docsSent()).toEqual([["sum", ["a.md"]], ["sum", ["a.md"]]]);
+          bean.chat!.mockResolvedValueOnce({ reply: "Failed.", model: "m", error: "boom" });
+          await send("more");
+          await pin("a.md");
+          await click("Try again");
+          expect(docsSent().slice(2)).toEqual([["more", ["a.md"]], ["more", ["a.md"]]]);
         });
 
         it.each([[true, "n.txt"], [undefined, "too old to read text files"]])("an avatar drop waits out a pending remote handshake (textDocuments: %s)", async (textDocuments, shown) => {

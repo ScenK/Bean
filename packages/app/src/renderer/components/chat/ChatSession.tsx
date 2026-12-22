@@ -237,17 +237,17 @@ export interface LinkedThread { title: string; conversationId: string; delivery:
 const linkedOf = (v: BoundView): LinkedThread => ({ title: v.title, conversationId: v.conversationId, delivery: v.delivery });
 export const sameDelivery = (a: BoundDelivery, b: BoundDelivery): boolean => a.state === b.state && (a.waiting ?? 0) === (b.waiting ?? 0);
 
-export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }): ChatItem {
+export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }, doc?: string): ChatItem {
   const edit = "unreachable" in f || f.actionsRan === true;
   const text = "unreachable" in f ? f.unreachable : f.actionsRan ? `${f.reply} An action already ran, so check before you resend.` : f.reply;
-  return { kind: "status", id, tone: "error", text, retry: edit ? { turn, edit: true } : { turn } };
+  return { kind: "status", id, tone: "error", text, retry: { turn, ...(edit ? { edit: true as const } : {}), ...(doc ? { doc } : {}) } };
 }
 
 /** The error row offering Try again / Edit & resend (#1422), with its failed user turn: only the latest
  * failed Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
  * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
 export function retryRow(items: readonly ChatItem[]):
-  { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
+  { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true; doc?: string } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
   const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
   const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
   if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
@@ -1485,7 +1485,7 @@ export function ChatSession({
         const generated = res.generatedImages?.filter(
           (g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string",
         );
-        if (failed) next.push(failedTurnRow(newId(), turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }));
+        if (failed) next.push(failedTurnRow(newId(), turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }, doc?.filename));
         else if (res.reply.trim() || generated?.length) {
           // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
           next.push({ kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString(), target: `desktop:${turnId}:reply` });
@@ -1546,7 +1546,7 @@ export function ChatSession({
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
       lastTurnOkRef.current = false;
-      setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` })]);
+      setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` }, doc?.filename)]);
       setStatus("error");
     } finally {
       release();
@@ -2081,6 +2081,7 @@ export function ChatSession({
     const text = skill ? composePrompt(skill, rest) : ask;
     const display = skill ? `▶ ${skill.name}${rest ? ` — ${rest}` : ""}` : undefined;
     const held = (hint: string): SendVerdict => ({ kind: "held", reason: "blocked", hint });
+    const pending = unsentPdf(); // as it was on Enter, before anything is awaited
     let own = rest;
     const staged: number[] = [];
     if (images?.length && !skill) {
@@ -2100,8 +2101,7 @@ export function ChatSession({
     }
     // Still this chat's to send: it may have been continued or saved away while the images staged.
     if (readOnly() || evictingRef.current) return held("This chat changed while the images were attached — nothing was sent.");
-    const doc = pdfRef.current;
-    const pending = doc && !doc.sent ? doc : undefined;
+    if (unsentPdf() !== pending) return held("The attached document changed while the images were attached — nothing was sent. Send again to include what's attached now.");
     const withPath = pending?.path ? `${pending.path} ${own}` : own;
     const legAsk = skill ? composePrompt(skill, withPath) : withPath;
     // Measured as each agent will get it, after staging, the quote and the framing.
@@ -2825,9 +2825,9 @@ export function ChatSession({
       setRefill({ text: shared ? beanOnlyDraft(turn.text) : turn.text, images, quote: turn.quote });
       return;
     }
-    // The failed turn's document was unpinned: the same file dropped again goes along.
+    // The document the failed turn read (first attached there or earlier) was unpinned: the same file dropped again goes along.
     const dropped = unsentPdf();
-    const again = dropped && dropped.filename === turn.pdf?.name ? dropped : undefined;
+    const again = dropped && dropped.filename === (row.retry.doc ?? turn.pdf?.name) ? dropped : undefined;
     if (shared) {
       // Its agents have it: the row stays, only Bean's turn runs again on it.
       itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id);
