@@ -126,6 +126,10 @@ export function deliveryLabel(d: BoundDelivery): string {
   return "";
 }
 
+// Built once: every bubble formats its time on every render.
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clock = (at: string): string => CLOCK.format(new Date(at));
+
 export function ChatPanel({
   hidden,
   homePosts = false,
@@ -1092,6 +1096,8 @@ export function ChatPanel({
     if (!t || source === undefined) return null;
     return <TranslationBubble t={t} beanName={beanName} user={user} follow={() => atBottomRef.current} onRetry={() => translations.retry(it.id, source)} />;
   };
+  // Every message bubble's time; a message saved before times were kept shows none.
+  const sentAt = (at: string | undefined) => (at ? <div class="bean-bubble-time">{clock(at)}</div> : null);
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
   const quoteFrom = (q: ChatQuote): string => (q.from === "seed" ? "🌱 About a seed" : q.from === "user" ? "You" : agentLabel(q.from, beanName));
   // Scrolls the quoted message (or the rail's plan card) into view and flashes it; nothing when it has left the chat.
@@ -1267,6 +1273,7 @@ export function ChatPanel({
                     <img src={preview} alt={imageLabel(n)} />
                   </button>
                 ))}
+                {sentAt(it.at)}
               </div>
             );
             // Sent to an agent that hasn't picked it up yet (#746): the outline and caption sit on the
@@ -1301,6 +1308,7 @@ export function ChatPanel({
                 })() : null}
                 {it.footer ? <div class="bean-agent-footer">{it.footer}</div> : null}
                 <ImageRow images={it.images} agentImages={it.agentImages} onPreview={setPreview} />
+                {sentAt(it.at)}
                 {reactions(it)}
               </div>
             ));
@@ -1378,8 +1386,7 @@ export function ChatPanel({
           if (it.kind === "post" && (it.postKind === "pulse" || it.postKind === "reminder")) {
             // Bean's own check-in (#1159) or fired reminder (#1344): a plain Bean bubble — no sprout head,
             // no cards. A check-in's caption opens Seeds; a reminder's body already says when it was due.
-            const time = new Date(it.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-            const caption = `${beanName} noticed · ${time}`;
+            const caption = `${beanName} noticed · ${clock(it.at)}`;
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
@@ -1387,7 +1394,7 @@ export function ChatPanel({
                   <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
                     <span class="bean-sr-only">{beanName}: </span>
                     <Markdown text={it.text} />
-                    {it.postKind === "reminder" ? null : showSeeds
+                    {it.postKind === "reminder" ? sentAt(it.at) : showSeeds
                       ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
                       : <div class="bean-pulse-caption">{caption}</div>}
                     {reactions(it)}
@@ -1406,8 +1413,9 @@ export function ChatPanel({
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
                 <div class="bean-chat-stack">
                   <div class={`bean-bubble bean-bubble--bean bean-post${reactable(p)}`} data-item-id={p.id}>
-                    <div class="bean-post-head">🌱 {p.sprout} · {new Date(p.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</div>
+                    <div class="bean-post-head">🌱 {p.sprout}</div>
                     <Markdown text={p.text} />
+                    {sentAt(p.at)}
                     {reactions(p)}
                   </div>
                   {translation(p)}
@@ -1433,6 +1441,7 @@ export function ChatPanel({
                   <div class={`bean-bubble bean-bubble--user${reactable(it)}`} data-item-id={it.id}>
                     {it.quote ? quotedInBubble(it.quote) : null}
                     {it.name ? <strong>{it.name}: </strong> : <span class="bean-sr-only">You ({via}): </span>}{it.text}
+                    {sentAt(it.at)}
                     {reactions(it)}
                   </div>
                   {translation(it)}
@@ -1449,6 +1458,7 @@ export function ChatPanel({
                     <span class="bean-sr-only">{agentLabel(agent, beanName)}: </span>
                     <div class="bean-post-head">{via}</div>
                     <Markdown text={it.text} />
+                    {sentAt(it.at)}
                     {reactions(it)}
                   </div>
                   {translation(it)}

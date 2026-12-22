@@ -995,6 +995,9 @@ button, input, textarea, select, a {
 .bean-dm > .bean-bubble { max-width: 100%; }
 .bean-dm-via { font-size: 11px; line-height: 12px; color: var(--bean-text-dim); padding-right: 4px; }
 .bean-post-head { margin-bottom: 4px; font-size: 11.5px; font-weight: 600; color: var(--bean-text-dim); }
+.bean-bubble-time { margin-top: 6px; font-size: 11.5px; color: var(--bean-text-dim); }
+/* Dim ink fails on the user bubble's accent tint (3.2:1 in graphite). */
+.bean-bubble--user > .bean-bubble-time { color: var(--bean-text); }
 /* Bean's own check-in (#1159): a plain Bean bubble with a quiet caption that opens Seeds. */
 .bean-pulse-caption {
   display: block; margin-top: 6px; padding: 0; border: 0; background: none;

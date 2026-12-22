@@ -1208,7 +1208,7 @@ describe("ChatWindow agent mode", () => {
 
   // #1435 (replaces #493's keep-the-draft rule): a message typed while Bean answers queues like one to a busy agent.
   const composer = (): HTMLTextAreaElement => root.querySelector("textarea.bean-input--composer") as HTMLTextAreaElement;
-  const waiting = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent ?? "");
+  const waiting = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent?.replace(b.querySelector(".bean-bubble-time")?.textContent ?? "", "") ?? "");
   const hold = (): ((v: unknown) => void) => {
     let answer!: (v: unknown) => void;
     bean.chat!.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
@@ -2399,7 +2399,7 @@ describe("ChatWindow agent mode", () => {
   it("#746: a live row is \"Not read yet\" until picked up; pickup mid-turn splits the bubble; refusal and end clear rows", async () => {
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
-    const pending = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent ?? "");
+    const pending = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent?.replace(b.querySelector(".bean-bubble-time")?.textContent ?? "", "") ?? "");
     await send("@claude fix X");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     // Addressed rows carry a `→ Agent` badge (#1453).
@@ -2487,7 +2487,7 @@ describe("ChatWindow agent mode", () => {
     bean.availableClis!.mockResolvedValue(["claude", "codex"]);
     await act(async () => { render(h(ChatWindow, {}), root); });
     await flush();
-    const pending = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent ?? "");
+    const pending = (): string[] => [...root.querySelectorAll(".bean-pending .bean-bubble--user")].map((b) => b.textContent?.replace(b.querySelector(".bean-bubble-time")?.textContent ?? "", "") ?? "");
     await send("@claude first");
     await live({ type: "started", projectPath: "/scratch", handedOver: 0 });
     await send("queued in claude");

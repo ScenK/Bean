@@ -485,9 +485,9 @@ describe("a bound desk chat (#1576)", () => {
     expect(turns(CONV)).toHaveLength(3);
     // The pull carries each one under its key and CLI (the desk drops the one it holds); the end is a status row.
     expect(threads.boundSince("a", 0, binding.generation).rows).toEqual([
-      { seq: 1, via: "discord", row: { role: "agent", text: "seen at the desk", agent: "codex" }, turnKey: "live:s9:1" },
-      { seq: 2, via: "discord", row: { role: "agent", text: "done while closed", agent: "codex" }, turnKey: "live:s9:2" },
-      { seq: 3, via: "discord", row: { role: "status", text: "Codex session ended" }, turnKey: "live:s9:end" },
+      { seq: 1, via: "discord", at: expect.any(String), row: { role: "agent", text: "seen at the desk", agent: "codex" }, turnKey: "live:s9:1" },
+      { seq: 2, via: "discord", at: expect.any(String), row: { role: "agent", text: "done while closed", agent: "codex" }, turnKey: "live:s9:2" },
+      { seq: 3, via: "discord", at: expect.any(String), row: { role: "status", text: "Codex session ended" }, turnKey: "live:s9:end" },
     ]);
     owner.current = { ownerId: "u2", ownerName: "Other" }; // another owner's thread now: nothing more is written
     threads.appendLive(DESK, binding.generation, "live:s9:4", "[Codex] after");
