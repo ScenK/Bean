@@ -22,6 +22,8 @@ export interface MemoryToolDeps {
   dedupeSubjectIds?: readonly string[];
   /** Owner path (desktop, owner DM): keep the model's category. Otherwise it's dropped. */
   categorize?: boolean;
+  /** The speaker is the owner: a forget says the chat it came from may still be saved (search_chats finds it). */
+  isOwner?: boolean;
   /** Model for the intent check — one call per turn, made on the first tool call. */
   classifier: ConverseDeps;
 }
@@ -153,9 +155,10 @@ export function makeMemoryTools(deps: MemoryToolDeps): { tools: ActionTool[]; re
       const names = gone.map((m) => `"${m.text}"`).join("; ");
       // The surface's forget may refuse rows the speaker doesn't own (household or another member's).
       if (gone.length === 0) return "Nothing was removed: already gone, or not yours to forget (only the owner removes shared facts or another member's).";
+      const saved = deps.isOwner ? " Briefly tell the user the original chat may still be saved." : "";
       return gone.length < ids.length
-        ? `Forgot: ${names}. The other ${ids.length - gone.length} weren't removed: already gone, or not yours to forget (only the owner removes shared facts or another member's).`
-        : `Forgot: ${names}.`;
+        ? `Forgot: ${names}. The other ${ids.length - gone.length} weren't removed: already gone, or not yours to forget (only the owner removes shared facts or another member's).${saved}`
+        : `Forgot: ${names}.${saved}`;
     },
   };
 

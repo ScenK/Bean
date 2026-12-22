@@ -51,6 +51,7 @@ export * from "./plan-to-routine.js";
 export * from "./delegate-runs.js";
 export * from "./run-audit.js";
 export * from "./desktop-chats.js";
+export * from "./chat-search.js";
 export * from "./conversation-bindings.js";
 export * from "./destinations.js";
 export * from "./step-attempts.js";

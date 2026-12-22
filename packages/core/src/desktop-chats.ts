@@ -134,6 +134,16 @@ export function searchExcerpt(text: string, q: string): string {
   return `${start > 0 ? "…" : ""}${flat.slice(start, end).trim()}${end < flat.length ? "…" : ""}`;
 }
 
+// The one filter for what a search may read (sidebar and search_chats): the items a chat draws as message
+// text, and that text. Both read `items_json` of the enclosing `desktop_chats` row, item alias `j`.
+const SHOWN_TEXT = `CASE WHEN json_extract(j.value, '$.kind') IN ('user', 'reply')
+  THEN coalesce(json_extract(j.value, '$.display'), json_extract(j.value, '$.text'))
+  ELSE json_extract(j.value, '$.text') END`;
+const SHOWN_ITEMS = `json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
+  WHERE json_extract(j.value, '$.kind') IN ('user', 'reply', 'post', 'dm')
+    AND NOT (json_extract(j.value, '$.kind') = 'user' AND (coalesce(json_extract(j.value, '$.display'), '') GLOB '📦 Delegate *'
+      OR coalesce(json_extract(j.value, '$.display'), '') GLOB '🌱 Sprout "*'))`;
+
 /** Saved threads (Home included) whose shown text contains `query` as a literal, case-insensitive
  * substring, newest thread first, each with an excerpt of its newest matching message. A scan, no
  * index: only what the chat renders as message text is searched — a user turn's or reply's
@@ -147,19 +157,49 @@ export function searchDesktopChats(file: string, query: string): DesktopChatHit[
   const rows = openDb(file)
     .prepare(
       `SELECT id, hit FROM (SELECT id, updated_at,
-         (SELECT s FROM (SELECT j.key AS k, CASE WHEN json_extract(j.value, '$.kind') IN ('user', 'reply')
-              THEN coalesce(json_extract(j.value, '$.display'), json_extract(j.value, '$.text'))
-              ELSE json_extract(j.value, '$.text') END AS s
-            FROM json_each(CASE WHEN json_valid(items_json) THEN items_json ELSE '[]' END) j
-            WHERE json_extract(j.value, '$.kind') IN ('user', 'reply', 'post', 'dm')
-              AND NOT (json_extract(j.value, '$.kind') = 'user' AND (coalesce(json_extract(j.value, '$.display'), '') GLOB '📦 Delegate *'
-                OR coalesce(json_extract(j.value, '$.display'), '') GLOB '🌱 Sprout "*')))
+         (SELECT s FROM (SELECT j.key AS k, ${SHOWN_TEXT} AS s FROM ${SHOWN_ITEMS})
           WHERE typeof(s) = 'text' AND instr(lower(s), lower(?)) > 0 ORDER BY k DESC LIMIT 1) AS hit
        FROM desktop_chats)
        WHERE hit IS NOT NULL ORDER BY updated_at DESC, id`,
     )
     .all(q);
   return rows.map((r) => ({ id: r.id as string, excerpt: searchExcerpt(r.hit as string, q) }));
+}
+
+/** One message a chat shows, as search_chats reads it. */
+export interface ShownMessage {
+  kind: "user" | "reply" | "post" | "dm";
+  /** A DM line's side. */
+  role: string | null;
+  /** Who wrote a DM line, in a chat linked to a shared thread — not always the owner. */
+  name: string | null;
+  /** The live agent that wrote it; null = Bean or the user. */
+  agent: string | null;
+  at: string | null;
+  text: string;
+}
+
+/** The saved threads search_chats may read, newest first: the retention cutoff applies here too, since
+ * expired rows are only deleted when the list loads. Starred threads and Home are exempt. */
+export function searchableDesktopChats(file: string, exclude?: string, now: Date = new Date()): DesktopChatSummary[] {
+  return openDb(file)
+    .prepare(
+      `SELECT id, title, updated_at AS updatedAt FROM desktop_chats
+       WHERE (updated_at >= ? OR starred = 1 OR id = ?) AND id <> ? ORDER BY updated_at DESC, id`,
+    )
+    .all(retentionCutoff(now), HOME_THREAD_ID, exclude ?? "") as unknown as DesktopChatSummary[];
+}
+
+/** A thread's shown messages in order (searchDesktopChats' filter); a non-JSON row has none. */
+export function shownMessages(file: string, id: string): ShownMessage[] {
+  return openDb(file)
+    .prepare(
+      `SELECT kind, role, name, agent, at, text FROM (SELECT j.key AS k, json_extract(j.value, '$.kind') AS kind,
+         json_extract(j.value, '$.role') AS role, json_extract(j.value, '$.name') AS name, json_extract(j.value, '$.agent') AS agent, json_extract(j.value, '$.at') AS at,
+         ${SHOWN_TEXT} AS text FROM desktop_chats, ${SHOWN_ITEMS} AND desktop_chats.id = ?)
+       WHERE typeof(text) = 'text' AND trim(text) <> '' ORDER BY k`,
+    )
+    .all(id) as unknown as ShownMessage[];
 }
 
 /** Sets a thread's star; returns its `updated_at`, or undefined for a missing or non-UUID id (never
