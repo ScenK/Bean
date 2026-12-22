@@ -9,15 +9,15 @@ let list: ReminderView[] = [];
 const subs = new Set<(v: ReminderView[]) => void>();
 let seq = 0;
 
-/** Re-reads the list; only the latest read counts. */
-export function refreshReminders(): void {
+/** Re-reads the list; only the latest read counts. Settles when this read has. */
+export function refreshReminders(): Promise<void> {
   const mine = ++seq;
   const set = (v: ReminderView[]): void => {
     if (mine !== seq) return;
     list = v;
     for (const s of subs) s(v);
   };
-  Promise.resolve().then(() => window.bean.listReminders()).then((v) => set(Array.isArray(v) ? v : []), () => set([]));
+  return Promise.resolve().then(() => window.bean.listReminders()).then((v) => set(Array.isArray(v) ? v : []), () => set([]));
 }
 
 /** The shared list; refreshes on mount and on every window focus. */

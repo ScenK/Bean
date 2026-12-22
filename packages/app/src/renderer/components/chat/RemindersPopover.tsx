@@ -1,16 +1,34 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ReminderView } from "@bean/core";
+import type { ReminderShiftResult, ReminderView } from "@bean/core";
+import { useCapabilities } from "../../shared/capabilities.js";
 import { dueLabel, refreshReminders } from "./reminders.js";
 
-/** Home's Reminders popover (#1364): each pending reminder with one button — Cancel, or Stop repeating
- * for a series (the Discord/Teams receipt wording), no confirm. Closes on Esc or an outside click. */
+const GONE = "That reminder already fired or was cancelled.";
+const FAILED = "Couldn't change that reminder.";
+/** Why a skip or resume changed nothing; `unchanged` isn't an error — the row just refreshes. */
+const REFUSED: Partial<Record<ReminderShiftResult["outcome"], string>> = {
+  ends: "There's no later time before its end date. Use Stop repeating to end it.",
+  due: "That reminder is about to go off.",
+  moved: "That reminder's next time changed. Check the new time and try again.",
+  missing: GONE,
+  "one-off": FAILED,
+};
+
+/** Home's Reminders popover (#1364): each pending reminder with Cancel, or Stop repeating for a series
+ * (the Discord/Teams receipt wording), no confirm. A series also gets Skip next, Undo or Resume now
+ * (#1631), when the core can. Closes on Esc or an outside click. */
 export function RemindersPopover({ items, onClose }: { items: ReminderView[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState("");
+  /** Rows with a call running. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  /** Series skipped from this popover → the next time the skip returned; reopened, they read as paused. */
+  const [skipped, setSkipped] = useState<ReadonlyMap<string, string>>(new Map());
+  const canShift = useCapabilities().support("shiftReminder") === "yes";
 
   useEffect(() => {
-    refreshReminders();
+    void refreshReminders();
     const key = (e: KeyboardEvent): void => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
     const down = (e: MouseEvent): void => {
       const t = e.target as Element | null;
@@ -24,16 +42,42 @@ export function RemindersPopover({ items, onClose }: { items: ReminderView[]; on
     };
   }, []);
 
-  const cancel = async (r: ReminderView): Promise<void> => {
+  /** One call at a time per row, held until the list is re-read so the next click sends the new time. */
+  const run = async (r: ReminderView, call: () => Promise<void>, failed: string): Promise<void> => {
     setError("");
+    setBusy((b) => new Set([...b, r.id]));
     try {
-      if (await window.bean.cancelReminder(r.id)) setGone((g) => new Set([...g, r.id]));
-      else setError("That reminder already fired or was cancelled.");
+      await call();
     } catch {
-      setError("Couldn't cancel that reminder.");
+      setError(failed);
     }
-    refreshReminders();
+    await refreshReminders();
+    setBusy((b) => new Set([...b].filter((id) => id !== r.id)));
   };
+  const cancel = (r: ReminderView): Promise<void> => run(r, async () => {
+    if (await window.bean.cancelReminder(r.id)) setGone((g) => new Set([...g, r.id]));
+    else setError(GONE);
+  }, "Couldn't cancel that reminder.");
+  const shift = (r: ReminderView, action: "skip" | "resume"): Promise<void> => run(r, async () => {
+    const res = await window.bean.shiftReminder(r.id, action, r.at);
+    setSkipped((m) => {
+      const next = new Map(m);
+      if (res.outcome === "skipped") next.set(r.id, res.at);
+      else next.delete(r.id);
+      return next;
+    });
+    setError(REFUSED[res.outcome] ?? "");
+  }, FAILED);
+  const justSkipped = (r: ReminderView): boolean => skipped.get(r.id) === r.at;
+  const shiftButton = (r: ReminderView, action: "skip" | "resume", label: string) => (
+    <button
+      type="button" class="bean-seed-link bean-reminder-shift" disabled={busy.has(r.id)}
+      // A double-click's second click can land on what replaced this button: Undo, or another row's Skip next (the list re-sorts).
+      onClick={(e) => { if (e.detail < 2) void shift(r, action); }}
+    >
+      {label}
+    </button>
+  );
 
   return (
     <div class="bean-reminders-pop" ref={ref} role="dialog" aria-label="Reminders">
@@ -41,9 +85,13 @@ export function RemindersPopover({ items, onClose }: { items: ReminderView[]; on
       {items.filter((r) => !gone.has(r.id)).map((r) => (
         <div key={r.id} class="bean-seed bean-reminder">
           <span class="bean-seed-text">{r.text}</span>
-          <span class="bean-seed-note bean-reminder-when">{r.schedule ? `Next ${dueLabel(r.at)} · ${r.schedule}` : dueLabel(r.at)}</span>
+          <span class="bean-seed-note bean-reminder-when">{r.schedule ? `${r.paused && !justSkipped(r) ? "Paused · " : ""}Next ${dueLabel(r.at)} · ${r.schedule}` : dueLabel(r.at)}</span>
           <span class="bean-seed-actions">
-            <button type="button" class="bean-seed-link bean-reminder-cancel" onClick={() => void cancel(r)}>
+            {!r.schedule || !canShift ? null
+              : justSkipped(r) ? <span class="bean-reminder-skipped">Skipped · {shiftButton(r, "resume", "Undo")}</span>
+                : r.paused ? shiftButton(r, "resume", "Resume now")
+                  : shiftButton(r, "skip", "Skip next")}
+            <button type="button" class="bean-seed-link bean-reminder-cancel" disabled={busy.has(r.id)} onClick={() => void cancel(r)}>
               {r.schedule ? "Stop repeating" : "Cancel"}
             </button>
           </span>

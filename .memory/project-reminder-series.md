@@ -32,3 +32,6 @@ Cancel. After sleep there's one catch-up ping (latest missed occurrence), never 
   `reminders` handlers, the `listReminders` / `cancelReminder` channels and `REMOTE_OPS`. Owner's
   untargeted reminders only — the check sits inside the `updateReminders` lock, and a member's id
   reads as missing. Independent of the proactivity dial and the Brain; chip hidden at 0, no push.
+- The popover's **Skip next / Undo / Resume now** (#1631): the `shiftReminder` channel and remote op, sending
+  the `at` the row showed. "Skipped · Undo" is popover state only; reopened, a skip reads as Paused. Those buttons
+  ignore a double-click's second click (`e.detail`): it can land on Undo, or on another row's Skip next once the list re-sorts.

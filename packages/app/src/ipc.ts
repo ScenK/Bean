@@ -572,6 +572,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.editSeed, (_e, id: unknown, text: unknown, version: unknown) => seeds.edit(id, text, version));
   ipcMain.handle(IPC.listReminders, () => host.reminders.list());
   ipcMain.handle(IPC.cancelReminder, (_e, id: unknown) => host.reminders.cancel(id));
+  ipcMain.handle(IPC.shiftReminder, (_e, id: unknown, action: unknown, at: unknown) => host.reminders.shift(id, action, at));
 
 }
 

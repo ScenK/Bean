@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describeRepeat, updateReminders } from "@bean/core";
+import { describeRepeat, nextOccurrence, updateReminders } from "@bean/core";
 import { buildReminderHandlers } from "../src/handlers.js";
 
 // Home's Reminders chip (#1364): only the owner's pending untargeted reminders are listed or cancelled.
@@ -41,4 +41,28 @@ test("cancel: removes a one-off, stops a whole series, never touches a member's"
   expect(await h.list()).toEqual([]);
   expect(JSON.parse(await readFile(file, "utf8")).map((r: { id: string }) => r.id)).toEqual(["fired", "member"]);
   expect(() => h.cancel(42)).toThrow(/malformed/);
+});
+
+test("shift (#1631): skips and resumes the owner's series; a stale `at` or a member's id changes nothing", async () => {
+  const h = buildReminderHandlers({ remindersFile: file });
+  const daily = { time: "08:30", days: "daily" as const };
+  const first = nextOccurrence(daily, new Date(Date.now() + 86_400_000))!; // paused by a day or so already
+  const at = first.toISOString();
+  await updateReminders(file, (all) => {
+    all.push({ id: "daily", text: "stretch", at, repeat: daily });
+    all.push({ id: "theirs", text: "x", at, repeat: daily, target: { transport: "discord", userId: "u2" } });
+  });
+  const before = await readFile(file, "utf8");
+  for (const args of [[42, "skip", at], ["", "skip", at], ["daily", "pause", at], ["daily", undefined, at], ["daily", "skip", "soon"], ["daily", "skip", undefined]]) {
+    expect(() => h.shift(args[0], args[1], args[2]), JSON.stringify(args)).toThrow(/malformed/);
+  }
+  expect(await h.shift("daily", "skip", "2026-12-14T13:30:00Z")).toEqual({ outcome: "moved", text: "stretch", at });
+  expect(await h.shift("theirs", "skip", at)).toEqual({ outcome: "missing" });
+  expect(await readFile(file, "utf8")).toBe(before);
+
+  const next = nextOccurrence(daily, first)!.toISOString();
+  expect(await h.shift("daily", "skip", at)).toEqual({ outcome: "skipped", text: "stretch", at: next, skipped: at });
+  expect((await h.list()).find((r) => r.id === "daily")).toMatchObject({ at: next, paused: true });
+  expect(await h.shift("daily", "resume", next)).toMatchObject({ outcome: "resumed" });
+  expect((await h.list()).find((r) => r.id === "daily")).not.toHaveProperty("paused");
 });

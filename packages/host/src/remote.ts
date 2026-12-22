@@ -473,6 +473,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Home's Reminders chip (#1364): only the owner's untargeted reminders, same as the local IPC.
   listReminders: op((h) => h.reminders.list()),
   cancelReminder: op((h, _c, id) => h.reminders.cancel(id), str),
+  shiftReminder: op((h, _c, id, action, at) => h.reminders.shift(id, action, at), str, oneOf("skip", "resume"), str),
   // The core's self-update from a shell's About (#838).
   coreUpdateStatus: { args: [], run: (d) => updates(d).updateStatus() },
   coreUpdateApply: { args: [bool], run: async (d, _c, force: boolean) => forShell(await updates(d).update(force, CONTRACT_VERSION)) },

@@ -4811,4 +4811,6 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 }
 /* Reminders (#1364): styled as the Seeds chip and popover, with a filled dot — the chip only shows while something is pending. */
 .bean-reminders-chip::before { background: var(--seed-c); }
-.bean-reminder-cancel { white-space: nowrap; }
+.bean-reminder-cancel, .bean-reminder-shift, .bean-reminder-skipped { white-space: nowrap; }
+.bean-reminder .bean-seed-actions { gap: 12px; }
+.bean-reminder .bean-seed-link:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
