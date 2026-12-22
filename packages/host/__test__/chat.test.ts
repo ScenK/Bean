@@ -789,16 +789,35 @@ test("plant_seed (#1172) rides only typed turns of the chat the host offers it t
     projectPersonaFile: "/b/project-persona.json",
     loadMemories: async () => [],
     dbFile: "/b/memory.json",
-    seedTools: (mountId) => (mountId === "home" ? ["plant_seed", "resolve_seed"].map((name) => ({ spec: { name, description: "d", parameters: {} }, run: async () => "ok" })) : []),
+    seedTools: (mountId) => (mountId === "home" ? ["plant_seed", "resolve_seed", "mute_event"].map((name) => ({ spec: { name, description: "d", parameters: {} }, run: async () => "ok" })) : []),
   });
   await handler({ history: [], message: "keep an eye on the refund", source: "typed", incognito: true }, 1, "home");
-  expect(toolNames).toEqual(expect.arrayContaining(["plant_seed", "resolve_seed"]));
+  expect(toolNames).toEqual(expect.arrayContaining(["plant_seed", "resolve_seed", "mute_event"]));
   await handler({ history: [], message: "keep an eye on the refund", source: "typed", incognito: true }, 1, "task");
   expect(toolNames).not.toContain("plant_seed");
   expect(toolNames).not.toContain("resolve_seed");
+  expect(toolNames).not.toContain("mute_event");
   await handler({ history: [], message: "[delegate result] watch X", source: "loopback" }, 1, "home");
   expect(toolNames).not.toContain("plant_seed");
   expect(toolNames).not.toContain("resolve_seed");
+  expect(toolNames).not.toContain("mute_event");
+});
+
+test("the tracked schedule (#1420) rides Home turns, never a task chat", async () => {
+  const seen: boolean[] = [];
+  const handler = buildChatHandler({
+    loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }) as Persona,
+    converse: async ({ messages }) => {
+      seen.push(messages.some((m) => m.role === "user" && String(m.content).startsWith("Schedule —")));
+      return { content: "ok", toolCalls: [] };
+    },
+    getModel: () => "m", projectSkillsDir: "/b/ps", skillsDir: "/b/s", projectsFile: "/b/p.json",
+    personaFile: "/b/persona.json", projectPersonaFile: "/b/pp.json", loadMemories: async () => [], dbFile: "/b/memory.json",
+    schedule: async (mountId) => (mountId === "home" ? [] : undefined),
+  });
+  await handler({ history: [], message: "am I free at 3?", source: "typed", incognito: true }, 1, "home");
+  await handler({ history: [], message: "am I free at 3?", source: "typed", incognito: true }, 1, "task");
+  expect(seen).toEqual([true, false]);
 });
 
 test("a turn's set reminder and planted Seed come back as Bean lines for its memory episode; a refused call adds none (#1214)", async () => {
@@ -817,6 +836,8 @@ test("a turn's set reminder and planted Seed come back as Bean lines for its mem
         { id: "4", name: "plant_seed", args: { topicKey: "full", text: "one too many" } },
         { id: "5", name: "resolve_seed", args: { topicKey: "parcel" } },
         { id: "6", name: "resolve_seed", args: { topicKey: "gone", status: "dismissed" } },
+        { id: "7", name: "mute_event", args: { id: "cal:a", muted: true } },
+        { id: "8", name: "mute_event", args: { id: "cal:gone", muted: true } },
       ] };
     },
     getModel: () => "m",
@@ -837,11 +858,14 @@ test("a turn's set reminder and planted Seed come back as Bean lines for its mem
     }, {
       spec: { name: "resolve_seed", description: "", parameters: { type: "object", properties: {} } },
       run: async (args) => ((args as { topicKey: string }).topicKey === "gone" ? 'no active seed "gone" — it may already be crossed off; nothing changed' : "seed done: [parcel] Watching the parcel"),
+    }, {
+      spec: { name: "mute_event", description: "", parameters: { type: "object", properties: {} } },
+      run: async (args) => ((args as { id: string }).id === "cal:gone" ? 'no tracked event with id "cal:gone" — nothing changed' : "heads-up muted: Standup (Mon Dec 21 15:00)\nIt already started, so no heads-up is coming either way."),
     }],
   });
   const tracked: string[] = [];
   await handler({ history: [], message: "remind me", source: "typed" }, undefined, "m1", undefined, undefined, undefined, tracked);
-  expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]", "[seed done: parcel]"]);
+  expect(tracked).toEqual(["[reminder set for 2026-12-01T09:00:00-08:00: call mom]", "[seed planted: watch the refund]", "[seed done: parcel]", "[heads-up muted: Standup (Mon Dec 21 15:00)]"]);
 });
 
 test("desktop recall is the owner's scope: a member's private row never reaches the prompt; remember saves owner-private (#1215)", async () => {

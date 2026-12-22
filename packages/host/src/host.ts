@@ -17,7 +17,7 @@ import {
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
-  activeSeeds, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, type Proactivity,
+  activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli,
@@ -623,10 +623,13 @@ export async function createHost(deps: HostDeps) {
     mirror: homeMirror,
     // Seeds (#1157) ride Home's turns only — the main conversation, never a task chat.
     seeds: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? activeSeeds(db, await proactivity()) : []),
+    schedule: async (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID && (await proactivity()) !== "off"
+      ? loadPulseSchedule(db).events : undefined),
     seedTools: (mountId) => (mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID ? [
       plantSeedTool(async (seed) => ((await proactivity()) === "off" ? "off" : plantMindItem(db, seed))),
       resolveSeedTool(async (key, status) => ((await proactivity()) === "off" ? "off" : resolveMindItemByTopic(db, key, status)),
         () => loadRoutines(routinesPath)),
+      muteEventTool(async (id, muted) => ((await proactivity()) === "off" ? "off" : setEventMuted(db, id, muted))),
     ] : []),
     loadMemories, appendMemories, deleteMemories,
     ownerSubjectIds: () => ownerSubjectIds(db, dir),

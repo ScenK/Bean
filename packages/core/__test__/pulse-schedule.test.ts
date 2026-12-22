@@ -6,8 +6,8 @@ import { closeDb } from "../src/db.js";
 import { MIND_ACTIVE_CAP, applyPulsePlan, listMindItems } from "../src/mind-store.js";
 import { loadPulseState, runProactivePulse, updatePulseState, type PulseDeps } from "../src/pulse.js";
 import {
-  claimDueScheduleNudge, loadPulseSchedule, markImminentBlocksCovered, markMorningBriefPosted,
-  parseScheduleEvents, reconcilePulseSchedule, type ScheduleInput,
+  SCHEDULE_CHAT_MAX, claimDueScheduleNudge, loadPulseSchedule, markImminentBlocksCovered, markMorningBriefPosted, muteEventTool,
+  parseScheduleEvents, reconcilePulseSchedule, scheduleData, scheduleDigest, setEventMuted, type ScheduleInput,
 } from "../src/pulse-schedule.js";
 import type { ConvoMsg } from "../src/converse.js";
 import type { Routine, RoutineState } from "../src/routine-store.js";
@@ -163,6 +163,100 @@ describe("covered blocks and the morning brief", () => {
   it("markMorningBriefPosted records the local day", () => {
     markMorningBriefPosted(file, at(27, 8));
     expect(loadPulseSchedule(file).briefedDay).toBe("2026-11-27");
+  });
+});
+
+describe("muting an event (#1420)", () => {
+  const LATER = "2026-11-27T14:00:00.000Z";
+
+  it("survives a newer run with the same start; a moved start clears it and nudges again", () => {
+    reconcilePulseSchedule(file, [ev("a", at(27, 15), at(27, 16))], at(27, 9));
+    expect(setEventMuted(file, "cal:a", true)?.title).toBe("a");
+    reconcilePulseSchedule(file, [ev("a", at(27, 15), at(27, 16), { startedAt: LATER })], at(27, 10));
+    expect(claimAt(at(27, 14, 55))).toBeUndefined();
+    reconcilePulseSchedule(file, [ev("a", at(27, 17), at(27, 18), { startedAt: LATER })], at(27, 11));
+    expect(loadPulseSchedule(file).events[0]!.mutedForStartAt).toBeUndefined();
+    expect(claimAt(at(27, 16, 50))?.eventIds).toEqual(["cal:a"]);
+  });
+
+  it("a muted event next to a live one is neither listed, nor sets the nudge time, nor marked nudged", () => {
+    reconcilePulseSchedule(file, [ev("off", at(27, 15), at(27, 15, 30)), ev("live", at(27, 15, 30), at(27, 16))], at(27, 9));
+    setEventMuted(file, "cal:off", true);
+    expect(claimAt(at(27, 14, 55))).toBeUndefined();
+    const nudge = claimAt(at(27, 15, 20));
+    expect(nudge?.eventIds).toEqual(["cal:live"]);
+    expect(nudge?.body).not.toContain("off");
+    expect(loadPulseSchedule(file).events.find((e) => e.id === "cal:off")!.nudgedForStartAt).toBeUndefined();
+  });
+
+  it("markImminentBlocksCovered skips it; unmuting brings the heads-up back; an unknown id changes nothing", () => {
+    reconcilePulseSchedule(file, [ev("a", at(27, 10, 12), at(27, 11))], at(27, 9));
+    setEventMuted(file, "cal:a", true);
+    expect(markImminentBlocksCovered(file, at(27, 10))).toEqual([]);
+    const before = loadPulseSchedule(file);
+    expect(setEventMuted(file, "cal:nope", false)).toBeUndefined();
+    expect(loadPulseSchedule(file)).toEqual(before);
+    setEventMuted(file, "cal:a", false);
+    expect(claimAt(at(27, 10, 3))?.eventIds).toEqual(["cal:a"]);
+  });
+
+  it("Pulse's digest still lists it with its key, marked muted", () => {
+    reconcilePulseSchedule(file, [ev("a", at(27, 15), at(27, 16))], at(27, 9));
+    setEventMuted(file, "cal:a", true);
+    const digest = scheduleDigest(loadPulseSchedule(file), at(27, 10));
+    expect(digest).toMatch(/^\[muted by the owner\] .*key=cal:a/);
+    expect(digest).not.toContain("[block");
+  });
+
+  it("the tool names the event and its time, and refuses bad args, an unknown id and the dial off", async () => {
+    const start = new Date(Date.now() + 3 * 3_600_000);
+    reconcilePulseSchedule(file, [ev("a", start, new Date(start.getTime() + 60_000))]);
+    const tool = muteEventTool(async (id, muted) => setEventMuted(file, id, muted));
+    const when = `${start.toDateString().slice(0, 10)} ${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`;
+    expect(await tool.run({ id: "cal:a", muted: true })).toBe(`heads-up muted: a (${when})`);
+    expect(await tool.run({ id: "cal:a", muted: false })).toBe(`heads-up back on: a (${when})`);
+    expect(await tool.run({ id: "cal:zzz", muted: true })).toMatch(/nothing changed/);
+    expect(await tool.run({ id: "cal:a" })).toMatch(/^error/);
+    expect(await muteEventTool(async () => "off").run({ id: "cal:a", muted: true })).toMatch(/^not changed/);
+  });
+});
+
+describe("scheduleData — what chat sees (#1420)", () => {
+  const RECENT = at(27, 6, 30).toISOString();
+  const data = (inputs: ScheduleInput[], now: Date): string => {
+    reconcilePulseSchedule(file, inputs, now);
+    return scheduleData(loadPulseSchedule(file).events, now);
+  };
+
+  it("lists in-progress and muted events with the sync time and id, leaving out ended ones", () => {
+    reconcilePulseSchedule(file, [ev("m", at(27, 15), at(27, 16), { startedAt: RECENT })], at(27, 9));
+    setEventMuted(file, "cal:m", true);
+    const out = data([ev("now", at(27, 9, 30), at(27, 10, 30), { startedAt: RECENT }), ev("done", at(27, 9), at(27, 9, 45), { startedAt: RECENT })], at(27, 10));
+    expect(out).toContain('- Fri Nov 27 09:30–10:30 now (accepted; in progress; synced Fri Nov 27 06:30; id="cal:now")');
+    expect(out).toContain('m (accepted; heads-up muted; synced Fri Nov 27 06:30; id="cal:m")');
+    expect(out).not.toContain("cal:done");
+  });
+
+  it("keeps tentative events during quiet hours, across midnight", () => {
+    expect(data([ev("t", at(27, 23, 30), at(28, 0, 30), { startedAt: RECENT, participation: "tentative" })], at(27, 23)))
+      .toContain("- Fri Nov 27 23:30–Sat Nov 28 00:30 t (tentative;");
+  });
+
+  it("drops events from runs older than 24h, and then says the schedule is unknown", () => {
+    const stale = ev("a", at(27, 15), at(27, 16), { startedAt: at(26, 9, 59).toISOString() });
+    const out = data([stale], at(27, 10));
+    expect(out).not.toContain("cal:a");
+    expect(out).toContain("unknown, not empty");
+    expect(data([{ ...stale, startedAt: at(26, 10).toISOString() } as ScheduleInput], at(27, 10))).toContain("cal:a");
+  });
+
+  it("caps at the soonest 12 in the next 24h", () => {
+    const many = Array.from({ length: 14 }, (_, i) => ev(`e${i}`, at(27, 11, i), at(27, 12), { startedAt: RECENT }));
+    const out = data([...many, ev("far", at(28, 12), at(28, 13), { startedAt: RECENT })], at(27, 10));
+    expect(out.match(/^- /gm)).toHaveLength(SCHEDULE_CHAT_MAX);
+    expect(out).toContain('"cal:e11"');
+    expect(out).not.toContain('"cal:e12"');
+    expect(scheduleData(loadPulseSchedule(file).events.filter((e) => e.id === "cal:far"), at(27, 10))).toContain("unknown, not empty");
   });
 });
 

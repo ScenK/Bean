@@ -5240,6 +5240,42 @@ describe("Seeds in the owner's DM (#1157)", () => {
   });
 });
 
+describe("the tracked schedule in the owner's DM (#1420)", () => {
+  test("the owner's 1:1 gets the schedule and mute_event; a member's DM and a channel never do; dial off sends none", async () => {
+    const seen: { schedule: boolean; tool: boolean }[] = [];
+    const results: string[] = [];
+    const iso = (min: number): string => new Date(Date.now() + min * 60_000).toISOString();
+    const event = { id: "cal:a", sprout: "cal", startedAt: iso(-60), start: iso(60), end: iso(90), seenAt: iso(-60), title: "Standup", participation: "accepted" as const };
+    let off = false;
+    const muted: string[] = [];
+    const made = makeDeps({
+      chat: async ({ messages, tools }) => {
+        const last = messages.at(-1);
+        if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+        const tool = (tools ?? []).some((t) => t.name === "mute_event");
+        seen.push({ schedule: messages.some((m) => String(m.content).startsWith("Schedule —") && String(m.content).includes("Standup")), tool });
+        return { content: tool ? "" : "ok", toolCalls: tool ? [{ id: "1", name: "mute_event", args: { id: "cal:a", muted: true } }] : [] };
+      },
+      schedule: async () => (off ? undefined : [event]),
+      muteEvent: async (id, m) => { if (off) return "off"; muted.push(`${id}:${m}`); return { ...event, mutedForStartAt: event.start }; },
+    });
+    made.deps.roles = makeRoles({ dbPath: dbFile(mkdtempSync(join(tmpdir(), "bean-sched-dm-"))), surface: "discord", ownerId: "u1", ownerName: "Scen", memberIds: ["mia"] });
+    const bot = buildTeamsBot(made.deps);
+    const say = (conversationId: string, fromId: string, direct: boolean) => bot.onMessage({ conversationId, fromId, fromName: fromId, text: "skip the standup reminder", direct }, fx());
+    await say("dm-2", "mia", true);
+    await say("c1", "u1", false);
+    expect(seen).toEqual([{ schedule: false, tool: false }, { schedule: false, tool: false }]);
+    await say("dm-1", "u1", true);
+    expect(seen.at(-1)).toEqual({ schedule: true, tool: true });
+    expect(muted).toEqual(["cal:a:true"]);
+    expect(results[0]).toMatch(/^heads-up muted: Standup \(/);
+    off = true;
+    await say("dm-1", "u1", true);
+    expect(seen.at(-1)).toEqual({ schedule: false, tool: true });
+    expect(results[1]).toMatch(/^not changed/);
+  });
+});
+
 describe("owner-DM send cards (#689)", () => {
   const row = (conversationId: string, extra: Partial<Destination> = {}): Destination =>
     ({ surface: "discord", conversationId, kind: "channel", lastSeen: "2026-11-01T00:00:00.000Z", ...extra });
