@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import electronExecutable from "electron";
 import { writeFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { launchBean } from "./fixtures/launch-app.js";
+import { backgroundArgs, launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 
@@ -127,7 +127,7 @@ for (const failure of ["early", "config"] as const) {
       `);
       // An invisible surviving process hits this timeout. No real modal UI blocks the test.
       const result = await promisify(execFile)(electronExecutable as unknown as string,
-        [entry, `--user-data-dir=${home.homeDir}/userdata`],
+        [...backgroundArgs, entry, `--user-data-dir=${home.homeDir}/userdata`],
         { env: { ...process.env, HOME: home.homeDir }, timeout: 10_000 });
       expect(result.stdout).toContain("STARTUP_ERROR Bean could not start");
       if (failure === "early") expect(result.stdout).toContain("fixture early failure");

@@ -287,9 +287,9 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `chat grouped active / ${theme}`).toEqual([]);
         }
-        // …and a ⌘-selected grouped row's tint.
+        // …and a ⌘-selected grouped row's tint; the selection starts with the open chat, so both rows.
         await win.locator(".bean-chat-sidebar-row", { hasText: "Home chat" }).locator(".bean-chat-sidebar-open").click({ modifiers: ["Meta"] });
-        await expect(win.locator(".bean-chat-sidebar-set .bean-chat-sidebar-row--selected")).toHaveCount(1);
+        await expect(win.locator(".bean-chat-sidebar-set .bean-chat-sidebar-row--selected")).toHaveCount(2);
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `chat grouped selected / ${theme}`).toEqual([]);
