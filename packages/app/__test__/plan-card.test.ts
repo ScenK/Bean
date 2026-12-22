@@ -6,7 +6,7 @@ import type { InteractivePlan } from "@bean/core";
 import type { PlanStateEvent } from "@bean/host";
 import { failLine, PlanBar, PlanCard, PlanRail, railWhere, sproutDisclosure } from "../src/renderer/components/chat/PlanCard.js";
 import { AgentPill } from "../src/renderer/components/chat/AgentPill.js";
-import { activePlan, planRows, railPlan } from "../src/renderer/components/chat/ChatSession.js";
+import { activePlan, adoptPlan, offeredPlan, planCardFor, planRows, railPlan } from "../src/renderer/components/chat/ChatSession.js";
 import { closeCard } from "../src/renderer/components/chat/ChatWindow.js";
 import { cardItemRecord } from "../src/renderer/components/chat/agent-mode.js";
 import { restoreItems } from "../src/renderer/components/chat/chat-thread.js";
@@ -35,7 +35,7 @@ const noop = (): void => {};
 const mount = (item: PlanItem, can = { canOpenNote: true, canGraduate: true }): HTMLElement => {
   const root = document.createElement("div");
   act(() => render(h(PlanCard, {
-    item, projectName: "bean", ...can, onStart: noop, onCancel: noop, onUndoNote: noop, onOpenNote: noop,
+    item, projectName: "bean", ...can, onStart: noop, onCancel: noop, onContinue: async () => {}, onUndoNote: noop, onOpenNote: noop,
     onGraduate: async () => undefined, onSetSchedule: noop,
   }), root));
   return root;
@@ -142,6 +142,42 @@ describe("PlanCard (#1456)", () => {
   });
 });
 
+describe("continuing an expired plan (#1643)", () => {
+  const expired = (over: Partial<PlanStateEvent> = {}): PlanItem => card({ state: "started", planId: "p1",
+    run: runOf(ev({ state: "interrupted", stepIndex: null, active: undefined, expired: { stepIndex: 2 }, continuable: true, ...over })) });
+
+  it("one button and the note, only while the host offers it; off while the request is in flight", async () => {
+    let answer = (): void => {};
+    const root = document.createElement("div");
+    act(() => render(h(PlanCard, { item: expired(), projectName: "bean", canOpenNote: true, canGraduate: true, onStart: noop, onCancel: noop, onUndoNote: noop,
+      onOpenNote: noop, onGraduate: async () => undefined, onSetSchedule: noop, onContinue: () => new Promise<void>((r) => { answer = r; }) }), root));
+    expect(buttons(root)).toEqual(["Continue from step 3…"]);
+    expect(root.textContent).toContain("The project may have changed since the earlier steps ran.");
+    const button = root.querySelector("button")!;
+    act(() => button.click());
+    expect(button.disabled).toBe(true);
+    await act(async () => { answer(); });
+    expect(button.disabled).toBe(false);
+    for (const item of [expired({ continuable: undefined }), card({ ...expired(), planId: undefined })]) {
+      expect(buttons(mount(item))).toEqual([]);
+      expect(mount(item).textContent).not.toContain("may have changed");
+    }
+  });
+
+  it("isn't an active plan; a push that replaces it finds its card, and a newer plan ends the offer", () => {
+    const c = expired();
+    expect(activePlan([c])).toBeUndefined();
+    expect(offeredPlan([c])).toBe(c);
+    expect(planCardFor([c], ev({ planId: "p2", replaces: "p1" }))).toBe(c);
+    expect(planCardFor([c], ev({ planId: "p2", replaces: "p0" }))).toBeUndefined();
+    expect(planCardFor([c], ev({ planId: "p2" }))).toBeUndefined();
+    const items = adoptPlan([c, card({ id: "c2", state: "starting", error: "x" })], "c2", "p2") as PlanItem[];
+    expect(items[1]).toEqual(card({ id: "c2", state: "started", planId: "p2" }));
+    expect(offeredPlan(items)).toBeUndefined();
+    expect(items[0]!.run).toMatchObject({ state: "interrupted", expired: { stepIndex: 2 } });
+  });
+});
+
 describe("PlanRail", () => {
   const started = (over: Partial<PlanStateEvent> = {}, id = "c1"): PlanItem => card({ id, state: "started", planId: `p-${id}`, run: runOf(ev(over)) });
   const done = { state: "done" as const, stepIndex: null, active: undefined };
@@ -221,6 +257,14 @@ describe("PlanRail", () => {
     r.move(0);
     r.move(-300);
     expect(r.button()).toBeNull();
+  });
+
+  it("comes back when an expired plan seen in view is continued (#1643)", () => {
+    const r = rail(started({ state: "interrupted", stepIndex: null, active: undefined, expired: { stepIndex: 2 } }), 0);
+    expect(r.button()).toBeNull();
+    r.show(started({ state: "checkpoint", stepIndex: 2, active: undefined }));
+    r.move(-300);
+    expect(r.button()?.getAttribute("aria-label")).toBe("Plan: Waiting for you · step 3 of 3. Show plan");
   });
 
   it("a plan that ended while the window was away is seen on return, not before", () => {

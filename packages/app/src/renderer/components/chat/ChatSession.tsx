@@ -25,7 +25,7 @@ import { applyMainPull, awayBatch, applySproutEnd, boundLive, continuedTo, conve
 import { refreshSeeds } from "./seeds.js";
 import { refreshReminders } from "./reminders.js";
 import { ContinueDiscord } from "./ContinueDiscord.js";
-import { PlanBar, PlanCard, planEnded } from "./PlanCard.js";
+import { PlanBar, PlanCard, planEnded, planOffered } from "./PlanCard.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
@@ -137,6 +137,26 @@ type PlanItem = Extract<ChatItem, { kind: "plan" }>;
  * would end it), Cmd+W tucks, and a window close asks first. */
 export const activePlan = (items: readonly ChatItem[]): PlanItem | undefined =>
   items.findLast((it): it is PlanItem => it.kind === "plan" && (it.state === "starting" || (it.planId !== undefined && !planEnded(it))));
+
+/** The expired plan that can still be continued (#1643): it keeps the chat mounted on a switch (a release
+ * drops its saved results), but it isn't running — no close warning, no spinner. */
+export const offeredPlan = (items: readonly ChatItem[]): PlanItem | undefined =>
+  items.findLast((it): it is PlanItem => it.kind === "plan" && planOffered(it));
+
+/** Card `id` got the plan `planId`: the host holds one plan per chat, so no older card can be continued. */
+export const adoptPlan = (items: ChatItem[], id: string, planId: string): ChatItem[] => items.map((it) => {
+  if (it.kind !== "plan") return it;
+  if (it.id === id) { const { error: _e, ...rest } = it; return { ...rest, state: "started" as const, planId }; }
+  if (!it.run?.continuable) return it;
+  const { continuable: _c, ...run } = it.run;
+  return { ...it, run };
+});
+
+/** The card a plan push is for: its own, or the one whose expired plan it continues. */
+export const planCardFor = (items: readonly ChatItem[], e: PlanStateEvent): PlanItem | undefined => {
+  const of = (planId: string): PlanItem | undefined => items.find((it): it is PlanItem => it.kind === "plan" && it.planId === planId);
+  return of(e.planId) ?? (e.replaces === undefined ? undefined : of(e.replaces));
+};
 
 /** The plan the status rail follows: the active one, then still that one (`last`) once it ends — so a
  * plan restored already ended never gets a rail. */
@@ -2671,21 +2691,23 @@ export function ChatSession({
   const planKeysRef = useRef(new Map<string, string>());
   const planCard = (pred: (it: PlanItem) => boolean): PlanItem | undefined =>
     itemsRef.current.find((it): it is PlanItem => it.kind === "plan" && pred(it));
-  const patchPlan = (id: string, fn: (it: PlanItem) => PlanItem): void => {
-    const patch = (xs: ChatItem[]): ChatItem[] => xs.map((it) => (it.kind === "plan" && it.id === id ? fn(it) : it));
+  const patchItems = (patch: (xs: ChatItem[]) => ChatItem[]): void => {
     itemsRef.current = patch(itemsRef.current);
     setItems(patch);
   };
+  const patchPlan = (id: string, fn: (it: PlanItem) => PlanItem): void =>
+    patchItems((xs) => xs.map((it) => (it.kind === "plan" && it.id === id ? fn(it) : it)));
   function applyPlanState(e: PlanStateEvent): void {
-    let card = planCard((it) => it.planId === e.planId);
+    let card = planCardFor(itemsRef.current, e);
     if (!card) {
+      if (e.replaces !== undefined) return; // continues a plan no card holds any more: not the start in flight
       const starting = itemsRef.current.findLast((it): it is PlanItem => it.kind === "plan" && it.planId === undefined
         && (it.state === "starting" || lostStartsRef.current.has(it.id)));
       if (!starting) return;
       lostStartsRef.current.delete(starting.id);
-      patchPlan(starting.id, ({ error: _e, ...it }) => ({ ...it, state: "started", planId: e.planId }));
-      card = planCard((it) => it.planId === e.planId)!;
+      card = starting;
     }
+    if (card.planId !== e.planId) { const { id } = card; patchItems((xs) => adoptPlan(xs, id, e.planId)); }
     const { mountId: _m, planId: _p, command: _c, ...run } = e;
     const { rows, key } = planRows(card, e, planKeysRef.current.get(e.planId), beanNameRef.current);
     if (key !== undefined) planKeysRef.current.set(e.planId, key);
@@ -2709,7 +2731,7 @@ export function ChatSession({
       patchPlan(id, (it) => ({ ...it, state: "pending", error: lost ? `${r.error} — if it started, this card picks it up when the core is back.` : r.error }));
       return;
     }
-    patchPlan(id, ({ error: _e, ...it }) => ({ ...it, state: "started", planId: r.planId }));
+    patchItems((xs) => adoptPlan(xs, id, r.planId));
   };
   const cancelPlan = (id: string): void => patchPlan(id, (it) => (it.state === "pending" ? { ...it, state: "cancelled" } : it));
   const controlPlan = async (id: string, action: PlanControl): Promise<void> => {
@@ -2726,7 +2748,7 @@ export function ChatSession({
       patchPlan(id, ({ planId: _p, ...it }) => (planEnded(it) ? it : {
         ...it, error: r.error, ...(it.run ? { run: { ...it.run, state: "interrupted" as const, active: undefined } } : { state: "expired" as const }),
       }));
-      if (planEnded(card)) addStatus(r.error, "error");
+      if (planEnded(card) && action !== "status") addStatus(r.error, "error");
       return;
     }
     if (action !== "status") addStatus(r.error, "error");
@@ -3260,7 +3282,7 @@ export function ChatSession({
     || busyRef.current || queuedSendsRef.current.length > 0 || typedQueueRef.current.length > 0 || heldLives().length > 0
     || continuingRef.current !== undefined
     || shellRef.current > 0 || spinsRef.current > 0 || hasActiveDelegates(itemsRef.current, pendingDelegateStartsRef.current.size)
-    || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined;
+    || hasRunningSprouts(itemsRef.current) || activePlan(itemsRef.current) !== undefined || offeredPlan(itemsRef.current) !== undefined;
   const tasks = async (): Promise<ChatTasks> => {
     const terminal = shellRef.current > 0 ? await window.bean.terminalRunning(mountId).catch(() => []) : [];
     return {
@@ -3468,8 +3490,7 @@ export function ChatSession({
     // and a failed restore (which pulls Home's DM rows itself); otherwise Home re-opens and pulls.
     reattached: () => {
       // A restarted core lost the plan's grant: `status` re-pushes its state, or says it's gone.
-      const p = activePlan(itemsRef.current);
-      if (p?.planId) void controlPlan(p.id, "status");
+      for (const p of [activePlan(itemsRef.current), offeredPlan(itemsRef.current)]) if (p?.planId) void controlPlan(p.id, "status");
       refreshCatalogs();
       loadProjectsCatalog();
       if (retryRestore()) return;
@@ -3842,6 +3863,7 @@ export function ChatSession({
             canGraduate={canGraduate}
             onStart={() => void startPlan(it.id)}
             onCancel={() => cancelPlan(it.id)}
+            onContinue={() => controlPlan(it.id, "continueExpired")}
             onUndoNote={() => void controlPlan(it.id, "undoNote")}
             onOpenNote={() => void window.bean.openComponent("notes")}
             onGraduate={(name) => graduatePlan(it.id, name)}

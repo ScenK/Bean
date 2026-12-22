@@ -23,7 +23,12 @@ Core pieces (#1454); the host executor (#1455, `host/src/plan-tasks.ts`); the Pl
   steering an expired grant interrupts it. The host pushes the expiry on time (#1642): a waiting plan (`paused` /
   `checkpoint`, never `running`) re-checks the wall clock at least every minute, so sleep delays it by a minute at
   most. The push carries `expired: { stepIndex }` and a fixed reason; a control, steer or drop that gets there
-  first says the same (Stop still stops). No desktop notification. Commands refuse every default-ignorable/format char.
+  first says the same (Stop still stops). No desktop notification.
+  **Continuing one (#1643):** only a plan whose step never started (`unstarted`: it expired at a checkpoint, or was
+  paused there first) can be picked up, and always as a **new** grant (`continueExpiredPlan`: new id, no approvals,
+  rounds kept) waiting at that checkpoint again — never a revived one. The host entry keeps its outputs and sessions;
+  pushes say `continuable` (the offer) and `replaces` (the card's rebind; that old id only re-pushes state). `start` and
+  `continueExpired` share `admit()`. The offer ends with the chat, a newer plan, or Continue in Discord. Commands refuse every default-ignorable/format char.
 - **Bean's two plan turns** (`converse.ts`): `evaluatePlanStep` (only `plan_next`/`plan_pause`/
   `plan_done`; anything else = `invalid`, host pauses) and `summarizePlanNote` (zero tools, web search
   off; host writes the note). Both read output only as `quoteFence()`d user data after a constant

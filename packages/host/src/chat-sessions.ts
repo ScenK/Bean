@@ -662,13 +662,13 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) return Promise.resolve({ error: refused });
       return deps.plans.start(k, plan);
     },
-    /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note on this chat's plan. */
+    /** Pause / Resume / Retry / Skip / Stop / Approve / Undo note / Continue an expired one on this chat's plan. */
     planControl: (client: ClientId, mountId: unknown, planId: unknown, action: unknown, generation: unknown, stepId: unknown): Promise<PlanAnswer> => {
       // A chat released here (its shell's grace ran out) took its plan with it: the card is over (#1456).
       const k = tryKey(client, mountId);
       if (k === undefined) return Promise.resolve({ error: "This chat closed on the core, and its plan with it — reopen the chat from the sidebar.", gone: true });
       if (!deps.plans) return Promise.resolve({ error: "Plans don't run on this Bean." });
-      const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore" ? deps.refuseStart?.() : undefined;
+      const refused = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore" || action === "continueExpired" ? deps.refuseStart?.() : undefined;
       if (refused) return Promise.resolve({ error: refused });
       return deps.plans.control(k, planId, action, generation, stepId);
     },
