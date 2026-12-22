@@ -526,7 +526,7 @@ export function createLiveTasks(deps: LiveTasksDeps) {
           ...(wire.effort ? { effort: wire.effort } : {}),
           ...(s.resumeId ? { resume: s.resumeId } : {}),
           fileLinks: true, // desktop chat renders file:/// links as previews
-          // At dispatch, never at send: a queued turn's 12k catch-up stays out of the 4k turn queue.
+          // At dispatch, never at send: a queued turn's catch-up stays out of the 4k turn queue.
           frameTurn: (text) => {
             if (sessions.get(sessionId) !== s || s.delta.length === 0) return text;
             const framed = buildDelta(s.delta, text);

@@ -36,9 +36,9 @@ export type DelegateOutcome =
   | { type: "failed"; message: string; final?: string; originalLength?: number }
   | { type: "cancelled"; final?: string; originalLength?: number };
 
-/** ChatOps' cap (its history has no byte budget, only a turn count). */
+/** What ChatOps saves and posts (its history has no byte budget, only a turn count). */
 export const DELEGATE_FINAL_MAX = 4_000;
-/** The desktop loopback's cap: an 8k–16k report reaches Bean whole. */
+/** The cap of the turn where Bean judges a result, on every surface: an 8k–16k report reaches Bean whole. */
 export const DESKTOP_DELEGATE_FINAL_MAX = 16_000;
 /** What the host sends of a failed/cancelled final (raw, no marker — the renderer trims it once). */
 export const HOST_DELEGATE_FINAL_MAX = 20_000;

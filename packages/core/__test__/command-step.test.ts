@@ -41,9 +41,11 @@ describe("runShellCommand", () => {
     expect(res.output).toContain("err\n");
   });
 
-  it("caps output to the tail", async () => {
+  it("caps output to the tail and counts what was cut, outside the output", async () => {
     const res = await runShellCommand("head -c 50000 /dev/zero | tr '\\0' a; echo END", opts);
-    expect(res.output.length).toBeLessThanOrEqual(16_000);
+    expect(res.output.length).toBe(32_000);
+    expect(res.omitted).toBe(50_004 - 32_000);
+    expect(res.output).toMatch(/^a+END\n$/);
     expect(res.output.endsWith("END\n")).toBe(true);
   });
 

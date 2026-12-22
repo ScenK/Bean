@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import type { ChatopsActivitySink } from "./activity.js";
 import { converse, speakerLine, type ChatTurn, type ConverseDeps, type ConverseResult, type RoutineAuthoring, type ImageAttachment, type ProposedDelegate, type ProposedLiveSession, type ProposedSend } from "../converse.js";
 import { makeGenerateImageTool, type ImageGenDeps } from "../image-gen.js";
-import { composePrompt, delegateOutcomeRecord, delegateOutcomeTurn, sproutFailureAsk, trimDelegateFinal, type DelegateOutcome } from "../prompt.js";
+import { composePrompt, delegateOutcomeRecord, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, sproutFailureAsk, trimDelegateFinal, type DelegateOutcome } from "../prompt.js";
 import { stageImages } from "../stage-images.js";
 import { pickerSkills } from "../usage-sections.js";
 import { makeMemoryTools, saveScope } from "../memory/tools.js";
@@ -973,7 +973,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const generation = !unconfirmed && actor && sessionId && g && !g.revoked && g.sessionId === sessionId && g.actorId === actor.id ? g.generation : undefined;
       const spokeAtEnd = actor ? spoke(conv, actor.id) : 0;
       // This run's own outcome turn, not just "the latest record": two runs ending together each judge theirs.
-      const turn = delegateOutcomeTurn(p.proposal.instruction, outcome);
+      // The turn is judged once and never saved, so it can be larger than the history record.
+      const turn = delegateOutcomeTurn(p.proposal.instruction, outcome, DESKTOP_DELEGATE_FINAL_MAX);
       return () => actor
         ? outcomeTurn({
             endKey, conv, actor, fx, raw, turn, spokeAtEnd, card: p.cardActivityId,

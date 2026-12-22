@@ -4,6 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { COMMAND_OUTPUT_CAP } from "./command-step.js";
 import type { ActionTool } from "./converse.js";
 import { openDb } from "./db.js";
 import { formatSkillBody } from "./frontmatter.js";
@@ -11,7 +12,7 @@ import { quoteFence } from "./prompt.js";
 import { isValidSkillName, loadLayeredSkills, serializeSkillWrite } from "./skill-library.js";
 import type { Routine, RunRecord } from "./routine-store.js";
 import type { RoutineRunResult } from "./routine-runner.js";
-import type { StepAttempt } from "./step-attempts.js";
+import { STEP_OUTPUT_CAP, type StepAttempt } from "./step-attempts.js";
 import type { Skill } from "./types.js";
 
 export const RETRO_SKILL = "retro";
@@ -38,8 +39,10 @@ export interface RetroDeps {
 }
 
 const MAX_RUNS = 10;
-const ATTEMPT_OUTPUT_CAP = 1500;
+const ATTEMPT_OUTPUT_MIN = 1500; // chars each attempt gets at least; they share what HISTORY_CAP leaves
 const HISTORY_CAP = 40_000; // chars of run history per run_history call
+const SAVED_CUT = " · start may be missing (cut when saved)";
+const ATTEMPT_FRAME = "\n  <<<\n\n  >>>\n".length;
 const SKILLS_CAP = 40_000; // chars of current skill bodies per call, on top of the history
 const MAX_PROPOSALS = 5;
 const BODY_CAP = 20_000;
@@ -51,6 +54,22 @@ export const skillHash = (body: string): string => createHash("sha256").update(b
 const hash = skillHash;
 // Recorded output can't close the quote it's shown in.
 const quote = quoteFence;
+
+/** Saved output that may have lost its start before it was saved (20,000 = the cap before #1571). */
+const savedCut = (a: StepAttempt): boolean =>
+  a.output.length >= STEP_OUTPUT_CAP || a.output.length === 20_000 || (a.kind === "command" && a.output.length >= COMMAND_OUTPUT_CAP);
+
+/** The per-output cap that shares `room` over outputs of these lengths: a short one leaves its rest to the long ones. */
+function fairCap(lengths: number[], room: number): number {
+  const sorted = [...lengths].sort((a, b) => a - b);
+  let left = room;
+  for (const [i, len] of sorted.entries()) {
+    const share = Math.floor(left / (sorted.length - i));
+    if (len > share) return Math.max(ATTEMPT_OUTPUT_MIN, share);
+    left -= len;
+  }
+  return Infinity;
+}
 
 /** The trailing ```proposals fence the retro skill ends its report with. Matched anchored at the
  * LAST opener only — unanchored, the lazy body scan restarts at every opener (quadratic). */
@@ -118,18 +137,32 @@ export function retroSession(
         }).join("") +
         `\nShowing up to ${picked.length} of ${runs.length} runs, failed and needs-attention first.\n`;
       const budget = out.length + HISTORY_CAP;
-      for (const { record, attempts } of picked) {
-        const head = `\nrun ${record.id} · ${record.status} · ${record.startedAt}\n`;
+      const shownRuns = picked.map(({ record, attempts }) => ({
+        record,
+        head: `\nrun ${record.id} · ${record.status} · ${record.startedAt}\n`,
+        attempts: attempts.map((a) => {
+          const skill = skillOf(a);
+          return {
+            head: `  ${a.todoId ? `[todo ${a.todoId}] ` : ""}step ${a.stepId ?? a.stepIndex + 1} round ${a.round} · ${a.kind}` +
+              `${a.cli ? ` · ${a.cli}${a.model ? `/${a.model}` : ""}` : ""} · ${a.ok ? "ok" : "ERROR"}` +
+              `${a.verdict ? ` · VERDICT ${a.verdict}` : ""}${skill ? ` · skill ${skill}${a.skillHash ? `@${a.skillHash.slice(0, 8)}` : ""}` : ""}`,
+            output: quote(a.output),
+            savedCut: savedCut(a),
+          };
+        }),
+      }));
+      const all = shownRuns.flatMap((r) => r.attempts);
+      const cap = fairCap(all.map((a) => a.output.length), HISTORY_CAP -
+        shownRuns.reduce((n, r) => n + r.head.length, 0) - all.reduce((n, a) => n + a.head.length + (a.savedCut ? SAVED_CUT.length : 0) + ATTEMPT_FRAME, 0));
+      for (const { record, head, attempts } of shownRuns) {
         if (out.length + head.length > budget) { out += "\n(more runs omitted — size cap)\n"; break; }
         out += head;
         runIds.add(record.id!);
         let full = false;
         for (const a of attempts) {
-          const skill = skillOf(a);
-          const line = `  ${a.todoId ? `[todo ${a.todoId}] ` : ""}step ${a.stepId ?? a.stepIndex + 1} round ${a.round} · ${a.kind}` +
-            `${a.cli ? ` · ${a.cli}${a.model ? `/${a.model}` : ""}` : ""} · ${a.ok ? "ok" : "ERROR"}` +
-            `${a.verdict ? ` · VERDICT ${a.verdict}` : ""}${skill ? ` · skill ${skill}${a.skillHash ? `@${a.skillHash.slice(0, 8)}` : ""}` : ""}\n` +
-            `  <<<\n${quote(a.output.slice(-ATTEMPT_OUTPUT_CAP))}\n  >>>\n`;
+          // The note comes out of the output's own share, so marking a cut never costs another attempt.
+          const cut = a.output.length > cap ? ` · start was cut (${a.savedCut ? "over " : ""}${a.output.length} chars in all)` : "";
+          const line = `${a.head}${cut || (a.savedCut ? SAVED_CUT : "")}\n  <<<\n${cut ? a.output.slice(cut.length - cap) : a.output}\n  >>>\n`;
           if (out.length + line.length > budget) { full = true; break; }
           out += line;
         }

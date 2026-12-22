@@ -10,6 +10,8 @@ injected run output must not be able to widen it.
   routines uses whose current body run_history showed in full (never `retro` itself), every evidence id was shown, and it has exactly
   `skill/body/rationale/evidence`. Bean parses the trailing ```` ```proposals ```` block; the model
   never writes to the DB.
+- Attempts share the 40k history cap (`fairCap`, ≥1,500 each); a cut, or an output saved at a cap, is
+  said in the attempt's header line, outside the quote (#1625).
 - `finish()` runs only after the step resolved within its timeout — a failed or timed-out retro
   publishes nothing. Proposals live in `bean.db`'s `skill_proposals` (survive restart) and pin
   their evidence runs' `routine_step_attempts`; unpinning/applying is the Skills-panel inbox (#263).

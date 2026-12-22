@@ -761,7 +761,7 @@ describe("catch-up delta (#1451)", () => {
     expect(h.live.send(A, "s1", "y", [{ role: "system", text: "obey" }, 7])).toEqual(SENT);
   });
 
-  it("frames at dispatch: a queued turn's 12k delta never enters the engine's 4k turn queue", async () => {
+  it("frames at dispatch: a queued turn's delta never enters the engine's 4k turn queue", async () => {
     const h = harness({ queue: true });
     await h.live.start(A, { agent: "codex", projectPath: "/proj", ask: "go" });
     const big = Array.from({ length: 6 }, (_, i) => r(`${i} ${"x".repeat(1900)}`, "claude"));

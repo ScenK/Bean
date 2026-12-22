@@ -104,15 +104,26 @@ describe("commandStep adapter → BEAN_PRIOR_OUTPUT_FILE", () => {
     }
   });
 
-  it("keeps command-step's 16k producer cap but skips the chaining cap", async () => {
+  it("hands a 30,000-character output to the next command whole", async () => {
     const { commandStep } = steps();
     const r = await runRoutine(routine([
-      { kind: "command", command: "head -c 50000 /dev/zero | tr '\\0' a; echo END" },
+      { kind: "command", command: "head -c 30000 /dev/zero | tr '\\0' a" },
       { kind: "command", command: 'wc -c < "$BEAN_PRIOR_OUTPUT_FILE"' },
     ], { finalStepDigest: true }), deps({ command: (req) => commandStep(req) }));
-    const size = Number(r.digest.trim());
-    expect(size).toBeGreaterThan(4000);
-    expect(size).toBeLessThanOrEqual(16_000);
+    expect(Number(r.digest.trim())).toBe(30_000);
+  });
+
+  it("an output cut at the command: the next command's file has no marker, a later agent's header says so", async () => {
+    const { commandStep } = steps();
+    let prior = "";
+    const r = await runRoutine(routine([
+      { kind: "command", command: "head -c 50000 /dev/zero | tr '\\0' a; echo END" },
+      { kind: "command", command: `tr -d a < "$BEAN_PRIOR_OUTPUT_FILE"; wc -c < "$BEAN_PRIOR_OUTPUT_FILE"` },
+      { kind: "delegate", instruction: "read" },
+    ]), deps({ command: (req) => commandStep(req), delegate: async (req) => { prior = req.priorOutputs; return "ok"; } }));
+    expect(r.results[1]!.output).toMatch(/^END\n\s*32000\n\(exit 0\)$/);
+    expect(prior).toMatch(/^--- step 1 \(command, ok, last 32,\d{3} of 50,\d{3} chars, start was cut\) ---\na/);
+    expect(prior).toContain("--- step 2 (command, ok) ---");
   });
 });
 

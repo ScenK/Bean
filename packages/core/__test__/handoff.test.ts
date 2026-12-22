@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { withCliRules } from "../src/agent-rules.js";
 import {
-  ASK_LIMIT, DELTA_CAPS, HANDOFF_CAPS, OMITTED, TRUNCATED, buildDelta, buildHandoff, type Handoff, type HandoffCaps, type HandoffItem,
+  ASK_LIMIT, DELTA_CAPS, HANDOFF_CAPS, OMITTED, PROMPT_BYTES, buildDelta, buildHandoff, type Handoff, type HandoffCaps, type HandoffItem,
 } from "../src/handoff.js";
 
 const ok = (r: Handoff | { error: string }): Handoff => {
@@ -41,12 +42,35 @@ describe.each([
     expect(r.prompt.match(/<<</g)).toHaveLength(1);
   });
 
-  it("cuts a long item at the per-item cap with a visible marker", () => {
-    const r = ok(build([{ role: "reply", text: "y".repeat(caps.itemChars + 50), agent: "claude" }], "go"));
+  it("cuts a long item at the per-item cap, keeping its start and end around a marker", () => {
+    const r = ok(build([{ role: "reply", text: `START${"y".repeat(caps.itemChars)}END`, agent: "claude" }], "go"));
     const line = r.lines[0]!;
-    expect(line.endsWith(TRUNCATED)).toBe(true);
-    expect(line.length).toBe("Claude Code: ".length + caps.itemChars);
+    expect(line).toMatch(/^Claude Code: STARTy+\n… \[\d+ chars omitted\] …\ny+END$/);
+    expect(line.length).toBeLessThanOrEqual("Claude Code: ".length + caps.itemChars);
+    expect(line.length).toBeGreaterThan(caps.itemChars - 10);
     expect(r.truncated).toBe(true);
+  });
+
+  it("hands over two 15,000-character reports whole, Chinese ones too", () => {
+    for (const ch of ["r", "报"]) {
+      const reports = [`1${ch.repeat(14_999)}`, `2${ch.repeat(14_999)}`];
+      const r = ok(build(reports.map((text) => ({ role: "reply" as const, text })), "go"));
+      expect(r).toMatchObject({ count: 2, truncated: false, lines: reports.map((t) => `Bean: ${t}`) });
+    }
+  });
+
+  it("keeps the prompt, CLI rules included, under Linux's 128KB argument limit beside the longest ask", () => {
+    const items: HandoffItem[] = [{ role: "user", text: "早".repeat(5_000) }, { role: "reply", text: `头${"报".repeat(40_000)}尾`, agent: "codex" }];
+    for (const ask of ["go", "x".repeat(ASK_LIMIT), "问".repeat(ASK_LIMIT)]) {
+      const r = ok(build(items, ask));
+      expect(Buffer.byteLength(r.prompt)).toBeLessThanOrEqual(PROMPT_BYTES);
+      expect(Buffer.byteLength(withCliRules(r.prompt, "live", { fileLinks: true }))).toBeLessThan(128 * 1024 - 1024);
+      expect(r.prompt.endsWith(ask)).toBe(true);
+      expect(r.lines.at(-1)).toMatch(/^Codex: 头报+\n… \[\d+ chars omitted\] …\n报+尾$/);
+      expect(r.truncated).toBe(true);
+    }
+    // No room for the older message beside the longest ask: dropped, and the agent is told.
+    expect(ok(build(items, "问".repeat(ASK_LIMIT))).lines[0]).toBe(OMITTED);
   });
 
   it("keeps the whole fenced block — header, fences, separators, markers — within the char budget", () => {
@@ -86,12 +110,4 @@ describe.each([
     expect(build([], "just this")).toEqual({ prompt: "just this", count: 0, truncated: false, lines: [] });
     expect(build([{ role: "user", text: " " }], "just this")).toEqual({ prompt: "just this", count: 0, truncated: false, lines: [] });
   });
-});
-
-it("delta caps are wider than the opening handoff's", () => {
-  const n = HANDOFF_CAPS.itemChars + 1000;
-  const history: HandoffItem[] = [{ role: "reply", text: "q".repeat(n), agent: "agy" }];
-  expect(ok(buildHandoff(history, "go")).lines[0]!.endsWith(TRUNCATED)).toBe(true);
-  expect(ok(buildDelta(history, "go")).lines[0]).toBe(`Antigravity: ${"q".repeat(n)}`);
-  expect(ok(buildDelta(history, "go")).prompt).toMatch(/^Messages in my chat since your last turn/);
 });
