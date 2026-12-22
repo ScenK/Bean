@@ -1,6 +1,6 @@
 import {
   advancePlan, approveCheckpoint, oneMoreRound, createPlanGrant, currentStep, describePlanError, finishPlan, invalidatePlan, isLiveCli,
-  isPlanEnded, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, ROUTINE_STEP_TIMEOUT_MS,
+  isPlanEnded, isPlanExpired, isPlanWaiting, planToRoutine, quoteFence, resumePlan, skipPlanStep, touchPlan, ASK_LIMIT, HOME_THREAD_ID, LIVE_AGENT_NAMES, PLAN_IDLE_MS, ROUTINE_STEP_TIMEOUT_MS,
   type CliName, type CommandStepOutcome, type HandoffItem, type InteractivePlan, type LiveCli, type PlanDecision, type PlanGrant,
   type PlanInvalidation, type PlanRefusal, type PlanState, type PlanStep, type Routine,
 } from "@bean/core";
@@ -20,6 +20,8 @@ const PLAN_MOVED = "The chat this plan ran in changed — it stopped.";
 const DESKTOP_ACTOR = "owner";
 /** How much of a settled command's output the chat gets (its end — where a failure says why). */
 const COMMAND_TAIL = 4000;
+/** Longest wait between idle checks: a timer sleeps with the laptop, so the wall clock is re-read. */
+const IDLE_CHECK_MS = 60_000;
 
 export type PlanStepStatus = "pending" | "running" | "waiting" | "passed" | "failed" | "skipped";
 /** The `plan` push (mount-tagged). `cause` = who moved it last: the shell notifies only on `done` or a
@@ -37,6 +39,8 @@ export interface PlanStateEvent {
   note?: { slug: string; title: string; version: number };
   /** Paused right after a backward gate ran out of rounds: One more is offered (#1456). */
   exhausted?: true;
+  /** Ended by sitting idle at this step (0-based) — only then; `stepIndex` is null like any ended plan's. */
+  expired?: { stepIndex: number };
   /** A command step that just settled (#1456): pushed once, on the next state push after it — the
    * chat shows its output's tail (collapsed on a pass, open on a fail). */
   command?: { stepId: string; exitCode: number; tail: string };
@@ -130,6 +134,8 @@ interface Entry {
   /** The command step that settled since the last push (PlanStateEvent.command). */
   settledCommand?: PlanStateEvent["command"];
   noteError?: string;
+  /** The next idle check, while the plan waits on the user. */
+  idleTimer?: NodeJS.Timeout;
   cause: "user" | "system";
 }
 
@@ -152,6 +158,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
   const entries = new Map<string, Entry>();
 
   const emit = (k: string, e: Entry): void => {
+    watchIdle(k, e);
     const g = e.grant;
     const index = g.current === null ? -1 : g.plan.steps.findIndex((s) => s.id === g.current);
     const ended = isPlanEnded(g);
@@ -171,6 +178,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       ...(e.note ? { note: e.note } : {}),
       ...(command ? { command } : {}),
       ...(g.exhausted ? { exhausted: true as const } : {}),
+      ...(g.expired ? { expired: { stepIndex: index } } : {}),
       ...(reason !== undefined ? { reason } : {}),
       cause: e.cause,
     });
@@ -200,6 +208,24 @@ export function createPlanTasks(deps: PlanTasksDeps) {
     e.active = undefined;
     e.cause = cause;
     emit(k, e);
+  };
+
+  /** Ends a plan that waited on the user past the idle limit; does nothing otherwise. */
+  const expire = (k: string, e: Entry): boolean => {
+    const g = e.grant;
+    if (!isPlanWaiting(g) || !isPlanExpired(g, now())) return false;
+    const step = g.plan.steps.findIndex((s) => s.id === g.current) + 1;
+    invalidate(k, e, "expiry", "system", `Expired at step ${step} — ${g.state === "checkpoint" ? "waiting for approval" : "paused"}`);
+    return true;
+  };
+
+  /** Re-armed on every push, so it always follows the grant's state. */
+  const watchIdle = (k: string, e: Entry): void => {
+    clearTimeout(e.idleTimer);
+    if (!isPlanWaiting(e.grant)) return;
+    const left = e.grant.lastActivity + PLAN_IDLE_MS - now();
+    e.idleTimer = setTimeout(() => { if (!expire(k, e)) watchIdle(k, e); }, Math.min(left, IDLE_CHECK_MS));
+    e.idleTimer.unref();
   };
 
   // Starts awaiting their checks, per chat: a steer, drop, handover or release cancels one.
@@ -466,15 +492,14 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       if (planId !== e.grant.id) return { error: "That card is from an earlier plan in this chat.", gone: true };
       if (!PLAN_CONTROLS.includes(action as PlanControl)) return { error: "Unknown plan control." };
       const gen = typeof generation === "number" ? generation : NaN;
+      if (action !== "stop" && expire(k, e)) return action === "status" ? { ok: true } : { error: REFUSAL_TEXT.expired };
       const at = now();
       // A paused step's command may still be finishing: nothing moves on until its process group is gone.
       const moving = action === "resume" || action === "retry" || action === "skip" || action === "approve" || action === "oneMore";
       if (moving && e.cmd) return { error: "The last command is still finishing — try again once it stops." };
       const take = (r: { ok: true; grant: PlanGrant } | { ok: false; reason: PlanRefusal }, mark?: PlanStepStatus): PlanAnswer => {
-        if (!r.ok) {
-          if (r.reason === "expired") invalidate(k, e, "expiry", "system", REFUSAL_TEXT.expired);
-          return { error: REFUSAL_TEXT[r.reason] };
-        }
+        if (!r.ok) return { error: REFUSAL_TEXT[r.reason] };
+        clearTimeout(e.idleTimer); // a Skip that ends the plan pushes only after its finale
         if (mark && e.grant.current !== null) e.statuses.set(e.grant.current, mark);
         e.grant = r.grant;
         e.cause = "user";
@@ -574,6 +599,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       cancelAdmission(k);
       const e = entries.get(k);
       if (!e || cancelFinale(e, "user", "The note wasn't written — you took over in the chat.")) return;
+      expire(k, e);
       if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", reason);
     },
 
@@ -593,6 +619,7 @@ export function createPlanTasks(deps: PlanTasksDeps) {
       // Cause "user": no desktop notice (#1456) — the shell that would raise it is the one that left; it
       // sees the pause in the replay when it's back.
       if (!e || cancelFinale(e, "user", "The note wasn't written — the connection to this chat dropped.")) return;
+      expire(k, e);
       if (e.grant.state === "running" || e.grant.state === "checkpoint") invalidate(k, e, "steering", "user", "Paused — the connection to this chat dropped.");
     },
 
