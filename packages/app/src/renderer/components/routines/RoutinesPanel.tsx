@@ -450,7 +450,7 @@ export function RoutinesPanel() {
     setChecking(true);
     try {
       const r = await window.bean.routinesCheckNow(selected);
-      setNotice(r.error ? "" : r.newItems > 0 ? `${r.newItems} new` : "nothing new");
+      setNotice(r.error ? "" : `Last check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
       if (r.error && !r.error.includes("fail")) setError(r.error);
       await refresh();
     } catch (e) {
@@ -834,7 +834,7 @@ export function RoutinesPanel() {
     : !emptyTodoQueue ? undefined
     : !checkInsteadOfRun ? (draft.watch ? "nothing queued yet" : "queue a todo first")
     : !savedRoutine?.enabled ? "enable to check now"
-    : notice || `checks the watch now${savedWindow ? `, even outside ${watchWindowText(savedWindow)}` : ""}`;
+    : `checks the watch now${savedWindow ? `, even outside ${watchWindowText(savedWindow)}` : ""}`;
 
   return (
     <div class={listFolded ? "bean-skills bean-skills--folded" : "bean-skills"}>
@@ -1090,7 +1090,7 @@ export function RoutinesPanel() {
         <RecipeTab
           key={creating ? "new" : selected ?? ""}
           draft={draft} setDraft={setDraft} selected={selected} creating={creating} savedRoutine={savedRoutine} selectedState={selectedState}
-          status={status} notifyOnly={notifyOnly} checking={checking} notice={notice} canWrite={canWrite} checkNow={checkNow} caps={caps} zone={zone}
+          status={status} notifyOnly={notifyOnly} checking={checking} canWrite={canWrite} checkNow={checkNow} caps={caps} zone={zone}
           customCron={customCron} setCustomCron={setCustomCron} setTrigger={setTrigger} setWatch={setWatch} setWatchKind={setWatchKind} setWatchWindow={setWatchWindow}
           skills={skills} projects={projects} catalogReady={catalogReady} clis={clis} models={models} beanName={beanName} proactivity={proactivity}
           homeDms={homeDms} canNotify={canNotify} chatDestinations={chatDestinations} routines={routines}

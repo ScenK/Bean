@@ -26,7 +26,6 @@ export interface RecipeTabProps {
   status: WatchStatus | undefined;
   notifyOnly: boolean;
   checking: boolean;
-  notice: string;
   canWrite: (op: string) => boolean;
   checkNow: () => Promise<void>;
   caps: Capabilities;
@@ -57,7 +56,7 @@ export interface RecipeTabProps {
 // The Recipe tab: trigger (When), the steps and the digest sinks (Report).
 export function RecipeTab(props: RecipeTabProps) {
   const {
-    draft, setDraft, selected, creating, savedRoutine, selectedState, status, notifyOnly, checking, notice, canWrite, checkNow,
+    draft, setDraft, selected, creating, savedRoutine, selectedState, status, notifyOnly, checking, canWrite, checkNow,
     caps, zone, customCron, setCustomCron, setTrigger, setWatch, setWatchKind, setWatchWindow, skills, projects, catalogReady,
     clis, models, beanName, proactivity, homeDms, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations,
   } = props;
@@ -241,7 +240,6 @@ export function RecipeTab(props: RecipeTabProps) {
                       {checking ? "Checking…" : "Check now"}
                     </button>
                   ) : null}
-                  {notice ? <span class="bean-routines-section-note">{notice}</span> : null}
                 </div>
               ) : null}
               {status?.detail ? <div class={`bean-routines-watch-error bean-routines-watch-error--${status.tone}`}>{status.detail}</div> : null}
