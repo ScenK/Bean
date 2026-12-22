@@ -903,7 +903,7 @@ export function RoutinesPanel() {
           })
         )}
         <span class="bean-skills-spacer" />
-        <button type="button" class="bean-routines-new" onClick={startNew}>＋ New sprout</button>
+        <button type="button" class="bean-btn" onClick={startNew}>+ New sprout</button>
         <div class="bean-skills-path">Saved as ~/.bean/routines/*.json{caps.host ? ` on ${caps.host}` : ""} · runs via the scheduler</div>
       </div>
 
