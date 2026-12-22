@@ -119,6 +119,35 @@ describe("runRoutine", () => {
     expect(res.record.steps).toHaveLength(2);
   });
 
+  it("hands a 15,000-char report to a later delegate and chat step whole and unmarked", async () => {
+    const report = `BLOCKER first${"x".repeat(14_983)}END.`;
+    expect(report).toHaveLength(15_000);
+    const { fn, calls } = chatStub([{ content: "chat out" }, { content: "digest" }]);
+    const priors: string[] = [];
+    await runRoutine(routine([
+      { kind: "delegate", instruction: "research" },
+      { kind: "delegate", instruction: "review" },
+      { kind: "chat", instruction: "decide" },
+    ]), baseDeps(fn, { delegate: async (req) => { priors.push(req.priorOutputs); return priors.length === 1 ? report : "fine"; } }));
+    expect(priors[1]).toBe(`--- step 1 (delegate, ok) ---\n${report}`);
+    expect(calls[0]!.messages[1]!.content).toContain(`--- step 1 (delegate, ok) ---\n${report}\n`);
+  });
+
+  it("splits 80,000 chars of earlier output across the steps and marks only what it cut", async () => {
+    const outs = ["a".repeat(50_000), "b".repeat(45_000), "short", "c".repeat(30_000), "last"];
+    const priors: string[] = [];
+    await runRoutine(routine(outs.map((_, i) => ({ kind: "delegate" as const, instruction: `s${i}` }))),
+      baseDeps(async () => ({ content: "digest", toolCalls: [] }), {
+        delegate: async (req) => { priors.push(req.priorOutputs); return outs[req.stepIndex!]!; },
+      }));
+    expect(priors[4]).toBe([
+      `--- step 1 (delegate, ok, last 20,000 of 50,000 chars, start was cut) ---\n${"a".repeat(20_000)}`,
+      `--- step 2 (delegate, ok, last 20,000 of 45,000 chars, start was cut) ---\n${"b".repeat(20_000)}`,
+      "--- step 3 (delegate, ok) ---\nshort",
+      `--- step 4 (delegate, ok, last 20,000 of 30,000 chars, start was cut) ---\n${"c".repeat(20_000)}`,
+    ].join("\n\n"));
+  });
+
   it("delivers a lone successful step's output verbatim, without a digest pass", async () => {
     const report = "Standup\n\n## A\n- x\n".padEnd(9000, "y") + "\nlast line, verbatim, always.";
     const chat = vi.fn(async () => ({ content: "re-summarized", toolCalls: [] }));

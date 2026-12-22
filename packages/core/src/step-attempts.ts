@@ -26,7 +26,8 @@ export interface StepAttempt {
   finishedAt: string;
 }
 
-export const STEP_OUTPUT_CAP = 20_000;
+/** Covers all a later step can be handed (`PRIOR_OUTPUT_CAP`), so Retry last step sees what the run did. */
+export const STEP_OUTPUT_CAP = 80_000;
 
 /** The last `VERDICT: …` line of a step's output. Parse the full output — before any cap. */
 export function parseVerdict(output: string): string | undefined {

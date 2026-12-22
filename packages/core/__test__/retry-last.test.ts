@@ -1,9 +1,12 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { retryLastEligible, stepsHash } from "../src/retry-last.js";
 import { createRoutineScheduler, type RoutineSchedulerDeps } from "../src/routine-scheduler.js";
 import { runRoutine, type DelegateStepRequest, type RoutineRunnerDeps } from "../src/routine-runner.js";
 import type { Routine, RoutineStep, RunRecord } from "../src/routine-store.js";
-import { STEP_OUTPUT_CAP, type StepAttempt } from "../src/step-attempts.js";
+import { listStepAttempts, recordStepAttempt, STEP_OUTPUT_CAP, type StepAttempt } from "../src/step-attempts.js";
 
 const routine = (steps: RoutineStep[], over: Partial<Routine> = {}): Routine =>
   ({ name: "r", enabled: true, cron: "0 6 * * *", steps, sinks: {}, ...over });
@@ -103,6 +106,31 @@ describe("a seeded retry run", () => {
     expect(retry.record.steps.map((s) => s.reusedFrom)).toEqual([first.record.startedAt, first.record.startedAt, undefined]);
     expect(retry.record.steps.slice(0, 2).map((s) => s.summary)).toEqual(first.record.steps.slice(0, 2).map((s) => s.summary));
     expect(retry.digest).toContain("🖼 /tmp/chart.png");
+  });
+
+  it("hands the retried last step a saved 30,000-char report whole", async () => {
+    const db = join(mkdtempSync(join(tmpdir(), "bean-retry-")), "bean.db");
+    const report = `BLOCKER first${"x".repeat(29_987)}`;
+    const r = routine([three[0]!, three[2]!]);
+    const priors: string[] = [];
+    let fail = true;
+    const deps: RoutineRunnerDeps = {
+      chat: async () => ({ content: "digest", toolCalls: [] }), model: "m", tools: [], findSkill: () => undefined,
+      recordAttempt: (a) => recordStepAttempt(db, a),
+      delegate: async (req) => {
+        if (req.stepIndex === 0) return report;
+        priors.push(req.priorOutputs);
+        if (fail) throw new Error("post failed");
+        return "posted";
+      },
+    };
+    const first = await runRoutine(r, deps);
+    const check = retryLastEligible(r, first.record, listStepAttempts(db, first.record.id!));
+    if (!check.ok) throw new Error(check.reason);
+    fail = false;
+    await runRoutine(r, deps, undefined, check.seed);
+    const whole = `--- step 1 (delegate, ok) ---\n${report}`;
+    expect(priors).toEqual([whole, whole]);
   });
 
   it("hands a command last step the previous step's raw output, whitespace and all", async () => {

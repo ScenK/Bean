@@ -26,7 +26,7 @@ const node = JSON.stringify(process.execPath);
 const READ_PRIOR = `${node} -e 'const fs=require("fs");const f=process.env.BEAN_PRIOR_OUTPUT_FILE;process.stdout.write((fs.statSync(f).mode&0o777).toString(8)+"|"+fs.readFileSync(f,"utf8"))'`;
 
 describe("runSteps → CommandStepRequest.priorOutput", () => {
-  it("is absent on the first step and the previous step's raw output after it (no 4k cap)", async () => {
+  it("is absent on the first step and the previous step's raw output after it (no chaining cap)", async () => {
     const seen: CommandStepRequest[] = [];
     const long = "x".repeat(10_000);
     const r = await runRoutine(routine([
@@ -104,7 +104,7 @@ describe("commandStep adapter → BEAN_PRIOR_OUTPUT_FILE", () => {
     }
   });
 
-  it("keeps command-step's 16k producer cap but skips the 4k chaining cap", async () => {
+  it("keeps command-step's 16k producer cap but skips the chaining cap", async () => {
     const { commandStep } = steps();
     const r = await runRoutine(routine([
       { kind: "command", command: "head -c 50000 /dev/zero | tr '\\0' a; echo END" },
