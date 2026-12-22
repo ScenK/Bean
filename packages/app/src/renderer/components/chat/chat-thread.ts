@@ -1,5 +1,6 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
+import { documentMarker } from "@bean/core/text-document";
 import { hasPending, newId, type AgentCursor, type AgentId, type ChatItem, type ChatQuote, type LiveStamp, type PerLive, type ReactionName, type UserItem } from "../../shared/chat-types.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
@@ -18,8 +19,7 @@ export const THREAD_ITEMS_MAX = 500;
 // Renderer copy of core's DESKTOP_CHAT_MAX_BYTES (node-free bundle rule) — keep in step.
 export const THREAD_MAX_BYTES = 2 * 1024 * 1024;
 export const IMAGE_PLACEHOLDER = "[image attached]";
-export const pdfPlaceholder = (name: string): string => `[PDF attached: ${name}]`;
-const PDF_PLACEHOLDER_RE = /\[PDF attached: ([^\]\n]+)\]$/;
+const DOC_PLACEHOLDER_RE = /(?:^|\n)\[(?:PDF|File) attached: (.+)\]$/; // documentMarker, on its own last line
 const TITLE_MAX = 60;
 // Renderer copy of core's HOME_THREAD_ID (node-free bundle rule; chat-thread test keeps it in step).
 export const HOME_THREAD_ID = "4b33a5fb-dfbf-241c-ba3c-4b234da5abbf";
@@ -118,7 +118,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       const q = validQuote(quote);
       // Known fields only: transient `pending`/`beanQueued` (and anything unknown) never reach the save.
       return {
-        kind: "user", id: it.id, ...validAt(it.at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${pdfPlaceholder(pdf.name)}` : text),
+        kind: "user", id: it.id, ...validAt(it.at), ...(q ? { quote: q } : {}), text: cap(pdf ? `${text}\n${documentMarker(pdf.name)}` : text),
         ...(it.display !== undefined ? { display: cap(it.display) } : {}),
         ...(it.source !== undefined ? { source: it.source } : {}),
         ...(typeof it.marker === "string" && it.marker.length <= 100 ? { marker: it.marker } : {}),
@@ -336,14 +336,14 @@ export function restoreItems(saved: unknown): ChatItem[] {
 
 export const pdfAskAgain = (name: string): string => `📄 ${name} isn't attached anymore — drop it again to keep asking about it.`;
 
-/** The PDF a restored chat last attached (its placeholder), so the chat can ask for it again —
+/** The document a restored chat last attached (its placeholder), so the chat can ask for it again —
  * unless that ask is already in the transcript (a re-restore of a chat that was saved since). */
 export function restoredPdf(items: readonly ChatItem[]): string | undefined {
   const later = new Set<string>();
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i]!;
     if (it.kind === "status") later.add(it.text);
-    const name = it.kind === "user" ? PDF_PLACEHOLDER_RE.exec(it.text)?.[1] : undefined;
+    const name = it.kind === "user" ? DOC_PLACEHOLDER_RE.exec(it.text)?.[1] : undefined;
     if (name) return later.has(pdfAskAgain(name)) ? undefined : name;
   }
   return undefined;

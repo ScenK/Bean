@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { KeyedTurn } from "./main-conversation.js";
 import { composePrompt, linkedNoteData, quoteFence } from "./prompt.js";
 import { CARD_LEAD } from "./card-record.js";
+import { isTextDocument, readTextDocument } from "./text-document.js";
 import { composePersonaPrompt, type Persona } from "./persona.js";
 import type { Project, RouteSuggestion, Skill } from "./types.js";
 import { memoriesBlock, OWNER_CATEGORY, type Memory } from "./memory/memory.js";
@@ -33,12 +34,16 @@ export interface ImageAttachment { data: string; mimeType: string }
 /** A PDF the user attached to the chat: base64 payload (no data: prefix) + display name.
  * Validate untrusted input with checkPdfAttachment() first. */
 export interface PdfAttachment { data: string; filename: string }
+/** A text file the user attached to the chat (#1628), decoded. Only checkDocuments() makes one. */
+export interface TextAttachment { text: string; filename: string }
 /** Decoded-size cap per PDF (OpenAI file input allows more; this bounds IPC + token cost). */
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 /** One document per chat for now — every turn re-sends it, so more multiplies the bill. */
 export const MAX_PDFS_PER_CHAT = 1;
 const MAX_PDF_FILENAME = 120;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const cleanFilename = (v: unknown): string =>
+  typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim() : "";
 
 /** Validates untrusted PDF input (renderer IPC) and returns it with sanitised filenames, or
  * throws a user-facing Error. undefined = no documents. Never decodes the whole payload: the
@@ -47,7 +52,7 @@ const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 export function checkPdfAttachment(input: unknown): PdfAttachment[] {
   if (input === undefined) return [];
   if (!Array.isArray(input)) throw new Error("documents must be a list");
-  if (input.length > MAX_PDFS_PER_CHAT) throw new Error(`only ${MAX_PDFS_PER_CHAT} PDF can be attached`);
+  if (input.length > MAX_PDFS_PER_CHAT) throw new Error(`only ${MAX_PDFS_PER_CHAT} document can be attached`);
   return input.map((doc: unknown): PdfAttachment => {
     const { data, filename } = (doc ?? {}) as { data?: unknown; filename?: unknown };
     if (typeof data !== "string") throw new Error("PDF data must be a string");
@@ -58,11 +63,22 @@ export function checkPdfAttachment(input: unknown): PdfAttachment[] {
     if (Buffer.from(data.slice(0, 8), "base64").subarray(0, 5).toString("latin1") !== "%PDF-") {
       throw new Error("file is not a PDF");
     }
-    const name = typeof filename === "string"
-      ? filename.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, MAX_PDF_FILENAME)
-      : "";
-    return { data, filename: name || "document.pdf" };
+    return { data, filename: cleanFilename(filename).slice(0, MAX_PDF_FILENAME) || "document.pdf" };
   });
+}
+
+/** Validates a chat's untrusted attached documents: a `.txt`/`.md`/`.csv` name is decoded as text,
+ * anything else must be a PDF. Throws a user-facing Error; undefined = no documents. */
+export function checkDocuments(input: unknown): (PdfAttachment | TextAttachment)[] {
+  const doc = (Array.isArray(input) && input.length === 1 ? input[0] ?? {} : {}) as { data?: unknown; filename?: unknown };
+  const name = cleanFilename(doc.filename);
+  if (!isTextDocument(name)) return checkPdfAttachment(input);
+  if (typeof doc.data !== "string") throw new Error("document data must be a string");
+  const read = readTextDocument(doc.data);
+  if ("problem" in read) throw new Error(read.problem);
+  // A long name keeps its extension: that is what says it's text.
+  const filename = name.length > MAX_PDF_FILENAME ? `${name.slice(0, MAX_PDF_FILENAME - 4)}${name.slice(-4)}` : name;
+  return [{ text: read.text, filename }];
 }
 
 export type UserContentPart =
@@ -918,10 +934,10 @@ export interface ConverseInput {
    * "[image attached]" placeholder there). Latest-turn-only by design: caps token cost with
    * no trimming code; the model's own text description carries follow-up turns. */
   latestUserImages?: ImageAttachment[];
-  /** PDFs attached to the chat (not one turn): re-sent every turn as one framed user message
+  /** PDFs or text files attached to the chat (not one turn): re-sent every turn as one framed user message
    * before history, so follow-ups still see them and the cached prefix only breaks when the
-   * set changes. Validate with checkPdfAttachment(). */
-  documents?: PdfAttachment[];
+   * set changes. Validate with checkDocuments(). */
+  documents?: (PdfAttachment | TextAttachment)[];
   actions?: ActionTool[];
   now?: () => Date;
   linkedNote?: LinkedNote;
@@ -1107,7 +1123,9 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
         role: "user",
         content: [
           { type: "text" as const, text: ATTACHED_DOCUMENTS_FRAME },
-          ...documents.map((file) => ({ type: "file" as const, file })),
+          ...documents.map((d): UserContentPart => "text" in d
+            ? { type: "text", text: `[Attached file "${quoteFence(d.filename).replace(/"/g, " ")}"]\n<<<\n${quoteFence(d.text)}\n>>>` }
+            : { type: "file", file: d }),
         ],
       } satisfies ConvoMsg]
       : []),

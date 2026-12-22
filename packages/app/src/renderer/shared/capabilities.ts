@@ -62,6 +62,8 @@ export interface Capabilities {
   tz: string | undefined;
   /** Whether the core raises desktop notifications on this machine (a local core). */
   desktopNotify: boolean | undefined;
+  /** Whether the core reads text files attached to a chat: a local core does, a remote one says so in its handshake. */
+  textDocuments: Support;
   /** The remote core's host (`user@host`); undefined for a local core. */
   host: string | undefined;
 }
@@ -98,6 +100,7 @@ export function useCapabilities(): Capabilities {
     platform: handshake?.platform,
     tz: handshake?.tz,
     desktopNotify: handshake?.desktopNotify,
+    textDocuments: !coreStatusKnown() || (remote && !handshake) ? "unknown" : !remote ? "yes" : handshake?.textDocuments ? "yes" : "no",
     host: remote ? core.host : undefined,
   };
 }

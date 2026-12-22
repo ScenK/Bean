@@ -42,7 +42,7 @@ describe("additive v9 handshake fields (#1531)", () => {
 
   it("omits absent fields and keeps the present ones through the wire", () => {
     expect(buildHandshake("1", "linux", [], {})).toEqual(base);
-    const h = buildHandshake("1", "linux", [], { ops: ["getModel"], tz: "America/Chicago", desktopNotify: false });
+    const h = buildHandshake("1", "linux", [], { ops: ["getModel"], tz: "America/Chicago", desktopNotify: false, textDocuments: true });
     expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
     expect(check({})).toEqual({ ok: true, handshake: base });
     // The contract checked against is the one kept, not this build's.
@@ -63,6 +63,8 @@ describe("additive v9 handshake fields (#1531)", () => {
     for (const tz of ["Not/AZone", "", "x".repeat(129), 5]) expect(check({ tz })).toMatchObject({ ok: false, reason: "malformed" });
     expect(check({ desktopNotify: true })).toMatchObject({ ok: true, handshake: { desktopNotify: true } });
     expect(check({ desktopNotify: "yes" })).toMatchObject({ ok: false, reason: "malformed" });
+    expect(check({ textDocuments: true })).toMatchObject({ ok: true, handshake: { textDocuments: true } });
+    expect(check({ textDocuments: "yes" })).toMatchObject({ ok: false, reason: "malformed" });
   });
 
   it("coreSupportsOp: advertised ops, else the legacy v9 set; [] grants none; the shell's allowlist narrows", () => {

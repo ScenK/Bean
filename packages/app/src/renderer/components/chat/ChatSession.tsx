@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { botHeldText, ChatPanel, type StopTarget } from "./ChatPanel.js";
 import { isSyncedKey } from "./SyncedChat.js";
-import { MAX_IMAGES_PER_MESSAGE, PDF_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
+import { MAX_IMAGES_PER_MESSAGE, DOC_NO_PATH, hasPending, insertDroppedPath, newId, userLiveFor, userTargets, withoutPending, type AgentId, type LiveStamp, type UserItem, type ChatItem, type ChatQuote, type PinnedPdf, type ReactionName } from "../../shared/chat-types.js";
 import { agentQuoted, mirrorQuote, quoteBlock } from "./quote.js";
 import { actionTook, isFeedback, reactionRequest, withReaction } from "./reactions.js";
 import { AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
@@ -29,6 +29,7 @@ import { PlanBar, PlanCard, planEnded } from "./PlanCard.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
+import { isTextDocument } from "@bean/core/text-document";
 import { sproutCheckText } from "@bean/core/sprout-trigger";
 import { CARD_LEAD } from "@bean/core/card-record";
 import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
@@ -79,17 +80,18 @@ type LivePool = Partial<Record<LiveCli, LiveState>>;
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
 /** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
-/** `pdf` = the pending PDF the row was sent with: this turn attaches that file, whatever is pinned by then. */
-type SharedRow = { coRecipients: LiveCli[]; pdf?: PinnedPdf };
+type SharedRow = { coRecipients: LiveCli[] };
 /** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
  * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained.
  * `coRecipients` = Bean's leg of a mixed `@bean` fan-out (#1513): `id` is the shared row already in the
- * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer. */
+ * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer.
+ * `pdf` = the document it was sent with: its turn attaches that file, whatever is pinned by then. */
 type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true; coRecipients?: LiveCli[]; pdf?: PinnedPdf };
 /** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
 export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
   kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),
   ...(m.images?.length ? { images: m.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
+  ...(m.pdf ? { pdf: { name: m.pdf.filename, size: m.pdf.size } } : {}),
 });
 
 /** A chat continued in Discord starts no work here any more: every card still awaiting a tap expires. */
@@ -235,17 +237,17 @@ export interface LinkedThread { title: string; conversationId: string; delivery:
 const linkedOf = (v: BoundView): LinkedThread => ({ title: v.title, conversationId: v.conversationId, delivery: v.delivery });
 export const sameDelivery = (a: BoundDelivery, b: BoundDelivery): boolean => a.state === b.state && (a.waiting ?? 0) === (b.waiting ?? 0);
 
-export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }): ChatItem {
+export function failedTurnRow(id: string, turn: string, f: { reply: string; actionsRan?: true } | { unreachable: string }, doc?: string): ChatItem {
   const edit = "unreachable" in f || f.actionsRan === true;
   const text = "unreachable" in f ? f.unreachable : f.actionsRan ? `${f.reply} An action already ran, so check before you resend.` : f.reply;
-  return { kind: "status", id, tone: "error", text, retry: edit ? { turn, edit: true } : { turn } };
+  return { kind: "status", id, tone: "error", text, retry: { turn, ...(edit ? { edit: true as const } : {}), ...(doc ? { doc } : {}) } };
 }
 
 /** The error row offering Try again / Edit & resend (#1422), with its failed user turn: only the latest
  * failed Bean turn's, while that turn is still the chat's last — an older failure is never replayed.
  * Edit & resend only for words the user typed: a refilled loopback or skill prompt would go out as typed. */
 export function retryRow(items: readonly ChatItem[]):
-  { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
+  { row: Extract<ChatItem, { kind: "status" }> & { retry: { turn: string; edit?: true; doc?: string } }; turn: Extract<ChatItem, { kind: "user" }> } | undefined {
   const row = items.findLast((it) => it.kind === "status" && it.retry !== undefined);
   const turn = items.findLast((it): it is Extract<ChatItem, { kind: "user" }> => it.kind === "user");
   if (row?.kind !== "status" || !row.retry || turn?.id !== row.retry.turn) return undefined;
@@ -943,19 +945,27 @@ export function ChatSession({
   /** A restored chat's saved note link whose lookup failed (#1541): sent on every save until a link replaces it or ✕ drops it. */
   const unresolvedNoteSlugRef = useRef<string | undefined>(undefined);
   useEffect(() => { if (linkedNote) unresolvedNoteSlugRef.current = undefined; }, [linkedNote]);
-  // The chat's pinned PDF (#731): its bytes ride on every Bean turn (core re-sends documents each
+  // The chat's pinned document (a PDF, #731, or a text file, #1628): its bytes ride on every Bean turn (core re-sends documents each
   // turn) and never on a ChatItem, so no save carries them. `sent` = a turn already attached it.
   const [pdf, setPdfState] = useState<(PinnedPdf & { sent: boolean }) | undefined>(undefined);
   const pdfRef = useRef<(PinnedPdf & { sent: boolean }) | undefined>(undefined);
   const setPdf = (p: (PinnedPdf & { sent: boolean }) | undefined): void => { pdfRef.current = p; setPdfState(p); };
   const attachPdf = (next: PinnedPdf): void => {
     const old = pdfRef.current;
-    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one PDF per chat.`, "info");
+    if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one document per chat.`, "info");
     setPdf({ ...next, sent: false });
   };
+  /** The staged document no send has taken yet. */
+  const unsentPdf = (): PinnedPdf | undefined => (pdfRef.current?.sent ? undefined : pdfRef.current);
   const removePdf = (): void => {
     const old = pdfRef.current;
     setPdf(undefined);
+    // A message still waiting its turn goes without it.
+    const carried = new Set(typedQueueRef.current.filter((m) => m.pdf && m.pdf.data === old?.data).map((m) => m.id));
+    if (carried.size) {
+      setTypedQueue(typedQueueRef.current.map((m) => (carried.has(m.id) ? { ...m, pdf: undefined } : m)));
+      setItems((prev) => prev.map((it) => (it.kind === "user" && carried.has(it.id) ? { ...it, pdf: undefined } : it)));
+    }
     if (old?.sent) addStatus(`📄 ${old.filename} removed — ${beanNameRef.current} no longer sees it.`, "info");
   };
   // A pending (never sent) PDF carried into an agent leaves Bean: the agent gets its path as text —
@@ -964,12 +974,12 @@ export function ChatSession({
     const doc = pdfRef.current;
     if (!doc || doc.sent) return undefined;
     setPdf(undefined);
-    if (!doc.path) addStatus(PDF_NO_PATH, "info");
+    if (!doc.path) addStatus(DOC_NO_PATH, "info");
     return doc.path || undefined;
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
-  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow) => Promise<void>>(async () => {});
+  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow, attach?: PinnedPdf) => Promise<void>>(async () => {});
 
   const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null, logRef.current ? mainCursorRef.current : null]);
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
@@ -1366,6 +1376,8 @@ export function ChatSession({
     settledTask?: string, quote?: ChatQuote, id?: string,
     /** Bean's leg of a mixed fan-out (#1513): `id` is that shared row — no second user bubble. */
     sharedRow?: SharedRow,
+    /** The staged document this send takes along. Only a composer send (or its retry) names one. */
+    attach?: PinnedPdf,
   ): Promise<void> => {
     const message = text.trim();
     const release = (): void => { if (sharedRow && id) reservedRef.current.delete(id); };
@@ -1385,18 +1397,16 @@ export function ChatSession({
     const turnId = id ?? newId();
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
-    // One still staged waits for the user's own message: an outcome turn isn't drawn, so its chip would be lost.
-    // A shared row's own PDF (#1513) is this turn's first attachment, even if another was pinned since.
-    const own = sharedRow?.pdf;
-    const doc = own ? { ...own, sent: false } : source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
-    const attaching = doc !== undefined && !doc.sent;
-    if (attaching && (!own || pdfRef.current?.data === own.data)) setPdf({ ...doc, sent: true });
+    // One still staged goes only with the send that names it (#1628): a message queued before it was dropped,
+    // an outcome turn or a card's prompt never sends it. That file is attached even if another was pinned since (#1513).
+    const doc = attach ? { ...attach, sent: false } : pdfRef.current?.sent ? pdfRef.current : undefined;
+    if (attach && pdfRef.current?.data === attach.data) setPdf({ ...attach, sent: true });
     // The divider rule (#977) over what's already here: a gap means Bean gets the core's marker line.
     const at = new Date().toISOString();
     // A shared row is already in the transcript: the gap is measured from what came before it.
     const gap = resumesAfterGap(sharedRow ? itemsRef.current.filter((it) => it.id !== turnId) : itemsRef.current, at);
-    const working: ChatItem = { kind: "working", id: workingId, text: attaching ? `Reading ${doc.filename}…` : "Spinning up" };
-    const pdfChip = attaching ? { pdf: { name: doc.filename, size: doc.size } } : {};
+    const working: ChatItem = { kind: "working", id: workingId, text: attach ? `Reading ${attach.filename}…` : "Spinning up" };
+    const pdfChip = attach ? { pdf: { name: attach.filename, size: attach.size } } : {};
     if (sharedRow) {
       setItems((prev) => [...prev.map((it) => (it.id === turnId && it.kind === "user" ? { ...it, beanQueued: undefined, ...pdfChip } : it)), working]);
     } else {
@@ -1443,14 +1453,15 @@ export function ChatSession({
       if (homeRef.current && !res.error) { refreshSeeds(); refreshReminders(); }
       // Stopped while attaching: the file may be what hung, so it's unpinned like a failure. A PDF an
       // earlier turn already read stays pinned.
-      if (res.stopped && attaching) unpinFailed();
+      if (res.stopped && attach) unpinFailed();
       const failed = res.error !== undefined && !res.stopped;
       // A Stop that lost the race to a finished reply still means "don't go on" (#1435).
       lastTurnOkRef.current = !failed && !res.stopped && !(beanTurnRef.current?.id === turnId && beanTurnRef.current.stopping);
       if (doc && failed) {
         unpinFailed();
-        res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — it may have too many pages or be password-protected, ` +
-          "or this model doesn't take files. I've unpinned it; drop it again to retry.";
+        const why = isTextDocument(doc.filename) ? "it may be too long for this model"
+          : "it may have too many pages or be password-protected, or this model doesn't take files";
+        res.reply = `${res.reply}\n\nI couldn't read ${doc.filename} — ${why}. I've unpinned it; drop it again to retry.`;
       }
       // Forgotten facts go to close catch-up as already handled, so closing doesn't re-save them.
       rejectedMemoriesRef.current.push(...(res.forgotten ?? []).map((m) => m.text));
@@ -1474,7 +1485,7 @@ export function ChatSession({
         const generated = res.generatedImages?.filter(
           (g): g is { path: string; dataUrl: string } => typeof g.dataUrl === "string",
         );
-        if (failed) next.push(failedTurnRow(newId(), turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }));
+        if (failed) next.push(failedTurnRow(newId(), turnId, { reply: res.reply, ...(res.actionsRan ? { actionsRan: true } : {}) }, doc?.filename));
         else if (res.reply.trim() || generated?.length) {
           // `target`: the host's main-log key for this reply (chat.ts), what a reaction names it by (#1287).
           next.push({ kind: "reply", id: replyId, text: res.reply, images: generated?.length ? generated : undefined, at: new Date().toISOString(), target: `desktop:${turnId}:reply` });
@@ -1521,7 +1532,7 @@ export function ChatSession({
         if (res.stopped) {
           next.push({
             kind: "status", id: newId(), tone: "info",
-            text: attaching ? `Stopped by you. 📄 ${doc.filename} unpinned — drop it again to retry.` : "Stopped by you.",
+            text: attach ? `Stopped by you. 📄 ${attach.filename} unpinned — drop it again to retry.` : "Stopped by you.",
           });
         }
         return next;
@@ -1531,11 +1542,11 @@ export function ChatSession({
       setStatus("idle");
       if (hiddenRef.current) onUnread();
     } catch (err) {
-      // Main refuses a document that isn't a real PDF (or is oversize): say so and unpin it.
+      // Main refuses a document that isn't a real PDF or readable text (or is oversize): say so and unpin it.
       const why = doc ? ` ${doc.filename} was unpinned: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(err)}` : "";
       unpinFailed();
       lastTurnOkRef.current = false;
-      setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` })]);
+      setItems((prev) => [...prev.filter((it) => it.id !== workingId), failedTurnRow(newId(), turnId, { unreachable: `Failed to reach ${beanNameRef.current}.${why}` }, doc?.filename)]);
       setStatus("error");
     } finally {
       release();
@@ -1571,7 +1582,7 @@ export function ChatSession({
     setTypedQueue(typedQueueRef.current.filter((m) => m !== typed));
     // Its bubble's id carries on as the turn's, so a Reply made to the queued bubble still finds it.
     void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote, typed!.id,
-      ...(typed!.coRecipients ? [{ coRecipients: typed!.coRecipients, ...(typed!.pdf ? { pdf: typed!.pdf } : {}) }] : []));
+      typed!.coRecipients && { coRecipients: typed!.coRecipients }, typed!.pdf);
   }, [turnsSettled]);
 
   // Queued messages back to the composer, above any newer draft (the refill). One whose images or
@@ -1602,6 +1613,11 @@ export function ChatSession({
     const images = back.flatMap((m) => m.images ?? []);
     const quote = back.find((m) => m.quote)?.quote;
     setRefill({ text: back.map((m) => m.text).join("\n\n"), ...(images.length ? { images } : {}), ...(quote ? { quote } : {}) });
+    // Its document is staged again while it is still the chat's; one replaced or unpinned since is asked for.
+    for (const { pdf: doc } of back) {
+      if (doc && pdfRef.current?.data === doc.data) setPdf({ ...doc, sent: false });
+      else if (doc) addStatus(pdfAskAgain(doc.filename), "info");
+    }
   };
 
   // Bean's leg of a shared row that won't run now (the turn before it failed or stopped, #1513): the
@@ -2065,6 +2081,7 @@ export function ChatSession({
     const text = skill ? composePrompt(skill, rest) : ask;
     const display = skill ? `▶ ${skill.name}${rest ? ` — ${rest}` : ""}` : undefined;
     const held = (hint: string): SendVerdict => ({ kind: "held", reason: "blocked", hint });
+    const pending = unsentPdf(); // as it was on Enter, before anything is awaited
     let own = rest;
     const staged: number[] = [];
     if (images?.length && !skill) {
@@ -2084,8 +2101,7 @@ export function ChatSession({
     }
     // Still this chat's to send: it may have been continued or saved away while the images staged.
     if (readOnly() || evictingRef.current) return held("This chat changed while the images were attached — nothing was sent.");
-    const doc = pdfRef.current;
-    const pending = doc && !doc.sent ? doc : undefined;
+    if (unsentPdf() !== pending) return held("The attached document changed while the images were attached — nothing was sent. Send again to include what's attached now.");
     const withPath = pending?.path ? `${pending.path} ${own}` : own;
     const legAsk = skill ? composePrompt(skill, withPath) : withPath;
     // Measured as each agent will get it, after staging, the quote and the framing.
@@ -2122,7 +2138,7 @@ export function ChatSession({
     if (queued) {
       setTypedQueue([...typedQueueRef.current, { id: rowId, text, ...(beanImages ? { images: beanImages } : {}), ...(quote ? { quote } : {}), coRecipients: agents, ...(pending ? { pdf: pending } : {}) }]);
     } else {
-      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents, ...(pending ? { pdf: pending } : {}) });
+      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents }, pending);
     }
     return SENT;
   };
@@ -2354,14 +2370,17 @@ export function ChatSession({
         runTerminalSkill(skill, slash.rest);
         return;
       }
-      void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill", undefined, quote);
+      void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill", undefined, quote, undefined, undefined, unsentPdf());
       return;
     }
     const agent = modeRef.current;
     if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
     // Bean is answering (#1435): it waits its turn, like a message to a busy agent.
-    else if (busyRef.current) setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}) }]);
-    else void sendMessage(text, undefined, false, images, "typed", undefined, quote);
+    else if (busyRef.current) {
+      const pdf = unsentPdf();
+      setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}), ...(pdf ? { pdf } : {}) }]);
+      if (pdf) setPdf({ ...pdf, sent: true }); // that message's now: a later send doesn't take it
+    } else void sendMessage(text, undefined, false, images, "typed", undefined, quote, undefined, undefined, unsentPdf());
     // The draft that blocked a "Not sent" message is out (sent or queued): the composer has room now.
     if (!isLiveAgent(agent) && typedQueueRef.current.some((m) => m.unsent)) returnQueued(true, true);
   };
@@ -2806,17 +2825,20 @@ export function ChatSession({
       setRefill({ text: shared ? beanOnlyDraft(turn.text) : turn.text, images, quote: turn.quote });
       return;
     }
+    // The document the failed turn read (first attached there or earlier) was unpinned: the same file dropped again goes along.
+    const dropped = unsentPdf();
+    const again = dropped && dropped.filename === (row.retry.doc ?? turn.pdf?.name) ? dropped : undefined;
     if (shared) {
       // Its agents have it: the row stays, only Bean's turn runs again on it.
       itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id);
       setItems(itemsRef.current);
       reservedRef.current.add(turn.id);
-      void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, turn.id, { coRecipients: shared });
+      void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, turn.id, { coRecipients: shared }, again);
       return;
     }
     itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id && it.id !== turn.id);
     setItems(itemsRef.current);
-    void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote);
+    void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, undefined, undefined, again);
   };
 
   // `/` terminal skill: adds a pending delegate card at the destination its menu caption named; the
@@ -3342,7 +3364,7 @@ export function ChatSession({
     || (pdfRef.current !== undefined && !pdfRef.current.sent) || quoteRef.current !== undefined;
   // + New task chat's one-line preview of a parked draft.
   const draftPreview = (): string => (composerRef.current?.value.trim().split("\n")[0] ?? "").slice(0, 80)
-    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? "📄 PDF" : "")
+    || (stagedRef.current > 0 ? "📎 image" : pdfRef.current && !pdfRef.current.sent ? `📄 ${pdfRef.current.filename}` : "")
     || (quoteRef.current ? `${quoteRef.current.from === "seed" ? "🌱" : "↩"} ${quoteRef.current.text.split("\n")[0]}`.slice(0, 80) : "");
   const holdsSlot = (): boolean => draftSlot() === mountId && !unsavableRef.current;
 
@@ -3756,7 +3778,7 @@ export function ChatSession({
         delegateCli={delegateCli}
         onSlashOpen={refreshCatalogs}
         onSend={onComposerSend}
-        pdf={pdf ? { filename: pdf.filename, size: pdf.size, sent: pdf.sent } : undefined}
+        pdf={pdf ? { filename: pdf.filename, size: pdf.size, path: pdf.path, sent: pdf.sent } : undefined}
         onAttachPdf={attachPdf}
         onRemovePdf={removePdf}
         imageLabels={imageLabelsRef.current}

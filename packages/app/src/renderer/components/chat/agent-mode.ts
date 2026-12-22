@@ -8,7 +8,8 @@ import { newId, userLiveFor, userTargets, withoutPending, type AgentCursor, type
 import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
-import { isOutcomeTurn, pdfPlaceholder, SPROUT_UNKNOWN } from "./chat-thread.js";
+import { documentMarker } from "@bean/core/text-document";
+import { isOutcomeTurn, SPROUT_UNKNOWN } from "./chat-thread.js";
 
 // Agent mode's pure pieces — the shared history mapper and the live-event reducer —
 // kept out of ChatWindow so they test without a DOM. See .memory/project-live-sessions.md.
@@ -315,7 +316,7 @@ export function chatTurns(items: ChatItem[], opts: { memory?: boolean } = {}): C
       const addressed = addressedTo(it, typed);
       const said = it.marker ? `${it.marker}\n${addressed}` : addressed;
       const text = it.images?.length ? `${said}\n[image attached]` : said;
-      return [{ role: "user", content: it.pdf ? `${text}\n${pdfPlaceholder(it.pdf.name)}` : text, source: it.source }];
+      return [{ role: "user", content: it.pdf ? `${text}\n${documentMarker(it.pdf.name)}` : text, source: it.source }];
     }
     // A Home post: sprout output, never the user's words — a fenced user-role turn the model reads as
     // data, not typed (no memory evidence), and left out of the close-time memory transcript.
@@ -465,7 +466,7 @@ export function cardItemRecord(it: ChatItem): string | undefined {
 }
 
 /** What the renderer offers main for the opening turn's handoff (main keeps the tail). Bean-mode
- * image and PDF bytes never reach an agent — the turn says one was there. */
+ * image and document bytes never reach an agent — the turn says one was there. */
 export function handoffItems(items: ChatItem[]): HandoffItem[] {
   return items.flatMap((it, i): HandoffItem[] => {
     // A task chat's gathered context (#1329) leads it: background, framed so it reads as no ask.
@@ -506,8 +507,8 @@ export function lastExchange(items: ChatItem[], agent?: LiveCli): { lastAsk?: st
 }
 
 export const IMAGE_NOT_HANDED = "[image attached — not handed over]";
-/** A Bean-mode PDF turn in the handoff: the name only, never its path or bytes. */
-export const pdfNotHanded = (name: string): string => `[PDF attached: ${name} — not handed over]`;
+/** A Bean-mode document turn in the handoff: the name only, never its path or bytes. */
+export const pdfNotHanded = (name: string): string => documentMarker(name, " — not handed over");
 /** Renderer copy of live-tasks' LABEL_LIMIT (main-only module). */
 export const LABEL_LIMIT = 2000;
 

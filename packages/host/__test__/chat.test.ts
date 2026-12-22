@@ -747,6 +747,8 @@ test("chat handler validates documents before converse: a real PDF reaches it, a
   const spoofed = Buffer.from("not a pdf at all").toString("base64");
   await expect(handler({ history: [], message: "x", documents: [{ data: spoofed, filename: "b.pdf" }] })).rejects.toThrow(/not a PDF/);
   await expect(handler({ history: [], message: "x", documents: [{ data: "A".repeat(14_000_000), filename: "c.pdf" }] })).rejects.toThrow(/10 MB/);
+  // A text file (#1628) gets its own checks, whatever the renderer sent.
+  await expect(handler({ history: [], message: "x", documents: [{ data: Buffer.from([97, 0]).toString("base64"), filename: "d.csv" }] })).rejects.toThrow(/plain text/);
   expect(calls).toBe(1);
 });
 

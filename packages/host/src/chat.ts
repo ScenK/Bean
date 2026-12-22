@@ -1,5 +1,5 @@
 import {
-  converse, checkPdfAttachment, isArchived, setSproutEnabledTool, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
+  converse, checkDocuments, documentMarker, isArchived, setSproutEnabledTool, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
   checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, searchChatsTool, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
@@ -198,8 +198,8 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const arrived = new Date(); // the gap marker's time (#977): when the message came, not after compaction
     // The renderer's imageFileGuard is UX only; main re-checks before anything reaches OpenAI (#733).
     if (req.images !== undefined) checkImageAttachments(req.images);
-    // Renderer input is untrusted: a spoofed (non-%PDF-) or oversize document fails the turn here.
-    const documents = checkPdfAttachment(req.documents);
+    // Renderer input is untrusted: a spoofed (non-%PDF-), unreadable or oversize document fails the turn here.
+    const documents = checkDocuments(req.documents);
     const ownerIds = (await deps.ownerSubjectIds?.()) ?? [OWNER_SUBJECT];
     // Resolved before recall (#1576): a bound chat's replies are public in its channel. Only the current
     // generation under the configured owner runs on the thread's log; else the turn runs `unbound`.
@@ -427,7 +427,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       const said = [
         gapMarker ? `${gapMarker}\n${req.message}` : req.message,
         ...(req.images?.length ? ["[image attached]"] : []),
-        ...(documents ?? []).map((d) => `[PDF attached: ${d.filename}]`),
+        ...documents.map((d) => documentMarker(d.filename)),
       ].join("\n");
       const userNew = log.append(logId, { role: "user", content: said }, { surface: "desktop", turnKey: desktopTurnKey(key) });
       const replyKey = desktopTurnKey(`${key}:reply`);

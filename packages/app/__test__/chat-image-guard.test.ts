@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { formatSize, imageFileGuard, pdfFileGuard } from "../src/renderer/shared/chat-types.js";
+import { docFileGuard, formatSize, imageFileGuard, isDocument } from "../src/renderer/shared/chat-types.js";
 
 test("rejects non-images, unsupported formats, >10MB files, and over-count; accepts supported images", () => {
   expect(imageFileGuard("application/pdf", 100)).toMatch(/image/i);
@@ -18,10 +18,16 @@ test("rejects non-images, unsupported formats, >10MB files, and over-count; acce
   expect(imageFileGuard("image/png", 1024, 3)).toBeNull();
 });
 
-test("PDF guard: ≤ 10 MB, one per drop; chip sizes read in KB/MB", () => {
-  expect(pdfFileGuard(10 * 1024 * 1024)).toBeNull();
-  expect(pdfFileGuard(10 * 1024 * 1024 + 1)).toMatch(/10 MB/);
-  expect(pdfFileGuard(100, 2)).toMatch(/one PDF/);
+test("document guard: PDFs ≤ 10 MB, text files ≤ 1 MB, one per drop; chip sizes read in KB/MB", () => {
+  expect(docFileGuard("a.pdf", 10 * 1024 * 1024)).toBeNull();
+  expect(docFileGuard("a.pdf", 10 * 1024 * 1024 + 1)).toMatch(/10 MB/);
+  expect(docFileGuard("a.pdf", 100, 2)).toMatch(/one document/);
+  expect(docFileGuard("a.CSV", 1024 * 1024)).toBeNull();
+  expect(docFileGuard("a.CSV", 0)).toMatch(/empty/);
+  expect(docFileGuard("a.CSV", 1024 * 1024 + 1)).toMatch(/1 MB/);
+  // A text file is known by its extension: its reported type may be blank.
+  for (const name of ["a.txt", "B.MD", "c.d.Csv"]) expect(isDocument("", name)).toBe(true);
+  for (const name of ["a.json", "txt", "a.md.zip"]) expect(isDocument("text/plain", name)).toBe(false);
   expect(formatSize(300)).toBe("1 KB");
   expect(formatSize(820 * 1024)).toBe("820 KB");
   expect(formatSize(3.4 * 1024 * 1024)).toBe("3.4 MB");

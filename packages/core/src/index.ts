@@ -108,6 +108,7 @@ export * from "./scheduler-lease.js";
 export * from "./sprout-trigger.js";
 export * from "./card-record.js";
 export * from "./agent-image-links.js";
+export * from "./text-document.js";
 export * from "./routine-host.js";
 export * from "./routine-steps.js";
 export * from "./routine-wiring.js";

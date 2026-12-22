@@ -4,7 +4,7 @@ import { h, render } from "preact";
 import { AgentAvatar } from "./shared/AgentAvatar.js";
 import { supportNow } from "./shared/capabilities.js";
 import { isNoCore, type AvatarMode, type ComponentKind, type CoreStatus, type DroppedImage } from "../channels.js";
-import { PDF_MIME, imageFileGuard, pdfFileGuard, readImageFile } from "./shared/chat-types.js";
+import { docFileGuard, hasFolder, imageFileGuard, isDocument, readImageFile } from "./shared/chat-types.js";
 import { createDragPreparationGate } from "../drag-preparation.js";
 import { createDragWatchdog } from "../drag-watchdog.js";
 import { AVATAR_SIZE } from "../avatar-menu.js";
@@ -414,19 +414,19 @@ if (el && orbSlot && hint && bloom && bubbles) {
   };
 
   // A drop that goes to chat (no tile chosen). Image files attach there exactly as a drop on the
-  // composer does; anything else is the path/URL as text. Files are taken now — dataTransfer
+  // composer does, as do PDFs and text files; anything else is the path/URL as text. Files are taken now — dataTransfer
   // empties once the event returns — and only attachable ones are read.
   const dropToChat = (e: DragEvent, url: string): void => {
     const files = [...(e.dataTransfer?.files ?? [])];
-    if (files.length === 0 || !files.every((f) => f.type.startsWith("image/") || f.type === PDF_MIME)) { void window.bean.openComponent("chat", url); return; }
+    if (files.length === 0 || hasFolder(e.dataTransfer) || !files.every((f) => f.type.startsWith("image/") || isDocument(f.type, f.name))) { void window.bean.openComponent("chat", url); return; }
     // Counts only accepted files, as the composer does: a rejected GIF doesn't use up a slot.
     let accepted = 0;
-    const pdfs = files.filter((f) => f.type === PDF_MIME).length;
+    const docs = files.filter((f) => isDocument(f.type, f.name)).length;
     const toDropped = async (f: File): Promise<DroppedImage> => {
       const img: DroppedImage = { path: window.bean.getPathForFile(f), mimeType: f.type, size: f.size };
-      if (f.type === PDF_MIME) {
+      if (isDocument(f.type, f.name)) {
         // The chat says why an unreadable one was refused (and inserts its path in agent mode).
-        if (pdfFileGuard(f.size, pdfs)) return img;
+        if (docFileGuard(f.name, f.size, docs)) return img;
         return readImageFile(f).then(({ attachment }) => ({ ...img, data: attachment.data }), () => img);
       }
       if (imageFileGuard(f.type, f.size, accepted)) return img;

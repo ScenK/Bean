@@ -17,7 +17,8 @@ import { TerminalPane, type TabShortcut } from "./TerminalPane.js";
 import { AgentAvatar, AGENT_NAMES, agentLabel } from "../../shared/AgentAvatar.js";
 import { AgentPill, PROJECT_LOCKED } from "./AgentPill.js";
 import { effortLabel } from "@bean/core/models";
-import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, PDF_NO_PATH, formatSize, hasPending, userTargets, imageFileGuard, pdfFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
+import { isTextDocument, readTextDocument } from "@bean/core/text-document";
+import { MAX_IMAGES_PER_MESSAGE, PDF_MIME, DOC_NO_PATH, baseName, docFileGuard, formatSize, hasFolder, isDocument, hasPending, userTargets, imageFileGuard, insertDroppedPath, readImageFile, itemAgent, type PinnedPdf, startsAgentRun, type AgentId, type ChatItem, type ChatQuote, type ReactionName } from "../../shared/chat-types.js";
 import { quoteOf, seedQuote } from "./quote.js";
 import {
   HANDOFF_ITEMS, LIVE_AGENTS, alsoWorking, canContinueLive, projectPickerOptions, type PickerOption, type ProjectState, type ProjectsStatus, type SendVerdict, chatHeader, handoffItems, imageLabel, imageLabelNumbers, isLiveAgent, labelPreviews, mappedImageLabels, offerAgent, removeImageLabel, sproutOutcome, type AgentState, type ImageLabels,
@@ -68,7 +69,7 @@ export interface RosterAgent { agent: LiveCli; projectPath: string; model?: stri
 
 /** An image to attach, wherever it came from; `path` = its file on disk, "" when it has none. */
 interface ImageSource { type: string; size: number; path: string; read: () => Promise<{ attachment: ImageAttachment; dataUrl: string }> }
-/** A PDF to pin, wherever it came from; `read` resolves to its base64 payload. */
+/** A document (PDF or text file) to pin, wherever it came from; `read` resolves to its base64 payload. */
 interface PdfSource { size: number; filename: string; path: string; read: () => Promise<string> }
 
 /**
@@ -297,8 +298,8 @@ export function ChatPanel({
   /** Clears the draft, images and quote only on `sent`; `held` keeps them (`gate` opens the project picker). */
   /** A promise = the send prepares first (a multi-`@` staging its images, #1513): the composer clears only once it is `sent`. */
   onSend: (text: string, images?: ImageAttachment[], quote?: ChatQuote) => SendVerdict | Promise<SendVerdict>;
-  /** The chat's pinned PDF (Bean mode only): `sent` once a turn carried it. */
-  pdf?: { filename: string; size: number; sent: boolean };
+  /** The chat's pinned document (Bean mode only): `sent` once a turn carried it. */
+  pdf?: { filename: string; size: number; path: string; sent: boolean };
   onAttachPdf: (pdf: PinnedPdf) => void;
   onRemovePdf: () => void;
   /** Agent mode's `[Image #N]` → file map (chat-scoped, read-only here). */
@@ -460,7 +461,6 @@ export function ChatPanel({
     const s = caps.support(op);
     return s === "yes" ? undefined : s === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
   };
-  const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. Images and PDFs still attach.`;
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [linkMenu, setLinkMenu] = useState(false);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
@@ -475,7 +475,10 @@ export function ChatPanel({
   if (quoteRef) quoteRef.current = quote;
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
-  const [imageReadsInFlight, setImageReadsInFlight] = useState(0);
+  const [readsInFlight, setImageReadsInFlight] = useState(0);
+  /** An avatar drop waiting for the core's handshake (see the prefill effects). */
+  const [heldDrop, setHeldDrop] = useState<ChatDrop | undefined>(undefined);
+  const imageReadsInFlight = readsInFlight + (heldDrop ? 1 : 0);
   // A send still preparing (#1513): another can't start, and its draft stays until it is sent.
   const [preparing, setPreparing] = useState(false);
   if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
@@ -507,6 +510,8 @@ export function ChatPanel({
 
   const beanName = usePersonaName();
   const agentMode = mode !== "bean";
+  const attachable = agentMode ? "Images" : caps.textDocuments === "yes" ? "Images, PDFs and .txt, .md or .csv files" : "Images and PDFs";
+  const localPathHint = `That's a file on this machine — ${caps.host ?? "the core"} can't open it. ${attachable} still attach.`;
   const liveAgents = clis.filter(isLiveAgent);
   const agentName = agentLabel(mode, beanName);
   const projectName = (path: string): string => projects.find((p) => p.path === path)?.name ?? "scratch";
@@ -634,13 +639,14 @@ export function ChatPanel({
   const attachImageFiles = (files: File[]): void =>
     attachImages(files.map((file) => ({ type: file.type, size: file.size, path: window.bean.getPathForFile(file), read: () => readImageFile(file) })));
   const attachDropped = (dropped: DroppedImage[]): void => {
-    const pdfs = dropped.filter((d) => d.mimeType === PDF_MIME);
-    const images = dropped.filter((d) => d.mimeType !== PDF_MIME);
+    const isDoc = (d: DroppedImage): boolean => isDocument(d.mimeType, baseName(d.path));
+    const pdfs = dropped.filter(isDoc);
+    const images = dropped.filter((d) => !isDoc(d));
     if (images.length > 0) attachDroppedImages(images);
     else setImageError(null);
     if (agentMode) { insertPdfPaths(pdfs.map((d) => d.path)); return; }
     attachPdfs(pdfs.map((d) => ({
-      size: d.size, filename: d.path.split(/[/\\]/).pop() ?? "", path: d.path,
+      size: d.size, filename: baseName(d.path), path: d.path,
       read: () => (d.data === undefined ? Promise.reject(new Error("not read")) : Promise.resolve(d.data)),
     })));
   };
@@ -654,7 +660,7 @@ export function ChatPanel({
       el.value = `${real.join(" ")} ${el.value}`;
       resizeInput();
     }
-    if (real.length < paths.length) setImageError(PDF_NO_PATH);
+    if (real.length < paths.length) setImageError(DOC_NO_PATH);
   };
   const attachDroppedImages = (images: DroppedImage[]): void =>
     attachImages(images.map(({ path, mimeType, size, data }) => ({
@@ -699,30 +705,35 @@ export function ChatPanel({
         });
     }
   };
-  // One PDF per chat (Bean mode): read, then handed to ChatSession, which pins it. A drop holding
+  // One document per chat (Bean mode): read, then handed to ChatSession, which pins it. A drop holding
   // two is refused outright. Doesn't clear the error row — attachFiles does, once per drop.
   const attachPdfs = (sources: PdfSource[]): void => {
     const src = sources[0];
     if (!src) return;
-    const problem = pdfFileGuard(src.size, sources.length);
+    const text = isTextDocument(src.filename);
+    const problem = docFileGuard(src.filename, src.size, sources.length)
+      ?? (!text || caps.textDocuments === "yes" ? null : caps.textDocuments === "unknown" ? "Waiting for the core…"
+        : `The core on ${caps.host} is too old to read text files — update it to attach this one.`);
     if (problem) { setImageError(problem); return; }
     setImageReadsInFlight((n) => n + 1);
     void src.read()
       .then((data) => {
+        const read = text ? readTextDocument(data) : undefined;
+        if (read && "problem" in read) { setImageError(read.problem); return; }
         setPicker(null); // a new attachment, even one of the same name, voids a held pick
         // A shell path means nothing to a remote core's agents: no path, so a handoff gets the notice.
         onAttachPdf({ data, filename: src.filename || "document.pdf", size: src.size, path: localPaths ? src.path : "" });
       })
-      .catch(() => setImageError("Couldn't read that PDF."))
+      .catch(() => setImageError(`Couldn't read that ${text ? "file" : "PDF"}.`))
       .finally(() => setImageReadsInFlight((n) => n - 1));
   };
-  // PDFs attach in Bean mode only; an agent gets a PDF's path as text instead.
-  const isPdf = (type: string): boolean => !agentMode && type === PDF_MIME;
+  // Documents attach in Bean mode only; an agent gets the path as text instead.
+  const isDoc = (f: File): boolean => !agentMode && isDocument(f.type, f.name);
   const attachFiles = (files: File[]): void => {
-    const images = files.filter((f) => f.type !== PDF_MIME);
+    const images = files.filter((f) => !isDocument(f.type, f.name));
     if (images.length > 0) attachImageFiles(images);
     else setImageError(null);
-    const pdfs = files.filter((f) => f.type === PDF_MIME).map((f) => ({
+    const pdfs = files.filter((f) => isDocument(f.type, f.name)).map((f) => ({
       size: f.size, filename: f.name, path: window.bean.getPathForFile(f), read: () => readImageFile(f).then(({ attachment }) => attachment.data),
     }));
     if (agentMode) insertPdfPaths(pdfs.map((p) => p.path));
@@ -783,22 +794,25 @@ export function ChatPanel({
     slashMenuRef.current?.querySelector(".bean-chip-menu-row--on")?.scrollIntoView?.({ block: "nearest" });
   }, [slashText, slashIndex]);
 
-  useEffect(() => {
+  const dropsText = (d: ChatDrop): d is DroppedImage[] => Array.isArray(d) && d.some((f) => isTextDocument(f.path));
+  const takeDrop = (dropped: ChatDrop): void => {
     const el = inputRef.current;
-    if (!prefillUrl || !el) return;
-    if (Array.isArray(prefillUrl)) { attachDropped(prefillUrl); return; }
+    if (!el) return;
+    // An agent gets a dropped text file as its path, like any other file.
+    const drop = agentMode && dropsText(dropped) ? dropped[0]!.path : dropped;
+    if (Array.isArray(drop)) { attachDropped(drop); return; }
     let text: string;
-    if (typeof prefillUrl === "object") {
-      const pre = skillPrefill(prefillUrl, localPaths);
-      if (!pre) { setImageError(`"${prefillUrl.skill}" has no letters or digits to make a /skill: command from — rename the skill.`); return; }
+    if (typeof drop === "object") {
+      const pre = skillPrefill(drop, localPaths);
+      if (!pre) { setImageError(`"${drop.skill}" has no letters or digits to make a /skill: command from — rename the skill.`); return; }
       if (pre.refused) setImageError(localPathHint);
       text = pre.text;
       // The menu state of an earlier `/` would otherwise take Enter.
       setSlashText("");
     } else {
       // A file dropped on the avatar arrives as its path (a Windows `C:\` one looks like a scheme); a URL still goes in.
-      if (!localPaths && (isLocalPath(prefillUrl) || !/^[a-z][a-z0-9+.-]*:/i.test(prefillUrl))) { setImageError(localPathHint); return; }
-      text = `${prefillUrl} `;
+      if (!localPaths && (isLocalPath(drop) || !/^[a-z][a-z0-9+.-]*:/i.test(drop))) { setImageError(localPathHint); return; }
+      text = `${drop} `;
     }
     // Prepend so a drop never clobbers whatever the user was already typing.
     el.value = `${text}${el.value}`;
@@ -806,7 +820,22 @@ export function ChatPanel({
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
     resizeInput();
+  };
+  // A text file dropped on the avatar can open this window before a remote core's handshake says it
+  // reads one. The window clears `prefillUrl` at once, so the drop is kept here until then — counted as
+  // a file still being read, so nothing is sent without it.
+  useEffect(() => {
+    if (!prefillUrl) return;
+    if (!dropsText(prefillUrl) || caps.textDocuments !== "unknown") { takeDrop(prefillUrl); return; }
+    setHeldDrop(prefillUrl);
+    setImageError("Waiting for the core…");
   }, [prefillUrl]);
+  useEffect(() => {
+    if (!heldDrop || caps.textDocuments === "unknown") return;
+    setHeldDrop(undefined);
+    setImageError(null);
+    takeDrop(heldDrop);
+  }, [heldDrop, caps.textDocuments]);
 
   // Discuss a seed (#1327): staged as the composer's quote, like a Reply — the typed text stays the
   // user's own, nothing is sent, and it stays in Home (a pushed prompt would open a task chat).
@@ -880,7 +909,7 @@ export function ChatPanel({
       return;
     }
     // Image-only sends are allowed; converse still needs some text on the turn.
-    const text = el.value.trim() || (pendingImages.length > 0 ? "(image)" : pdf && !pdf.sent && !agentMode ? "(PDF)" : "");
+    const text = el.value.trim() || (pendingImages.length > 0 ? "(image)" : pdf && !pdf.sent && !agentMode ? (isTextDocument(pdf.filename) ? "(file)" : "(PDF)") : "");
     if (!text) return;
     const images = pendingImages.map((p) => p.attachment);
     // Held (the project gate, a refusal): the draft, images, PDF and quote all stay.
@@ -981,9 +1010,9 @@ export function ChatPanel({
 
   const dropPathIntoComposer = (e: DragEvent): void => {
     const files = [...(e.dataTransfer?.files ?? [])];
-    // Image files (and in Bean mode PDFs) become attachments Bean can read; everything else keeps
+    // Image files (and in Bean mode PDFs and text files) become attachments Bean can read; everything else keeps
     // the existing insert-the-path behavior for project/URL drops.
-    if (files.length > 0 && files.every((f) => f.type.startsWith("image/") || isPdf(f.type))) {
+    if (files.length > 0 && !hasFolder(e.dataTransfer) && files.every((f) => f.type.startsWith("image/") || isDoc(f))) {
       e.preventDefault();
       attachFiles(files);
       return;
@@ -992,7 +1021,11 @@ export function ChatPanel({
     if (!path || !inputRef.current) return;
     e.preventDefault();
     if (!localPaths) { setImageError(localPathHint); return; }
+    insertPath(path);
+  };
+  const insertPath = (path: string): void => {
     const el = inputRef.current;
+    if (!el) return;
     const next = insertDroppedPath(el.value, path, el.selectionStart, el.selectionEnd);
     el.value = next.value;
     el.focus();
@@ -1002,9 +1035,10 @@ export function ChatPanel({
 
   const pasteImages = (e: ClipboardEvent): void => {
     const files = [...(e.clipboardData?.items ?? [])]
-      .filter((i) => i.kind === "file" && (i.type.startsWith("image/") || i.type === PDF_MIME))
+      .filter((i) => i.kind === "file" && !i.webkitGetAsEntry?.()?.isDirectory)
       .map((i) => i.getAsFile())
-      .filter((f): f is File => f !== null);
+      // Agent mode still takes a pasted PDF (for its no-path notice), never a text file.
+      .filter((f): f is File => f !== null && (f.type.startsWith("image/") || f.type === PDF_MIME || isDoc(f)));
     if (files.length === 0) return; // plain text paste — leave it to the textarea
     e.preventDefault();
     attachFiles(files);
@@ -1767,6 +1801,9 @@ export function ChatPanel({
           <div class="bean-chat-pending-images">
             <span class="bean-chat-pending-file" title={pdf.sent ? `${beanName} reads it on every turn until you remove it` : undefined}>
               📄 {pdf.filename} · {formatSize(pdf.size)}
+              {localPaths && pdf.path && isTextDocument(pdf.filename) ? (
+                <button type="button" class="bean-chat-file-path" disabled={preparing} onClick={() => { onRemovePdf(); insertPath(pdf.path); }}>Use path instead</button>
+              ) : null}
               <button type="button" aria-label={`Remove ${pdf.filename}`} onClick={onRemovePdf}>✕</button>
             </span>
           </div>
