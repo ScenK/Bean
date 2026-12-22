@@ -364,6 +364,49 @@ describe("runProactivePulse — when to post", () => {
     expect(later.chat).toHaveBeenCalledTimes(1);
   });
 
+  it("a pass woken only by the owner's chat or Seed changes updates Seeds but never posts, now or as a catch-up", async () => {
+    const seed = plantMindItem(file, { topicKey: "refund", text: "Refund pending" }, at(27, 9));
+    expect(seed).toBeTruthy();
+    // A sprout that expired long ago must not count as news on every pass.
+    const loadRoutines = async () => [routine("mail", { feedBrain: true }), routine("old", { feedBrain: true, enabled: false, until: "2026-11-01" })];
+    await runProactivePulse(deps({ loadRoutines })); // lastPulseAt = 10:00
+    const say = (seq: number, when: Date) => openDb(file).prepare(
+      "INSERT INTO chatops_turns (conversation_id, seq, role, content, created_at, surface) VALUES (?, ?, 'user', 'let it go', ?, 'desktop')",
+    ).run(MAIN_CONVERSATION_ID, seq, when.toISOString());
+
+    const id = listMindItems(file).find((s) => s.topicKey === "refund")!.id;
+    say(1, at(27, 10, 5));
+    const open = deps({ loadRoutines, now: () => at(27, 10, 20), chat: reply({ seeds: [], resolve: [{ id, status: "done" }], post: "Got it, letting it go." }) });
+    const res = await runProactivePulse(open);
+    expect(open.chat).toHaveBeenCalledTimes(1);
+    expect(userText(open.chat)).toContain("set post to null");
+    expect(res.post).toBeUndefined();
+    expect(getMindItem(file, id)?.status).toBe("done");
+
+    // Same inside the cooldown, even with a Seed change and the morning overview still open.
+    notePulsePosted(file, at(27, 10, 21));
+    say(2, at(27, 10, 25));
+    const cooling = await runProactivePulse(deps({ loadRoutines, now: () => at(27, 10, 30),
+      chat: reply({ seeds: [{ topicKey: "x", text: "y" }], resolve: [], post: "echo", includesMorningSchedule: true }) }));
+    expect(cooling.post).toBeUndefined();
+    expect(cooling.needsCatchup).toBeUndefined();
+    expect(loadPulseState(file).unpostedSince).toBeUndefined();
+
+    // A new run gives it something to say again.
+    say(3, at(27, 11, 5));
+    const news = await runProactivePulse(deps({ loadRoutines, now: () => at(27, 11, 10), chat: reply({ seeds: [], resolve: [], post: "Refund arrived." }),
+      loadRoutineStates: async () => ({ mail: { history: [run(at(27, 11), "refund arrived")] } }) as Record<string, RoutineState> }));
+    expect(news.post).toContain("Refund arrived.");
+  });
+
+  it("a sprout that expired since the last pass is still news, once", async () => {
+    const loadRoutines = async () => [routine("watch", { feedBrain: true, enabled: false, until: at(27, 10, 10).toISOString() })];
+    await runProactivePulse(deps({ loadRoutines }));
+    const told = await runProactivePulse(deps({ loadRoutines, now: () => at(27, 10, 20), chat: reply({ seeds: [], resolve: [], post: "The watch ended." }) }));
+    expect(told.post).toContain("The watch ended.");
+    expect(await runProactivePulse(deps({ loadRoutines, now: () => at(27, 10, 40) }))).toEqual({ level: "medium", skipped: "idle" });
+  });
+
   it("preserves unpostedSince across cooldown so catch-up keeps 6000-char digest and flags needsCatchup even with 0 seed changes", async () => {
     notePulsePosted(file, at(27, 9));
     const longDigest = `HEADER ${"x".repeat(900)} REFUND_AMOUNT_$420_ARRIVED`;

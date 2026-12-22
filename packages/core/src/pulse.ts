@@ -188,7 +188,11 @@ const PULSE_SYSTEM = [
   "Never suggest pausing an ongoing or multi-purpose sprout (marked \"ongoing\" in the sprout header's",
   "parentheses, or any inbox, chat, calendar, or general scanner) just because one Seed it surfaced was",
   "settled. Post only when there is something genuinely useful and new to say, and never repeat a",
-  "recent check-in or sprout post already in the conversation; otherwise post null. When a check-in",
+  "recent check-in or sprout post already in the conversation; otherwise post null. The conversation is",
+  "context only: Bean already replied to the owner there, so never answer, acknowledge, confirm, apologize",
+  "for or restate anything in it. NEW means the run's report is new, not every item in it: sprouts list",
+  "the same item again every run. An item behind a done, expired or let-go seed that is merely listed",
+  "again is not news — bring it up only if something about it actually changed. When a check-in",
   "raises something actionable, you may suggest one concrete next step and ask if the owner wants",
   "you to help — never promise to act on your own, and never emit confirm cards or links you weren't given.",
   "Schedule: today's schedule from a NEW sprout run is not a seed. When the overview for today is not",
@@ -309,9 +313,6 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     result.postBlocked = "cooldown";
   }
 
-  // Today's schedule overview may go out once per local day even inside the cooldown (#1208).
-  const morningOpen = result.postBlocked === "cooldown" && schedule.briefedDay !== localDay(now);
-
   const lastPulseAt = state.lastPulseAt;
   const freshSince = state.unpostedSince && lastPulseAt
     ? (state.unpostedSince < lastPulseAt ? state.unpostedSince : lastPulseAt)
@@ -320,13 +321,21 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     (states[r.name]?.history ?? []).some((h) => lastPulseAt === undefined || h.finishedAt > lastPulseAt)));
   const hasNewSeed = seeds.some((s) => lastPulseAt === undefined || s.updatedAt > lastPulseAt);
   const hasNewTurn = turns.some((t) => t.role !== "assistant" && (lastPulseAt === undefined || t.created_at > lastPulseAt));
-  const hasExpired = Boolean(states && routines.some((r) => endReason(r, states[r.name], now) === "expired"));
+  // Expired since the last pass: endReason alone stays "expired" for good, which would count as news forever.
+  const newlyExpired = Boolean(states && routines.some((r) => endReason(r, states[r.name], now) === "expired" &&
+    (lastPulseAt === undefined || (untilTime(r.until) ?? 0) > Date.parse(lastPulseAt))));
   const lastPulseMs = lastPulseAt ? Date.parse(lastPulseAt) : Number.NaN;
-  const idleSkip = lastPulseAt !== undefined && !state.unpostedSince && !hasNewRun && !hasNewSeed && !hasNewTurn &&
+  const nothingNew = lastPulseAt !== undefined && !state.unpostedSince && !hasNewRun && !newlyExpired &&
     Number.isFinite(lastPulseMs) && now.getTime() - lastPulseMs < PULSE_IDLE_RECHECK_MINUTES * 60_000;
-  if (idleSkip) {
+  if (nothingNew && !hasNewSeed && !hasNewTurn) {
     return { level, skipped: "idle" };
   }
+  // Only the owner's own chat turns or Seed changes woke this pass: the chat already answered them, so
+  // it may update Seeds but never posts — and leaves no catch-up mark, or the echo would just come later.
+  const silent = nothingNew;
+
+  // Today's schedule overview may go out once per local day even inside the cooldown (#1208).
+  const morningOpen = !silent && result.postBlocked === "cooldown" && schedule.briefedDay !== localDay(now);
 
   // Most stable first, most volatile last (OpenAI prefix caching, #1212): memories and seeds rarely
   // change between passes, the schedule and sprout digests change per run, and the clock and posting
@@ -344,7 +353,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
       role: "user",
       content: `Now: ${now.toString()}. Last check-in: ${local(state.lastPostAt)}. ` +
         `Today's schedule overview is ${schedule.briefedDay === localDay(now) ? "already posted" : "not posted yet"}. ` +
-        (!result.postBlocked ? "A check-in may be posted if it's worth it."
+        (!silent && !result.postBlocked ? "A check-in may be posted if it's worth it."
           : morningOpen ? "Only today's schedule overview may be posted this time (set includesMorningSchedule true) — otherwise set post to null."
           : "A check-in can't be posted this time — set post to null.") +
         (states ? "" : " Sprout history couldn't be read this time — don't mark anything done or expired."),
@@ -396,13 +405,13 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     reconcilePulseSchedule(file, parseScheduleEvents(reply.events, freshRun, now), now);
   }
   const hasUnpostedWork = Boolean(
-    hasNewRun || hasExpired ||
+    hasNewRun || newlyExpired ||
     result.outcome.added.length > 0 || result.outcome.updated.length > 0 || result.outcome.resolved.length > 0,
   );
   // History unreadable: keep the watermark, so the runs this pass couldn't read stay NEW (their events
   // and findings aren't lost) once .state.json reads again.
   const watermark = (s: PulseState): string | undefined => (states ? at : s.lastPulseAt);
-  if (result.postBlocked) {
+  if (result.postBlocked && !silent) {
     const mark = hasUnpostedWork ? (state.unpostedSince ?? lastPulseAt ?? state.lastPostAt ?? "1970-01-01T00:00:00.000Z") : state.unpostedSince;
     updatePulseState(file, (s) => ({ ...s, lastPulseAt: watermark(s), ...(mark ? { unpostedSince: mark } : {}) }));
     if (result.postBlocked === "cooldown" && mark) result.needsCatchup = true;
@@ -411,7 +420,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   }
 
   const morning = reply.includesMorningSchedule === true;
-  if ((!result.postBlocked || (morningOpen && morning)) && str(reply.post)) {
+  if (!silent && (!result.postBlocked || (morningOpen && morning)) && str(reply.post)) {
     const post = reply.post.trim().slice(0, POST_MAX);
     result.post = state.introduced ? post : `${PULSE_INTRO}\n\n${post}`;
     if (morning) result.includesMorningSchedule = true;

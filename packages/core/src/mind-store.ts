@@ -315,7 +315,9 @@ export function resolveSeedTool(
       name: "resolve_seed",
       description:
         "Cross a seed off your Seeds by its topicKey: status \"done\" (default) when the owner says it's settled " +
-        "(\"I got it\", \"it arrived\", \"cross it off\"), \"dismissed\" when they want you to let it go.",
+        "(\"I got it\", \"it arrived\", \"cross it off\"), \"dismissed\" when they want you to let it go. " +
+        "Only for a seed that clearly matches what the owner is talking about (usually the message they're answering): " +
+        "if none does, never pick the closest one — just reply, or ask which they mean.",
       parameters: {
         type: "object",
         properties: {
