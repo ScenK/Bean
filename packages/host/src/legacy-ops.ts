@@ -57,6 +57,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "savePersona", "listMemories", "appendMemories", "updateMemory", "deleteMemories", "updateMemoryCategory",
   "renameMemoryCategory", "memoryOwnerIds", "getMemoryBatch", "undoMemoryBatch", "getLastDream", "undoLastDream", "dreamDetails",
   "listNotes", "saveNote", "archiveNote", "restoreNote", "purgeNote", "starNote", "noteHistory", "saveNoteImage", "noteImage",
+  // Skip next / Undo / Resume now in Home's Reminders (#1631).
+  "shiftReminder",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

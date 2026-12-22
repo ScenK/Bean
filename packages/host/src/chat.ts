@@ -5,7 +5,7 @@ import {
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
-  CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, type ChatTurn, ConversationStore, type KeyedTurn,
+  CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
   savedReplyText, isLiveCli, LIVE_AGENT_NAMES, getBinding, bindingFor, setCursor, materializeBinding, removeBinding, unlinkBinding, reconnectBinding, adoptBinding, delegateRunProject, ConversationCatalog, type Binding, type BoundRef, type MirrorStatus, type LiveCli,
 } from "@bean/core";
@@ -91,6 +91,8 @@ export interface ChatHandlerDeps {
   schedule?: (mountId: string | undefined) => Promise<ScheduleEvent[] | undefined>;
   /** plant_seed (#1172), resolve_seed (#1235) and mute_event (#1420) for this chat (mount): Home only; offered on typed turns. */
   seedTools?: (mountId: string | undefined) => ActionTool[];
+  /** Whether this chat (mount) is Home: pause_reminder (#1630) is offered there only, on typed turns; needs `remindersFile`. */
+  isHome?: (mountId: string | undefined) => boolean;
   /** Enables cancel_reminder (#1233) over this file: typed turns only — never a loopback, skill prompt or routine step. */
   remindersFile?: string;
   /** Enables search_chats (#1629): the thread a chat (mount) is pinned to, which its search leaves out.
@@ -273,6 +275,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
     const cancelTool = req.source === "typed" && deps.remindersFile !== undefined ? cancelReminderTool(deps.remindersFile) : undefined;
+    const pauseTool = req.source === "typed" && deps.remindersFile !== undefined && deps.isHome?.(mountId) ? pauseReminderTool(deps.remindersFile, (line) => tracked?.push(line)) : undefined;
     const { currentThread } = deps;
     const searchTool = req.source === "typed" && !channelSafe && currentThread
       ? searchChatsTool(deps.dbFile, () => currentThread(mountId)) : undefined;
@@ -303,7 +306,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         return out;
       },
     });
-    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(switchTool ? [track(switchTool)] : []), ...(searchTool ? [searchTool] : [])];
+    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [track(switchTool)] : []), ...(searchTool ? [searchTool] : [])];
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.
     // Home-only behavior (DM mirror, reply reactions) stays keyed on `home`.

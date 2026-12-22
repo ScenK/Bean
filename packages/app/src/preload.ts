@@ -3,7 +3,7 @@ import { IPC, type Theme, type ComponentKind, type DashboardTarget, type ChatDro
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
-  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
+  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext,
 } from "@bean/core";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
@@ -209,6 +209,7 @@ contextBridge.exposeInMainWorld("bean", {
   editSeed: (id: string, text: string, version: number): Promise<MindItem | undefined> => ipcRenderer.invoke(IPC.editSeed, id, text, version),
   listReminders: (): Promise<ReminderView[]> => ipcRenderer.invoke(IPC.listReminders),
   cancelReminder: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.cancelReminder, id),
+  shiftReminder: (id: string, action: "skip" | "resume", at: string): Promise<ReminderShiftResult> => ipcRenderer.invoke(IPC.shiftReminder, id, action, at),
   listMemories: (): Promise<Memory[]> => ipcRenderer.invoke(IPC.listMemories),
   appendMemories: (additions: Memory[]): Promise<void> => ipcRenderer.invoke(IPC.appendMemories, additions),
   updateMemory: (id: string, text: string): Promise<void> => ipcRenderer.invoke(IPC.updateMemory, id, text),

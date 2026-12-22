@@ -638,6 +638,7 @@ export async function createHost(deps: HostDeps) {
     getModel: runtime.getModel,
     actions: actionTools,
     remindersFile: remindersFile(dir),
+    isHome: (mountId) => mountId !== undefined && threads.pinnedOf(mountId) === HOME_THREAD_ID,
     currentThread: (mountId) => (mountId === undefined ? undefined : threads.pinnedOf(mountId)),
     // set_sprout_enabled (#1234): Home only, through the Sprouts panel's own save (per-sprout lane, restore rules).
     // A new end date (#1236) commits through routines.extend: the scheduler's lane, enableWatch, rebase.

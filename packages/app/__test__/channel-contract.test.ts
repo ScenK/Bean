@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { argsOk, REMOTE_OPS } from "@bean/host";
+import { LEGACY_V9_OPS, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { IPC, NO_CORE, isNoCore } from "../src/channels.js";
@@ -31,7 +32,7 @@ describe("service contract (#807)", () => {
       "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(135); // #1589: liveBotSteer
+    expect(core).toHaveLength(136); // #1631: shiftReminder
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
@@ -114,6 +115,22 @@ describe("service contract (#807)", () => {
     expect(REMOTE_OPS.cancelReminder!.args).toHaveLength(1);
     expect(REMOTE_OPS.cancelReminder!.args[0]!("r1")).toBe(true);
     expect(REMOTE_OPS.cancelReminder!.args[0]!(1)).toBe(false);
+  });
+
+  it("shiftReminder (#1631) is core, guarded the same locally and remotely, and advertised — never a legacy op", () => {
+    const c = CHANNEL_CONTRACT.shiftReminder;
+    expect(c.owner).toBe("core");
+    const cases: [unknown[], boolean][] = [
+      [["r1", "skip", "2026-12-14T13:30:00Z"], true], [["r1", "resume", "2026-12-14T13:30:00Z"], true],
+      [["r1", "pause", "2026-12-14T13:30:00Z"], false], [[1, "skip", "2026-12-14T13:30:00Z"], false], [["r1", "skip"], false],
+    ];
+    for (const [args, ok] of cases) {
+      expect(contractRefusal(IPC.shiftReminder, args, []) === undefined, JSON.stringify(args)).toBe(ok);
+      expect(argsOk(REMOTE_OPS.shiftReminder!.args, args), JSON.stringify(args)).toBe(ok);
+    }
+    expect(SHELL_REMOTE_OPS).toContain("shiftReminder");
+    expect(LEGACY_V9_OPS).not.toContain("shiftReminder");
+    expect(LEGACY_V9_OPS).toHaveLength(56);
   });
 
   it("channel project grants (#1255) are core and reach a remote shell with the same guards", () => {

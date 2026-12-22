@@ -1,7 +1,7 @@
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
-  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderView,
+  RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
 } from "@bean/core";
 import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
@@ -226,6 +226,8 @@ declare global {
       listReminders(): Promise<ReminderView[]>;
       /** One click, no confirm; a series stops as a whole. False = it was no longer pending (or not the owner's). */
       cancelReminder(id: string): Promise<boolean>;
+      /** Skip a series' next time, or put it back on schedule (#1631). `at` = the next time the row showed. */
+      shiftReminder(id: string, action: "skip" | "resume", at: string): Promise<ReminderShiftResult>;
       listMemories(): Promise<Memory[]>;
       appendMemories(additions: Memory[]): Promise<void>;
       updateMemory(id: string, text: string): Promise<void>;

@@ -3027,6 +3027,10 @@ test("DM episodes: turns coalesce into one extraction; forget_memory and a remin
   h.deps.plantSeed = async (seed) => { planted = true; return { added: { text: seed.text } } as never; };
   h.deps.seeds = async () => [];
   h.deps.reminders = { file: join(mkdtempSync(join(tmpdir(), "bean-remind-")), "reminders.json"), transport: "discord" };
+  const { saveReminders } = await import("../src/reminders.js");
+  const ahead = (n: number): Date => { const t = new Date(); return new Date(t.getFullYear(), t.getMonth(), t.getDate() + n); }; // local midnight
+  const day = (n: number): string => ahead(n).toLocaleDateString("en-CA");
+  await saveReminders(h.deps.reminders.file, [{ id: "daily", text: "stand-up", at: ahead(1).toISOString(), repeat: { time: "00:00", days: "daily" } }]);
   h.deps.chat = async (a) => {
     const last = String(a.messages.at(-1)?.content ?? "");
     if (last.includes("--- new ---")) {
@@ -3045,6 +3049,9 @@ test("DM episodes: turns coalesce into one extraction; forget_memory and a remin
       if (/forget/.test(last) && names.has("forget_memory")) {
         return { content: "", toolCalls: [{ name: "forget_memory", args: { ids: ["m-oat"] } }] };
       }
+      if (/pause the stand-up/.test(last) && names.has("pause_reminder")) {
+        return { content: "", toolCalls: [{ skipDate: day(1) }, { resumeOn: day(5) }, { resume: true }, { resume: true }].map((x) => ({ name: "pause_reminder", args: { id: "daily", ...x } })) };
+      }
     }
     return inner(a);
   };
@@ -3054,6 +3061,7 @@ test("DM episodes: turns coalesce into one extraction; forget_memory and a remin
   await bot.onMessage(h.say("u1", true, "remind me at 1pm to submit the form, and I prefer dark mode"), dm);
   await bot.onMessage(h.say("u1", true, "keep an eye on the refund"), dm);
   await bot.onMessage(h.say("u1", true, "forget that I like oat milk"), dm);
+  await bot.onMessage(h.say("u1", true, "pause the stand-up"), dm);
   expect(planted).toBe(true);
   expect(h.timers.size).toBe(1); // one episode, re-armed per turn
   await h.lull();
@@ -3061,6 +3069,8 @@ test("DM episodes: turns coalesce into one extraction; forget_memory and a remin
   const p = extractions[0]!;
   expect(p).toContain("Bean: [reminder set for 2099-07-03T13:00:00.000Z: submit the form]");
   expect(p).toContain("Bean: [seed planted: Watching for the refund]");
+  // One line per change; the refused second resume adds none.
+  expect(p.match(/(?<=Bean: \[repeating reminder )\w+(?=.*: stand-up\])/g)).toEqual(["skipped", "paused", "resumed"]);
   expect(p).toMatch(/- Prefers oat milk/); // the forgotten text rides as already known
   expect((await h.loadMemories(h.file)).map((m) => m.text)).toEqual(["Prefers dark mode"]);
 });
@@ -3411,6 +3421,9 @@ async function reminderHousehold(transport: "discord" | "teams" = "discord", for
           return { content: "", toolCalls: [{ name: "set_reminder", args: { text: "take out the bins", ...when, ...forged } }] };
         }
         if (/\blist$/.test(latest) && names.has("list_reminders")) return { content: "", toolCalls: [{ name: "list_reminders", args: {} }] };
+        const shift = /\bshift (\{.*\})/.exec(latest);
+        if (shift) toolResults.push(`offered: ${names.has("pause_reminder")}`);
+        if (shift && names.has("pause_reminder")) return { content: "", toolCalls: [{ name: "pause_reminder", args: JSON.parse(shift[1]!) }] };
         const cancel = /\bcancel (\S+)/.exec(latest);
         if (cancel && names.has("cancel_reminder")) return { content: "", toolCalls: [{ name: "cancel_reminder", args: { id: cancel[1] } }] };
       }
@@ -3502,6 +3515,32 @@ test("reminders (#1358): a repeat outside the owner's DM, or an unsupported shap
   await buildTeamsBot(t.deps).onMessage(t.say("u1", false, "remind me every day to take out the bins", "19:ch@thread.tacv2;messageid=42"), fx());
   expect(t.toolResults.at(-1)).toMatch(/^error: a repeating reminder can only be set/);
   expect([...await h.load(), ...await t.load()]).toEqual([]);
+});
+
+test("reminders (#1630): pause_reminder is offered in the owner's own DM only, and works there on both platforms", async () => {
+  for (const transport of ["discord", "teams"] as const) {
+    const h = await reminderHousehold(transport);
+    const bot = buildTeamsBot(h.deps);
+    await bot.onMessage(h.say("u1", true, "remind me every day to take out the bins"), fx());
+    const [series] = await h.load();
+    const id = series!.id;
+    const due = new Date(series!.at);
+    const day = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-${String(due.getDate()).padStart(2, "0")}`;
+    const skip = `shift ${JSON.stringify({ id, skipDate: day })}`;
+    for (const [who, direct] of [["u1", false], ["mia", true], ["mia", false]] as const) {
+      await bot.onMessage(h.say(who, direct, skip), fx());
+      expect(h.toolResults.at(-1)).toBe("offered: false");
+    }
+    expect((await h.load())[0]!.at).toBe(series!.at);
+    await bot.onMessage(h.say("u1", true, skip), fx());
+    expect(h.toolResults.at(-1)).toMatch(/^skipped .*; next time is .*: take out the bins$/);
+    expect(Date.parse((await h.load())[0]!.at)).toBe(new Date(due.getFullYear(), due.getMonth(), due.getDate() + 1, 9).getTime());
+    await bot.onMessage(h.say("u1", true, "list"), fx());
+    expect(JSON.parse(h.toolResults.at(-1)!)).toMatchObject([{ id, paused: true }]);
+    await bot.onMessage(h.say("u1", true, `shift ${JSON.stringify({ id, resume: true })}`), fx());
+    expect(h.toolResults.at(-1)).toMatch(/^resumed; next time is /);
+    expect((await h.load())[0]!.at).toBe(series!.at);
+  }
 });
 
 test("reminders (#1358): a member cancels a series id only if it's theirs — the owner's series is untouchable", async () => {

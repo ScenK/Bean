@@ -1,6 +1,6 @@
 import {
   getMindItem, listMindItems, resolveMindItem, rewordMindItem, undoMindItem, type DismissReason, type MindItem,
-  listOwnerReminders, cancelOwnerReminder, type ReminderView,
+  listOwnerReminders, cancelOwnerReminder, shiftReminder, type ReminderShiftResult, type ReminderView,
   foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, withSkillUsage,
   type SkillProposal, type ProposalOutcome, type Project, type LegacyProject, type Skill, type Persona, type Routine, type TodoItem,
 } from "@bean/core";
@@ -197,8 +197,8 @@ export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
   };
 }
 
-/** Home's Reminders chip (#1364): the owner's pending untargeted reminders and one-click cancel —
- * no Brain, no model round-trip. The renderer is untrusted, so the id is checked. */
+/** Home's Reminders chip (#1364): the owner's pending untargeted reminders, one-click cancel,
+ * and skip / resume of a series (#1631) — no Brain, no model round-trip. The renderer is untrusted, so every argument is checked. */
 export function buildReminderHandlers(deps: { remindersFile: string }) {
   return {
     list: (): Promise<ReminderView[]> => listOwnerReminders(deps.remindersFile),
@@ -206,6 +206,12 @@ export function buildReminderHandlers(deps: { remindersFile: string }) {
     cancel: (id: unknown): Promise<boolean> => {
       if (typeof id !== "string" || id === "") throw new Error("malformed reminder request");
       return cancelOwnerReminder(deps.remindersFile, id);
+    },
+    /** `at` = the next time the row showed: a stale one is "moved" and changes nothing. */
+    shift: (id: unknown, action: unknown, at: unknown): Promise<ReminderShiftResult> => {
+      if (typeof id !== "string" || id === "" || (action !== "skip" && action !== "resume") ||
+        typeof at !== "string" || Number.isNaN(Date.parse(at))) throw new Error("malformed reminder request");
+      return shiftReminder(deps.remindersFile, id, action === "skip" ? { kind: "skip", at } : { kind: "resume", at });
     },
   };
 }
