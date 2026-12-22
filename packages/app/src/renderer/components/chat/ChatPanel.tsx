@@ -475,7 +475,10 @@ export function ChatPanel({
   if (quoteRef) quoteRef.current = quote;
   // FileReader is async — a submit racing an unfinished read would send the text without its
   // image (and orphan the image onto the next turn). Submit blocks while any read is in flight.
-  const [imageReadsInFlight, setImageReadsInFlight] = useState(0);
+  const [readsInFlight, setImageReadsInFlight] = useState(0);
+  /** An avatar drop waiting for the core's handshake (see the prefill effects). */
+  const [heldDrop, setHeldDrop] = useState<ChatDrop | undefined>(undefined);
+  const imageReadsInFlight = readsInFlight + (heldDrop ? 1 : 0);
   // A send still preparing (#1513): another can't start, and its draft stays until it is sent.
   const [preparing, setPreparing] = useState(false);
   if (stagedRef) stagedRef.current = pendingImages.length + imageReadsInFlight;
@@ -791,16 +794,12 @@ export function ChatPanel({
     slashMenuRef.current?.querySelector(".bean-chip-menu-row--on")?.scrollIntoView?.({ block: "nearest" });
   }, [slashText, slashIndex]);
 
-  // A text file dropped on the avatar can open this window before a remote core's handshake says it
-  // reads one: that drop waits for the answer.
-  const dropsText = Array.isArray(prefillUrl) && prefillUrl.some((d) => isTextDocument(d.path));
-  const awaitingCore = dropsText && caps.textDocuments === "unknown";
-  useEffect(() => {
+  const dropsText = (d: ChatDrop): d is DroppedImage[] => Array.isArray(d) && d.some((f) => isTextDocument(f.path));
+  const takeDrop = (dropped: ChatDrop): void => {
     const el = inputRef.current;
-    if (!prefillUrl || !el) return;
-    if (awaitingCore) return;
+    if (!el) return;
     // An agent gets a dropped text file as its path, like any other file.
-    const drop = Array.isArray(prefillUrl) && agentMode && dropsText ? prefillUrl[0]!.path : prefillUrl;
+    const drop = agentMode && dropsText(dropped) ? dropped[0]!.path : dropped;
     if (Array.isArray(drop)) { attachDropped(drop); return; }
     let text: string;
     if (typeof drop === "object") {
@@ -821,7 +820,22 @@ export function ChatPanel({
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
     resizeInput();
-  }, [prefillUrl, awaitingCore]);
+  };
+  // A text file dropped on the avatar can open this window before a remote core's handshake says it
+  // reads one. The window clears `prefillUrl` at once, so the drop is kept here until then — counted as
+  // a file still being read, so nothing is sent without it.
+  useEffect(() => {
+    if (!prefillUrl) return;
+    if (!dropsText(prefillUrl) || caps.textDocuments !== "unknown") { takeDrop(prefillUrl); return; }
+    setHeldDrop(prefillUrl);
+    setImageError("Waiting for the core…");
+  }, [prefillUrl]);
+  useEffect(() => {
+    if (!heldDrop || caps.textDocuments === "unknown") return;
+    setHeldDrop(undefined);
+    setImageError(null);
+    takeDrop(heldDrop);
+  }, [heldDrop, caps.textDocuments]);
 
   // Discuss a seed (#1327): staged as the composer's quote, like a Reply — the typed text stays the
   // user's own, nothing is sent, and it stays in Home (a pushed prompt would open a task chat).

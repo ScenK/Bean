@@ -67,7 +67,8 @@
   holds the 1 MB / UTF-8 / no-NUL check for both sides: the renderer on drop, the host every turn
   (`checkDocuments`). The model gets the text whole, `quoteFence`d, as a text part. Saved as `[File attached: name]`
   (`documentMarker`). A remote core announces it as `Handshake.textDocuments`; without it a text drop says to
-  update the core. A folder also reports a blank type, so `hasFolder` keeps `notes.md/` on the path route.
+  update the core. An unsent pin goes only with the send that names it (`sendMessage`'s `attach`): a queued
+  message carries its own, and queue drains, outcome turns and cards' prompts never take a file staged since. A folder also reports a blank type, so `hasFolder` keeps `notes.md/` on the path route.
 - **Agent-mode PDFs (#732) are path-only text** — no staging, no Bean call. A Finder drop inserts the
   path; a paste/browser drag (no path) gets `DOC_NO_PATH`. A *pending* (unsent) pin carried into an
   agent (`takePendingPdf`) leaves Bean: `/claude <ask>` prefixes its path, a mode switch refills the

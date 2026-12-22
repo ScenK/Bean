@@ -80,17 +80,18 @@ type LivePool = Partial<Record<LiveCli, LiveState>>;
 /** `settledTask` = a delegate outcome turn's task (#1132): the host admits a follow-up only for it. */
 type QueuedSend = { text: string; display?: string; source?: TurnSource; settledTask?: string };
 /** Bean's leg of a mixed `@bean` fan-out (#1513): the live agents the shared row also went to. */
-/** `pdf` = the pending PDF the row was sent with: this turn attaches that file, whatever is pinned by then. */
-type SharedRow = { coRecipients: LiveCli[]; pdf?: PinnedPdf };
+type SharedRow = { coRecipients: LiveCli[] };
 /** A message typed while Bean answers (#1435), waiting for its turn. `unsent` = handed back after a
  * failure but its images/quote didn't fit beside the draft: shown "Not sent", never drained.
  * `coRecipients` = Bean's leg of a mixed `@bean` fan-out (#1513): `id` is the shared row already in the
- * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer. */
+ * transcript (marked `beanQueued`), so it draws no bubble of its own and never goes back to the composer.
+ * `pdf` = the document it was sent with: its turn attaches that file, whatever is pinned by then. */
 type QueuedTyped = { id: string; text: string; images?: ImageAttachment[]; quote?: ChatQuote; unsent?: true; coRecipients?: LiveCli[]; pdf?: PinnedPdf };
 /** Its bubble: "Not read yet" while it waits (`beanQueued`), as agent mode shows a message the session hasn't read. */
 export const queuedRow = (m: QueuedTyped, waiting: boolean): ChatItem => ({
   kind: "user", id: m.id, text: m.text, source: "typed", ...(waiting ? { beanQueued: true as const } : {}), ...(m.quote ? { quote: m.quote } : {}),
   ...(m.images?.length ? { images: m.images.map((i) => `data:${i.mimeType};base64,${i.data}`) } : {}),
+  ...(m.pdf ? { pdf: { name: m.pdf.filename, size: m.pdf.size } } : {}),
 });
 
 /** A chat continued in Discord starts no work here any more: every card still awaiting a tap expires. */
@@ -954,9 +955,17 @@ export function ChatSession({
     if (old) addStatus(`📄 ${next.filename} replaces ${old.filename} — ${beanNameRef.current} reads only one document per chat.`, "info");
     setPdf({ ...next, sent: false });
   };
+  /** The staged document no send has taken yet. */
+  const unsentPdf = (): PinnedPdf | undefined => (pdfRef.current?.sent ? undefined : pdfRef.current);
   const removePdf = (): void => {
     const old = pdfRef.current;
     setPdf(undefined);
+    // A message still waiting its turn goes without it.
+    const carried = new Set(typedQueueRef.current.filter((m) => m.pdf && m.pdf.data === old?.data).map((m) => m.id));
+    if (carried.size) {
+      setTypedQueue(typedQueueRef.current.map((m) => (carried.has(m.id) ? { ...m, pdf: undefined } : m)));
+      setItems((prev) => prev.map((it) => (it.kind === "user" && carried.has(it.id) ? { ...it, pdf: undefined } : it)));
+    }
     if (old?.sent) addStatus(`📄 ${old.filename} removed — ${beanNameRef.current} no longer sees it.`, "info");
   };
   // A pending (never sent) PDF carried into an agent leaves Bean: the agent gets its path as text —
@@ -970,7 +979,7 @@ export function ChatSession({
   };
   // Async callbacks (a chat prompt after its note lookup, delegate loopbacks) reach sendMessage
   // through a ref — a direct reference would close over a stale render's `busy`/`items`.
-  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow) => Promise<void>>(async () => {});
+  const sendRef = useRef<(text: string, display?: string, queueIfBusy?: boolean, images?: ImageAttachment[], source?: TurnSource, settledTask?: string, quote?: ChatQuote, id?: string, shared?: SharedRow, attach?: PinnedPdf) => Promise<void>>(async () => {});
 
   const snapshot = (): string => JSON.stringify([normalizeForSave(shared()), linkedNoteRef.current?.slug ?? unresolvedNoteSlugRef.current ?? null, logRef.current ? mainCursorRef.current : null]);
   // Writes run one at a time, in order; a failed one is retried by the next change. Resolves to
@@ -1367,6 +1376,8 @@ export function ChatSession({
     settledTask?: string, quote?: ChatQuote, id?: string,
     /** Bean's leg of a mixed fan-out (#1513): `id` is that shared row — no second user bubble. */
     sharedRow?: SharedRow,
+    /** The staged document this send takes along. Only a composer send (or its retry) names one. */
+    attach?: PinnedPdf,
   ): Promise<void> => {
     const message = text.trim();
     const release = (): void => { if (sharedRow && id) reservedRef.current.delete(id); };
@@ -1386,18 +1397,16 @@ export function ChatSession({
     const turnId = id ?? newId();
     setBeanTurn({ id: turnId, ...(source === "typed" || source === "skill" ? { user: true } : {}) });
     // The pinned PDF goes with every Bean turn; only the turn that attaches it shows its chip.
-    // One still staged waits for the user's own message: an outcome turn isn't drawn, so its chip would be lost.
-    // A shared row's own PDF (#1513) is this turn's first attachment, even if another was pinned since.
-    const own = sharedRow?.pdf;
-    const doc = own ? { ...own, sent: false } : source === "loopback" && !pdfRef.current?.sent ? undefined : pdfRef.current;
-    const attaching = doc !== undefined && !doc.sent;
-    if (attaching && (!own || pdfRef.current?.data === own.data)) setPdf({ ...doc, sent: true });
+    // One still staged goes only with the send that names it (#1628): a message queued before it was dropped,
+    // an outcome turn or a card's prompt never sends it. That file is attached even if another was pinned since (#1513).
+    const doc = attach ? { ...attach, sent: false } : pdfRef.current?.sent ? pdfRef.current : undefined;
+    if (attach && pdfRef.current?.data === attach.data) setPdf({ ...attach, sent: true });
     // The divider rule (#977) over what's already here: a gap means Bean gets the core's marker line.
     const at = new Date().toISOString();
     // A shared row is already in the transcript: the gap is measured from what came before it.
     const gap = resumesAfterGap(sharedRow ? itemsRef.current.filter((it) => it.id !== turnId) : itemsRef.current, at);
-    const working: ChatItem = { kind: "working", id: workingId, text: attaching ? `Reading ${doc.filename}…` : "Spinning up" };
-    const pdfChip = attaching ? { pdf: { name: doc.filename, size: doc.size } } : {};
+    const working: ChatItem = { kind: "working", id: workingId, text: attach ? `Reading ${attach.filename}…` : "Spinning up" };
+    const pdfChip = attach ? { pdf: { name: attach.filename, size: attach.size } } : {};
     if (sharedRow) {
       setItems((prev) => [...prev.map((it) => (it.id === turnId && it.kind === "user" ? { ...it, beanQueued: undefined, ...pdfChip } : it)), working]);
     } else {
@@ -1444,7 +1453,7 @@ export function ChatSession({
       if (homeRef.current && !res.error) { refreshSeeds(); refreshReminders(); }
       // Stopped while attaching: the file may be what hung, so it's unpinned like a failure. A PDF an
       // earlier turn already read stays pinned.
-      if (res.stopped && attaching) unpinFailed();
+      if (res.stopped && attach) unpinFailed();
       const failed = res.error !== undefined && !res.stopped;
       // A Stop that lost the race to a finished reply still means "don't go on" (#1435).
       lastTurnOkRef.current = !failed && !res.stopped && !(beanTurnRef.current?.id === turnId && beanTurnRef.current.stopping);
@@ -1523,7 +1532,7 @@ export function ChatSession({
         if (res.stopped) {
           next.push({
             kind: "status", id: newId(), tone: "info",
-            text: attaching ? `Stopped by you. 📄 ${doc.filename} unpinned — drop it again to retry.` : "Stopped by you.",
+            text: attach ? `Stopped by you. 📄 ${attach.filename} unpinned — drop it again to retry.` : "Stopped by you.",
           });
         }
         return next;
@@ -1573,7 +1582,7 @@ export function ChatSession({
     setTypedQueue(typedQueueRef.current.filter((m) => m !== typed));
     // Its bubble's id carries on as the turn's, so a Reply made to the queued bubble still finds it.
     void sendRef.current(typed!.text, undefined, false, typed!.images, "typed", undefined, typed!.quote, typed!.id,
-      ...(typed!.coRecipients ? [{ coRecipients: typed!.coRecipients, ...(typed!.pdf ? { pdf: typed!.pdf } : {}) }] : []));
+      typed!.coRecipients && { coRecipients: typed!.coRecipients }, typed!.pdf);
   }, [turnsSettled]);
 
   // Queued messages back to the composer, above any newer draft (the refill). One whose images or
@@ -1604,6 +1613,11 @@ export function ChatSession({
     const images = back.flatMap((m) => m.images ?? []);
     const quote = back.find((m) => m.quote)?.quote;
     setRefill({ text: back.map((m) => m.text).join("\n\n"), ...(images.length ? { images } : {}), ...(quote ? { quote } : {}) });
+    // Its document is staged again while it is still the chat's; one replaced or unpinned since is asked for.
+    for (const { pdf: doc } of back) {
+      if (doc && pdfRef.current?.data === doc.data) setPdf({ ...doc, sent: false });
+      else if (doc) addStatus(pdfAskAgain(doc.filename), "info");
+    }
   };
 
   // Bean's leg of a shared row that won't run now (the turn before it failed or stopped, #1513): the
@@ -2124,7 +2138,7 @@ export function ChatSession({
     if (queued) {
       setTypedQueue([...typedQueueRef.current, { id: rowId, text, ...(beanImages ? { images: beanImages } : {}), ...(quote ? { quote } : {}), coRecipients: agents, ...(pending ? { pdf: pending } : {}) }]);
     } else {
-      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents, ...(pending ? { pdf: pending } : {}) });
+      void sendMessage(text, display, false, beanImages, skill ? "skill" : "typed", undefined, quote, rowId, { coRecipients: agents }, pending);
     }
     return SENT;
   };
@@ -2356,14 +2370,17 @@ export function ChatSession({
         runTerminalSkill(skill, slash.rest);
         return;
       }
-      void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill", undefined, quote);
+      void sendMessage(composePrompt(skill, slash.rest), label, false, images, "skill", undefined, quote, undefined, undefined, unsentPdf());
       return;
     }
     const agent = modeRef.current;
     if (isLiveAgent(agent)) sendToAgent(agent, text, undefined, text, quote);
     // Bean is answering (#1435): it waits its turn, like a message to a busy agent.
-    else if (busyRef.current) setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}) }]);
-    else void sendMessage(text, undefined, false, images, "typed", undefined, quote);
+    else if (busyRef.current) {
+      const pdf = unsentPdf();
+      setTypedQueue([...typedQueueRef.current, { id: newId(), text: text.trim(), ...(images ? { images } : {}), ...(quote ? { quote } : {}), ...(pdf ? { pdf } : {}) }]);
+      if (pdf) setPdf({ ...pdf, sent: true }); // that message's now: a later send doesn't take it
+    } else void sendMessage(text, undefined, false, images, "typed", undefined, quote, undefined, undefined, unsentPdf());
     // The draft that blocked a "Not sent" message is out (sent or queued): the composer has room now.
     if (!isLiveAgent(agent) && typedQueueRef.current.some((m) => m.unsent)) returnQueued(true, true);
   };
@@ -2808,17 +2825,20 @@ export function ChatSession({
       setRefill({ text: shared ? beanOnlyDraft(turn.text) : turn.text, images, quote: turn.quote });
       return;
     }
+    // The failed turn's document was unpinned: the same file dropped again goes along.
+    const dropped = unsentPdf();
+    const again = dropped && dropped.filename === turn.pdf?.name ? dropped : undefined;
     if (shared) {
       // Its agents have it: the row stays, only Bean's turn runs again on it.
       itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id);
       setItems(itemsRef.current);
       reservedRef.current.add(turn.id);
-      void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, turn.id, { coRecipients: shared });
+      void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, turn.id, { coRecipients: shared }, again);
       return;
     }
     itemsRef.current = itemsRef.current.filter((it) => it.id !== row.id && it.id !== turn.id);
     setItems(itemsRef.current);
-    void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote);
+    void sendMessage(turn.text, turn.display, false, images?.length ? images : undefined, turn.source, undefined, turn.quote, undefined, undefined, again);
   };
 
   // `/` terminal skill: adds a pending delegate card at the destination its menu caption named; the

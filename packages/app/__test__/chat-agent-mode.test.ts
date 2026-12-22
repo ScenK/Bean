@@ -2046,6 +2046,104 @@ describe("ChatWindow agent mode", () => {
           expect(chip()).toBeNull();
         });
 
+        const docsSent = (): unknown[] => bean.chat!.mock.calls.map((c) => {
+          const r = c[0] as { message: string; documents?: Array<{ filename: string }> };
+          return [r.message, r.documents?.map((d) => d.filename)];
+        });
+        const pin = async (name: string): Promise<void> => {
+          await drop(text(name, name));
+          await vi.waitFor(() => expect(chip()?.textContent).toContain(name));
+        };
+        const holdTurn = (): ((v: unknown) => Promise<void>) => {
+          let finish!: (v: unknown) => void;
+          bean.chat!.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+          return async (v) => { await act(async () => { finish(v); }); await flush(); await flush(); };
+        };
+
+        it("a queued message never sends a file dropped after it; one sent with a file carries that file", async () => {
+          await mountLocal();
+          const finish = holdTurn();
+          await send("first");
+          await send("queued");
+          await pin("late.md");
+          await finish({ reply: "ok", model: "m" });
+          expect(docsSent()).toEqual([["first", undefined], ["queued", undefined]]);
+          expect(chip()?.textContent).toContain("late.md"); // still staged
+          const finish2 = holdTurn();
+          await act(async () => { (chip()!.querySelector("button[aria-label]") as HTMLButtonElement).click(); });
+          await send("third");
+          await pin("a.md");
+          await send("about a");
+          await pin("b.md");
+          await finish2({ reply: "ok", model: "m" });
+          expect(docsSent().slice(2)).toEqual([["third", undefined], ["about a", ["a.md"]]]);
+          await send("about b");
+          expect(docsSent().at(-1)).toEqual(["about b", ["b.md"]]);
+        });
+
+        it("removing a queued message's file sends the message without it; a failed turn hands both back unsent", async () => {
+          await mountLocal();
+          const finish = holdTurn();
+          await send("first");
+          await pin("a.md");
+          await send("about a");
+          await act(async () => { (chip()!.querySelector("button[aria-label]") as HTMLButtonElement).click(); });
+          await finish({ reply: "ok", model: "m" });
+          expect(docsSent()).toEqual([["first", undefined], ["about a", undefined]]);
+          const fail = holdTurn();
+          await send("second");
+          await pin("b.md");
+          await send("about b");
+          await fail({ reply: "Failed.", model: "m", error: "boom" });
+          expect(composer().value).toBe("about b");
+          expect(chip()?.textContent).toContain("b.md");
+          expect(docsSent()).toHaveLength(3);
+          // Try again resends the failed words alone: the staged file isn't theirs.
+          composer().value = "";
+          await click("Try again");
+          expect(docsSent().at(-1)).toEqual(["second", undefined]);
+        });
+
+        it("Try again takes the same file dropped again", async () => {
+          await mountLocal();
+          await pin("a.md");
+          bean.chat!.mockResolvedValueOnce({ reply: "Failed.", model: "m", error: "boom" });
+          await send("sum");
+          expect(chip()).toBeNull();
+          await pin("a.md");
+          await click("Try again");
+          expect(docsSent()).toEqual([["sum", ["a.md"]], ["sum", ["a.md"]]]);
+        });
+
+        it.each([[true, "n.txt"], [undefined, "too old to read text files"]])("an avatar drop waits out a pending remote handshake (textDocuments: %s)", async (textDocuments, shown) => {
+          // Fresh modules: the last handshake is kept module-wide, so only a new window has none.
+          vi.resetModules();
+          let answer!: (h: unknown) => void;
+          bean.handshake = vi.fn(() => new Promise((r) => { answer = r; }));
+          bean.getPathForFile = vi.fn(() => "");
+          const p = await import("preact");
+          const { act: act2 } = await import("preact/test-utils");
+          const { ChatWindow: Fresh } = await import("../src/renderer/components/chat/ChatWindow.js");
+          const settle = (fn: () => void): Promise<void> => act2(async () => { fn(); for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5)); }) as Promise<void>;
+          const el = document.body.appendChild(document.createElement("div"));
+          const mine = { ...listeners }; // the fresh window's listeners replace the shared ones: put them back
+          try {
+            await settle(() => p.render(p.h(Fresh, {}), el));
+            await settle(() => listeners.onCoreStatus!({ kind: "remote", host: "me@box", state: "attached" }));
+            await settle(() => listeners.onComponentDroppedUrl!([{ path: "/Users/me/n.txt", mimeType: "", size: 2, data: btoa("hi") }]));
+            expect(el.textContent).toContain("Waiting for the core…");
+            expect(el.querySelector(".bean-chat-pending-file")).toBeNull();
+            await settle(() => answer({ contract: 10, core: "1.0.0", platform: "linux", capabilities: [], ...(textDocuments ? { textDocuments } : {}) }));
+            await vi.waitFor(() => expect(el.textContent).toContain(shown));
+            expect(el.textContent).not.toContain("Waiting for the core…");
+            expect(el.querySelector(".bean-chat-pending-file") !== null).toBe(textDocuments === true);
+          } finally {
+            await settle(() => p.render(null, el));
+            el.remove();
+            Object.assign(listeners, mine);
+          }
+        });
+
         it("a remote core reads one only when its handshake says so; an older one still takes PDFs", async () => {
           await mount();
           try {
