@@ -25,6 +25,8 @@ describe("Home Reminders (#1364)", () => {
   };
   const chip = (): Element | null => shownChat().querySelector(".bean-reminders-chip");
 
+  const pop = (): Element | null => shownChat().querySelector(".bean-reminders-pop");
+
   beforeEach(() => {
     list = [
       { id: "meds", text: "take meds", at: "2026-12-14T13:30:00Z", schedule: "Weekdays at 8:30 AM (UTC)" },
@@ -72,10 +74,9 @@ describe("Home Reminders (#1364)", () => {
     expect(rows().map((r) => r.querySelector(".bean-seed-text")?.textContent)).toEqual(["call the plumber"]);
     expect(chip()?.textContent).toBe("Reminders · 1");
 
-    // Already gone elsewhere: a visible note, and the re-read drops it.
-    list = [];
-    bean.cancelReminder!.mockResolvedValueOnce(false);
+    // Cancelling the last one closes the popover and hides the chip.
     await click(rows()[0]!.querySelector(".bean-reminder-cancel"));
+    expect(pop()).toBeNull();
     expect(chip()).toBeNull();
   });
 
@@ -172,6 +173,79 @@ describe("Home Reminders (#1364)", () => {
     expect([...root.querySelectorAll(".bean-seed-actions")].map((a) => a.textContent)).toEqual(["Stop repeating", "Cancel"]);
     await click(root.querySelector(".bean-reminder-cancel"));
     expect(bean.cancelReminder).toHaveBeenCalledWith("meds");
+  });
+
+  describe("an error outlives the emptied list (#1638)", () => {
+    const openLast = async (): Promise<void> => {
+      list = list.slice(1);
+      await openHome();
+      await click(chip());
+    };
+    const cancelLast = (): Promise<void> => click(pop()!.querySelector(".bean-reminder-cancel"));
+    const alertText = (): string | null | undefined => pop()?.querySelector("[role=alert]")?.textContent;
+    const missing = async (): Promise<void> => {
+      await openLast();
+      list = [];
+      await cancelLast();
+      expect(alertText()).toBe("That reminder already fired or was cancelled.");
+      expect(pop()!.querySelector(".bean-reminder")).toBeNull();
+      expect(chip()?.textContent).toBe("Reminders");
+    };
+
+    it.each<[string, () => void]>([
+      ["Esc", () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); }],
+      ["an outside click", () => { document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); }],
+      ["the chip", () => { (chip() as HTMLElement).click(); }],
+    ])("already gone: the note stays until %s dismisses it, then the chip goes too", async (_name, dismiss) => {
+      await missing();
+      await act(async () => { dismiss(); });
+      await flush();
+      expect(pop()).toBeNull();
+      expect(chip()).toBeNull();
+    });
+
+    it("a failed cancel with a failed re-read", async () => {
+      await openLast();
+      bean.cancelReminder!.mockRejectedValueOnce(new Error("offline"));
+      bean.listReminders!.mockRejectedValue(new Error("offline"));
+      await cancelLast();
+      expect(alertText()).toBe("Couldn't cancel that reminder.");
+    });
+
+    it("a cancel that fails after a focus re-read already emptied the list", async () => {
+      await openLast();
+      let fail!: (e: Error) => void;
+      bean.cancelReminder!.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+      bean.listReminders!.mockRejectedValue(new Error("offline"));
+      await cancelLast();
+      window.dispatchEvent(new Event("focus"));
+      await flush();
+      fail(new Error("offline"));
+      await flush();
+      expect(alertText()).toBe("Couldn't cancel that reminder.");
+    });
+
+    it("leaving Home closes it", async () => {
+      await missing();
+      await click(root.querySelector(".bean-chat-sidebar-new"));
+      expect(root.querySelector(".bean-reminders-pop")).toBeNull();
+      expect(root.querySelector(".bean-reminders-chip")).toBeNull();
+    });
+
+    it("a skip refused after a focus re-read already emptied the list", async () => {
+      list = list.slice(0, 1); // a series: only it gets Skip next
+      await openHome();
+      await click(chip());
+      let answer!: (r: ReminderShiftResult) => void;
+      bean.shiftReminder!.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+      await click(pop()!.querySelector(".bean-reminder-shift"));
+      list = [];
+      window.dispatchEvent(new Event("focus"));
+      await flush();
+      answer({ outcome: "missing", text: "take meds", at: "2026-12-15T13:30:00Z" });
+      await flush();
+      expect(alertText()).toBe("That reminder already fired or was cancelled.");
+    });
   });
 
   it("no chip when nothing is pending", async () => {

@@ -501,12 +501,13 @@ export function ChatPanel({
   const [seedsOpen, setSeedsOpen] = useState(false);
   useEffect(() => { if (home && !hidden) refreshSeeds(); }, [home, hidden]);
   useEffect(() => { if (!showSeeds || hidden) setSeedsOpen(false); }, [showSeeds, hidden]);
-  // Reminders (#1364): Home only, shown only while something is pending — dial and Brain don't matter.
+  // Reminders (#1364): Home only, shown while something is pending or the popover is open (it closes itself
+  // when empty, unless it has an error to show) — dial and Brain don't matter.
   const reminders = useReminders();
-  const showReminders = !!home && reminders.length > 0;
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const showReminders = !!home && (reminders.length > 0 || remindersOpen);
   useEffect(() => { if (home && !hidden) refreshReminders(); }, [home, hidden]);
-  useEffect(() => { if (!showReminders || hidden) setRemindersOpen(false); }, [showReminders, hidden]);
+  useEffect(() => { if (!home || hidden) setRemindersOpen(false); }, [home, hidden]);
 
   const beanName = usePersonaName();
   const agentMode = mode !== "bean";
@@ -1146,7 +1147,7 @@ export function ChatPanel({
               type="button" class="bean-reminders-chip" data-reminders-toggle aria-expanded={remindersOpen} aria-haspopup="dialog"
               title="Pending reminders" onClick={() => { setSeedsOpen(false); setRemindersOpen((o) => !o); }}
             >
-              {`Reminders · ${reminders.length}`}
+              {reminders.length > 0 ? `Reminders · ${reminders.length}` : "Reminders"}
             </button>
             {remindersOpen ? <RemindersPopover items={reminders} onClose={() => setRemindersOpen(false)} /> : null}
           </span>
