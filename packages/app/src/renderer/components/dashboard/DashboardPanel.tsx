@@ -103,6 +103,7 @@ export function nextRunText(routine: Routine | undefined, state: RoutineStateVie
 // you is a failed step, so failures become the numbered NEEDS YOU cards (numbered across the
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
 const STARTED = "Started — running in background";
+const QUEUED = "Queued again — it runs on the sprout's next pass.";
 
 export function DashboardPanel() {
   const beanName = usePersonaName();
@@ -133,6 +134,8 @@ export function DashboardPanel() {
   const [notice, setNotice] = useState("");
   // The card whose Retry/Run again set `notice` — the only one that shows it.
   const [noticeAt, setNoticeAt] = useState("");
+  // The cards whose todo was re-queued: each keeps its Queued button and line, whatever `notice` says next.
+  const [queued, setQueued] = useState<string[]>([]);
   // Full step outputs live in bean.db, not the run record — fetched when a run's steps are opened.
   // Keyed by recordId; `openOutputs` is which show.
   const [attempts, setAttempts] = useState<Record<string, StepAttemptView[]>>({});
@@ -223,7 +226,7 @@ export function DashboardPanel() {
     const live = buckets.some((b) => b.key === selectedKey) || remembered.some((d) => d.key === selectedKey);
     if (!pending && fallback && !live) setSelectedKey(fallback);
   }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
-  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
+  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
 
   // Bucket-level landing: the target's day for that routine, whose newest run reads on top with its
   // digest open. No startedAt means the run itself wasn't recorded — show the routine's latest.
@@ -374,10 +377,15 @@ export function DashboardPanel() {
         return;
       }
       await window.bean.todosRetry(todoId);
-      setNotice("Queued again — it runs on the sprout's next pass.");
+      setQueued((prev) => [...prev, at]);
     } catch (err) {
       setNotice(ipcErrorMessage(err) ?? "couldn't retry the todo");
     }
+  };
+
+  const cardNotice = (at: string) => {
+    const text = queued.includes(at) ? QUEUED : noticeAt === at ? notice : "";
+    return text ? <span class={`bean-dash-notice${text === QUEUED || text === STARTED ? " bean-dash-notice--ok" : ""}`}>{text}</span> : null;
   };
 
   // Forget is the per-row delete Persona uses: the row leaves the store, so it's gone there too.
@@ -526,11 +534,11 @@ export function DashboardPanel() {
               ) : null}
               <div class="bean-dash-card-actions">
                 {(attention.step?.todo !== undefined ? canRetryTodo : canRunNow) ? (
-                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
-                    {rerunning ? "Starting…" : "Retry"}
+                  <button type="button" class="bean-btn" disabled={rerunning || Boolean(away) || queued.includes(`${run.id}-attention`) || (sproutRunning && attention.step?.todo === undefined)} onClick={() => void retry(`${run.id}-attention`, run, attention.step)}>
+                    {queued.includes(`${run.id}-attention`) ? "Queued" : rerunning ? "Starting…" : "Retry"}
                   </button>
                 ) : null}
-                {notice && noticeAt === `${run.id}-attention` ? <span class="bean-dash-notice">{notice}</span> : null}
+                {cardNotice(`${run.id}-attention`)}
               </div>
             </div>
           ))]
@@ -602,13 +610,13 @@ export function DashboardPanel() {
                 <button
                   type="button"
                   class="bean-btn bean-btn--ghost"
-                  disabled={rerunning || Boolean(away) || (sproutRunning && s.todo === undefined)}
+                  disabled={rerunning || Boolean(away) || queued.includes(`${run.id}-need-${s.index}`) || (sproutRunning && s.todo === undefined)}
                   onClick={() => void retry(`${run.id}-need-${s.index}`, run, s)}
                 >
-                  {rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
+                  {queued.includes(`${run.id}-need-${s.index}`) ? "Queued" : rerunning ? "Starting…" : s.todo !== undefined ? "Retry todo" : "Run from the start"}
                 </button>
               ) : null}
-              {notice && noticeAt === `${run.id}-need-${s.index}` ? <span class="bean-dash-notice">{notice}</span> : null}
+              {cardNotice(`${run.id}-need-${s.index}`)}
             </div>
             {retryLast ? <div class="bean-dash-meta">The last step may already have done some of its work.</div> : null}
           </div>
