@@ -16,10 +16,11 @@ let seq = 0;
 
 const set = (v: SeedsView): void => { view = v; for (const s of subs) s(v); };
 
-/** Re-reads the dial and the list; only the latest read counts. Any failure hides Seeds. */
-export function refreshSeeds(): void {
+/** Re-reads the dial and the list; only the latest read counts. Any failure hides Seeds.
+ * Settles when this read has. */
+export function refreshSeeds(): Promise<void> {
   const mine = ++seq;
-  Promise.resolve()
+  return Promise.resolve()
     .then(() => window.bean.getConfig())
     .then(async (c): Promise<SeedsView> => (!c.proactivity || c.proactivity === "off" ? HIDDEN : {
       enabled: true,
@@ -35,14 +36,19 @@ export function useSeeds(): SeedsView {
   const [v, setV] = useState(view);
   useEffect(() => {
     subs.add(setV);
-    refreshSeeds();
+    void refreshSeeds();
     window.addEventListener("focus", refreshSeeds);
     return () => { subs.delete(setV); window.removeEventListener("focus", refreshSeeds); };
   }, []);
   return v;
 }
 
-export const activeSeeds = (items: readonly MindItem[]): MindItem[] => items.filter((s) => s.status === "active");
+/** Snoozed until a later day (#1654) — keep in step with core mind-store.ts `isSnoozed` (node-only module). */
+export const isSnoozed = (s: MindItem): boolean =>
+  s.status === "active" && s.suppressedUntil !== undefined && Date.parse(s.suppressedUntil) > Date.now();
+
+/** The seeds that want attention now: active and awake (#1655). */
+export const activeSeeds = (items: readonly MindItem[]): MindItem[] => items.filter((s) => s.status === "active" && !isSnoozed(s));
 
 /** Quiet hours, 22:00–07:00 local — keep in step with core pulse.ts `isQuietHours` (node-only module). */
 export const isQuietHours = (d: Date): boolean => d.getHours() >= 22 || d.getHours() < 7;

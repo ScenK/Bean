@@ -297,6 +297,31 @@ describe("seed handlers (#1157)", () => {
     expect(getMindItem(file, id)).toMatchObject({ status: "done", text: "Dentist on Tue" });
   });
 
+  test("snooze (#1655): the start of tomorrow or of the next Monday, wake clears it; stale, closed or malformed is refused", () => {
+    let at = NOON; // a Friday
+    const h = buildSeedHandlers({ dbFile: file, now: () => at });
+    const id = seed();
+    let v = 1;
+    const until = (action: string): string | undefined => { const it = h.snooze(id, action, v)!; v = it.version; return it.suppressedUntil; };
+    expect(until("tomorrow")).toBe(new Date(2026, 10, 28).toISOString());
+    expect(until("next-week")).toBe(new Date(2026, 10, 30).toISOString());
+    at = new Date(2026, 10, 29, 23, 59); // Sunday
+    expect(until("tomorrow")).toBe(new Date(2026, 10, 30).toISOString());
+    expect(until("next-week")).toBe(new Date(2026, 10, 30).toISOString());
+    at = new Date(2026, 10, 30, 0, 0); // Monday
+    expect(until("next-week")).toBe(new Date(2026, 11, 7).toISOString());
+    expect(until("wake")).toBeUndefined();
+    expect(getMindItem(file, id)).toMatchObject({ status: "active", version: v });
+
+    expect(() => h.snooze(id, "tomorrow", v - 1)).toThrow("changed");
+    for (const bad of [[id, "2026-12-28", v], [id, undefined, v], [id, "wake", String(v)], ["", "wake", v]]) {
+      expect(() => h.snooze(bad[0], bad[1], bad[2])).toThrow("malformed");
+    }
+    h.resolve(id, "done", v);
+    expect(h.snooze(id, "tomorrow", v + 1)).toBeUndefined();
+    expect(getMindItem(file, id)?.suppressedUntil).toBeUndefined();
+  });
+
   test("a dismiss keeps its reason; malformed requests throw", () => {
     const h = buildSeedHandlers({ dbFile: file, now: () => NOON });
     const id = seed();

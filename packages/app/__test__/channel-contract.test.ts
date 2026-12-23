@@ -32,7 +32,7 @@ describe("service contract (#807)", () => {
       "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(136); // #1631: shiftReminder
+    expect(core).toHaveLength(137); // #1655: snoozeSeed
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
@@ -136,6 +136,20 @@ describe("service contract (#807)", () => {
     expect(SHELL_REMOTE_OPS).toContain("shiftReminder");
     expect(LEGACY_V9_OPS).not.toContain("shiftReminder");
     expect(LEGACY_V9_OPS).toHaveLength(56);
+  });
+
+  it("snoozeSeed (#1655) is core, guarded the same locally and remotely, and advertised — never a legacy op", () => {
+    expect(CHANNEL_CONTRACT.snoozeSeed.owner).toBe("core");
+    const cases: [unknown[], boolean][] = [
+      [["s1", "tomorrow", 1], true], [["s1", "next-week", 1], true], [["s1", "wake", 1], true],
+      [["s1", "2026-12-28", 1], false], [[1, "wake", 1], false], [["s1", "wake", "1"], false], [["s1", "wake"], false],
+    ];
+    for (const [args, ok] of cases) {
+      expect(contractRefusal(IPC.snoozeSeed, args, []) === undefined, JSON.stringify(args)).toBe(ok);
+      expect(argsOk(REMOTE_OPS.snoozeSeed!.args, args), JSON.stringify(args)).toBe(ok);
+    }
+    expect(SHELL_REMOTE_OPS).toContain("snoozeSeed");
+    expect(LEGACY_V9_OPS).not.toContain("snoozeSeed");
   });
 
   it("channel project grants (#1255) are core and reach a remote shell with the same guards", () => {
