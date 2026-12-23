@@ -345,6 +345,64 @@ describe("runs by hand", () => {
     expect(t.w.claimed).toEqual(["b"]);
   });
 
+  it("a forced exact todo consumes the held slot, even when the process dies before the run is saved", async () => {
+    const t = rig({ ...base, todoDriven: true });
+    t.w.queue = ["a", "b"];
+    await t.tick(d(7, 1));
+    vi.mocked(t.deps.runRoutine).mockImplementationOnce(async () => {
+      expect(t.held()).toMatchObject({ slotAt: iso(7) });
+      expect(t.held()?.blockedSince).toBeUndefined();
+      throw new Error("died");
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await t.sched.runTodo("s", "a", true);
+    if (r.status === "started") await r.done;
+    err.mockRestore();
+    t.block(false);
+    await t.restart(d(7, 5));
+    expect(t.w.queue).toEqual(["b"]); // the 07:00 slot isn't replayed
+    await t.tick(d(8, 1));
+    expect(t.w.queue).toEqual([]);
+  });
+
+  it("a forced check runs one todo queued earlier, though the poll finds nothing new", async () => {
+    const t = rig(noCron({ watch: { kind: "command", command: "x", everyMinutes: 5 }, todoDriven: true }));
+    t.w.items = [{ id: "1", text: "one" }, { id: "2", text: "two" }];
+    await t.tick(d(7));
+    expect(t.w.queue).toHaveLength(2);
+    expect(await t.sched.checkNow("s", true)).toEqual({ newItems: 0 });
+    await vi.waitFor(() => expect(t.sched.isRunning("s")).toBe(false));
+    expect(t.w.claimed).toHaveLength(1);
+    expect(t.w.queue).toHaveLength(1);
+  });
+
+  it.each([
+    ["ended, still in its grace", { enabled: false, until: iso(6, 0) }],
+    ["waiting for the owner's approval", { enabled: false, needsOwnerApproval: true as const }],
+  ])("force is refused everywhere on a sprout %s; a plain run by hand isn't", async (_, over) => {
+    const t = rig({ ...base, todoDriven: true, ...over });
+    t.w.queue = ["a", "b"];
+    expect(await t.sched.startRunNow("s")).toMatchObject({ blocked: { canForce: false } });
+    expect(await t.sched.startRunNow("s", {}, true)).toMatchObject({ started: false });
+    expect(await t.sched.trigger("s", "run", {}, true)).toMatchObject({ status: "refused" });
+    expect(await t.sched.runTodo("s", "a", true)).toMatchObject({ status: "refused" });
+    t.w.def = noCron({ ...over, enabled: true, watch: { kind: "command", command: "x" }, steps: [] });
+    expect(await t.sched.checkNow("s", true)).toMatchObject({ newItems: 0, error: expect.any(String) });
+    expect(t.w.claimed).toEqual([]);
+    t.w.def = { ...base, todoDriven: true, ...over };
+    t.block(false);
+    expect(await t.sched.runNow("s")).toMatchObject({ started: true });
+    expect(t.w.claimed).toEqual(["a", "b"]);
+  });
+
+  it("a held slot that can't be consumed starts nothing", async () => {
+    const t = rig(base);
+    await t.tick(d(7, 1));
+    t.deps.heldSlots!.consume = () => { throw new Error("locked"); };
+    await expect(t.sched.startRunNow("s", {}, true)).rejects.toThrow("locked");
+    expect([t.runs(), t.sched.isRunning("s")]).toEqual([0, false]);
+  });
+
   it("force never bypasses the archive or a busy sprout", async () => {
     const t = rig({ ...base, enabled: false, until: "2026-01-01" });
     expect(await t.sched.startRunNow("s", {}, true)).toMatchObject({ started: false, reason: expect.stringContaining("archived") });

@@ -267,12 +267,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Malformed coordination fields: nothing starts it automatically until they're fixed (it still
    * expires and runs by hand). */
   const broken = (r: Routine): boolean => describeCoordinationErrors(r).length > 0;
+  /** What `force` never gets past, though a plain run by hand may. */
+  const forceProblem = (r: Routine): string | undefined =>
+    r.needsOwnerApproval ? "it needs your approval first" : ended(r) ? `it ended ${untilLabel(r.until)} — give it a later end date first` : undefined;
   /** Why `r`'s guards hold it now, or undefined. Synchronous, like refuseRun. */
   const guardBlock = (r: Routine): GuardRefusal | undefined => {
     const { requires } = coordinationOf(r);
     if (!deps.signals || requires.length === 0) return undefined;
     const { blocked } = evaluateGuards(requires, deps.signals(), now());
-    return blocked.length > 0 ? { text: guardsText(blocked), canForce: true } : undefined;
+    return blocked.length > 0 ? { text: guardsText(blocked), canForce: forceProblem(r) === undefined } : undefined;
   };
   let timer: ReturnType<typeof setInterval> | undefined;
   const checkSinks = async (routine: Routine, result: RoutineRunResult): Promise<RoutineRunResult> =>
@@ -546,9 +549,16 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const paused = routine.enabled && c?.enabled === false;
       // Broken since admission: the same, unless it was started by hand while broken.
       if (!c || paused || (!broken(routine) && broken(c)) || isArchived(c, now()) || c.until !== routine.until || (!grace && ended(c))) return undefined;
-      if (budget ? budget.left <= 0 : guardBlock(c)) return undefined;
+      if (budget ? budget.left <= 0 || forceProblem(c) : guardBlock(c)) return undefined;
       const todo = await claim(name);
-      if (todo && budget) budget.left--;
+      if (todo && budget) {
+        budget.left--;
+        try {
+          consumeHeld(name); // an exact forced todo is the waiting slot's run too (fill already did it for the rest)
+        } catch (err) {
+          console.error(`bean: routine "${name}" couldn't consume its held slot`, err); // the todo is claimed: it must run
+        }
+      }
       return todo;
     });
   }
@@ -556,17 +566,17 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Starts runs into the routine's free slots (maxParallel − live). The slots are taken
    * synchronously, before any await, so concurrent fills never overcommit. Resolves when the
    * started runs end, with one outcome per run they made. Each run/worker's Stop handle is
-   * registered here, with its slot. A waiting cron slot is consumed first: this run is it. `forced` =
-   * the owner ran it past its guards: a todo-driven sprout takes one todo. */
-  async function fill(routine: Routine, opts: RunOpts = {}, forced = false): Promise<FillResult> {
+   * registered here, with its slot. `forced` = the owner ran it past its guards: a todo-driven
+   * sprout takes one todo. A waiting cron slot is consumed first (this run is it); if that can't be
+   * saved it throws synchronously, so the caller's admission fails with nothing started. */
+  function fill(routine: Routine, opts: RunOpts = {}, forced = false): Promise<FillResult> {
+    consumeHeld(routine.name);
+    return startRuns(routine, opts, forced);
+  }
+  async function startRuns(routine: Routine, opts: RunOpts, forced: boolean): Promise<FillResult> {
     const slots = deps.claimTodo ? parallelSlots(routine) : 1;
     const free = slots - count(routine.name);
     if (free <= 0) return { runs: [], stopped: false };
-    try {
-      consumeHeld(routine.name);
-    } catch (err) {
-      console.error(`bean: routine "${routine.name}" couldn't consume its held slot`, err); // the run's lastRun stamp covers it too
-    }
     const budget: ForceBudget | undefined = forced ? { left: 1 } : undefined;
     running.set(routine.name, count(routine.name) + free);
     const grace = ended(routine); // at admission, before any await (see laneClaim)
@@ -590,7 +600,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   };
   /** `refuseRun`, then the guards unless `force`. `forced` = guards did block and `force` let it through. */
   const refuse = (routine: Routine, force: boolean): { reason: string; blocked?: GuardRefusal } | { forced: boolean } => {
-    const reason = refuseRun(routine);
+    const reason = refuseRun(routine) ?? (force ? forceProblem(routine) : undefined);
     if (reason) return { reason };
     const blocked = guardBlock(routine);
     return blocked && !force ? { reason: BLOCKED_REASON, blocked } : { forced: blocked !== undefined };
@@ -885,10 +895,17 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (!routine?.watch || isArchived(routine, now())) return { newItems: 0, error: `no watch sprout named "${name}"` };
     if (!routine.enabled) return { newItems: 0, error: "enable the sprout first" };
     if (ended(routine)) return { newItems: 0, error: `it ended ${untilLabel(routine.until)} — give it a later end date first` };
+    const problem = force ? forceProblem(routine) : undefined;
+    if (problem) return { newItems: 0, error: problem };
     const result = await poll(routine, false, force);
-    if (result.newItems > 0 && routine.steps.length > 0) {
-      const next = force ? startRunNow(name, {}, true) : tick();
-      void next.catch((err: unknown) => console.error(`bean: watch "${name}" post-check run failed`, err));
+    if (routine.steps.length === 0) return result;
+    const failed = (err: unknown): void => console.error(`bean: watch "${name}" post-check run failed`, err);
+    if (!force) {
+      if (result.newItems > 0) void tick().catch(failed);
+    } else if (await deps.hasPendingTodos?.(name)) { // queued by this check or an earlier one, while it was on hold
+      const run = await startRunNow(name, {}, true);
+      if (!run.started) return { ...result, error: result.error ?? run.reason };
+      void run.done.catch(failed);
     }
     return result;
   }
@@ -1074,13 +1091,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         // Already running = `next`: the answer waits for the run after this one.
         if (!routine.todoDriven && takesAnswers(routine)) {
           const verdict = refuse(routine, force);
-          if ("reason" in verdict) return isArchived(routine, now()) || verdict.blocked ? { status: "refused", ...verdict } : { status: "next" };
+          if ("reason" in verdict) return isArchived(routine, now()) || verdict.blocked || (force && forceProblem(routine)) ? { status: "refused", ...verdict } : { status: "next" };
           checking.delete(name);
           return { status: "started", done: fill(routine).then((r) => triggerOutcome(r.runs)) };
         }
         if (!routine.todoDriven || routine.steps.length === 0 || !deps.claimTodoById) return { status: "refused", reason: `"${name}" doesn't take tasks` };
         // Not "next in line": an archived sprout has no slot coming for it.
         if (isArchived(routine, now())) return { status: "refused", reason: refuseRun(routine)! };
+        const problem = force ? forceProblem(routine) : undefined;
+        if (problem) return { status: "refused", reason: problem };
         const blocked = force ? undefined : guardBlock(routine);
         if (blocked) return { status: "refused", reason: BLOCKED_REASON, blocked };
         const run = runExact(routine, todoId, force); // no await between the load above and the slot grab

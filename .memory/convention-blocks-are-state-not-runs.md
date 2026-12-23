@@ -16,7 +16,8 @@ tick, each todo claim (`laneClaim`), notify-only delivery (`handOff`), and runs 
 - A blocked watch keeps polling (its poll may be what clears a signal). Todos queue unclaimed; a
   notify-only watch's items stay **unseen**, so they're delivered later.
 - `force` skips guards only, for one admission. On a todo-driven sprout it's a budget of one todo shared
-  by that run's workers. It never writes a signal.
+  by that run's workers. It never writes a signal, and `forceProblem` refuses it on an ended or unapproved
+  sprout, which a plain run by hand still starts. A new forced entry point must check it too.
 - `reason` texts name no signal (`BLOCKED_REASON`); `blocked.text` does, so it stays on owner surfaces. The
   bot bridge sends only the `blocked` code.
 
