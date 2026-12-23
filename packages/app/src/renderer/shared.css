@@ -995,9 +995,17 @@ button, input, textarea, select, a {
 .bean-dm > .bean-bubble { max-width: 100%; }
 .bean-dm-via { font-size: 11px; line-height: 12px; color: var(--bean-text-dim); padding-right: 4px; }
 .bean-post-head { margin-bottom: 4px; font-size: 11.5px; font-weight: 600; color: var(--bean-text-dim); }
-.bean-bubble-time { margin-top: 6px; font-size: 11.5px; color: var(--bean-text-dim); }
-/* Dim ink fails on the user bubble's accent tint (3.2:1 in graphite). */
-.bean-bubble--user > .bean-bubble-time { color: var(--bean-text); }
+/* Shown on hover (or keyboard focus) in the free 20% beside the bubble, so it takes no room and nothing moves.
+   Opacity only: screen readers still get it. */
+.bean-bubble:has(> .bean-bubble-time) { position: relative; }
+.bean-bubble-time {
+  position: absolute; bottom: 2px; left: calc(100% + 8px);
+  font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--bean-text-dim);
+  pointer-events: none; user-select: none; opacity: 0; transition: opacity 0.12s ease;
+}
+.bean-bubble--user > .bean-bubble-time { left: auto; right: calc(100% + 8px); }
+.bean-bubble:hover > .bean-bubble-time, .bean-bubble:focus-within > .bean-bubble-time { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .bean-bubble-time { transition: none; } }
 /* Bean's own check-in (#1159): a plain Bean bubble with a quiet caption that opens Seeds. */
 .bean-pulse-caption {
   display: block; margin-top: 6px; padding: 0; border: 0; background: none;

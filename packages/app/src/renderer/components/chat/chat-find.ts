@@ -2,8 +2,8 @@
 // Pure DOM walk — the query is never a regex, a selector or markup.
 
 /** Never searched: controls (the Highlight API can't paint inside them), screen-reader-only labels,
- * anything hidden. A closed `<details>` keeps only its `<summary>` (handled in the walk). */
-const SKIP = "button, input, textarea, select, script, style, .bean-sr-only, [hidden]";
+ * anything hidden, a bubble's hover-only time. A closed `<details>` keeps only its `<summary>` (handled in the walk). */
+const SKIP = "button, input, textarea, select, script, style, .bean-sr-only, .bean-bubble-time, [hidden]";
 // ponytail: block boundaries by tag, not computed `display` — a span styled as a block can still
 // join the text either side of it; switch to getComputedStyle if that shows up in use.
 const BLOCK = new Set([

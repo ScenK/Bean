@@ -4,7 +4,7 @@
 bar that searches only `.bean-chat:not([hidden]) .bean-chat-scroll` — never the sidebar, header,
 composer or terminal. No IPC, no Electron `findInPage` (it searches the whole page and auto-opens
 `<details>`). Matching is a literal, case-insensitive DOM walk: closed `<details>` bodies,
-`.bean-sr-only`, buttons/form controls and `[hidden]` are skipped; block tags split the text so a
+`.bean-sr-only`, `.bean-bubble-time` (hover-only), buttons/form controls and `[hidden]` are skipped; block tags split the text so a
 match never spans paragraphs. Highlights are `bean-find` / `bean-find-current` (chat-links owns
 `bean-link`); colors are `--bean-find-bg` / `--bean-find-current-bg`, held to 4.5:1 under
 `--bean-text` by `theme-contrast.test.ts`.
