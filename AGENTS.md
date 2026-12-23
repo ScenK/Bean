@@ -125,7 +125,7 @@ state between those checks (quit old Bean instances, stop child processes, rebui
 and use fresh temp `HOME`/`~/.bean` fixtures when config affects the result). CI
 (`.github/workflows/ci.yml`) runs the same two commands on every push to `main` and every PR,
 plus an `e2e` job (Playwright driving the real built Electron app — see `packages/app/e2e/`) on
-`macos-26-intel` (a re-run: `macos-latest`, arm64): `test:e2e:ci` on pull requests, the full `test:e2e` on pushes to `main`. A red
+`macos-latest` (arm64; a pull request's first attempt: `macos-26-intel`): `test:e2e:ci` on pull requests, the full `test:e2e` on pushes to `main`. A red
 main e2e run doesn't block anyone — the E2E Patrol sprout reads it.
 
 ---

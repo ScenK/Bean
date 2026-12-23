@@ -57,8 +57,9 @@ jobs:
   e2e:
     needs: test
     # GitHub cancels a job that gets no runner in 15 min, and the arm64 pool is often full by day.
-    # So Intel goes first (same macOS, separate queue) and a re-run uses arm64.
-    runs-on: ${{ github.run_attempt > 1 && 'macos-latest' || 'macos-26-intel' }}
+    # So a pull request tries Intel first (same macOS, separate queue) and a re-run uses arm64.
+    # main stays on arm64: two full-suite tests fail on Intel, and a cancelled main run blocks nobody.
+    runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && 'macos-26-intel' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
