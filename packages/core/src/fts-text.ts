@@ -32,3 +32,12 @@ export function ftsMatchQuery(text: string): string {
   const newest = [...new Set(words.reverse())].slice(0, MAX_TERMS);
   return newest.map((w) => `"${w.replace(/"/g, '""')}"*`).join(" OR ");
 }
+
+const MAX_KEYWORDS = 32;
+
+/** Keywords as literal lowercase terms; a CJK run becomes bigrams, so an unspaced phrase still matches. */
+export const keywordTerms = (query: string): string[] =>
+  [...new Set(cjkBigrams(query).toLowerCase().split(/\s+/).filter(Boolean))].slice(0, MAX_KEYWORDS);
+
+/** How many of `terms` the lowercased text contains. */
+export const keywordHits = (lower: string, terms: string[]): number => terms.filter((t) => lower.includes(t)).length;

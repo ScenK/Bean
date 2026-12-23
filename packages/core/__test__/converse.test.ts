@@ -1,3 +1,5 @@
+import type { Memory } from "../src/memory/memory.js";
+import { searchMemoriesTool } from "../src/memory/search.js";
 import { describe, expect, it, test, vi } from "vitest";
 import { checkDocuments, checkPdfAttachment, converse, gapMarkerLine, MAX_PDF_BYTES, type ActionTool, type ConverseDeps, type ConverseInput, type ConvoMsg, type RoutineAuthoring, type ToolSpec } from "../src/converse.js";
 import { CARD_LEAD } from "../src/card-record.js";
@@ -536,6 +538,27 @@ test("leading system message is byte-stable across turns (prompt-cache prefix)",
     memories, deps, actions: [action], now: () => new Date("2026-07-04T22:31:07.000Z"),
   });
   expect(systems[1]).toBe(systems[0]);
+});
+
+test("recall says it's partial only when facts were left out and search_memories is offered (#1650)", async () => {
+  const seen: ConvoMsg[][] = [];
+  const specs: string[] = [];
+  const deps: ConverseDeps = {
+    model: "m",
+    chat: async ({ messages, tools }) => { seen.push(messages); specs.push(JSON.stringify(tools)); return { content: "ok", toolCalls: [] }; },
+  };
+  const facts = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `f${i}`, text: `fact ${i}`, createdAt: "2026-07-03T00:00:00.000Z" }));
+  const expired = { id: "old", text: "fact old", createdAt: "2026-07-03T00:00:00.000Z", expiresAt: "2020-01-01T00:00:00.000Z" };
+  const turn = async (memories: Memory[], offered = true): Promise<string> => {
+    await conv({ latestUserText: "fact", memories, deps, actions: offered ? [searchMemoriesTool({ memories, projects: [], forgotten: [] })] : [] });
+    return seen.at(-1)!.filter((m) => /saved facts shown/.test(String(m.content))).map((m) => `${m.role}: ${String(m.content).split("\n\n").at(-1)}`).join();
+  };
+  expect(await turn([...facts(50), expired])).toBe("user: 30 of 50 saved facts shown above.");
+  expect(await turn(facts(60))).toBe("user: 30 of 60 saved facts shown above.");
+  expect(await turn([...facts(40), expired])).toBe("");
+  expect(seen[1]![0]).toEqual(seen[0]![0]);
+  expect(new Set(specs).size).toBe(1);
+  expect(await turn(facts(50), false)).toBe("");
 });
 
 test("a proposal with no sentence gets CARD_LEAD; one with a sentence keeps it; the rule rides in the system message (#978)", async () => {

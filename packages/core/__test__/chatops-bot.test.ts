@@ -3983,6 +3983,36 @@ describe("owner routines from chat (#285)", () => {
     expect(results[1]).not.toContain('Chat "Home"');
   });
 
+  test("search_memories (#1650) is offered in the owner's 1:1 only, never in the chat-skill follow-up", async () => {
+    const h = setup(routineJson);
+    h.deps.loadMemories = async () => [{ id: "f1", text: "The garage router is a BE550", createdAt: "2026-01-01T00:00:00.000Z" }];
+    h.deps.loadSkills = async () => [{ name: "summarize", description: "d", body: "SUM BODY", target: "chat", enabled: true }];
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      if (/run summarize/.test(String(last?.content))) return { content: "", toolCalls: [{ name: "propose_run", args: { skill: "summarize", instruction: "go" } }] };
+      return names.includes("search_memories")
+        ? { content: "", toolCalls: [{ id: "1", name: "search_memories", args: { query: "router" } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    const ask = { ...msg, text: "what do you remember about the router?" };
+    await bot.onMessage({ ...ask, scopeId: "s1" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...ask, fromId: "mia", fromName: "Mia", direct: true }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: ask.text }, fx()); // an admin
+    expect(h.offered.length).toBeGreaterThanOrEqual(3);
+    expect(h.offered.every((n) => !n.includes("search_memories"))).toBe(true);
+    await bot.onMessage({ ...ask, direct: true }, fx());
+    expect(results).toHaveLength(1);
+    expect(results[0]).toContain("[f1] (about everyone here) The garage router is a BE550");
+    h.offered.length = 0;
+    await bot.onMessage({ ...msg, direct: true, text: "run summarize" }, fx());
+    expect(h.offered.map((n) => n.includes("search_memories"))).toEqual([true, false]);
+  });
+
   test("resolve_seed (#1235) is offered in the owner's 1:1 only and names a still-on source sprout", async () => {
     const h = setup(routineJson, [{ ...(routineJson as Routine) }]);
     const resolved: string[] = [];

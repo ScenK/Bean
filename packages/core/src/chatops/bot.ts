@@ -13,6 +13,7 @@ import { makeTodoTools } from "./todo-tools.js";
 import { makeBackgroundWorkTool } from "../background-work.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import { searchChatsTool } from "../chat-search.js";
+import { searchMemoriesTool } from "../memory/search.js";
 import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
@@ -3446,12 +3447,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // reuses it). On the main conversation this chat *is* Home, so Home is left out.
         const searchTool = ownerDm && deps.dbFile
           ? searchChatsTool(deps.dbFile, () => (hid === MAIN_CONVERSATION_ID ? HOME_THREAD_ID : undefined)) : undefined;
+        // search_memories (#1650): the same rule. Labelled as this DM's recall labels its facts.
+        const memorySearch = ownerDm && canMemory
+          ? searchMemoriesTool({ memories, projects, forgotten: memoryTools.forgotten, subject: "everyone here", speaker: msg.fromName }) : undefined;
         const result = await converse({
           ...converseBase,
           seeds,
           ...(schedule ? { schedule } : {}),
           actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
-            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : [])],
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(memorySearch ? [memorySearch] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

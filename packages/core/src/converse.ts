@@ -5,7 +5,8 @@ import { CARD_LEAD } from "./card-record.js";
 import { isTextDocument, readTextDocument } from "./text-document.js";
 import { composePersonaPrompt, type Persona } from "./persona.js";
 import type { Project, RouteSuggestion, Skill } from "./types.js";
-import { memoriesBlock, OWNER_CATEGORY, type Memory } from "./memory/memory.js";
+import { isLive, memoriesBlock, OWNER_CATEGORY, type Memory } from "./memory/memory.js";
+import { SEARCH_MEMORIES } from "./memory/search.js";
 import { selectRelevantMemories, type RankByMeaning } from "./memory/store.js";
 import { categoriesBlock } from "./memory/extract.js";
 import type { CliName } from "./launcher.js";
@@ -1107,8 +1108,11 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     : undefined;
   if (signal?.aborted) return { reply: "", model: deps.model, stopped: true };
   const relevant = selectRelevantMemories(memories, latestUserText, undefined, { ...recallOpts, scores });
+  // Bean is told its list is partial only where it can look further (#1650).
+  const live = actions.some((a) => a.spec.name === SEARCH_MEMORIES) ? memories.filter((m) => isLive(m)).length : 0;
   const recall = [
     memoriesBlock(relevant, projects, speaker !== undefined ? { subject: "everyone here", speaker } : { ownerIds }),
+    relevant.length < live ? `${relevant.length} of ${live} saved facts shown above.` : "",
     memoryCategories ? categoriesBlock(memoryCategories) : "",
   ].filter(Boolean).join("\n\n");
   const said = speaker !== undefined ? speakerLine(speaker, latestUserText) : latestUserText;
