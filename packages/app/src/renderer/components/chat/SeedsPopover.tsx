@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DismissReason, MindItem } from "@bean/core";
-import { SEEDS_SHOWN, activeSeeds, isQuietHours, markSeen, readSeen, refreshSeeds, replyCrossed, type SeedsView } from "./seeds.js";
+import { activeSeeds, isQuietHours, markSeen, readSeen, refreshSeeds, replyCrossed, type SeedsView } from "./seeds.js";
 
 import { ipcErrorMessage as hostMessage } from "../../shared/ipc-error.js";
 
@@ -107,7 +107,7 @@ export function SeedsPopover({ view, onDiscuss, onClose }: {
     refreshSeeds();
   };
 
-  const active = activeSeeds(view.items).filter((s) => !gone.has(s.id)).slice(0, SEEDS_SHOWN);
+  const active = activeSeeds(view.items).filter((s) => !gone.has(s.id));
   // The seed being edited left the list (closed meanwhile): its draft stays put, not lost.
   const orphan = editing && !active.some((s) => s.id === editing.id) ? editing : null;
   // Closed meanwhile: its wording now, and an explicit Undo — then Enter saves the draft over it.

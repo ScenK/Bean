@@ -6,7 +6,7 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import { appendMemories } from "../src/memory/store.js";
 import { MAIN_CONVERSATION_ID } from "../src/main-conversation.js";
-import { applyPulsePlan, getMindItem, listMindItems, plantMindItem, resolveMindItem } from "../src/mind-store.js";
+import { applyPulsePlan, getMindItem, listMindItems, plantMindItem, resolveMindItem, snoozeMindItem } from "../src/mind-store.js";
 import {
   PULSE_INTRO, loadPulseState, notePulsePosted, runProactivePulse, updatePulseState,
   type PulseDeps,
@@ -492,5 +492,89 @@ describe("runProactivePulse — a new run is read whole (#1172)", () => {
     const d = deps({ now: () => at(27, 14), loadRoutineStates: async () => ({ mail: { history: [straddled] } }) as Record<string, RoutineState> });
     await runProactivePulse(d);
     expect(userText(d.chat)).toContain("STRADDLE-TAIL");
+  });
+});
+
+describe("runProactivePulse — snoozed seeds (#1654)", () => {
+  const noRuns = async () => ({ mail: { history: [] } }) as unknown as Record<string, RoutineState>;
+  /** A sprout seed planted Nov 26, snoozed until `until`. */
+  const snoozed = (until: Date): string => {
+    applyPulsePlan(file, { upserts: [{ topicKey: "bill", text: "Power bill", sourceSprout: "mail" }], resolve: [] }, at(26, 9));
+    const id = listMindItems(file)[0]!.id;
+    snoozeMindItem(file, id, until, undefined, at(26, 10));
+    return id;
+  };
+
+  it("labels it with its day, never as new, and drops a check-in about it — unless it carries today's schedule", async () => {
+    snoozed(at(30, 0));
+    const about = { seeds: [], resolve: [], post: "Your power bill is due.", seedKey: "bill" };
+    const chat = reply(about);
+    const r = await runProactivePulse(deps({ chat }));
+    expect(userText(chat)).toContain("key=bill: Power bill (snoozed until Monday, Nov 30, 2026) (from sprout");
+    expect(userText(chat)).not.toContain("(new since last check-in)");
+    expect(r.post).toBeUndefined();
+    const brief = await runProactivePulse(deps({ now: () => at(27, 13), chat: reply({ ...about, includesMorningSchedule: true }) }));
+    expect(brief.post).toContain("Your power bill is due.");
+  });
+
+  it("a seed snoozed during the model call is hushed too", async () => {
+    applyPulsePlan(file, { upserts: [{ topicKey: "bill", text: "Power bill" }], resolve: [] }, at(26, 9));
+    const id = listMindItems(file)[0]!.id;
+    const chat: Chat = vi.fn(async () => {
+      snoozeMindItem(file, id, at(30, 0), undefined, at(27, 10));
+      return { content: JSON.stringify({ seeds: [], resolve: [], post: "Bill due.", seedKey: "bill" }), toolCalls: [] };
+    });
+    expect((await runProactivePulse(deps({ chat }))).post).toBeUndefined();
+  });
+
+  it("ignores expired, applies done and posts that news; a quiet reword keeps the snooze", async () => {
+    const id = snoozed(at(30, 0));
+    await runProactivePulse(deps({ chat: reply({ seeds: [{ id, text: "Power bill, $80" }], resolve: [{ id, status: "expired" }], post: null }) }));
+    expect(getMindItem(file, id)).toMatchObject({ status: "active", text: "Power bill, $80", suppressedUntil: at(30, 0).toISOString() });
+    const done = await runProactivePulse(deps({ now: () => at(27, 13), chat: reply({ seeds: [], resolve: [{ id, status: "done" }], post: "The bill is paid.", seedKey: "bill" }) }));
+    expect(getMindItem(file, id)?.status).toBe("done");
+    expect(done.post).toContain("The bill is paid.");
+  });
+
+  it("a snooze ending lets one idle pass run and post, once; waking by hand doesn't", async () => {
+    const id = snoozed(at(27, 10, 10));
+    const pass = (h: number, m: number, over: Partial<PulseDeps> = {}) => {
+      const chat = reply({ seeds: [], resolve: [], post: "Back to the power bill.", seedKey: "bill" });
+      return runProactivePulse(deps({ now: () => at(27, h, m), loadRoutineStates: noRuns, chat, ...over })).then((r) => ({ r, chat }));
+    };
+    await pass(10, 0);
+    // Unreadable history: not counted, and not lost.
+    expect((await pass(10, 15, { loadRoutineStates: async () => { throw new Error("EIO"); } })).r.skipped).toBe("idle");
+    const back = await pass(10, 20);
+    expect(userText(back.chat)).toContain("key=bill: Power bill (snooze ended)");
+    expect(back.r.post).toContain("Back to the power bill.");
+    expect((await pass(10, 40)).r).toEqual({ level: "medium", skipped: "idle" });
+
+    snoozeMindItem(file, id, at(30, 0), undefined, at(27, 10, 45));
+    await pass(10, 50);
+    snoozeMindItem(file, id, null, undefined, at(27, 10, 55));
+    const woken = await pass(11, 0);
+    expect(userText(woken.chat)).not.toContain("(snooze ended)");
+    expect(woken.r.post).toBeUndefined();
+  });
+
+  it("one that ends inside the cooldown asks for a catch-up", async () => {
+    snoozed(at(27, 10, 10));
+    await runProactivePulse(deps({ loadRoutineStates: noRuns }));
+    notePulsePosted(file, at(27, 10, 5));
+    expect((await runProactivePulse(deps({ now: () => at(27, 10, 15), loadRoutineStates: noRuns }))).needsCatchup).toBe(true);
+  });
+
+  it.each([[false], [true]])("one that ends overnight is still (snooze ended) after 7 AM (a sprout run woke a night pass: %s)", async (night) => {
+    snoozed(at(28, 0));
+    await runProactivePulse(deps({ now: () => at(27, 21, 50) }));
+    if (night) {
+      const blocked = await runProactivePulse(deps({ now: () => at(28, 2), loadRoutineStates: async () => ({ mail: { history: [run(at(28, 1, 59), "nothing much")] } }) as Record<string, RoutineState> }));
+      expect(blocked.postBlocked).toBe("quiet-hours");
+    }
+    const chat = reply({ seeds: [], resolve: [], post: "Back to the power bill.", seedKey: "bill" });
+    const morning = await runProactivePulse(deps({ now: () => at(28, 7, 1), loadRoutineStates: noRuns, chat }));
+    expect(userText(chat)).toContain("(snooze ended)");
+    expect(morning.post).toContain("Back to the power bill.");
   });
 });

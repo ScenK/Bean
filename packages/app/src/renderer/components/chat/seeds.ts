@@ -42,9 +42,6 @@ export function useSeeds(): SeedsView {
   return v;
 }
 
-/** The popover's cap on active seeds shown (core keeps at most MIND_ACTIVE_CAP = 10). */
-export const SEEDS_SHOWN = 10;
-
 export const activeSeeds = (items: readonly MindItem[]): MindItem[] => items.filter((s) => s.status === "active");
 
 /** Quiet hours, 22:00–07:00 local — keep in step with core pulse.ts `isQuietHours` (node-only module). */

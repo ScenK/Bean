@@ -109,6 +109,13 @@ describe("Home Seeds (#1159)", () => {
     expect(bean.openComponent).toHaveBeenCalledWith("dashboard", { routine: "Flights", startedAt: "2026-11-27T09:00:00.000Z" });
   });
 
+  it("lists every awake seed, past ten too (#1654)", async () => {
+    list = Array.from({ length: 12 }, (_, i) => seed(`s${i}`));
+    await openHome();
+    await click(chip());
+    expect(shownChat().querySelectorAll(".bean-seeds-pop .bean-seed")).toHaveLength(12);
+  });
+
   it("Done strikes through with an Undo toast; Let it go takes a one-tap reason", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

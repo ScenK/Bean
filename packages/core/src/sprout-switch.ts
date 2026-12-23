@@ -54,6 +54,11 @@ export function resumeOnProblem(resumeOn: unknown, now: Date): string | undefine
   return dayProblem(resumeOn, now, "the resume day");
 }
 
+/** Why a Seed's snooze day (#1654) is refused, or undefined — the same rule as an end date. */
+export function snoozeUntilProblem(until: unknown, now: Date): string | undefined {
+  return dayProblem(until, now, "the day it comes back");
+}
+
 function dayProblem(v: unknown, now: Date, what: string): string | undefined {
   const d = typeof v === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(v) : null;
   if (!d || untilTime(v as string) === undefined) return `${what} must be a day as YYYY-MM-DD`;

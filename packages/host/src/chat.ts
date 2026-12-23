@@ -89,7 +89,7 @@ export interface ChatHandlerDeps {
   seeds?: (mountId: string | undefined) => Promise<MindItem[]>;
   /** Pulse's tracked calendar events for this chat (mount) (#1420): Home only, undefined when the dial is off. */
   schedule?: (mountId: string | undefined) => Promise<ScheduleEvent[] | undefined>;
-  /** plant_seed (#1172), resolve_seed (#1235) and mute_event (#1420) for this chat (mount): Home only; offered on typed turns. */
+  /** plant_seed (#1172), resolve_seed (#1235), snooze_seed (#1654) and mute_event (#1420) for this chat (mount): Home only; offered on typed turns. */
   seedTools?: (mountId: string | undefined) => ActionTool[];
   /** Whether this chat (mount) is Home: pause_reminder (#1630) is offered there only, on typed turns; needs `remindersFile`. */
   isHome?: (mountId: string | undefined) => boolean;
@@ -286,7 +286,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
     const switchTool = sproutIo && deps.loadRoutines ? setSproutEnabledTool(allRoutines, { load: deps.loadRoutines, ...sproutIo }) : undefined;
-    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "mute_event", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
+    const track = (t: ActionTool): ActionTool => (!["set_reminder", "plant_seed", "resolve_seed", "snooze_seed", "mute_event", "cancel_reminder", "set_sprout_enabled"].includes(t.spec.name) ? t : {
       ...t,
       run: async (args, ctx) => {
         const out = await t.run(args, ctx);
@@ -294,10 +294,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         if (t.spec.name === "set_reminder" && out.startsWith("reminder saved")) tracked?.push(`[reminder set for ${String(at)}: ${String(text)}]`);
         const series = /^repeating reminder saved: (.*), next /s.exec(out)?.[1];
         if (t.spec.name === "set_reminder" && series) tracked?.push(`[repeating reminder set, ${series}: ${String(text)}]`);
-        const seed = /^(?:seed planted|existing seed reworded): (.*)$/s.exec(out)?.[1];
+        const seed = /^(?:seed planted|existing seed reworded): (.*)/.exec(out)?.[1];
         if (t.spec.name === "plant_seed" && seed) tracked?.push(`[seed planted: ${seed}]`);
         const resolved = /^seed (done|dismissed): \[(.*?)\] /.exec(out);
         if (t.spec.name === "resolve_seed" && resolved) tracked?.push(`[seed ${resolved[1]}: ${resolved[2]}]`);
+        const snoozed = /^seed (?:snoozed until|awake again).*/.exec(out)?.[0];
+        if (t.spec.name === "snooze_seed" && snoozed) tracked?.push(`[${snoozed}]`);
         const muted = /^heads-up (?:muted|back on): .*/.exec(out)?.[0];
         if (t.spec.name === "mute_event" && muted) tracked?.push(`[${muted}]`);
         const cancelled = /^reminder cancelled: (.*)$/s.exec(out)?.[1];
