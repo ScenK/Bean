@@ -1,6 +1,6 @@
 import {
   converse, checkDocuments, documentMarker, isArchived, setSproutEnabledTool, OWNER_SUBJECT, saveScope, type RecallScope, scratchDir, makeGenerateImageTool, makeMemoryTools, memoryCategories, type ImageGenDeps,
-  checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, searchChatsTool, threadDispatches, type SproutRunBlock,
+  checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, searchChatsTool, searchMemoriesTool, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
   type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
@@ -279,6 +279,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     const { currentThread } = deps;
     const searchTool = req.source === "typed" && !channelSafe && currentThread
       ? searchChatsTool(deps.dbFile, () => currentThread(mountId)) : undefined;
+    // Every loaded fact (#1650): where the owner may forget one, but never in a chat linked to a thread.
+    const memorySearch = memoryTools && !channelSafe
+      ? searchMemoriesTool({ memories, projects, forgotten: memoryTools.forgotten, ownerIds }) : undefined;
     // A repeating reminder (#1357) only on a typed turn: the shared set_reminder refuses `repeat`.
     const setTool = req.source === "typed" && deps.remindersFile !== undefined ? setReminderTool(deps.remindersFile, true) : undefined;
     const sproutIo = req.source === "typed" && deps.loadRoutines ? deps.sproutSwitch?.(mountId) : undefined;
@@ -306,7 +309,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         return out;
       },
     });
-    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [track(switchTool)] : []), ...(searchTool ? [searchTool] : [])];
+    const actions = [...(deps.actions ?? []).map((t) => (setTool && t.spec.name === "set_reminder" ? setTool : t)).map(track), ...(imageTool ? [imageTool.tool] : []), ...(memoryTools?.tools ?? []), ...(workTool ? [workTool] : []), ...readTools, ...seedTools.map(track), ...(cancelTool ? [track(cancelTool)] : []), ...(pauseTool ? [pauseTool] : []), ...(switchTool ? [track(switchTool)] : []), ...(searchTool ? [searchTool] : []), ...(memorySearch ? [memorySearch] : [])];
     const home = deps.mainLog?.(mountId);
     // Home's main log or (#1576) a bound thread's: the same keyed flow under that conversation's id.
     // Home-only behavior (DM mirror, reply reactions) stays keyed on `home`.

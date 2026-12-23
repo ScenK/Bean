@@ -1,9 +1,8 @@
 import type { ActionTool } from "./converse.js";
 import { HOME_THREAD_ID, searchableDesktopChats, shownMessages, type ShownMessage } from "./desktop-chats.js";
-import { cjkBigrams } from "./fts-text.js";
+import { keywordHits, keywordTerms } from "./fts-text.js";
 import { quoteFence } from "./prompt.js";
 
-const MAX_TERMS = 32;
 const MAX_EXCERPTS = 5;
 const TOTAL_CHARS = 4000;
 /** Messages shown on each side of a match. */
@@ -17,12 +16,6 @@ export interface ChatExcerpt {
   text: string;
 }
 
-/** Keywords as literal lowercase terms; a CJK run becomes bigrams, so an unspaced phrase still matches. */
-const termsOf = (query: string): string[] =>
-  [...new Set(cjkBigrams(query).toLowerCase().split(/\s+/).filter(Boolean))].slice(0, MAX_TERMS);
-
-const hits = (lower: string, terms: string[]): number => terms.filter((t) => lower.includes(t)).length;
-
 /** At most `max` characters of `text`: the window holding the most terms, `…` where it's cut. */
 function trimAround(text: string, terms: string[], max: number): string {
   const t = text.trim();
@@ -34,7 +27,7 @@ function trimAround(text: string, terms: string[], max: number): string {
   for (const term of terms) {
     for (let at = lower.indexOf(term); at >= 0; at = lower.indexOf(term, at + lead)) {
       const from = Math.max(0, Math.min(at - lead, t.length - max));
-      const n = hits(lower.slice(from, from + max), terms);
+      const n = keywordHits(lower.slice(from, from + max), terms);
       if (n > best) [start, best] = [from, n];
     }
   }
@@ -53,12 +46,12 @@ const localDate = (at: string): string => {
  * messages contain any keyword of `query`: literal, case-insensitive. The best matches are kept — every
  * matching chat's best message before any chat's second — and returned newest chat first. */
 export function searchChatExcerpts(file: string, query: string, exclude?: string, now: Date = new Date()): ChatExcerpt[] {
-  const terms = termsOf(query);
+  const terms = keywordTerms(query);
   if (terms.length === 0) return [];
   // shortcut: a full scan per search, like the sidebar's; add an index if it gets slow.
   const found = searchableDesktopChats(file, exclude, now).flatMap((chat, order) => {
     const shown = shownMessages(file, chat.id);
-    const ranked = shown.map((m, i) => ({ i, score: hits(m.text.toLowerCase(), terms) }))
+    const ranked = shown.map((m, i) => ({ i, score: keywordHits(m.text.toLowerCase(), terms) }))
       .filter((h) => h.score > 0).sort((a, b) => b.score - a.score || b.i - a.i);
     const picked: typeof ranked = [];
     for (const h of ranked) {

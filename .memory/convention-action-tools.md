@@ -64,6 +64,11 @@ one filter for both), applies the 90-day cutoff itself (expired rows are deleted
 leaves out the current chat (Home, for a DM on the main conversation). A forgotten fact can resurface from its
 chat: accepted by the owner, so the owner's `forget_memory` result asks Bean to say the chat may still be saved.
 
+**`search_memories` (#1650, core `memory/search.ts`)** is gated like `search_chats`, and also off when a desktop chat is
+off the record. It searches only the facts already loaded for the turn (no store read), so every id it returns works in
+`forget_memory`, whose intent check still decides. Tool results aren't kept in history: after "which one?" Bean searches
+again, so its order must stay the same for the same query and facts.
+
 **Web search is not an ActionTool.** It's the provider's built-in tool, passed as
 `webSearch: true` on `ConverseDeps["chat"]` (not in `tools: ToolSpec[]`) and appended as
 `{ type: "web_search" }` by `openai-chat.ts`. OpenAI runs it inside the same response, so

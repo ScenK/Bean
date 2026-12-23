@@ -89,6 +89,10 @@ see `db.ts`'s `migrateFromFiles`.
   category exactly `You` are pinned ahead of the top-30 (outside it). Channels, member DMs,
   chime-ins and routines never pin. Pinned rows ride the same user-role recall message; the
   system message is untouched (cache-stable).
+- **Facts recall left out (#1650):** the owner's read-only `search_memories` (`memory/search.ts`: typed desktop turns and
+  their own 1:1 DM; not off the record, linked chats, channels, members or sprouts) searches every live fact loaded for
+  the turn, project names included. Only where it's offered, `converse()` ends the recall message's facts with "30 of 180
+  saved facts shown above." — never in the system message or a tool spec (prompt cache).
 - **Enabled-skills filter** lives in `buildChatHandler` (host `chat.ts`), not in `converse()`.
 - **Edit surface:** Persona's MEMORY section, per-row `updateMemory`/`updateMemoryCategory`/
   `deleteMemories`/`appendMemories` (+ one-statement `renameMemoryCategory`) only — see
