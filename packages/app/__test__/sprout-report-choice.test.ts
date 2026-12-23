@@ -19,14 +19,14 @@ const saves: Routine[] = [];
 const stubBean = (): void => {
   const fixed: Record<string, unknown> = {
     routinesList: routines, routinesState: {}, routinesBuilds: [], listSkills: [], listProjects: [],
-    getConfig: {}, destinationsList: [], todosList: [], routinesSinkRecipients: {}, handshake: { capabilities: [] },
+    getConfig: {}, destinationsList: [], todosList: [], routinesSinkRecipients: {}, handshake: { capabilities: [] }, coreStatus: { kind: "local" },
   };
   // Real keys for the ones a hook spreads (`{ ...window.bean }` drops proxy-only keys).
   const own = { availableClis: async () => ["claude"], availableModels: async () => [] };
   (window as unknown as { bean: unknown }).bean = new Proxy(own, {
     get: (t, key: string) => {
       if (key in t) return t[key as keyof typeof t];
-      if (key === "routinesSave") return async (r: Routine) => { saves.push(r); routines = [r]; };
+      if (key === "routinesSave") return async (r: Routine) => { saves.push(r); routines = routines.some((x) => x.name === r.name) ? routines.map((x) => (x.name === r.name ? r : x)) : [r]; };
       if (key === "routinesList") return async () => routines;
       if (key.startsWith("on")) return () => () => {};
       return async () => fixed[key];
@@ -173,5 +173,66 @@ describe("command step help", () => {
     expect(text).toContain("only when the run works a queued task");
     expect(text).toContain("deleted when the command ends");
     expect(text).toContain('python3 publish.py "$BEAN_PRIOR_OUTPUT_FILE"');
+  });
+});
+
+describe("Then start another sprout (#1669)", () => {
+  const select = (root: HTMLElement, label: string): HTMLSelectElement => root.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  const press = async (root: HTMLElement, text: string): Promise<void> => {
+    await act(async () => { [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click(); });
+    await flush();
+  };
+  const routed = (): Routine => sprout({ steps: [
+    { kind: "chat", id: "pick", skill: "triage", instruction: "choose", route: { paths: [{ when: "ship", goto: "publish" }, { when: "stop", goto: "end" }] } },
+    { kind: "command", id: "publish", command: "true" },
+  ] });
+
+  it("wires a handoff on a step's choice, by step label, and saves it", async () => {
+    routines = [routed(), sprout({ name: "next", enabled: true })];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    await press(root, "+ Then start another sprout…");
+    pick(select(root, "Handoff 1 sprout"), "next");
+    expect([...select(root, "Handoff 1 condition").options].map((o) => o.textContent)).toEqual(["it finishes ok", "step 1 · triage chooses ship", "step 1 · triage chooses stop"]);
+    pick(select(root, "Handoff 1 condition"), "0");
+    expect(root.querySelector(".bean-routines-handoffs")!.textContent).toContain("Starts right after this one.");
+    await save(root);
+    expect(saves[0]!.then).toEqual([{ id: "then-1", target: "next", action: "start", on: { route: "ship", stepId: "pick" } }]);
+    // One digest line, whatever it hands off to.
+    expect(root.querySelectorAll(".bean-routines-digest-line")).toHaveLength(1);
+  });
+
+  it("an off target says so and can be switched to After another sprout", async () => {
+    routines = [sprout({ then: [{ id: "t", target: "next", action: "start" }] }), sprout({ name: "next" })];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    expect(root.querySelector(".bean-routines-handoffs")!.textContent).toContain("Off — won't start from other sprouts · Switch to After another sprout");
+    window.confirm = () => true;
+    await press(root, "Switch to After another sprout");
+    expect(saves[0]).toMatchObject({ name: "next", triggered: true, enabled: true });
+    expect(saves[0]!.cron).toBeUndefined();
+    expect(root.querySelector(".bean-routines-handoffs")!.textContent).toContain("Starts right after this one.");
+  });
+
+  it("Choose a sprout… saves the unstarted one, then drafts the handoff in the source's Report", async () => {
+    routines = [sprout({ enabled: true }), sprout({ name: "next", cron: undefined, triggered: true, enabled: true })];
+    const root = await mountPanel();
+    act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.textContent!.startsWith("next"))!.click());
+    await flush();
+    const desc = root.querySelector<HTMLTextAreaElement>(".bean-routines-desc-text")!;
+    act(() => { desc.value = "edited"; desc.dispatchEvent(new Event("input")); });
+    act(() => root.querySelector<HTMLButtonElement>(".bean-routines-hold .bean-chip-menu-trigger")!.click());
+    await press(root, "report");
+    expect(saves.map((r) => [r.name, r.description])).toEqual([["next", "edited"]]);
+    expect(root.querySelector(".bean-routines-name-text")!.textContent).toBe("report");
+    expect(select(root, "Handoff 1 sprout").value).toBe("next");
+    expect(root.textContent).toContain("Unsaved changes");
+  });
+
+  it("a notify-only watch offers no handoff", async () => {
+    routines = [sprout({ cron: undefined, enabled: true, steps: [], watch: { kind: "feed", url: "https://example.invalid/feed.xml" } })];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    expect(root.textContent).not.toContain("Then start another sprout");
   });
 });

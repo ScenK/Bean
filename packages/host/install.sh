@@ -262,6 +262,7 @@ rollback() {
   ln -sfn "$cur" "$ROOT/previous"
   ln -sfn "$prev" "$ROOT/current"
   say "Rolled back to ${prev#versions/} (previous is now ${cur#versions/}); restarting."
+  say "If ${prev#versions/} is from before sprout signals: it skips sprouts that start after another one, and ignores holds (requires), so those sprouts run regardless. The files are kept."
   mark_log
   restart_service
   wait_boot || exit 1

@@ -42,6 +42,11 @@ describe("schedule text in the core's zone", () => {
     expect(nextRunText(r, undefined, tokyo, now)).toBe(`next run 09:00 devbox time (Asia/Tokyo) (${here(next)} here)`);
     expect(nextRunShort("0 9 * * *", now, { ...tokyo, differs: false })).toBe("next run 09:00 devbox time (Asia/Tokyo)");
   });
+  it("one that starts after another has no next run to name (#1669)", () => {
+    const r: Routine = { name: "r", enabled: true, triggered: true, steps: [], sinks: {} };
+    expect(nextRunText(r, undefined, tokyo, now)).toBe("runs after another sprout");
+    expect(nextRunText({ ...r, enabled: false }, undefined, tokyo, now)).toMatch(/^paused/);
+  });
   it("an unknown core zone says it's showing this computer's time", () => {
     const unknown = scheduleZone({ host: "devbox", tz: undefined });
     const r: Routine = { name: "r", enabled: true, cron: "0 9 * * *", steps: [], sinks: {} };

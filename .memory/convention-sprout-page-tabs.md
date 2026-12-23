@@ -2,7 +2,7 @@
 
 The Sprouts editor (`RoutinesPanel.tsx`) owns all state and handlers; each tab body is its own
 file that only renders props: `RecipeTab.tsx` (When · Steps · Report), `QueueTab.tsx`,
-`HistoryTab.tsx`, `SettingsTab.tsx` (Listed under, Type, Parallel, Ends, Delete). The cadence
+`HistoryTab.tsx`, `SettingsTab.tsx` (Listed under, Type, Parallel, Signals it can set, Ends, Delete). The cadence
 sentence model is `cadence.ts`. Things that aren't obvious from the code:
 
 - **Tabs:** Queue only for a *saved* todo-driven sprout, History only once saved; a new sprout has
@@ -16,4 +16,5 @@ sentence model is `cadence.ts`. Things that aren't obvious from the code:
 - **e2e:** report controls are in the Report edit panel (`Edit the report`), When controls behind
   `Edit when it runs`, Type/Ends/Delete behind the Settings tab, todos behind the Queue tab. Only
   one `.bean-routines-digest-line` exists at a time (read view *or* the open panel's footer).
+- The signal/hold/handoff editors are [[convention-sprout-coordination-ui]].
 - Pause / Resume is the header's `ChipMenu`; the rail row has no pause control.

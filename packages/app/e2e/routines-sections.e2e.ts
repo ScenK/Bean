@@ -23,6 +23,12 @@ test("sprouts window: project sections, Needs fixing, Listed under, fold survive
   await sprout("loose-one", loose);
   // The temp dir holds the registered project: an ancestor folder is never offered for registering.
   await sprout("above", dirname(home.projectPath));
+  // #1669: a file that doesn't load is named, not dropped; one that starts after another says nothing starts it.
+  const brokenFile = join(beanDir, "routines", "broken.json");
+  await writeFile(brokenFile, "{ nope", "utf8");
+  await writeFile(join(beanDir, "routines", "follow-up.json"), JSON.stringify({
+    name: "follow-up", enabled: true, triggered: true, sinks: {}, steps: [{ kind: "chat", instruction: "check" }],
+  }), "utf8");
   // Ended long ago (#983): archived — listed only under the folded Archived section.
   await writeFile(join(beanDir, "routines", "old-ask.json"), JSON.stringify({
     name: "old-ask", description: "ping me when the visa letter lands", enabled: false, until: "2020-01-02",
@@ -50,6 +56,12 @@ test("sprouts window: project sections, Needs fixing, Listed under, fold survive
       await expect(row(win, "", "nightly")).toBeVisible();
       await expect(row(win, fix, "above")).toContainText("not a project");
       await expect(row(win, fix, "above").getByRole("button", { name: "Register folder" })).toHaveCount(0);
+
+      await expect(row(win, fix, "broken.json")).toBeVisible();
+      await expect(row(win, fix, "broken.json").getByRole("switch")).toHaveCount(0);
+      await expect(row(win, "", "follow-up")).toContainText("Nothing starts this yet");
+      await expect(row(win, "", "nightly").locator(".bean-routines-row-standing")).toHaveCount(0);
+      await rm(brokenFile);
 
       win.once("dialog", (d) => void d.accept());
       await row(win, fix, "loose-one").getByRole("button", { name: "Register folder" }).click();

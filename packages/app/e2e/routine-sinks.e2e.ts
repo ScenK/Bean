@@ -85,6 +85,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
     await expect(win.getByLabel("Discord channel id")).toHaveValue("111");
     await expect(win.getByLabel(QUIET)).toHaveCount(0);
     await expect(win.getByLabel("What each run reports")).toHaveCount(0);
+    await expect(win.getByRole("button", { name: "+ Then start another sprout…" })).toHaveCount(0); // nothing runs (#1669)
   } finally {
     await app.close();
     await Promise.allSettled([stub.close(), home.cleanup()]);

@@ -3432,6 +3432,22 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   align-self: auto; margin: 0; height: 30px; padding: 0 14px; color: var(--bean-error);
   border-color: color-mix(in oklch, var(--bean-error) 45%, var(--bean-border));
 }
+/* What sprouts share (#1669): guards under When, handoffs under Report, signals under Settings, the header's hold. */
+.bean-routines-coord { display: flex; flex-direction: column; gap: 6px; }
+.bean-routines-handoffs { border-top: 1px solid var(--bean-border); padding-top: 8px; }
+.bean-routines-coord-item { display: flex; flex-direction: column; gap: 2px; }
+.bean-routines-coord-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 12.5px; color: var(--bean-text); }
+.bean-routines-coord-row .bean-input { width: 130px; flex: none; }
+.bean-routines-coord-row .bean-input.bean-routines-coord-minutes { width: 90px; }
+.bean-routines-coord-row .bean-routines-sink-add { align-self: auto; font-size: 12.5px; }
+.bean-routines-coord-note, .bean-routines-handoff-line { font-size: 12px; line-height: 1.5; color: var(--bean-text-dim); overflow-wrap: anywhere; }
+.bean-routines-coord-note .bean-routines-custom-link { margin-left: 0; font-size: 12px; }
+.bean-routines-coord-note--bad { color: var(--bean-error); }
+.bean-routines-handoff-line b { color: var(--bean-text); }
+.bean-routines-hold { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; color: var(--bean-text); background: var(--bean-surface-2); }
+.bean-routines-hold-causes { flex: 1 1 240px; min-width: 0; }
+.bean-routines-hold-source { color: var(--bean-text-dim); }
+.bean-routines-hold .bean-routines-todo-link { font-size: 12px; }
 @media (max-width: 640px) { .bean-routines-setting { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
 
 /* Sprout page shell (handoff ticket 1): header, status line, banner, tabs, save bar. */
@@ -4682,6 +4698,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-row-line { margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--bean-text-dim); overflow-wrap: anywhere; }
 .bean-routines-row-line--bad, .bean-routines-row .bean-routines-fix-text { color: var(--bean-error); font-size: 11.5px; }
 .bean-routines-row .bean-routines-fix-btn { font-size: 11.5px; }
+.bean-routines-row-standing { color: var(--bean-accent-text); }
+.bean-routines-row--file { display: flex; padding: 7px 10px; }
 .bean-routines-row-mark { flex: none; width: 30px; text-align: center; color: var(--bean-accent-text); }
 .bean-routines-row--build .bean-routines-build-mark { margin: 2px 8px 0; }
 /* The selected row is a quiet surface with an outline, not the accent fill (D1); its ink stays the row's own. */

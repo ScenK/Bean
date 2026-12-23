@@ -246,4 +246,51 @@ describe("ProposalsInbox evidence", () => {
     expect(button(root, "Regenerate")).toBeUndefined();
     expect(button(root, "Reject")).toBeDefined();
   });
+
+  it("Regenerate keeps the draft when the sprout can't start (#1669)", async () => {
+    const reject = vi.fn(async () => ({ ok: true }));
+    stub({ ...local, skillProposalsReject: reject, routinesRunNow: async () => ({ started: false, reason: "on hold", blocked: { text: "quota = low", canForce: true } }) });
+    const root = await mount(h(ProposalsInbox, { proposals: { pending: [{ ...proposal, stale: true }], applied: [] }, onChanged: async () => {} }));
+    await act(async () => { button(root, "Regenerate")!.click(); });
+    await flush();
+    expect(reject).not.toHaveBeenCalled();
+    expect(root.querySelector(".bean-skills-error")!.textContent).toBe("Kept — couldn't re-run \"retro\": it's on hold (quota = low)");
+  });
+});
+
+describe("RoutinesPanel on a core without signals (#1669)", () => {
+  const wired: Routine = {
+    name: "wired", enabled: true, cron: "0 6 * * *", sinks: {}, steps: [{ kind: "chat", id: "a", instruction: "x" }],
+    requires: [{ mode: "blockIf", key: "quota", is: "low" }], then: [{ id: "t", target: "next", action: "start" }],
+    writes: [{ key: "done", values: ["yes"], ttlMinutes: null, on: "step", stepId: "a" }],
+  };
+  it("shows the wiring read-only with the warning, offers no controls and never sends force", async () => {
+    const run = vi.fn(async (..._args: unknown[]) => ({ started: true }));
+    stub({
+      coreStatus: { kind: "remote", host: "me@box", state: "attached" },
+      handshake: { ...local.handshake, ops: ["routinesList", "routinesState", "routinesSave", "routinesRunNow", "routinesDelete"] },
+      routinesList: [wired], routinesState: {}, routinesBuilds: [], listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], todosList: [], routinesSinkRecipients: {},
+      routinesRunNow: run,
+    });
+    vi.resetModules(); // a fresh core status for a remote core
+    const { RoutinesPanel: RemotePanel } = await import("../src/renderer/components/routines/RoutinesPanel.js");
+    const root = await mount(h(RemotePanel, null));
+    act(() => root.querySelector<HTMLElement>(".bean-routines-row")!.click());
+    await flush();
+    const notice = "This core ignores holds and handoffs — these sprouts run regardless. Update it in About.";
+    for (const which of ["when", "report"]) {
+      const section = (): string => root.querySelector(`.bean-routines-${which}`)!.textContent!;
+      expect(section(), which).toContain(notice);
+      act(() => root.querySelector<HTMLButtonElement>(`[data-recipe-edit="${which}"]`)!.click());
+      expect(section(), which).toContain(notice);
+      expect(root.querySelector(".bean-routines-coord"), which).toBeNull();
+    }
+    expect(button(root, "After another sprout")).toBeUndefined();
+    act(() => [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => t.textContent === "Settings")!.click());
+    expect(root.querySelector(".bean-routines-writes")!.textContent).toContain(`done = yes · step 1${notice}`);
+    expect(root.querySelector(".bean-routines-writes input")).toBeNull();
+    await act(async () => { button(root, "Run now")!.click(); });
+    await flush();
+    expect(run.mock.calls).toEqual([["wired"]]);
+  });
 });

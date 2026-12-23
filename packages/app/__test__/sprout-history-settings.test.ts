@@ -4,6 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { Routine } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
+import type { SproutsTarget } from "../src/channels.js";
 import { RoutinesPanel } from "../src/renderer/components/routines/RoutinesPanel.js";
 
 // History and Settings tabs (ticket 5). Generic, offline fixtures only.
@@ -17,10 +18,12 @@ let routines: Routine[] = [];
 let states: Record<string, RoutineStateView> = {};
 const opened: unknown[] = [];
 const deleted: string[] = [];
+const saved: Routine[] = [];
+let push: (t: SproutsTarget) => void = () => {};
 const stubBean = (): void => {
   const fixed: Record<string, unknown> = {
     routinesBuilds: [], listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], todosList: [],
-    routinesSinkRecipients: {}, handshake: { capabilities: [] },
+    routinesSinkRecipients: {}, handshake: { capabilities: [] }, coreStatus: { kind: "local" },
   };
   const own = { availableClis: async () => ["claude"], availableModels: async () => [] };
   (window as unknown as { bean: unknown }).bean = new Proxy(own, {
@@ -29,6 +32,8 @@ const stubBean = (): void => {
       if (key === "routinesList") return async () => routines;
       if (key === "routinesState") return async () => states;
       if (key === "openComponent") return async (kind: string, payload: unknown) => { opened.push([kind, payload]); };
+      if (key === "routinesSave") return async (r: Routine) => { saved.push(r); routines = routines.map((x) => (x.name === r.name ? r : x)); };
+      if (key === "onSproutsTarget") return (cb: (t: SproutsTarget) => void) => { push = cb; };
       if (key === "routinesDelete") return async (name: string) => { deleted.push(name); routines = []; };
       if (key.startsWith("on")) return () => () => {};
       return async () => fixed[key];
@@ -51,7 +56,7 @@ const mount = async (tab: string): Promise<HTMLElement> => {
 };
 const button = (root: HTMLElement, text: string): HTMLButtonElement | undefined =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
-afterEach(() => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; opened.length = 0; deleted.length = 0; });
+afterEach(() => { for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; opened.length = 0; deleted.length = 0; saved.length = 0; });
 
 describe("History tab", () => {
   it("shows every kept run newest first (not just 3), the newest open, with its status word and duration", async () => {
@@ -104,10 +109,76 @@ describe("Settings tab", () => {
     routines = [sprout({ until: "2020-01-02" })];
     states = { nightly: { history: [], running: false, runningCount: 0, ended: { archived: false, text: "Ended Jan 2" } } };
     const root = await mount("Settings");
-    expect([...root.querySelectorAll(".bean-routines-setting-label")].map((l) => l.textContent)).toEqual(["Type", "Ends"]);
+    expect([...root.querySelectorAll(".bean-routines-setting-label")].map((l) => l.textContent)).toEqual(["Type", "Signals it can set", "Ends"]);
     expect(root.querySelector<HTMLInputElement>('input[aria-label="End date"]')!.disabled).toBe(true);
     expect(root.querySelector(".bean-routines-ends")!.textContent).toContain("Ended Jan 2");
     expect(root.querySelector(".bean-routines-ends")!.textContent).toContain("Restore turns it back on with no end date; Save sprout to keep it.");
     expect(button(root, "Restore")).toBeDefined();
+  });
+});
+
+describe("Signals it can set (#1669)", () => {
+  const field = <T extends HTMLElement>(root: HTMLElement, label: string): T => root.querySelector<T>(`[aria-label="${label}"]`)!;
+  const type = (el: HTMLInputElement | HTMLSelectElement, value: string, event: "input" | "change"): void => act(() => { el.value = value; el.dispatchEvent(new Event(event)); });
+  const desc = (root: HTMLElement): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>(".bean-routines-desc-text")!;
+
+  it("declares a step's signal with values and a 24 h default, warns about another writer, and saves", async () => {
+    routines = [sprout(), sprout({ name: "zeta", writes: [{ key: "quota", values: ["ok"], ttlMinutes: null, on: "step", stepId: "a" }] })];
+    states = {};
+    const root = await mount("Settings");
+    act(() => button(root, "+ Add a signal…")!.click());
+    expect(field<HTMLSelectElement>(root, "Signal 1 is set by").selectedOptions[0]!.textContent).toBe("step 1");
+    expect(field<HTMLSelectElement>(root, "Signal 1 lasts").value).toBe("1440");
+    type(field(root, "Signal 1 name"), "quota", "input");
+    type(field(root, "Signal 1 values"), "ok, low,", "input");
+    expect(field<HTMLInputElement>(root, "Signal 1 values").value).toBe("ok, low,"); // typing isn't rewritten
+    expect(root.querySelector(".bean-routines-writes")!.textContent).toContain("Also set by zeta — the last one wins.");
+    type(field(root, "Signal 1 lasts"), "null", "change");
+    await act(async () => { button(root, "Save sprout")!.click(); });
+    await flush();
+    expect(saved[0]!.writes).toEqual([{ key: "quota", values: ["ok", "low"], ttlMinutes: null, on: "step", stepId: "a" }]);
+  });
+
+  it("a deep link adds the refused write to the open draft, keeps its edits, focuses how long it lasts and saves nothing", async () => {
+    routines = [sprout()];
+    states = {};
+    const root = await mount("Recipe");
+    act(() => { desc(root).value = "unsaved note"; desc(root).dispatchEvent(new Event("input")); });
+    await act(async () => { push({ routine: "nightly", prefillWrite: { key: "quota", value: "low", sourceKind: "step", stepId: "a" } }); });
+    await flush();
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toBe("Settings");
+    expect(desc(root).value).toBe("unsaved note");
+    expect(field<HTMLInputElement>(root, "Signal 1 values").value).toBe("low");
+    expect(document.activeElement).toBe(field(root, "Signal 1 lasts"));
+    expect(saved).toEqual([]);
+  });
+
+  it("a deep link to another sprout asks before dropping unsaved edits", async () => {
+    routines = [sprout(), sprout({ name: "zeta" })];
+    states = {};
+    const root = await mount("Recipe");
+    act(() => { desc(root).value = "unsaved note"; desc(root).dispatchEvent(new Event("input")); });
+    window.confirm = () => false;
+    await act(async () => { push({ routine: "zeta", tab: "history" }); });
+    await flush();
+    expect(desc(root).value).toBe("unsaved note");
+    window.confirm = () => true;
+    await act(async () => { push({ routine: "zeta", tab: "history" }); });
+    await flush();
+    expect(root.querySelector(".bean-routines-name-text")!.textContent).toBe("zeta");
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toBe("History");
+  });
+
+  it("broken wiring can still be switched off from the header, with unsaved edits kept", async () => {
+    const broken = sprout({ enabled: true, requires: "oops" as unknown as Routine["requires"] });
+    routines = [broken];
+    states = { nightly: { history: [], running: false, runningCount: 0, coordinationProblems: [{ severity: "error", text: "requires must be a list" }] } };
+    const root = await mount("Recipe");
+    expect(root.querySelector('[data-section="!needs-fixing"]')!.textContent).toContain("requires must be a list");
+    act(() => { desc(root).value = "unsaved note"; desc(root).dispatchEvent(new Event("input")); });
+    await act(async () => { root.querySelector<HTMLButtonElement>('[role="switch"]')!.click(); });
+    await flush();
+    expect(saved).toEqual([{ ...broken, enabled: false }]);
+    expect(desc(root).value).toBe("unsaved note");
   });
 });

@@ -15,7 +15,12 @@ export const ARCHIVED = "!archived";
 export const UNCHECKED = "!unchecked";
 
 export interface SproutRow { routine: Routine; also: string[]; problems: SproutProblem[] }
-export interface SproutSection { key: string; label: string; rows: SproutRow[] }
+export interface SproutSection {
+  key: string; label: string; rows: SproutRow[];
+  /** Files in the sprouts folder that don't load (Needs fixing only). */
+  files?: UnreadableFile[];
+}
+export interface UnreadableFile { file: string; error: string }
 
 /** An archived sprout (`archived`, the core's derived set) goes only under Archived. Otherwise: a
  * sprout with a folder problem, or a sink problem the core reported (`brokenSinks`, #1221), goes
@@ -49,14 +54,23 @@ export function sproutSections(routines: readonly Routine[], projects: readonly 
   return sections.filter((s) => s.rows.length > 0);
 }
 
-/** The list before the skill and project catalogs answer (#1532): nothing judged, so no Needs fixing —
- * one plain section, Archived (the core's call) apart. */
-export function uncheckedSections(routines: readonly Routine[], archived: ReadonlySet<string>): SproutSection[] {
+/** The list before the skill and project catalogs answer (#1532): nothing judged against them, so Needs
+ * fixing has only the sprouts whose wiring the core found broken (`broken`, #1669) — the rest in one
+ * plain section, Archived (the core's call) apart. */
+export function uncheckedSections(routines: readonly Routine[], archived: ReadonlySet<string>, broken: ReadonlySet<string> = new Set()): SproutSection[] {
   const row = (routine: Routine): SproutRow => ({ routine, also: [], problems: [] });
   return [
-    { key: UNCHECKED, label: "Sprouts", rows: routines.filter((r) => !archived.has(r.name)).map(row) },
+    { key: NEEDS_FIXING, label: "Needs fixing", rows: routines.filter((r) => broken.has(r.name) && !archived.has(r.name)).map(row) },
+    { key: UNCHECKED, label: "Sprouts", rows: routines.filter((r) => !broken.has(r.name) && !archived.has(r.name)).map(row) },
     { key: ARCHIVED, label: "Archived", rows: routines.filter((r) => archived.has(r.name)).map(row) },
   ].filter((s) => s.rows.length > 0);
+}
+
+/** `sections` with the files that don't load under Needs fixing. */
+export function withUnreadable(sections: SproutSection[], files: UnreadableFile[]): SproutSection[] {
+  if (files.length === 0) return sections;
+  const fix = sections.find((s) => s.key === NEEDS_FIXING) ?? { key: NEEDS_FIXING, label: "Needs fixing", rows: [] };
+  return [{ ...fix, files }, ...sections.filter((s) => s.key !== NEEDS_FIXING)];
 }
 
 /** Where a sprout with no Listed under goes — the editor's "Follows its steps → …" hint. */

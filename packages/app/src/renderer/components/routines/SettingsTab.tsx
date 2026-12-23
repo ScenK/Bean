@@ -3,6 +3,8 @@ import type { Project, Routine } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { derivedSectionLabel, isListedUnder, toggleListedUnder } from "./sprout-sections.js";
 import { pad2 } from "./cadence.js";
+import type { Support } from "../../shared/capabilities.js";
+import { WritesEditor } from "./Coordination.js";
 
 // The Ends picker's value: a bare date as is, a date-time (a done ending) as its local day.
 const untilDateValue = (until: string | undefined): string => {
@@ -31,12 +33,18 @@ export interface SettingsTabProps {
   reviewing: boolean;
   /** The core's host, when remote: the file it deletes lives there. */
   host: string | undefined;
+  routines: Routine[];
+  /** support("boardList"): whether signals can be edited here. */
+  board: Support;
+  /** The declared signal whose lifetime to put the cursor on, until `onFocused`. */
+  focusTtl: number | undefined;
+  onFocused: () => void;
 }
 
 // The Settings tab (D5): a two-column form — Listed under, Type, Parallel, Ends — and the danger row.
 // Every control keeps today's handler, note and canWrite disable.
 export function SettingsTab(props: SettingsTabProps) {
-  const { draft, setDraft, selected, projects, ended, savedRoutine, notifyOnly, can, canWrite, restore, setWatchNotifyOnly, setTodoDriven, dropParallel, remove, reviewing, host } = props;
+  const { draft, setDraft, selected, projects, ended, savedRoutine, notifyOnly, can, canWrite, restore, setWatchNotifyOnly, setTodoDriven, dropParallel, remove, reviewing, host, routines, board, focusTtl, onFocused } = props;
   const row = (label: string, body: ComponentChildren, cls = "") => (
     <div class={`bean-routines-setting${cls ? ` ${cls}` : ""}`}>
       <div class="bean-routines-setting-label">{label}</div>
@@ -88,7 +96,7 @@ export function SettingsTab(props: SettingsTabProps) {
           <span class="bean-routines-section-note">
             {draft.todoDriven
               ? "runs the steps below on each queued todo — skips the run when the queue is empty"
-              : "runs the steps below on every scheduled fire"}
+              : draft.triggered ? "runs the steps below each time another sprout starts it" : "runs the steps below on every scheduled fire"}
           </span>
         </>
       ))}
@@ -115,6 +123,10 @@ export function SettingsTab(props: SettingsTabProps) {
           </span>
         </>
       )) : null}
+
+      {board === "yes" || draft.writes !== undefined ? row("Signals it can set", (
+        <WritesEditor draft={draft} setDraft={setDraft} selected={selected} routines={routines} board={board} focusTtl={focusTtl} onFocused={onFocused} />
+      ), "bean-routines-writes") : null}
 
       {row("Ends", (
         <>

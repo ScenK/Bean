@@ -93,6 +93,10 @@ changes nothing unless you confirm (or passed `--yes`). Otherwise it flips the l
 launchd / systemd start the new version. With no core running, the command updates the links
 itself and restarts the service.
 
+Rolling back (or a release note for a downgrade): a core from before sprout signals skips sprouts that
+start after another one (`"triggered": true`) when it loads them, and ignores `requires`, so held
+sprouts run regardless. Their files are kept and work again after the next update.
+
 `--uninstall` stops and removes the service, the wrapper and every installed version. It keeps
 `~/.bean` (config, memories, notes, sprouts) and the macOS log; delete them yourself.
 

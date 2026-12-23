@@ -16,12 +16,16 @@ import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/
 import { canDesktopNotify, cleanChatSinks } from "./chat-sinks.js";
 import { stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
-import { ARCHIVED, NEEDS_FIXING, folderName, sproutSections, uncheckedSections, type SproutRow } from "./sprout-sections.js";
+import { ARCHIVED, NEEDS_FIXING, folderName, sproutSections, uncheckedSections, withUnreadable, type SproutRow, type UnreadableFile } from "./sprout-sections.js";
 import { failureCount, needsReview, watchRowSub, watchStatusLine } from "./watch-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
-import { pauseDayRange, pausedText, scheduleZone } from "./core-zone.js";
-import { humanCadence } from "./cadence.js";
-import { NO_NOTIFY, RecipeTab } from "./RecipeTab.js";
+import { pauseDayRange, pausedText, scheduleZone, wallClock } from "./core-zone.js";
+import { cadenceText } from "./cadence.js";
+import { NO_NOTIFY, RecipeTab, type TriggerKind } from "./RecipeTab.js";
+import { HoldBanner, type HoldRefusal } from "./Coordination.js";
+import { addRow, asTriggered, dependentsText, isOrphan, newEdge, NOTHING_STARTS, plainProblem, prefillWrite, rowFixes, sourcesOf, standingLine } from "./coordination-text.js";
+import { describeCoordinationErrors } from "@bean/core/coordination-types";
+import type { SproutsTarget } from "../../../channels.js";
 import { QueueTab } from "./QueueTab.js";
 import { HistoryTab, statusText } from "./HistoryTab.js";
 import { SettingsTab } from "./SettingsTab.js";
@@ -50,16 +54,16 @@ type DotKind = "running" | "failed" | "enabled" | "paused" | "demand" | "off" | 
 // Enabled = green, running = glowing green, failed/missed = red, paused = grey — a paused watch
 // never reads as healthy. An on-demand sprout (schedule, auto off) is in use, not off: it shows its
 // run health like any other, and a hollow ring instead of green when idle (green = runs by itself).
-// A dated pause (#1566) is half green: still on, but not running until its day.
+// A dated pause (#1566) or a hold on a signal (#1669) is half green: still on, but not running until its day.
 export function dotKind(r: Routine, state: RoutineStateView | undefined): DotKind {
   if (needsReview(r, state)) return "review";
-  if (!r.enabled && (r.watch || state?.ended)) return "off";
+  if (!r.enabled && (r.watch || r.triggered || state?.ended)) return "off";
   if (r.watch && failureCount(state) > 0) return "failed"; // matches the row's "check failing"
   if (state?.running) return "running";
   const last = state?.history[0]?.status;
   // `missed` is a schedule's flag: an on-demand sprout keeps a stale one from before it went on demand.
   if ((r.enabled && state?.missed) || (last && last !== "ok")) return "failed"; // needs-attention reds too
-  if (r.enabled && state?.pausedUntil) return "paused";
+  if (r.enabled && (state?.pausedUntil || state?.standing?.blocked?.length)) return "paused"; // waiting, not failing
   return r.enabled ? "enabled" : "demand";
 }
 
@@ -124,7 +128,10 @@ export function RoutinesPanel() {
   const beanName = usePersonaName(); // the main conversation's name (#1001)
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [listFolded, toggleListFold] = useListFold("bean.routines.listFolded");
-  const [states, setStates] = useState<Record<string, RoutineStateView>>({});
+  const [states, setStatesRead] = useState<Record<string, RoutineStateView>>({});
+  // When they were read: what a reconnecting panel's holds are "as of".
+  const statesAt = useRef<Date | undefined>(undefined);
+  const setStates = (st: Record<string, RoutineStateView>): void => { statesAt.current = new Date(); setStatesRead(st); };
   const [selected, setSelected] = useState<string | undefined>(undefined);
   // Nothing selected and not creating = the detail pane starts blank, not a create form.
   const [creating, setCreating] = useState(false);
@@ -168,6 +175,8 @@ export function RoutinesPanel() {
   const away = coreAwayText(useCoreStatus());
   // A write control works only while the core is here and runs its op (#1532).
   const canWrite = (op: string): boolean => !away && can(op);
+  // Whether the core runs signals, holds and handoffs (#1669): only "yes" edits them or sends `force`.
+  const board = caps.support("boardList");
   const [triggering, setTriggering] = useState(false);
   // The sprout whose Stop was clicked; "Stopping…" until its runs are gone.
   const [stopping, setStopping] = useState<string | undefined>(undefined);
@@ -189,6 +198,19 @@ export function RoutinesPanel() {
   const [pickFor, setPickFor] = useState<string | undefined>(undefined);
   // Restore on an ended sprout: once its editor is up, the draft turns back on with no end date.
   const [restoreFor, setRestoreFor] = useState<string | undefined>(undefined);
+  // A deep link (#1669): the sprout and tab to open, and a refused signal write to offer in its draft.
+  const [deepLink, setDeepLink] = useState<SproutsTarget | undefined>(undefined);
+  const [prefillFor, setPrefillFor] = useState<SproutsTarget | undefined>(undefined);
+  /** The declared signal (row) whose lifetime gets the cursor once Settings shows it. */
+  const [focusTtl, setFocusTtl] = useState<number | undefined>(undefined);
+  // "Choose a sprout…": the source being opened, to add a handoff to `target` in its draft…
+  const [linkFor, setLinkFor] = useState<{ source: string; target: string } | undefined>(undefined);
+  // …and to show it with Report open.
+  const [reportFor, setReportFor] = useState<string | undefined>(undefined);
+  /** A run by hand that the selected sprout's guards refused. */
+  const [refusal, setRefusal] = useState<HoldRefusal | undefined>(undefined);
+  // What a trigger switch took out of the draft, by trigger: switching back before Save restores it.
+  const triggerStash = useRef<Partial<Record<TriggerKind, Partial<Routine>>>>({});
   // A failed list read: said in the rail with Retry, the last lists kept (never a fake empty one).
   const [listError, setListError] = useState("");
   const [listLoaded, setListLoaded] = useState(false);
@@ -333,13 +355,14 @@ export function RoutinesPanel() {
       setDraft({ ...rest, ...(saved.until !== undefined ? { until: saved.until } : {}), enabled: saved.enabled });
       return;
     }
+    triggerStash.current = {};
     setDraft(saved ?? emptyRoutine());
     setError("");
     setNotice("");
     setCustomCron(false);
   }, [selected, savedJson]);
   // Pick projects… and Restore come from the rail to edit Listed under / Ends, which live in Settings.
-  useEffect(() => { setTab(selected && (pickFor === selected || restoreFor === selected) ? "settings" : "recipe"); }, [selected, creating]);
+  useEffect(() => { setTab(selected && (pickFor === selected || restoreFor === selected) ? "settings" : (selected && prefillFor?.routine === selected && prefillFor.tab) || "recipe"); }, [selected, creating]);
   // "Saved ✓" stays ~2 s, then the clean save bar goes away.
   useEffect(() => {
     if (savedName === undefined) return;
@@ -357,6 +380,44 @@ export function RoutinesPanel() {
     const { until: _until, ...rest } = draft.name === selected ? draft : saved;
     setDraft({ ...rest, enabled: true });
   }, [restoreFor, selected, savedJson]);
+  // A deep link's target, and "Choose a sprout…"'s source: like Restore, after the reset above, and only
+  // ever in the draft — an open editor keeps its unsaved edits.
+  useEffect(() => {
+    const saved = routines.find((r) => r.name === selected);
+    if (!saved) return;
+    if (linkFor && linkFor.source === selected) {
+      setLinkFor(undefined);
+      setDraft(addRow(saved, "then", newEdge(saved, linkFor.target)));
+    }
+    if (!prefillFor || prefillFor.routine !== selected) return;
+    if (!prefillFor.prefillWrite || board === "no") { setPrefillFor(undefined); return; }
+    if (board !== "yes") return; // until the core says whether it runs signals
+    setPrefillFor(undefined);
+    const { draft: next, row } = prefillWrite(draft.name === selected ? draft : saved, prefillFor.prefillWrite);
+    setDraft(next);
+    setFocusTtl(row);
+  }, [linkFor, prefillFor, selected, savedJson, board]);
+  // Report opened with its editor: once is enough.
+  useEffect(() => { if (reportFor !== undefined && reportFor === selected && draft.name === selected) setReportFor(undefined); }, [reportFor, selected, draft.name]);
+  useEffect(() => {
+    // Read first: the target may be newer than this window's list.
+    const open = (t: SproutsTarget): void => { void refresh().finally(() => setDeepLink(t)); };
+    window.bean.onSproutsTarget(open);
+    void window.bean.getPendingSproutsTarget().then((t) => { if (t) open(t); }, () => {});
+  }, []);
+  useEffect(() => {
+    if (!deepLink || !listLoaded) return;
+    setDeepLink(undefined);
+    const { routine: name } = deepLink;
+    const unsaved = creating ? JSON.stringify(draft) !== JSON.stringify(emptyRoutine()) : Boolean(selected) && JSON.stringify(draft) !== savedJson;
+    if (name !== selected && unsaved && !confirm(`Open "${name}"?\n\nYour unsaved changes to ${draft.name ? `"${draft.name}"` : "the new sprout"} will be lost.`)) return;
+    if (!routines.some((r) => r.name === name)) { setError(`There's no sprout named "${name}".`); return; }
+    const to = deepLink.tab ?? (deepLink.prefillWrite ? "settings" : "recipe");
+    select(name);
+    setEditorFor(name);
+    setTab(to);
+    setPrefillFor({ ...deepLink, tab: to });
+  }, [deepLink, listLoaded]);
   useEffect(() => { void refreshTodos(); }, [selected, draft.todoDriven, todosSupported]);
 
   const filtered = useMemo(() => {
@@ -364,8 +425,8 @@ export function RoutinesPanel() {
     const list = q
       ? routines.filter((r) => r.name.toLowerCase().includes(q) || (r.description ?? "").toLowerCase().includes(q))
       : routines;
-    // Automatic first, then on demand, paused watches sink to the bottom (dimmed); original order otherwise.
-    const rank = (r: Routine): number => (r.enabled ? 0 : r.watch ? 2 : 1);
+    // Automatic first, then on demand, paused watches (and after-another-sprout ones) sink to the bottom (dimmed); original order otherwise.
+    const rank = (r: Routine): number => (r.enabled ? 0 : r.watch || r.triggered ? 2 : 1);
     return [...list].sort((a, b) => rank(a) - rank(b));
   }, [routines, query]);
   // `listSkills` omits hidden skills, so a step naming one reads as missing here (as in the steps editor).
@@ -378,17 +439,23 @@ export function RoutinesPanel() {
     ...Object.keys(states).filter((n) => states[n]?.sinkProblems?.length),
     ...(canNotify ? [] : routines.filter((r) => r.sinks.notify).map((r) => r.name)),
   ])].sort().join("\n");
+  // Broken wiring is the core's call alone, so it shows whether or not the catalogs could be read.
+  const brokenWiringKey = Object.keys(states).filter((n) => states[n]?.coordinationProblems?.some((p) => p.severity === "error")).sort().join("\n");
+  const unreadableJson = JSON.stringify(Object.values(states).flatMap((s) => (s.unreadable ? [s.unreadable] : [])));
   const catalogReady = catalogValue !== undefined;
   const sections = useMemo(
     () => {
       const archived = new Set(archivedKey ? archivedKey.split("\n") : []);
-      if (!catalogReady) return uncheckedSections(filtered, archived);
-      return sproutSections(
+      const wiring = brokenWiringKey ? brokenWiringKey.split("\n") : [];
+      const q = query.trim().toLowerCase();
+      const files = (JSON.parse(unreadableJson) as UnreadableFile[]).filter((f) => f.file.toLowerCase().includes(q));
+      if (!catalogReady) return withUnreadable(uncheckedSections(filtered, archived, new Set(wiring)), files);
+      return withUnreadable(sproutSections(
         filtered, projects, new Set(skills.map((s) => s.name)), archived, disabledSkills,
-        new Set(brokenSinksKey ? brokenSinksKey.split("\n") : []),
-      );
+        new Set([...(brokenSinksKey ? brokenSinksKey.split("\n") : []), ...wiring]),
+      ), files);
     },
-    [filtered, projects, skills, archivedKey, disabledSkills, brokenSinksKey, catalogReady],
+    [filtered, projects, skills, archivedKey, disabledSkills, brokenSinksKey, brokenWiringKey, unreadableJson, query, catalogReady],
   );
   const setSectionFolded = (key: string, folded: boolean): void => {
     setFoldedSections((prev) => {
@@ -406,6 +473,7 @@ export function RoutinesPanel() {
 
   const select = (name: string): void => {
     setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined);
+    setRefusal(undefined); setFocusTtl(undefined);
   };
   // Listed under lives in the editor, so a needs-review sprout skips its review card here.
   const pickProjects = (name: string): void => { select(name); setEditorFor(name); setPickFor(name); setTab("settings"); };
@@ -432,10 +500,10 @@ export function RoutinesPanel() {
   };
   useNewShortcut(startNew);
   const startBlank = (): void => {
-    setDescribing(false); setSelected(undefined); setCreating(true); setDraft(emptyRoutine()); setError("");
+    setDescribing(false); setSelected(undefined); setCreating(true); triggerStash.current = {}; setDraft(emptyRoutine()); setError("");
   };
   const openDraftInEditor = (routine: Routine): void => {
-    setDescribing(false); setSelected(undefined); setCreating(true); setDraft(routine); setError("");
+    setDescribing(false); setSelected(undefined); setCreating(true); triggerStash.current = {}; setDraft(routine); setError("");
   };
   const startBuild = async (brief: RoutineBrief): Promise<void> => {
     await window.bean.routinesBuild(brief);
@@ -445,12 +513,13 @@ export function RoutinesPanel() {
     selectBuild(brief.name);
   };
 
-  const checkNow = async (): Promise<void> => {
+  /** `force` = past its guards, once: only offered when the core runs them. */
+  const checkNow = async (force = false): Promise<void> => {
     if (!selected) return;
     setChecking(true);
     try {
-      const r = await window.bean.routinesCheckNow(selected);
-      setNotice(r.error ? "" : `Last manual check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
+      const r = await (force && board === "yes" ? window.bean.routinesCheckNow(selected, true) : window.bean.routinesCheckNow(selected));
+      setNotice(r.error ? "" : r.blocked ? "Checked — it's on hold, so nothing new was started" : `Last manual check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
       if (r.error && !r.error.includes("fail")) setError(r.error);
       await refresh();
     } catch (e) {
@@ -463,14 +532,23 @@ export function RoutinesPanel() {
   // maxParallel only means something on a todo-driven sprout — it goes when todo-driven does.
   const dropParallel = ({ maxParallel: _mp, ...rest }: Routine): Routine => rest;
 
-  // Trigger: Schedule XOR Watch (cron and watch are mutually exclusive in the saved JSON).
-  const setTrigger = (kind: "schedule" | "watch"): void => {
-    if (kind === "watch" && !draft.watch) {
-      const { cron: _cron, ...rest } = draft.steps.length > 0 ? draft : dropParallel(draft);
-      setDraft({ ...rest, watch: { kind: "command", command: "", everyMinutes: 15 }, todoDriven: rest.steps.length > 0 ? true : undefined });
-    } else if (kind === "schedule" && draft.watch) {
-      const { watch: _watch, ...rest } = draft;
-      setDraft({ ...rest, cron: "0 8 * * *", steps: rest.steps.length > 0 ? rest.steps : [{ kind: "chat", instruction: "" }] });
+  // Trigger: Schedule XOR Watch XOR After another sprout (one of cron / watch / triggered in the saved
+  // JSON). What a switch takes out waits in the stash, so switching back before Save loses nothing.
+  const setTrigger = (kind: TriggerKind): void => {
+    const from: TriggerKind = draft.triggered ? "after" : draft.watch ? "watch" : "schedule";
+    if (kind === from) return;
+    const { cron, watch, schedulePending, todoDriven, maxParallel } = draft;
+    triggerStash.current[from] = { cron, watch, schedulePending, todoDriven, maxParallel };
+    const back = triggerStash.current[kind];
+    const steps: Routine["steps"] = draft.steps.length > 0 || kind === "watch" ? draft.steps : [{ kind: "chat", instruction: "" }];
+    // Set to undefined, not left out: the key order stays, so a round trip reads as unchanged.
+    const base: Routine = { ...draft, cron: undefined, watch: undefined, triggered: undefined, schedulePending: undefined, steps };
+    if (kind === "watch") {
+      const drains = steps.length > 0;
+      setDraft({ ...base, watch: back?.watch ?? { kind: "command", command: "", everyMinutes: 15 }, todoDriven: drains ? true : undefined, maxParallel: drains ? maxParallel ?? back?.maxParallel : undefined });
+    } else {
+      const own = back ? { todoDriven: back.todoDriven, maxParallel: back.maxParallel } : {};
+      setDraft({ ...base, ...own, ...(kind === "after" ? { triggered: true as const } : { cron: back?.cron ?? "0 8 * * *", schedulePending: back?.schedulePending }) });
     }
   };
   const setWatch = (watch: RoutineWatch): void => setDraft({ ...draft, watch });
@@ -575,6 +653,18 @@ export function RoutinesPanel() {
     const saved = routines.find((r) => r.name === selected);
     if (saved && restoring) { setDraft(saved); return; }
     const next = { ...draft, enabled: !draft.enabled };
+    // Broken wiring refuses a save except a plain switch-off of the saved copy: send that, and keep the edits here.
+    if (saved && draft.enabled && describeCoordinationErrors(saved).length > 0) {
+      setDraft(next);
+      try {
+        await window.bean.routinesSave({ ...saved, enabled: false });
+      } catch (e) {
+        setDraft(draft);
+        setError(ipcErrorMessage(e) ?? "couldn't change it");
+      }
+      await refresh();
+      return;
+    }
     setDraft(next);
     if (selected) {
       try {
@@ -608,7 +698,8 @@ export function RoutinesPanel() {
     }
   };
 
-  const save = async (): Promise<void> => {
+  /** Whether it was saved. */
+  const save = async (): Promise<boolean> => {
     setSaving(true);
     setSavedName(undefined);
     try {
@@ -619,19 +710,24 @@ export function RoutinesPanel() {
       setSelected(draft.name);
       setCreating(false);
       setSavedName(draft.name);
+      setRefusal(undefined);
+      return true;
     } catch (e) {
-      setError(ipcErrorMessage(e) ?? "save failed — check name, cadence, and steps");
+      const problem = ipcErrorMessage(e);
+      setError(problem ? plainProblem(problem, draft.steps) : "save failed — check name, cadence, and steps");
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const runNow = async (): Promise<void> => {
+  const runNow = async (force = false): Promise<void> => {
     if (!selected) return;
     setTriggering(true);
     try {
-      const admitted = await window.bean.routinesRunNow(selected);
-      setError(admitted.started ? "" : admitted.reason || "couldn't start run");
+      const admitted = await (force && board === "yes" ? window.bean.routinesRunNow(selected, true) : window.bean.routinesRunNow(selected));
+      setRefusal(!admitted.started && admitted.blocked ? { name: selected, ...admitted.blocked } : undefined);
+      setError(admitted.started || admitted.blocked ? "" : admitted.reason || "couldn't start run");
       await refresh();
     } catch (e) {
       setError(stripIpcPrefix(e));
@@ -657,7 +753,7 @@ export function RoutinesPanel() {
 
   const remove = async (): Promise<void> => {
     if (!selected || !canWrite("routinesDelete")) return;
-    if (!confirm(`${needsReview(draft, states[selected]) ? "Discard" : "Delete"} sprout "${selected}"?`)) return;
+    if (!confirm(`${needsReview(draft, states[selected]) ? "Discard" : "Delete"} sprout "${selected}"?${dependentsText(selected, routines)}`)) return;
     try {
       await window.bean.routinesDelete(selected);
     } catch (e) {
@@ -668,7 +764,44 @@ export function RoutinesPanel() {
     await refresh();
   };
 
+  /** Drops the cron run that waits on a signal. */
+  const dropHeld = async (slotAt: string): Promise<void> => {
+    if (!selected) return;
+    try {
+      setNotice(await window.bean.routinesDropHeld(selected, slotAt) ? "Dropped — it runs at its next time" : "That run isn't waiting any more");
+    } catch (e) {
+      setError(stripIpcPrefix(e));
+    }
+    await refresh();
+  };
+  /** "Choose a sprout…" on one nothing starts: saves it, then opens the source's Report with the handoff drafted. */
+  const linkFrom = async (source: string): Promise<void> => {
+    const target = draft.name;
+    if ((!selected || JSON.stringify(draft) !== savedJson) && !(await save())) return;
+    select(source);
+    setEditorFor(source);
+    setLinkFor({ source, target });
+    setReportFor(source);
+  };
+  /** An off handoff target, fixed from Report: turned on, or made to start only after others. */
+  const fixTarget = async (name: string, fix: "on" | "switch"): Promise<void> => {
+    const r = routines.find((x) => x.name === name);
+    if (!r) return;
+    if (fix === "switch" && !confirm(`Switch "${name}" to After another sprout?\n\nIt turns on and only starts when another sprout hands off to it. Its ${r.watch ? "watch" : "schedule"} is removed.`)) return;
+    try {
+      await window.bean.routinesSave(fix === "on" ? { ...r, enabled: true } : asTriggered(r));
+    } catch (e) {
+      setError(ipcErrorMessage(e) ?? "couldn't change it");
+    }
+    await refresh();
+  };
 
+  // The rail's extra line: a hold, or a sprout nothing starts. A core that's away can't say it's still so.
+  const asOf = away && statesAt.current ? wallClock(statesAt.current).hhmm : undefined;
+  const rowStanding = (r: Routine): string | undefined => {
+    const line = standingLine(r, states[r.name], isOrphan(r, routines), zone);
+    return line && asOf ? `${line} · as of ${asOf}` : line;
+  };
 
   const routineRow = (sectionKey: string, { routine: r, also, problems }: SproutRow) => sectionKey === ARCHIVED ? (
     <div
@@ -690,13 +823,13 @@ export function RoutinesPanel() {
   ) : (
     <div
       key={`${sectionKey}:${r.name}`}
-      class={`bean-skills-row bean-routines-row${r.enabled || !(r.watch || states[r.name]?.ended) ? "" : " bean-routines-row--off"}${needsReview(r, states[r.name]) ? " bean-routines-row--review" : ""}${selected === r.name ? " bean-skills-row--selected" : ""}`}
+      class={`bean-skills-row bean-routines-row${r.enabled || !(r.watch || r.triggered || states[r.name]?.ended) ? "" : " bean-routines-row--off"}${needsReview(r, states[r.name]) ? " bean-routines-row--review" : ""}${selected === r.name ? " bean-skills-row--selected" : ""}`}
       onClick={() => select(r.name)}
     >
       <button
         type="button"
         class={`bean-skills-pill${r.enabled ? " bean-skills-pill--on" : ""}`}
-        title={r.enabled ? "Runs automatically — click to pause" : r.watch ? "Paused — click to enable" : "On demand — click to run on its schedule"}
+        title={r.enabled ? "Runs automatically — click to pause" : r.watch || r.triggered ? "Paused — click to enable" : "On demand — click to run on its schedule"}
         // A needs-review watch enables from its review card (re-check + seed), not a bare flip.
         // A graduated plan's placeholder schedule (#1456) never turns on: its toggle opens the editor to pick one.
         onClick={(e) => {
@@ -721,11 +854,12 @@ export function RoutinesPanel() {
           ) : (
             <>
               {/* A disabled schedule sprout runs only when started (chat card, Run now): on demand. */}
-              {r.enabled ? humanCadence(r.cron ?? "") : "On demand"} · {r.steps.length} step{r.steps.length === 1 ? "" : "s"}
+              {r.enabled ? cadenceText(r, sourcesOf(r.name, routines)) : r.triggered ? "Paused" : "On demand"} · {r.steps.length} step{r.steps.length === 1 ? "" : "s"}
               {r.todoDriven ? " · ⚡ todo-driven" : ""}
             </>
           )}
         </div>
+        {rowStanding(r) ? <div class="bean-routines-row-line bean-routines-row-standing">{rowStanding(r)}</div> : null}
         {also.length > 0 ? <div class="bean-routines-row-line bean-routines-row-note">also: {also.join(", ")}</div> : null}
         {problems.filter((p) => p.kind === "missing-skill").map((p) => (
           <div key={`skill${p.step}`} class="bean-routines-row-line bean-routines-row-line--bad">step {p.step} skill not found</div>
@@ -735,7 +869,7 @@ export function RoutinesPanel() {
         ))}
         {sectionKey === NEEDS_FIXING ? (
           <div class="bean-routines-fix">
-            {(states[r.name]?.sinkProblems ?? []).map((p) => (
+            {rowFixes(r, states[r.name]).map((p) => (
               <div key={p} class="bean-routines-fix-line"><span class="bean-routines-fix-text">{p}</span></div>
             ))}
             {!canNotify && r.sinks.notify ? (
@@ -756,6 +890,16 @@ export function RoutinesPanel() {
         ) : null}
       </div>
       <span class={`bean-routines-dot bean-routines-dot--${dotKind(r, states[r.name])}`} />
+    </div>
+  );
+
+  /** A file in the sprouts folder that doesn't load: nothing to select or switch, only what's wrong. */
+  const fileRow = (f: UnreadableFile) => (
+    <div key={`file:${f.file}`} class="bean-routines-row bean-routines-row--file">
+      <div class="bean-skills-row-main">
+        <div class="bean-skills-row-name">{f.file}</div>
+        <div class="bean-routines-row-line bean-routines-row-line--bad">Doesn&apos;t load: {f.error}</div>
+      </div>
     </div>
   );
 
@@ -802,6 +946,7 @@ export function RoutinesPanel() {
   const discard = (): void => {
     setError("");
     setCustomCron(false);
+    triggerStash.current = {};
     if (selected) { if (savedRoutine) setDraft(savedRoutine); return; }
     setCreating(false);
     setDraft(emptyRoutine());
@@ -829,6 +974,15 @@ export function RoutinesPanel() {
   // The shared run-vs-check rule (sproutTriggerAction); notify-only watches have no Run now button.
   const checkInsteadOfRun = emptyTodoQueue && Boolean(savedRoutine && savedRoutine.steps.length > 0
     && sproutTriggerAction(savedRoutine, pendingCount) === "check");
+  // The way past a hold, once: the same action Run now would take.
+  const forceCheck = notifyOnly || checkInsteadOfRun;
+  const runAnyway = {
+    label: forceCheck ? "Check anyway" : savedRoutine?.todoDriven ? "Run 1 task anyway" : "Run anyway",
+    disabled: isRunningSelected || checking || !canWrite(forceCheck ? "routinesCheckNow" : "routinesRunNow") || (emptyTodoQueue && !forceCheck),
+    run: () => void (forceCheck ? checkNow(true) : runNow(true)),
+  };
+  const orphan = isOrphan(draft, routines.filter((r) => r.name !== draft.name));
+  const sources = routines.filter((r) => r.name !== draft.name && r.steps.length > 0 && !states[r.name]?.ended);
   const savedWindow = savedRoutine?.watch?.window;
   const runNowNote = slots > 1 && runningCount >= slots ? slotsText
     : !emptyTodoQueue ? undefined
@@ -873,9 +1027,9 @@ export function RoutinesPanel() {
           </div>
         ) : null}
         {builds.map(buildRow)}
-        {!listLoaded ? null : routines.length === 0 && builds.length === 0 && !describing ? (
+        {!listLoaded ? null : routines.length === 0 && builds.length === 0 && !describing && unreadableJson === "[]" ? (
           <div class="bean-panel-empty">No sprouts yet — set up something Bean should run on its own.</div>
-        ) : filtered.length === 0 ? (
+        ) : sections.length === 0 ? (
           <div class="bean-panel-empty">No sprouts match "{query}".</div>
         ) : (
           sections.map((sec) => {
@@ -895,9 +1049,10 @@ export function RoutinesPanel() {
                 >
                   <span class="bean-notes-group-caret">{open ? "\u25be" : "\u25b8"}</span>
                   {sec.label}
-                  <span class="bean-notes-group-count">{sec.rows.length}</span>
+                  <span class="bean-notes-group-count">{sec.rows.length + (sec.files?.length ?? 0)}</span>
                 </button>
                 {open ? sec.rows.map((row) => routineRow(sec.key, row)) : null}
+                {open ? sec.files?.map(fileRow) : null}
               </div>
             );
           })
@@ -967,6 +1122,7 @@ export function RoutinesPanel() {
               {BUILD_INTERRUPTED} — &quot;{interrupted}&quot; wasn&apos;t saved. Describe it again to rebuild.
             </div>
           ) : null}
+          {error ? <div class="bean-status bean-status--error" role="alert">{error}</div> : null}
           <PanelEmptyState message="Select a sprout to view it, or set up a new one.">
             <ExampleChips taken={routines.map((r) => r.name)} onPick={openDraftInEditor} onBlank={startBlank} />
           </PanelEmptyState>
@@ -1011,7 +1167,7 @@ export function RoutinesPanel() {
               )}
             </div>
             <div class="bean-routines-head-actions">
-              {savedRoutine && !restoring ? headPauseMenu(savedRoutine) : null}
+              {savedRoutine && !restoring && !draft.triggered ? headPauseMenu(savedRoutine) : null}
               {selected && !notifyOnly ? (
                 <>
                   <button
@@ -1048,11 +1204,11 @@ export function RoutinesPanel() {
               >
                 <span class="bean-skills-toggle-knob" />
               </button>
-              <span class="bean-routines-status-label">{draft.enabled ? "Runs automatically" : draft.watch ? "Paused" : "On demand — runs only when you start it"}</span>
+              <span class="bean-routines-status-label">{draft.enabled ? "Runs automatically" : draft.watch || draft.triggered ? "Paused" : "On demand — runs only when you start it"}</span>
             </span>
             {draft.watch ? (
               <span class={watchRowSub(draft, selectedState).bad ? "bean-routines-status-bad" : undefined}>{watchRowSub(draft, selectedState).text}</span>
-            ) : draft.enabled ? <span>{humanCadence(draft.cron ?? "")}</span> : null}
+            ) : draft.enabled ? <span>{cadenceText(draft, sourcesOf(draft.name, routines))}</span> : null}
             {!selected ? <span>Not saved yet</span>
               : runningCount > 0 ? <span class="bean-routines-status-running">● {slotsText}</span>
               : pausedUntil ? <span class="bean-routines-paused">{pausedText(pausedUntil, new Date(), zone)}</span>
@@ -1060,6 +1216,28 @@ export function RoutinesPanel() {
             {selected && draft.todoDriven && todosSupported ? <span>{pendingCount > 0 ? `${pendingCount} queued` : "nothing queued"}</span> : null}
             {selected && !notifyOnly && runNowNote && !(runningCount > 0 && runNowNote === slotsText) ? <span class="bean-routines-run-note">{runNowNote}</span> : null}
           </div>
+          {savedRoutine && !restoring ? (
+            <HoldBanner
+              state={selectedState} refusal={refusal?.name === selected ? refusal : undefined} zone={zone} asOf={asOf} canAct={board === "yes" && !away}
+              runAnyway={runAnyway} drop={(slotAt) => void dropHeld(slotAt)}
+            />
+          ) : null}
+          {orphan ? (
+            <div class="bean-routines-banner bean-routines-hold" role="status">
+              <b>{NOTHING_STARTS}</b>
+              {board === "yes" && sources.length > 0 ? (
+                <ChipMenu chipLabel="Choose a sprout…" chipClass="bean-btn bean-btn--ghost bean-routines-pause-btn" disabled={saving || !canWrite("routinesSave")} menuWidth={260}>
+                  {(close) => (
+                    <div class="bean-chip-menu-list" aria-label={`Start ${draft.name || "this sprout"} after`}>
+                      {sources.map((r) => (
+                        <button key={r.name} type="button" class="bean-chip-menu-row" onClick={() => { close(); void linkFrom(r.name); }}>{r.name}</button>
+                      ))}
+                    </div>
+                  )}
+                </ChipMenu>
+              ) : null}
+            </div>
+          ) : null}
           {draft.enabled && stepProblems ? (
             <div class="bean-routines-step-missing" role="alert">⚠ {stepProblems}</div>
           ) : null}
@@ -1095,6 +1273,7 @@ export function RoutinesPanel() {
           skills={skills} projects={projects} catalogReady={catalogReady} clis={clis} models={models} beanName={beanName} proactivity={proactivity}
           homeDms={homeDms} canNotify={canNotify} chatDestinations={chatDestinations} routines={routines}
           sinkId={sinkId} sameSink={sameSink} refresh={refresh} reloadDestinations={reloadDestinations}
+          states={states} fixTarget={(name, fix) => void fixTarget(name, fix)} startOnReport={reportFor !== undefined && reportFor === selected}
         />
         ) : shownTab === "queue" ? (
         <QueueTab
@@ -1110,6 +1289,7 @@ export function RoutinesPanel() {
           draft={draft} setDraft={setDraft} selected={selected} projects={projects} ended={ended} savedRoutine={savedRoutine} notifyOnly={notifyOnly}
           can={can} canWrite={canWrite} restore={restore} setWatchNotifyOnly={setWatchNotifyOnly} setTodoDriven={setTodoDriven} dropParallel={dropParallel} remove={remove}
           reviewing={needsReview(draft, selectedState)} host={caps.host}
+          routines={routines} board={board} focusTtl={focusTtl} onFocused={() => setFocusTtl(undefined)}
         />
         )}
         </div>
