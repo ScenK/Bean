@@ -3669,7 +3669,7 @@ describe("owner routines from chat (#285)", () => {
       cards: { ...fakeCards, routineProposalCard: (i: object) => ({ kind: "routine-proposal", ...i }), routineResultCard: (i: object) => ({ kind: "routine-result", ...i }) } as CardBuilders,
       routines: {
         transport: "discord",
-        load: async () => store,
+        load: async () => [...store],
         save: async (r) => { const i = store.findIndex((x) => x.name === r.name); if (i >= 0) store[i] = r; else store.push(r); },
         create: async (r) => {
           if (store.some((x) => x.name === r.name)) throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
@@ -3736,6 +3736,29 @@ describe("owner routines from chat (#285)", () => {
       await h.bot.onCardAction(tap("save-routine", second.card.proposalId), second.effects);
       expect(second.effects.posted.at(-1)).toMatch(/on the desktop/);
       expect(h.store).toEqual([guarded]);
+    });
+
+    test("guards edited while the model was drafting refuse on the card", async () => {
+      const h = setup({ ...routineJson, cron: "0 8 * * *" }, [routineJson as Routine]);
+      const chat = h.deps.chat;
+      h.deps.chat = async (req) => { h.store[0] = guarded; return chat(req); };
+      const { effects, card } = await draft(h);
+      expect(card.problem).toMatch(/changed while I was drafting/);
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(h.store).toEqual([guarded]);
+    });
+
+    test("a name differing only in case is refused on the card, and at Save when it appeared since", async () => {
+      const other = { ...guarded, name: "Mia-Summary" };
+      const shown = setup(routineJson, [other]);
+      expect((await draft(shown)).card.problem).toMatch(/"Mia-Summary" already exists/);
+      const h = setup();
+      const { effects, card } = await draft(h);
+      expect(card.problem).toBeUndefined();
+      h.store.push(other);
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(effects.posted.at(-1)).toMatch(/"Mia-Summary" already exists/);
+      expect(h.store).toEqual([other]);
     });
 
     test("an admin's draft carrying one is refused", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import type { ProposedRoutine, Routine } from "@bean/core";
+import { definitionSnapshot, inheritRoutineFields, type ProposedRoutine, type Routine } from "@bean/core";
 import { createAttachments } from "../src/attachments.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "../src/routine-drafts.js";
 
@@ -26,8 +26,12 @@ function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: (
     loadRoutines: async () => store.map((r) => ({ ...r })), save, enableWatch,
     cliModels: () => [], destinations: () => [], newId: () => `d${++n}`, now: () => now, ...extra,
   });
-  const propose = (routine: Routine, problem?: string) =>
-    h.propose({ routine, updating: false, ...(problem ? { problem } : {}) } as ProposedRoutine, "m1");
+  /** As converse() hands it over: inherited from `from`, the sprouts it saw. */
+  const propose = (routine: Routine, problem?: string, from: Routine[] = store) =>
+    h.propose({
+      updating: false, ...inheritRoutineFields(from.find((r) => r.name === routine.name), routine), prior: definitionSnapshot(routine.name, from),
+      ...(problem ? { problem } : {}),
+    } as ProposedRoutine, "m1");
   const confirm = (id: string) => h.save(id, "m1", () => true);
   return { h, store, save, enableWatch, propose, confirm };
 }
@@ -90,6 +94,16 @@ describe("desktop sprout drafts (#982)", () => {
     s.store[0] = { ...cron, enabled: true, sinks: { note: true } }; // edited in Sprouts meanwhile
     expect(await s.confirm("d1")).toEqual({ ok: false, error: '"album" changed since this card — ask me again.' });
     expect(s.save).not.toHaveBeenCalled();
+  });
+
+  test("a sprout edited, added or removed while Bean was drafting refuses on the card (#1664)", async () => {
+    const guarded: Routine = { ...cron, requires: [{ mode: "needs", key: "quota", is: "ok" }] };
+    for (const [saw, now] of [[[cron], [guarded]], [[], [cron]], [[cron], []]] as const) {
+      const s = setup([...now]);
+      expect((await s.propose({ ...cron, cron: "0 8 * * *" }, undefined, [...saw])).problem).toMatch(/changed while I was drafting/);
+      expect(await s.confirm("d1")).toMatchObject({ ok: false });
+      expect(s.save).not.toHaveBeenCalled();
+    }
   });
 
   test("reusing an archived name shows as a replacement and keeps the saved Listed under", async () => {

@@ -123,7 +123,7 @@ export {
   loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine, todoRunHint, saveRoutineStates, usesGates,
   resolveSinkAlias, sinkAliasProblems, untilTime, untilLabel, hasEnded, isArchived, isExpired, endReason, endedView, ARCHIVE_GRACE_DAYS,
   routesToDone, withDefaultUntil, stopsLabel, draftNames, COMMITMENT_DAYS, chatSinkProblem, sinkPolicyProblems, sinkSaveProblem, ownerApproved,
-  coordinationSaveProblem, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, unreadableRoutineFiles,
+  coordinationSaveProblem, caseClash, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, unreadableRoutineFiles,
 } from "./routine-store.js";
 export type {
   Routine, RoutineChatopsSink, RoutineSinks, RoutineState, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,

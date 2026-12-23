@@ -17,7 +17,7 @@ import { searchMemoriesTool } from "../memory/search.js";
 import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
+  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -1341,10 +1341,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (!(await permitted("routineDrafts", "set up sprouts"))) return true;
       if (!deps.routines || !deps.cards.routineProposalCard) return true;
       let proposal = result.proposedRoutine;
-      const target = isOwner ? (await deps.routines.load()).find((x) => x.name === String(proposal.routine.name)) : undefined;
-      // An invalid draft can be any shape; its card offers no Save. Fields the draft left out are
-      // carried over before the card, so it shows exactly what Save writes.
-      if (!proposal.problem) proposal = { ...proposal, ...inheritRoutineFields(target, proposal.routine, proposal.convertsTrigger) };
+      const draftName = String(proposal.routine.name);
+      const current = isOwner ? await deps.routines.load() : [];
+      const target = current.find((x) => x.name === draftName);
+      // An invalid draft can be any shape; its card offers no Save. converse() already carried over the
+      // fields it left out, so the definition it took them from must still be the saved one.
+      if (isOwner && !proposal.problem) {
+        const other = caseClash(draftName, current);
+        if (other) proposal = { ...proposal, problem: nameTaken(other) };
+        else if (definitionSnapshot(draftName, current) !== proposal.prior) proposal = { ...proposal, problem: `"${draftName}" changed while I was drafting — ask me again` };
+      }
       if (!isOwner && !proposal.problem && isCoordinated(proposal.routine)) proposal = { ...proposal, problem: OWNER_COORDINATION };
       if (!proposal.problem) proposal = { ...proposal, routine: draftHome(proposal.routine, isOwner && at.direct === true) };
       if (!isOwner && !proposal.problem) {
@@ -1359,7 +1365,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         ...(proposal.routine.sinks?.notify && !deps.routines.notify ? { noNotify: true } : {}),
       };
       const pending = deps.routines.proposals.add({
-        ...(target ? { prior: JSON.stringify(target) } : {}),
         proposal, conversationId: at.conversationId, proposedBy: at.fromName,
         proposedById: at.fromId, byOwner: isOwner, ...(at.channelName ? { where: at.channelName } : {}),
         home: homeDestination(at.persona.name, await deps.routines.homeDms?.()),
@@ -2237,8 +2242,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fail(nameTaken(name));
       return;
     }
-    const saved = createOnly ? undefined : (await r.load()).find((x) => x.name === name);
-    if (!createOnly && (saved === undefined ? undefined : JSON.stringify(saved)) !== pending.prior) {
+    const current = createOnly ? [] : await r.load();
+    const other = caseClash(name, current);
+    if (other) {
+      await fail(nameTaken(other));
+      return;
+    }
+    const saved = current.find((x) => x.name === name);
+    if (!createOnly && definitionSnapshot(name, current) !== pending.proposal.prior) {
       await fail(`"${name}" changed since this card — ask me again`);
       return;
     }
@@ -2249,7 +2260,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     try {
       if (createOnly) await r.create(routine);
       else if (isCoordinated(routine) || (saved && isCoordinated(saved))) {
-        const refused = r.replace ? await r.replace(routine, pending.prior) : "change this one on the desktop";
+        const refused = r.replace ? await r.replace(routine, pending.proposal.prior) : "change this one on the desktop";
         if (refused) {
           await fail(refused);
           return;

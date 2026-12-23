@@ -1,5 +1,5 @@
 import {
-  chatRoutineProblem, draftNames, draftReplaces, hasEnded, homeDestination, inheritRoutineFields, routineDraftCard,
+  caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
   type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
@@ -38,14 +38,9 @@ export interface RoutineDraftDeps {
   now?: () => Date;
 }
 
-/** `prior` = the replaced sprout's definition when the card was built: Save refuses once it changed.
+/** `prior` = the replaced sprout's definition the draft was written from: Save refuses once it changed.
  * `owner` = the chat (mount key) whose turn built the card: only it may Save, and its release drops the card. */
 interface PendingDraft { routine: Routine; replaces: DraftReplaces | undefined; prior: string | undefined; owner: string; problem?: string }
-
-const snapshot = (name: string, routines: Routine[]): string | undefined => {
-  const r = routines.find((x) => x.name === name);
-  return r === undefined ? undefined : JSON.stringify(r);
-};
 
 /** Unconfirmed cards kept here; the oldest is dropped past this (its Save then says so). */
 const PENDING_DRAFTS_MAX = 20;
@@ -57,9 +52,6 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
   const pending = new Map<string, PendingDraft>();
   const problemOf = (routine: unknown): string | null =>
     chatRoutineProblem(routine, "desktop", [], deps.cliModels(), undefined, deps.destinations());
-  /** Only an exact name replaces: another sprout differing only in case would share its file. */
-  const clash = (name: string, routines: Routine[]): string | undefined =>
-    routines.find((r) => r.name !== name && r.name.toLowerCase() === name.toLowerCase())?.name;
   return {
     /** converse()'s propose_routine input for a local chat: every name, sorted, for the tool text. */
     authoring: (routines: Routine[]): RoutineAuthoring => {
@@ -74,14 +66,14 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
     propose: async (proposal: ProposedRoutine, owner: string): Promise<RoutineDraftCard> => {
       const routines = await deps.loadRoutines();
       const name = String(proposal.routine.name);
-      const other = proposal.problem ? undefined : clash(name, routines);
-      const checked = other ? { ...proposal, problem: `a sprout named "${other}" already exists — pick another name` } : proposal;
+      const other = caseClash(name, routines);
+      // converse() carried the saved fields into the draft, so that definition must still be the saved one.
+      const problem = proposal.problem ?? (other ? `a sprout named "${other}" already exists — pick another name`
+        : definitionSnapshot(name, routines) !== proposal.prior ? `"${name}" changed while I was drafting — ask me again` : undefined);
+      const shown = problem ? { ...proposal, problem } : proposal;
       const replaces = draftReplaces(name, routines, now());
-      // Apply inherited fields before building the card so the card always matches what Save writes.
-      const prior = routines.find((r) => r.name === name);
-      const shown = checked.problem ? checked : { ...checked, ...inheritRoutineFields(prior, checked.routine, checked.convertsTrigger) };
       const id = deps.newId();
-      pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), owner, ...(shown.problem ? { problem: shown.problem } : {}) });
+      pending.set(id, { routine: shown.routine, replaces, prior: proposal.prior, owner, ...(problem ? { problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
       const context = {
         ...(shown.routine.feedBrain && deps.proactivity?.() === "off" ? { checkInsOff: true } : {}),
@@ -108,11 +100,11 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const at = now();
       const problem = problemOf(p.routine);
       if (problem) return giveBack(problem);
-      const other = clash(name, routines);
+      const other = caseClash(name, routines);
       if (other) return giveBack(`a sprout named "${other}" already exists — pick another name`);
-      if (draftReplaces(name, routines, at) !== p.replaces || snapshot(name, routines) !== p.prior) return giveBack(`"${name}" changed since this card — ask me again.`);
+      if (draftReplaces(name, routines, at) !== p.replaces || definitionSnapshot(name, routines) !== p.prior) return giveBack(`"${name}" changed since this card — ask me again.`);
       if (hasEnded(p.routine, at)) return giveBack("Its end date has passed — ask me again with a later one.");
-      // Inherited fields are already in: `propose` took them from this same definition (`p.prior`).
+      // Inherited fields are already in: converse() took them from this same definition (`p.prior`).
       const prior = routines.find((r) => r.name === name);
       const draft = p.routine;
       const changed = `"${name}" changed since this card — ask me again.`;

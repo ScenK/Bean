@@ -12,7 +12,7 @@ import { categoriesBlock } from "./memory/extract.js";
 import type { CliName } from "./launcher.js";
 import type { AvailableModel } from "./models.js";
 import { isLiveCli, type LiveCli } from "./live-session.js";
-import { chatRoutineProblem, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
+import { chatRoutineProblem, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
 import type { Destination, SendCard } from "./destinations.js";
 import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
@@ -155,6 +155,9 @@ export interface ProposedSkill { name: string; body: string; updating: boolean; 
 export interface ProposedRoutine { routine: Routine; updating: boolean; problem?: string;
   /** The draft moves an after-another-sprout sprout onto its own schedule or watch (`inheritRoutineFields`). */
   convertsTrigger?: true;
+  /** The saved definition the draft inherited from (`definitionSnapshot`; absent = none, or a non-owner's
+   * draft). The card and the save refuse once the saved one differs. */
+  prior?: string;
 }
 /** What propose_routine needs: who a routine may DM, the names it would replace, and the chat's
  * own channel id (absent in a DM). Offered only when set — chatops sets it for the owner and
@@ -1457,6 +1460,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       const kept = inheritRoutineFields(routineAuthoring.saved?.find((r) => r.name === name), parsed as Routine);
       const notOwner = !routineAuthoring.saved && isCoordinated(kept.routine) ? OWNER_COORDINATION : undefined;
       parsed = kept.routine;
+      const prior = definitionSnapshot(name, routineAuthoring.saved ?? []);
       const problem = notOwner ?? kept.problem ?? chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations, routineAuthoring.ownerIds);
       // An invalid draft goes back to the model to fix first; only the last round's still-invalid
       // draft reaches the card, which shows the reason instead of a Save button.
@@ -1469,6 +1473,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
         proposedRoutine: {
           routine: parsed as Routine, updating: routineAuthoring.existing.some((e) => e.toLowerCase() === name.toLowerCase()), ...(problem ? { problem } : {}),
           ...(kept.convertsTrigger ? { convertsTrigger: true } : {}),
+          ...(prior !== undefined ? { prior } : {}),
         },
       });
     }

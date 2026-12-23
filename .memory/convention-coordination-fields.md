@@ -12,8 +12,9 @@ edit must neither hide the sprout nor make `expire()` repost its notice every ti
   are warnings and block nothing.
 - Error texts name no signal key or value: they reach shared channels. Warnings and
   `sproutStanding` text do, so those are owner-only.
-- The chat draft tool doesn't offer these fields. `inheritRoutineFields` carries them over before
-  validation and before the card. A chatops replacement touching them is saved by the scheduler host
+- The chat draft tool doesn't offer these fields. `inheritRoutineFields` carries them over once,
+  in `converse()`, which also puts the definition it read on the draft (`ProposedRoutine.prior`). The card
+  and the save compare that one, never a fresh load, and refuse a name differing only in case (`caseClash`). A chatops replacement touching them is saved by the scheduler host
   (`parentSproutReplace` → `routines.replace`, snapshot checked in the lane), never by the bot's own write.
 - `standing.ts` and what it imports stay node-free (a test walks the imports).
 

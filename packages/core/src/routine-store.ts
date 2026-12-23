@@ -430,9 +430,9 @@ export const OWNER_COORDINATION = "only the owner can set a sprout's group, sign
 /** What a chat replacement of `prior` really saves: the fields the draft tool doesn't offer, carried
  * over when the draft leaves them out. An after-another-sprout one keeps that trigger: a draft that
  * brings a cron or watch is a `problem` unless it says `"triggered": false`, which comes back as
- * `convertsTrigger` (pass it in again to re-apply; the card shows it). */
+ * `convertsTrigger` (the card shows it). */
 export function inheritRoutineFields(
-  prior: Routine | undefined, draft: Routine, convertsTrigger = false,
+  prior: Routine | undefined, draft: Routine,
 ): { routine: Routine; convertsTrigger?: true; problem?: string } {
   const { triggered: asked, ...rest } = draft as unknown as Record<string, unknown>;
   const from = (prior ?? {}) as Record<string, unknown>;
@@ -443,7 +443,7 @@ export function inheritRoutineFields(
   const timed = rest.cron !== undefined || rest.watch !== undefined;
   if (prior?.triggered === undefined) return { routine: done(asked === false && timed ? undefined : asked) };
   if (!timed) return { routine: done(asked ?? prior.triggered) };
-  if (asked === false || (asked === undefined && convertsTrigger)) return { routine: done(undefined), convertsTrigger: true };
+  if (asked === false) return { routine: done(undefined), convertsTrigger: true };
   if (asked !== undefined) return { routine: done(asked) }; // both triggers: the validator words it
   return {
     routine: done(undefined),
@@ -576,6 +576,18 @@ export function stopsLabel(r: Pick<Routine, "until" | "steps">): string | undefi
 
 /** At most this many archived names ride the propose_routine text (the most recently ended). */
 const LISTED_ARCHIVED = 10;
+
+/** The saved definition of exactly `name` as JSON (undefined = none): what a draft was built on, compared
+ * again at its card and its save. */
+export function definitionSnapshot(name: string, routines: readonly Routine[]): string | undefined {
+  const r = routines.find((x) => x.name === name);
+  return r === undefined ? undefined : JSON.stringify(r);
+}
+
+/** Another sprout whose name differs from `name` only in case: on a case-insensitive disk the two
+ * share a file, so a draft may not take the name. */
+export const caseClash = (name: string, routines: readonly Routine[]): string | undefined =>
+  routines.find((r) => r.name !== name && r.name.toLowerCase() === name.toLowerCase())?.name;
 
 /** The names a propose_routine draft sees (#982): `existing` = every name (a draft reusing any
  * replaces it), `live` + the most recently `archived` = what the tool text lists. Each list is

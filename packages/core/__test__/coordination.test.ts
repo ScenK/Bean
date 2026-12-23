@@ -205,7 +205,6 @@ describe("inheritRoutineFields", () => {
     expect(inheritRoutineFields(triggered, cron).problem).toMatch(/"triggered": false/);
     const converted = inheritRoutineFields(triggered, raw({ triggered: false }));
     expect(converted).toEqual({ routine: cron, convertsTrigger: true });
-    expect(inheritRoutineFields(triggered, converted.routine, true)).toEqual(converted); // re-applied at the card
     expect(chatRoutineProblem(inheritRoutineFields(triggered, raw({ triggered: true })).routine, "desktop", [])).toMatch(/can't also have a schedule/);
   });
 });
