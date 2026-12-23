@@ -214,6 +214,17 @@ describe("Then start another sprout (#1669)", () => {
     expect(root.querySelector(".bean-routines-handoffs")!.textContent).toContain("Starts right after this one.");
   });
 
+  it("fixing a target that was changed elsewhere saves nothing and says so", async () => {
+    routines = [sprout({ then: [{ id: "t", target: "next", action: "start" }] }), sprout({ name: "next" })];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    window.confirm = () => true;
+    routines = [routines[0]!, sprout({ name: "next", description: "edited in chat" })];
+    await press(root, "Switch to After another sprout");
+    expect(saves).toEqual([]);
+    expect(root.textContent).toContain('"next" was changed elsewhere, so nothing was saved');
+  });
+
   it("Choose a sprout… saves the unstarted one, then drafts the handoff in the source's Report", async () => {
     routines = [sprout({ enabled: true }), sprout({ name: "next", cron: undefined, triggered: true, enabled: true })];
     const root = await mountPanel();

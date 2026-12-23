@@ -154,6 +154,18 @@ describe("After another sprout, and guards (#1669)", () => {
     expect(root.textContent).not.toContain("Unsaved changes");
   });
 
+  it("a notify-only watch comes back notify-only after a switch and back", async () => {
+    routines = [sprout({ cron: undefined, watch: { kind: "feed", url: "https://example.invalid/feed.xml" }, steps: [], sinks: { notify: true } })];
+    const root = await mount();
+    edit(root, "when");
+    press(root, "After another sprout");
+    press(root, "Schedule");
+    expect(root.textContent).toContain("Unsaved changes");
+    press(root, "Watch");
+    expect(root.textContent).not.toContain("Unsaved changes");
+    expect(root.querySelectorAll(".bean-routines-step")).toHaveLength(0);
+  });
+
   it("a guard reads back in words, offers declared signals and warns when nothing sets one", async () => {
     routines = [sprout(), {
       ...sprout({ name: "probe", cron: undefined }), watch: { kind: "command", command: "true" }, todoDriven: true,

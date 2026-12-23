@@ -24,7 +24,7 @@ import { cadenceText } from "./cadence.js";
 import { NO_NOTIFY, RecipeTab, type TriggerKind } from "./RecipeTab.js";
 import { HoldBanner, type HoldRefusal } from "./Coordination.js";
 import { addRow, asTriggered, dependentsText, isOrphan, newEdge, NOTHING_STARTS, plainProblem, prefillWrite, rowFixes, sourcesOf, standingLine } from "./coordination-text.js";
-import { describeCoordinationErrors } from "@bean/core/coordination-types";
+import { coordinationOf, describeCoordinationErrors } from "@bean/core/coordination-types";
 import type { SproutsTarget } from "../../../channels.js";
 import { QueueTab } from "./QueueTab.js";
 import { HistoryTab, statusText } from "./HistoryTab.js";
@@ -538,9 +538,12 @@ export function RoutinesPanel() {
     const from: TriggerKind = draft.triggered ? "after" : draft.watch ? "watch" : "schedule";
     if (kind === from) return;
     const { cron, watch, schedulePending, todoDriven, maxParallel } = draft;
-    triggerStash.current[from] = { cron, watch, schedulePending, todoDriven, maxParallel };
+    triggerStash.current[from] = { cron, watch, schedulePending, todoDriven, maxParallel, steps: draft.steps };
     const back = triggerStash.current[kind];
-    const steps: Routine["steps"] = draft.steps.length > 0 || kind === "watch" ? draft.steps : [{ kind: "chat", instruction: "" }];
+    const blank: Routine["steps"] = [{ kind: "chat", instruction: "" }];
+    // Back to a notify-only watch: the blank step added on the way out goes, unless it was filled in.
+    const notifyOnly = kind === "watch" && back?.steps?.length === 0 && JSON.stringify(draft.steps) === JSON.stringify(blank);
+    const steps = notifyOnly ? [] : draft.steps.length > 0 || kind === "watch" ? draft.steps : blank;
     // Set to undefined, not left out: the key order stays, so a round trip reads as unchanged.
     const base: Routine = { ...draft, cron: undefined, watch: undefined, triggered: undefined, schedulePending: undefined, steps };
     if (kind === "watch") {
@@ -789,6 +792,9 @@ export function RoutinesPanel() {
     if (!r) return;
     if (fix === "switch" && !confirm(`Switch "${name}" to After another sprout?\n\nIt turns on and only starts when another sprout hands off to it. Its ${r.watch ? "watch" : "schedule"} is removed.`)) return;
     try {
+      // The save sends the whole definition: never an old copy over a change made elsewhere.
+      const now = (await window.bean.routinesList()).find((x) => x.name === name);
+      if (JSON.stringify(now) !== JSON.stringify(r)) throw new Error(`"${name}" was changed elsewhere, so nothing was saved — check it and try again`);
       await window.bean.routinesSave(fix === "on" ? { ...r, enabled: true } : asTriggered(r));
     } catch (e) {
       setError(ipcErrorMessage(e) ?? "couldn't change it");
@@ -1218,7 +1224,7 @@ export function RoutinesPanel() {
           </div>
           {savedRoutine && !restoring ? (
             <HoldBanner
-              state={selectedState} refusal={refusal?.name === selected ? refusal : undefined} zone={zone} asOf={asOf} canAct={board === "yes" && !away}
+              state={selectedState} guards={coordinationOf(savedRoutine).requires} refusal={refusal?.name === selected ? refusal : undefined} zone={zone} asOf={asOf} canAct={board === "yes" && !away}
               runAnyway={runAnyway} drop={(slotAt) => void dropHeld(slotAt)}
             />
           ) : null}

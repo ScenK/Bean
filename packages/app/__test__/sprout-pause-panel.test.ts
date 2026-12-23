@@ -217,7 +217,7 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
   });
 
   it("a queue offers one task; a plain Run now never sends force", async () => {
-    routines = [sprout("drain", { todoDriven: true }), sprout("asked", { enabled: false })];
+    routines = [sprout("drain", { todoDriven: true }), sprout("asked", { enabled: false, requires: [{ mode: "blockIf", key: "quota", is: "low" }] })];
     states = { drain: view({ standing: standing() }) };
     answers = { routinesRunNow: { started: false, reason: "it's on hold", blocked: { text: "quota = low", canForce: true } } };
     const root = await mount();
@@ -229,7 +229,9 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
     expect(root.querySelector(".bean-routines-hold")).toBeNull();
     await press(root, "Run now");
     expect(hits).toEqual([["routinesRunNow", "asked"]]);
-    expect(root.querySelector(".bean-routines-hold")!.textContent).toContain("On hold · quota = low");
+    expect(root.querySelector(".bean-routines-hold")!.textContent).toContain("quota = low · set by probe 12m ago · until cleared");
+    await press(root, "Open signal");
+    expect(hits.pop()).toEqual(["openComponent", "dashboard", { view: "signals", signal: "quota" }]);
     await press(root, "Run anyway");
     expect(hits[1]).toEqual(["routinesRunNow", "asked", true]);
   });

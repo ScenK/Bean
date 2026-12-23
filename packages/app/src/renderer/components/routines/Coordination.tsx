@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { HandoffEdge, Routine, SignalEntry, SignalGuard, SignalWriteDecl } from "@bean/core";
 import { coordinationCatalogProblems, coordinationOf, SIGNAL_KEY_RE } from "@bean/core/coordination-types";
-import { guardsText } from "@bean/core/standing";
+import { evaluateGuards, guardsText } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
 import type { Support } from "../../shared/capabilities.js";
 import {
@@ -297,18 +297,21 @@ export interface HoldRefusal { name: string; text: string; canForce: boolean }
 
 /** The header's hold: what blocks, who set it and until when, and the ways past it. */
 export function HoldBanner(props: {
-  state: RoutineStateView | undefined; refusal: HoldRefusal | undefined; zone: ScheduleZone; asOf: string | undefined; canAct: boolean;
+  state: RoutineStateView | undefined; guards: readonly SignalGuard[]; refusal: HoldRefusal | undefined; zone: ScheduleZone; asOf: string | undefined; canAct: boolean;
   runAnyway: { label: string; disabled: boolean; run: () => void }; drop: (slotAt: string) => void;
 }) {
-  const { state, refusal, zone, asOf, canAct, runAnyway, drop } = props;
+  const { state, guards, refusal, zone, asOf, canAct, runAnyway, drop } = props;
   const standing = state?.standing;
-  const blocked = standing?.blocked ?? [];
+  const held = standing?.blocked ?? [];
   // Who set each one isn't in the 5 s state poll: read when what blocks changes.
-  const wanted = JSON.stringify(blocked);
+  const wanted = JSON.stringify([held, guards]);
   const [read, setRead] = useState<{ wanted: string; signals: ReadonlyMap<string, SignalEntry> }>();
   const signals = read?.wanted === wanted ? read.signals : undefined;
+  const now = new Date();
+  // A refused run whose standing says nothing: its saved guards against the signals.
+  const blocked = held.length > 0 || !refusal || !signals ? held : evaluateGuards(guards, [...signals.values()], now).blocked;
   useEffect(() => {
-    if (!canAct || blocked.length === 0) return;
+    if (!canAct || (held.length === 0 && !refusal)) return;
     let live = true;
     const load = async (): Promise<void> => {
       const found = new Map<string, SignalEntry>();
@@ -322,9 +325,8 @@ export function HoldBanner(props: {
     };
     void load().catch(() => {}); // the cause still shows; who set it is extra
     return () => { live = false; };
-  }, [wanted, canAct]);
-  if (blocked.length === 0 && !refusal) return null;
-  const now = new Date();
+  }, [wanted, refusal, canAct]);
+  if (held.length === 0 && !refusal) return null;
   return (
     <div class="bean-routines-banner bean-routines-hold" role="status">
       <div class="bean-routines-hold-causes">
@@ -340,7 +342,7 @@ export function HoldBanner(props: {
         <div class="bean-routines-coord-row">
           {refusal?.canForce === false ? null : <button type="button" class="bean-routines-todo-link" disabled={runAnyway.disabled} onClick={runAnyway.run}>{runAnyway.label}</button>}
           {standing?.heldSlotAt ? <button type="button" class="bean-routines-todo-link" onClick={() => drop(standing.heldSlotAt!)}>Drop this run</button> : null}
-          <button type="button" class="bean-routines-todo-link" onClick={() => openSignal(blocked[0]?.guard.key)}>Open signal</button>
+          <button type="button" class="bean-routines-todo-link" onClick={() => openSignal((blocked[0]?.guard ?? guards[0])?.key)}>Open signal</button>
         </div>
       ) : null}
     </div>
