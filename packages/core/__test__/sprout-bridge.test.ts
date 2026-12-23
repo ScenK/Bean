@@ -1,8 +1,13 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerRoutineTrigger, parentSproutExtend, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
+  answerRoutineTrigger, answerTodoRun, parentSproutExtend, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
+import { closeDb } from "../src/db.js";
+import { queueTodoDispatch } from "../src/todo-store.js";
 import type { Routine } from "../src/routine-store.js";
 import type { TriggerResult } from "../src/routine-scheduler.js";
 
@@ -313,5 +318,38 @@ describe("replace (#1664)", () => {
   it("drops a malformed one", () => {
     const base = { type: "routine-trigger", requestId: "q", name: "digest", action: "replace", origin: {} };
     for (const bad of [base, { ...base, draft: 5 }, { ...base, draft: "{}", prior: "" }, { ...base, action: "run", draft: "{}" }]) expect(parseRoutineTrigger(bad)).toBeUndefined();
+  });
+});
+
+describe("blocked sprouts (#1666)", () => {
+  const blocked = { text: "deploy = busy", canForce: true };
+  const ask = (r: Routine, action: "run" | "check", result: TriggerResult) =>
+    answerRoutineTrigger({ type: "routine-trigger", requestId: "q", name: r.name, action, origin: {} }, {
+      load: async () => [r], facts: async () => ({ pending: 0, seeded: true }), trigger: async () => result, held: () => true, file: "", runTodo: vi.fn(),
+    });
+
+  it("answer their own code, never busy and never the signal", async () => {
+    const refused: TriggerResult = { status: "refused", reason: "it's on hold", blocked };
+    expect(await ask(schedule, "run", refused)).toEqual({ status: "refused", reason: "blocked" });
+    expect(await ask(watch, "check", { status: "checked", result: { newItems: 0, blocked } })).toEqual({ status: "refused", reason: "blocked" });
+    // Its new items did queue.
+    expect(await ask(watch, "check", { status: "checked", result: { newItems: 2, blocked } })).toEqual({ status: "checked", newItems: 2 });
+
+    let answer: (raw: unknown) => void = () => {};
+    const port: ParentPort = {
+      connected: () => true, onMessage: (cb) => { answer = cb; }, onDisconnect: () => {},
+      send: () => answer({ type: "routine-trigger-result", requestId: "r", status: "refused", reason: "blocked" }),
+    };
+    expect(await parentSproutTrigger(port, 1_000, () => "r")("digest", "run", {})).toEqual({ status: "refused", reason: "digest is on hold right now" });
+  });
+
+  it("a queued todo's Run now says blocked, not changed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
+    const file = join(dir, "bean.db");
+    const q = queueTodoDispatch(file, { routine: "digest", text: "t" }, { surface: "teams", conversation: "c" });
+    const runTodo = async (): Promise<TriggerResult> => ({ status: "refused", reason: "it's on hold", blocked });
+    expect(await answerTodoRun(q.jobId, { file, held: () => true, runTodo })).toEqual({ status: "refused", reason: "blocked" });
+    closeDb(file);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

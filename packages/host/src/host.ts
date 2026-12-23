@@ -10,7 +10,7 @@ import {
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
   answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
-  deleteRoutine, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
+  deleteRoutine, deleteHeldSlot, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
@@ -146,7 +146,7 @@ export async function createHost(deps: HostDeps) {
     const admission = start();
     void track(admission.then((a) => (a.started ? a.done : undefined))).catch(() => {});
     const a = await admission;
-    return a.started ? { started: true } : { started: false, reason: a.reason };
+    return a.started ? { started: true } : a;
   };
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
@@ -808,7 +808,8 @@ export async function createHost(deps: HostDeps) {
       const a = await answerTodoRun(q.jobId, { file: db, held: schedulerLease.held, runTodo: runTodoNow });
       return a.status === "started" ? { jobId: q.jobId, outcome: "running" as const }
         : a.status === "next" ? { jobId: q.jobId, outcome: "next" as const }
-        : { jobId: q.jobId, outcome: "queued" as const, ahead: 0, reason: a.status === "refused" && a.reason === "standby" ? SPROUTS_STANDBY : "It couldn't start now" };
+        : { jobId: q.jobId, outcome: "queued" as const, ahead: 0, reason: a.status === "refused" && a.reason === "standby" ? SPROUTS_STANDBY
+          : a.status === "refused" && a.reason === "blocked" ? "It's on hold — waiting on a signal" : "It couldn't start now" };
     },
     sproutOutcomes: (thread) => threadDispatches(db, thread).map((d) => {
       if (d.status === undefined) return { jobId: d.id };
@@ -894,8 +895,9 @@ export async function createHost(deps: HostDeps) {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
       },
-      runNow: (name) => admit(() => routineScheduler.startRunNow(name)),
-      retryLast: (name, runId) => admit(() => routineScheduler.startRetryLast(name, runId)),
+      runNow: (name, force) => admit(() => routineScheduler.startRunNow(name, {}, force)),
+      settleHeld: routineScheduler.settleHeld,
+      retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
       stopRuns: (name) => {
         routineBubbles.stopping(name);
@@ -904,6 +906,7 @@ export async function createHost(deps: HostDeps) {
       onRoutineDeleted: async (name) => {
         await deleteTodosForRoutine(db, name);
         clearWatch(db, name);
+        deleteHeldSlot(db, name);
         pruneStepAttempts(db, name, []);
       },
       attempts: (runId) => listStepAttempts(db, runId).map((a) => ({
@@ -916,7 +919,7 @@ export async function createHost(deps: HostDeps) {
       watch: {
         isSeeded: (r) => (r.watch ? isWatchSeeded(db, r.name, watchSourceKey(r.watch)) : true),
         pollFailures: (name) => routineScheduler.pollFailures(name),
-        checkNow: (name) => routineScheduler.checkNow(name),
+        checkNow: (name, force) => routineScheduler.checkNow(name, force),
         previewWatch: routines.pollWatch,
         enableWatch: (name, queueExisting, until, expect) => routineScheduler.enableWatch(name, queueExisting, until, expect),
         sinkRecipients: () => sinkRecipients(dir),

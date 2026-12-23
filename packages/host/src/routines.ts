@@ -1,5 +1,6 @@
 import { describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
 import type {
+  GuardRefusal,
   SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 
@@ -49,7 +50,7 @@ export interface StepAttemptView {
 }
 
 /** A run-now/retry answer: on admission, never the run's end (#1534) — the panels poll `routinesState`. */
-export type Admission = { started: true } | { started: false; reason: string };
+export type Admission = { started: true } | { started: false; reason: string; blocked?: GuardRefusal };
 
 /** Who a chatops sink with no channel reaches (counts only — the app can't look up names). */
 export interface SinkRecipients { discord?: number; teams?: number }
@@ -59,7 +60,7 @@ export interface BriefDraft { brief: RoutineBrief; tools: string[] }
 export interface RoutineWatchDeps {
   isSeeded: (routine: Routine) => boolean;
   pollFailures: (name: string) => number;
-  checkNow: (name: string) => Promise<WatchCheckResult>;
+  checkNow: (name: string, force?: boolean) => Promise<WatchCheckResult>;
   previewWatch: (watch: RoutineWatch) => Promise<WatchItem[]>;
   /** `expect` = commit only while the definition still equals it and this host holds the lease. */
   enableWatch: (name: string, queueExisting: boolean, until?: string | null, expect?: Routine) => Promise<{ count: number; alreadyEnabled?: true }>;
@@ -83,10 +84,11 @@ export interface RoutineHandlerDeps {
   isRunning: (name: string) => boolean;
   runningCount: (name: string) => number;
   queueCounts?: (name: string) => Promise<{ pending: number; running: number }>;
-  /** Admits a run (the scheduler's `startRunNow`); resolves on admission. */
-  runNow: (name: string) => Promise<Admission>;
+  /** Admits a run (the scheduler's `startRunNow`); resolves on admission. `force` = past its
+   * guards, once ("Run anyway"). */
+  runNow: (name: string, force?: boolean) => Promise<Admission>;
   /** Admits `runId` again from its last step (the scheduler's `startRetryLast`, which re-checks eligibility). */
-  retryLast?: (name: string, runId: string) => Promise<Admission>;
+  retryLast?: (name: string, runId: string, force?: boolean) => Promise<Admission>;
   /** Whether `run`'s last step can be retried now (`retryLastEligible` against its saved attempts). */
   canRetryLast?: (routine: Routine, run: RunRecord) => boolean;
   /** Stops the sprout's live runs (the scheduler's `stopRuns`); only called for a running name. */
@@ -100,6 +102,8 @@ export interface RoutineHandlerDeps {
   withSprout?: <T>(name: string, fn: () => Promise<T>) => Promise<T>;
   /** Restarts a restored cron sprout's schedule from now (the scheduler's `rebase`). */
   rebase?: (name: string) => Promise<void>;
+  /** After a save, in the lane: a held cron slot follows the new definition (the scheduler's `settleHeld`). */
+  settleHeld?: (routine: Routine) => Promise<void>;
   /** A dated pause's state change (#1565): the scheduler's `pause`, called in the sprout's lane. */
   pause?: (routine: Routine, req: SchedulerPause) => Promise<SchedulerPauseOutcome>;
   /** This host holds the scheduler lease: a conversational extension (#1236) commits only here. Absent = yes. */
@@ -145,6 +149,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         }
       }
       await deps.saveRoutine(routine);
+      await deps.settleHeld?.(routine);
       return "saved";
     });
     // Outside the lane: enableWatch takes it for its own commit.
@@ -230,8 +235,12 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       }
     },
     remove: async (name: string): Promise<void> => {
-      await deps.deleteRoutine(name);
-      await deps.onRoutineDeleted?.(name);
+      // In the lane, so no admission in flight writes the sprout's rows back.
+      const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
+      await lane(name, async () => {
+        await deps.deleteRoutine(name);
+        await deps.onRoutineDeleted?.(name);
+      });
     },
     state: async (): Promise<Record<string, RoutineStateView>> => {
       const [routines, states] = await Promise.all([deps.loadRoutines(), deps.loadStates()]);
@@ -262,17 +271,17 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       }
       return out;
     },
-    runNow: (name: string): Promise<Admission> => deps.runNow(name),
-    retryLast: async (name: unknown, runId: unknown): Promise<Admission> => {
+    runNow: (name: string, force?: unknown): Promise<Admission> => (force === true ? deps.runNow(name, true) : deps.runNow(name)),
+    retryLast: async (name: unknown, runId: unknown, force?: unknown): Promise<Admission> => {
       if (typeof name !== "string" || typeof runId !== "string" || !runId) return { started: false, reason: "no such run" };
-      return deps.retryLast ? deps.retryLast(name, runId) : { started: false, reason: "retries aren't available here" };
+      return deps.retryLast ? deps.retryLast(name, runId, ...(force === true ? [true] : [])) : { started: false, reason: "retries aren't available here" };
     },
     /** A renderer payload: anything but a running sprout's name is ignored. */
     stop: (name: unknown): void => {
       if (typeof name === "string" && deps.isRunning(name)) deps.stopRuns?.(name);
     },
     attempts: (runId: string): StepAttemptView[] => (typeof runId === "string" && runId ? deps.attempts?.(runId) ?? [] : []),
-    checkNow: (name: string): Promise<WatchCheckResult> => watch().checkNow(name),
+    checkNow: (name: string, force?: unknown): Promise<WatchCheckResult> => (force === true ? watch().checkNow(name, true) : watch().checkNow(name)),
     previewWatch: (w: RoutineWatch): Promise<WatchItem[]> => watch().previewWatch(w),
     enableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => watch().enableWatch(name, queueExisting === true),
     sinkRecipients: (): Promise<SinkRecipients> => watch().sinkRecipients(),

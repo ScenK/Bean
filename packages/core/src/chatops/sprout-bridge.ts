@@ -30,7 +30,7 @@ export type SproutAction = "run" | "check" | "todo";
 type BridgeAction = SproutAction | "extend" | "pause" | "replace";
 
 /** Why the app refused a bridged trigger. A fixed set: the bot words each itself. */
-export const ROUTINE_TRIGGER_REFUSALS = ["missing", "changed", "off", "review", "empty", "busy", "unavailable", "standby", "invalid", "failed", "watch", "triggered", "ended", "unscheduled", "unpaused"] as const;
+export const ROUTINE_TRIGGER_REFUSALS = ["missing", "changed", "off", "review", "empty", "busy", "unavailable", "standby", "invalid", "failed", "watch", "triggered", "ended", "unscheduled", "unpaused", "blocked"] as const;
 export type RoutineTriggerRefusal = (typeof ROUTINE_TRIGGER_REFUSALS)[number];
 
 export type RoutineTrigger = {
@@ -182,6 +182,8 @@ export async function answerRoutineTrigger(req: RoutineTrigger, deps: {
   if (out.plan.action !== req.action) return { status: "refused", reason: "changed" };
   if (req.action === "run" && !deps.held()) return { status: "refused", reason: "standby" };
   const t = await deps.trigger(routine.name, req.action, req.origin);
+  // Fixed text only: the scheduler's own names the signals, which are the owner's.
+  if (t.status === "refused" ? t.blocked : t.status === "checked" && t.result.blocked && t.result.newItems === 0) return { status: "refused", reason: "blocked" };
   if (t.status === "checked") return { status: "checked", newItems: t.result.newItems, ...(t.result.error ? { error: t.result.error.slice(0, MAX_ERROR) } : {}) };
   // Past the checks above, the scheduler only refuses for its own reasons — a full run slot (or
   // a worker taking the last todo in between), so "busy" covers it.
@@ -205,7 +207,8 @@ export async function answerTodoRun(job: string, deps: TodoRunDeps): Promise<Rou
   if (d.status !== undefined) return { status: "started" };
   if (!deps.held()) return { status: "refused", reason: "standby" };
   const t = await deps.runTodo(d.routine, d.todoId);
-  // The scheduler refuses only a sprout that no longer takes tasks (deleted, or edited).
+  if (t.status === "refused" && t.blocked) return { status: "refused", reason: "blocked" };
+  // Otherwise the scheduler refuses only a sprout that no longer takes tasks (deleted, or edited).
   return t.status === "started" || t.status === "next" ? { status: t.status } : { status: "refused", reason: "changed" };
 }
 
@@ -227,6 +230,7 @@ const REFUSAL_TEXT: Record<RoutineTriggerRefusal, (name: string) => string> = {
   ended: (name) => `${name} has ended`,
   unscheduled: (name) => `${name} isn't scheduled yet`,
   unpaused: (name) => `${name} isn't paused`,
+  blocked: (name) => `${name} is on hold right now`,
 };
 
 /** Bot → app (#924): which sprouts have a run going now — background_work's live counts. Carries

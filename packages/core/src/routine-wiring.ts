@@ -4,7 +4,7 @@ import type { ActionTool } from "./converse.js";
 import type { CliName } from "./launcher.js";
 import { dbFile, outboxDir, personaFile, remindersFile, routinesDir, routineStateFile, skillsDir } from "./config.js";
 import type { DelegateSpawnFn } from "./delegate.js";
-import { commitRunOutcome } from "./coordination-store.js";
+import { commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, getHeldSlot, listSignals, upsertHeldSlot } from "./coordination-store.js";
 import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dispatch-store.js";
 import { loadMemories } from "./memory/store.js";
 import { loadPersona } from "./persona-store.js";
@@ -138,6 +138,14 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       if (!commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs: [] }, new Date())) {
         console.warn(`bean: dropped sprout "${routine}"'s signals — this Bean doesn't hold the scheduler lease`);
       }
+    },
+    signals: () => listSignals(db),
+    heldSlots: {
+      get: (r) => getHeldSlot(db, r),
+      upsert: (s) => upsertHeldSlot(db, s),
+      consume: (r, slotAt) => consumeHeldSlot(db, r, slotAt),
+      drop: (r, slotAt) => dropHeldSlot(db, r, slotAt),
+      delete: (r) => deleteHeldSlot(db, r),
     },
     watchSeen: {
       isSeeded: (r, source) => isWatchSeeded(db, r, source),

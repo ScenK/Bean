@@ -211,3 +211,21 @@ test("re-enabling a paused cron sprout after its slot passed starts no run — v
   expect(states.panel?.lastRun).toBe(clock.toISOString());
   expect(states.bot?.lastRun).toBe(clock.toISOString());
 });
+
+test("force reaches the scheduler only as true, and a save settles the held slot (#1666)", async () => {
+  const runNow = vi.fn(async () => ({ started: false as const, reason: "on hold", blocked: { text: "k = v", canForce: true } }));
+  const retryLast = vi.fn(async () => ({ started: true as const }));
+  const settleHeld = vi.fn(async () => {});
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [], saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0, runNow, retryLast, settleHeld,
+  });
+  expect(await h.runNow("r", "yes")).toMatchObject({ started: false, blocked: { text: "k = v" } });
+  await h.runNow("r", true);
+  await h.retryLast("r", "id", true);
+  expect(runNow.mock.calls).toEqual([["r"], ["r", true]]);
+  expect(retryLast).toHaveBeenCalledExactlyOnceWith("r", "id", true);
+  const off = { name: "r", enabled: false, cron: "0 8 * * *", steps: [{ kind: "chat" as const, instruction: "x" }], sinks: {} };
+  await h.save(off);
+  expect(settleHeld).toHaveBeenCalledExactlyOnceWith(off);
+});

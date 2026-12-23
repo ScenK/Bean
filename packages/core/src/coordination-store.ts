@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type SignalEntry, type SignalRejection } from "./coordination-types.js";
+import { SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
 import { openDb } from "./db.js";
 import { SIGNAL_NOTE_MAX, type RunSignals, type SignalMutation } from "./signal-writes.js";
 import { signalValue } from "./standing.js";
@@ -222,4 +222,45 @@ export function applyOwnerSignalMutation(file: string, m: OwnerSignalMutation, n
       ...(cur?.pinned && cur.shadow ? { shadow: cur.shadow } : {}), // editing a pin keeps the report behind it
     });
   });
+}
+
+interface HeldRow { routine: string; cron: string; tz: string; slot_at: string; blocked_since: string | null }
+const fromHeldRow = (r: HeldRow): HeldCronSlot => ({
+  routine: r.routine, cron: r.cron, tz: r.tz, slotAt: r.slot_at, ...(r.blocked_since !== null ? { blockedSince: r.blocked_since } : {}),
+});
+
+/** Holds `s.slotAt`, replacing an older held slot but keeping when the block began. A slot of the same
+ * schedule that was already consumed is never held again. */
+export function upsertHeldSlot(file: string, s: Required<HeldCronSlot>): void {
+  openDb(file).prepare(
+    `INSERT INTO held_cron_slots (routine, cron, tz, slot_at, blocked_since) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (routine) DO UPDATE SET cron = excluded.cron, tz = excluded.tz, slot_at = excluded.slot_at,
+       blocked_since = CASE WHEN cron = excluded.cron AND tz = excluded.tz THEN COALESCE(blocked_since, excluded.blocked_since) ELSE excluded.blocked_since END
+     WHERE cron <> excluded.cron OR tz <> excluded.tz OR slot_at < excluded.slot_at`,
+  ).run(s.routine, s.cron, s.tz, s.slotAt, s.blockedSince);
+}
+
+/** The held slot ran, or no longer counts: nothing waits, and the cursor is at `slotAt` or later. */
+export function consumeHeldSlot(file: string, routine: string, slotAt: string): void {
+  openDb(file).prepare("UPDATE held_cron_slots SET blocked_since = NULL, slot_at = MAX(slot_at, ?) WHERE routine = ?").run(slotAt, routine);
+}
+
+/** The owner drops the waiting slot they saw. False = it's no longer the one waiting; nothing changed. */
+export function dropHeldSlot(file: string, routine: string, expectedSlotAt: string): boolean {
+  return openDb(file).prepare("UPDATE held_cron_slots SET blocked_since = NULL WHERE routine = ? AND slot_at = ? AND blocked_since IS NOT NULL")
+    .run(routine, expectedSlotAt).changes > 0;
+}
+
+export function getHeldSlot(file: string, routine: string): HeldCronSlot | undefined {
+  const r = openDb(file).prepare("SELECT * FROM held_cron_slots WHERE routine = ?").get(routine) as unknown as HeldRow | undefined;
+  return r && fromHeldRow(r);
+}
+
+/** Consumed cursors (no `blockedSince`) included. */
+export function listHeldSlots(file: string): HeldCronSlot[] {
+  return (openDb(file).prepare("SELECT * FROM held_cron_slots ORDER BY routine").all() as unknown as HeldRow[]).map(fromHeldRow);
+}
+
+export function deleteHeldSlot(file: string, routine: string): void {
+  openDb(file).prepare("DELETE FROM held_cron_slots WHERE routine = ?").run(routine);
 }

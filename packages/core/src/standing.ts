@@ -53,6 +53,9 @@ const guardText = ({ guard: g, why }: GuardBlock): string =>
   g.mode === "blockIf" ? `${g.key} = ${g.is}`
     : `needs ${g.key} = ${g.is}${why === "never-set" ? " (never set)" : why === "set" ? "" : ` (${why})`}`;
 
+/** What blocks, in words. Names signals: owner only. */
+export const guardsText = (blocked: readonly GuardBlock[]): string => blocked.map(guardText).join(", ");
+
 const timeText = (at: Date): string => at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 const whenText = (at: Date): string => `${at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}, ${timeText(at)}`;
 
@@ -102,7 +105,7 @@ export function sproutStanding(
   if (blocked.length > 0) {
     const held = heldSlot?.blockedSince !== undefined ? heldSlot : undefined;
     const since = held?.blockedSince ?? blocked.flatMap((b) => b.since ?? []).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-    return out("blocked", `${held ? `${timeText(new Date(held.slotAt))} run waiting` : "Blocked"} · ${blocked.map(guardText).join(", ")}`, {
+    return out("blocked", `${held ? `${timeText(new Date(held.slotAt))} run waiting` : "Blocked"} · ${guardsText(blocked)}`, {
       blocked, ...(since !== undefined ? { since } : {}), ...(clearsAt !== undefined ? { clearsAt } : {}), ...(held ? { heldSlotAt: held.slotAt } : {}),
     });
   }

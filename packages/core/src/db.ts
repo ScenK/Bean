@@ -567,6 +567,16 @@ CREATE TABLE IF NOT EXISTS signal_rejections (
   dismissed   INTEGER NOT NULL DEFAULT 0,
   UNIQUE (routine, step_id, op, key, value)
 );
+
+-- The cron slot a sprout's guards hold back, at most one per sprout. blocked_since NULL = that slot was
+-- run, dropped or skipped: the row stays as the schedule's cursor, so a crash can't bring it back.
+CREATE TABLE IF NOT EXISTS held_cron_slots (
+  routine       TEXT PRIMARY KEY,
+  cron          TEXT NOT NULL,
+  tz            TEXT NOT NULL,
+  slot_at       TEXT NOT NULL,
+  blocked_since TEXT
+);
 `;
 
 const cache = new Map<string, DatabaseSync>();
