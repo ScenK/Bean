@@ -187,12 +187,12 @@ contextBridge.exposeInMainWorld("bean", {
   boardList: (query: BoardQuery): Promise<BoardPage> => ipcRenderer.invoke(IPC.boardList, query),
   boardSet: (change: OwnerSignalMutation): Promise<BoardSetResult> => ipcRenderer.invoke(IPC.boardSet, change),
   routinesDropHeld: (name: string, slotAt: string): Promise<boolean> => ipcRenderer.invoke(IPC.routinesDropHeld, name, slotAt),
-  // `force` rides only when true: an older core refuses the extra argument.
-  routinesRunNow: (name: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name, ...(force ? [true] : [])),
-  routinesRetryLast: (name: string, runId: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRetryLast, name, runId, ...(force ? [true] : [])),
+  // `force` rides only when exactly true: an older core refuses the extra argument.
+  routinesRunNow: (name: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name, ...(force === true ? [true] : [])),
+  routinesRetryLast: (name: string, runId: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRetryLast, name, runId, ...(force === true ? [true] : [])),
   routinesPause: (name: string, opts: SproutPauseRequest): Promise<SproutPauseResult> => ipcRenderer.invoke(IPC.routinesPause, name, opts),
   routineStop: (name: string): Promise<void> => ipcRenderer.invoke(IPC.routineStop, name),
-  routinesCheckNow: (name: string, force?: boolean): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name, ...(force ? [true] : [])),
+  routinesCheckNow: (name: string, force?: boolean): Promise<WatchCheckResult> => ipcRenderer.invoke(IPC.routinesCheckNow, name, ...(force === true ? [true] : [])),
   routinesPreviewWatch: (watch: RoutineWatch): Promise<WatchItem[]> => ipcRenderer.invoke(IPC.routinesPreviewWatch, watch),
   routinesEnableWatch: (name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }> => ipcRenderer.invoke(IPC.routinesEnableWatch, name, queueExisting),
   routinesSinkRecipients: (): Promise<SinkRecipients> => ipcRenderer.invoke(IPC.routinesSinkRecipients),

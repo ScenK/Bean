@@ -5,7 +5,7 @@
 import type { ActionTool } from "./converse.js";
 import type { Dispatch } from "./dispatch-store.js";
 import { loadRoutineStates, type Routine } from "./routine-store.js";
-import { awarenessBlock, fleetAwareness, holdWord, readStandings, type AwarenessView } from "./sprout-awareness.js";
+import { awarenessBlock, fleetAwareness, holdWord, readStandings, signalText, type AwarenessView } from "./sprout-awareness.js";
 import { getTodo, listOpenTodos, type TodoItem } from "./todo-store.js";
 
 export interface BackgroundWorkDeps {
@@ -68,6 +68,8 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
   const routines = await deps.routines?.();
   const snap = routines && await readStandings(routines, { stateFile: deps.stateFile, dbFile: deps.file }, new Date());
   const view = deps.view ?? (owner ? "owner" : "member");
+  // A digest or a job's result can quote what a step printed.
+  const shared = view !== "owner" && routines ? signalText(routines, deps.file) : undefined;
   /** Why a non-owner's queued task isn't moving, in one word. */
   const hold = (sprout: string, pending: boolean): { hold?: string } => {
     const word = pending && !owner && view !== "owner" ? holdWord(snap?.standings.get(sprout), view) : undefined;
@@ -87,7 +89,7 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
       return {
         job: d.id, sprout: d.routine, ...(todo ? { task: clip(todo.text, MAX_TEXT) } : {}), state,
         ...(position !== undefined ? { position } : {}), ...hold(d.routine, state === "queued"),
-        ...(d.brief ? { result: clip(d.brief, MAX_RESULT) } : {}),
+        ...(d.brief && !shared?.inText(d.brief) ? { result: clip(d.brief, MAX_RESULT) } : {}),
         at: d.createdAt, ...(d.finishedAt ? { finishedAt: d.finishedAt } : {}),
       };
     });
@@ -109,9 +111,15 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
   }
   const live = await deps.running?.().catch(() => undefined);
   const states = snap?.states ?? await loadRoutineStates(deps.stateFile);
+  const hidden = (sprout: string, digest: string): boolean => {
+    if (view === "owner") return false;
+    const r = routines?.find((x) => x.name === sprout);
+    // Sprouts that couldn't be loaded can't be checked.
+    return !shared || shared.inText(digest) || (r !== undefined && shared.inSprout(r));
+  };
   const lastResults = Object.entries(states).flatMap(([sprout, s]) => {
     const last = s.history[0];
-    return last ? [{ sprout, status: last.status, finishedAt: last.finishedAt, ...(last.digest ? { summary: clip(last.digest, MAX_TEXT) } : {}) }] : [];
+    return last ? [{ sprout, status: last.status, finishedAt: last.finishedAt, ...(last.digest && !hidden(sprout, last.digest) ? { summary: clip(last.digest, MAX_TEXT) } : {}) }] : [];
   });
   return {
     running: live ? live.filter((r) => r.runs > 0).map((r) => ({ sprout: r.name, runs: r.runs })) : "unknown",

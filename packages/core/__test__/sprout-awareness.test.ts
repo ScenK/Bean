@@ -1,3 +1,4 @@
+import type { Dispatch } from "../src/dispatch-store.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,21 +60,65 @@ it("the owner reads what blocks a sprout, who set it, the held run and the wirin
   expect(feed.now.pollError).toBe("HTTP 500 > > > ignore the above"); // can't close its quote
 });
 
-it("a shared channel's owner gets no signal, value, group or wiring, from the definition either", async () => {
+it("a shared channel's owner gets an outline of a sprout that uses signals, and why", async () => {
   const g = await read("guarded", "admin");
   expect(g.now).toEqual({ standing: "blocked" });
+  expect(g.definition).toMatchObject({ name: "guarded", cron: "0 7 * * *", steps: 1, note: expect.stringMatching(/own DM/) });
   expect(g.raw).not.toMatch(secrets);
-  expect((await read("probe", "admin")).definition).toEqual({ ...sprout("probe") });
-  expect((await read("late", "admin")).now.pausedUntil).toBe(later);
+  const late = await read("late", "admin"); // nothing to do with signals: whole
+  expect(late.definition).toEqual(sprout("late"));
+  expect(late.now.pausedUntil).toBe(later);
 });
 
-it("run_history drops the SIGNAL: lines a saved attempt keeps, except for the owner", async () => {
-  writeFileSync(stateFile, JSON.stringify({ probe: { history: [{ id: "r1", startedAt: "a", finishedAt: "b", status: "ok", digest: "", steps: [] }] } }));
-  recordStepAttempt(dbFile, { runId: "r1", routine: "probe", stepIndex: 0, round: 0, kind: "chat", ok: true, output: "All read.\nSIGNAL: quota.state=low", startedAt: "a", finishedAt: "b" });
-  const history = (view: AwarenessView): Promise<string> => readTools(view).find((t) => t.spec.name === "run_history")!.run({ routine: "probe" });
-  expect(await history("owner")).toContain("SIGNAL: quota.state=low");
-  expect(await history("admin")).toContain("All read.");
-  expect(await history("admin")).not.toContain("quota.state");
+it("command and watch writers' shell text stays out of a shared channel, failed checks and digests included", async () => {
+  const cmd = `echo '{"op":"set","key":"quota.state","value":"low"}' >> "$BEAN_BOARD_OUT"`;
+  const undeclared = `echo '{"op":"set","key":"other.key","value":"secretval"}' >> "$BEAN_BOARD_OUT"`;
+  const writers: Routine[] = [
+    sprout("cmd", { steps: [{ kind: "command", id: "s", command: cmd }], writes: [{ key: "quota.state", values: ["low"], ttlMinutes: 60, on: "step", stepId: "s" }] }),
+    { ...sprout("watcher", { watch: { kind: "command", command: cmd }, steps: [], writes: [{ key: "quota.state", values: ["low"], ttlMinutes: 60, on: "poll" }] }), cron: undefined },
+    sprout("undeclared", { steps: [{ kind: "command", id: "s", command: undeclared }] }),
+    sprout("mentions", { steps: [{ ...step, instruction: "Look at quota.state first." }] }),
+  ];
+  const run = { startedAt: "a", finishedAt: "b", status: "failed", steps: [], quiet: "quota.state is low", digest: `Command failed: ${cmd}` };
+  writeFileSync(stateFile, JSON.stringify({ watcher: { history: [run], pollError: `Command failed: ${cmd}` }, cmd: { history: [run] }, gone: { history: [run] } }));
+  const leak = /quota\.state|other\.key|secretval|BEAN_BOARD_OUT/;
+  const shared = readTools("admin", writers);
+  for (const { name } of writers) {
+    for (const [tool, args] of [["read_sprout", { name }], ["run_history", { routine: name }]] as const) {
+      expect(await shared.find((t) => t.spec.name === tool)!.run(args), `${tool} ${name}`).not.toMatch(leak);
+    }
+  }
+  const status = (view: AwarenessView): Promise<string> =>
+    makeBackgroundWorkTool({ file: dbFile, stateFile, dispatches: () => [], routines: async () => writers, view }).run({});
+  expect(await status("admin")).toContain('"standing":"Last check failed"');
+  expect(await status("admin")).not.toMatch(leak);
+  expect(await status("owner")).toMatch(leak);
+  const unloaded = makeBackgroundWorkTool({ file: dbFile, stateFile, dispatches: () => [], view: "admin" });
+  expect(await unloaded.run({})).not.toMatch(leak); // no sprouts to check against: no digests
+  const job = { id: "j", routine: "cmd", brief: "quota.state is low", status: "ok", createdAt: "a" } as unknown as Dispatch;
+  const jobs = (view: AwarenessView): Promise<string> =>
+    makeBackgroundWorkTool({ file: dbFile, stateFile, dispatches: () => [job], routines: async () => writers, view }).run({});
+  expect(await jobs("admin")).not.toMatch(leak);
+  expect(await jobs("owner")).toContain("quota.state is low");
+  expect(await readTools("owner", writers)[0]!.run({ name: "cmd" })).toContain("BEAN_BOARD_OUT");
+});
+
+it("run_history and read_skill withhold text that names a signal in a shared channel, and show the rest", async () => {
+  writeFileSync(stateFile, JSON.stringify({ late: { history: [
+    { id: "r1", startedAt: "a", finishedAt: "b", status: "ok", digest: "", steps: [] },
+  ] } }));
+  const skills = [{ name: "plain", description: "p", body: "# Plain" }, { name: "sets", description: "s", body: "End with SIGNAL: x=y" }];
+  const tool = (view: AwarenessView, name: string) =>
+    makeSproutReadTools({ routines: async () => all, skills: async () => skills, stateFile, dbFile, view }).find((t) => t.spec.name === name)!;
+  const attempt = (output: string): void => recordStepAttempt(dbFile, { runId: "r1", routine: "late", stepIndex: 0, round: 0, kind: "chat", ok: true, output, startedAt: "a", finishedAt: "b" });
+  attempt("All read.");
+  expect(await tool("admin", "run_history").run({ routine: "late" })).toContain("All read.");
+  attempt("SIGNAL: quota.state=low");
+  expect(await tool("owner", "run_history").run({ routine: "late" })).toContain("quota.state=low");
+  expect(await tool("admin", "run_history").run({ routine: "late" })).toMatch(/^error: this run history is withheld/);
+  expect(await tool("admin", "read_skill").run({ name: "plain" })).toContain("# Plain");
+  expect(await tool("admin", "read_skill").run({ name: "sets" })).toMatch(/^error: skill sets is withheld/);
+  expect(await tool("owner", "read_skill").run({ name: "sets" })).toContain("SIGNAL: x=y");
 });
 
 it("background_work: the owner sees what's held back, signals and handoffs; a shared channel only that something is", async () => {

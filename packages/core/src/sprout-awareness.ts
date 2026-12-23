@@ -5,7 +5,7 @@ import { atLeast, type Role } from "./chatops/roles.js";
 import { getHeldSlot, handoffProblems, listSignals } from "./coordination-store.js";
 import { coordinationCatalogProblems, coordinationOf, type HandoffEdge, type SignalEntry, type SproutStanding, type StandingKind } from "./coordination-types.js";
 import { quoteFence } from "./prompt.js";
-import { loadRoutineStates, type Routine, type RoutineState } from "./routine-store.js";
+import { isCoordinated, loadRoutineStates, type Routine, type RoutineState } from "./routine-store.js";
 import { deriveConnections, signalValue, sproutStanding } from "./standing.js";
 import { listOpenTodos } from "./todo-store.js";
 import { watchSourceKey } from "./watch.js";
@@ -26,6 +26,19 @@ const clip = (s: string, n = MAX_TEXT): string => (s.length > n ? `${s.slice(0, 
 /** At most `n` of `list` under `key`, and how many were left out. */
 const capped = <K extends string, T>(key: K, list: T[], n: number): Partial<Record<K | `${K}LeftOut`, unknown>> =>
   (list.length === 0 ? {} : { [key]: list.slice(0, n), ...(list.length > n ? { [`${key}LeftOut`]: list.length - n } : {}) }) as Partial<Record<K | `${K}LeftOut`, unknown>>;
+
+/** What a view without signal access may not read as written: a sprout that shares signals or hands off
+ * (its step text says how), and any text naming a known signal or the way to write one. Plain substring
+ * match — a short key withholds too much rather than too little. */
+export function signalText(routines: readonly Routine[], dbFile: string): { inSprout: (r: Routine) => boolean; inText: (text: string) => boolean } {
+  const keys = new Set([...listSignals(dbFile).map((s) => s.key), ...deriveConnections(routines).signals.map((s) => s.key)]);
+  const inText = (text: string): boolean => /BEAN_BOARD_OUT|SIGNAL:/.test(text) || [...keys].some((k) => text.includes(k));
+  return { inSprout: (r) => isCoordinated(r) || inText(JSON.stringify(r)), inText };
+}
+
+/** Stands in for withheld text: a rewrite from here would drop what the model couldn't see. */
+export const WITHHELD = "withheld in a shared channel because it involves Bean's signals — the owner can read or change it in " +
+  "their own DM or on the desktop. Don't propose a rewrite of it from here.";
 
 export interface StandingSnapshot {
   routines: Routine[];
@@ -57,11 +70,10 @@ export function holdWord(s: SproutStanding | undefined, view: Exclude<AwarenessV
 export function standingFor(r: Routine, snap: StandingSnapshot, view: AwarenessView): Record<string, unknown> {
   const s = snap.standings.get(r.name)!;
   const state = snap.states[r.name];
-  const runtime = {
-    ...(state?.pausedUntil && Date.parse(state.pausedUntil) > snap.now.getTime() ? { pausedUntil: state.pausedUntil } : {}),
-    ...(r.watch && state?.pollError ? { pollError: clip(state.pollError) } : {}),
-  };
-  if (view !== "owner") return { standing: holdWord(s, view) ?? clip(s.text), ...runtime };
+  const paused = state?.pausedUntil && Date.parse(state.pausedUntil) > snap.now.getTime() ? { pausedUntil: state.pausedUntil } : {};
+  // A failed check's error quotes the watch's own command and output.
+  if (view !== "owner") return { standing: holdWord(s, view) ?? (s.kind === "pollError" ? "Last check failed" : clip(s.text)), ...paused };
+  const runtime = { ...paused, ...(r.watch && state?.pollError ? { pollError: clip(state.pollError) } : {}) };
   return {
     standing: clip(s.text), ...runtime,
     ...(s.since !== undefined ? { since: s.since } : {}), ...(s.clearsAt !== undefined ? { clearsAt: s.clearsAt } : {}),
