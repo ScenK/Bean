@@ -76,6 +76,10 @@
 - Discuss prefills the composer in place (never `runPushedPrompt`, which opens a task chat from Home).
 - "Crossed off from your reply" = `done` with `reconciledAt === updatedAt` (the pulse's write); shown
   once per `id:version`, remembered in localStorage.
+- Snooze / Wake (#1655): channel and remote op `snoozeSeed(id, "tomorrow" | "next-week" | "wake", version)`; the core
+  works out the day (start of tomorrow, or of the first Monday after today), silent like Edit. The renderer's own
+  `isSnoozed` (`seeds.ts`; the core one is node-only) keeps snoozed seeds out of `activeSeeds`, so the chip and "Watching N seeds"
+  count awake ones; the popover lists them under **Snoozed**, dated on the core's clock. Controls hide on a core without the op.
 
 ## Seeds are the one follow-up list (#1172)
 

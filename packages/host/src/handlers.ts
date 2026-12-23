@@ -1,5 +1,5 @@
 import {
-  getMindItem, listMindItems, resolveMindItem, rewordMindItem, undoMindItem, type DismissReason, type MindItem,
+  getMindItem, listMindItems, resolveMindItem, rewordMindItem, snoozeMindItem, undoMindItem, type DismissReason, type MindItem,
   listOwnerReminders, cancelOwnerReminder, shiftReminder, type ReminderShiftResult, type ReminderView,
   foldDefaultSkills, listSkillProposals, approveSkillProposal, rejectSkillProposal, undoSkillProposal, skillHash, resolveTodoRoutine, isArchived, withSkillUsage,
   type SkillProposal, type ProposalOutcome, type Project, type LegacyProject, type Skill, type Persona, type Routine, type TodoItem,
@@ -162,7 +162,7 @@ export function buildTodoHandlers(deps: TodoHandlerDeps) {
   };
 }
 
-/** Seeds (#1157): the owner's list, Done / Let it go, Undo, and Edit (#1372). The renderer is untrusted, so every
+/** Seeds (#1157): the owner's list, Done / Let it go, Undo, Edit (#1372), and Snooze / Wake (#1655). The renderer is untrusted, so every
  * argument is checked. A write carries the version the owner saw: a seed that changed since (the
  * pulse reworded or closed it) throws, so the owner never acts on text they didn't read. */
 export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
@@ -188,6 +188,16 @@ export function buildSeedHandlers(deps: { dbFile: string; now?: () => Date }) {
       if (typeof text !== "string" || !text.trim()) throw new Error("malformed seed request");
       if (seen(id, version)?.status !== "active") return undefined;
       return rewordMindItem(deps.dbFile, id as string, text, version as number, now());
+    },
+    /** Snooze until the start of a core-local day, or wake (#1655). Undefined = it wasn't active. */
+    snooze: (id: unknown, action: unknown, version: unknown): MindItem | undefined => {
+      if (action !== "tomorrow" && action !== "next-week" && action !== "wake") throw new Error("malformed seed request");
+      if (seen(id, version)?.status !== "active") return undefined;
+      const at = now();
+      // next-week = the first Monday after today (a Monday means the one after).
+      const days = action === "tomorrow" ? 1 : (8 - at.getDay()) % 7 || 7;
+      const until = action === "wake" ? null : new Date(at.getFullYear(), at.getMonth(), at.getDate() + days);
+      return snoozeMindItem(deps.dbFile, id as string, until, version as number, at);
     },
     /** Back to active; undefined = it wasn't closed. */
     undo: (id: unknown, version: unknown): MindItem | undefined => {

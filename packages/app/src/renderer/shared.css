@@ -1070,6 +1070,9 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-seed--fading { animation: bean-seed-fade 2s ease-in forwards; }
 @keyframes bean-seed-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .bean-seed--fading { animation: none; } }
+.bean-seeds-snoozed { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--bean-border); color: var(--bean-text-dim); }
+.bean-seeds-snoozed-title { padding: 0 4px; font-size: 11.5px; font-weight: 600; }
+.bean-seeds-snoozed .bean-seed-link:disabled, .bean-seed-reasons .bean-seed-link:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
 .bean-seeds-empty { padding: 4px; color: var(--bean-text-dim); line-height: 1.4; }
 .bean-seeds-error { padding: 4px; color: var(--bean-error); font-size: 11.5px; }
 .bean-seeds-toast {

@@ -222,6 +222,8 @@ declare global {
       undoSeed(id: string, version: number): Promise<MindItem | undefined>;
       /** New wording (#1372); throws when the seed changed since `version`; undefined = it wasn't active. */
       editSeed(id: string, text: string, version: number): Promise<MindItem | undefined>;
+      /** Snooze until a day the core works out, or wake (#1655); throws when the seed changed since `version`; undefined = it wasn't active. */
+      snoozeSeed(id: string, action: "tomorrow" | "next-week" | "wake", version: number): Promise<MindItem | undefined>;
       /** Home's Reminders chip (#1364): the owner's pending untargeted reminders, soonest first. */
       listReminders(): Promise<ReminderView[]>;
       /** One click, no confirm; a series stops as a whole. False = it was no longer pending (or not the owner's). */
