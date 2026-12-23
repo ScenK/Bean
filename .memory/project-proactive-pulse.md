@@ -63,9 +63,9 @@
   mirroring `PULSE_POST_COOLDOWN_MINUTES`, and sends `proactivity` only once edited.
 - The Sprouts editor's "Let {name} watch what this finds" writes `Routine.feedBrain` (the one Home
   control since `sinks.home` was retired); it leads DIGEST SINKS' **For you** group (then Note,
-  Notify), above **Post to others** (channels, named destinations, Discord member DMs) (#1223). A desktop chat replacement keeps the saved `feedBrain: true`
-  (like `projects`); a chatops replacement still drops it unless drafted in the owner's 1:1 —
-  non-owner drafts must never carry it.
+  Notify), above **Post to others** (channels, named destinations, Discord member DMs) (#1223). A chat replacement that leaves `feedBrain` out
+  keeps the saved value (like `projects`, `inheritRoutineFields` #1664), on the desktop and in the owner's
+  1:1; `false` clears it. Non-owner drafts must never carry it.
 
 ## Home Seeds UI (#1159)
 

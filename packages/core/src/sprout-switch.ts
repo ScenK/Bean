@@ -1,4 +1,5 @@
 import type { ActionTool } from "./converse.js";
+import { describeCoordinationErrors } from "./coordination-types.js";
 import { draftNames, hasEnded, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
 
 /** A live (non-archived) sprout by the name the owner gave: exact, else a unique case-insensitive
@@ -11,7 +12,7 @@ export function findLiveSprout(routines: Routine[], name: string, now: Date): Ro
 
 export interface SproutSwitchResult {
   /** `changed` = saved; anything else changed nothing. */
-  outcome: "changed" | "unchanged" | "missing" | "ended" | "unscheduled";
+  outcome: "changed" | "unchanged" | "missing" | "ended" | "unscheduled" | "broken";
   /** The canonical name (`missing`: as asked). */
   name: string;
   text: string;
@@ -33,6 +34,8 @@ export async function setSproutEnabled(
     return { outcome: "ended", name: n, text: `"${n}" ended ${untilLabel(target.until)} — it needs a later end date before it can run again.` };
   }
   if (enabled && target.schedulePending) return { outcome: "unscheduled", name: n, text: `"${n}": ${SCHEDULE_PENDING_TEXT}.` };
+  const broken = enabled ? describeCoordinationErrors(target)[0] : undefined;
+  if (broken) return { outcome: "broken", name: n, text: `"${n}" can't be turned on until it's fixed: ${broken}.` };
   if (target.enabled === enabled) return { outcome: "unchanged", name: n, text: `"${n}" is already ${enabled ? "on" : "paused"}.` };
   const next = enabled ? { ...ownerApproved(target), enabled } : { ...target, enabled };
   await save(next);
@@ -85,7 +88,7 @@ export function parsePauseRequest(v: unknown): SproutPauseRequest | undefined {
 }
 
 /** Why the scheduler host refused a pause (#1565) — a fixed set the bots word themselves. */
-export const SPROUT_PAUSE_REFUSALS = ["missing", "invalid", "standby", "failed", "unavailable", "watch", "off", "ended", "unscheduled", "unpaused"] as const;
+export const SPROUT_PAUSE_REFUSALS = ["missing", "invalid", "standby", "failed", "unavailable", "watch", "triggered", "off", "ended", "unscheduled", "unpaused"] as const;
 export type SproutPauseRefusal = (typeof SPROUT_PAUSE_REFUSALS)[number];
 /** `until` = the ISO time runs pick up from; `skipped` = the skipped slot's ISO time. */
 export type SproutPauseResult =
@@ -112,6 +115,7 @@ const PAUSE_REFUSAL_TEXT: Record<SproutPauseRefusal, (name: string) => string> =
   failed: (name) => `I couldn't change "${name}"'s schedule just now — try again.`,
   unavailable: () => "Bean's sprout scheduler isn't reachable from here — change this sprout's schedule from Home.",
   watch: (name) => `"${name}" runs when new items arrive, not on a schedule — it can only be turned off.`,
+  triggered: (name) => `"${name}" runs after another sprout, not on a schedule — it can only be turned off.`,
   off: (name) => `"${name}" is off — it has no scheduled runs to pause.`,
   ended: (name) => `"${name}" has ended — it has no scheduled runs to pause.`,
   unscheduled: (name) => `"${name}": ${SCHEDULE_PENDING_TEXT}.`,

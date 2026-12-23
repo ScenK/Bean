@@ -2,8 +2,11 @@
 import { randomUUID } from "node:crypto";
 import { link, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isValidCron, nextRun } from "./cron.js";
 import { describeWatchWindowError, type WatchWindow } from "./watch-window.js";
+import { describeCoordinationErrors, type HandoffEdge, type SignalGuard, type SignalWriteDecl } from "./coordination-types.js";
+import { isArchived, untilLabel, untilTime } from "./routine-until.js";
 import { CLI_NAMES, type CliName } from "./launcher.js";
 import { cliOffersEffort, cliOffersModel, type CliModels } from "./cli-models.js";
 import type { Destination } from "./destinations.js";
@@ -85,8 +88,7 @@ export type RoutineWatch =
   | { kind: "feed"; url: string; everyMinutes?: number; window?: WatchWindow }
   | { kind: "command"; command: string; everyMinutes?: number; window?: WatchWindow };
 
-export const DEFAULT_WATCH_MINUTES = 15;
-export const watchEveryMinutes = (w: RoutineWatch): number => w.everyMinutes ?? DEFAULT_WATCH_MINUTES;
+export { DEFAULT_WATCH_MINUTES, watchEveryMinutes } from "./watch-window.js";
 
 /** A saved routine definition (~/.bean/routines/<name>.json). Runtime state (last run,
  * history) lives separately in .state.json so definitions stay clean and shareable. */
@@ -94,11 +96,22 @@ export interface Routine {
   name: string;
   description?: string;
   enabled: boolean;
-  /** 5-field cron, local time. Exactly one of `cron` / `watch` is set. */
+  /** 5-field cron, local time. Exactly one of `cron` / `watch` / `triggered` is set. */
   cron?: string;
   /** Poll a feed or command; each new item fires the routine. Steps `[]` = notify-only;
    * otherwise the routine must be todoDriven (each new item is queued as a todo). */
   watch?: RoutineWatch;
+  /** Starts only when another sprout hands off to it (`then`). Needs steps; `enabled: false` = paused. */
+  triggered?: true;
+  /** User-named group (trimmed, NFC). This and the fields below load as written, even malformed:
+   * read them through `coordinationOf`, never directly. */
+  group?: string;
+  /** Signals this sprout may set. */
+  writes?: SignalWriteDecl[];
+  /** Guards every automatic run must pass. */
+  requires?: SignalGuard[];
+  /** Sprouts to hand off to when a run ends. */
+  then?: HandoffEdge[];
   /** true = the steps are a pipeline run once per queued todo; the scheduled run is
    * skipped entirely while the routine's queue has no pending items. */
   todoDriven?: boolean;
@@ -137,87 +150,7 @@ export interface Routine {
   sinks: RoutineSinks;
 }
 
-const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-/** `until` as epoch ms (a bare date = the end of that core-local day), or undefined when absent
- * or not a valid date. */
-export function untilTime(until: string | undefined): number | undefined {
-  if (until === undefined) return undefined;
-  const d = DATE_ONLY_RE.exec(until);
-  if (d) {
-    const [y, m, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
-    const start = new Date(y, m - 1, day);
-    // Rejects 2026-02-30 (rolls over into March).
-    if (start.getFullYear() !== y || start.getMonth() !== m - 1 || start.getDate() !== day) return undefined;
-    return new Date(y, m - 1, day + 1).getTime();
-  }
-  // A date-time: its calendar date must exist (Date.parse rolls 2026-02-30 into March).
-  const dt = /^(\d{4})-(\d{2})-(\d{2})T/.exec(until);
-  if (!dt) return undefined;
-  const [y, m, day] = [Number(dt[1]), Number(dt[2]), Number(dt[3])];
-  const probe = new Date(Date.UTC(y, m - 1, day));
-  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== day) return undefined;
-  const t = Date.parse(until);
-  return Number.isFinite(t) ? t : undefined;
-}
-
-/** `until` as the owner would say it — "Dec 20, 2026" (a bare date is that day, not its end). */
-export function untilLabel(until: string | undefined): string {
-  const d = until === undefined ? null : DATE_ONLY_RE.exec(until);
-  const t = d ? new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3])).getTime() : untilTime(until);
-  return t === undefined ? String(until) : new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
-
-/** How long an ended (paused, past `until`) sprout stays among live ones before it's archived.
- * The done message's "I'll file this away in a week" says this length. */
-export const ARCHIVE_GRACE_DAYS = 7;
-const GRACE_MS = ARCHIVE_GRACE_DAYS * 24 * 60 * 60_000;
-
-/** Ended and past the grace: off every run/check/todo path and out of every catalog. Derived, not
- * stored — a later `until` (restore) makes it live again. */
-export function isArchived(r: Pick<Routine, "enabled" | "until">, now: Date): boolean {
-  const end = untilTime(r.until);
-  return !r.enabled && end !== undefined && end + GRACE_MS < now.getTime();
-}
-
-/** Past its `until` (on = expired, off = ended): nothing new is admitted, claimed or handed off. */
-export function hasEnded(r: Pick<Routine, "until">, now: Date): boolean {
-  const end = untilTime(r.until);
-  return end !== undefined && end <= now.getTime();
-}
-
-/** Still on but past its `until`: the scheduler's expiry ends it. */
-export function isExpired(r: Pick<Routine, "enabled" | "until">, now: Date): boolean {
-  const end = untilTime(r.until);
-  return r.enabled && end !== undefined && end < now.getTime();
-}
-
-/** Why an ended sprout ended: found = a done run whose finish time is the current `until` (the done
- * ending stamps exactly that), so a sibling run recorded later, or a restore that later expired,
- * doesn't change the answer; else its `until` passed. Undefined = it hasn't ended (on, or paused
- * before its `until`). */
-export function endReason(r: Pick<Routine, "enabled" | "until">, state: RoutineState | undefined, now: Date): "found" | "expired" | undefined {
-  const end = untilTime(r.until);
-  if (r.enabled || end === undefined || end > now.getTime()) return undefined;
-  return state?.history.some((h) => h.done && h.finishedAt === r.until) ? "found" : "expired";
-}
-
-const dayLabel = (t: number): string => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-
-/** An ended sprout as the Sprouts panel lists it (#983), in core time so a remote shell sorts and
- * words it the same: archived → "Found Nov 28" / "Nothing by Dec 20"; still in the grace →
- * "Paused — found Nov 28 · archives Dec 5". Undefined = it hasn't ended. */
-export function endedView(r: Pick<Routine, "enabled" | "until">, state: RoutineState | undefined, now: Date): { archived: boolean; text: string } | undefined {
-  const reason = endReason(r, state, now);
-  const end = untilTime(r.until);
-  if (!reason || end === undefined) return undefined;
-  // A bare date is that day, not its end (untilTime's midnight after).
-  const d = DATE_ONLY_RE.exec(r.until!);
-  const on = dayLabel(d ? new Date(Number(d[1]), Number(d[2]) - 1, Number(d[3])).getTime() : end);
-  const how = reason === "found" ? `found ${on}` : `nothing by ${on}`;
-  if (isArchived(r, now)) return { archived: true, text: how[0]!.toUpperCase() + how.slice(1) };
-  return { archived: false, text: `Paused — ${how} · archives ${dayLabel(end + GRACE_MS)}` };
-}
+export { ARCHIVE_GRACE_DAYS, endedView, endReason, hasEnded, isArchived, isExpired, untilLabel, untilTime } from "./routine-until.js";
 
 export type RunStatus = "ok" | "failed" | "needs-attention";
 
@@ -347,7 +280,9 @@ export const SCHEDULE_PENDING_TEXT = "this sprout has no schedule yet — set on
 
 /** Validates a routine and describes the first problem found, or null if valid. Used both to
  * decide validity (isValidRoutine) and to give the save-time error a specific, actionable
- * reason instead of a bare "invalid routine". */
+ * reason instead of a bare "invalid routine". Coordination fields (`triggered`, `group`, `writes`,
+ * `requires`, `then`) are never judged here, so a broken hand edit still loads and lifecycle saves
+ * still land: `describeCoordinationErrors` is their check, on user-facing saves (`coordinationSaveProblem`). */
 export function describeRoutineError(v: unknown, cliModels?: CliModels[]): string | null {
   if (typeof v !== "object" || v === null) return "sprout must be an object";
   const r = v as Record<string, unknown>;
@@ -359,7 +294,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (r.watch !== undefined) {
     const watchError = describeWatchError(r.watch);
     if (watchError) return watchError;
-  } else {
+  } else if (r.cron !== undefined || r.triggered === undefined) {
     if (!str(r.cron)) return "cron schedule is required";
     if (!isValidCron(r.cron)) return `cron schedule ${JSON.stringify(r.cron)} is not a valid 5-field cron expression`;
   }
@@ -371,7 +306,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
   if (r.schedulePending !== undefined) {
     if (r.schedulePending !== true) return "schedulePending must be true when set";
     if (r.watch !== undefined) return "a watch sprout has no schedule to pick";
-    if (r.enabled) return SCHEDULE_PENDING_TEXT;
+    if (r.enabled && r.triggered === undefined) return SCHEDULE_PENDING_TEXT;
   }
   if (r.projects !== undefined && (!Array.isArray(r.projects) || r.projects.some((p) => !str(p) || !p))) {
     return "projects must be a list of folder paths";
@@ -385,7 +320,7 @@ export function describeRoutineError(v: unknown, cliModels?: CliModels[]): strin
     return "until must be a date (YYYY-MM-DD) or an ISO date-time";
   }
   if (!Array.isArray(r.steps)) return "steps must be a list";
-  if (r.steps.length === 0 && r.watch === undefined) return "add at least one step";
+  if (r.steps.length === 0 && r.watch === undefined && r.triggered === undefined) return "add at least one step";
   if (r.watch !== undefined && r.steps.length > 0 && r.todoDriven !== true) {
     return "a watch sprout with steps must be todo-driven — each new item is queued as a todo";
   }
@@ -472,6 +407,50 @@ export function resolveSinkUsers(v: unknown, recipients: readonly { id: string; 
 /** Where Bean's own words about a sprout go instead of a direct owner DM (#1221). */
 const USE_FEED_BRAIN = `remove it and turn on "Let Bean watch" (feedBrain) — Bean's check-ins bring what the sprout finds to Home and your DMs`;
 
+/** Why a user-facing save of `r` is refused for its coordination fields, or undefined. Switching a
+ * broken sprout off (the only change from `prior`) always lands. Lifecycle writes skip this. */
+export function coordinationSaveProblem(r: Routine, prior: Routine | undefined): string | undefined {
+  const error = describeCoordinationErrors(r)[0];
+  if (!error || !prior || r.enabled) return error;
+  const rest = (x: Routine): unknown => {
+    const { enabled: _enabled, needsOwnerApproval: _approval, ...others } = normalizeRoutine(x);
+    return JSON.parse(JSON.stringify(others)); // drops the undefined keys a structured clone keeps
+  };
+  return isDeepStrictEqual(rest(r), rest(prior)) ? undefined : error;
+}
+
+const COORDINATION_FIELDS = ["triggered", "group", "writes", "requires", "then"] as const;
+
+/** Whether `r` (possibly a raw draft) carries any coordination field. */
+export const isCoordinated = (r: object): boolean =>
+  COORDINATION_FIELDS.some((f) => (r as Record<string, unknown>)[f] !== undefined);
+
+export const OWNER_COORDINATION = "only the owner can set a sprout's group, signals, guards or handoffs";
+
+/** What a chat replacement of `prior` really saves: the fields the draft tool doesn't offer, carried
+ * over when the draft leaves them out. An after-another-sprout one keeps that trigger: a draft that
+ * brings a cron or watch is a `problem` unless it says `"triggered": false`, which comes back as
+ * `convertsTrigger` (pass it in again to re-apply; the card shows it). */
+export function inheritRoutineFields(
+  prior: Routine | undefined, draft: Routine, convertsTrigger = false,
+): { routine: Routine; convertsTrigger?: true; problem?: string } {
+  const { triggered: asked, ...rest } = draft as unknown as Record<string, unknown>;
+  const from = (prior ?? {}) as Record<string, unknown>;
+  const kept = ["projects", "feedBrain", "group", "writes", "requires", "then"]
+    .filter((f) => rest[f] === undefined && from[f] !== undefined).map((f) => [f, from[f]]);
+  const base = { ...rest, ...Object.fromEntries(kept) } as Record<string, unknown>;
+  const done = (triggered: unknown): Routine => ({ ...base, ...(triggered !== undefined ? { triggered } : {}) }) as unknown as Routine;
+  const timed = rest.cron !== undefined || rest.watch !== undefined;
+  if (prior?.triggered === undefined) return { routine: done(asked === false && timed ? undefined : asked) };
+  if (!timed) return { routine: done(asked ?? prior.triggered) };
+  if (asked === false || (asked === undefined && convertsTrigger)) return { routine: done(undefined), convertsTrigger: true };
+  if (asked !== undefined) return { routine: done(asked) }; // both triggers: the validator words it
+  return {
+    routine: done(undefined),
+    problem: `"${prior.name}" starts after another sprout — leave out cron and watch to keep that, or add "triggered": false to switch it to this schedule`,
+  };
+}
+
 /** Who a sprout's chat sinks may reach: `ownerIds` (each surface's configured owner) never get a
  * direct DM; `recipients` = the Discord members a `user` sink may DM (absent = not checked here —
  * the Discord bot re-checks at delivery); `destinations` = the named/seen chat conversations. */
@@ -531,7 +510,7 @@ export function chatRoutineProblem(
   v: unknown, transport: RoutineChatopsSink["transport"] | "desktop", recipients: { id: string }[],
   cliModels?: CliModels[], channelId?: string, destinations: readonly Destination[] = [], ownerIds: readonly string[] = [],
 ): string | null {
-  const error = describeRoutineError(v, cliModels);
+  const error = describeRoutineError(v, cliModels) ?? describeCoordinationErrors(v as Routine)[0];
   if (error) return error;
   const r = v as Routine;
   // Lowercase-only so a draft can't hit `.state.json` or case-collide with another routine
@@ -682,6 +661,7 @@ export function todoRunHint(r: Routine, now: Date): string {
     });
     return `It runs next at ${at}.`;
   }
+  if (r.triggered) return "It runs when another sprout starts it.";
   return r.watch ? "It runs within a minute or so." : "";
 }
 
@@ -691,34 +671,47 @@ export function ownerApproved(r: Routine): Routine {
   return rest;
 }
 
-/** `projects: []` is stored as absent. Nothing else is rewritten: a legacy owner-DM or Home sink
+/** `projects: []` is stored as absent and `group` trimmed + NFC. Nothing else is rewritten: a legacy owner-DM or Home sink
  * stays as written (sinkPolicyProblems flags it; delivery skips it) until the owner repairs it. */
 function normalizeRoutine(r: Routine): Routine {
-  if (r.projects?.length !== 0) return r;
-  const { projects: _, ...rest } = r;
-  return rest;
+  const { projects, ...rest } = r;
+  const out = projects?.length === 0 ? rest : r;
+  return typeof r.group === "string" ? { ...out, group: r.group.trim().normalize("NFC") } : out;
 }
 
 /** `strict`: a routines dir that exists but can't be read throws instead of reading as "no
  * sprouts" (for callers that must tell unknown from empty). A missing dir is `[]` either way. */
 export async function loadRoutines(dir: string, strict = false): Promise<Routine[]> {
+  return (await readRoutineFiles(dir, strict)).routines;
+}
+
+/** The files `loadRoutines` skips, and why — so a broken hand edit can be shown instead of vanishing. */
+export async function unreadableRoutineFiles(dir: string): Promise<{ file: string; error: string }[]> {
+  return (await readRoutineFiles(dir, false)).unreadable;
+}
+
+async function readRoutineFiles(dir: string, strict: boolean): Promise<{ routines: Routine[]; unreadable: { file: string; error: string }[] }> {
+  const unreadable: { file: string; error: string }[] = [];
   let entries: string[];
   try {
     entries = await readdir(dir);
   } catch (err) {
     if (strict && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    return [];
+    return { routines: [], unreadable };
   }
   const routines: Routine[] = [];
   for (const file of entries.filter((f) => f.endsWith(".json") && !f.startsWith(".")).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))) {
     try {
       const parsed: unknown = JSON.parse(await readFile(join(dir, file), "utf8"));
-      if (isValidRoutine(parsed)) routines.push(normalizeRoutine(parsed));
-    } catch {
-      // unreadable/invalid file — skip, same policy as skills/projects loaders
+      const error = describeRoutineError(parsed);
+      if (error === null) routines.push(normalizeRoutine(parsed as Routine));
+      else unreadable.push({ file, error });
+    } catch (err) {
+      // skipped, same policy as skills/projects loaders; one deleted since the listing isn't broken
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") unreadable.push({ file, error: err instanceof Error ? err.message : String(err) });
     }
   }
-  return routines;
+  return { routines, unreadable };
 }
 
 /** `cliModels` (clis.json) additionally checks each pinned `cli` offers its `model` — pass it
@@ -742,7 +735,7 @@ export async function saveRoutine(dir: string, routine: Routine, cliModels?: Cli
  * existing file, so a draft can never replace a routine — even one created mid-save. Throws
  * an `EEXIST` error on a clash. */
 export async function createRoutine(dir: string, routine: Routine, cliModels?: CliModels[]): Promise<void> {
-  const error = describeRoutineError(routine as unknown, cliModels);
+  const error = describeRoutineError(routine as unknown, cliModels) ?? coordinationSaveProblem(routine, undefined);
   if (error) throw new Error(error);
   await mkdir(dir, { recursive: true });
   const file = join(dir, `${routine.name}.json`);

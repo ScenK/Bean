@@ -17,7 +17,7 @@ import { searchMemoriesTool } from "../memory/search.js";
 import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  chatRoutineProblem, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
+  chatRoutineProblem, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -26,7 +26,7 @@ import { muteEventTool, mutedLine, type ScheduleEvent } from "../pulse-schedule.
 import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
-import type { SproutExtendClient, SproutPauseClient, SproutTriggerClient } from "./sprout-bridge.js";
+import type { SproutExtendClient, SproutPauseClient, SproutReplaceClient, SproutTriggerClient } from "./sprout-bridge.js";
 import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
 import { CARD_LEAD, cardRecord, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
@@ -402,6 +402,10 @@ export interface TeamsBotDeps {
     extend?: SproutExtendClient;
     /** A dated pause / skip / resume from the owner's 1:1 (#1565), committed like `extend` (`parentSproutPause`). Absent = refused, "pause it from Home". */
     pause?: SproutPauseClient;
+    /** Saves a draft with coordination fields (or replacing a sprout that has them) through the
+     * scheduler host's lane, only while the saved definition is still the card's (`parentSproutReplace`);
+     * resolves with why not. Absent = such a draft isn't saved from here. */
+    replace?: SproutReplaceClient;
     /** `.state.json`, for the `sprouts` list's `paused until <day>` (#1565). Absent = never shown. */
     loadStates?: () => Promise<Record<string, RoutineState>>;
     /** Run or check a sprout now (#636) — where this process owns the scheduler (headless
@@ -1271,11 +1275,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   async function routineAuthoringFor(role: Role, at: { direct?: boolean; scopeId?: string }): Promise<RoutineAuthoring | undefined> {
     if (!deps.routines || !can(role, "routineDrafts")) return undefined;
     const isOwner = role === "owner";
-    const draftable = isOwner ? draftNames(await deps.routines.load(), new Date()) : undefined;
+    const saved = isOwner ? await deps.routines.load() : undefined;
+    const draftable = saved ? draftNames(saved, new Date()) : undefined;
     return {
       transport: deps.routines.transport,
       // Admins draft new routines only, so they never see (or target) the catalog.
       existing: draftable?.existing ?? [],
+      ...(saved ? { saved } : {}),
       ...(draftable ? { listed: { live: draftable.live, archived: draftable.archived } } : {}),
       // Household members are the owner's to DM, never an admin's (#1222).
       recipients: isOwner ? await deps.routines.recipients() : [],
@@ -1335,7 +1341,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       if (!(await permitted("routineDrafts", "set up sprouts"))) return true;
       if (!deps.routines || !deps.cards.routineProposalCard) return true;
       let proposal = result.proposedRoutine;
-      // An invalid draft can be any shape; its card offers no Save.
+      const target = isOwner ? (await deps.routines.load()).find((x) => x.name === String(proposal.routine.name)) : undefined;
+      // An invalid draft can be any shape; its card offers no Save. Fields the draft left out are
+      // carried over before the card, so it shows exactly what Save writes.
+      if (!proposal.problem) proposal = { ...proposal, ...inheritRoutineFields(target, proposal.routine, proposal.convertsTrigger) };
+      if (!isOwner && !proposal.problem && isCoordinated(proposal.routine)) proposal = { ...proposal, problem: OWNER_COORDINATION };
       if (!proposal.problem) proposal = { ...proposal, routine: draftHome(proposal.routine, isOwner && at.direct === true) };
       if (!isOwner && !proposal.problem) {
         // An admin's draft starts off, and a name clash is shown up front ("Can't save").
@@ -1343,7 +1353,6 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const taken = (await deps.routines.load()).some((x) => x.name.toLowerCase() === name.toLowerCase());
         proposal = { ...proposal, routine: { ...proposal.routine, enabled: false }, ...(taken ? { problem: nameTaken(name) } : {}) };
       }
-      const target = isOwner ? (await deps.routines.load()).find((x) => x.name === String(proposal.routine.name)) : undefined;
       if (!proposal.problem && at.direct !== true && target?.feedBrain) proposal = { ...proposal, problem: feedBrainChannelEdit(target.name) };
       const context = {
         ...(proposal.routine.feedBrain && (await deps.routines.proactivity?.()) === "off" ? { checkInsOff: true } : {}),
@@ -2212,7 +2221,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     };
     // Re-validated at save: the household or clis.json may have changed while the card sat.
     // An admin's draft may DM nobody (#1222); the owner's own draft keeps the household.
-    const problem = pending.proposal.problem ?? chatRoutineProblem(routine, r.transport, pending.byOwner ? recipients : [], deps.cliModels, pending.channelId, r.destinations?.(), deps.roles.ownerId ? [deps.roles.ownerId] : []);
+    const problem = pending.proposal.problem ?? (!pending.byOwner && isCoordinated(routine) ? OWNER_COORDINATION : null) ?? chatRoutineProblem(routine, r.transport, pending.byOwner ? recipients : [], deps.cliModels, pending.channelId, r.destinations?.(), deps.roles.ownerId ? [deps.roles.ownerId] : []);
     if (problem) {
       await fail(problem);
       return;
@@ -2239,10 +2248,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
     try {
       if (createOnly) await r.create(routine);
-      else {
-        // Replacing a sprout keeps its display-only "Listed under".
-        await r.save(saved?.projects && routine.projects === undefined ? { ...routine, projects: saved.projects } : routine);
-      }
+      else if (isCoordinated(routine) || (saved && isCoordinated(saved))) {
+        const refused = r.replace ? await r.replace(routine, pending.prior) : "change this one on the desktop";
+        if (refused) {
+          await fail(refused);
+          return;
+        }
+      } else await r.save(routine);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") await fail(nameTaken(name));
       else {

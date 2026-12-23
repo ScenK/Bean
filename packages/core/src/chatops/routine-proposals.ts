@@ -3,7 +3,8 @@ import { basename } from "node:path";
 import type { ProposedRoutine } from "../converse.js";
 import { parseCron } from "../cron.js";
 import { DEFAULT_PERSONA } from "../persona.js";
-import { isArchived, memberTodoEligible, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
+import { coordinationOf, describeCoordinationErrors } from "../coordination-types.js";
+import { isArchived, isCoordinated, memberTodoEligible, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
 import { clock, weekdaysLabel } from "../schedule-words.js";
 import { pauseLabel } from "../sprout-switch.js";
 import { homeDestination } from "../sprout-trigger.js";
@@ -89,6 +90,7 @@ export function describeSchedule(r: Routine, tz: string = localTimeZone()): stri
     const what = r.watch.kind === "feed" ? `${r.watch.url} has new items` : "its watch command finds new items";
     return `When ${what} (checked every ${watchEveryMinutes(r.watch)} min)`;
   }
+  if (r.triggered && r.cron === undefined) return "After another sprout";
   const cron = r.cron ?? "";
   try {
     const spec = parseCron(cron);
@@ -124,6 +126,21 @@ export interface SinkCardContext {
   checkInsOff?: boolean;
   /** This core has no desktop notification transport (headless): a notify sink does nothing. */
   noNotify?: boolean;
+}
+
+/** A draft that moves an after-another-sprout sprout onto its own schedule or watch. */
+const CONVERTS_TRIGGER = "No longer starts after another sprout";
+
+/** What a draft keeps from the sprout it replaces, for the owner's own desktop card. */
+function coordinationLines(r: Routine): string[] {
+  const { writes, requires, then } = coordinationOf(r);
+  const names = (xs: string[]): string => [...new Set(xs)].join(", ");
+  return [
+    ...(r.group ? [`In group ${r.group}`] : []),
+    ...requires.map((g) => `${g.mode === "blockIf" ? "Holds while" : "Only runs when"} ${g.key} = ${g.is}`),
+    ...(writes.length > 0 ? [`Can set ${names(writes.map((w) => w.key))}`] : []),
+    ...(then.length > 0 ? [`Then starts ${names(then.map((e) => e.target))}`] : []),
+  ];
 }
 
 /** The Stops line of a draft with no `until` (#1222). */
@@ -177,7 +194,11 @@ export function routineCardInput(
   // An invalid draft can be any shape: show only its name and the reason.
   if (problem) return { ...base, schedule: "", steps: [], sinks: [], problem };
   const shared = (r.sinks.chatops?.length ?? 0) > 0;
-  const warnings = scheduleWarnings(r);
+  // Signal names stay off this card: it may sit in a shared channel.
+  const warnings = [
+    ...scheduleWarnings(r), ...(p.proposal.convertsTrigger ? [CONVERTS_TRIGGER] : []),
+    ...(isCoordinated({ ...r, triggered: undefined }) ? ["Keeps its group, signals, guards and handoffs — see them in its Sprouts file."] : []),
+  ];
   const stops = stopsLabel(r);
   return {
     ...base,
@@ -238,6 +259,8 @@ export function routineDraftCard(
       describeSchedule(r),
       ...r.steps.map(describeStep),
       ...(r.webSearch ? ["Searches the public web"] : []),
+      ...(proposal.convertsTrigger ? [CONVERTS_TRIGGER] : []),
+      ...coordinationLines(r),
     ],
     tellYou: describeSinks(r, [], undefined, home, ctx),
     stops: stops ?? RUNS_UNTIL_OFF,
@@ -294,7 +317,7 @@ function problemText(p: SproutProblem): string {
 
 /** The owner's `sprouts` reply, sectioned like the desktop Sprouts list (#885): Needs fixing, the
  * registered projects A–Z, Scratch; empty sections dropped. Each sprout is listed once — under
- * Needs fixing if a step folder needs fixing, else its first project in registry order (`· also`
+ * Needs fixing if a step folder or its coordination fields need fixing, else its first project in registry order (`· also`
  * names the rest), else Scratch. `skillNames` must be the full catalog (hidden skills included);
  * `disabledSkills` its `enabled: false` names (flagged, never Needs fixing).
  * `runnable` = this bot can run a sprout on request (headless): the list says so. `pausedUntil` = in-force
@@ -315,13 +338,15 @@ export function routineListText(
   for (const r of routines) {
     const problems = sproutProblems(r, projects, skillNames, disabledSkills);
     const homes = sproutProjects(r, projects);
-    const needsFixing = problems.some(isFolderProblem);
+    const broken = describeCoordinationErrors(r);
+    const needsFixing = problems.some(isFolderProblem) || broken.length > 0;
     const also = (needsFixing ? homes : homes.slice(1)).map((p) => inert(p.name));
     const paused = r.enabled && r.cron ? pausedUntil[r.name] : undefined;
-    const status = paused ? `paused until ${pauseLabel(paused)}` : r.enabled ? "on" : r.watch ? "off" : "on demand";
+    const status = paused ? `paused until ${pauseLabel(paused)}` : r.enabled ? "on" : r.watch || r.triggered ? "off" : "on demand";
     let line = `• **${r.name}** — ${status} — ${describeSchedule(r, tz).replace(` (${tz})`, "")}`;
     if (also.length > 0) line += ` · also ${also.join(", ")}`;
-    if (problems.length > 0) line += ` · ⚠ ${problems.map(problemText).join("; ")}`;
+    const flags = [...problems.map(problemText), ...broken.map(inert)];
+    if (flags.length > 0) line += ` · ⚠ ${flags.join("; ")}`;
     sections[needsFixing ? 0 : at(homes[0])]!.lines.push(line);
   }
   return sections.filter((s) => s.lines.length > 0).map((s) => `**${inert(s.label)}**\n${s.lines.join("\n")}`).join("\n")

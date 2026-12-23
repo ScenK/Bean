@@ -1,4 +1,4 @@
-import { endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
+import { describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
 import type {
   SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
@@ -33,7 +33,7 @@ export interface RoutineStateView {
   /** The id of the newest run when its last step alone can be retried (#1499, `retryLastEligible`). */
   retryLast?: string;
   /** Sinks that won't deliver (#1221: a retired owner-DM or Home sink, a DM or unknown destination,
-   * notify with no desktop) — the sprout is listed under Needs fixing. Absent = none. */
+   * notify with no desktop), after any coordination errors that stop its automatic runs — listed under Needs fixing. Absent = none. */
   sinkProblems?: string[];
 }
 
@@ -111,46 +111,53 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
     if (!deps.watch) throw new Error("watch sprouts aren't available");
     return deps.watch;
   };
+  const save = async (saved: Routine, card?: { prior: string | undefined }): Promise<"saved" | "changed"> => {
+    // Every caller is the owner (Sprouts panel, Home, desktop drafts): their save approves a
+    // chatops admin's draft (#1254).
+    const routine = ownerApproved(saved);
+    const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
+    // Turning an ended sprout (off, past its `until`) back on (#980): its end must be later (or
+    // cleared), or it would only expire again on the next tick. An ended watch restores through
+    // enableWatch, which re-seeds from now (items published while it was off aren't judged) and
+    // commits the new end with `enabled` only once that check succeeded — until then it stays ended.
+    const outcome = await lane(routine.name, async (): Promise<"saved" | "changed" | "restore-watch"> => {
+      const now = new Date();
+      const prior = (await deps.loadRoutines()).find((r) => r.name === routine.name);
+      if (card && (prior === undefined ? undefined : JSON.stringify(prior)) !== card.prior) return "changed";
+      const priorEnded = prior !== undefined && !prior.enabled && hasEnded(prior, now);
+      // A later end only comes back with the switch (#983): saved while still off, the next Enable
+      // would skip the restore below and a watch would keep its old seen-set.
+      if (priorEnded && !routine.enabled && !hasEnded(routine, now)) {
+        throw new Error(`"${routine.name}" ended — Restore it to give it a later end date`);
+      }
+      if (routine.enabled) {
+        if (prior && priorEnded) {
+          if (hasEnded(routine, now)) throw new Error(`"${routine.name}" ended — give it a later end date to turn it back on`);
+          if (routine.watch && deps.watch) {
+            const { until: _, ...rest } = routine;
+            await deps.saveRoutine({ ...rest, ...(prior.until !== undefined ? { until: prior.until } : {}), enabled: false });
+            return "restore-watch";
+          }
+          // A cron sprout: its schedule restarts from now — no catch-up of a slot passed while ended.
+          await deps.saveRoutine(routine);
+          await deps.rebase?.(routine.name);
+          return "saved";
+        }
+      }
+      await deps.saveRoutine(routine);
+      return "saved";
+    });
+    // Outside the lane: enableWatch takes it for its own commit.
+    if (outcome !== "restore-watch") return outcome;
+    await watch().enableWatch(routine.name, false, routine.until ?? null);
+    return "saved";
+  };
   return {
     list: (): Promise<Routine[]> => deps.loadRoutines(),
-    save: async (saved: Routine): Promise<void> => {
-      // Every caller is the owner (Sprouts panel, Home, desktop drafts): their save approves a
-      // chatops admin's draft (#1254).
-      const routine = ownerApproved(saved);
-      const lane = deps.withSprout ?? ((_: string, fn: () => Promise<boolean>) => fn());
-      // Turning an ended sprout (off, past its `until`) back on (#980): its end must be later (or
-      // cleared), or it would only expire again on the next tick. An ended watch restores through
-      // enableWatch, which re-seeds from now (items published while it was off aren't judged) and
-      // commits the new end with `enabled` only once that check succeeded — until then it stays ended.
-      const restoreWatch = await lane(routine.name, async () => {
-        const now = new Date();
-        const prior = (await deps.loadRoutines()).find((r) => r.name === routine.name);
-        const priorEnded = prior !== undefined && !prior.enabled && hasEnded(prior, now);
-        // A later end only comes back with the switch (#983): saved while still off, the next Enable
-        // would skip the restore below and a watch would keep its old seen-set.
-        if (priorEnded && !routine.enabled && !hasEnded(routine, now)) {
-          throw new Error(`"${routine.name}" ended — Restore it to give it a later end date`);
-        }
-        if (routine.enabled) {
-          if (prior && priorEnded) {
-            if (hasEnded(routine, now)) throw new Error(`"${routine.name}" ended — give it a later end date to turn it back on`);
-            if (routine.watch && deps.watch) {
-              const { until: _, ...rest } = routine;
-              await deps.saveRoutine({ ...rest, ...(prior.until !== undefined ? { until: prior.until } : {}), enabled: false });
-              return true;
-            }
-            // A cron sprout: its schedule restarts from now — no catch-up of a slot passed while ended.
-            await deps.saveRoutine(routine);
-            await deps.rebase?.(routine.name);
-            return false;
-          }
-        }
-        await deps.saveRoutine(routine);
-        return false;
-      });
-      // Outside the lane: enableWatch takes it for its own commit.
-      if (restoreWatch) await watch().enableWatch(routine.name, false, routine.until ?? null);
-    },
+    save: async (saved: Routine): Promise<void> => { await save(saved); },
+    /** A confirmed chat draft (#1664): saved like `save`, but only while the sprout's saved definition
+     * is still `prior` (its JSON; absent = no such sprout), checked in the lane. */
+    replace: (routine: Routine, prior: string | undefined): Promise<"saved" | "changed"> => save(routine, { prior }),
     /** A conversational new end date (#1236) — Home and, over the sprout bridge, the owner's DMs.
      * Active and unexpired: only `until` changes. A paused or expired watch (still on past its end
      * too) re-seeds through enableWatch, its commit revalidated against the definition decided here.
@@ -208,6 +215,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
           if (!cur) return { status: "refused", reason: "missing" };
           if (deps.held && !deps.held()) return standby;
           if (cur.watch) return { status: "refused", reason: "watch" };
+          if (cur.triggered && !cur.cron) return { status: "refused", reason: "triggered" };
           if (hasEnded(cur, now)) return { status: "refused", reason: "ended" };
           if (cur.schedulePending) return { status: "refused", reason: "unscheduled" };
           if (!cur.enabled || !cur.cron) return { status: "refused", reason: "off" };
@@ -232,7 +240,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       for (const r of routines) {
         const s = states[r.name];
         const ended = endedView(r, s, now);
-        const sinkProblems = (await deps.sinkProblems?.(r)) ?? [];
+        const sinkProblems = [...describeCoordinationErrors(r), ...((await deps.sinkProblems?.(r)) ?? [])];
         const newest = s?.history?.[0];
         // Only a failed newest run is worth the attempts read.
         const retryLast = newest?.id && newest.status === "failed" && deps.canRetryLast?.(r, newest) ? newest.id : undefined;

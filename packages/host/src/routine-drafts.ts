@@ -1,5 +1,5 @@
 import {
-  chatRoutineProblem, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
+  chatRoutineProblem, draftNames, draftReplaces, hasEnded, homeDestination, inheritRoutineFields, routineDraftCard,
   type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
@@ -18,8 +18,9 @@ export const canSaveDrafts = (
 
 export interface RoutineDraftDeps {
   loadRoutines: () => Promise<Routine[]>;
-  /** The Sprouts panel's save (`buildRoutineHandlers().save`): the lane, restore and rebase. */
-  save: (routine: Routine) => Promise<void>;
+  /** The Sprouts panel's save (`buildRoutineHandlers().save`: the lane, restore and rebase). `prior` =
+   * the saved definition's JSON the card was built on: "changed", nothing saved, once it differs. */
+  save: (routine: Routine, prior: string | undefined) => Promise<"saved" | "changed">;
   /** Seeds a saved watch from now and turns it on with `until` (null = none) committed alongside
    * (the scheduler's `enableWatch`). */
   enableWatch: (name: string, until: string | null) => Promise<unknown>;
@@ -64,7 +65,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
     authoring: (routines: Routine[]): RoutineAuthoring => {
       const names = draftNames(routines, now());
       return {
-        transport: "desktop", existing: names.existing, listed: { live: names.live, archived: names.archived },
+        transport: "desktop", existing: names.existing, saved: routines, listed: { live: names.live, archived: names.archived },
         recipients: [], cliModels: deps.cliModels(), destinations: deps.destinations(),
         ...(deps.notify ? { notify: true } : {}),
       };
@@ -78,12 +79,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const replaces = draftReplaces(name, routines, now());
       // Apply inherited fields before building the card so the card always matches what Save writes.
       const prior = routines.find((r) => r.name === name);
-      const inherited: Routine = {
-        ...checked.routine,
-        ...(prior?.projects && checked.routine.projects === undefined ? { projects: prior.projects } : {}),
-        ...(prior?.feedBrain && checked.routine.feedBrain === undefined ? { feedBrain: true as const } : {}),
-      };
-      const shown = checked.problem ? checked : { ...checked, routine: inherited };
+      const shown = checked.problem ? checked : { ...checked, ...inheritRoutineFields(prior, checked.routine, checked.convertsTrigger) };
       const id = deps.newId();
       pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), owner, ...(shown.problem ? { problem: shown.problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
@@ -116,11 +112,10 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       if (other) return giveBack(`a sprout named "${other}" already exists — pick another name`);
       if (draftReplaces(name, routines, at) !== p.replaces || snapshot(name, routines) !== p.prior) return giveBack(`"${name}" changed since this card — ask me again.`);
       if (hasEnded(p.routine, at)) return giveBack("Its end date has passed — ask me again with a later one.");
-      // A replacement keeps its display-only "Listed under" (as chatops does), and the owner's
-      // Seeds opt-in (#1158) — the model never writes it, so a rewrite would silently drop it.
+      // Inherited fields are already in: `propose` took them from this same definition (`p.prior`).
       const prior = routines.find((r) => r.name === name);
-      const listed = prior?.projects && p.routine.projects === undefined ? { ...p.routine, projects: prior.projects } : p.routine;
-      const draft = prior?.feedBrain && listed.feedBrain === undefined ? { ...listed, feedBrain: true } : listed;
+      const draft = p.routine;
+      const changed = `"${name}" changed since this card — ask me again.`;
       try {
         if (draft.watch) {
           // Saved off, then seeded from now: items already in the feed aren't news. Replacing an
@@ -128,14 +123,14 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
           // save refuses a later end on an ended sprout that stays off).
           const { until: _until, ...rest } = draft;
           const keep = prior && !prior.enabled && hasEnded(prior, at) ? prior.until : draft.until;
-          await deps.save({ ...rest, ...(keep !== undefined ? { until: keep } : {}), enabled: false });
+          if (await deps.save({ ...rest, ...(keep !== undefined ? { until: keep } : {}), enabled: false }, p.prior) === "changed") return giveBack(changed);
           try {
             await deps.enableWatch(name, draft.until ?? null);
           } catch (err) {
             return { ok: false, error: `Saved "${name}" switched off — couldn't check its feed: ${err instanceof Error ? err.message : String(err)}` };
           }
         } else {
-          await deps.save({ ...draft, enabled: true });
+          if (await deps.save({ ...draft, enabled: true }, p.prior) === "changed") return giveBack(changed);
         }
       } catch (err) {
         return giveBack(err instanceof Error ? err.message : String(err)); // nothing was saved: the card can try again

@@ -12,9 +12,10 @@ const now = new Date(2026, 10, 20, 12);
 function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: () => "off" | "medium" } = {}) {
   let n = 0;
   const store = [...saved];
-  const save = vi.fn(async (r: Routine) => {
+  const save = vi.fn(async (r: Routine, _prior: string | undefined): Promise<"saved" | "changed"> => {
     const i = store.findIndex((x) => x.name === r.name);
     if (i >= 0) store[i] = { ...r }; else store.push({ ...r });
+    return "saved";
   });
   const enableWatch = vi.fn(async (name: string, until: string | null) => {
     const r = store.find((x) => x.name === name)!;
@@ -61,7 +62,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup();
     await s.propose(feed);
     expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
-    expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false });
+    expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false }, undefined);
     expect(s.enableWatch).toHaveBeenCalledWith("album", "2026-12-20");
     expect(s.store[0]).toMatchObject({ enabled: true, until: "2026-12-20", feedBrain: true, sinks: {} });
   });
@@ -70,7 +71,7 @@ describe("desktop sprout drafts (#982)", () => {
     const s = setup([{ ...feed, enabled: false, until: "2026-10-01" }]);
     await s.propose(feed);
     expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
-    expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false, until: "2026-10-01" });
+    expect(s.save).toHaveBeenCalledWith({ ...feed, enabled: false, until: "2026-10-01" }, JSON.stringify({ ...feed, enabled: false, until: "2026-10-01" }));
     expect(s.enableWatch).toHaveBeenCalledWith("album", "2026-12-20");
     expect(s.store[0]).toMatchObject({ enabled: true, until: "2026-12-20" });
   });
@@ -106,6 +107,35 @@ describe("desktop sprout drafts (#982)", () => {
     expect(card.tellYou).toEqual(["Seeds & check-ins (your chat with Bean)"]);
     expect(await s.confirm("d1")).toMatchObject({ ok: true });
     expect(s.store).toEqual([{ ...cron, sinks: {}, feedBrain: true }]);
+  });
+
+  test("a replacement keeps coordination fields and shows them; a trigger change must be explicit (#1664)", async () => {
+    const chained: Routine = {
+      name: "album", enabled: true, triggered: true, group: "Nightly", steps: [check], sinks: {},
+      requires: [{ mode: "blockIf", key: "quota", is: "low" }], writes: [{ key: "album", values: ["out"], ttlMinutes: null, on: "step", stepId: "check" }],
+      then: [{ id: "a", target: "notify-me", action: "start" }],
+    };
+    const { cron: _cron, feedBrain: _feed, until: _until, webSearch: _web, ...untimed } = cron;
+    const s = setup([chained]);
+    const kept = await s.propose({ ...untimed, description: "new" });
+    expect(kept.how).toEqual(["After another sprout", "1. chat: Is it out?", "In group Nightly", "Holds while quota = low", "Can set album", "Then starts notify-me"]);
+    expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
+    expect(s.store).toEqual([{ ...chained, description: "new" }]);
+
+    expect((await s.propose({ ...untimed, cron: "0 9 * * *" })).problem).toMatch(/starts after another sprout/);
+    const converted = await s.propose({ ...untimed, cron: "0 9 * * *", triggered: false } as unknown as Routine);
+    expect(converted.how).toContain("No longer starts after another sprout");
+    expect(await s.confirm("d3")).toMatchObject({ ok: true });
+    expect(s.store[0]).toMatchObject({ cron: "0 9 * * *", group: "Nightly" });
+    expect(s.store[0]).not.toHaveProperty("triggered");
+  });
+
+  test("a sprout edited between the check and the lane gives the card back", async () => {
+    const s = setup([cron]);
+    await s.propose({ ...cron, cron: "0 8 * * *" });
+    s.save.mockResolvedValueOnce("changed");
+    expect(await s.confirm("d1")).toEqual({ ok: false, error: '"album" changed since this card — ask me again.' });
+    expect(s.store).toEqual([cron]);
   });
 
   test("Save re-checks the replace target, the end date and the draft itself", async () => {

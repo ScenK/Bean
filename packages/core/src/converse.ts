@@ -12,7 +12,7 @@ import { categoriesBlock } from "./memory/extract.js";
 import type { CliName } from "./launcher.js";
 import type { AvailableModel } from "./models.js";
 import { isLiveCli, type LiveCli } from "./live-session.js";
-import { chatRoutineProblem, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
+import { chatRoutineProblem, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
 import type { Destination, SendCard } from "./destinations.js";
 import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
@@ -152,7 +152,10 @@ export interface ProposedNoteArchive { query: string; }
 export interface ProposedSkill { name: string; body: string; updating: boolean; }
 /** A routine draft awaiting the owner's confirmation (#285). `problem` set = it failed
  * validation: the card shows why and offers no Save. */
-export interface ProposedRoutine { routine: Routine; updating: boolean; problem?: string; }
+export interface ProposedRoutine { routine: Routine; updating: boolean; problem?: string;
+  /** The draft moves an after-another-sprout sprout onto its own schedule or watch (`inheritRoutineFields`). */
+  convertsTrigger?: true;
+}
 /** What propose_routine needs: who a routine may DM, the names it would replace, and the chat's
  * own channel id (absent in a DM). Offered only when set — chatops sets it for the owner and
  * admins, the desktop host for a local chat (#982). */
@@ -162,6 +165,9 @@ export interface RoutineAuthoring {
   transport: "discord" | "teams" | "desktop";
   /** Every sprout name, archived ones too: a draft reusing one replaces it (`updating`). */
   existing: string[];
+  /** The owner's saved sprouts, whose fields a replacement inherits (`inheritRoutineFields`). Never in
+   * the tool text. Absent = a non-owner's draft, which may carry no coordination field. */
+  saved?: readonly Routine[];
   /** What the tool text lists (core `draftNames`, sorted); absent = `existing`, no archived line. */
   listed?: { live: string[]; archived: string[] };
   recipients: { id: string; name: string }[];
@@ -1448,7 +1454,10 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       // clock, so the card shows the real date.
       parsed = withDefaultUntil(parsed, now());
       parsed = resolveSinkUsers(parsed, routineAuthoring.recipients);
-      const problem = chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations, routineAuthoring.ownerIds);
+      const kept = inheritRoutineFields(routineAuthoring.saved?.find((r) => r.name === name), parsed as Routine);
+      const notOwner = !routineAuthoring.saved && isCoordinated(kept.routine) ? OWNER_COORDINATION : undefined;
+      parsed = kept.routine;
+      const problem = notOwner ?? kept.problem ?? chatRoutineProblem(parsed, routineAuthoring.transport, routineAuthoring.recipients, routineAuthoring.cliModels, routineAuthoring.channelId, routineAuthoring.destinations, routineAuthoring.ownerIds);
       // An invalid draft goes back to the model to fix first; only the last round's still-invalid
       // draft reaches the card, which shows the reason instead of a Save button.
       if (problem && round < 2) {
@@ -1459,6 +1468,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       return card({
         proposedRoutine: {
           routine: parsed as Routine, updating: routineAuthoring.existing.some((e) => e.toLowerCase() === name.toLowerCase()), ...(problem ? { problem } : {}),
+          ...(kept.convertsTrigger ? { convertsTrigger: true } : {}),
         },
       });
     }

@@ -3703,6 +3703,52 @@ describe("owner routines from chat (#285)", () => {
     expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "routine-result", outcome: "saved" });
   });
 
+  describe("coordination fields (#1664)", () => {
+    const guard = { mode: "needs" as const, key: "quota", is: "ok" };
+    const guarded = { ...(routineJson as Routine), requires: [guard], projects: ["/p"] };
+    const draft = async (h: ReturnType<typeof setup>, effects = fx()) => {
+      await h.bot.onMessage({ ...msg, text: "change it" }, effects);
+      return { effects, card: effects.cards[0] as { proposalId: string; problem?: string; warnings?: string[] } };
+    };
+
+    test("a replacement keeps them and goes through the host with the card's snapshot, never a direct write", async () => {
+      const h = setup({ ...routineJson, cron: "0 8 * * *" }, [guarded]);
+      const replace = vi.fn(async (): Promise<string | undefined> => undefined);
+      h.deps.routines!.replace = replace;
+      const { effects, card } = await draft(h);
+      expect(card.problem).toBeUndefined();
+      expect(card.warnings?.join()).toMatch(/Keeps its group, signals, guards and handoffs/);
+      expect(JSON.stringify(card)).not.toContain("quota"); // the card may sit in a shared channel
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(replace).toHaveBeenCalledWith({ ...guarded, cron: "0 8 * * *" }, JSON.stringify(guarded));
+      expect(h.store).toEqual([guarded]);
+      expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "saved" });
+    });
+
+    test("a stale replacement, or no host to save through, fails", async () => {
+      const h = setup(routineJson, [guarded]);
+      h.deps.routines!.replace = async () => "mia-summary changed since this card — ask me again";
+      const first = await draft(h);
+      await h.bot.onCardAction(tap("save-routine", first.card.proposalId), first.effects);
+      expect(first.effects.posted.at(-1)).toMatch(/changed since this card/);
+      delete h.deps.routines!.replace;
+      const second = await draft(h);
+      await h.bot.onCardAction(tap("save-routine", second.card.proposalId), second.effects);
+      expect(second.effects.posted.at(-1)).toMatch(/on the desktop/);
+      expect(h.store).toEqual([guarded]);
+    });
+
+    test("an admin's draft carrying one is refused", async () => {
+      const h = setup({ ...channelJson, group: "Nightly" });
+      const effects = fx();
+      await h.bot.onMessage(adminMsg(), effects);
+      const card = effects.cards[0] as { proposalId: string; problem?: string };
+      expect(card.problem).toMatch(/only the owner/);
+      await h.bot.onCardAction(tap("save-routine", card.proposalId, "ada"), effects);
+      expect(h.store).toEqual([]);
+    });
+  });
+
   test("a member is never offered the tool, and a member's tap on the owner's card is refused", async () => {
     const h = setup();
     const member = fx();
@@ -4270,7 +4316,7 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store).toEqual([{ ...routineJson, feedBrain: true, sinks: {} }]);
   });
 
-  test("the owner's 1:1 replacement sets feedBrain when drafted and clears it when omitted", async () => {
+  test("the owner's 1:1 replacement keeps feedBrain when omitted (#1664) and clears it when drafted false", async () => {
     const replace = async (drafted: unknown, existing: Routine): Promise<Routine | undefined> => {
       const h = setup(drafted, [existing]);
       const effects = fx();
@@ -4280,7 +4326,8 @@ describe("owner routines from chat (#285)", () => {
     };
     const saved = { ...(routineJson as Routine), feedBrain: true, sinks: {} };
     expect((await replace({ ...routineJson, feedBrain: true, sinks: {} }, saved))?.feedBrain).toBe(true);
-    expect((await replace(routineJson, saved))?.feedBrain).toBeUndefined();
+    expect((await replace(routineJson, saved))?.feedBrain).toBe(true);
+    expect((await replace({ ...routineJson, feedBrain: false }, saved))?.feedBrain).toBe(false);
   });
 
   test("channel drafts, admin drafts and a non-DM tap never set feedBrain, home or an owner-DM sink (#1070, #1221)", async () => {

@@ -6,6 +6,9 @@
  * absent `to` = until midnight; `from > to` crosses midnight. Manual checks ignore it. */
 export interface WatchWindow { from: string; to?: string }
 
+export const DEFAULT_WATCH_MINUTES = 15;
+export const watchEveryMinutes = (w: { everyMinutes?: number }): number => w.everyMinutes ?? DEFAULT_WATCH_MINUTES;
+
 export const WATCH_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const minutes = (hhmm: string): number => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));

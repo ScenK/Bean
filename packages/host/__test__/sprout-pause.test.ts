@@ -50,6 +50,7 @@ test("the lane is the canonical name's, whatever spelling the owner used (#1565)
 test("watch, off/on-demand, ended and schedule-pending sprouts are refused with a plain reason and change nothing (#1565)", async () => {
   const cases: [Routine, string][] = [
     [cron({ cron: undefined, watch: { kind: "command", command: "echo" } } as Partial<Routine>), "watch"],
+    [cron({ cron: undefined, triggered: true }), "triggered"],
     [cron({ enabled: false }), "off"],
     [cron({ enabled: false, until: day(-2) }), "ended"],
     [cron({ until: day(-1) }), "ended"],
@@ -94,4 +95,21 @@ test("with the real scheduler: routinesState carries an in-force pause, resume c
   expect(await h.pause("brief", { resume: true })).toEqual({ status: "resumed", name: "brief" });
   expect((await h.state()).brief?.pausedUntil).toBeUndefined();
   expect(await h.pause("brief", { resume: true })).toEqual({ status: "refused", reason: "unpaused" });
+});
+
+test("a confirmed replacement saves only while the saved definition is still the card's, checked in the lane (#1664)", async () => {
+  const list = [cron()];
+  const s = setup(list);
+  const prior = JSON.stringify(list[0]);
+  expect(await s.h.replace(cron({ cron: "0 9 * * *" }), prior)).toBe("saved");
+  expect(s.saveRoutine).toHaveBeenCalledTimes(1);
+  list[0] = cron({ group: "Nightly" });
+  expect(await s.h.replace(cron({ cron: "0 9 * * *" }), prior)).toBe("changed");
+  expect(await s.h.replace(cron(), undefined)).toBe("changed"); // created since a card for a new sprout
+  expect(s.saveRoutine).toHaveBeenCalledTimes(1);
+});
+
+test("coordination errors list a sprout under Needs fixing (#1664)", async () => {
+  const state = await setup([cron({ group: 5 } as unknown as Partial<Routine>)]).h.state();
+  expect(state.brief?.sinkProblems).toEqual([expect.stringMatching(/^group must be/)]);
 });

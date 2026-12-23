@@ -5,6 +5,8 @@ export * from "./skill-library.js";
 export * from "./project-registry.js";
 export * from "./project-select.js";
 export * from "./usage-sections.js";
+export * from "./coordination-types.js";
+export * from "./standing.js";
 export * from "./config.js";
 export * from "./persona.js";
 export * from "./persona-store.js";
@@ -121,6 +123,7 @@ export {
   loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine, todoRunHint, saveRoutineStates, usesGates,
   resolveSinkAlias, sinkAliasProblems, untilTime, untilLabel, hasEnded, isArchived, isExpired, endReason, endedView, ARCHIVE_GRACE_DAYS,
   routesToDone, withDefaultUntil, stopsLabel, draftNames, COMMITMENT_DAYS, chatSinkProblem, sinkPolicyProblems, sinkSaveProblem, ownerApproved,
+  coordinationSaveProblem, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, unreadableRoutineFiles,
 } from "./routine-store.js";
 export type {
   Routine, RoutineChatopsSink, RoutineSinks, RoutineState, SinkPolicyContext, RoutineStep, RoutineWatch, RunRecord, RunStatus, StepGate, StepKind, StepRoute,
