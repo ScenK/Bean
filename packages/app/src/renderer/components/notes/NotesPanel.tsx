@@ -166,6 +166,12 @@ export function NotesPanel() {
   const dayOf = (iso?: string): string =>
     iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
   const shortDay = (n: Note): string => dayOf(n.updated);
+  /** An open note's header: "created Dec 2", with the year when it isn't this one. An unknown date says nothing. */
+  const dated = (label: string, iso?: string): string => {
+    if (!iso) return "";
+    const year = new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+    return `${label} ${new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year })}`;
+  };
 
   const metaLine = (n: Note): string => {
     const day = n.updated ? new Date(n.updated).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
@@ -573,10 +579,11 @@ export function NotesPanel() {
                   {selected.project ? <span class="bean-skills-tag">{projectName(selected.project)}</span> : null}
                 </div>
                 <div class="bean-skills-description bean-notes-archived-meta">
-                  Archived {dayOf(selected.archivedAt)}
                   {/* ISO strings compare chronologically; a routine sink can still update an archived note. */}
-                  {selected.updated > selected.archivedAt ? ` · updated ${dayOf(selected.updated)}` : ""}
-                  {` · v${selected.version}`}
+                  {[
+                    dated("Archived", selected.archivedAt), dated("created", selected.created),
+                    selected.updated > selected.archivedAt ? dated("updated", selected.updated) : "", `v${selected.version}`,
+                  ].filter(Boolean).join(" · ")}
                 </div>
               </div>
             </div>
@@ -618,7 +625,7 @@ export function NotesPanel() {
                   >
                     v{selected.version}
                   </a>
-                  {selected.updated ? ` · ${new Date(selected.updated).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}
+                  {[dated("created", selected.created), dated("updated", selected.updated)].filter(Boolean).map((d) => ` · ${d}`)}
                 </div>
               </div>
               <button type="button" class="bean-btn" title="Open a new chat on this note" onClick={() => continueInChat()}>💬 Continue in chat</button>

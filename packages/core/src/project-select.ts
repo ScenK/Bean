@@ -16,3 +16,7 @@ export function bestProjectForSkill(skillName: string, projects: Project[]): Pro
 // bestProjectForSkill or a "first project" fallback: those resolve in file order.
 export const projectsByName = (projects: Project[]): Project[] =>
   [...projects].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+/** A project path as the user knows it: its registered name, or the folder name once it's no longer registered. */
+export const projectNameOf = (path: string, projects: Project[]): string =>
+  projects.find((p) => p.path === path)?.name ?? path.split("/").filter(Boolean).at(-1) ?? path;

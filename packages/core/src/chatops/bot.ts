@@ -69,7 +69,7 @@ import type { SkillProposalStore } from "./skill-proposals.js";
 import {
   ownerDraftNotice, parseRoutineCommand, routineCardInput, routineListText, type RoutineCommand, type RoutineProposalStore,
 } from "./routine-proposals.js";
-import { NoteChangedError, retrieveNoteTool, type Note, type NoteDraft } from "../note-store.js";
+import { listNotesTool, NoteChangedError, retrieveNoteTool, type Note, type NoteDraft } from "../note-store.js";
 import { attachNoteImages } from "../note-images.js";
 import { systemControlTool } from "../system-control.js";
 import type { RunAuditMeta, RunDelegateFn, RunMeta, RunRegistry } from "./runs.js";
@@ -235,6 +235,8 @@ export interface TeamsBotDeps {
   saveNoteImage?: (bytes: Uint8Array) => Promise<string>;
   /** FTS5 search over saved notes (server injects the db path); backs retrieve_note. */
   searchNotes: (query: string) => Promise<Note[]>;
+  /** Every live note (server injects the db path); backs list_notes and opening a note by title. */
+  loadNotes: () => Promise<Note[]>;
   /** Confirm-first propose_note_archive: the pending archive, the archive itself (false = already
    * archived or gone) and the receipt's Restore (never creates — see restoreNoteOutcome). */
   noteArchiveProposals: NoteArchiveProposalStore;
@@ -581,7 +583,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     loadMemories: deps.loadMemories, appendMemories: deps.appendMemories, autoMemoryEnabled: deps.autoMemoryEnabled,
     onError: (err) => console.error(`[memory] channel capture failed: ${err instanceof Error ? err.message : String(err)}`),
   });
-  const noteTool = retrieveNoteTool(deps.searchNotes);
+  const noteTool = retrieveNoteTool(deps.searchNotes, deps.loadNotes);
 
   // Away mode (#904): a non-bot sender other than the owner explicitly tags the owner while away
   // here → record the message (owner-only table), then one fixed, non-pinging line in the same
@@ -3457,12 +3459,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // search_memories (#1650): the same rule. Labelled as this DM's recall labels its facts.
         const memorySearch = ownerDm && canMemory
           ? searchMemoriesTool({ memories, projects, forgotten: memoryTools.forgotten, subject: "everyone here", speaker: msg.fromName }) : undefined;
+        // list_notes (#1659): the same rule.
+        const notesTool = ownerDm ? listNotesTool(deps.loadNotes, projects) : undefined;
         const result = await converse({
           ...converseBase,
           seeds,
           ...(schedule ? { schedule } : {}),
           actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
-            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && snoozeSeed ? [snoozeSeedTool(snoozeSeed)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(memorySearch ? [memorySearch] : [])],
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && snoozeSeed ? [snoozeSeedTool(snoozeSeed)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(notesTool ? [notesTool] : []), ...(memorySearch ? [memorySearch] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

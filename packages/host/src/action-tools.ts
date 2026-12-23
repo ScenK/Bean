@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  cancelReminder, describeRepeat, extractPageText, isReminderPaused, isValidRepeat, loadReminders, readRepeat, repeatSavedLine, REPEAT_HINT, REPEAT_PARAMETER,
+  cancelReminder, describeRepeat, extractPageText, isReminderPaused, isValidRepeat, loadNotes, loadReminders, readRepeat, repeatSavedLine, REPEAT_HINT, REPEAT_PARAMETER,
   retrieveNoteTool, safeFetch, searchNotes, systemControlTool, updateReminders,
   type ActionTool,
 } from "@bean/core";
@@ -65,7 +65,7 @@ export function buildActionTools(deps: { remindersFile: string; dbFile: string; 
         return pending.length === 0 ? "no pending reminders" : JSON.stringify(pending);
       },
     },
-    retrieveNoteTool((q) => searchNotes(deps.dbFile, q)),
+    retrieveNoteTool((q) => searchNotes(deps.dbFile, q), () => loadNotes(deps.dbFile)),
     {
       spec: {
         name: "fetch_url",
