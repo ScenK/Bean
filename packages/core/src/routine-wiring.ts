@@ -5,7 +5,7 @@ import type { CliName } from "./launcher.js";
 import { dbFile, outboxDir, personaFile, remindersFile, routinesDir, routineStateFile, skillsDir } from "./config.js";
 import type { DelegateSpawnFn } from "./delegate.js";
 import {
-  claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, getHeldSlot, listSignals, recoverHandoffs, settleHandoffs, upsertHeldSlot,
+  claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, getHeldSlot, listGroupHolds, listSignals, recoverHandoffs, settleHandoffs, upsertHeldSlot,
 } from "./coordination-store.js";
 import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dispatch-store.js";
 import { loadMemories } from "./memory/store.js";
@@ -142,6 +142,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       }
     },
     signals: () => listSignals(db),
+    groupHolds: (now) => listGroupHolds(db, now),
     heldSlots: {
       get: (r) => getHeldSlot(db, r),
       upsert: (s) => upsertHeldSlot(db, s),

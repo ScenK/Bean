@@ -18,7 +18,7 @@ export const isOrphan = (r: Routine, routines: readonly Routine[]): boolean => r
 
 export const NOTHING_STARTS = "Nothing starts this yet";
 
-/** The rail row's extra line: only a hold or a sprout nothing starts has one. */
+/** The rail row's extra line: only a hold, a paused group or a sprout nothing starts has one. */
 export function standingLine(r: Routine, state: RoutineStateView | undefined, orphan: boolean, zone: ScheduleZone): string | undefined {
   const s = state?.standing;
   if (s?.blocked?.length) {
@@ -26,6 +26,7 @@ export function standingLine(r: Routine, state: RoutineStateView | undefined, or
     if ((state?.runningCount ?? 0) > 0) return `Running · then blocked by ${cause}`;
     return `${s.heldSlotAt ? `${wallClock(new Date(s.heldSlotAt), zone.timeZone).hhmm} run waiting` : "Blocked"} · ${cause}`;
   }
+  if (s?.kind === "group") return (state?.runningCount ?? 0) > 0 ? `Running · then ${s.text}` : s.text;
   return orphan && !state?.ended ? NOTHING_STARTS : undefined;
 }
 
@@ -158,6 +159,7 @@ export function handoffPreview(target: string, routines: readonly Routine[], sta
   if (!t.enabled) return { text: "Off — won't start from other sprouts", bad: true, fix: t.triggered ? "on" : "switch" };
   if (t.todoDriven && s?.queue?.pending === 0) return { text: "Nothing is queued on it now, so there'd be nothing to run." };
   if (s?.pausedUntil) return { text: "Paused now — the start waits up to 24 hours." };
+  if (s?.standing?.kind === "group") return { text: "Its group is paused — the start waits up to 24 hours." };
   if (s?.standing?.blocked?.length) return { text: `On hold now (${guardsText(s.standing.blocked)}) — the start waits up to 24 hours.` };
   if ((s?.runningCount ?? 0) >= (t.maxParallel ?? 1)) return { text: "Running now — the start waits for it, up to 24 hours." };
   return { text: "Starts right after this one." };

@@ -10,14 +10,14 @@ import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveB
 import type { TerminalEvent, TerminalStartResult } from "./terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "./ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, WatchCheckResult } from "@bean/core";
 
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
@@ -186,6 +186,7 @@ contextBridge.exposeInMainWorld("bean", {
   routinesAttempts: (runId: string): Promise<StepAttemptView[]> => ipcRenderer.invoke(IPC.routinesAttempts, runId),
   boardList: (query: BoardQuery): Promise<BoardPage> => ipcRenderer.invoke(IPC.boardList, query),
   boardSet: (change: OwnerSignalMutation): Promise<BoardSetResult> => ipcRenderer.invoke(IPC.boardSet, change),
+  groupHold: (change: GroupHoldMutation): Promise<GroupHoldAnswer> => ipcRenderer.invoke(IPC.groupHold, change),
   routinesDropHeld: (name: string, slotAt: string): Promise<boolean> => ipcRenderer.invoke(IPC.routinesDropHeld, name, slotAt),
   // `force` rides only when exactly true: an older core refuses the extra argument.
   routinesRunNow: (name: string, force?: boolean): Promise<Admission> => ipcRenderer.invoke(IPC.routinesRunNow, name, ...(force === true ? [true] : [])),

@@ -279,6 +279,7 @@ export const IPC = {
   routinesDelete: "bean:routines-delete",
   boardList: "bean:board-list",
   boardSet: "bean:board-set",
+  groupHold: "bean:group-hold",
   routinesDropHeld: "bean:routines-drop-held",
   routinesRunNow: "bean:routines-run-now",
   routinesRetryLast: "bean:routines-retry-last",

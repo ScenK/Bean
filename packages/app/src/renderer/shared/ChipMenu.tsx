@@ -9,12 +9,15 @@ const VIEWPORT_MARGIN = 8;
 export function ChipMenu({
   chipLabel,
   chipClass,
+  ariaLabel,
   disabled,
   menuWidth,
   children,
 }: {
   chipLabel: ComponentChildren;
   chipClass?: string;
+  /** The trigger's name, when its label alone doesn't say what it acts on. */
+  ariaLabel?: string;
   disabled?: boolean;
   menuWidth?: number;
   children: (close: () => void) => ComponentChildren;
@@ -82,6 +85,8 @@ export function ChipMenu({
         type="button"
         ref={triggerRef}
         class={`bean-chip-menu-trigger${chipClass ? ` ${chipClass}` : ""}`}
+        aria-label={ariaLabel}
+        aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >

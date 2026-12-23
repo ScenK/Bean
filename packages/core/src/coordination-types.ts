@@ -72,7 +72,12 @@ export const SIGNAL_TOKEN_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const MAX_VALUES = 20;
 const MAX_TTL_MINUTES = 525_600;
 const MAX_ENTRIES = 32;
-const MAX_GROUP = 60;
+export const GROUP_NAME_MAX = 60;
+/** What's wrong with a group's name, or undefined. */
+export function groupProblem(v: unknown): string | undefined {
+  const g = typeof v === "string" ? v.trim().normalize("NFC") : "";
+  return !g || [...g].length > GROUP_NAME_MAX || /\p{Cc}/u.test(g) ? `group must be 1 to ${GROUP_NAME_MAX} characters on one line` : undefined;
+}
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -101,10 +106,8 @@ export function coordinationOf(r: Routine): { writes: SignalWriteDecl[]; require
       if (o.schedulePending !== undefined) errors.push("a sprout that starts after another one has no schedule to pick");
     }
   }
-  if (o.group !== undefined) {
-    const g = typeof o.group === "string" ? o.group.trim().normalize("NFC") : "";
-    if (!g || [...g].length > MAX_GROUP || /\p{Cc}/u.test(g)) errors.push(`group must be 1 to ${MAX_GROUP} characters on one line`);
-  }
+  const badGroup = o.group === undefined ? undefined : groupProblem(o.group);
+  if (badGroup) errors.push(badGroup);
 
   /** The entries of `field` that `check` finds nothing wrong with. */
   const list = <T>(field: string, check: (e: Obj) => string | undefined): T[] => {

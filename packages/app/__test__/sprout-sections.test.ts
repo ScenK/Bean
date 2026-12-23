@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Project, Routine } from "@bean/core";
 import {
-  ARCHIVED, NEEDS_FIXING, SCRATCH, UNCHECKED, derivedSectionLabel, folderName, sproutSections, toggleListedUnder, uncheckedSections, withUnreadable,
+  ARCHIVED, NEEDS_FIXING, NO_GROUP, SCRATCH, UNCHECKED, derivedSectionLabel, folderName, groupSections, sproutSections, toggleListedUnder, uncheckedSections, withUnreadable,
 } from "../src/renderer/components/routines/sprout-sections.js";
 import type { SignalWriteDecl } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
@@ -169,4 +169,14 @@ test("deleting names who hands off to it and who waits on its signals", () => {
   const b = r("b", [], { requires: [{ mode: "blockIf", key: "quota", is: "low" }] });
   expect(dependentsText("probe", [src, a, b])).toBe("\n\nStarted by: a. Those handoffs will do nothing.\n\nWaiting on signals it sets: b (quota).");
   expect(dependentsText("b", [src, a, b])).toBe("");
+});
+
+test("by group: Needs fixing first, groups A–Z whatever their case, then No group, Archived last (#1671)", () => {
+  const r = (name: string, group?: unknown): Routine => ({ name, enabled: true, cron: "0 8 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }], ...(group !== undefined ? { group: group as string } : {}) });
+  const all = [r("a", "ops"), r("b", "Data"), r("c", "OPS"), r("d"), r("bad", "ops"), r("odd", 5), r("gone", "ops")];
+  const by = groupSections(sproutSections(all, [], new Set(), new Set(["gone"]), new Set(), new Set(["bad", "odd"])), all);
+  expect(by.map((s) => [s.key, s.label, s.rows.map((x) => x.routine.name)])).toEqual([
+    [NEEDS_FIXING, "Needs fixing", ["bad", "odd"]], ["group:data", "Data", ["b"]], ["group:ops", "ops", ["a", "c", "bad"]],
+    [NO_GROUP, "No group", ["d"]], [ARCHIVED, "Archived", ["gone"]],
+  ]);
 });

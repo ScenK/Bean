@@ -1,4 +1,6 @@
 import type { Project, Routine } from "@bean/core";
+import { groupKey, groupOf } from "@bean/core/standing";
+import { groupNames } from "./group-text.js";
 import { isFolderProblem, sproutProblems, sproutProjects, trimSlashes, type SproutProblem } from "@bean/core/usage-sections";
 
 // The Sprouts list's sections (#883): Needs fixing, then registered projects A–Z, then Scratch,
@@ -64,6 +66,29 @@ export function uncheckedSections(routines: readonly Routine[], archived: Readon
     { key: UNCHECKED, label: "Sprouts", rows: routines.filter((r) => !broken.has(r.name) && !archived.has(r.name)).map(row) },
     { key: ARCHIVED, label: "Archived", rows: routines.filter((r) => archived.has(r.name)).map(row) },
   ].filter((s) => s.rows.length > 0);
+}
+
+/** By group: the fold key of the section for `name`, and of the one for sprouts in none. */
+export const groupSectionKey = (name: string): string => `group:${groupKey(name)}`;
+export const NO_GROUP = "!no-group";
+
+/** `sections` (any of the lists above) regrouped by group: Needs fixing and Archived stay as they are; one
+ * that needs fixing and has no group is only listed there. */
+export function groupSections(sections: readonly SproutSection[], routines: readonly Routine[]): SproutSection[] {
+  const only = (key: string): SproutSection[] => sections.filter((s) => s.key === key);
+  const named = (key: string): Set<string> => new Set(only(key).flatMap((s) => s.rows.map((r) => r.routine.name)));
+  const [fixing, archived] = [named(NEEDS_FIXING), named(ARCHIVED)];
+  const rows = new Map(sections.flatMap((s) => s.rows.map((r): [string, SproutRow] => [r.routine.name, { ...r, also: [] }])));
+  const listed = routines.flatMap((r) => (archived.has(r.name) ? [] : rows.get(r.name) ?? []));
+  return [
+    ...only(NEEDS_FIXING),
+    ...groupNames(routines).map((label) => ({
+      key: groupSectionKey(label), label,
+      rows: listed.filter(({ routine: r }) => { const g = groupOf(r); return g !== undefined && groupSectionKey(g) === groupSectionKey(label); }),
+    })).filter((s) => s.rows.length > 0),
+    ...[{ key: NO_GROUP, label: "No group", rows: listed.filter(({ routine: r }) => groupOf(r) === undefined && !fixing.has(r.name)) }].filter((s) => s.rows.length > 0),
+    ...only(ARCHIVED),
+  ];
 }
 
 /** `sections` with the files that don't load under Needs fixing. */

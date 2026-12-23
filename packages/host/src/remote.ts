@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -428,6 +428,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
   boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
+  groupHold: op((h, _c, change) => h.board.hold(change), groupHoldGuard),
   routinesDropHeld: op((h, _c, name, slotAt) => h.routines.dropHeld(name, slotAt), str, str),
   routineStop: op((h, _c, name) => h.routines.stop(name), str),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),

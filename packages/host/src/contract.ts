@@ -162,13 +162,18 @@ export const briefGuard: Guard = shape({
 });
 
 // The signals board (#1668): the handlers check sizes, keys, values and dates.
-export const boardListGuard: Guard = shape({ section: oneOf("signals", "events", "rejections"), after: opt(str), limit: opt(num) });
+export const boardListGuard: Guard = shape({ section: oneOf("signals", "events", "rejections", "groups"), after: opt(str), limit: opt(num) });
 export const boardSetGuard: Guard = either(
   shape({ action: oneOf("set"), key: str, version: num, value: str, note: opt(str), expiresAt: opt(str) }),
   shape({ action: oneOf("pin"), key: str, version: num, value: str, note: opt(str), pinExpiresAt: opt(str) }),
   shape({ action: oneOf("unpin"), key: str, version: num, shadowAt: opt(str) }),
   shape({ action: oneOf("clear"), key: str, version: num }),
   shape({ action: oneOf("dismissRejection"), id: str }),
+);
+// Pausing or resuming a sprout group (#1671). `until` null = until resumed.
+export const groupHoldGuard: Guard = either(
+  shape({ action: oneOf("pause"), group: str, version: num, until: guard.nullable(str), reason: opt(str) }),
+  shape({ action: oneOf("resume"), group: str, version: num }),
 );
 
 /** `chat`'s optional `coRecipients` (#1508): distinct allowlisted live CLIs, at most 4. Additive — an

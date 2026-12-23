@@ -9,14 +9,14 @@ import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveB
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
 
 declare global {
   interface Window {
@@ -198,6 +198,8 @@ declare global {
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
       boardList(query: BoardQuery): Promise<BoardPage>;
       boardSet(change: OwnerSignalMutation): Promise<BoardSetResult>;
+      /** Call it only when `support("groupHold")` is "yes". */
+      groupHold(change: GroupHoldMutation): Promise<GroupHoldAnswer>;
       routinesDropHeld(name: string, slotAt: string): Promise<boolean>;
       /** `force` = past its guards, once: pass it only when `support("boardList")` is "yes". */
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;

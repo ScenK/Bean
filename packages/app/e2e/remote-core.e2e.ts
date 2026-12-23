@@ -148,11 +148,12 @@ process.stdin.on("data", (d) => {
     };
     const value = m.op === "getModel" ? "gpt-remote" : m.op === "getConfig" ? config
       : m.op === "listSkills" ? [{ name: "remote-skill", description: "On the core.", body: "Do it." }]
-      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly])]
+      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", group: "Ops", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly])]
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } },
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
-      : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : [] }
+      : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
+      : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
       : m.op === "routinesDropHeld" ? true
       : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
@@ -499,6 +500,12 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     });
     expect(board).toMatchObject([{ section: "signals", items: [{ key: "ci" }] }, { conflict: true, current: { version: 3 } }, true, { started: true }]);
     expect((await callsOf("routinesRunNow")).at(-1)).toEqual(["nightly", true]);
+    // #1671: group pauses cross the wire too; a stale version comes back as a conflict.
+    expect(await dashboard.evaluate(() => {
+      const { bean } = window as unknown as { bean: Window["bean"] };
+      return Promise.all([bean.boardList({ section: "groups" }), bean.groupHold({ action: "resume", group: "Ops", version: 1 })]);
+    })).toMatchObject([{ section: "groups", items: [{ group: "Ops" }] }, { conflict: true, current: { version: 2 } }]);
+    expect(await callsOf("groupHold")).toEqual([[{ action: "resume", group: "Ops", version: 1 }]]);
     // #1670: a signal's deep link opens the Signals pane on it; an edit the core refuses keeps what was typed.
     await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
     const ci = dashboard.locator('[data-signal="ci"]');
@@ -728,6 +735,8 @@ test("remote core: update the core from About", async () => {
     const sprouts = await open("routines");
     await expect(sprouts.locator('.bean-routines-section[data-section="!archived"]')).toBeVisible();
     await expect(sprouts.locator(".bean-routines-catalog-error, .bean-routines-list-error")).toHaveCount(0);
+    // #1671: it has a group, but this core can't pause one: no switch, no control.
+    await expect(sprouts.locator(".bean-routines-rail-view")).toHaveCount(0);
     const dashboard = await open("dashboard");
     await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
     await expect(dashboard.locator(".bean-dash-remembered-unavailable")).toHaveText("This core is too old for that — update it in About.");

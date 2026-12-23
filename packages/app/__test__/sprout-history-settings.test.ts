@@ -109,7 +109,7 @@ describe("Settings tab", () => {
     routines = [sprout({ until: "2020-01-02" })];
     states = { nightly: { history: [], running: false, runningCount: 0, ended: { archived: false, text: "Ended Jan 2" } } };
     const root = await mount("Settings");
-    expect([...root.querySelectorAll(".bean-routines-setting-label")].map((l) => l.textContent)).toEqual(["Type", "Signals it can set", "Ends"]);
+    expect([...root.querySelectorAll(".bean-routines-setting-label")].map((l) => l.textContent)).toEqual(["Group", "Type", "Signals it can set", "Ends"]);
     expect(root.querySelector<HTMLInputElement>('input[aria-label="End date"]')!.disabled).toBe(true);
     expect(root.querySelector(".bean-routines-ends")!.textContent).toContain("Ended Jan 2");
     expect(root.querySelector(".bean-routines-ends")!.textContent).toContain("Restore turns it back on with no end date; Save sprout to keep it.");

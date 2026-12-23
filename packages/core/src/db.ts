@@ -578,6 +578,20 @@ CREATE TABLE IF NOT EXISTS held_cron_slots (
   blocked_since TEXT
 );
 
+-- The owner's pause over a sprout group (coordination-store.ts). A resumed group keeps its row: its members'
+-- schedules restart from resumed_at. group_key = how names match (standing.ts groupKey); version as in
+-- coordination_signals.
+CREATE TABLE IF NOT EXISTS group_holds (
+  group_name   TEXT NOT NULL,
+  group_key    TEXT NOT NULL UNIQUE,
+  paused_at    TEXT,
+  paused_until TEXT,
+  resumed_at   TEXT,
+  paused_by    TEXT NOT NULL CHECK (paused_by = 'owner'),
+  reason       TEXT,
+  version      INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
 -- What a run's \`then\` edges start, written with the run's signals and delivered later, outside its
 -- lane. task, dedupe_key, created_by and target_todo_id are for \`then: queue\` (#1672).
 CREATE TABLE IF NOT EXISTS handoff_events (

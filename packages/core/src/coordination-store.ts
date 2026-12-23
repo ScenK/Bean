@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
+import { groupProblem, SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type GroupHold, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
 import { openDb } from "./db.js";
 import { HANDOFF_HOLD_MS, HANDOFF_MAX_PER_HOUR, HOP_CAP_REASON, RATE_CAP_REASON, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { SIGNAL_NOTE_MAX, type RunSignals, type SignalMutation } from "./signal-writes.js";
-import { signalValue } from "./standing.js";
+import { groupKey, settledHold, signalValue } from "./standing.js";
 
 /** How long an expired or cleared signal stays listed. */
 export const SIGNAL_RETENTION_MS = 7 * 86_400_000;
@@ -280,6 +280,56 @@ export function listHeldSlots(file: string): HeldCronSlot[] {
 
 export function deleteHeldSlot(file: string, routine: string): void {
   openDb(file).prepare("DELETE FROM held_cron_slots WHERE routine = ?").run(routine);
+}
+
+interface GroupRow { group_name: string; paused_at: string | null; paused_until: string | null; resumed_at: string | null; reason: string | null; version: number }
+const fromGroupRow = (r: GroupRow): GroupHold => ({
+  group: r.group_name, version: r.version,
+  ...(r.paused_at !== null ? { pausedAt: r.paused_at } : {}), ...(r.paused_until !== null ? { pausedUntil: r.paused_until } : {}),
+  ...(r.resumed_at !== null ? { resumedAt: r.resumed_at } : {}), ...(r.reason !== null ? { reason: r.reason } : {}),
+});
+
+/** Every group ever paused, as it reads at `now`: an ended timed pause is already a resume, with no write. */
+export function listGroupHolds(file: string, now: Date): GroupHold[] {
+  return (openDb(file).prepare("SELECT * FROM group_holds ORDER BY group_key").all() as unknown as GroupRow[]).map((r) => settledHold(fromGroupRow(r), now));
+}
+
+/** The owner pauses a group (`until` null = until resumed) or resumes it. `version` = the pause they saw;
+ * 0 = it wasn't paused. */
+export type GroupHoldMutation =
+  | { action: "pause"; group: string; version: number; until: string | null; reason?: string }
+  | { action: "resume"; group: string; version: number };
+/** `ok: false` = the pause changed since they looked; `current` is how it reads now (absent = not paused). */
+export type GroupHoldResult = { ok: true; hold?: GroupHold } | { ok: false; current?: GroupHold };
+
+/** Applies the owner's pause or resume. One that's already so changes nothing and succeeds, so a repeat
+ * (a lost answer, two windows) is harmless. Throws on malformed input. */
+export function applyGroupHold(file: string, m: GroupHoldMutation, now: Date): GroupHoldResult {
+  const problem = groupProblem(m.group);
+  if (problem) throw new Error(problem);
+  if (m.action === "pause") {
+    if (m.until !== null && !(Date.parse(m.until) > now.getTime())) throw new Error("the end time must be a date in the future");
+    if (m.reason !== undefined && m.reason.length > SIGNAL_NOTE_MAX) throw new Error(`a reason can have up to ${SIGNAL_NOTE_MAX} characters`);
+  }
+  const key = groupKey(m.group);
+  return transact(file, (db): GroupHoldResult => {
+    const row = db.prepare("SELECT * FROM group_holds WHERE group_key = ?").get(key) as unknown as GroupRow | undefined;
+    const cur = row && settledHold(fromGroupRow(row), now);
+    const paused = cur?.pausedAt !== undefined ? cur : undefined;
+    const until = m.action === "pause" && m.until !== null ? new Date(m.until).toISOString() : undefined;
+    const reason = m.action === "pause" ? m.reason?.trim() || undefined : undefined;
+    const already = m.action === "resume" ? !paused : paused !== undefined && paused.pausedUntil === until && paused.reason === reason;
+    if (already) return { ok: true, ...(cur ? { hold: cur } : {}) };
+    if (m.version !== (paused?.version ?? 0)) return { ok: false, ...(paused ? { current: paused } : {}) };
+    const at = now.toISOString();
+    const next: Omit<GroupHold, "version"> = m.action === "pause"
+      ? { group: m.group.trim().normalize("NFC"), pausedAt: paused?.pausedAt ?? at, ...(until ? { pausedUntil: until } : {}), ...(reason ? { reason } : {}) }
+      : { group: cur!.group, resumedAt: at };
+    const { lastInsertRowid } = db.prepare(
+      "INSERT OR REPLACE INTO group_holds (group_name, group_key, paused_at, paused_until, resumed_at, paused_by, reason) VALUES (?, ?, ?, ?, ?, 'owner', ?)",
+    ).run(next.group, key, next.pausedAt ?? null, next.pausedUntil ?? null, next.resumedAt ?? null, next.reason ?? null);
+    return { ok: true, hold: { ...next, version: Number(lastInsertRowid) } };
+  });
 }
 
 interface HandoffDbRow {

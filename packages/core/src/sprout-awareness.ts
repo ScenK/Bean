@@ -2,11 +2,11 @@
 // read-only, computed in code, bounded. Signal keys, values, writers and wiring are the owner's, and
 // only on the desktop or in their own DM; every other view gets a bare word.
 import { atLeast, type Role } from "./chatops/roles.js";
-import { getHeldSlot, handoffProblems, listSignals } from "./coordination-store.js";
-import { coordinationCatalogProblems, coordinationOf, type HandoffEdge, type SignalEntry, type SproutStanding, type StandingKind } from "./coordination-types.js";
+import { getHeldSlot, handoffProblems, listGroupHolds, listSignals } from "./coordination-store.js";
+import { coordinationCatalogProblems, coordinationOf, type GroupHold, type HandoffEdge, type SignalEntry, type SproutStanding, type StandingKind } from "./coordination-types.js";
 import { quoteFence } from "./prompt.js";
 import { isCoordinated, loadRoutineStates, type Routine, type RoutineState } from "./routine-store.js";
-import { deriveConnections, signalValue, sproutStanding } from "./standing.js";
+import { deriveConnections, groupOf, sameGroup, signalValue, sproutStanding } from "./standing.js";
 import { listOpenTodos } from "./todo-store.js";
 import { watchSourceKey } from "./watch.js";
 import { isWatchSeeded } from "./watch-store.js";
@@ -44,6 +44,8 @@ export interface StandingSnapshot {
   routines: Routine[];
   states: Record<string, RoutineState>;
   signals: SignalEntry[];
+  /** The groups paused now. */
+  groupHolds: GroupHold[];
   standings: Map<string, SproutStanding>;
   now: Date;
 }
@@ -52,12 +54,13 @@ export interface StandingSnapshot {
 export async function readStandings(routines: Routine[], files: { stateFile: string; dbFile: string }, now: Date): Promise<StandingSnapshot> {
   const [states, open] = await Promise.all([loadRoutineStates(files.stateFile), listOpenTodos(files.dbFile)]);
   const signals = listSignals(files.dbFile, { now, routines: routines.map((r) => r.name) });
+  const groupHolds = listGroupHolds(files.dbFile, now).filter((h) => h.pausedAt !== undefined);
   const standings = new Map(routines.map((r) => [r.name, sproutStanding(r, {
     ...states[r.name],
     ...(r.watch ? { seeded: isWatchSeeded(files.dbFile, r.name, watchSourceKey(r.watch)) } : {}),
     ...(r.todoDriven ? { queue: { pending: open.filter((t) => t.routine === r.name && t.status === "pending").length } } : {}),
-  }, signals, [], getHeldSlot(files.dbFile, r.name), coordinationOf(r).errors, now)]));
-  return { routines, states, signals, standings, now };
+  }, signals, groupHolds, getHeldSlot(files.dbFile, r.name), coordinationOf(r).errors, now)]));
+  return { routines, states, signals, groupHolds, standings, now };
 }
 
 /** The word a view without signal access gets for a held sprout; undefined = nothing holds it. */
@@ -104,6 +107,13 @@ const when = (e: HandoffEdge): string =>
 const edges = (snap: StandingSnapshot): { from: string; to: string; on: string }[] =>
   deriveConnections(snap.routines).handoffs.map(({ source, edge }) => ({ from: source, to: clip(edge.target, 100), on: when(edge) }));
 
+/** The paused groups, with their sprouts. Never the reason: like a signal's note, it's free text. */
+const pausedGroups = (snap: StandingSnapshot, only?: Routine): unknown[] => snap.groupHolds.flatMap((h) => {
+  const sprouts = snap.routines.filter((r) => { const g = groupOf(r); return g !== undefined && sameGroup(g, h.group); });
+  if (only && !sprouts.includes(only)) return [];
+  return [{ group: h.group, pausedAt: h.pausedAt, ...(h.pausedUntil ? { until: h.pausedUntil } : {}), ...capped("sprouts", sprouts.map((r) => r.name), MAX_SPROUTS) }];
+});
+
 /** One sprout for `read_sprout`: its standing and, for the owner, its signals, handoffs and wiring problems. */
 export function sproutAwareness(r: Routine, snap: StandingSnapshot, view: AwarenessView, dbFile: string): Record<string, unknown> {
   const standing = standingFor(r, snap, view);
@@ -112,6 +122,7 @@ export function sproutAwareness(r: Routine, snap: StandingSnapshot, view: Awaren
   const all = edges(snap);
   return {
     ...standing,
+    ...capped("pausedGroup", pausedGroups(snap, r), 1),
     ...capped("signals", activeSignals(snap, new Set([...c.requires, ...c.writes].map((x) => x.key))), MAX_SIGNALS),
     ...capped("startedBy", all.filter((e) => e.to === r.name).map(({ from, on }) => ({ sprout: from, on })), MAX_EDGES),
     ...capped("starts", all.filter((e) => e.from === r.name).map(({ to, on }) => ({ sprout: to, on })), MAX_EDGES),
@@ -130,7 +141,7 @@ export function fleetAwareness(snap: StandingSnapshot, view: AwarenessView): Rec
   const back = snap.routines.filter((r) => rank(r) >= 0).sort((a, b) => rank(a) - rank(b)).map((r) => ({ sprout: r.name, ...standingFor(r, snap, view) }));
   return {
     ...capped("heldBack", back, MAX_SPROUTS),
-    ...(view === "owner" ? { ...capped("signals", activeSignals(snap), MAX_SIGNALS), ...capped("handoffs", edges(snap), MAX_EDGES) } : {}),
+    ...(view === "owner" ? { ...capped("pausedGroups", pausedGroups(snap), MAX_SPROUTS), ...capped("signals", activeSignals(snap), MAX_SIGNALS), ...capped("handoffs", edges(snap), MAX_EDGES) } : {}),
   };
 }
 

@@ -1,7 +1,7 @@
 import {
   SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
   type Project, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
-  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation,
+  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation,
 } from "@bean/core";
 import {
   buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
@@ -592,6 +592,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.routinesDropHeld, (_e, name: string, slotAt: string) => routines.dropHeld(name, slotAt));
   ipcMain.handle(IPC.boardList, (_e, query: BoardQuery) => host.board.list(query));
   ipcMain.handle(IPC.boardSet, (_e, change: OwnerSignalMutation) => host.board.set(change));
+  ipcMain.handle(IPC.groupHold, (_e, change: GroupHoldMutation) => host.board.hold(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
   ipcMain.handle(IPC.routineStop, (_e, name: unknown) => routines.stop(name));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));

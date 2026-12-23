@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, TodoItem, WatchWindow } from "@bean/core";
+import type { GroupHold, GroupHoldMutation, Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, TodoItem, WatchWindow } from "@bean/core";
 import { watchWindowText } from "@bean/core/watch-window";
 import { isFolderProblem } from "@bean/core/usage-sections";
 import { sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
@@ -16,7 +16,10 @@ import type { RoutineStateView, RoutineBuildView, DestinationView } from "@bean/
 import { canDesktopNotify, cleanChatSinks } from "./chat-sinks.js";
 import { stepProblemsText } from "./step-ids.js";
 import { BuildPane, DescribePane, ExampleChips, ReviewPane, buildElapsed, ipcErrorMessage } from "./RoutineBuilder.js";
-import { ARCHIVED, NEEDS_FIXING, folderName, sproutSections, uncheckedSections, withUnreadable, type SproutRow, type UnreadableFile } from "./sprout-sections.js";
+import { ARCHIVED, NEEDS_FIXING, folderName, groupSections, sproutSections, uncheckedSections, withUnreadable, type SproutRow, type UnreadableFile } from "./sprout-sections.js";
+import { groupLine, groupNames, holdFor, membersOf, PAUSE_FOR, pauseChange, pauseNotes, resumeChange, resumeNote } from "./group-text.js";
+import { groupOf } from "@bean/core/standing";
+import { readBoard } from "../../shared/board.js";
 import { failureCount, needsReview, watchRowSub, watchStatusLine } from "./watch-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { pauseDayRange, pausedText, scheduleZone, wallClock } from "./core-zone.js";
@@ -54,7 +57,7 @@ type DotKind = "running" | "failed" | "enabled" | "paused" | "demand" | "off" | 
 // Enabled = green, running = glowing green, failed/missed = red, paused = grey — a paused watch
 // never reads as healthy. An on-demand sprout (schedule, auto off) is in use, not off: it shows its
 // run health like any other, and a hollow ring instead of green when idle (green = runs by itself).
-// A dated pause (#1566) or a hold on a signal (#1669) is half green: still on, but not running until its day.
+// A dated pause (#1566), a paused group (#1671) or a hold on a signal (#1669) is half green: still on, but not running until its day.
 export function dotKind(r: Routine, state: RoutineStateView | undefined): DotKind {
   if (needsReview(r, state)) return "review";
   if (!r.enabled && (r.watch || r.triggered || state?.ended)) return "off";
@@ -63,7 +66,7 @@ export function dotKind(r: Routine, state: RoutineStateView | undefined): DotKin
   const last = state?.history[0]?.status;
   // `missed` is a schedule's flag: an on-demand sprout keeps a stale one from before it went on demand.
   if ((r.enabled && state?.missed) || (last && last !== "ok")) return "failed"; // needs-attention reds too
-  if (r.enabled && (state?.pausedUntil || state?.standing?.blocked?.length)) return "paused"; // waiting, not failing
+  if (r.enabled && (state?.pausedUntil || state?.standing?.blocked?.length || state?.standing?.kind === "group")) return "paused"; // waiting, not failing
   return r.enabled ? "enabled" : "demand";
 }
 
@@ -122,6 +125,12 @@ function loadFoldedSections(): string[] {
   return [];
 }
 
+/** The rail's view (#1671): by project unless the owner picked By group. */
+const RAIL_VIEW_KEY = "bean.routines.railView";
+function loadByGroup(): boolean {
+  try { return localStorage.getItem(RAIL_VIEW_KEY) === "group"; } catch { return false; }
+}
+
 // 1a "Routine as a recipe": list rail on the left, a recipe-style editor on the right —
 // cadence reads as a sentence, the fan-out is a numbered timeline of delegate steps.
 export function RoutinesPanel() {
@@ -177,6 +186,19 @@ export function RoutinesPanel() {
   const canWrite = (op: string): boolean => !away && can(op);
   // Whether the core runs signals, holds and handoffs (#1669): only "yes" edits them or sends `force`.
   const board = caps.support("boardList");
+  // Whether it pauses groups (#1671): only "yes" shows any control for it.
+  const groupsOn = caps.support("groupHold");
+  const [groupHolds, setGroupHolds] = useState<GroupHold[]>([]);
+  const readHolds = async (): Promise<void> => {
+    if (groupsOn !== "yes") return;
+    try { setGroupHolds((await readBoard("groups")).items); } catch { /* the last ones stay; the next poll reads again */ }
+  };
+  const latestHolds = useRef(readHolds);
+  latestHolds.current = readHolds;
+  useEffect(() => { void latestHolds.current(); }, [groupsOn]);
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [groupError, setGroupError] = useState("");
+  const [byGroup, setByGroup] = useState(loadByGroup);
   const [triggering, setTriggering] = useState(false);
   // The sprout whose Stop was clicked; "Stopping…" until its runs are gone.
   const [stopping, setStopping] = useState<string | undefined>(undefined);
@@ -235,7 +257,7 @@ export function RoutinesPanel() {
   /** Resolves with the builds it read; undefined when the read failed. */
   const refresh = async (): Promise<RoutineBuildView[] | undefined> => {
     try {
-      const [list, st, bs] = await Promise.all([window.bean.routinesList(), window.bean.routinesState(), window.bean.routinesBuilds()]);
+      const [list, st, bs] = await Promise.all([window.bean.routinesList(), window.bean.routinesState(), window.bean.routinesBuilds(), latestHolds.current()]);
       setRoutines(list);
       endedKey.current = endedKeyOf(st);
       setStates(st);
@@ -297,6 +319,7 @@ export function RoutinesPanel() {
         const key = endedKeyOf(st);
         if (key !== endedKey.current) { endedKey.current = key; void refresh(); }
       }, () => {}); // a missed poll: the next one (or the reattach) reads again
+      void latestHolds.current();
       if (todosSupported) void refreshTodos();
     }, 5000);
     return () => clearInterval(t);
@@ -423,7 +446,7 @@ export function RoutinesPanel() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = q
-      ? routines.filter((r) => r.name.toLowerCase().includes(q) || (r.description ?? "").toLowerCase().includes(q))
+      ? routines.filter((r) => r.name.toLowerCase().includes(q) || (r.description ?? "").toLowerCase().includes(q) || (groupOf(r) ?? "").toLowerCase().includes(q))
       : routines;
     // Automatic first, then on demand, paused watches (and after-another-sprout ones) sink to the bottom (dimmed); original order otherwise.
     const rank = (r: Routine): number => (r.enabled ? 0 : r.watch || r.triggered ? 2 : 1);
@@ -457,6 +480,25 @@ export function RoutinesPanel() {
     },
     [filtered, projects, skills, archivedKey, disabledSkills, brokenSinksKey, brokenWiringKey, unreadableJson, query, catalogReady],
   );
+  // By group only while some sprout has one, and not on a core that can't pause them.
+  const canGroup = groupsOn !== "no" && groupNames(routines).length > 0;
+  const shownSections = useMemo(() => (canGroup && byGroup ? groupSections(sections, filtered) : sections), [sections, filtered, canGroup, byGroup]);
+  const pickView = (group: boolean): void => {
+    setByGroup(group);
+    try { localStorage.setItem(RAIL_VIEW_KEY, group ? "group" : "project"); } catch { /* the view still holds this session */ }
+  };
+  const changeGroup = async (change: GroupHoldMutation): Promise<void> => {
+    setGroupBusy(true);
+    let failed: string | undefined;
+    try {
+      if ("conflict" in await window.bean.groupHold(change)) failed = "it changed since you looked — check it and try again";
+    } catch (e) {
+      failed = ipcErrorMessage(e) ?? "couldn't change it";
+    }
+    await refresh();
+    setGroupError(failed ? `Couldn't ${change.action} ${change.group}: ${failed}` : "");
+    setGroupBusy(false);
+  };
   const setSectionFolded = (key: string, folded: boolean): void => {
     setFoldedSections((prev) => {
       if (prev.includes(key) === folded) return prev;
@@ -519,7 +561,7 @@ export function RoutinesPanel() {
     setChecking(true);
     try {
       const r = await (force && board === "yes" ? window.bean.routinesCheckNow(selected, true) : window.bean.routinesCheckNow(selected));
-      setNotice(r.error ? "" : r.blocked ? "Checked — it's on hold, so nothing new was started" : `Last manual check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
+      setNotice(r.error ? "" : r.blocked && states[selected]?.standing?.kind === "group" ? "Its group is paused, so it wasn't checked" : r.blocked ? "Checked — it's on hold, so nothing new was started" : `Last manual check: ${r.newItems > 0 ? `${r.newItems} new` : "nothing new"}`);
       if (r.error && !r.error.includes("fail")) setError(r.error);
       await refresh();
     } catch (e) {
@@ -905,6 +947,39 @@ export function RoutinesPanel() {
     </div>
   );
 
+  /** A group section's Pause / Resume, beside its fold button (never inside it), and its line. */
+  const groupMenu = (label: string) => {
+    const hold = holdFor(label, groupHolds);
+    const members = membersOf(label, routines).filter((r) => !states[r.name]?.ended?.archived);
+    const queued = resumeNote(members, states);
+    return (
+      <ChipMenu chipLabel={hold ? "Resume" : "Pause"} chipClass="bean-routines-pause-btn bean-routines-group-btn" ariaLabel={`${hold ? "Resume" : "Pause"} group ${label}`}
+        disabled={groupBusy || !canWrite("groupHold")} menuWidth={240}>
+        {(close) => (
+          <div class="bean-chip-menu-list bean-routines-pause-menu" role="group" aria-label={`${hold ? "Resume" : "Pause"} group ${label}`}>
+            {hold ? (
+              <button type="button" class="bean-chip-menu-row" onClick={() => { close(); void changeGroup(resumeChange(hold)); }}>
+                Resume now
+                {queued ? <span class="bean-chip-menu-caption">{queued}</span> : null}
+              </button>
+            ) : (
+              <>
+                {PAUSE_FOR.map(([days, text]) => (
+                  <button key={text} type="button" class="bean-chip-menu-row" onClick={() => { close(); void changeGroup(pauseChange(label, hold, days, new Date())); }}>{text}</button>
+                ))}
+                {pauseNotes(members, states).map((n) => <div key={n} class="bean-chip-menu-caption bean-routines-group-note">{n}</div>)}
+              </>
+            )}
+          </div>
+        )}
+      </ChipMenu>
+    );
+  };
+  const groupStatus = (label: string) => {
+    const line = groupLine(membersOf(label, routines).filter((r) => !states[r.name]?.ended?.archived), states, holdFor(label, groupHolds), new Date(), zone);
+    return line ? <div class="bean-routines-row-line bean-routines-group-line">{line}</div> : null;
+  };
+
   /** A file in the sprouts folder that doesn't load: nothing to select or switch, only what's wrong. */
   const fileRow = (f: UnreadableFile) => (
     <div key={`file:${f.file}`} class="bean-routines-row bean-routines-row--file">
@@ -1029,6 +1104,19 @@ export function RoutinesPanel() {
             <button type="button" class="bean-routines-todo-link" onClick={catalog.retry}>Retry</button>
           </div>
         ) : null}
+        {groupError ? (
+          <div class="bean-routines-rail-banner bean-routines-group-error" role="alert">
+            {groupError}{" "}
+            <button type="button" class="bean-routines-todo-link" onClick={() => setGroupError("")}>Dismiss</button>
+          </div>
+        ) : null}
+        {canGroup ? (
+          <div class="bean-rb-seg bean-rb-seg--small bean-routines-rail-view" role="group" aria-label="List sprouts">
+            {([["By project", false], ["By group", true]] as const).map(([label, group]) => (
+              <button key={label} type="button" class={`bean-rb-seg-btn${byGroup === group ? " bean-rb-seg-btn--on" : ""}`} aria-pressed={byGroup === group} onClick={() => pickView(group)}>{label}</button>
+            ))}
+          </div>
+        ) : null}
         {describing ? (
           <div class="bean-skills-row bean-routines-row bean-routines-row--build bean-skills-row--selected">
             <span class="bean-routines-row-mark" aria-hidden="true">✦</span>
@@ -1041,16 +1129,18 @@ export function RoutinesPanel() {
         {builds.map(buildRow)}
         {!listLoaded ? null : routines.length === 0 && builds.length === 0 && !describing && unreadableJson === "[]" ? (
           <div class="bean-panel-empty">No sprouts yet — set up something Bean should run on its own.</div>
-        ) : sections.length === 0 ? (
+        ) : shownSections.length === 0 ? (
           <div class="bean-panel-empty">No sprouts match "{query}".</div>
         ) : (
-          sections.map((sec) => {
+          shownSections.map((sec) => {
             // A live query opens every section with a hit (empty ones are already gone) and locks
             // folding meanwhile; the stored state returns when the query clears.
             const searching = query.trim() !== "";
             const open = searching || (sec.key === ARCHIVED) === foldedSections.includes(sec.key);
+            const grouped = groupsOn === "yes" && sec.key.startsWith("group:");
             return (
               <div key={sec.key} class="bean-routines-section" data-section={sec.key}>
+                <div class="bean-routines-rail-head">
                 <button
                   type="button"
                   class={`bean-skills-list-label bean-skills-list-label--toggle bean-notes-group bean-routines-rail-section${sec.key === NEEDS_FIXING ? " bean-routines-rail-section--bad" : ""}`}
@@ -1063,6 +1153,9 @@ export function RoutinesPanel() {
                   {sec.label}
                   <span class="bean-notes-group-count">{sec.rows.length + (sec.files?.length ?? 0)}</span>
                 </button>
+                {grouped ? groupMenu(sec.label) : null}
+                </div>
+                {grouped ? groupStatus(sec.label) : null}
                 {open ? sec.rows.map((row) => routineRow(sec.key, row)) : null}
                 {open ? sec.files?.map(fileRow) : null}
               </div>
@@ -1301,7 +1394,7 @@ export function RoutinesPanel() {
           draft={draft} setDraft={setDraft} selected={selected} projects={projects} ended={ended} savedRoutine={savedRoutine} notifyOnly={notifyOnly}
           can={can} canWrite={canWrite} restore={restore} setWatchNotifyOnly={setWatchNotifyOnly} setTodoDriven={setTodoDriven} dropParallel={dropParallel} remove={remove}
           reviewing={needsReview(draft, selectedState)} host={caps.host}
-          routines={routines} board={board} focusTtl={focusTtl} onFocused={() => setFocusTtl(undefined)}
+          routines={routines} board={board} groups={groupsOn} groupHolds={groupHolds} focusTtl={focusTtl} onFocused={() => setFocusTtl(undefined)}
         />
         )}
         </div>

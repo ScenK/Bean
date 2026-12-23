@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  claimHandoff, claimSchedulerLease, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot,
+  claimHandoff, claimSchedulerLease, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
   handoffHash, handoffProblems, HOP_CAP_REASON, listHandoffs, listSignalRejections, listSignals, RATE_CAP_REASON, recoverHandoffs, runRoutine,
   settleHandoffs, upsertHeldSlot,
-  type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem,
+  type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
 
@@ -280,6 +280,20 @@ describe("delivery", () => {
     await tick(3 + 24 * 60);
     expect(rows()[0]).toEqual(["a", "b", "refused", "held too long"]);
     expect(w.ran).toEqual(["b"]);
+  });
+
+  it("holds while the target's group is paused, and starts it after the resume (#1671)", async () => {
+    const a = sprout("a", { then: [edge("b")] });
+    const b = sprout("b", { group: "Ops" });
+    const hold = { group: "ops", pausedAt: at(0).toISOString(), version: 1 };
+    let holds: GroupHold[] = [hold];
+    const t = rig([a, b], { groupHolds: () => holds });
+    put(a, b);
+    await t.tick(1);
+    expect(listHandoffs(file)).toMatchObject([{ status: "held", reason: GROUP_PAUSED_REASON, holdExpiresAt: at(24 * 60).toISOString() }]);
+    holds = [{ group: "ops", resumedAt: at(2).toISOString(), version: 2 }];
+    await t.tick(3);
+    expect(t.w.ran).toEqual(["b"]);
   });
 
   it("holds while the target runs or is outside its hours", async () => {
