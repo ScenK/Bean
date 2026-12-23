@@ -69,6 +69,10 @@ off the record. It searches only the facts already loaded for the turn (no store
 `forget_memory`, whose intent check still decides. Tool results aren't kept in history: after "which one?" Bean searches
 again, so its order must stay the same for the same query and facts.
 
+**`list_notes` (#1659, core `note-store.ts`)** is gated like `search_chats`: typed desktop turns outside a linked chat, and
+the owner's own DM. Its rows aren't kept in history either, so the description tells Bean to repeat exact titles and dates in
+its reply; "open the second one" then goes through `retrieve_note({ title })`.
+
 **Web search is not an ActionTool.** It's the provider's built-in tool, passed as
 `webSearch: true` on `ConverseDeps["chat"]` (not in `tools: ToolSpec[]`) and appended as
 `{ type: "web_search" }` by `openai-chat.ts`. OpenAI runs it inside the same response, so

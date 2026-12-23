@@ -14,7 +14,7 @@ import { plantMindItem, resolveMindItemByTopic, snoozeMindItemByTopic } from "..
 import { loadPulseSchedule, setEventMuted } from "../pulse-schedule.js";
 import { loadModelMemory, saveModelMemory } from "../model-memory.js";
 import { saveNoteImage } from "../note-images.js";
-import { archiveNote, restoreNoteOutcome, saveNote, searchNotes } from "../note-store.js";
+import { archiveNote, loadNotes, restoreNoteOutcome, saveNote, searchNotes } from "../note-store.js";
 import { makeOpenAIEmbed, makeOpenAIImageGen } from "../openai-chat.js";
 import { enqueueOutbox, outboxErrorLine } from "../outbox.js";
 import { loadPersona } from "../persona-store.js";
@@ -47,7 +47,7 @@ import { TodoProposalStore } from "./todo-proposals.js";
 export type SharedBotDeps = Pick<TeamsBotDeps,
   | "onActivity" | "model" | "rankByMeaning"
   | "loadSkills" | "loadProjects" | "loadPersona" | "loadMemories" | "ownerSubjectIds" | "loadModelMemory" | "saveModelMemory"
-  | "noteProposals" | "saveNote" | "saveNoteImage" | "searchNotes" | "noteArchiveProposals" | "archiveNote" | "restoreNote"
+  | "noteProposals" | "saveNote" | "saveNoteImage" | "searchNotes" | "loadNotes" | "noteArchiveProposals" | "archiveNote" | "restoreNote"
   | "todoProposals" | "queueTodo" | "queueTodoDispatch" | "pendingTodos" | "listTodoRoutines" | "listOpenTodos" | "cancelTodo" | "backgroundWork"
   | "skillProposals" | "saveSkill"
   | "appendMemories" | "deleteMemories" | "shareMemory" | "dream" | "autoMemoryEnabled"
@@ -99,6 +99,7 @@ export function sharedBotDeps(opts: {
     saveNote: (draft) => saveNote(db, draft),
     saveNoteImage: (bytes) => saveNoteImage(db, bytes),
     searchNotes: (query) => searchNotes(db, query),
+    loadNotes: () => loadNotes(db),
     noteArchiveProposals: new NoteArchiveProposalStore(),
     archiveNote: (slug) => archiveNote(db, slug),
     restoreNote: (slug) => restoreNoteOutcome(db, slug),

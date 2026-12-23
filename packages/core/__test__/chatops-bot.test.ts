@@ -168,6 +168,7 @@ function makeDeps(overrides: Partial<TeamsBotDeps> & { converseResult?: Converse
     noteProposals: new NoteProposalStore(),
     saveNote: async (draft) => { savedNotes.push(draft); return "our-chat"; },
     searchNotes: async () => [],
+    loadNotes: async () => [],
     noteArchiveProposals: new NoteArchiveProposalStore(),
     archiveNote: async () => false,
     restoreNote: async () => "missing",
@@ -3941,6 +3942,34 @@ describe("owner routines from chat (#285)", () => {
     expect(h.offered.at(-1)).toContain("set_sprout_enabled");
     expect(results).toEqual(['Paused "mia-summary" — no new runs until it\'s resumed; a run already going finishes.']);
     expect(h.store[0]?.enabled).toBe(false);
+  });
+
+  test("list_notes (#1659) is offered in the owner's 1:1 only, never in the chat-skill follow-up", async () => {
+    const h = setup(routineJson);
+    h.deps.loadNotes = async () => [tripNote];
+    h.deps.loadSkills = async () => [{ name: "summarize", description: "d", body: "SUM BODY", target: "chat", enabled: true }];
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      if (/run summarize/.test(String(last?.content))) return { content: "", toolCalls: [{ name: "propose_run", args: { skill: "summarize", instruction: "go" } }] };
+      return names.includes("list_notes") ? { content: "", toolCalls: [{ id: "1", name: "list_notes", args: {} }] } : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    const ask = { ...msg, text: "which notes do I have?" };
+    await bot.onMessage({ ...ask, scopeId: "s1" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...ask, fromId: "mia", fromName: "Mia", direct: true }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: ask.text }, fx()); // an admin
+    expect(h.offered.length).toBeGreaterThanOrEqual(3);
+    expect(h.offered.every((n) => !n.includes("list_notes"))).toBe(true);
+    await bot.onMessage({ ...ask, direct: true }, fx());
+    expect(results).toHaveLength(1);
+    expect(results[0]).toContain("1. Trip checklist");
+    h.offered.length = 0;
+    await bot.onMessage({ ...msg, direct: true, text: "run summarize" }, fx());
+    expect(h.offered.map((n) => n.includes("list_notes"))).toEqual([true, false]);
   });
 
   test("search_chats (#1629) is offered in the owner's 1:1 only, never in the chat-skill follow-up; on the main conversation Home is left out", async () => {

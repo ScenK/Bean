@@ -1,5 +1,6 @@
 import type { ActionTool } from "../converse.js";
 import { keywordHits, keywordTerms } from "../fts-text.js";
+import { projectNameOf } from "../project-select.js";
 import { quoteFence } from "../prompt.js";
 import type { Project } from "../types.js";
 import { isLive, memoryLine, type Memory, type MemoryLabels } from "./memory.js";
@@ -23,9 +24,7 @@ export interface MemorySearchDeps extends MemoryLabels {
  * typed turn — never in the action list sprout steps share. `converse()` adds the partial-recall line when
  * this tool is offered. */
 export function searchMemoriesTool({ memories, projects, forgotten, ...labels }: MemorySearchDeps): ActionTool {
-  // A project no longer registered goes by its folder name.
-  const projectName = (path: string): string =>
-    (projects.find((p) => p.path === path)?.name ?? path.split("/").filter(Boolean).at(-1) ?? path).toLowerCase();
+  const projectName = (path: string): string => projectNameOf(path, projects).toLowerCase();
   return {
     spec: {
       name: SEARCH_MEMORIES,

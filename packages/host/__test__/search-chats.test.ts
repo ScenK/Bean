@@ -35,13 +35,13 @@ test("a typed turn searches the other saved chats, never the one it's in (#1629)
   expect(result).not.toContain("This chat");
 });
 
-test("search_chats is offered only on typed turns of an unlinked chat, and never to sprout steps (#1629)", async () => {
+test.each(["search_chats", "list_notes"])("%s is offered only on typed turns of an unlinked chat, and never to sprout steps (#1629, #1659)", async (tool) => {
   let names: string[] = [];
   const deps = base(async ({ tools }) => { names = tools.map((t) => t.name); return { content: "ok", toolCalls: [] }; });
   const handler = buildChatHandler(deps);
   const offered = async (req: object, h = handler): Promise<boolean> => {
     await h({ history: [], message: "which router?", ...req }, 1, "m1");
-    return names.includes("search_chats");
+    return names.includes(tool);
   };
   expect(await offered({ source: "typed" })).toBe(true);
   expect(await offered({ source: "loopback" })).toBe(false);
@@ -53,5 +53,5 @@ test("search_chats is offered only on typed turns of an unlinked chat, and never
   expect(await offered({ source: "typed" }, buildChatHandler({ ...deps, boundLog: () => bound }))).toBe(false);
 
   const shared = buildActionTools({ remindersFile: "/x", dbFile: "/y", systemControls: () => false });
-  expect([...shared, ...routineTools(shared)].map((t) => t.spec.name)).not.toContain("search_chats");
+  expect([...shared, ...routineTools(shared)].map((t) => t.spec.name)).not.toContain(tool);
 });

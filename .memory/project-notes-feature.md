@@ -20,6 +20,13 @@ Mechanics (v1, mockup `Notes.dc.html` in the Claude Design project):
   queries (`"word"*`, CJK runs as bigrams), ranked by `bm25()`. Preserves the old JS word-match's "any shared word surfaces the note, not a
   whole-phrase match" contract; the one behavior narrowing is prefix-only matching (old
   `.includes()` could match mid-word, e.g. "map" inside "roadmap" — FTS5 prefix can't).
+- List and open by asking (#1659): `list_notes` (`listNotesTool`) lists live notes newest-updated first (its own order;
+  `loadNotes` puts stars first), 15 by default and 25 at most, "Showing N of M", titles without text. Offered only where
+  `search_chats` is (see convention-action-tools.md). `retrieve_note({ title })` opens a note by exact title wherever
+  `retrieve_note` is offered. Titles aren't unique: when several match it opens none, returns their updated dates (with
+  times if the dates tie) and takes the chosen one back as `updated`. It never falls back to another note.
+- Created date (#1659): no column. `loadNotes` derives `Note.created` = version 1's `updated` (the row itself at v1,
+  else its v1 `notes_history` row); missing history or an undated import leaves it out, and so does the Notes panel header.
 - Chat → note: `propose_note` is a **confirm-first** proposal tool (like `propose_run`, not
   an action tool) — `ConverseResult.proposedNote` → `NoteCard` in chat → `bean:save-note`.
   The composer's 📝 button just sends an explicit "save this as a note" message.
