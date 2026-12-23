@@ -4,6 +4,7 @@ import type { ActionTool } from "./converse.js";
 import type { CliName } from "./launcher.js";
 import { dbFile, outboxDir, personaFile, remindersFile, routinesDir, routineStateFile, skillsDir } from "./config.js";
 import type { DelegateSpawnFn } from "./delegate.js";
+import { commitRunOutcome } from "./coordination-store.js";
 import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dispatch-store.js";
 import { loadMemories } from "./memory/store.js";
 import { loadPersona } from "./persona-store.js";
@@ -15,6 +16,7 @@ import { createRoutineHost, type RoutineHost, type RoutineHostDeps } from "./rou
 import { createRoutineScheduler, type RoutineSchedulerDeps } from "./routine-scheduler.js";
 import { makeRoutineSteps } from "./routine-steps.js";
 import { loadRoutines, loadRoutineStates, saveRoutine, saveRoutineStates, type RoutineWatch } from "./routine-store.js";
+import { sweepBoardOut } from "./signal-writes.js";
 import { loadLayeredSkills } from "./skill-library.js";
 import { listStepAttempts, pruneStepAttempts } from "./step-attempts.js";
 import { addTodo, claimTodo, claimTodoById, dropPendingTodos, listTodos, recoverInterruptedTodos } from "./todo-store.js";
@@ -51,6 +53,8 @@ export interface RoutineWiringDeps {
   seeds?: RoutineHostDeps["seeds"];
   /** The scheduler lease (safety-one-scheduler-per-data-dir): gates every automatic fire. */
   canSchedule: () => boolean;
+  /** Our id in that lease: signal writes re-check it inside their own transaction. */
+  leaseHolder: () => string;
   alarm: NonNullable<RoutineSchedulerDeps["alarm"]>;
   onMissed?: RoutineSchedulerDeps["onMissed"];
   /** Posts a closed sprout dispatch's result at its origin (#919). False = this host can't reach
@@ -109,8 +113,8 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     ...(deps.notify ? { notify: deps.notify } : {}),
     ...(deps.onFeedBrainRun ? { onFeedBrainRun: deps.onFeedBrainRun } : {}),
   });
-  const watchPoll = { fetchText, exec: execWatchCommand(deps.path) };
-  const poll = (w: RoutineWatch): Promise<WatchItem[]> => pollWatch(w, watchPoll);
+  const watchPoll = { fetchText, exec: execWatchCommand(deps.path, dir) };
+  const poll = (w: RoutineWatch): Promise<WatchItem[]> => pollWatch(w, watchPoll); // previews: signals dropped
   const scheduler = createRoutineScheduler({
     canSchedule: deps.canSchedule,
     loadRoutines: () => loadRoutines(routinesDir(dir)),
@@ -129,7 +133,12 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     hasPendingTodos: async (r) => (await listTodos(db, r)).some((t) => t.status === "pending"),
     claimTodo: (r) => claimTodo(db, r),
     claimTodoById: (id) => claimTodoById(db, id),
-    pollWatch: poll,
+    pollWatch: (w, onWrites) => pollWatch(w, watchPoll, onWrites),
+    commitSignals: (routine, runId, signals) => {
+      if (!commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs: [] }, new Date())) {
+        console.warn(`bean: dropped sprout "${routine}"'s signals — this Bean doesn't hold the scheduler lease`);
+      }
+    },
     watchSeen: {
       isSeeded: (r, source) => isWatchSeeded(db, r, source),
       seed: (r, source, ids) => seedWatch(db, r, source, ids),
@@ -164,7 +173,10 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     } catch (err) {
       console.error("bean: interrupted-todo recovery failed", err);
     }
-    if (deps.canSchedule()) scheduler.start();
+    if (deps.canSchedule()) {
+      try { sweepBoardOut(dir); } catch (err) { console.error("bean: clearing old signal files failed", err); }
+      scheduler.start();
+    }
     await sweep();
   };
   return { host, scheduler, pollWatch: poll, start, deliverDispatches: sweep };

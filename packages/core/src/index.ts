@@ -7,6 +7,8 @@ export * from "./project-select.js";
 export * from "./usage-sections.js";
 export * from "./coordination-types.js";
 export * from "./standing.js";
+export * from "./signal-writes.js";
+export * from "./coordination-store.js";
 export * from "./config.js";
 export * from "./persona.js";
 export * from "./persona-store.js";

@@ -1,0 +1,181 @@
+// What a sprout run reports to the shared signals: the BEAN_BOARD_OUT file a command writes, the
+// trailing `SIGNAL:` lines a model step ends with, and the check of both against `Routine.writes`.
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { failedReason } from "./agent-rules.js";
+import { boardOutDir } from "./config.js";
+import { SIGNAL_KEY_RE, type SignalWriteDecl } from "./coordination-types.js";
+
+export const BOARD_OUT_MAX_BYTES = 16 * 1024;
+export const BOARD_OUT_MAX_RECORDS = 32;
+export const BOARD_OUT_MAX_RECORD_BYTES = 1_024;
+export const SIGNAL_NOTE_MAX = 200;
+
+/** One write as reported, not yet checked against what the sprout declares. */
+export type SignalWrite = { op: "set"; key: string; value: string; note?: string } | { op: "clear"; key: string };
+/** A write the sprout declares, with its declaration's lifetime (null = until cleared). */
+export type SignalMutation = SignalWrite & { ttlMinutes: number | null };
+/** A refused write, for `signal_rejections`. `sourceKind`: the step's kind, or "watch". */
+export interface RejectedWrite { stepId?: string; op: "set" | "clear"; key: string; value?: string; sourceKind: string }
+/** What a finished run (or poll) wants committed. */
+export interface RunSignals { signals: SignalMutation[]; rejected: RejectedWrite[] }
+
+const LINE = "SIGNAL:";
+
+/** The JSONL a command wrote. Throws on anything malformed or over a limit: a batch is all or nothing. */
+export function parseBoardOut(bytes: Uint8Array): SignalWrite[] {
+  if (bytes.byteLength > BOARD_OUT_MAX_BYTES) throw new Error(`more than ${BOARD_OUT_MAX_BYTES} bytes`);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const lines = text.split("\n").filter((l) => l.trim());
+  if (lines.length > BOARD_OUT_MAX_RECORDS) throw new Error(`more than ${BOARD_OUT_MAX_RECORDS} records`);
+  return lines.map((line, i) => {
+    const bad = (why: string): Error => new Error(`record ${i + 1} ${why}`);
+    if (Buffer.byteLength(line) > BOARD_OUT_MAX_RECORD_BYTES) throw bad(`is over ${BOARD_OUT_MAX_RECORD_BYTES} bytes`);
+    let v: unknown;
+    try { v = JSON.parse(line); } catch { throw bad("isn't JSON"); }
+    if (typeof v !== "object" || v === null || Array.isArray(v)) throw bad("isn't an object");
+    const { op, key, value, note, ...extra } = v as Record<string, unknown>;
+    if (Object.keys(extra).length > 0) throw bad("has an unknown field");
+    if (typeof key !== "string" || !SIGNAL_KEY_RE.test(key)) throw bad("needs a valid key");
+    if (op === "clear") {
+      if (value !== undefined || note !== undefined) throw bad("clears a signal, so it takes only a key");
+      return { op, key };
+    }
+    if (op !== "set") throw bad('needs op "set" or "clear"');
+    if (typeof value !== "string") throw bad("needs a text value");
+    if (note !== undefined && (typeof note !== "string" || note.length > SIGNAL_NOTE_MAX)) throw bad(`has a note that isn't text of up to ${SIGNAL_NOTE_MAX} characters`);
+    return { op, key, value, ...(note ? { note } : {}) };
+  });
+}
+
+/** Files in use by this process; the sweep leaves them alone. */
+const inUse = new Set<string>();
+
+/** Runs a command with a private file it may report signals through (`BEAN_BOARD_OUT`), and hands back
+ * what it wrote. A malformed report is dropped whole and logged; it never fails the command. */
+export async function withBoardOut<T>(dir: string, run: (file: string) => Promise<T>): Promise<{ result: T; writes: SignalWrite[] }> {
+  const folder = boardOutDir(dir);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const name = `${process.pid}-${randomUUID()}.jsonl`;
+  const file = join(folder, name);
+  inUse.add(name);
+  try {
+    writeFileSync(file, "", { mode: 0o600, flag: "wx" });
+    const result = await run(file);
+    let writes: SignalWrite[] = [];
+    try {
+      writes = parseBoardOut(readBounded(file));
+    } catch (err) {
+      console.warn(`bean: ignored a command's signals: ${err instanceof Error ? err.message : "unreadable"}`);
+    }
+    return { result, writes };
+  } finally {
+    inUse.delete(name);
+    // Recursive: the command may have put a folder there. Never lets a cleanup error replace the outcome.
+    try { rmSync(file, { recursive: true, force: true }); } catch (err) { console.warn("bean: couldn't remove a signals file", err instanceof Error ? err.name : err); }
+  }
+}
+
+/** At most one byte over the limit. The command owns the path by now: no symlink is followed, and a
+ * pipe left there can't block the open. */
+function readBounded(file: string): Uint8Array {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Uint8Array(); // removed = nothing to report
+    throw err;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("not a regular file");
+    const buf = Buffer.alloc(BOARD_OUT_MAX_BYTES + 1);
+    let n = 0;
+    for (let got = -1; got !== 0 && n < buf.length; n += got) got = readSync(fd, buf, n, buf.length - n, null);
+    return buf.subarray(0, n);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Removes report files a crashed Bean left behind — not ones a live process is still using. */
+export function sweepBoardOut(dir: string): void {
+  const folder = boardOutDir(dir);
+  let names: string[];
+  try { names = readdirSync(folder); } catch { return; }
+  for (const name of names) {
+    const pid = Number(name.split("-", 1)[0]);
+    // This pid but not ours: a container restarts under the same pid.
+    if (pid === process.pid ? inUse.has(name) : Number.isInteger(pid) && pid > 0 && alive(pid)) continue;
+    rmSync(join(folder, name), { recursive: true, force: true });
+  }
+}
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+/** What a model step that declares `writes` is told. Goes before the VERDICT / ROUTE contracts. */
+export const signalContract = (decls: readonly SignalWriteDecl[]): string =>
+  "\n\nBean shares what this step finds as signals. After your report, and before any final `VERDICT:` or " +
+  "`ROUTE:` line, write one line per signal that is exactly `SIGNAL: <key>=<value>`, using only these:\n" +
+  decls.map((d) => `- ${d.key}: ${d.values.join(", ")}`).join("\n") +
+  "\nWrite each key at most once, and leave out a signal you couldn't determine.";
+
+/** Takes the `SIGNAL:` lines out of the control lines `output` ends with (`SIGNAL:` / `VERDICT:` /
+ * `ROUTE:`, blanks allowed). Anywhere else such a line is quoted text and stays. */
+export function splitSignalLines(output: string): { text: string; lines: string[] } {
+  const all = output.split("\n");
+  const at = new Set<number>();
+  for (let i = all.length - 1; i >= 0; i--) {
+    const line = all[i]!.trim();
+    if (line.startsWith(LINE)) at.add(i);
+    else if (line && !line.startsWith("VERDICT:") && !line.startsWith("ROUTE:")) break;
+  }
+  if (at.size === 0) return { text: output, lines: [] };
+  return { text: all.filter((_, i) => !at.has(i)).join("\n").trimEnd(), lines: all.filter((_, i) => at.has(i)).map((l) => l.trim()) };
+}
+
+/** `failedReason`, seeing past `SIGNAL:` lines written above the `FAILED:` one. */
+export function failedBehindSignals(output: string): string | undefined {
+  const lines = output.split("\n");
+  const first = lines.findIndex((l) => l.trim() && !l.trim().startsWith(LINE));
+  return first < 0 ? undefined : failedReason(lines.slice(first).join("\n"));
+}
+
+/** Checks a command's writes against what its step (or poll) declares. One undeclared write refuses
+ * the whole batch, like a malformed one. */
+export function judgeBatch(decls: readonly SignalWriteDecl[], writes: readonly SignalWrite[], source: { sourceKind: string; stepId?: string }): RunSignals {
+  const signals: SignalMutation[] = [];
+  const rejected: RejectedWrite[] = [];
+  for (const w of writes) {
+    const decl = decls.find((d) => d.key === w.key && (w.op === "clear" || d.values.includes(w.value)));
+    if (decl) signals.push({ ...w, ttlMinutes: decl.ttlMinutes });
+    else rejected.push(reject(w, source));
+  }
+  return { signals: rejected.length > 0 ? [] : signals, rejected };
+}
+
+/** Checks a model step's `SIGNAL:` lines, each on its own: an undeclared key or value is refused, and
+ * so is every line of a key written twice. A line with no readable key can't be recorded. */
+export function judgeSignalLines(decls: readonly SignalWriteDecl[], lines: readonly string[], source: { sourceKind: string; stepId?: string }): RunSignals {
+  const writes = lines.flatMap((line): Extract<SignalWrite, { op: "set" }>[] => {
+    const body = line.slice(LINE.length);
+    const eq = body.indexOf("=");
+    const key = body.slice(0, Math.max(eq, 0)).trim();
+    return SIGNAL_KEY_RE.test(key) ? [{ op: "set", key, value: body.slice(eq + 1).trim() }] : [];
+  });
+  const seen = new Map<string, number>();
+  for (const w of writes) seen.set(w.key, (seen.get(w.key) ?? 0) + 1);
+  const out: RunSignals = { signals: [], rejected: [] };
+  for (const w of writes) {
+    const decl = decls.find((d) => d.key === w.key && d.values.includes(w.value));
+    if (decl && seen.get(w.key) === 1) out.signals.push({ ...w, ttlMinutes: decl.ttlMinutes });
+    else if (out.rejected.length < BOARD_OUT_MAX_RECORDS) out.rejected.push(reject(w, source));
+  }
+  return out;
+}
+
+/** Cut to a token's length: a refused value is shown to the owner, never used. */
+const reject = (w: SignalWrite, source: { sourceKind: string; stepId?: string }): RejectedWrite =>
+  ({ ...source, op: w.op, key: w.key, ...(w.op === "set" ? { value: w.value.slice(0, 40) } : {}) });

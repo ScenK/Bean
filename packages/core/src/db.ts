@@ -528,6 +528,45 @@ CREATE TABLE IF NOT EXISTS mind_items (
   reconciled_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS mind_items_status ON mind_items(status, updated_at);
+
+-- Signals sprouts share (coordination-store.ts). version is the AUTOINCREMENT key, so a revision is
+-- never reused, even for a key pruned and set again: a stale owner edit can't match a newer row.
+-- While pinned, the owner's value holds and automated reports land in shadow_*.
+CREATE TABLE IF NOT EXISTS coordination_signals (
+  key               TEXT NOT NULL UNIQUE,
+  value             TEXT NOT NULL,
+  note              TEXT,
+  set_by            TEXT NOT NULL,
+  run_id            TEXT,
+  updated_at        TEXT NOT NULL,
+  expires_at        TEXT,
+  cleared_at        TEXT,
+  pinned            INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  pin_expires_at    TEXT,
+  shadow_value      TEXT,
+  shadow_note       TEXT,
+  shadow_by         TEXT,
+  shadow_run_id     TEXT,
+  shadow_at         TEXT,
+  shadow_expires_at TEXT,
+  shadow_cleared    INTEGER NOT NULL DEFAULT 0 CHECK (shadow_cleared IN (0, 1)),
+  version           INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
+-- Signal writes refused because the sprout doesn't declare them, one row per distinct write.
+CREATE TABLE IF NOT EXISTS signal_rejections (
+  id          TEXT PRIMARY KEY,
+  routine     TEXT NOT NULL,
+  step_id     TEXT NOT NULL DEFAULT '',
+  op          TEXT NOT NULL CHECK (op IN ('set', 'clear')),
+  key         TEXT NOT NULL,
+  value       TEXT NOT NULL DEFAULT '',
+  source_kind TEXT NOT NULL,
+  count       INTEGER NOT NULL DEFAULT 1,
+  last_at     TEXT NOT NULL,
+  dismissed   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (routine, step_id, op, key, value)
+);
 `;
 
 const cache = new Map<string, DatabaseSync>();

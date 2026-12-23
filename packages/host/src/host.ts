@@ -410,6 +410,7 @@ export async function createHost(deps: HostDeps) {
     }),
     onFeedBrainRun: () => pulseHandle?.wake(),
     canSchedule: () => schedulerLease.held() && !updating, // fails closed past the last good renewal
+    leaseHolder: schedulerLease.holderId,
     alarm: (routine, error) => {
       if (deps.notification.available()) {
         void deps.notification.send({ title: `Sprout: ${routine.name}`, body: `Can't check for new items — ${error}`, meta: { open: "routines" } });

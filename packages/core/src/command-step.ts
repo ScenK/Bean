@@ -1,9 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:os";
+import type { SignalWrite } from "./signal-writes.js";
 
 /** What a routine command step reports: the exit code and a capped stdout+stderr tail. `omitted` = chars
  * cut from the start (absent = whole) — kept out of `output`, which feeds files and `ROUTE:` parsing raw. */
-export interface CommandStepOutcome { exitCode: number; output: string; omitted?: number }
+export interface CommandStepOutcome {
+  exitCode: number; output: string; omitted?: number;
+  /** The signals it reported through `BEAN_BOARD_OUT`, unchecked (absent = none). */
+  writes?: SignalWrite[];
+}
 
 export interface ShellCommandOptions {
   cwd: string;

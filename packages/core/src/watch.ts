@@ -1,4 +1,5 @@
 import type { RoutineWatch } from "./routine-store.js";
+import type { SignalWrite } from "./signal-writes.js";
 
 /** One item a watch sees. `id` is the dedupe key (feed entry id / command `id`). */
 export interface WatchItem { id: string; text: string; link?: string }
@@ -7,8 +8,8 @@ export interface WatchPollDeps {
   /** GET a URL and return its body; rejects on network error or non-2xx. */
   fetchText: (url: string) => Promise<string>;
   /** Runs `command` in a shell; rejects on non-zero exit / timeout with a message that
-   * includes stderr and the exit code. */
-  exec: (command: string) => Promise<string>;
+   * includes stderr and the exit code. `onWrites` gets the signals a successful command reported. */
+  exec: (command: string, onWrites?: (writes: SignalWrite[]) => void) => Promise<string>;
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -132,8 +133,9 @@ export function discoverFeedUrl(html: string, pageUrl: string): string | undefin
 
 export const looksLikeFeed = (body: string): boolean => /<(rss|feed)[\s>]/i.test(body.slice(0, 2000));
 
-export async function pollWatch(watch: RoutineWatch, deps: WatchPollDeps): Promise<WatchItem[]> {
-  if (watch.kind === "command") return parseCommandOutput(await deps.exec(watch.command));
+/** `onWrites` = a live poll's: a preview or a seeding check leaves it out, so its signals are dropped. */
+export async function pollWatch(watch: RoutineWatch, deps: WatchPollDeps, onWrites?: (writes: SignalWrite[]) => void): Promise<WatchItem[]> {
+  if (watch.kind === "command") return parseCommandOutput(await deps.exec(watch.command, onWrites));
   const body = await deps.fetchText(watch.url);
   if (!looksLikeFeed(body)) {
     // A consent/interstitial page (e.g. consent.youtube.com) comes back as HTML with 200.

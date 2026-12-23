@@ -1,6 +1,8 @@
 // packages/core/src/routine-scheduler.ts
 import { nextRun } from "./cron.js";
-import { describeCoordinationErrors } from "./coordination-types.js";
+import { randomUUID } from "node:crypto";
+import { coordinationOf, describeCoordinationErrors } from "./coordination-types.js";
+import { judgeBatch, type RunSignals, type SignalWrite } from "./signal-writes.js";
 import { appendRunRecord, hasEnded, isArchived, isExpired, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
 import { takesAnswers } from "./sprout-answers.js";
@@ -50,7 +52,11 @@ export interface RoutineSchedulerDeps {
    * Absent = no exact-todo runs. */
   claimTodoById?: (id: string) => Promise<TodoItem | undefined>;
   /** Watch triggers (all optional — absent = watch routines never poll). */
-  pollWatch?: (watch: RoutineWatch) => Promise<WatchItem[]>;
+  /** `onWrites` gets the signals a live poll's command reported; checks that must commit none omit it. */
+  pollWatch?: (watch: RoutineWatch, onWrites?: (writes: SignalWrite[]) => void) => Promise<WatchItem[]>;
+  /** Commits what a run or a live poll (`runId` absent) reported, only while this host holds the
+   * scheduler lease. Absent = signals are dropped. */
+  commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals) => void;
   watchSeen?: WatchSeenDeps;
   addTodo?: (routine: string, text: string) => Promise<void>;
   saveRoutine?: (routine: Routine) => Promise<void>;
@@ -283,6 +289,12 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try { deps.pruneAttempts?.(name, keep); } catch (err) { console.warn("bean: step attempt prune failed", err instanceof Error ? err.name : err); }
   };
 
+  /** Before the run's record is saved. A failed write loses the signals, never the run. */
+  const commitSignals = (routine: string, runId: string | undefined, s: RunSignals | undefined): void => {
+    if (!s || s.signals.length + s.rejected.length === 0) return;
+    try { deps.commitSignals?.(routine, runId, s); } catch (err) { console.error(`bean: routine "${routine}" couldn't save its signals`, err); }
+  };
+
   // Consecutive poll failures, in memory (resets on restart — the alarm is a nudge, not a log).
   const failures = new Map<string, number>();
   const polling = new Set<string>();
@@ -325,6 +337,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace) : undefined, opts.retry));
       run = outcomeOf(result);
       stoppedRun = result.stopped === true;
+      commitSignals(routine.name, result.record.id, result.signals);
       const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record);
       if (result.record.done && !stoppedRun) await settleDone(routine, result, run, opts, save);
       else {
@@ -372,6 +385,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           const result = await checkSinks(routine, await deps.runRoutine(routine, todo, ctl.signal));
           runs[at] = outcomeOf(result);
           if (result.stopped) stoppedRun = true;
+          commitSignals(routine.name, result.record.id, result.signals);
           const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, true);
           if (result.record.done && !result.stopped) await settleDone(routine, result, runs[at]!, opts, save);
           else {
@@ -482,11 +496,13 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** New items on a notify-only watch: the digest is built here (no model, no runRoutine) and
    * one RunRecord is written per fire, so the Dashboard and run list show it. */
   /** False = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
-  async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean): Promise<boolean> {
+  async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean, signals: RunSignals): Promise<boolean> {
+    const id = randomUUID();
     const digest = watchDigest(items);
     const fired = await checkSinks(routine, {
-      digest, results: [], record: { startedAt: at, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
+      digest, results: [], record: { id, startedAt: at, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
     });
+    commitSignals(routine.name, id, signals);
     await appendAndPrune(routine.name, fired.record, () => count(routine.name) > 0);
     // ponytail: a lease lost during the history save leaves that one record undelivered; the new
     // holder re-offers the items (not marked seen). Delivery itself, once started, can't be recalled.
@@ -519,13 +535,14 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     polling.add(routine.name);
     try {
       let items: WatchItem[];
+      let writes: SignalWrite[] = [];
       try {
-        items = await deps.pollWatch(watch);
+        items = await deps.pollWatch(watch, (w) => { writes = w; });
       } catch (err) {
         return await fail(err);
       }
       // The hand-off is the poll's commit, in the sprout's lane against the current definition.
-      return await withSprout(routine.name, () => handOff(items));
+      return await withSprout(routine.name, () => handOff(items, writes));
     } catch (err) {
       console.error(`bean: watch "${routine.name}" poll failed`, err);
       return await fail(err);
@@ -533,7 +550,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       polling.delete(routine.name);
     }
 
-    async function handOff(items: WatchItem[]): Promise<WatchCheckResult> {
+    async function handOff(items: WatchItem[], writes: SignalWrite[]): Promise<WatchCheckResult> {
       if (!watch || !deps.watchSeen) return { newItems: 0 };
       // Edited while this poll was in flight: these results belong to the old source — drop
       // them rather than seeding/stamping the new one with them. Ended, or restored (`until`
@@ -551,16 +568,18 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       } else {
         const unseen = new Set(deps.watchSeen.unseen(routine.name, ids));
         fresh = unique.filter((i) => unseen.has(i.id));
+        const signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
         // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
         // crash or failed insert re-offers it next poll instead of silently dropping it.
         if (fresh.length > 0 && routine.steps.length === 0) {
-          if (!(await fireNotify(routine, fresh, at, lost))) return { newItems: 0 };
+          if (!(await fireNotify(routine, fresh, at, lost, signals))) return { newItems: 0 };
         } else {
           for (const item of fresh) {
             if (lost()) return { newItems: 0 }; // the rest stay unseen for the new holder
             await deps.addTodo?.(routine.name, watchTodoText(item));
             deps.watchSeen.markNew(routine.name, [item.id]);
           }
+          commitSignals(routine.name, undefined, signals); // every live poll, new items or not
         }
         deps.watchSeen.markNew(routine.name, ids); // refresh seen_at for everything still there
       }
