@@ -111,7 +111,7 @@ describe("Home Seeds (#1159)", () => {
     expect(bean.listSeeds).toHaveBeenCalled();
 
     await click(bubble.querySelector("button.bean-pulse-caption"));
-    expect(bubble.querySelector(".bean-pulse-caption")?.textContent).toMatch(/^Bean noticed · /);
+    expect(bubble.querySelector(".bean-pulse-caption")?.textContent).toBe("Bean noticed");
     const pop = shownChat().querySelector(".bean-seeds-pop")!;
     expect(pop.querySelectorAll(".bean-seed")).toHaveLength(2);
 
@@ -365,7 +365,7 @@ describe("Home Seeds (#1159)", () => {
     await openHome();
     expect(chip()).toBeNull();
     expect(shownChat().querySelector("button.bean-pulse-caption")).toBeNull();
-    expect(shownChat().querySelector(".bean-pulse-caption")?.textContent).toMatch(/^Bean noticed · /);
+    expect(shownChat().querySelector(".bean-pulse-caption")?.textContent).toBe("Bean noticed");
     expect(root.querySelector(".bean-chat-sidebar-home-sub")?.textContent).toBe("Superagent");
     expect(bean.listSeeds).not.toHaveBeenCalled();
   });

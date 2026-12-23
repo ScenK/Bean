@@ -62,6 +62,16 @@ test("chat quote: replying to an earlier message", async () => {
     expect(card!.width).toBeGreaterThan(bubble!.width);
     expect(card!.x).toBeGreaterThanOrEqual(bubble!.x);
 
+    // The time shows beside the hovered bubble only, inside the pane.
+    await expect(short.locator(".bean-bubble-time")).toHaveCSS("opacity", "1");
+    await expect(sent.locator(".bean-bubble-time")).toHaveCSS("opacity", "0");
+    await sent.hover();
+    await expect(sent.locator(".bean-bubble-time")).toHaveCSS("opacity", "1");
+    await expect(short.locator(".bean-bubble-time")).toHaveCSS("opacity", "0");
+    const time = (await sent.locator(".bean-bubble-time").boundingBox())!;
+    expect(time.x + time.width).toBeLessThanOrEqual((await sent.boundingBox())!.x);
+    expect(time.x).toBeGreaterThanOrEqual((await shown.locator(".bean-chat-scroll").boundingBox())!.x);
+
     // The second request: the framed quote right before the user's own, untouched words.
     const body = JSON.stringify(stub.requests[1]);
     expect(body).toContain("The user is replying to this earlier message by you (Bean)");

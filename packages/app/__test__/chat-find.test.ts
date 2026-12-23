@@ -35,9 +35,9 @@ describe("findRanges", () => {
     expect(found(html.replace("<details>", "<details open>"), "needle")).toHaveLength(2);
   });
 
-  it("skips screen-reader-only labels, buttons, form controls and hidden elements", () => {
+  it("skips screen-reader-only labels, buttons, form controls, hover-only times and hidden elements", () => {
     const html = `<span class="bean-sr-only">You: </span><button>You</button><textarea>You</textarea>
-      <div hidden>You</div><p>you</p>`;
+      <div hidden>You</div><div class="bean-bubble-time">You</div><p>you</p>`;
     expect(found(html, "you")).toEqual(["you"]);
   });
 

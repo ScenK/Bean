@@ -1096,7 +1096,7 @@ export function ChatPanel({
     if (!t || source === undefined) return null;
     return <TranslationBubble t={t} beanName={beanName} user={user} follow={() => atBottomRef.current} onRetry={() => translations.retry(it.id, source)} />;
   };
-  // Every message bubble's time; a message saved before times were kept shows none.
+  // Every message bubble's time, shown beside it on hover; a message saved before times were kept has none.
   const sentAt = (at: string | undefined) => (at ? <div class="bean-bubble-time">{clock(at)}</div> : null);
   const speaker = (it: ChatItem) => <span class="bean-sr-only">{agentLabel(itemAgent(it) ?? "bean", beanName)}: </span>;
   const quoteFrom = (q: ChatQuote): string => (q.from === "seed" ? "🌱 About a seed" : q.from === "user" ? "You" : agentLabel(q.from, beanName));
@@ -1386,7 +1386,7 @@ export function ChatPanel({
           if (it.kind === "post" && (it.postKind === "pulse" || it.postKind === "reminder")) {
             // Bean's own check-in (#1159) or fired reminder (#1344): a plain Bean bubble — no sprout head,
             // no cards. A check-in's caption opens Seeds; a reminder's body already says when it was due.
-            const caption = `${beanName} noticed · ${clock(it.at)}`;
+            const caption = `${beanName} noticed`;
             return (
               <div key={it.id} class="bean-chat-row">
                 <span class="bean-chat-row-avatar"><AgentAvatar agent="bean" /></span>
@@ -1394,9 +1394,10 @@ export function ChatPanel({
                   <div class={`bean-bubble bean-bubble--bean bean-pulse${reactable(it)}`} data-item-id={it.id}>
                     <span class="bean-sr-only">{beanName}: </span>
                     <Markdown text={it.text} />
-                    {it.postKind === "reminder" ? sentAt(it.at) : showSeeds
+                    {it.postKind === "reminder" ? null : showSeeds
                       ? <button type="button" class="bean-pulse-caption" data-seeds-toggle title="Open Seeds" onClick={() => setSeedsOpen(true)}>{caption}</button>
                       : <div class="bean-pulse-caption">{caption}</div>}
+                    {sentAt(it.at)}
                     {reactions(it)}
                   </div>
                   {translation(it)}
