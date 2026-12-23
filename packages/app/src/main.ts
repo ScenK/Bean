@@ -17,7 +17,7 @@ import {
 } from "@bean/core";
 import type { Transport } from "@bean/core";
 import { createAvatarWindow, loadAvatarWindow, createComponentWindow } from "./windows.js";
-import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload } from "./ipc.js";
+import { registerIpc, registerShellIpc, buildDroppedUrlStore, buildTargetDelivery, buildChatPromptStore, buildInterruptedRunStore, notificationOpens, buildPendingUpdateStore, type ChatPromptPayload, type ComponentPayload } from "./ipc.js";
 import { IPC, SHELL_ONLY_KINDS, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { registerNoCore } from "./channel-contract.js";
 import { addCore, coreCli, coreFile, coreLabel, loadCoreChoice, oneTimeCommand, parseRemoteCore, probeCore, saveCoreChoice, sshArgs, type CoreChoice, type SshRun } from "./core-store.js";
@@ -537,28 +537,22 @@ app.whenReady().then(async () => {
   // the push. droppedUrlStore.get() is stashed alongside every push so the renderer can pull it
   // on mount instead.
   const droppedUrlStore = buildDroppedUrlStore();
-  // A run to open in the Dashboard: pulled on mount by a fresh (or still-loading) window, pushed to
-  // an open one. A mounted window never stores it — that would make a later reopen jump to an old run.
-  let pendingDashboardTarget: DashboardTarget | undefined;
-  const openComponent = (requested: ComponentKind, requestedPayload?: ChatDrop | DashboardTarget): void => {
+  // What to open in the Dashboard or Sprouts panel.
+  const targets = buildTargetDelivery();
+  const openComponent = (requested: ComponentKind, requestedPayload?: ComponentPayload): void => {
     // No core attached: every window that needs one opens Add a core instead (#810).
     const noCore = !host && !remote && !SHELL_ONLY_KINDS.includes(requested);
     const kind = noCore ? "cores" : requested;
     const payload = noCore ? undefined : requestedPayload;
     // A chat payload is a ChatDrop by now (openComponentPayload checks it per kind).
     const droppedUrl = kind === "chat" ? payload as ChatDrop | undefined : undefined;
-    const target = kind === "dashboard" ? payload as DashboardTarget | undefined : undefined;
     const existing = componentWindows.get(kind);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
       // A tucked chat comes back as it was; any re-summon calls off a hide still on its way.
       chatCloses.get(existing)?.summon();
       existing.focus();
-      if (target) {
-        // Still loading (opened a moment ago): it may not have subscribed yet, so it pulls too.
-        if (existing.webContents.isLoading()) pendingDashboardTarget = target;
-        sendToWindow(existing, IPC.dashboardTarget, target);
-      }
+      targets.deliver(kind, payload, { loading: existing.webContents.isLoading(), push: (channel, target) => sendToWindow(existing, channel, target) });
       if (droppedUrl && kind === "chat") {
         droppedUrlStore.set(droppedUrl);
         sendToWindow(existing, IPC.componentDroppedUrl, droppedUrl);
@@ -615,7 +609,7 @@ app.whenReady().then(async () => {
       droppedUrlStore.set(droppedUrl);
       sendToWindow(win, IPC.componentDroppedUrl, droppedUrl);
     }
-    if (target) pendingDashboardTarget = target;
+    targets.deliver(kind, payload);
   };
   // The chat window on Home (#961): pushed to an open window, pulled by one still loading.
   let pendingHome = false;
@@ -961,7 +955,8 @@ app.whenReady().then(async () => {
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
       getPendingDroppedUrl: droppedUrlStore.get,
-      getPendingDashboardTarget: () => { const t = pendingDashboardTarget; pendingDashboardTarget = undefined; return t; },
+      getPendingDashboardTarget: targets.takeDashboard,
+      getPendingSproutsTarget: targets.takeSprouts,
       runInChat,
       getPendingChatPrompt: chatPromptStore.get,
       getPendingInterruptedRunNotices: interruptedRunStore.get,

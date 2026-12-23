@@ -1,16 +1,16 @@
 import {
-  launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
+  SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
   type Project, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
-  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest,
+  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation,
 } from "@bean/core";
 import {
-  buildConfigHandlers, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
+  buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
 } from "@bean/host";
 import { execFile } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { IPC, type Theme, type ComponentKind, type DashboardTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
+import { IPC, type Theme, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type DroppedImage, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome } from "./channels.js";
 import { terminalLink, type TerminalTasks } from "./terminal-tasks.js";
 import { chatPathTarget, openChatPath } from "./chat-open-path.js";
 import type { ChatopsBot, ChatopsState } from "@bean/host";
@@ -35,15 +35,60 @@ export function buildDroppedUrlStore(): { set: (drop: ChatDrop) => void; get: ()
 }
 
 // A Dashboard target crosses from a renderer (bubble click) or a notification's `meta` — both
-// untrusted shapes. Keep only a non-empty routine name and, if present, an ISO `startedAt`; a
-// present-but-invalid date rejects the whole target rather than being coerced.
+// untrusted shapes. Keep only a non-empty routine name and, if present, an ISO `startedAt` — or the
+// Signals view and a signal key; a present-but-invalid part rejects the whole target rather than being coerced.
 export function parseDashboardTarget(v: unknown): DashboardTarget | undefined {
   if (typeof v !== "object" || v === null) return undefined;
-  const { routine, startedAt } = v as Record<string, unknown>;
+  const { routine, startedAt, view, signal } = v as Record<string, unknown>;
+  if (view === "signals") {
+    if (signal === undefined) return { view };
+    return typeof signal === "string" && SIGNAL_KEY_RE.test(signal) ? { view, signal } : undefined;
+  }
   if (typeof routine !== "string" || !routine) return undefined;
   if (startedAt === undefined) return { routine };
   const iso = typeof startedAt === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(startedAt) && !Number.isNaN(Date.parse(startedAt));
   return iso ? { routine, startedAt } : undefined;
+}
+
+const SPROUT_TABS = ["recipe", "queue", "history", "settings"] as const;
+
+/** A Sprouts target from a renderer, held to the same rule: any invalid part rejects it all. */
+export function parseSproutsTarget(v: unknown): SproutsTarget | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const { routine, tab: rawTab, prefillWrite: w } = v as Record<string, unknown>;
+  if (typeof routine !== "string" || !routine) return undefined;
+  const tab = SPROUT_TABS.find((t) => t === rawTab);
+  if (rawTab !== undefined && !tab) return undefined;
+  const target: SproutsTarget = { routine, ...(tab ? { tab } : {}) };
+  if (w === undefined) return target;
+  if (typeof w !== "object" || w === null) return undefined;
+  const { key, value, sourceKind, stepId } = w as Record<string, unknown>;
+  if (typeof key !== "string" || !SIGNAL_KEY_RE.test(key) || typeof value !== "string" || !SIGNAL_TOKEN_RE.test(value)) return undefined;
+  if ((sourceKind !== "poll" && sourceKind !== "step") || (stepId !== undefined && (typeof stepId !== "string" || !stepId))) return undefined;
+  return { ...target, prefillWrite: { key, value, sourceKind, ...(stepId !== undefined ? { stepId } : {}) } };
+}
+
+/** What `openComponent` can carry, already checked for its window's kind. */
+export type ComponentPayload = ChatDrop | DashboardTarget | SproutsTarget;
+
+/** Deep-link targets by window kind: pushed to an open window, and kept for one that is fresh or still
+ * loading to pull on mount. A mounted window's is never kept — a later reopen would jump to it again. */
+export function buildTargetDelivery(): {
+  deliver: (kind: ComponentKind, target: ComponentPayload | undefined, open?: { loading: boolean; push: (channel: typeof IPC.dashboardTarget | typeof IPC.sproutsTarget, target: ComponentPayload) => void }) => void;
+  takeDashboard: () => DashboardTarget | undefined;
+  takeSprouts: () => SproutsTarget | undefined;
+} {
+  const pending = new Map<ComponentKind, ComponentPayload>();
+  const take = (kind: ComponentKind): ComponentPayload | undefined => { const t = pending.get(kind); pending.delete(kind); return t; };
+  return {
+    deliver: (kind, target, open) => {
+      if (target === undefined || (kind !== "dashboard" && kind !== "routines")) return;
+      if (!open || open.loading) pending.set(kind, target);
+      open?.push(kind === "dashboard" ? IPC.dashboardTarget : IPC.sproutsTarget, target);
+    },
+    takeDashboard: () => take("dashboard") as DashboardTarget | undefined,
+    takeSprouts: () => take("routines") as SproutsTarget | undefined,
+  };
 }
 
 const isDroppedImage = (v: unknown): v is DroppedImage => {
@@ -55,8 +100,8 @@ const isDroppedImage = (v: unknown): v is DroppedImage => {
 };
 
 /** `openComponent`'s second argument, by kind: a dropped URL, images or a skill only for chat, a run
- * target only for the dashboard; anything else is dropped. */
-export function openComponentPayload(kind: ComponentKind, payload: unknown): ChatDrop | DashboardTarget | undefined {
+ * or signal target only for the dashboard, a sprout one only for Sprouts; anything else is dropped. */
+export function openComponentPayload(kind: ComponentKind, payload: unknown): ComponentPayload | undefined {
   if (kind === "chat") {
     if (typeof payload === "string") return payload;
     if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
@@ -68,6 +113,7 @@ export function openComponentPayload(kind: ComponentKind, payload: unknown): Cha
     return Array.isArray(payload) && payload.length > 0 && payload.every(isDroppedImage) ? payload : undefined;
   }
   if (kind === "dashboard") return parseDashboardTarget(payload);
+  if (kind === "routines") return parseSproutsTarget(payload);
   return undefined;
 }
 
@@ -274,9 +320,10 @@ export interface ShellIpcDeps extends ThemeHandlerDeps, UpdateHandlerDeps {
   push: Push;
   /** Dialogs, Finder, the browser and window sizing — Electron, injected (app/src/shell-ops.ts). */
   shell: ShellOps;
-  openComponent: (kind: ComponentKind, payload?: ChatDrop | DashboardTarget) => void;
+  openComponent: (kind: ComponentKind, payload?: ComponentPayload) => void;
   getPendingDroppedUrl: () => ChatDrop | undefined;
   getPendingDashboardTarget: () => DashboardTarget | undefined;
+  getPendingSproutsTarget: () => SproutsTarget | undefined;
   /** The chat window on Home (#961), and whether a mounting one should start there. */
   openChatHome: () => void;
   getPendingChatHome: () => boolean;
@@ -540,12 +587,15 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.routinesSave, (_e, routine: Routine) => routines.save(routine));
   ipcMain.handle(IPC.routinesDelete, (_e, name: string) => routines.remove(name));
   ipcMain.handle(IPC.routinesState, () => routines.state());
-  ipcMain.handle(IPC.routinesRunNow, (_e, name: string) => routines.runNow(name));
-  ipcMain.handle(IPC.routinesRetryLast, (_e, name: string, runId: string) => routines.retryLast(name, runId));
+  ipcMain.handle(IPC.routinesRunNow, (_e, name: string, force?: boolean) => routines.runNow(name, force));
+  ipcMain.handle(IPC.routinesRetryLast, (_e, name: string, runId: string, force?: boolean) => routines.retryLast(name, runId, force));
+  ipcMain.handle(IPC.routinesDropHeld, (_e, name: string, slotAt: string) => routines.dropHeld(name, slotAt));
+  ipcMain.handle(IPC.boardList, (_e, query: BoardQuery) => host.board.list(query));
+  ipcMain.handle(IPC.boardSet, (_e, change: OwnerSignalMutation) => host.board.set(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
   ipcMain.handle(IPC.routineStop, (_e, name: unknown) => routines.stop(name));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));
-  ipcMain.handle(IPC.routinesCheckNow, (_e, name: string) => routines.checkNow(name));
+  ipcMain.handle(IPC.routinesCheckNow, (_e, name: string, force?: boolean) => routines.checkNow(name, force));
   ipcMain.handle(IPC.routinesPreviewWatch, (_e, w: RoutineWatch) => routines.previewWatch(w));
   ipcMain.handle(IPC.routinesEnableWatch, (_e, name: string, queueExisting: boolean) => routines.enableWatch(name, queueExisting));
   ipcMain.handle(IPC.routinesSinkRecipients, () => routines.sinkRecipients());
@@ -597,6 +647,7 @@ export function registerShellIpc(electronIpc: IpcLike, deps: ShellIpcDeps): void
   ipcMain.handle(IPC.openComponent, (_e, kind: ComponentKind, payload?: unknown) => deps.openComponent(kind, openComponentPayload(kind, payload)));
   ipcMain.handle(IPC.getPendingDroppedUrl, () => deps.getPendingDroppedUrl());
   ipcMain.handle(IPC.getPendingDashboardTarget, () => deps.getPendingDashboardTarget());
+  ipcMain.handle(IPC.getPendingSproutsTarget, () => deps.getPendingSproutsTarget());
   ipcMain.on(IPC.openChatHome, () => deps.openChatHome());
   ipcMain.handle(IPC.getPendingChatHome, () => deps.getPendingChatHome());
   ipcMain.on(IPC.runInChat, (_e, payload: ChatPromptPayload) => deps.runInChat(payload));

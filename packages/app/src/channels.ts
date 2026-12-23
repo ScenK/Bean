@@ -43,7 +43,16 @@ export interface CoreListing {
 export type AvatarMode = "normal" | "hover" | "menu" | "drag";
 /** A run to open in the Dashboard: routine + its run record's `startedAt` (absent = the routine's
  * latest recorded run — the run itself wasn't recorded). */
-export interface DashboardTarget { routine: string; startedAt?: string }
+export interface DashboardRunTarget { routine: string; startedAt?: string }
+/** What to open in the Dashboard: a run, or its Signals (#1668), on one signal's key if named. */
+export type DashboardTarget = DashboardRunTarget | { view: "signals"; signal?: string };
+/** A sprout to open in the Sprouts panel (#1668). `prefillWrite` = a refused signal write to offer as
+ * a new declared one, in the draft only. */
+export interface SproutsTarget {
+  routine: string;
+  tab?: "recipe" | "queue" | "history" | "settings";
+  prefillWrite?: { key: string; value: string; sourceKind: "poll" | "step"; stepId?: string };
+}
 /** An image, PDF or text file dropped on the avatar, forwarded to chat. `data` (base64) is absent when the
  * avatar didn't read it — unattachable, so the chat only needs type/size to say why. */
 export interface DroppedImage { path: string; mimeType: string; size: number; data?: string }
@@ -138,6 +147,8 @@ export const IPC = {
   getPendingDroppedUrl: "bean:get-pending-dropped-url",
   dashboardTarget: "bean:dashboard-target",
   getPendingDashboardTarget: "bean:get-pending-dashboard-target",
+  sproutsTarget: "bean:sprouts-target",
+  getPendingSproutsTarget: "bean:get-pending-sprouts-target",
   moveWindowBy: "bean:move-window-by",
   resizeWindowToContent: "bean:resize-window-to-content",
   setAvatarMode: "bean:set-avatar-mode",
@@ -266,6 +277,9 @@ export const IPC = {
   routinesList: "bean:routines-list",
   routinesSave: "bean:routines-save",
   routinesDelete: "bean:routines-delete",
+  boardList: "bean:board-list",
+  boardSet: "bean:board-set",
+  routinesDropHeld: "bean:routines-drop-held",
   routinesRunNow: "bean:routines-run-now",
   routinesRetryLast: "bean:routines-retry-last",
   routinesPause: "bean:routines-pause",

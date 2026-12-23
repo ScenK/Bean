@@ -152,6 +152,9 @@ process.stdin.on("data", (d) => {
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } },
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
+      : m.op === "boardList" ? { section: m.args[0].section, items: [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] }
+      : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
+      : m.op === "routinesDropHeld" ? true
       : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? persona
@@ -486,6 +489,16 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     expect(runCalls.filter((c) => c.op === "routinesRetryLast").map((c) => c.args)).toEqual([["nightly", "rec-1"]]);
     expect(runCalls.filter((c) => c.op === "routinesRunNow").map((c) => c.args)).toEqual([["nightly"]]);
     expect(runCalls.some((c) => c.op === "routinesAttempts" && c.args[0] === "rec-1")).toBe(true);
+    // #1668: the signals board, a held run's Drop and `force` cross the wire; an omitted force adds no argument (above).
+    const board = await dashboard.evaluate(() => {
+      const { bean } = window as unknown as { bean: Window["bean"] };
+      return Promise.all([
+        bean.boardList({ section: "signals" }), bean.boardSet({ action: "clear", key: "ci", version: 2 }),
+        bean.routinesDropHeld("nightly", "2026-12-01T07:00:00.000Z"), bean.routinesRunNow("nightly", true),
+      ]);
+    });
+    expect(board).toMatchObject([{ section: "signals", items: [{ key: "ci" }] }, { conflict: true, current: { version: 3 } }, true, { started: true }]);
+    expect((await callsOf("routinesRunNow")).at(-1)).toEqual(["nightly", true]);
 
     const settings = await open("settings");
     const key = settings.locator('input[type="password"]');
@@ -717,6 +730,9 @@ test("remote core: update the core from About", async () => {
     await expect(persona.locator("body")).toContainText("The persona and memories can be edited only on the core's machine.");
     const notes = await open("notes");
     await expect(notes.locator(".bean-panel-empty-text")).toHaveText(/core's machine/);
+    // #1668: refused in the shell, never sent.
+    expect(await dashboard.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.boardList({ section: "signals" }).then(() => "answered", (e: Error) => e.message)))
+      .not.toBe("answered");
     const sent = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => (JSON.parse(l) as { op: string }).op);
     expect(sent.filter((op) => !LEGACY_V9_OPS.includes(op))).toEqual([]);
     expect(errors).toEqual([]);

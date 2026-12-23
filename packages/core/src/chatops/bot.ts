@@ -11,6 +11,7 @@ import { extractMemories, memoryCategories } from "../memory/extract.js";
 import { makeReminderTools, reminderInConversation, reminderSetLine } from "./reminder-tools.js";
 import { makeTodoTools } from "./todo-tools.js";
 import { makeBackgroundWorkTool } from "../background-work.js";
+import { awarenessView } from "../sprout-awareness.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import { searchChatsTool } from "../chat-search.js";
 import { searchMemoriesTool } from "../memory/search.js";
@@ -1245,7 +1246,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const result = await converse({
         skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
-        actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file }),
+        actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, view: awarenessView(role, n.direct === true) }),
         history: await modelHistory(hid),
         latestUserText: sproutFailureAsk(n.sprout),
         delegateAvailable: false, noteAvailable: false, liveSessionAvailable: false,
@@ -3395,6 +3396,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           todoTools.push(makeBackgroundWorkTool({
             file: work.file, stateFile: work.stateFile,
             dispatches: () => (msg.direct && !isOwner ? [] : work.dispatches(conversation)),
+            ...(deps.routines ? { routines: deps.routines.load } : {}), view: awarenessView(role, msg.direct),
             ...(isOwner ? (running ? { running } : {}) : { viewer: msg.fromId }),
           }));
         }
@@ -3404,7 +3406,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // them out is their gate); proposals are re-checked against the role below.
         // read_sprout / read_skill / run_history: owner only — step instructions and skill bodies are theirs.
         const readTools = isOwner && work && deps.routines
-          ? makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file })
+          ? makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, view: awarenessView(role, msg.direct) })
           : [];
         const actions = [
           ...(can(role, "notes") ? [noteTool] : []), ...(can(role, "systemControl") ? [systemTool] : []),

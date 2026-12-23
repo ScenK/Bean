@@ -61,6 +61,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "shiftReminder",
   // Snooze / Wake in Home's Seeds (#1655).
   "snoozeSeed",
+  // The signals board and a held run's Drop (#1668).
+  "boardList", "boardSet", "routinesDropHeld",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

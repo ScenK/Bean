@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, briefGuard, coRecipientsGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, watchGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, coRecipientsGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, watchGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -148,6 +148,8 @@ export const CHANNEL_CONTRACT = {
   getPendingDroppedUrl: shell,
   dashboardTarget: shell,
   getPendingDashboardTarget: shell,
+  sproutsTarget: shell,
+  getPendingSproutsTarget: shell,
   moveWindowBy: shell,
   resizeWindowToContent: shell,
   setAvatarMode: shell,
@@ -253,13 +255,16 @@ export const CHANNEL_CONTRACT = {
   routinesList: core(),
   routinesSave: core(routine),
   routinesDelete: core(str),
-  routinesRunNow: core(str),
-  routinesRetryLast: core(str, str),
+  boardList: core(boardListGuard),
+  boardSet: core(boardSetGuard),
+  routinesDropHeld: core(str, str),
+  routinesRunNow: core(str, opt(bool)),
+  routinesRetryLast: core(str, str, opt(bool)),
   routinesPause: core(str, pauseGuard),
   routineStop: core(str),
   routinesState: core(),
   routinesAttempts: core(str),
-  routinesCheckNow: core(str),
+  routinesCheckNow: core(str, opt(bool)),
   routinesPreviewWatch: core(watch),
   routinesEnableWatch: core(str, bool),
   routinesSinkRecipients: core(),

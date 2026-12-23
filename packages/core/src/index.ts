@@ -63,6 +63,7 @@ export * from "./destinations.js";
 export * from "./step-attempts.js";
 export * from "./retry-last.js";
 export * from "./retro.js";
+export * from "./sprout-awareness.js";
 export * from "./sprout-read-tools.js";
 export * from "./sprout-switch.js";
 export * from "./updater.js";

@@ -294,9 +294,12 @@ const fromHandoffRow = (r: HandoffDbRow): HandoffRow => ({
   ...(r.settled_at !== null ? { settledAt: r.settled_at } : {}), ...(r.hold_expires_at !== null ? { holdExpiresAt: r.hold_expires_at } : {}),
 });
 
-/** Every handoff of the last 30 days, newest first. */
-export function listHandoffs(file: string): HandoffRow[] {
-  return (openDb(file).prepare("SELECT * FROM handoff_events ORDER BY created_at DESC, rowid DESC").all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
+/** The handoffs of the last 30 days, newest first; `after` = only those behind the row with that id. */
+export function listHandoffs(file: string, page: { after?: string; limit?: number } = {}): HandoffRow[] {
+  return (openDb(file).prepare(
+    `SELECT * FROM handoff_events WHERE ?1 IS NULL OR (created_at, rowid) < (SELECT created_at, rowid FROM handoff_events WHERE id = ?1)
+     ORDER BY created_at DESC, rowid DESC LIMIT ?2`,
+  ).all(page.after ?? null, page.limit ?? -1) as unknown as HandoffDbRow[]).map(fromHandoffRow);
 }
 
 /** The starts still to deliver, oldest first. */

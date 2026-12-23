@@ -161,6 +161,16 @@ export const briefGuard: Guard = shape({
   missing: arr(anObj), builder: opt(anObj),
 });
 
+// The signals board (#1668): the handlers check sizes, keys, values and dates.
+export const boardListGuard: Guard = shape({ section: oneOf("signals", "events", "rejections"), after: opt(str), limit: opt(num) });
+export const boardSetGuard: Guard = either(
+  shape({ action: oneOf("set"), key: str, version: num, value: str, note: opt(str), expiresAt: opt(str) }),
+  shape({ action: oneOf("pin"), key: str, version: num, value: str, note: opt(str), pinExpiresAt: opt(str) }),
+  shape({ action: oneOf("unpin"), key: str, version: num, shadowAt: opt(str) }),
+  shape({ action: oneOf("clear"), key: str, version: num }),
+  shape({ action: oneOf("dismissRejection"), id: str }),
+);
+
 /** `chat`'s optional `coRecipients` (#1508): distinct allowlisted live CLIs, at most 4. Additive — an
  * older peer's `shape()` passes the unlisted field through, so no `CONTRACT_VERSION` bump. */
 export const coRecipientsGuard: Guard = (v) =>

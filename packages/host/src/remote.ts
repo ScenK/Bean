@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -421,10 +421,14 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Sprouts execution and todo queues (#1534). Run now / Retry last step answer on admission (the panels
   // poll routinesState), so a long run never holds a call slot or fails on a reconnect. A run's step
   // outputs are cut to fit a frame (boundAttempts).
-  routinesRunNow: op((h, _c, name) => h.routines.runNow(name), str),
-  routinesRetryLast: op((h, _c, name, runId) => h.routines.retryLast(name, runId), str, str),
+  routinesRunNow: op((h, _c, name, force) => h.routines.runNow(name, force), str, opt(bool)),
+  routinesRetryLast: op((h, _c, name, runId, force) => h.routines.retryLast(name, runId, force), str, str, opt(bool)),
   // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
   routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
+  // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
+  boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
+  boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
+  routinesDropHeld: op((h, _c, name, slotAt) => h.routines.dropHeld(name, slotAt), str, str),
   routineStop: op((h, _c, name) => h.routines.stop(name), str),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
   // Sprouts authoring, watches and the builder (#1535). A typed step folder is checked on the core
@@ -434,7 +438,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     return h.routines.save(routine);
   }, routineGuard),
   routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
-  routinesCheckNow: op((h, _c, name) => h.routines.checkNow(name), str),
+  routinesCheckNow: op((h, _c, name, force) => h.routines.checkNow(name, force), str, opt(bool)),
   routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
     const error = describeWatchError(watch);
     if (error) throw new Error(error);

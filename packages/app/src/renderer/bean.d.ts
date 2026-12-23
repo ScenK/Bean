@@ -4,19 +4,19 @@ import type {
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
   TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
 } from "@bean/core";
-import type { Theme, ComponentKind, DashboardTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
+import type { Theme, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, WatchCheckResult } from "@bean/core";
+import type { DesktopChatHit, DesktopChatListing, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
 
 declare global {
   interface Window {
@@ -98,11 +98,13 @@ declare global {
       getTheme(): Promise<Theme>;
       setTheme(t: Theme): Promise<void>;
       onThemeChanged(cb: (t: Theme) => void): void;
-      openComponent(kind: ComponentKind, payload?: ChatDrop | DashboardTarget): Promise<void>;
+      openComponent(kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void>;
       onComponentDroppedUrl(cb: (drop: ChatDrop) => void): void;
       getPendingDroppedUrl(): Promise<ChatDrop | undefined>;
       onDashboardTarget(cb: (t: DashboardTarget) => void): void;
       getPendingDashboardTarget(): Promise<DashboardTarget | undefined>;
+      onSproutsTarget(cb: (t: SproutsTarget) => void): void;
+      getPendingSproutsTarget(): Promise<SproutsTarget | undefined>;
       moveWindowBy(dx: number, dy: number): void;
       resizeWindowToContent(height: number): void;
       setAvatarMode(mode: AvatarMode): void;
@@ -194,11 +196,15 @@ declare global {
       routinesDelete(name: string): Promise<void>;
       routinesState(): Promise<Record<string, RoutineStateView>>;
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
-      routinesRunNow(name: string): Promise<Admission>;
-      routinesRetryLast(name: string, runId: string): Promise<Admission>;
+      boardList(query: BoardQuery): Promise<BoardPage>;
+      boardSet(change: OwnerSignalMutation): Promise<BoardSetResult>;
+      routinesDropHeld(name: string, slotAt: string): Promise<boolean>;
+      /** `force` = past its guards, once: pass it only when `support("boardList")` is "yes". */
+      routinesRunNow(name: string, force?: boolean): Promise<Admission>;
+      routinesRetryLast(name: string, runId: string, force?: boolean): Promise<Admission>;
       routinesPause(name: string, opts: SproutPauseRequest): Promise<SproutPauseResult>;
       routineStop(name: string): Promise<void>;
-      routinesCheckNow(name: string): Promise<WatchCheckResult>;
+      routinesCheckNow(name: string, force?: boolean): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;
       routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }>;
       routinesSinkRecipients(): Promise<SinkRecipients>;

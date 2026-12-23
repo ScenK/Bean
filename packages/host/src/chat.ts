@@ -261,16 +261,18 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         })
       : undefined;
     const work = deps.backgroundWork;
+    // A chat linked to a Discord thread answers into that thread: no signal or wiring there.
+    const view = channelSafe ? "admin" as const : "owner" as const;
     // The desktop is the owner's own machine: background_work shows everything (no viewer).
     const workTool = work
       ? makeBackgroundWorkTool({
-          file: deps.dbFile, stateFile: work.stateFile, running: async () => work.running(),
+          file: deps.dbFile, stateFile: work.stateFile, view, ...(deps.loadRoutines ? { routines: deps.loadRoutines } : {}), running: async () => work.running(),
           dispatches: () => (mountId === undefined ? [] : work.threadsOf(mountId).flatMap((t) => threadDispatches(deps.dbFile, t))),
         })
       : undefined;
     // The desktop is the owner's: read_sprout / read_skill / run_history over every sprout and skill.
     const readTools = work && deps.loadRoutines
-      ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile })
+      ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile, view })
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];

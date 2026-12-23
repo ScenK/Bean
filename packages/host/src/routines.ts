@@ -1,8 +1,9 @@
-import { coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
+import { coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem, sproutStanding } from "@bean/core";
 import type {
-  CoordinationProblem, GuardRefusal,
+  CoordinationProblem, GuardRefusal, HeldCronSlot, SignalEntry, SignalRejection, SproutStanding,
   SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
+import { boundStanding } from "./coordination.js";
 
 /** One in-flight (or failed) build, as the Routines list and the 2b screen show it. A successful
  * build leaves no entry: the saved-disabled routine itself is the "needs review" row. */
@@ -39,6 +40,13 @@ export interface RoutineStateView {
   /** What's wrong with how it's wired to other sprouts, handoffs a cap stopped included. Names signals:
    * owner only. Absent = nothing. */
   coordinationProblems?: Omit<CoordinationProblem, "routine">[];
+  /** Where it stands now, at most 1 KiB. Names signals: owner only. Absent = an older core. */
+  standing?: SproutStanding;
+  /** Signal writes refused because it doesn't declare them, not yet dismissed. Absent = none. */
+  rejectedWrites?: number;
+  /** Not a sprout: a file in the sprouts folder that doesn't load, and why. Its key starts with "/",
+   * which no sprout name can. */
+  unreadable?: { file: string; error: string };
 }
 
 /** One executed step of a run, for the Dashboard's full-output view. `resume` is Bean's own
@@ -84,6 +92,12 @@ export interface RoutineHandlerDeps {
   sinkProblems?: (routine: Routine) => Promise<string[]>;
   /** Handoffs a cap stopped lately (core's `handoffProblems`). Absent = none. */
   handoffProblems?: () => CoordinationProblem[];
+  /** What standing reads from bean.db. Absent = no signals. */
+  board?: { signals: () => Promise<SignalEntry[]>; heldSlots: () => HeldCronSlot[]; rejections: () => SignalRejection[] };
+  /** Files that don't load as sprouts (core's `unreadableRoutineFiles`). */
+  unreadable?: () => Promise<{ file: string; error: string }[]>;
+  /** The scheduler's `dropHeld`. */
+  dropHeld?: (name: string, slotAt: string) => Promise<boolean>;
   deleteRoutine: (name: string) => Promise<void>;
   loadStates: () => Promise<Record<string, RoutineState>>;
   isRunning: (name: string) => boolean;
@@ -248,7 +262,11 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       });
     },
     state: async (): Promise<Record<string, RoutineStateView>> => {
-      const [routines, states] = await Promise.all([deps.loadRoutines(), deps.loadStates()]);
+      const [routines, states, signals, unreadable] = await Promise.all([
+        deps.loadRoutines(), deps.loadStates(), deps.board?.signals() ?? [], deps.unreadable?.() ?? [],
+      ]);
+      const heldSlots = deps.board?.heldSlots() ?? [];
+      const rejections = deps.board?.rejections() ?? [];
       const out: Record<string, RoutineStateView> = {};
       const now = new Date();
       const wiring = [...coordinationCatalogProblems(routines), ...(deps.handoffProblems?.() ?? [])];
@@ -256,26 +274,35 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         const coordinationProblems = wiring.flatMap(({ routine, ...p }) => (routine === r.name ? [p] : []));
         const s = states[r.name];
         const ended = endedView(r, s, now);
-        const sinkProblems = [...describeCoordinationErrors(r), ...((await deps.sinkProblems?.(r)) ?? [])];
+        const errors = describeCoordinationErrors(r);
+        const rejectedWrites = rejections.filter((x) => x.routine === r.name).length;
+        const sinkProblems = [...errors, ...((await deps.sinkProblems?.(r)) ?? [])];
         const newest = s?.history?.[0];
         // Only a failed newest run is worth the attempts read.
         const retryLast = newest?.id && newest.status === "failed" && deps.canRetryLast?.(r, newest) ? newest.id : undefined;
-        out[r.name] = {
+        const view: RoutineStateView = {
           ...(retryLast ? { retryLast } : {}),
           ...(ended ? { ended } : {}),
           ...(s?.pausedUntil && Date.parse(s.pausedUntil) > now.getTime() ? { pausedUntil: s.pausedUntil } : {}),
           ...(sinkProblems.length > 0 ? { sinkProblems } : {}),
           ...(coordinationProblems.length > 0 ? { coordinationProblems } : {}),
+          ...(rejectedWrites > 0 ? { rejectedWrites } : {}),
           lastRun: s?.lastRun, missed: s?.missed, history: s?.history ?? [],
           running: deps.isRunning(r.name), runningCount: deps.runningCount(r.name),
           ...(r.todoDriven && deps.queueCounts ? { queue: await deps.queueCounts(r.name) } : {}),
         };
         if (r.watch && deps.watch) {
-          Object.assign(out[r.name]!, {
+          Object.assign(view, {
             lastPoll: s?.lastPoll, pollError: s?.pollError, pollFailures: deps.watch.pollFailures(r.name),
             seeded: deps.watch.isSeeded(r),
           });
         }
+        view.standing = boundStanding(sproutStanding(r, { ...s, runningCount: view.runningCount, seeded: view.seeded, queue: view.queue },
+          signals, [], heldSlots.find((h) => h.routine === r.name), errors, now));
+        out[r.name] = view;
+      }
+      for (const u of unreadable) {
+        out[`/${u.file}`] = { history: [], running: false, runningCount: 0, unreadable: { file: u.file, error: u.error.slice(0, 300) } };
       }
       return out;
     },
@@ -284,6 +311,8 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       if (typeof name !== "string" || typeof runId !== "string" || !runId) return { started: false, reason: "no such run" };
       return deps.retryLast ? deps.retryLast(name, runId, ...(force === true ? [true] : [])) : { started: false, reason: "retries aren't available here" };
     },
+    /** Drops the waiting cron run the owner saw. False = that slot isn't waiting any more. */
+    dropHeld: async (name: string, slotAt: string): Promise<boolean> => (await deps.dropHeld?.(name, slotAt)) ?? false,
     /** A renderer payload: anything but a running sprout's name is ignored. */
     stop: (name: unknown): void => {
       if (typeof name === "string" && deps.isRunning(name)) deps.stopRuns?.(name);

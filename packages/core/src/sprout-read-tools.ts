@@ -6,7 +6,9 @@ import type { ActionTool } from "./converse.js";
 import { quoteFence } from "./prompt.js";
 import { retroSession, type RetroDeps } from "./retro.js";
 import { loadRoutineStates, type Routine } from "./routine-store.js";
-import { listStepAttempts } from "./step-attempts.js";
+import { splitSignalLines } from "./signal-writes.js";
+import { awarenessBlock, readStandings, sproutAwareness, type AwarenessView } from "./sprout-awareness.js";
+import { listStepAttempts, type StepAttempt } from "./step-attempts.js";
 import type { Skill } from "./types.js";
 
 const SKILL_CAP = 20_000;
@@ -20,6 +22,8 @@ export interface SproutReadDeps {
   stateFile: string;
   /** bean.db — each run's step attempts. */
   dbFile: string;
+  /** Who reads the answer; absent = the owner in private. Anything else gets no signal and no wiring. */
+  view?: AwarenessView;
 }
 
 /** A sprout and its recorded runs (newest first) with their step attempts — run_history's source. */
@@ -27,7 +31,9 @@ export const sproutHistory = (deps: Omit<SproutReadDeps, "skills">): RetroDeps["
   const routine = (await deps.routines()).find((r) => r.name === name);
   if (!routine) return undefined;
   const history = (await loadRoutineStates(deps.stateFile))[name]?.history ?? [];
-  return { routine, runs: history.map((record) => ({ record, attempts: record.id ? listStepAttempts(deps.dbFile, record.id) : [] })) };
+  // Saved attempts keep their raw SIGNAL: lines.
+  const shown = (a: StepAttempt): StepAttempt => ((deps.view ?? "owner") === "owner" ? a : { ...a, output: splitSignalLines(a.output).text });
+  return { routine, runs: history.map((record) => ({ record, attempts: record.id ? listStepAttempts(deps.dbFile, record.id).map(shown) : [] })) };
 };
 
 const nameArg = (args: unknown): string | undefined => {
@@ -35,27 +41,37 @@ const nameArg = (args: unknown): string | undefined => {
   return typeof name === "string" ? name : undefined;
 };
 
+/** `r` without what names signals or other sprouts. A chat replacement carries these fields over by itself. */
+function withoutWiring(r: Routine): Routine {
+  const { writes: _writes, requires: _requires, then: _then, group: _group, ...rest } = r;
+  return rest;
+}
+
 export function makeSproutReadTools(deps: SproutReadDeps): ActionTool[] {
+  const view = deps.view ?? "owner";
   const readSprout: ActionTool = {
     spec: {
       name: "read_sprout",
       description: "Read a saved sprout: its full definition (trigger/schedule, steps, sinks, until, enabled) and " +
-        "its last run and recent outcomes. Use it to answer how a sprout is set up, and before changing one with " +
+        "its last run and recent outcomes, and where it stands now (paused, blocked and by what, failing checks, what starts it). " +
+        "Use it to answer how a sprout is set up or why it didn't run, and before changing one with " +
         "propose_routine — that replaces the whole sprout, so start from this definition and change only what was asked.",
       parameters: { type: "object", properties: { name: { type: "string", description: "the sprout's name" } }, required: ["name"] },
     },
     run: async (args) => {
       const name = nameArg(args);
       if (name === undefined) return "error: read_sprout needs { name }";
-      const routine = (await deps.routines()).find((r) => r.name === name);
+      const routines = await deps.routines();
+      const routine = routines.find((r) => r.name === name);
       if (!routine) return `error: no sprout named ${JSON.stringify(name)}`;
-      const state = (await loadRoutineStates(deps.stateFile))[name];
+      const snap = await readStandings(routines, deps, new Date());
+      const state = snap.states[name];
       return JSON.stringify({
-        definition: routine,
+        definition: view === "owner" ? routine : withoutWiring(routine),
         lastRun: state?.lastRun,
         missed: state?.missed,
         recentRuns: (state?.history ?? []).slice(0, RECENT_RUNS).map((r) => ({ startedAt: r.startedAt, status: r.status, quiet: r.quiet })),
-      });
+      }) + awarenessBlock("Where it stands now", sproutAwareness(routine, snap, view, deps.dbFile));
     },
   };
   const readSkill: ActionTool = {

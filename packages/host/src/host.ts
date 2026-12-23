@@ -10,6 +10,7 @@ import {
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
   answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
+  applyOwnerSignalMutation, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
   deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
@@ -18,7 +19,7 @@ import {
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
-  type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
+  type SignalEntry, type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli,
 } from "@bean/core";
@@ -50,6 +51,7 @@ import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
+import { buildBoardHandlers } from "./coordination.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -853,6 +855,8 @@ export async function createHost(deps: HostDeps) {
   });
 
   const personaHandlers = buildPersonaHandlers(paths);
+  const boardSignals = async (): Promise<SignalEntry[]> =>
+    listSignals(db, { routines: (await loadRoutines(routinesPath)).map((r) => r.name) });
   const handlers = {
     chat: sessions,
     threads,
@@ -877,6 +881,12 @@ export async function createHost(deps: HostDeps) {
     sends,
     routineDrafts,
     skillProposals: buildSkillProposalHandlers({ loadSkills: loadLayeredSkills, projectSkillsDir: skillsDir(projectDir), skillsDir: skillsDir(dir), dbFile: db }),
+    board: buildBoardHandlers({
+      signals: boardSignals,
+      events: (page) => listHandoffs(db, page),
+      rejections: () => listSignalRejections(db),
+      change: (m) => applyOwnerSignalMutation(db, m, new Date()),
+    }),
     routines: buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),
       // Model check only when enabling/enabled: pausing must never be blocked by a model that
@@ -897,6 +907,9 @@ export async function createHost(deps: HostDeps) {
       },
       runNow: (name, force) => admit(() => routineScheduler.startRunNow(name, {}, force)),
       settleHeld: routineScheduler.settleHeld,
+      board: { signals: boardSignals, heldSlots: () => listHeldSlots(db), rejections: () => listSignalRejections(db) },
+      unreadable: () => unreadableRoutineFiles(routinesPath),
+      dropHeld: (name, slotAt) => routineScheduler.dropHeld(name, slotAt),
       handoffProblems: () => handoffProblems(db, new Date()),
       retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,

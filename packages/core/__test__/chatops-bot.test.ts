@@ -2625,6 +2625,34 @@ test("background_work: the owner gets live counts; a member's DM reads no dispat
   }
 });
 
+test("read_sprout and background_work name signals in the owner's DM only, never in a channel (#1668)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-bot-signals-"));
+  const outs: string[] = [];
+  const guarded = {
+    name: "guarded", enabled: true, cron: "0 7 * * *", steps: [{ kind: "chat" as const, instruction: "x" }], sinks: {},
+    requires: [{ mode: "needs" as const, key: "ci.main", is: "green" }],
+  };
+  for (const direct of [true, false]) {
+    let call = 0;
+    const { deps } = withRoles({
+      chat: async (a) => {
+        if (++call === 1) return { content: "", toolCalls: [{ name: "read_sprout", args: { name: "guarded" } }, { name: "background_work", args: {} }] };
+        outs.push(a.messages.slice(-2).map((m) => String(m.content)).join("\n"));
+        return { content: "ok", toolCalls: [] };
+      },
+    });
+    deps.backgroundWork = { file: join(dir, "bean.db"), stateFile: join(dir, ".state.json"), dispatches: () => [] };
+    deps.routines = {
+      transport: "teams", load: async () => [guarded], save: async () => {}, create: async () => {},
+      notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+    };
+    await buildTeamsBot(deps).onMessage({ ...owner, direct, conversationId: direct ? "dm-owner" : "c1" }, fx());
+  }
+  expect(outs[0]!.match(/needs ci\.main = green \(never set\)/g)).toHaveLength(2);
+  expect(outs[1]!.match(/"standing":"blocked"/g)).toHaveLength(2);
+  expect(outs[1]).not.toContain("ci.main");
+});
+
 test("read_sprout / read_skill / run_history are offered to the owner only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-bot-read-"));
   const offered: string[][] = [];

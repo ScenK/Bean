@@ -12,7 +12,7 @@ import {
   type DashRun, type DashStep, type RunBucket, stepAttempt,
 } from "./runs.js";
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
-import type { DashboardTarget } from "../../../channels.js";
+import type { DashboardRunTarget, DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
 import { nextRunShort, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
@@ -148,7 +148,7 @@ export function DashboardPanel() {
   // A run Bean was asked to open (notification / avatar bubble click), held until it shows up in
   // the history: the bubble finishes before the scheduler writes the record, so a fast click can
   // arrive first. Its notice is separate from `notice`, which every selection change clears.
-  const [pending, setPending] = useState<DashboardTarget | undefined>(undefined);
+  const [pending, setPending] = useState<DashboardRunTarget | undefined>(undefined);
   const misses = useRef(0);
   const [deepNotice, setDeepNotice] = useState("");
   // The Remembered section (#860): the daily digest's rows, read live from the memory list — the
@@ -185,6 +185,7 @@ export function DashboardPanel() {
   latestRefresh.current = refresh;
 
   const openTarget = (target: DashboardTarget): void => {
+    if ("view" in target) return; // the Signals pane comes with #1670
     misses.current = 0;
     setDeepNotice("");
     setPending(target);
