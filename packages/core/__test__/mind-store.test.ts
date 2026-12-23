@@ -7,7 +7,8 @@ import { closeDb, openDb } from "../src/db.js";
 import { insertHomePost } from "../src/home-posts.js";
 import {
   MIND_ACTIVE_CAP, applyPulsePlan, countPulsePostsToday, getMindItem, listMindItems, ownerTouchedSeedSince,
-  plantMindItem, plantSeedTool, resolveMindItem, resolveMindItemByTopic, resolveSeedTool, rewordMindItem, seedsData, undoMindItem,
+  plantMindItem, plantSeedTool, resolveMindItem, resolveMindItemByTopic, resolveSeedTool, rewordMindItem, seedsData,
+  isSnoozed, snoozeDay, snoozeMindItem, snoozeMindItemByTopic, snoozeSeedTool, undoMindItem,
 } from "../src/mind-store.js";
 import type { Routine } from "../src/routine-store.js";
 
@@ -202,5 +203,104 @@ describe("resolve_seed — the owner crosses a seed off by asking (#1235)", () =
 
   it("seedsData tells the model it can resolve seeds", () => {
     expect(seedsData([])).toContain("resolve_seed");
+  });
+});
+
+describe("snoozing a seed (#1654)", () => {
+  beforeEach(() => { n = 0; });
+  const plant = (key: string, when = day(20)) => plantMindItem(file, { topicKey: key, text: `about ${key}` }, when, newId);
+
+  it("snoozes, wakes, misses a stale version and a closed seed; an owner write like the others", () => {
+    applyPulsePlan(file, { upserts: [seed("a", { sourceSprout: "Mail" })], resolve: [] }, day(20), newId);
+    const before = getMindItem(file, "m0")!;
+    const s = snoozeMindItem(file, "m0", day(25, 0), 1, day(21))!;
+    expect(s).toMatchObject({ status: "active", version: 2, topicKey: "a", sourceSprout: "Mail", suppressedUntil: day(25, 0).toISOString(), updatedAt: day(21).toISOString(), reconciledAt: before.reconciledAt });
+    expect([isSnoozed(s, day(24, 23)), isSnoozed(s, day(25, 0))]).toEqual([true, false]);
+    expect(snoozeMindItem(file, "m0", null, 1, day(22))).toBeUndefined(); // stale version
+    expect(getMindItem(file, "m0")).toEqual(s);
+    const awake = snoozeMindItem(file, "m0", null, 2, day(22))!;
+    expect(awake.version).toBe(3);
+    expect(awake.suppressedUntil).toBeUndefined();
+    resolveMindItem(file, "m0", "done", undefined, day(22));
+    expect(snoozeMindItem(file, "m0", day(25, 0), undefined, day(22))).toBeUndefined();
+    expect(snoozeMindItemByTopic(file, "a", day(25, 0), day(22))).toBeUndefined();
+  });
+
+  it("rewording (owner edit, plant_seed, pulse) and undoing a close keep the snooze", () => {
+    plant("a");
+    const until = day(28, 0).toISOString();
+    snoozeMindItemByTopic(file, "a", day(28, 0), day(21));
+    expect(rewordMindItem(file, "m0", "edited", 2, day(21))?.suppressedUntil).toBe(until);
+    const again = plant("a", day(21));
+    expect("updated" in again && again.updated.suppressedUntil).toBe(until);
+    applyPulsePlan(file, { upserts: [{ id: "m0", version: 4, topicKey: "a", text: "pulse words" }], resolve: [] }, day(22));
+    expect(getMindItem(file, "m0")).toMatchObject({ text: "pulse words", suppressedUntil: until });
+    const closed = resolveMindItem(file, "m0", "done", undefined, day(23))!;
+    expect(isSnoozed(closed, day(23))).toBe(false);
+    expect(isSnoozed(undoMindItem(file, "m0", day(23))!, day(23))).toBe(true);
+  });
+
+  it("the cap counts awake seeds only, for the pulse and the owner; a returning seed may go over it", () => {
+    for (let i = 0; i < MIND_ACTIVE_CAP; i++) plant(`k${i}`);
+    const pulseAdd = (key: string, when: Date) => applyPulsePlan(file, { upserts: [seed(key)], resolve: [] }, when, newId).added.length;
+    expect(plant("x")).toEqual({ full: true });
+    expect(pulseAdd("x", day(20))).toBe(0);
+    snoozeMindItemByTopic(file, "k0", day(25, 0), day(20));
+    expect(pulseAdd("x", day(21))).toBe(1); // 9 awake + 1 snoozed
+    expect(plant("y", day(21))).toEqual({ full: true });
+    snoozeMindItemByTopic(file, "k1", day(25, 0), day(21));
+    expect(plant("y", day(21))).toHaveProperty("added"); // 9 awake + 2 snoozed
+    snoozeMindItemByTopic(file, "k1", null, day(21)); // waking is never refused: 11 awake
+    resolveMindItemByTopic(file, "k1", "done", day(21));
+    expect(listMindItems(file, { now: day(26) }).filter((s) => s.status === "active" && !isSnoozed(s, day(26)))).toHaveLength(MIND_ACTIVE_CAP + 1);
+    expect(plant("z", day(26))).toEqual({ full: true });
+    expect(pulseAdd("z", day(26))).toBe(0);
+  });
+
+  it("snooze_seed takes a real day after today, at most a year out, or null; a refusal changes nothing", async () => {
+    plant("a");
+    const tool = snoozeSeedTool(async (k, until) => snoozeMindItemByTopic(file, k, until, day(21)), () => day(21));
+    expect(tool.spec.name).toBe("snooze_seed");
+    for (const until of ["2026-11-21", "2026-11-20", "2026-02-30", "2027-11-22", "Monday", "", 5]) {
+      expect(await tool.run({ topicKey: "a", until })).toMatch(/^error: the day it comes back .*; nothing changed$/);
+    }
+    expect(await tool.run({ topicKey: "a" })).toMatch(/^error/); // a missing day never wakes it
+    expect(getMindItem(file, "m0")?.version).toBe(1);
+    expect(await tool.run({ topicKey: "a", until: "2026-11-23" })).toBe("seed snoozed until Monday, Nov 23, 2026: a\nabout a");
+    expect(getMindItem(file, "m0")?.suppressedUntil).toBe(day(23, 0).toISOString());
+    expect(await tool.run({ topicKey: "a", until: null })).toBe("seed awake again: a\nabout a");
+    expect(getMindItem(file, "m0")?.suppressedUntil).toBeUndefined();
+    expect(await tool.run({ topicKey: "gone", until: null })).toBe('no active seed "gone" — it may already be crossed off; nothing changed');
+    expect(await snoozeSeedTool(async () => "off").run({ topicKey: "a", until: null })).toMatch(/Seeds are off/);
+  });
+
+  it("the day starts at local midnight across a daylight-saving change", async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      const got: (Date | null)[] = [];
+      const tool = snoozeSeedTool(async (_k, until) => { got.push(until); return undefined; }, () => new Date("2026-10-30T16:00:00Z"));
+      await tool.run({ topicKey: "a", until: "2026-11-01" }); // clocks go back at 2 AM that day
+      await tool.run({ topicKey: "a", until: "2026-11-02" });
+      await tool.run({ topicKey: "a", until: "2027-03-15" }); // the day after they go forward
+      expect(got.map((d) => d?.toISOString())).toEqual(["2026-11-01T04:00:00.000Z", "2026-11-02T05:00:00.000Z", "2027-03-15T04:00:00.000Z"]);
+    } finally {
+      if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz;
+    }
+  });
+
+  it("seedsData dates a snoozed seed; plant_seed says a reworded one is still snoozed", async () => {
+    plant("a");
+    plant("b");
+    snoozeMindItemByTopic(file, "a", day(25, 0), day(21));
+    const block = seedsData(listMindItems(file), day(21));
+    expect(block).toContain("- [a] (snoozed until Wednesday, Nov 25, 2026) about a");
+    expect(block).toContain("- [b] about b");
+    expect(block).toContain("snooze_seed");
+    expect(seedsData(listMindItems(file), day(25))).not.toContain("(snoozed until");
+    const ahead = new Date(Date.now() + 3 * 24 * 60 * 60_000); // the tool's reply uses the real clock
+    const s = snoozeMindItemByTopic(file, "a", ahead)!;
+    expect(await plantSeedTool(async (x) => plantMindItem(file, x)).run({ topicKey: "a", text: "new words" }))
+      .toBe(`existing seed reworded: new words\nIt's still snoozed until ${snoozeDay(s)} — tell the owner.`);
   });
 });

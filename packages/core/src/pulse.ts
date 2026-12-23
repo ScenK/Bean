@@ -6,7 +6,7 @@ import { quoteFence } from "./prompt.js";
 import { loadMemories } from "./memory/store.js";
 import { MAIN_CONVERSATION_ID } from "./main-conversation.js";
 import {
-  applyPulsePlan, listMindItems,
+  applyPulsePlan, isSnoozed, listMindItems, snoozeDay,
   type MindItem, type PlanOutcome, type PulsePlan,
 } from "./mind-store.js";
 import {
@@ -172,13 +172,17 @@ const PULSE_SYSTEM = [
   ' "seedKey":"<only when post is about exactly one seed: that seed\'s topicKey; otherwise null>",',
   ' "events":[{"key":"<the calendar item\'s stable id or a short-kebab-key>","sprout":"<source sprout name>","startedAt":"<source run startedAt>","start":"<ISO 8601 with offset>","end":"<ISO 8601 with offset>","title":"<short title>","participation":"accepted|organizer|tentative|needs-action","status":"scheduled|cancelled","context":"<optional one line: place, who, or a related seed>"}]}',
   "Rules: a seed is something the owner would want followed up (a deadline, an open question, a",
-  "change worth knowing). Keep at most 10 active; prefer fewer. Reuse a seed's id instead of adding",
+  "change worth knowing). Keep at most 10 awake (snoozed ones don't count); prefer fewer.",
+  "Reuse a seed's id instead of adding",
   "a near-duplicate. Mark a seed done only when the data shows it happened (the owner said so, or a",
   "later run shows it resolved); expired when it no longer matters. A sprout run's SEEDS section says",
   "what it found for each seed by [key]: when it settles one, mark it done or reword it to the next",
   "step, and tell the owner what came in; \"not it\" or \"unclear\" keeps it. Seeds the owner planted",
   "(no source sprout) wait as long as they still matter — don't expire one just for being quiet. Never re-add something the owner",
-  "let go. Sprout seeds marked (new since last check-in) were planted or settled while check-ins were",
+  "let go. A seed marked (snoozed until <date>) is one the owner asked to leave until that day: you may reword it",
+  "quietly, never expire it, and leave it out of every check-in — unless you mark it done in this pass because the",
+  "data settles it. (snooze ended) means that day has come: bring it up now if it's still worth it.",
+  "Sprout seeds marked (new since last check-in) were planted or settled while check-ins were",
   "cooling down or quiet — bring them up now if still worth telling the owner. If a sprout header",
   "says ended on <date> or a new run failed (e.g. broken auth/connector), let the owner know once if",
   "not already mentioned. When a finite, single-purpose sprout (marked \"keeps running until then\" in",
@@ -260,9 +264,19 @@ function turnLabel(t: TurnRow): string {
   return t.role === "user" ? "owner" : "summary";
 }
 
-const seedLine = (s: MindItem, lastPostAt: string | undefined): string =>
+/** The day an active seed was snoozed until came after `since` (ISO; undefined = any time) and is here. */
+const snoozeEndedSince = (s: MindItem, since: string | undefined, now: Date): boolean =>
+  s.status === "active" && s.suppressedUntil !== undefined && !isSnoozed(s, now) && (since === undefined || s.suppressedUntil > since);
+
+function seedTag(s: MindItem, lastPostAt: string | undefined, freshSince: string | undefined, now: Date): string {
+  if (isSnoozed(s, now)) return ` (snoozed until ${snoozeDay(s)})`;
+  if (snoozeEndedSince(s, freshSince, now)) return " (snooze ended)";
+  return s.sourceSprout && (s.status === "active" || s.status === "done") && (!lastPostAt || s.updatedAt > lastPostAt) ? " (new since last check-in)" : "";
+}
+
+const seedLine = (s: MindItem, lastPostAt: string | undefined, freshSince: string | undefined, now: Date): string =>
   `- id=${s.id} [${s.status}${s.dismissReason ? `: ${s.dismissReason}` : ""}] key=${s.topicKey}: ${s.text}` +
-  `${s.sourceSprout && (s.status === "active" || s.status === "done") && (!lastPostAt || s.updatedAt > lastPostAt) ? " (new since last check-in)" : ""}` +
+  `${seedTag(s, lastPostAt, freshSince, now)}` +
   `${s.sourceSprout ? ` (from sprout "${s.sourceSprout}" run ${s.sourceStartedAt ?? "?"})` : ""}` +
   `${s.excerpt ? ` — evidence: ${s.excerpt}` : ""}`;
 
@@ -326,8 +340,10 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   // Expired since the last pass: endReason alone stays "expired" for good, which would count as news forever.
   const newlyExpired = Boolean(states && routines.some((r) => endReason(r, states[r.name], now) === "expired" &&
     (lastPulseAt === undefined || (untilTime(r.until) ?? 0) > Date.parse(lastPulseAt))));
+  // A snooze that ended since the last pass is news once (#1654), like an expiry.
+  const snoozeEnded = Boolean(states && seeds.some((s) => snoozeEndedSince(s, lastPulseAt, now)));
   const lastPulseMs = lastPulseAt ? Date.parse(lastPulseAt) : Number.NaN;
-  const nothingNew = lastPulseAt !== undefined && !state.unpostedSince && !hasNewRun && !newlyExpired &&
+  const nothingNew = lastPulseAt !== undefined && !state.unpostedSince && !hasNewRun && !newlyExpired && !snoozeEnded &&
     Number.isFinite(lastPulseMs) && now.getTime() - lastPulseMs < PULSE_IDLE_RECHECK_MINUTES * 60_000;
   if (nothingNew && !hasNewSeed && !hasNewTurn) {
     return { level, skipped: "idle" };
@@ -346,7 +362,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     { role: "system", content: PULSE_SYSTEM },
     fenced("What Bean remembers about its owner",
       memories.map((m) => `- ${m.kind ? `[${m.kind}] ` : ""}${clip(m.text, 300)} (saved ${m.createdAt.slice(0, 10)})`).join("\n") || "(nothing yet)"),
-    fenced("Seeds — Bean's working list (active, then recently closed)", seeds.map((s) => seedLine(s, state.lastPostAt)).join("\n") || "(empty)"),
+    fenced("Seeds — Bean's working list (active, then recently closed)", seeds.map((s) => seedLine(s, state.lastPostAt, freshSince, now)).join("\n") || "(empty)"),
     fenced("Bean's tracked schedule, next 24 hours", scheduleDigest(schedule, now)),
     fenced("What Bean's personal sprouts found (newest run first)", states ? sproutBlock(routines, states, freshSince, now) : "(unavailable)"),
     fenced("The recent conversation with the owner (Home and their DMs), oldest first",
@@ -393,7 +409,8 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   if (states) {
     for (const r of objs(reply.resolve)) {
       const prior = str(r.id) ? active.get(r.id) : undefined;
-      if (prior && (r.status === "done" || r.status === "expired")) plan.resolve.push({ id: prior.id, version: prior.version, status: r.status });
+      // A snoozed seed can't be closed silently before it returns (#1654); `done` is news and still applies.
+      if (prior && (r.status === "done" || (r.status === "expired" && !isSnoozed(prior, now)))) plan.resolve.push({ id: prior.id, version: prior.version, status: r.status });
     }
   }
   result.outcome = applyPulsePlan(file, plan, now);
@@ -407,7 +424,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     reconcilePulseSchedule(file, parseScheduleEvents(reply.events, freshRun, now), now);
   }
   const hasUnpostedWork = Boolean(
-    hasNewRun || newlyExpired ||
+    hasNewRun || newlyExpired || snoozeEnded ||
     result.outcome.added.length > 0 || result.outcome.updated.length > 0 || result.outcome.resolved.length > 0,
   );
   // History unreadable: keep the watermark, so the runs this pass couldn't read stay NEW (their events
@@ -422,16 +439,19 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   }
 
   const morning = reply.includesMorningSchedule === true;
-  if (!silent && (!result.postBlocked || (morningOpen && morning)) && str(reply.post)) {
+  // The active seed the post is about, as it is after the plan (or an owner's write during the call).
+  const one = str(reply.seedKey)
+    ? listMindItems(file).find((s) => s.status === "active" && s.topicKey === (reply.seedKey as string).trim())
+    : undefined;
+  // About a seed the owner snoozed: stay quiet (#1654), unless the post also carries today's overview.
+  const hushed = one !== undefined && isSnoozed(one, now) && !morning;
+  if (!silent && !hushed && (!result.postBlocked || (morningOpen && morning)) && str(reply.post)) {
     const post = reply.post.trim().slice(0, POST_MAX);
     result.post = state.introduced ? post : `${PULSE_INTRO}\n\n${post}`;
     if (morning) result.includesMorningSchedule = true;
     // Only a wording this pass showed or wrote: the version it read (untouched), the one its own reword
     // made, or 1 for a seed it planted. A seed the owner changed meanwhile carries no tag, so ✅ never
     // closes wording the post didn't show.
-    const one = str(reply.seedKey)
-      ? listMindItems(file).find((s) => s.status === "active" && s.topicKey === (reply.seedKey as string).trim())
-      : undefined;
     const shown = one ? active.get(one.id) : undefined;
     const expected = !one ? undefined
       : result.outcome.added.includes(one.id) ? 1

@@ -76,6 +76,10 @@
 - Discuss prefills the composer in place (never `runPushedPrompt`, which opens a task chat from Home).
 - "Crossed off from your reply" = `done` with `reconciledAt === updatedAt` (the pulse's write); shown
   once per `id:version`, remembered in localStorage.
+- Snooze / Wake (#1655): channel and remote op `snoozeSeed(id, "tomorrow" | "next-week" | "wake", version)`; the core
+  works out the day (start of tomorrow, or of the first Monday after today), silent like Edit. The renderer's own
+  `isSnoozed` (`seeds.ts`; the core one is node-only) keeps snoozed seeds out of `activeSeeds`, so the chip and "Watching N seeds"
+  count awake ones; the popover lists them under **Snoozed**, dated on the core's clock. Controls hide on a core without the op.
 
 ## Seeds are the one follow-up list (#1172)
 
@@ -89,6 +93,15 @@
   `seedTools`, bot `deps.resolveSeed`); no active row = "nothing changed", no history line. The reply
   names the seed's `sourceSprout` when it's still on, so Bean can chain `set_sprout_enabled`.
   History: `[seed done|dismissed: <topicKey>]`.
+- `snooze_seed` (#1654, core `snoozeSeedTool` over `snoozeMindItem`): the owner asks to leave a seed until a day
+  (`suppressed_until` = that day's local **start**, not `untilTime`'s end; same day rule as sprout dates) or to wake it
+  (`until: null`). Status stays `active`, so "snoozed" is only ever read through `isSnoozed(seed, now)`; rewording and
+  Undo keep it. Offered exactly where `resolve_seed` is. `MIND_ACTIVE_CAP` counts awake seeds only and waking is never
+  refused, so the awake list can go over 10. History: `[seed snoozed until <day>|awake again: <topicKey>]`.
+  Pulse: a snoozed seed is tagged with its day, never `new`; code ignores `expired` on it and drops a check-in whose
+  `seedKey` is still snoozed after the plan (unless it carries the schedule overview). A snooze that ended since
+  `lastPulseAt` is news once (like `newlyExpired`: not idle, not `silent`, unposted work), tagged `(snooze ended)`
+  against `freshSince` so a morning catch-up still shows it. Sprout steps still get snoozed seeds.
 - A `feedBrain` sprout's steps get a runtime-only planting hint (concrete facts + suggested next step,
   never acting) whenever Seeds are active — even with 0 active seeds — plus the active Seeds block and
   `SEEDS` report ask when any exist (`stepSeeds` in `routine-runner.ts`; `deps.seeds()` returns

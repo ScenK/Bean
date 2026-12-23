@@ -280,6 +280,7 @@ export const CHANNEL_CONTRACT = {
   resolveSeed: core(str, oneOf("done", "dismissed"), num, opt(oneOf("not-interested", "wrong"))),
   undoSeed: core(str, num),
   editSeed: core(str, str, num),
+  snoozeSeed: core(str, oneOf("tomorrow", "next-week", "wake"), num),
   listReminders: core(),
   cancelReminder: core(str),
   shiftReminder: core(str, oneOf("skip", "resume"), str),

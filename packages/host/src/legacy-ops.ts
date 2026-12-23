@@ -59,6 +59,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "listNotes", "saveNote", "archiveNote", "restoreNote", "purgeNote", "starNote", "noteHistory", "saveNoteImage", "noteImage",
   // Skip next / Undo / Resume now in Home's Reminders (#1631).
   "shiftReminder",
+  // Snooze / Wake in Home's Seeds (#1655).
+  "snoozeSeed",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

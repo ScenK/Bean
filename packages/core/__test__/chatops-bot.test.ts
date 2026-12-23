@@ -4042,6 +4042,38 @@ describe("owner routines from chat (#285)", () => {
     expect(results[0]).toMatch(/^seed done: \[parcel\] Watching the parcel — the sprout "mia-summary" that raised it is still on/);
   });
 
+  test("snooze_seed (#1654) is offered in the owner's 1:1 only and leaves a history line", async () => {
+    const h = setup(routineJson, [{ ...(routineJson as Routine) }]);
+    const snoozed: (string | null)[] = [];
+    h.deps.snoozeSeed = async (key, until) => {
+      snoozed.push(until && until.toISOString());
+      return { id: "s1", topicKey: key, text: "Watching the parcel", status: "active", version: 2, createdAt: "x", updatedAt: "y", ...(until ? { suppressedUntil: until.toISOString() } : {}) };
+    };
+    const d = new Date();
+    const back = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 5);
+    const until = `${back.getFullYear()}-${String(back.getMonth() + 1).padStart(2, "0")}-${String(back.getDate()).padStart(2, "0")}`;
+    const results: string[] = [];
+    h.deps.chat = async ({ tools, messages }) => {
+      const names = (tools ?? []).map((t) => t.name);
+      h.offered.push(names);
+      const last = messages.at(-1);
+      if (last?.role === "tool") { results.push(String(last.content)); return { content: "ok", toolCalls: [] }; }
+      return names.includes("snooze_seed")
+        ? { content: "", toolCalls: [{ id: "1", name: "snooze_seed", args: { topicKey: "parcel", until } }] }
+        : { content: "ok", toolCalls: [] };
+    };
+    const bot = buildTeamsBot(h.deps);
+    const ask = { ...msg, text: "leave the parcel for five days" };
+    await bot.onMessage({ ...ask, scopeId: "s1" }, fx()); // owner, in a channel
+    await bot.onMessage({ ...ask, fromId: "mia", fromName: "Mia", direct: true }, fx()); // a member's DM
+    await bot.onMessage({ ...adminMsg(), text: ask.text }, fx()); // an admin
+    expect(h.offered.every((n) => !n.includes("snooze_seed"))).toBe(true);
+    expect(snoozed).toEqual([]);
+    await bot.onMessage({ ...ask, direct: true }, fx());
+    expect(snoozed).toEqual([back.toISOString()]);
+    expect(results[0]).toMatch(/^seed snoozed until \w+, \w+ \d+, \d{4}: parcel\nWatching the parcel$/);
+  });
+
   test("an owner-DM extension (#1236) goes to the scheduler host over the bridge, never a file write; unreachable refuses", async () => {
     const h = setup(routineJson, [{ ...(routineJson as Routine), enabled: false }]);
     const d = new Date();

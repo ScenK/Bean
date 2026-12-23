@@ -21,7 +21,7 @@ import {
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
-import { plantSeedTool, resolveSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
+import { plantSeedTool, resolveSeedTool, snoozeLine, snoozeSeedTool, type MindItem, type PlantOutcome } from "../mind-store.js";
 import { muteEventTool, mutedLine, type ScheduleEvent } from "../pulse-schedule.js";
 import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
@@ -307,6 +307,8 @@ export interface TeamsBotDeps {
   /** Backs resolve_seed in the owner's own 1:1 (#1235): the active seed with that key, closed
    * owner-wins; undefined = none active, "off" while the dial hides Seeds. */
   resolveSeed?: (topicKey: string, status: "done" | "dismissed") => Promise<MindItem | undefined | "off">;
+  /** Backs snooze_seed in the owner's own 1:1 (#1654); `until` null = wake it now. Results as `resolveSeed`. */
+  snoozeSeed?: (topicKey: string, until: Date | null) => Promise<MindItem | undefined | "off">;
   /** Pulse's tracked calendar events for the owner's 1:1 (#1420); undefined while the dial is off. */
   schedule?: () => Promise<ScheduleEvent[] | undefined>;
   /** mute_event for the owner's 1:1 (#1420); "off" while the dial is off. */
@@ -3408,7 +3410,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // Seeds are the owner's (#1157): their own 1:1 only; an unreadable list = none.
         const seeds = ownerDm ? await deps.seeds?.().catch(() => []) ?? [] : [];
         const schedule = ownerDm ? await deps.schedule?.().catch(() => undefined) : undefined;
-        // Seeds this turn planted, reworded or crossed off, for the DM episode (#1213); a refused one isn't.
+        // Seeds this turn planted, reworded, snoozed or crossed off, for the DM episode (#1213); a refused one isn't.
         const seedLines: string[] = [];
         const plantSeed = deps.plantSeed && (async (seed: { topicKey: string; text: string }): Promise<PlantOutcome | "off"> => {
           const out = await deps.plantSeed!(seed);
@@ -3418,6 +3420,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const resolveSeed = deps.resolveSeed && (async (key: string, status: "done" | "dismissed"): Promise<MindItem | undefined | "off"> => {
           const out = await deps.resolveSeed!(key, status);
           if (out && out !== "off") seedLines.push(`[seed ${status}: ${out.topicKey}]`);
+          return out;
+        });
+        const snoozeSeed = deps.snoozeSeed && (async (key: string, until: Date | null): Promise<MindItem | undefined | "off"> => {
+          const out = await deps.snoozeSeed!(key, until);
+          if (out && out !== "off") seedLines.push(`[${snoozeLine(out)}]`);
           return out;
         });
         const muteEvent = deps.muteEvent && (async (id: string, muted: boolean): Promise<ScheduleEvent | undefined | "off"> => {
@@ -3455,7 +3462,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           seeds,
           ...(schedule ? { schedule } : {}),
           actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
-            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(memorySearch ? [memorySearch] : [])],
+            ...(ownerDm && resolveSeed ? [resolveSeedTool(resolveSeed, deps.routines?.load)] : []), ...(ownerDm && snoozeSeed ? [snoozeSeedTool(snoozeSeed)] : []), ...(ownerDm && muteEvent ? [muteEventTool(muteEvent)] : []), ...(switchTool ? [switchTool] : []), ...(searchTool ? [searchTool] : []), ...(memorySearch ? [memorySearch] : [])],
           sproutCatalog: sproutRoutines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })),
           history: [...history, ...repliedHint], latestUserText: msg.text, latestUserImages: msg.images,
           ...(ownerDm && canMemory ? { memoryCategories: memoryCategories(memories) } : {}),

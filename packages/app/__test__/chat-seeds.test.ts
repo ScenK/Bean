@@ -14,6 +14,7 @@ describe("seeds helpers (#1159)", () => {
   it("labels the Home row by active seeds only, and only when enabled", () => {
     expect(homeSubLabel({ enabled: true, items: [seed("a"), seed("b"), seed("c", { status: "done" })], planting: [] })).toBe("Watching 2 seeds");
     expect(homeSubLabel({ enabled: true, items: [seed("a")], planting: [] })).toBe("Watching 1 seed");
+    expect(homeSubLabel({ enabled: true, items: [seed("a"), seed("z", { suppressedUntil: "2999-01-01T00:00:00.000Z" }), seed("w", { suppressedUntil: "2026-01-01T00:00:00.000Z" })], planting: [] })).toBe("Watching 2 seeds"); // snoozed out, ended snooze back (#1655)
     expect(homeSubLabel({ enabled: true, items: [], planting: [] })).toBe("Superagent");
     expect(homeSubLabel({ enabled: false, items: [seed("a")], planting: [] })).toBe("Superagent");
   });
@@ -41,6 +42,8 @@ describe("Home Seeds (#1159)", () => {
   let dial = "medium";
   let list: MindItem[] = [];
   const now = new Date().toISOString();
+  const UNTIL = new Date(new Date().getFullYear() + 1, 0, 4).toISOString();
+  const UNTIL_TEXT = `Snoozed until ${new Date(UNTIL).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`;
   const pulse = { id: "c1", sprout: "Bean", body: "Your **flight** moved.", createdAt: now, kind: "pulse" };
 
   const flush = async (): Promise<void> => { await act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); }); };
@@ -79,6 +82,14 @@ describe("Home Seeds (#1159)", () => {
       resolveSeed: vi.fn(async (id: string, status: string, version: number) => ({ ...list.find((s) => s.id === id)!, status, version: version + 1 })),
       undoSeed: vi.fn(async (id: string, version: number) => ({ ...list.find((s) => s.id === id)!, status: "active", version: version + 1 })),
       editSeed: vi.fn(async (id: string, text: string, version: number) => ({ ...list.find((s) => s.id === id)!, text, version: version + 1 })),
+      coreStatus: vi.fn(async () => ({ kind: "local" })),
+      handshake: vi.fn(async () => ({ contract: 10, core: "1.0.0", platform: "darwin", capabilities: [] })),
+      snoozeSeed: vi.fn(async (id: string, action: string, version: number) => {
+        const { suppressedUntil: _, ...cur } = list.find((s) => s.id === id)!;
+        const next: MindItem = { ...cur, version: version + 1, ...(action === "wake" ? {} : { suppressedUntil: UNTIL }) };
+        list = list.map((s) => (s.id === id ? next : s));
+        return next;
+      }),
       openComponent: vi.fn(async () => {}),
     };
     (window as unknown as { bean: unknown }).bean = new Proxy(bean, {
@@ -107,6 +118,13 @@ describe("Home Seeds (#1159)", () => {
     // The source chip opens the run in the Dashboard.
     await click(pop.querySelector(".bean-seed-source"));
     expect(bean.openComponent).toHaveBeenCalledWith("dashboard", { routine: "Flights", startedAt: "2026-11-27T09:00:00.000Z" });
+  });
+
+  it("lists every awake seed, past ten too (#1654)", async () => {
+    list = Array.from({ length: 12 }, (_, i) => seed(`s${i}`));
+    await openHome();
+    await click(chip());
+    expect(shownChat().querySelectorAll(".bean-seeds-pop .bean-seed")).toHaveLength(12);
   });
 
   it("Done strikes through with an Undo toast; Let it go takes a one-tap reason", async () => {
@@ -249,6 +267,67 @@ describe("Home Seeds (#1159)", () => {
     await key("Enter");
     expect(bean.editSeed).toHaveBeenLastCalledWith("b", "too late", 10);
     expect(input()).toBeNull();
+  });
+
+  it("Snooze moves a seed to the Snoozed section and out of the counts; Wake brings it back (#1655)", async () => {
+    await openHome();
+    await click(chip());
+    const section = (): Element | null => shownChat().querySelector(".bean-seeds-snoozed");
+    const sub = (): string | null | undefined => root.querySelector(".bean-chat-sidebar-home-sub")?.textContent;
+    const choice = (label: string): HTMLButtonElement | undefined =>
+      [...shownChat().querySelectorAll<HTMLButtonElement>(".bean-seed-reasons button")].find((b) => b.textContent === label);
+    expect(section()).toBeNull();
+    await click(shownChat().querySelector('[aria-label="Snooze: seed a"]'));
+    expect(bean.snoozeSeed).not.toHaveBeenCalled(); // the choices first
+    expect(document.activeElement).toBe(choice("Tomorrow"));
+
+    // Refused: the error shows, the list is re-read, and the next click sends the new version.
+    bean.snoozeSeed!.mockRejectedValueOnce(new Error("Error invoking remote method 'bean:snooze-seed': Error: That seed just changed — have another look."));
+    list = [{ ...list[0]!, version: 4 }, list[1]!];
+    await click(choice("Tomorrow"));
+    expect(shownChat().querySelector(".bean-seeds-error")?.textContent).toBe("That seed just changed — have another look.");
+    expect(section()).toBeNull();
+    await click(choice("Tomorrow"));
+    expect(bean.snoozeSeed).toHaveBeenLastCalledWith("a", "tomorrow", 4);
+    expect(shownChat().querySelector(".bean-seeds-error")).toBeNull();
+    expect(section()?.textContent).toBe(`Snoozedseed a${UNTIL_TEXT}Wake`);
+    expect(shownChat().querySelector('[aria-label="Done: seed a"]')).toBeNull();
+    expect(chip()?.textContent).toBe("Seeds · 1");
+    expect(sub()).toBe("Watching 1 seed");
+
+    // Every seed snoozed: only that section, no number, no "No seeds yet".
+    await click(shownChat().querySelector('[aria-label="Snooze: seed b"]'));
+    await click(choice("Next week"));
+    expect(bean.snoozeSeed).toHaveBeenLastCalledWith("b", "next-week", 1);
+    expect(chip()?.textContent).toBe("Seeds");
+    expect(sub()).toBe("Superagent");
+    expect(shownChat().querySelector(".bean-seeds-empty")).toBeNull();
+    expect(section()?.querySelectorAll(".bean-seed")).toHaveLength(2);
+
+    await click(section()!.querySelector('[aria-label="Wake: seed a"]'));
+    expect(bean.snoozeSeed).toHaveBeenLastCalledWith("a", "wake", 5);
+    expect(chip()?.textContent).toBe("Seeds · 1");
+    expect(shownChat().querySelector('[aria-label="Snooze: seed a"]')).toBeTruthy();
+
+    // Its text still opens Discuss.
+    await click(section()!.querySelector(".bean-seed-body"));
+    expect(shownChat().querySelector(".bean-quote-draft")?.textContent).toContain("seed b");
+  });
+
+  it("a core without snoozeSeed shows a snoozed seed on its own clock, with no Snooze or Wake (#1655)", async () => {
+    vi.resetModules(); // capabilities are module-wide: a fresh window, attached to an older core
+    bean.coreStatus!.mockResolvedValue({ kind: "remote", host: "me@box", state: "attached" });
+    bean.handshake!.mockResolvedValue({ contract: 10, core: "1.0.0", platform: "linux", capabilities: [], tz: "Pacific/Kiritimati", ops: ["listSeeds", "editSeed"] });
+    const { SeedsPopover } = await import("../src/renderer/components/chat/SeedsPopover.js");
+    // Midnight Jan 5 on the core (UTC+14) is still Jan 4 almost everywhere else.
+    const items = [seed("a"), seed("z", { suppressedUntil: "2999-01-04T10:00:00.000Z" })];
+    await act(async () => { render(h(SeedsPopover, { view: { enabled: true, items, planting: [] }, onDiscuss: () => {}, onClose: () => {} }), root); });
+    await flush();
+    expect(bean.handshake).toHaveBeenCalled();
+    expect(root.querySelector('[aria-label="Done: seed a"]')).toBeTruthy();
+    expect(root.querySelector('[aria-label^="Snooze:"]')).toBeNull();
+    expect(root.querySelector('[aria-label^="Wake:"]')).toBeNull();
+    expect(root.querySelector(".bean-seeds-snoozed")?.textContent).toMatch(/seed zSnoozed until \w+, Jan 5$/);
   });
 
   it("empty: the invitation and Choose sprouts…; a reply-crossed seed shows once with Undo", async () => {

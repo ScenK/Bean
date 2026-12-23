@@ -1140,7 +1140,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
       : []),
     ...history.map((t): ConvoMsg => ({ role: t.role, content: t.content })),
     ...(recall ? [{ role: "user", content: recall } satisfies ConvoMsg] : []),
-    ...(seeds.length > 0 ? [{ role: "user", content: seedsData(seeds) } satisfies ConvoMsg] : []),
+    ...(seeds.length > 0 ? [{ role: "user", content: seedsData(seeds, now()) } satisfies ConvoMsg] : []),
     ...(schedule ? [{ role: "user", content: scheduleData(schedule, now()) } satisfies ConvoMsg] : []),
     ...(activeSession && delegateOffered ? [{ role: "user", content: activeSessionData(activeSession) } satisfies ConvoMsg] : []),
     ...(contextParts.length > 0
