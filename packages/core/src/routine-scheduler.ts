@@ -562,13 +562,14 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const ids = unique.map((i) => i.id);
       const source = watchSourceKey(watch);
       let fresh: WatchItem[] = [];
+      let runId: string | undefined;
+      let signals: RunSignals | undefined; // stays unset on a seeding poll
       if (!deps.watchSeen.isSeeded(routine.name, source)) {
         deps.watchSeen.seed(routine.name, source, ids);
       } else {
         const unseen = new Set(deps.watchSeen.unseen(routine.name, ids));
         fresh = unique.filter((i) => unseen.has(i.id));
-        let runId: string | undefined;
-        const signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
+        signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
         // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
         // crash or failed insert re-offers it next poll instead of silently dropping it.
         if (fresh.length > 0 && routine.steps.length === 0) {
@@ -581,12 +582,12 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
             deps.watchSeen.markNew(routine.name, [item.id]);
           }
         }
-        // Every live poll, new items or not — but only once its hand-off went through.
-        commitSignals(routine.name, runId, signals);
         deps.watchSeen.markNew(routine.name, ids); // refresh seen_at for everything still there
       }
       failures.delete(routine.name);
       await updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: undefined }));
+      // Every live poll, new items or not — last, so a poll that failed anywhere above commits none.
+      commitSignals(routine.name, runId, signals);
       return { newItems: fresh.length };
     }
   }

@@ -283,6 +283,27 @@ describe("signals through the scheduler", () => {
     expect(listSignalRejections(dbFile(dir))).toMatchObject([{ routine: "w", key: "quota", value: "low", sourceKind: "watch" }]);
   });
 
+  it.each(["saving its state", "marking items seen"])("a poll with nothing new that fails %s commits no signals; the next good one does", async (what) => {
+    const commitSignals = vi.fn();
+    let fail = true;
+    let states: Record<string, RoutineState> = {};
+    const boom = (at: string): void => { if (fail && at === what) throw new Error("disk full"); };
+    const w: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x" }, steps: [], sinks: {}, writes: [{ key: "quota", values: ["low"], ttlMinutes: null, on: "poll" }] };
+    const sched = createRoutineScheduler({
+      loadRoutines: async () => [w], loadStates: async () => states, saveStates: async (s) => { boom("saving its state"); states = s; },
+      runRoutine: async () => { throw new Error("unused"); }, deliverDigest: async () => {},
+      pollWatch: async (_w, onWrites) => { onWrites?.([{ op: "set", key: "quota", value: "low" }]); return []; },
+      watchSeen: { isSeeded: () => true, seed: () => {}, unseen: () => [], markNew: () => { boom("marking items seen"); return []; } },
+      commitSignals,
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sched.checkNow("w")).toEqual({ newItems: 0, error: "disk full" });
+    expect(commitSignals).not.toHaveBeenCalled();
+    fail = false;
+    expect(await sched.checkNow("w")).toEqual({ newItems: 0 });
+    expect(commitSignals).toHaveBeenCalledOnce();
+  });
+
   it("a notify-only watch whose delivery fails commits no signals; the next good poll does", async () => {
     const commitSignals = vi.fn();
     let fail = true;
