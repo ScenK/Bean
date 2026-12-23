@@ -14,7 +14,10 @@ import {
 import type { RoutineStateView, StepAttemptView } from "@bean/host";
 import type { DashboardRunTarget, DashboardTarget } from "../../../channels.js";
 import { watchDashboardText } from "../routines/watch-status.js";
-import { nextRunShort, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
+import { nextRunShort, pausedText, scheduleZone, type ScheduleZone } from "../routines/core-zone.js";
+import { isOrphan, plainProblem, standingLine } from "../routines/coordination-text.js";
+import { SignalsView } from "./SignalsView.js";
+import { signalsBadge, usesSignals } from "./signals.js";
 import { ipcErrorMessage } from "../../shared/ipc-error.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
@@ -82,12 +85,18 @@ const stepTitle = (step: DashStep): string => {
   return step.todo ? `Failed on todo: ${step.todo}` : "Failed on a queued todo";
 };
 
-/** `zone`: the core's (scheduleZone) — schedules run on its clock (#1536). */
-export function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined, zone: ScheduleZone, now = new Date()): string {
+/** `zone`: the core's (scheduleZone) — schedules run on its clock (#1536). `orphan` = nothing starts it. */
+export function nextRunText(routine: Routine | undefined, state: RoutineStateView | undefined, zone: ScheduleZone, now = new Date(), orphan = false): string {
   if (!routine) return "sprout deleted — history kept";
   // An ended sprout reads like a paused one, with how it ended (the core's words, core time).
   if (state?.ended) return `${state.ended.archived ? "archived · " : ""}${state.ended.text}`;
   if (!routine.enabled) return routine.watch || routine.triggered ? "paused — won't run again until you enable it" : "on demand — runs only when you start it";
+  // Where the core says it stands (absent on an older one), before what its trigger alone would say.
+  const standing = state?.standing;
+  if (standing?.kind === "fix") return `Needs fixing · ${plainProblem(standing.text.replace("Needs fixing · ", ""), routine.steps)}`;
+  if (standing?.kind === "paused" && state?.pausedUntil) return pausedText(state.pausedUntil, now, zone);
+  const line = standingLine(routine, state, orphan, zone);
+  if (line) return line;
   // A watch has no "next run" — say what it's waiting for instead.
   if (routine.watch) return watchDashboardText(routine, state, now, zone);
   if (routine.triggered) return "runs after another sprout";
@@ -105,6 +114,8 @@ export function nextRunText(routine: Routine | undefined, state: RoutineStateVie
 // day, not per run) and every step that passed collapses into its run's RESOLVED line.
 const STARTED = "Started — running in background";
 const QUEUED = "Queued again — it runs on the sprout's next pass.";
+// The Signals pane's rail key; a run's starts with its date.
+const SIGNALS_KEY = "!signals";
 
 export function DashboardPanel() {
   const beanName = usePersonaName();
@@ -114,6 +125,8 @@ export function DashboardPanel() {
   const canRetryLast = caps.support("routinesRetryLast") === "yes";
   const canRetryTodo = caps.support("routinesAttempts") === "yes" && caps.support("todosRetry") === "yes";
   const canRunNow = caps.support("routinesRunNow") !== "no";
+  // Signals, and running past a hold (an older core would refuse the extra argument).
+  const board = caps.support("boardList");
   const attemptsSupport = caps.support("routinesAttempts");
   const memoriesSupported = caps.support("listMemories") !== "no";
   const core = useCoreStatus();
@@ -135,6 +148,8 @@ export function DashboardPanel() {
   const [notice, setNotice] = useState("");
   // The card whose Retry/Run again set `notice` — the only one that shows it.
   const [noticeAt, setNoticeAt] = useState("");
+  // The run a hold refused on that card (`recordId` = a retry of its last step), if it may run anyway.
+  const [refused, setRefused] = useState<{ recordId?: string } | undefined>(undefined);
   // The re-queued todos, by id: every card of one keeps its Queued button and line, whatever `notice` says next.
   const [queued, setQueued] = useState<string[]>([]);
   // Full step outputs live in bean.db, not the run record — fetched when a run's steps are opened.
@@ -160,6 +175,19 @@ export function DashboardPanel() {
   // A failed runs read (the last lists kept) and a failed Remembered read (unavailable ≠ empty).
   const [loadError, setLoadError] = useState("");
   const [memoriesError, setMemoriesError] = useState("");
+  // Whether the core keeps any signal or handoff: the rail's Signals row stays away until there's something.
+  const [boardUsed, setBoardUsed] = useState<boolean | undefined>(undefined);
+  const [signalFocus, setSignalFocus] = useState<{ signal: string } | undefined>(undefined);
+
+  const readBoardUsed = async (): Promise<void> => {
+    if (board !== "yes") return;
+    try {
+      const pages = await Promise.all((["signals", "events"] as const).map((section) => window.bean.boardList({ section, limit: 1 })));
+      setBoardUsed(pages.some((p) => p.items.length > 0));
+    } catch {
+      setBoardUsed((was) => was ?? true); // not known to be empty: the pane says what failed
+    }
+  };
 
   const refresh = async (): Promise<void> => {
     // A failed memory read must not blank the runs.
@@ -180,20 +208,27 @@ export function DashboardPanel() {
       setLoadError(stripIpcPrefix(err));
     }
     await mem;
+    await readBoardUsed();
   };
   // The poll and the target listener are set up once: they call the latest refresh (its op support).
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
 
   const openTarget = (target: DashboardTarget): void => {
-    if ("view" in target) return; // the Signals pane comes with #1670
     misses.current = 0;
     setDeepNotice("");
+    if ("view" in target) {
+      setPending(undefined);
+      setSelectedKey(SIGNALS_KEY);
+      setSignalFocus(target.signal !== undefined ? { signal: target.signal } : undefined);
+      return;
+    }
     setPending(target);
     void latestRefresh.current();
   };
 
   useEffect(() => { void refresh(); }, []);
+  useEffect(() => { void readBoardUsed(); }, [board]);
   useEffect(() => {
     window.bean.onDashboardTarget(openTarget);
     void window.bean.getPendingDashboardTarget().then((t) => { if (t) openTarget(t); }, () => {});
@@ -225,10 +260,10 @@ export function DashboardPanel() {
     // Not before the runs read answers: memories landing first would otherwise win the default (#1532).
     if (!loaded && !loadError) return;
     const fallback = buckets[0]?.key ?? remembered[0]?.key;
-    const live = buckets.some((b) => b.key === selectedKey) || remembered.some((d) => d.key === selectedKey);
+    const live = selectedKey === SIGNALS_KEY || buckets.some((b) => b.key === selectedKey) || remembered.some((d) => d.key === selectedKey);
     if (!pending && fallback && !live) setSelectedKey(fallback);
   }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
-  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
+  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setRefused(undefined); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
 
   // Bucket-level landing: the target's day for that routine, whose newest run reads on top with its
   // digest open. No startedAt means the run itself wasn't recorded — show the routine's latest.
@@ -259,6 +294,7 @@ export function DashboardPanel() {
   const pick = (key: string): void => {
     setPending(undefined);
     setDeepNotice("");
+    setSignalFocus(undefined);
     setSelectedKey(key);
   };
 
@@ -269,6 +305,11 @@ export function DashboardPanel() {
   useEffect(() => { if (!sproutRunning) setNotice((n) => (n === STARTED ? "" : n)); }, [sproutRunning]);
   const rememberedDay: RememberedDay | undefined = remembered.find((d) => d.key === selectedKey);
   const routine = routines.find((r) => r.name === bucket?.routine);
+  const orphan = routine !== undefined && isOrphan(routine, routines);
+  const badge = signalsBadge(states);
+  const signalsOpen = selectedKey === SIGNALS_KEY;
+  // Hidden until something uses signals; a deep link opens it anyway.
+  const signalsShown = signalsOpen || badge > 0 || usesSignals(routines) || (board === "yes" && boardUsed === true);
   const now = new Date();
 
   // Every run of the selected day, split into what needs you and what resolved. The NEEDS YOU
@@ -345,17 +386,20 @@ export function DashboardPanel() {
   };
 
   // `recordId` set = retry that failed run from its last step (#1500); the core re-checks it.
-  const rerun = async (at: string, recordId?: string): Promise<void> => {
+  const rerun = async (at: string, recordId?: string, force = false): Promise<void> => {
     if (!bucket) return;
     setRerunning(true);
     setNotice("");
+    setRefused(undefined);
     setNoticeAt(at);
     try {
       const admitted = recordId
-        ? await window.bean.routinesRetryLast(bucket.routine, recordId)
-        : await window.bean.routinesRunNow(bucket.routine);
+        ? await window.bean.routinesRetryLast(bucket.routine, recordId, ...(force ? [true] as const : []))
+        : await window.bean.routinesRunNow(bucket.routine, ...(force ? [true] as const : []));
       // Admission only (#1534): the run goes on in the core; the 5 s poll shows it.
-      setNotice(admitted.started ? STARTED : admitted.reason || "couldn't start the run");
+      const blocked = admitted.started ? undefined : admitted.blocked;
+      setNotice(admitted.started ? STARTED : blocked ? `On hold · ${blocked.text}` : admitted.reason || "couldn't start the run");
+      if (blocked?.canForce) setRefused(recordId ? { recordId } : {});
       await refresh();
     } catch (err) {
       setNotice(stripIpcPrefix(err));
@@ -370,6 +414,7 @@ export function DashboardPanel() {
   const retry = async (at: string, run: DashRun, step: DashStep | undefined): Promise<void> => {
     if (step?.todo === undefined) return rerun(at);
     setNotice("");
+    setRefused(undefined);
     setNoticeAt(at);
     try {
       const runId = run.recordId;
@@ -393,8 +438,24 @@ export function DashboardPanel() {
   };
 
   const cardNotice = (at: string, run: DashRun, step: DashStep | undefined) => {
-    const text = isQueued(run, step) ? QUEUED : noticeAt === at ? notice : "";
-    return text ? <span class={`bean-dash-notice${text === QUEUED || text === STARTED ? " bean-dash-notice--ok" : ""}`}>{text}</span> : null;
+    const requeued = isQueued(run, step);
+    // A held sprout doesn't take the re-queued todo on its next pass.
+    const held = requeued && routine ? standingLine(routine, states[routine.name], false, zone) : undefined;
+    const mine = noticeAt === at;
+    // After a refused or started run past the hold, that says more than the queue does.
+    const text = requeued && !(mine && notice) ? (held ? `Queued again · ${held}` : QUEUED) : mine ? notice : "";
+    const past = held && !(mine && notice) ? {} : mine ? refused : undefined;
+    if (!text) return null;
+    return (
+      <>
+        <span class={`bean-dash-notice${text === STARTED || (requeued && text !== notice) ? " bean-dash-notice--ok" : ""}`}>{text}</span>
+        {past && board === "yes" ? (
+          <button type="button" class="bean-btn bean-btn--ghost" disabled={rerunning || Boolean(away) || sproutRunning} onClick={() => void rerun(at, past.recordId, true)}>
+            {routine?.todoDriven && !past.recordId ? "Run 1 task anyway" : "Run anyway"}
+          </button>
+        ) : null}
+      </>
+    );
   };
 
   // Forget is the per-row delete Persona uses: the row leaves the store, so it's gone there too.
@@ -453,22 +514,25 @@ export function DashboardPanel() {
     );
   };
 
+  /** What makes a rail row selectable, by mouse and keyboard. */
+  const rowProps = (key: string) => ({
+    role: "button" as const, tabIndex: 0, "aria-pressed": selectedKey === key,
+    class: `bean-skills-row bean-dash-row bean-dash-row--nested${selectedKey === key ? " bean-skills-row--selected" : ""}`,
+    onClick: () => pick(key),
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      pick(key);
+    },
+  });
+
   const bucketRow = (b: RunBucket) => {
     const unreadHere = b.runs.some((r) => unreadIds.has(r.id));
     const last = b.runs[b.runs.length - 1]!; // oldest — runs are newest-first
     return (
       <div
         key={b.key}
-        role="button"
-        tabIndex={0}
-        aria-pressed={selectedKey === b.key}
-        class={`bean-skills-row bean-dash-row bean-dash-row--nested${selectedKey === b.key ? " bean-skills-row--selected" : ""}`}
-        onClick={() => pick(b.key)}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          pick(b.key);
-        }}
+        {...rowProps(b.key)}
       >
         <span class={`bean-dash-dot bean-dash-dot--${b.needs > 0 ? "failed" : b.attention > 0 ? "needs-attention" : "ok"}`} />
         <div class="bean-skills-row-main">
@@ -725,6 +789,13 @@ export function DashboardPanel() {
       <ListFoldToggle folded={listFolded} onToggle={toggleListFold} listId="bean-dashboard-list" />
       <div class="bean-skills-list" id="bean-dashboard-list">
         {away ? <div class="bean-dash-meta" role="status">{away}</div> : null}
+        {signalsShown ? (
+          <div {...rowProps(SIGNALS_KEY)} data-signals-row>
+            <span class="bean-dash-dot bean-dash-dot--signals" />
+            <div class="bean-skills-row-main"><div class="bean-skills-row-name">Signals</div></div>
+            {badge > 0 ? <span class="bean-dash-row-badge" title="On hold, or refused writes">{badge}</span> : null}
+          </div>
+        ) : null}
         {!memoriesSupported || memoriesError ? (
           <>
             <div class="bean-skills-list-label">Remembered</div>
@@ -739,16 +810,7 @@ export function DashboardPanel() {
             {remembered.map((d) => (
               <div
                 key={d.key}
-                role="button"
-                tabIndex={0}
-                aria-pressed={selectedKey === d.key}
-                class={`bean-skills-row bean-dash-row bean-dash-row--nested${selectedKey === d.key ? " bean-skills-row--selected" : ""}`}
-                onClick={() => pick(d.key)}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter" && e.key !== " ") return;
-                  e.preventDefault();
-                  pick(d.key);
-                }}
+                {...rowProps(d.key)}
               >
                 <span class="bean-dash-dot bean-dash-dot--remembered" />
                 <div class="bean-skills-row-main">
@@ -800,7 +862,7 @@ export function DashboardPanel() {
             <div class="bean-dash-health-text">
               {plural(health.length, "run")}, {health.filter((h) => h.status === "failed").length} failed
               {health.some((h) => h.status === "needs-attention") ? `, ${health.filter((h) => h.status === "needs-attention").length} need attention` : ""}
-              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined, zone)}
+              {" · "}{nextRunText(routine, routine ? states[routine.name] : undefined, zone, now, orphan)}
             </div>
             <button type="button" class="bean-dash-link" onClick={() => void window.bean.openComponent("routines")}>
               Open sprouts →
@@ -811,7 +873,12 @@ export function DashboardPanel() {
 
       <div class="bean-skills-detail">
         {deepNotice ? <div class="bean-dash-meta" role="status">{deepNotice}</div> : null}
-        {rememberedDay ? rememberedView(rememberedDay) : !bucket ? (
+        {signalsOpen ? (
+          <SignalsView
+            routines={routines} states={states} zone={zone} away={away} focus={signalFocus} onFocused={() => setSignalFocus(undefined)}
+            refresh={refresh} openRun={openTarget}
+          />
+        ) : rememberedDay ? rememberedView(rememberedDay) : !bucket ? (
           <PanelEmptyState message={`Pick a day to read what ${beanName} did while you were away.`} />
         ) : (
           <>
@@ -855,7 +922,7 @@ export function DashboardPanel() {
             </div>
 
             <div class="bean-dash-footer">
-              <span>{nextRunText(routine, routine ? states[routine.name] : undefined, zone)} — anything here stays until the history rolls over.</span>
+              <span>{nextRunText(routine, routine ? states[routine.name] : undefined, zone, now, orphan)} — anything here stays until the history rolls over.</span>
             </div>
           </>
         )}

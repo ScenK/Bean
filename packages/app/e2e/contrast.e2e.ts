@@ -1,7 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
-import { appendMemories, dbFile, groupDesktopChats, recordDestination, saveDesktopChat, setAlias } from "@bean/core";
+import {
+  appendMemories, applyOwnerSignalMutation, claimSchedulerLease, commitRunOutcome, dbFile, groupDesktopChats, recordDestination,
+  releaseSchedulerLease, saveDesktopChat, setAlias, upsertHeldSlot,
+} from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
@@ -141,6 +144,23 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
   // Persona (#858) and the Dashboard's Remembered day (#860): a memory with a context label, so
   // its muted re: line is measured.
   await appendMemories(db, [{ id: "mem1", text: "Only in staging", context: "deploy cluster", createdAt: new Date().toISOString() }]);
+  // #1670: a sprout held on a pinned signal with its slot waiting, a refused write and a handoff, for the
+  // Dashboard's Signals pane.
+  const seeded = new Date();
+  await writeFile(join(home.homeDir, ".bean", "routines", "deployer.json"), JSON.stringify({
+    name: "deployer", enabled: true, cron: "0 7 * * 1", steps: [{ kind: "chat", instruction: "ship it" }], sinks: {}, requires: [{ mode: "blockIf", key: "ci", is: "red" }],
+  }), "utf8");
+  applyOwnerSignalMutation(db, { action: "pin", key: "ci", version: 0, value: "red", note: "until the fix lands" }, seeded);
+  claimSchedulerLease(db, "seed", "seed", seeded.getTime(), 60_000);
+  commitRunOutcome(db, "seed", {
+    routine: "weekly", runId: "11111111-2222-4333-8444-555555555555", signals: [{ op: "set", key: "ci", value: "ok", ttlMinutes: null }],
+    rejected: [{ op: "set", key: "quota", value: "low", sourceKind: "chat", stepId: "ship" }],
+    handoffs: [{ edgeId: "gone", target: "deployer", action: "start", correlationId: "c", hopCount: 1, definitionHash: "old" }],
+  }, seeded);
+  releaseSchedulerLease(db, "seed");
+  upsertHeldSlot(db, {
+    routine: "deployer", cron: "0 7 * * 1", tz: Intl.DateTimeFormat().resolvedOptions().timeZone, slotAt: seeded.toISOString(), blockedSince: seeded.toISOString(),
+  });
   // A fake claude that reads its turns and never picks one up, so the chat's live row stays
   // "Not read yet" (#746) for the scan below.
   const bin = join(home.homeDir, "fake-bin");
@@ -226,6 +246,25 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         for (const theme of ["hearth", "graphite"]) {
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `dashboard remembered / ${theme}`).toEqual([]);
+        }
+        // #1670: the Signals pane, its folds open and an edit under way.
+        await win.locator("[data-signals-row]").click();
+        const pane = win.locator(".bean-dash-signals");
+        await expect(pane.getByRole("button", { name: "Run anyway" })).toBeVisible();
+        await expect(pane.getByRole("button", { name: "Unpin & use ok" })).toBeVisible();
+        await expect(pane.locator("[data-handoff]")).toHaveCount(1);
+        await pane.locator("[data-signal-rejections] summary").click();
+        await expect(pane.getByRole("button", { name: "Allow…" })).toBeVisible();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard signals / ${theme}`).toEqual([]);
+        }
+        await pane.getByRole("button", { name: "Edit ci" }).click();
+        await expect(pane.getByLabel("Value of ci")).toBeFocused();
+        await pane.getByLabel("Value of ci").fill("not valid!");
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard signals edit / ${theme}`).toEqual([]);
         }
       }
       // #505: the history sidebar inline (default width) is covered above; narrow the window and

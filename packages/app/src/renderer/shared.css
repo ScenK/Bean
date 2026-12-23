@@ -4677,6 +4677,18 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-dash-remembered-row .bean-dash-meta { overflow-wrap: anywhere; }
 .bean-dash-footer .bean-dash-link { margin-left: 8px; }
 
+/* Dashboard Signals pane (#1670); its rows and notes are the Sprouts editor's coordination ones. */
+.bean-dash-dot--signals { background: var(--bean-text-dim); }
+.bean-dash-signals, .bean-dash-signals-section { display: flex; flex-direction: column; }
+.bean-dash-signals { gap: 18px; outline: none; }
+.bean-dash-signals-section { gap: 6px; }
+.bean-dash-signals .bean-dash-link, .bean-dash-signals .bean-routines-todo-link { align-self: auto; font-size: 12px; }
+.bean-dash-signals-fold > summary { font-size: 12.5px; color: var(--bean-text); cursor: pointer; overflow-wrap: anywhere; }
+.bean-dash-signals-fold > .bean-routines-coord-row { padding: 4px 0 4px 16px; }
+.bean-dash-signal { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-top: 1px solid var(--bean-border); }
+.bean-dash-signal--lit { background: var(--bean-surface-2); border-radius: 8px; }
+.bean-dash-signal-edit { display: flex; flex-direction: column; gap: 4px; }
+
 /* Sprouts list sections (#883): Needs fixing rows, also/missing-skill notes, Listed under chips. */
 .bean-routines-row-note { color: var(--bean-text-dim); }
 /* Sprout rail (handoff ticket 2, D1): title, error banners, section heads, one meta line + short second lines. */

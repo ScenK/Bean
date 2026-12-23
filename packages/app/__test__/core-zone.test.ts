@@ -3,6 +3,8 @@ import type { Routine } from "@bean/core";
 import { nextRunShort, nextRunView, scheduleZone, UNKNOWN_TZ, whenLabel } from "../src/renderer/components/routines/core-zone.js";
 import { watchDashboardText, watchStatusLine } from "../src/renderer/components/routines/watch-status.js";
 import { canDesktopNotify, destinations } from "../src/renderer/components/routines/chat-sinks.js";
+import type { SproutStanding } from "@bean/core";
+import type { RoutineStateView } from "@bean/host";
 import { nextRunText } from "../src/renderer/components/dashboard/DashboardPanel.js";
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
@@ -46,6 +48,17 @@ describe("schedule text in the core's zone", () => {
     const r: Routine = { name: "r", enabled: true, triggered: true, steps: [], sinks: {} };
     expect(nextRunText(r, undefined, tokyo, now)).toBe("runs after another sprout");
     expect(nextRunText({ ...r, enabled: false }, undefined, tokyo, now)).toMatch(/^paused/);
+    expect(nextRunText(r, undefined, tokyo, now, true)).toBe("Nothing starts this yet");
+  });
+  it("a held run, a pause and broken wiring say so instead of a next run (#1670)", () => {
+    const r: Routine = { name: "r", enabled: true, cron: "0 9 * * *", steps: [], sinks: {} };
+    const at = (standing: Partial<SproutStanding>, more: Partial<RoutineStateView> = {}): string =>
+      nextRunText(r, { history: [], running: false, runningCount: 0, standing: { kind: "blocked", text: "", runningCount: 0, ...standing }, ...more }, tokyo, now);
+    const blocked = [{ guard: { mode: "blockIf" as const, key: "ci", is: "red" }, why: "set" as const }];
+    expect(at({ blocked })).toBe("Blocked · ci = red");
+    expect(at({ blocked, heldSlotAt: "2026-07-09T22:00:00Z" })).toBe("07:00 run waiting · ci = red");
+    expect(at({ kind: "paused" }, { pausedUntil: "2026-07-15T15:00:00.000Z" })).toMatch(/^Paused until Thu, Jul 16/);
+    expect(at({ kind: "fix", text: "Needs fixing · requires 1 needs a signal key" })).toBe("Needs fixing · condition 1 needs a signal key");
   });
   it("an unknown core zone says it's showing this computer's time", () => {
     const unknown = scheduleZone({ host: "devbox", tz: undefined });
