@@ -495,20 +495,19 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
 
   /** New items on a notify-only watch: the digest is built here (no model, no runRoutine) and
    * one RunRecord is written per fire, so the Dashboard and run list show it. */
-  /** False = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
-  async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean, signals: RunSignals): Promise<boolean> {
+  /** The fire's run id. Undefined = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
+  async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean): Promise<string | undefined> {
     const id = randomUUID();
     const digest = watchDigest(items);
     const fired = await checkSinks(routine, {
       digest, results: [], record: { id, startedAt: at, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
     });
-    commitSignals(routine.name, id, signals);
     await appendAndPrune(routine.name, fired.record, () => count(routine.name) > 0);
     // ponytail: a lease lost during the history save leaves that one record undelivered; the new
     // holder re-offers the items (not marked seen). Delivery itself, once started, can't be recalled.
-    if (lost()) return false;
+    if (lost()) return undefined;
     await deps.deliverDigest(routine, fired);
-    return true;
+    return id;
   }
 
   /** One poll: seed on first sight (fires nothing), otherwise diff against the seen-set.
@@ -568,19 +567,22 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       } else {
         const unseen = new Set(deps.watchSeen.unseen(routine.name, ids));
         fresh = unique.filter((i) => unseen.has(i.id));
+        let runId: string | undefined;
         const signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
         // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
         // crash or failed insert re-offers it next poll instead of silently dropping it.
         if (fresh.length > 0 && routine.steps.length === 0) {
-          if (!(await fireNotify(routine, fresh, at, lost, signals))) return { newItems: 0 };
+          runId = await fireNotify(routine, fresh, at, lost);
+          if (runId === undefined) return { newItems: 0 };
         } else {
           for (const item of fresh) {
             if (lost()) return { newItems: 0 }; // the rest stay unseen for the new holder
             await deps.addTodo?.(routine.name, watchTodoText(item));
             deps.watchSeen.markNew(routine.name, [item.id]);
           }
-          commitSignals(routine.name, undefined, signals); // every live poll, new items or not
         }
+        // Every live poll, new items or not — but only once its hand-off went through.
+        commitSignals(routine.name, runId, signals);
         deps.watchSeen.markNew(routine.name, ids); // refresh seen_at for everything still there
       }
       failures.delete(routine.name);

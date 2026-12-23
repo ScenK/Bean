@@ -98,7 +98,8 @@ export interface RoutineRunnerDeps {
   chat: ConverseDeps["chat"];
   model: string;
   /** Runs a delegate step to completion; rejects on failure/cancel/timeout (timeout owned by the impl).
-   * A rejection may carry an `images` array: paths the failed agent generated, reported like a pass's. */
+   * A rejection may carry an `images` array: paths the failed agent generated, reported like a pass's,
+   * and `reply`: the whole answer of an agent that said `FAILED:`. */
   delegate: (req: DelegateStepRequest) => Promise<string | DelegateStepResult>;
   /** Runs a command step; resolves with its exit code + output tail, rejects on timeout (the
    * impl kills the process group). Absent = command steps fail with a clear error. */
@@ -557,15 +558,15 @@ async function runSteps(
     const writes = writesOf(index);
     const source = { sourceKind: step.kind, ...(step.id ? { stepId: step.id } : {}) };
     let signals: RunSignals | undefined;
-    let raw: string | undefined; // a model step's output with the SIGNAL lines taken out of `output`
+    let raw: string | undefined; // a declared writer's whole reply, for its attempt: `output` loses SIGNAL lines, or is only a failure's reason
     /** Reads and removes a model step's SIGNAL lines; a `FAILED:` answer still fails the step. */
     const takeSignals = (text: string): string => {
       if (writes.length === 0) return text;
+      raw = text;
       const split = splitSignalLines(text);
-      const failed = failedBehindSignals(split.text);
+      const failed = failedReason(text) ?? failedBehindSignals(split.text);
       if (failed !== undefined) throw new Error(failed);
       signals = judgeSignalLines(writes, split.lines, source);
-      raw = text;
       return split.text;
     };
     if (answers && answers.at === undefined && isAnswerStep(step)) answers.at = index;
@@ -655,15 +656,17 @@ async function runSteps(
           if (deps.signal?.aborted) throw new Error(STOPPED_BY_YOU);
           // The delegates' `FAILED:` contract: a source it couldn't read fails the step (no route,
           // run failed) instead of passing for "nothing new"; a failed retro publishes nothing.
+          if (!session) output = takeSignals(output);
           const failed = failedReason(output);
           if (failed !== undefined) throw new Error(failed);
-          output = session ? session.finish(output) : takeSignals(output);
+          if (session) output = session.finish(output);
         }
       }
     } catch (err) {
       ok = false;
       output = err instanceof Error ? err.message : String(err);
-      const images = (err as { images?: unknown } | null | undefined)?.images;
+      const { images, reply } = (err ?? {}) as { images?: unknown; reply?: unknown };
+      if (writes.length > 0 && typeof reply === "string") raw = reply;
       if (Array.isArray(images) && images.length) ran = { ...ran, images: images.map(String) };
     }
     // Parsed from the full output, before any cap; a failed adapter still reports a pinned cli.
@@ -855,7 +858,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const timeoutMs = deps.stepTimeoutMs ?? ROUTINE_STEP_TIMEOUT_MS;
   const id = (deps.newId ?? randomUUID)();
   const startedAt = now().toISOString();
-  const hash = stepsHash(routine.steps);
+  const hash = stepsHash(routine);
   const results: StepResult[] = [];
   const signals: RunSignals = { signals: [], rejected: [] };
   const report = (board: Map<number, RunSignals>): void => {

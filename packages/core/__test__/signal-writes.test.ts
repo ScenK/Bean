@@ -1,11 +1,12 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  boardOutDir, claimSchedulerLease, createRoutineWiring, dbFile, execWatchCommand, judgeSignalLines, listSignalRejections, listSignals,
+  boardOutDir, claimSchedulerLease, createRoutineScheduler, createRoutineWiring, dbFile, execWatchCommand, judgeSignalLines, listSignalRejections, listSignals,
   makeRoutineSteps, parseBoardOut, releaseSchedulerLease, retryLastEligible, runRoutine, saveRoutine, splitSignalLines, stepsHash, sweepBoardOut,
-  type DelegateStepRequest, type Routine, type RoutineRunnerDeps, type RoutineStep, type SignalWriteDecl, type StepAttempt, type TodoItem,
+  type DelegateStepRequest, type Routine, type RoutineRunnerDeps, type RoutineState, type RoutineStep, type SignalWriteDecl, type StepAttempt, type TodoItem,
 } from "../src/index.js";
 import { closeDb } from "../src/db.js";
 
@@ -140,13 +141,29 @@ describe("signals in a run", () => {
   it("a FAILED answer fails the step even behind a SIGNAL line, and sets nothing", async () => {
     for (const kind of ["delegate", "chat"] as const) {
       for (const text of ["SIGNAL: quota=low\nFAILED: no login", "SIGNAL: quota=low\nFAILED: no login\nI did half.", "FAILED: no login\nSIGNAL: quota=low"]) {
-        const { result } = await run(routine([step("a", { kind } as Partial<RoutineStep>)], { writes: [decl("a")] }), { a: [text] },
+        const { result, attempts } = await run(routine([step("a", { kind } as Partial<RoutineStep>)], { writes: [decl("a")] }), { a: [text] },
           { chat: async () => ({ content: text, toolCalls: [] }) });
         expect(result.record.status, text).toBe("failed");
         expect(result.record.steps[0]!.summary).toBe("no login");
+        expect(attempts[0]!.output).toBe(text);
         expect(result.signals).toBeUndefined();
       }
     }
+  });
+
+  it("a delegate CLI's own FAILED answer keeps its whole reply in the attempt", async () => {
+    const reply = "FAILED: no login\nI did half.\nSIGNAL: quota=low";
+    const event = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: reply, session_id: "s" });
+    const { delegateStep } = makeRoutineSteps({
+      dir, path, selectCli: () => ({ cli: "claude" }),
+      spawnFn: (_c, _a, cwd) => spawn(process.execPath, ["-e", `console.log(${JSON.stringify(event)})`], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] }),
+    });
+    const { result, attempts } = await run(routine([step("a")], { writes: [decl("a")] }), {}, { delegate: (req) => delegateStep(req) });
+    expect(result.record.steps[0]).toMatchObject({ ok: false, summary: "no login" });
+    expect(attempts[0]!.output).toBe(reply);
+    expect(result.signals).toBeUndefined();
+    const plain = await run(routine([step("a")]), {}, { delegate: (req) => delegateStep(req) });
+    expect(plain.attempts[0]!.output).toBe("no login"); // no writes: as before
   });
 
   it("a gate FAIL still reports, from its latest round only, and its feedback has no SIGNAL line", async () => {
@@ -210,13 +227,15 @@ describe("signals in a run", () => {
       delegate: async (req) => { if (req.instruction === "do b") throw new Error("x"); return "found\nSIGNAL: quota=low"; },
     });
     expect(values(first.result)).toEqual(["quota=low"]); // step a completed, though the run failed
-    expect(first.result.record.stepsHash).toBe(stepsHash(steps));
+    expect(first.result.record.stepsHash).toBe(stepsHash(r));
     const check = retryLastEligible(r, first.result.record, first.attempts);
     if (!check.ok) throw new Error(check.reason);
     const again = await run(r, { b: ["done"] }, {}, undefined, check.seed);
     expect(again.calls[0]!.priorOutputs).toContain("found");
     expect(again.calls[0]!.priorOutputs).not.toContain("SIGNAL:");
     expect(again.result.signals).toBeUndefined();
+    // Undeclared since: its saved output can't be cleaned any more, so it isn't reused.
+    expect(retryLastEligible({ ...r, writes: undefined }, first.result.record, first.attempts)).toMatchObject({ ok: false });
   });
 });
 
@@ -262,5 +281,25 @@ describe("signals through the scheduler", () => {
     await saveRoutine(join(dir, "routines"), { ...w, writes: undefined });
     await scheduler.checkNow("w");
     expect(listSignalRejections(dbFile(dir))).toMatchObject([{ routine: "w", key: "quota", value: "low", sourceKind: "watch" }]);
+  });
+
+  it("a notify-only watch whose delivery fails commits no signals; the next good poll does", async () => {
+    const commitSignals = vi.fn();
+    let fail = true;
+    let states: Record<string, RoutineState> = {};
+    const w: Routine = { name: "w", enabled: true, watch: { kind: "command", command: "x" }, steps: [], sinks: {}, writes: [{ key: "quota", values: ["low"], ttlMinutes: null, on: "poll" }] };
+    const sched = createRoutineScheduler({
+      loadRoutines: async () => [w], loadStates: async () => states, saveStates: async (s) => { states = s; },
+      runRoutine: async () => { throw new Error("unused"); },
+      deliverDigest: async () => { if (fail) throw new Error("offline"); },
+      pollWatch: async (_w, onWrites) => { onWrites?.([{ op: "set", key: "quota", value: "low" }]); return [{ id: "1", text: "one" }]; },
+      watchSeen: { isSeeded: () => true, seed: () => {}, unseen: (_r, ids) => ids, markNew: () => [] },
+      commitSignals,
+    });
+    expect(await sched.checkNow("w")).toEqual({ newItems: 0, error: "offline" });
+    expect(commitSignals).not.toHaveBeenCalled();
+    fail = false;
+    await sched.checkNow("w");
+    expect(commitSignals).toHaveBeenCalledExactlyOnceWith("w", states.w!.history[0]!.id, { signals: [{ op: "set", key: "quota", value: "low", ttlMinutes: null }], rejected: [] });
   });
 });

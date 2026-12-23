@@ -163,6 +163,13 @@ describe("owner edits", () => {
     expect(cleared.pinned ?? cleared.shadow).toBeUndefined();
   });
 
+  it("a signal too old to be listed doesn't block creating it again", () => {
+    set("a", at(0));
+    const late = at(60 + 8 * DAY);
+    expect(get(late)).toBeUndefined();
+    expect(own({ action: "set", key: "k", version: 0, value: "b" }, late)).toMatchObject({ ok: true, signal: { value: "b" } });
+  });
+
   it("refuses malformed input", () => {
     for (const m of [
       { action: "set", key: "Bad Key", version: 0, value: "a" }, { action: "set", key: "k", version: 0, value: "two words" },

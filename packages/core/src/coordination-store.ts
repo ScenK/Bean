@@ -201,16 +201,13 @@ export function applyOwnerSignalMutation(file: string, m: OwnerSignalMutation, n
     if (end !== undefined && !(Date.parse(end) > now.getTime())) throw new Error("the end time must be a date in the future");
   }
   return transact(file, (db): OwnerSignalResult => {
+    prune(db, now); // first: a row `listSignals` no longer shows mustn't refuse a new one
     const cur = read(db, m.key, now);
     const gone = !cur || cur.clearedAt !== undefined;
     const conflict: OwnerSignalResult = { ok: false, ...(cur ? { current: cur } : {}) };
     if (m.version === 0 ? !gone : m.version !== cur?.version) return conflict;
     const at = now.toISOString();
-    const saved = (s: Fields): OwnerSignalResult => {
-      const signal = save(db, s);
-      prune(db, now);
-      return { ok: true, signal };
-    };
+    const saved = (s: Fields): OwnerSignalResult => ({ ok: true, signal: save(db, s) });
     const owner = { key: m.key, setBy: "owner", updatedAt: at };
     if (m.action === "clear") return gone ? { ok: true, ...(cur ? { signal: cur } : {}) } : saved({ ...owner, value: cur.value, clearedAt: at });
     if (m.action === "unpin") {

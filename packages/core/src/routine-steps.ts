@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { failedReason } from "./agent-rules.js";
 import { dbFile, scratchDir } from "./config.js";
 import { runDelegate, type DelegateSpawnFn } from "./delegate.js";
 import { isValidSessionId, recordDelegateSession } from "./delegate-runs.js";
@@ -93,8 +94,12 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
               ...(sessionId && isValidSessionId(sessionId) ? { sessionId } : {}),
             });
           },
-          // A failed run's images ride the rejection, so the runner still reports them.
-          onError: (err, _final, images) => { cleanup(); reject(images?.length ? Object.assign(err, { images }) : err); },
+          // A failed run's images ride the rejection, so the runner still reports them; so does the
+          // whole reply of one that answered `FAILED:` (any other error has its own message).
+          onError: (err, final, images) => {
+            cleanup();
+            reject(Object.assign(err, images?.length ? { images } : {}, final !== undefined && failedReason(final) === err.message ? { reply: final } : {}));
+          },
           onSessionStart: (pid, sessionId) => {
             if (pid) updateRunPid(dir, runId, pid); // a resume fallback is a new child
             recordDelegateSession(dbFile(dir), { surface: "routine", cli, sessionId, projectPath, instruction: req.instruction });

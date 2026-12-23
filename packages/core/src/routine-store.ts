@@ -174,7 +174,7 @@ export interface RunRecord {
   done?: true;
   /** The user stopped it mid-run. */
   stopped?: true;
-  /** `stepsHash(routine.steps)` at run start (#1499); absent on older records — never retried. */
+  /** `stepsHash(routine)` at run start (#1499); absent on older records — never retried. */
   stepsHash?: string;
 }
 

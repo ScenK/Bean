@@ -14,8 +14,10 @@ Shared signals (#1663/#1665) live in `bean.db` `coordination_signals`; refused w
   gives a new one, an explicit one keeps it. Keep it on a same-value refresh and on shadow updates — watches
   poll all day, and a moving version would refuse every owner edit.
 - **Read through `listSignals`**: an expired pin resolves on read, with no write.
+- A watch commits only after its hand-off (todos queued, digest delivered) went through: a failed one is a failed poll.
+- `stepsHash` covers the step `writes`, so a retry never reuses output captured under other declarations.
 - `SIGNAL:` lines are stripped before prompts, digests and retries see the output; `routine_step_attempts`
-  keeps the raw text, so anything new that reuses an attempt must call `splitSignalLines`. `failedReason` is
+  keeps the raw text (a declared writer's `FAILED:` reply too), so anything new that reuses an attempt must call `splitSignalLines`. `failedReason` is
   checked again behind them, so a `SIGNAL:` line can't hide a `FAILED:` one.
 
 Related: [[convention-coordination-fields]], [[safety-one-scheduler-per-data-dir]], [[project-watch-triggers]].

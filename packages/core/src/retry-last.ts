@@ -1,13 +1,16 @@
 // packages/core/src/retry-last.ts
 import { createHash } from "node:crypto";
+import { coordinationOf } from "./coordination-types.js";
 import type { CliName } from "./launcher.js";
 import { usesGates, type Routine, type RunRecord, type StepKind } from "./routine-store.js";
 import { STEP_OUTPUT_CAP, type StepAttempt } from "./step-attempts.js";
 
-/** A stable fingerprint of a routine's steps (`RunRecord.stepsHash`): a retry reuses earlier
- * results only while the steps are exactly the ones that produced them. */
-export const stepsHash = (steps: Routine["steps"]): string =>
-  createHash("sha256").update(JSON.stringify(steps)).digest("hex");
+/** A stable fingerprint of a routine's steps and the signals they may write (`RunRecord.stepsHash`): a
+ * retry reuses earlier results only while both are exactly the ones that produced them. */
+export const stepsHash = (routine: Routine): string => {
+  const writes = coordinationOf(routine).writes.filter((w) => w.on === "step");
+  return createHash("sha256").update(JSON.stringify(writes.length > 0 ? [routine.steps, writes] : routine.steps)).digest("hex");
+};
 
 /** An earlier step's committed result, rebuilt from its saved attempt and the run's record. */
 export interface ReusedStep {
@@ -34,7 +37,7 @@ export function retryLastEligible(
   if (last.continues !== undefined) return no("its last step continues an earlier step's session");
   if (run.stopped) return no("that run was stopped");
   if (!run.id || !run.stepsHash) return no("that run is too old to retry from its last step");
-  if (run.stepsHash !== stepsHash(steps)) return no("the sprout's steps changed since that run");
+  if (run.stepsHash !== stepsHash(routine)) return no("the sprout's steps changed since that run");
   if (run.status !== "failed" || run.steps.length !== n || run.steps[n - 1]!.ok
     || run.steps.slice(0, -1).some((s) => !s.ok)) return no("only a run whose last step alone failed can retry it");
   const reused: ReusedStep[] = [];
