@@ -56,7 +56,9 @@ jobs:
 
   e2e:
     needs: test
-    runs-on: macos-latest
+    # GitHub cancels a job that gets no runner in 15 min, and the arm64 pool is often full by day.
+    # A re-run uses the Intel pool: same macOS, separate queue.
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26-intel' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
