@@ -13,11 +13,12 @@ Who runs the suite:
 - **Pull-request CI** — `test:e2e:ci` (`--grep @ci`): at most **10** tagged tests on boot, crash
   recovery, chat round trip, abort, history restore, contrast, delegate spawn, terminal teardown.
   Adding a tag means removing one.
-  The first attempt (main included) uses `macos-26-intel`, a re-run `macos-latest` (arm64): the arm64
-  pool is often full by day and GitHub cancels a job that waits 15 min for a runner. The shipped app
-  is arm64-only, so a failure on only one of the two may be the architecture, not a flake.
+  The first attempt uses `macos-26-intel`, a re-run `macos-latest` (arm64): the arm64 pool is often
+  full by day and GitHub cancels a job that waits 15 min for a runner. The shipped app is arm64-only,
+  so a failure on only one of the two may be the architecture, not a flake.
 - **Main-push CI** — the full suite on a clean runner. A red run blocks nobody and is not the next
-  task's job: it is the **E2E Patrol** sprout's input.
+  task's job: it is the **E2E Patrol** sprout's input. Always arm64, re-runs too: on Intel
+  `avatar-visibility.e2e.ts:78` and `routines-sections.e2e.ts:12` failed 2 of 2 full runs (#1676).
 - **Dev sessions** — never the full suite; optionally the specs covering the diff.
 
 Local runs stay in the background: `launchBean` loads `e2e/fixtures/background.cjs` (`electron -r`) —
