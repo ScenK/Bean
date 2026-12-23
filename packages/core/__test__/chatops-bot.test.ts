@@ -3669,7 +3669,7 @@ describe("owner routines from chat (#285)", () => {
       cards: { ...fakeCards, routineProposalCard: (i: object) => ({ kind: "routine-proposal", ...i }), routineResultCard: (i: object) => ({ kind: "routine-result", ...i }) } as CardBuilders,
       routines: {
         transport: "discord",
-        load: async () => store,
+        load: async () => [...store],
         save: async (r) => { const i = store.findIndex((x) => x.name === r.name); if (i >= 0) store[i] = r; else store.push(r); },
         create: async (r) => {
           if (store.some((x) => x.name === r.name)) throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
@@ -3701,6 +3701,75 @@ describe("owner routines from chat (#285)", () => {
     await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
     expect(h.store).toEqual([{ ...routineJson, enabled: false }]);
     expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "routine-result", outcome: "saved" });
+  });
+
+  describe("coordination fields (#1664)", () => {
+    const guard = { mode: "needs" as const, key: "quota", is: "ok" };
+    const guarded = { ...(routineJson as Routine), requires: [guard], projects: ["/p"] };
+    const draft = async (h: ReturnType<typeof setup>, effects = fx()) => {
+      await h.bot.onMessage({ ...msg, text: "change it" }, effects);
+      return { effects, card: effects.cards[0] as { proposalId: string; problem?: string; warnings?: string[] } };
+    };
+
+    test("a replacement keeps them and goes through the host with the card's snapshot, never a direct write", async () => {
+      const h = setup({ ...routineJson, cron: "0 8 * * *" }, [guarded]);
+      const replace = vi.fn(async (): Promise<string | undefined> => undefined);
+      h.deps.routines!.replace = replace;
+      const { effects, card } = await draft(h);
+      expect(card.problem).toBeUndefined();
+      expect(card.warnings?.join()).toMatch(/Keeps its group, signals, guards and handoffs/);
+      expect(JSON.stringify(card)).not.toContain("quota"); // the card may sit in a shared channel
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(replace).toHaveBeenCalledWith({ ...guarded, cron: "0 8 * * *" }, JSON.stringify(guarded));
+      expect(h.store).toEqual([guarded]);
+      expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "saved" });
+    });
+
+    test("a stale replacement, or no host to save through, fails", async () => {
+      const h = setup(routineJson, [guarded]);
+      h.deps.routines!.replace = async () => "mia-summary changed since this card — ask me again";
+      const first = await draft(h);
+      await h.bot.onCardAction(tap("save-routine", first.card.proposalId), first.effects);
+      expect(first.effects.posted.at(-1)).toMatch(/changed since this card/);
+      delete h.deps.routines!.replace;
+      const second = await draft(h);
+      await h.bot.onCardAction(tap("save-routine", second.card.proposalId), second.effects);
+      expect(second.effects.posted.at(-1)).toMatch(/on the desktop/);
+      expect(h.store).toEqual([guarded]);
+    });
+
+    test("guards edited while the model was drafting refuse on the card", async () => {
+      const h = setup({ ...routineJson, cron: "0 8 * * *" }, [routineJson as Routine]);
+      const chat = h.deps.chat;
+      h.deps.chat = async (req) => { h.store[0] = guarded; return chat(req); };
+      const { effects, card } = await draft(h);
+      expect(card.problem).toMatch(/changed while I was drafting/);
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(h.store).toEqual([guarded]);
+    });
+
+    test("a name differing only in case is refused on the card, and at Save when it appeared since", async () => {
+      const other = { ...guarded, name: "Mia-Summary" };
+      const shown = setup(routineJson, [other]);
+      expect((await draft(shown)).card.problem).toMatch(/"Mia-Summary" already exists/);
+      const h = setup();
+      const { effects, card } = await draft(h);
+      expect(card.problem).toBeUndefined();
+      h.store.push(other);
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(effects.posted.at(-1)).toMatch(/"Mia-Summary" already exists/);
+      expect(h.store).toEqual([other]);
+    });
+
+    test("an admin's draft carrying one is refused", async () => {
+      const h = setup({ ...channelJson, group: "Nightly" });
+      const effects = fx();
+      await h.bot.onMessage(adminMsg(), effects);
+      const card = effects.cards[0] as { proposalId: string; problem?: string };
+      expect(card.problem).toMatch(/only the owner/);
+      await h.bot.onCardAction(tap("save-routine", card.proposalId, "ada"), effects);
+      expect(h.store).toEqual([]);
+    });
   });
 
   test("a member is never offered the tool, and a member's tap on the owner's card is refused", async () => {
@@ -4270,7 +4339,7 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store).toEqual([{ ...routineJson, feedBrain: true, sinks: {} }]);
   });
 
-  test("the owner's 1:1 replacement sets feedBrain when drafted and clears it when omitted", async () => {
+  test("the owner's 1:1 replacement keeps feedBrain when omitted (#1664) and clears it when drafted false", async () => {
     const replace = async (drafted: unknown, existing: Routine): Promise<Routine | undefined> => {
       const h = setup(drafted, [existing]);
       const effects = fx();
@@ -4280,7 +4349,8 @@ describe("owner routines from chat (#285)", () => {
     };
     const saved = { ...(routineJson as Routine), feedBrain: true, sinks: {} };
     expect((await replace({ ...routineJson, feedBrain: true, sinks: {} }, saved))?.feedBrain).toBe(true);
-    expect((await replace(routineJson, saved))?.feedBrain).toBeUndefined();
+    expect((await replace(routineJson, saved))?.feedBrain).toBe(true);
+    expect((await replace({ ...routineJson, feedBrain: false }, saved))?.feedBrain).toBe(false);
   });
 
   test("channel drafts, admin drafts and a non-DM tap never set feedBrain, home or an owner-DM sink (#1070, #1221)", async () => {

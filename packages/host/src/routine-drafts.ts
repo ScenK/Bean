@@ -1,5 +1,5 @@
 import {
-  chatRoutineProblem, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
+  caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
   type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
@@ -18,8 +18,9 @@ export const canSaveDrafts = (
 
 export interface RoutineDraftDeps {
   loadRoutines: () => Promise<Routine[]>;
-  /** The Sprouts panel's save (`buildRoutineHandlers().save`): the lane, restore and rebase. */
-  save: (routine: Routine) => Promise<void>;
+  /** The Sprouts panel's save (`buildRoutineHandlers().save`: the lane, restore and rebase). `prior` =
+   * the saved definition's JSON the card was built on: "changed", nothing saved, once it differs. */
+  save: (routine: Routine, prior: string | undefined) => Promise<"saved" | "changed">;
   /** Seeds a saved watch from now and turns it on with `until` (null = none) committed alongside
    * (the scheduler's `enableWatch`). */
   enableWatch: (name: string, until: string | null) => Promise<unknown>;
@@ -37,14 +38,9 @@ export interface RoutineDraftDeps {
   now?: () => Date;
 }
 
-/** `prior` = the replaced sprout's definition when the card was built: Save refuses once it changed.
+/** `prior` = the replaced sprout's definition the draft was written from: Save refuses once it changed.
  * `owner` = the chat (mount key) whose turn built the card: only it may Save, and its release drops the card. */
 interface PendingDraft { routine: Routine; replaces: DraftReplaces | undefined; prior: string | undefined; owner: string; problem?: string }
-
-const snapshot = (name: string, routines: Routine[]): string | undefined => {
-  const r = routines.find((x) => x.name === name);
-  return r === undefined ? undefined : JSON.stringify(r);
-};
 
 /** Unconfirmed cards kept here; the oldest is dropped past this (its Save then says so). */
 const PENDING_DRAFTS_MAX = 20;
@@ -56,15 +52,12 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
   const pending = new Map<string, PendingDraft>();
   const problemOf = (routine: unknown): string | null =>
     chatRoutineProblem(routine, "desktop", [], deps.cliModels(), undefined, deps.destinations());
-  /** Only an exact name replaces: another sprout differing only in case would share its file. */
-  const clash = (name: string, routines: Routine[]): string | undefined =>
-    routines.find((r) => r.name !== name && r.name.toLowerCase() === name.toLowerCase())?.name;
   return {
     /** converse()'s propose_routine input for a local chat: every name, sorted, for the tool text. */
     authoring: (routines: Routine[]): RoutineAuthoring => {
       const names = draftNames(routines, now());
       return {
-        transport: "desktop", existing: names.existing, listed: { live: names.live, archived: names.archived },
+        transport: "desktop", existing: names.existing, saved: routines, listed: { live: names.live, archived: names.archived },
         recipients: [], cliModels: deps.cliModels(), destinations: deps.destinations(),
         ...(deps.notify ? { notify: true } : {}),
       };
@@ -73,19 +66,14 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
     propose: async (proposal: ProposedRoutine, owner: string): Promise<RoutineDraftCard> => {
       const routines = await deps.loadRoutines();
       const name = String(proposal.routine.name);
-      const other = proposal.problem ? undefined : clash(name, routines);
-      const checked = other ? { ...proposal, problem: `a sprout named "${other}" already exists — pick another name` } : proposal;
+      const other = caseClash(name, routines);
+      // converse() carried the saved fields into the draft, so that definition must still be the saved one.
+      const problem = proposal.problem ?? (other ? `a sprout named "${other}" already exists — pick another name`
+        : definitionSnapshot(name, routines) !== proposal.prior ? `"${name}" changed while I was drafting — ask me again` : undefined);
+      const shown = problem ? { ...proposal, problem } : proposal;
       const replaces = draftReplaces(name, routines, now());
-      // Apply inherited fields before building the card so the card always matches what Save writes.
-      const prior = routines.find((r) => r.name === name);
-      const inherited: Routine = {
-        ...checked.routine,
-        ...(prior?.projects && checked.routine.projects === undefined ? { projects: prior.projects } : {}),
-        ...(prior?.feedBrain && checked.routine.feedBrain === undefined ? { feedBrain: true as const } : {}),
-      };
-      const shown = checked.problem ? checked : { ...checked, routine: inherited };
       const id = deps.newId();
-      pending.set(id, { routine: shown.routine, replaces, prior: snapshot(name, routines), owner, ...(shown.problem ? { problem: shown.problem } : {}) });
+      pending.set(id, { routine: shown.routine, replaces, prior: proposal.prior, owner, ...(problem ? { problem } : {}) });
       while (pending.size > PENDING_DRAFTS_MAX) pending.delete(pending.keys().next().value!);
       const context = {
         ...(shown.routine.feedBrain && deps.proactivity?.() === "off" ? { checkInsOff: true } : {}),
@@ -112,15 +100,14 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const at = now();
       const problem = problemOf(p.routine);
       if (problem) return giveBack(problem);
-      const other = clash(name, routines);
+      const other = caseClash(name, routines);
       if (other) return giveBack(`a sprout named "${other}" already exists — pick another name`);
-      if (draftReplaces(name, routines, at) !== p.replaces || snapshot(name, routines) !== p.prior) return giveBack(`"${name}" changed since this card — ask me again.`);
+      if (draftReplaces(name, routines, at) !== p.replaces || definitionSnapshot(name, routines) !== p.prior) return giveBack(`"${name}" changed since this card — ask me again.`);
       if (hasEnded(p.routine, at)) return giveBack("Its end date has passed — ask me again with a later one.");
-      // A replacement keeps its display-only "Listed under" (as chatops does), and the owner's
-      // Seeds opt-in (#1158) — the model never writes it, so a rewrite would silently drop it.
+      // Inherited fields are already in: converse() took them from this same definition (`p.prior`).
       const prior = routines.find((r) => r.name === name);
-      const listed = prior?.projects && p.routine.projects === undefined ? { ...p.routine, projects: prior.projects } : p.routine;
-      const draft = prior?.feedBrain && listed.feedBrain === undefined ? { ...listed, feedBrain: true } : listed;
+      const draft = p.routine;
+      const changed = `"${name}" changed since this card — ask me again.`;
       try {
         if (draft.watch) {
           // Saved off, then seeded from now: items already in the feed aren't news. Replacing an
@@ -128,14 +115,14 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
           // save refuses a later end on an ended sprout that stays off).
           const { until: _until, ...rest } = draft;
           const keep = prior && !prior.enabled && hasEnded(prior, at) ? prior.until : draft.until;
-          await deps.save({ ...rest, ...(keep !== undefined ? { until: keep } : {}), enabled: false });
+          if (await deps.save({ ...rest, ...(keep !== undefined ? { until: keep } : {}), enabled: false }, p.prior) === "changed") return giveBack(changed);
           try {
             await deps.enableWatch(name, draft.until ?? null);
           } catch (err) {
             return { ok: false, error: `Saved "${name}" switched off — couldn't check its feed: ${err instanceof Error ? err.message : String(err)}` };
           }
         } else {
-          await deps.save({ ...draft, enabled: true });
+          if (await deps.save({ ...draft, enabled: true }, p.prior) === "changed") return giveBack(changed);
         }
       } catch (err) {
         return giveBack(err instanceof Error ? err.message : String(err)); // nothing was saved: the card can try again

@@ -1295,6 +1295,23 @@ describe("propose_routine", () => {
     expect(res.proposedRoutine?.problem).toMatch(/not a valid 5-field cron/);
   });
 
+  it("inherits a replaced sprout's fields before validating; a non-owner's draft may carry none (#1664)", async () => {
+    const guard = { mode: "needs" as const, key: "quota", is: "ok" };
+    const saved = { ...routine, requires: [guard], writes: [{ key: "k", values: ["v"], ttlMinutes: null, on: "step" as const, stepId: "probe" }] } as Routine;
+    const ask = (json: unknown, over: object) => conv({ latestUserText: "x", deps: call(JSON.stringify(json)), routineAuthoring: { ...authoring, ...over } });
+    const lost = await ask(routine, { saved: [saved] }); // the new steps dropped the one that writes
+    expect(lost.proposedRoutine).toMatchObject({ routine: { requires: [guard] }, problem: expect.stringMatching(/"probe", which doesn't exist/) });
+    const steps = [{ ...routine.steps[0]!, id: "probe" }];
+    expect((await ask({ ...routine, steps }, { saved: [saved] })).proposedRoutine).toEqual({ routine: { ...saved, steps }, updating: false, prior: JSON.stringify(saved) });
+    const { cron: _cron, ...untimed } = routine;
+    const chained = { ...untimed, triggered: true } as Routine;
+    expect((await ask(routine, { saved: [chained] })).proposedRoutine?.problem).toMatch(/starts after another sprout/);
+    expect((await ask({ ...routine, triggered: false }, { saved: [chained] })).proposedRoutine).toEqual({ routine, updating: false, convertsTrigger: true, prior: JSON.stringify(chained) });
+    for (const field of [{ group: "g" }, { requires: [guard] }, { writes: [] }, { then: [] }, { triggered: true }]) {
+      expect((await ask({ ...routine, ...field }, {})).proposedRoutine?.problem).toMatch(/only the owner/);
+    }
+  });
+
   it("hands an invalid draft back to the model, which fixes it in the same turn", async () => {
     const drafts = [{ ...routine, cron: "7am" }, routine];
     const seen: string[] = [];

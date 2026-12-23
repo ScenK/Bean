@@ -85,6 +85,10 @@
       "types": "./dist/chatops/quote-block.d.ts",
       "default": "./dist/chatops/quote-block.js"
     },
+    "./standing": {
+      "types": "./dist/standing.d.ts",
+      "default": "./dist/standing.js"
+    },
     "./usage-sections": {
       "types": "./dist/usage-sections.d.ts",
       "default": "./dist/usage-sections.js"

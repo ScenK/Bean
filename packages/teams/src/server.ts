@@ -5,7 +5,7 @@ import {
   ConversationStore, appendDelivery, ProposalStore, RunRegistry, parentActivitySink, parentDeskAck, parentSavedSink,
   parseDeskTurn, parseDeskResume, type DeskAckResult, watchCliModels, clisFile, LiveSessionProposalStore,
   LiveSessionRegistry, isLiveCli, findDelegateRun,
-  makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutPause, processParentPort, sproutRunFacts,
+  makeRoles, dmAllowed, SproutRunProposalStore, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutReplace, parentSproutPause, processParentPort, sproutRunFacts,
   recordDestination, sharedBotDeps, type AmbientLine, MAX_IMAGES_PER_MESSAGE, outboxBeanMessage,
 } from "@bean/core";
 import { stripMentionsText, type IMessageActivity, type IMessageReactionActivity } from "@microsoft/teams.api";
@@ -131,6 +131,7 @@ const bot = buildTeamsBot({
     // Standalone or once the host is gone it refuses (#1236): no raw end-date writes from a bot.
     extend: parentSproutExtend(),
     pause: parentSproutPause(),
+    replace: parentSproutReplace(),
     // Spawned by the desktop app (its scheduler host): a sprout-run tap asks the app over IPC
     // (#637). A standalone Teams server has no scheduler, so it never offers runs.
     ...(processParentPort.connected() ? {

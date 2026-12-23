@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerRoutineTrigger, parentSproutExtend, parentSproutPause, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
+  answerRoutineTrigger, parentSproutExtend, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
 import type { Routine } from "../src/routine-store.js";
@@ -277,5 +277,41 @@ describe("pause (#1565)", () => {
     await expect(gone).resolves.toEqual({ status: "refused", reason: "unavailable" });
     connected = false;
     await expect(pause("brief", { resume: true }, {})).resolves.toEqual({ status: "refused", reason: "unavailable" });
+  });
+});
+
+describe("replace (#1664)", () => {
+  /** Bot and app ends joined, every message through its wire parser. */
+  const wire = (replace?: (draft: unknown, prior: string | undefined) => Promise<"saved" | "changed">, held = true) => {
+    let answer = (_raw: unknown): void => {};
+    const port: ParentPort = {
+      connected: () => true, onMessage: (cb) => { answer = cb; }, onDisconnect: () => {},
+      send: (m) => {
+        const req = parseRoutineTrigger(JSON.parse(JSON.stringify(m)));
+        if (!req) throw new Error("malformed");
+        void answerRoutineTrigger(req, {
+          load: async () => [], facts: async () => ({ pending: 0, seeded: true }), trigger: vi.fn(), held: () => held, file: "", runTodo: vi.fn(),
+          ...(replace ? { replace } : {}),
+        }).then((a) => answer({ type: "routine-trigger-result", requestId: req.requestId, ...a }));
+      },
+    };
+    return parentSproutReplace(port, 1_000, () => "r");
+  };
+
+  it("carries the definition and its snapshot to the host; only a fixed reason comes back", async () => {
+    const replace = vi.fn(async () => "saved" as const);
+    expect(await wire(replace)(schedule, "{}")).toBeUndefined();
+    expect(replace).toHaveBeenCalledWith(schedule, "{}");
+    expect(await wire(async () => "changed")(schedule, undefined)).toMatch(/changed since this card/);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await wire(async () => { throw new Error("secret"); })(schedule, undefined)).toBe("digest couldn't be changed just now — try again");
+    log.mockRestore();
+    expect(await wire(replace, false)(schedule, undefined)).toMatch(/another Bean process/);
+    expect(await wire()(schedule, undefined)).toMatch(/isn't reachable/);
+  });
+
+  it("drops a malformed one", () => {
+    const base = { type: "routine-trigger", requestId: "q", name: "digest", action: "replace", origin: {} };
+    for (const bad of [base, { ...base, draft: 5 }, { ...base, draft: "{}", prior: "" }, { ...base, action: "run", draft: "{}" }]) expect(parseRoutineTrigger(bad)).toBeUndefined();
   });
 });

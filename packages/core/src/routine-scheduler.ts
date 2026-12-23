@@ -1,5 +1,6 @@
 // packages/core/src/routine-scheduler.ts
 import { nextRun } from "./cron.js";
+import { describeCoordinationErrors } from "./coordination-types.js";
 import { appendRunRecord, hasEnded, isArchived, isExpired, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
 import { takesAnswers } from "./sprout-answers.js";
@@ -234,6 +235,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Past its `until` (expired or ended): never fired automatically, and no poll hands off. By
    * hand it still runs until archived. */
   const ended = (r: Routine): boolean => hasEnded(r, now());
+  /** Malformed coordination fields: nothing starts it automatically until they're fixed (it still
+   * expires and runs by hand). */
+  const broken = (r: Routine): boolean => describeCoordinationErrors(r).length > 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const checkSinks = async (routine: Routine, result: RoutineRunResult): Promise<RoutineRunResult> =>
     withSinkProblems(result, (await deps.sinkProblems?.(routine)) ?? []);
@@ -304,7 +308,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     // Against the current definition: a watch disabled mid-run must not run its check again.
     void deps.loadRoutines().then(async (all) => {
       const current = all.find((r) => r.name === routine.name);
-      if (!current?.enabled || !current.watch || stopped || !mayFire()) return;
+      if (!current?.enabled || !current.watch || broken(current) || stopped || !mayFire()) return;
       await poll(current, true);
       if (!stopped) await tick();
     }).catch((err: unknown) => console.error(`bean: watch "${routine.name}" post-run check failed`, err));
@@ -437,7 +441,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const c = await find(name);
       // Paused since admission (#1234): no further todos; a run by hand on a paused sprout keeps draining.
       const paused = routine.enabled && c?.enabled === false;
-      return c && !paused && !isArchived(c, now()) && c.until === routine.until && (grace || !ended(c)) ? claim(name) : undefined;
+      // Broken since admission: the same, unless it was started by hand while broken.
+      return c && !paused && (broken(routine) || !broken(c)) && !isArchived(c, now()) && c.until === routine.until && (grace || !ended(c)) ? claim(name) : undefined;
     });
   }
 
@@ -611,7 +616,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         const c = await find(r.name);
         if (checking.get(r.name) !== token) return undefined;
         checking.delete(r.name);
-        return c?.enabled && !ended(c) && mayFire() ? { ran: fill(c) } : undefined;
+        return c?.enabled && !ended(c) && !broken(c) && mayFire() ? { ran: fill(c) } : undefined;
       })));
     } finally {
       unflag();
@@ -621,6 +626,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     async function consider(routine: Routine, state: RoutineState | undefined, nowT: Date): Promise<void> {
       if (!mayFire()) return; // earlier polls this pass may be slow
       if (routine.watch) {
+        if (broken(routine)) return;
         // No cron, no missed-marking: a watch is due when its queue has work. The window gates
         // scheduled polls only (read against now(), since earlier polls this pass may be slow);
         // a skipped poll leaves lastPoll/failures alone, and draining is never gated.
@@ -648,8 +654,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         return; // unparseable cron in a hand-edited file — skip, panel save validates
       }
       if (dueAt.getTime() > nowT.getTime()) return;
-      if (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name))) {
-        // Empty queue: consume the slot without a run — otherwise this stale due time
+      if (broken(routine) || (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name)))) {
+        // Broken, or an empty queue: consume the slot without a run — otherwise this stale due time
         // refires every tick forever (same shape as the missed/no-catch-up rule).
         await updateState(routine.name, (prior) => ({ ...(prior ?? { history: [] }), lastRun: now().toISOString(), missed: undefined }));
         return;
@@ -697,11 +703,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       } catch { continue; } // bad cron — ignore
       if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
       // Every missed slot moves (a todo landing before the first tick mustn't catch it up); only
-      // the notice skips a todo-driven sprout whose queue was empty — it'd have skipped that fire.
+      // the notice skips a broken sprout, or a todo-driven one whose queue was empty — it'd have skipped that fire.
       moved.push(routine.name);
       missedNames.add(routine.name);
-      const idle = !state.missed && routine.todoDriven && deps.hasPendingTodos
-        && !(await deps.hasPendingTodos(routine.name).catch(() => true));
+      const idle = broken(routine) || (!state.missed && routine.todoDriven && deps.hasPendingTodos
+        && !(await deps.hasPendingTodos(routine.name).catch(() => true)));
       if (!idle) missed.push({ name: routine.name, at: at.toISOString() });
     }
     if (moved.length === 0) return;
@@ -912,6 +918,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     async enableWatch(name: string, queueExisting: boolean, until?: string | null, expect?: Routine): Promise<{ count: number; alreadyEnabled?: true }> {
       const found = await find(name);
       if (!found?.watch) throw new Error(`no watch sprout named "${name}"`);
+      const [problem] = describeCoordinationErrors(found);
+      if (problem) throw new Error(`"${name}" can't be turned on until it's fixed: ${problem}`);
       const watch = found.watch;
       // A plain Enable retried after its answer was lost (a dropped SSH link, #1535) is a no-op: the first
       // one already queued and seeded. A restore or an extension (`until`/`expect`) is never short-circuited.

@@ -1,6 +1,6 @@
 # project-watch-triggers
 
-Routines fire on `cron` XOR `watch` (#173). A watch is a deterministic poll — **no model per
+Routines fire on `cron` XOR `watch` (#173) XOR `triggered` (after another sprout, #1664). A watch is a deterministic poll — **no model per
 check**: `{kind:"feed", url}` (hand Atom/RSS parser in `core/watch.ts`, no XML dep) or
 `{kind:"command", command}` (`/bin/sh -c`, resolved login-shell PATH, 60 s / 1 MB, stdout =
 JSON lines or one array of `{id,text}`; `core/watch-io.ts`). `steps: []` = notify-only (digest

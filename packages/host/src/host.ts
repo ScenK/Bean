@@ -15,7 +15,7 @@ import {
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
   fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
-  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
+  matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
   type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
@@ -374,7 +374,8 @@ export async function createHost(deps: HostDeps) {
   // lifecycle writes (scheduler endings/expiry, nameRaw) use saveRoutine and still work on legacy sprouts.
   const saveKnownSinks = async (r: Routine, models?: CliModels[]): Promise<void> => {
     const ctx = { ownerIds: (await loadChatopsOwners(dir)).map((o) => o.ownerId), destinations: listDestinations(db) };
-    const problem = sinkSaveProblem(r, (await loadRoutines(routinesPath)).find((x) => x.name === r.name), ctx);
+    const prior = (await loadRoutines(routinesPath)).find((x) => x.name === r.name);
+    const problem = sinkSaveProblem(r, prior, ctx) ?? coordinationSaveProblem(r, prior);
     if (problem) throw new Error(problem);
     await saveRoutine(routinesPath, r, models);
   };
@@ -467,6 +468,11 @@ export async function createHost(deps: HostDeps) {
     runTodo: runTodoNow,
     extend: (name, until) => handlers.routines.extend(name, until),
     pause: (name, req) => handlers.routines.pause(name, req),
+    replace: (draft, prior) => {
+      const problem = describeRoutineError(draft, cliModels);
+      if (problem) throw new Error(problem);
+      return handlers.routines.replace(draft as Routine, prior);
+    },
   });
   // background_work's live counts (#924), for desktop chats and the bots: none on a standby host,
   // whose scheduler isn't the one running sprouts.
@@ -588,7 +594,7 @@ export async function createHost(deps: HostDeps) {
   // `handlers` is built below) so restore, rebase and the per-sprout lane apply the same way.
   const routineDrafts = buildRoutineDraftHandlers({
     loadRoutines: () => loadRoutines(routinesPath),
-    save: (r) => handlers.routines.save(r),
+    save: (r, prior) => handlers.routines.replace(r, prior),
     enableWatch: (name, until) => routineScheduler.enableWatch(name, false, until),
     cliModels: () => cliModels, destinations: () => listDestinations(db), newId: randomUUID,
     personaName: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)),
