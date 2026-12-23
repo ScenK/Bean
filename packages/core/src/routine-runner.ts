@@ -177,10 +177,12 @@ export interface StepResult {
  * leaves its quiet todos out, as `results` (what the digest was built from) does; `record.steps`
  * keeps every step. */
 /** `signals`: what the run's completed steps reported, for the scheduler to commit (absent = nothing). */
+/** `fromMember`: it took a member's todo. `routes`: what each route step chose in its last round, per
+ * todo (`quiet` = that todo ended quiet). Both decide the run's handoffs. */
 /** `ending`: the sprout ends with this delivery — `done` (a route reached it, `record.done`) or
  * `expired` (the scheduler's "Nothing by <date>" notice, never recorded). Chat sinks get it as chat
  * context, and "only post when a run needs me" doesn't mute it: it asks the owner something. */
-export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; signals?: RunSignals }
+export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; signals?: RunSignals; fromMember?: true; routes?: { stepId: string; route: string; quiet?: true }[] }
 
 /** Ends a done run's delivery (#980): the recommended next step, with the archive grace spelled out. */
 export const DONE_FOOTER = `Want me to keep watching? Otherwise I'll file this away in ${ARCHIVE_GRACE_DAYS === 7 ? "a week" : `${ARCHIVE_GRACE_DAYS} days`}.`;
@@ -869,6 +871,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const attention: string[] = [];
   let stoppedAt: number | undefined; // the step the user's Stop landed on
   const todoIds: string[] = [];
+  let fromMember = false;
   let done = false; // a pass reached "done": claim nothing more, end the sprout after delivery
   // Passes a route ended quiet: their results stay in the record but out of the digest and sinks.
   const quietResults = new Set<StepResult>();
@@ -884,6 +887,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const runTodo = async (item: TodoItem, setStatus: NonNullable<RoutineRunnerDeps["todos"]>["setStatus"]): Promise<void> => {
     const labelPrefix = `[todo: ${item.text}] `;
     todoIds.push(item.id);
+    if (item.createdBy) fromMember = true;
     // Drain-time gate (#283), against this run's definition: the owner may have added a delegate
     // or command step since a member queued this. Their todo text must never reach one.
     if (item.createdBy && !memberTodoEligible(routine)) {
@@ -1010,7 +1014,14 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     };
   }
 
-  const reported = signals.signals.length + signals.rejected.length > 0 ? { signals } : {};
+  const lastRound = new Map<string, StepResult>();
+  for (const r of results) if (r.stepId) lastRound.set(`${r.todoId ?? ""}\n${r.stepId}`, r);
+  const routes = [...lastRound.values()].flatMap((r) => (r.chose === undefined || r.reusedFrom ? []
+    : [{ stepId: r.stepId!, route: r.chose, ...(quietResults.has(r) ? { quiet: true as const } : {}) }]));
+  const reported = {
+    ...(signals.signals.length + signals.rejected.length > 0 ? { signals } : {}),
+    ...(fromMember ? { fromMember: true as const } : {}), ...(routes.length > 0 ? { routes } : {}),
+  };
   // Every pass went quiet: a fixed line per pass, no model digest, and `record.quiet` keeps sinks off.
   const delivered = results.filter((r) => !quietResults.has(r));
   if (status === "ok" && quietLines.length > 0 && delivered.length === 0) {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
+import { SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
 import { openDb } from "./db.js";
+import { HANDOFF_HOLD_MS, HANDOFF_MAX_PER_HOUR, HOP_CAP_REASON, RATE_CAP_REASON, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { SIGNAL_NOTE_MAX, type RunSignals, type SignalMutation } from "./signal-writes.js";
 import { signalValue } from "./standing.js";
 
@@ -9,6 +10,7 @@ import { signalValue } from "./standing.js";
 export const SIGNAL_RETENTION_MS = 7 * 86_400_000;
 /** Open rejections kept per sprout: a command reporting ever-new values mustn't grow the table forever. */
 const REJECTIONS_KEPT = 50;
+const HANDOFF_RETENTION_MS = 30 * 86_400_000;
 
 interface Row {
   key: string; value: string; note: string | null; set_by: string; run_id: string | null; updated_at: string;
@@ -49,6 +51,9 @@ function transact<T>(file: string, fn: (db: DatabaseSync) => T): T {
     throw err;
   }
 }
+
+const holdsLease = (db: DatabaseSync, holder: string, now: Date): boolean =>
+  db.prepare("SELECT 1 FROM leases WHERE name = 'scheduler' AND holder = ? AND expires > ?").get(holder, now.getTime()) !== undefined;
 
 type Fields = Omit<SignalEntry, "version">;
 
@@ -97,11 +102,13 @@ function settled(s: SignalEntry, now: Date): SignalEntry {
   return unpinned(s, now, report !== undefined && Date.parse(report) > Date.parse(end) ? report : end);
 }
 
-/** Every signal at `now`, expired and cleared ones (up to a week old) included, by key. */
-export function listSignals(file: string, opts: { now?: Date } = {}): SignalEntry[] {
+/** Every signal at `now`, expired and cleared ones (up to a week old) included, by key.
+ * `routines` = the saved sprouts' names, to mark signals whose sprout was deleted. */
+export function listSignals(file: string, opts: { now?: Date; routines?: readonly string[] } = {}): SignalEntry[] {
   const now = opts.now ?? new Date();
   return (openDb(file).prepare("SELECT * FROM coordination_signals ORDER BY key").all() as unknown as Row[])
-    .map((r) => settled(fromRow(r), now)).filter((s) => !stale(s, now));
+    .map((r) => settled(fromRow(r), now)).filter((s) => !stale(s, now))
+    .map((s) => (opts.routines && s.setBy !== "owner" && !opts.routines.includes(s.setBy) ? { ...s, sourceDeleted: true as const } : s));
 }
 
 /** Expired or cleared more than a week ago. A pin in force never is. */
@@ -141,12 +148,11 @@ function applyAutomated(db: DatabaseSync, m: SignalMutation, routine: string, ru
  * first checks `leaseHolder` still holds the scheduler lease. False = it doesn't; nothing was written. */
 export function commitRunOutcome(
   file: string, leaseHolder: string,
-  /** `handoffs`: written in this same transaction once #1667 brings the outbox. */
-  outcome: RunSignals & { routine: string; runId?: string; handoffs: readonly never[] },
+  outcome: RunSignals & { routine: string; runId?: string; handoffs: readonly NewHandoff[] },
   now: Date,
 ): boolean {
   return transact(file, (db) => {
-    if (!db.prepare("SELECT 1 FROM leases WHERE name = 'scheduler' AND holder = ? AND expires > ?").get(leaseHolder, now.getTime())) return false;
+    if (!holdsLease(db, leaseHolder, now)) return false;
     for (const m of outcome.signals) applyAutomated(db, m, outcome.routine, outcome.runId, now);
     const add = db.prepare(
       `INSERT INTO signal_rejections (id, routine, step_id, op, key, value, source_kind, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -159,6 +165,17 @@ export function commitRunOutcome(
            (SELECT id FROM signal_rejections WHERE routine = ?1 AND dismissed = 0 ORDER BY last_at DESC, rowid DESC LIMIT ?2)`,
       ).run(outcome.routine, REJECTIONS_KEPT);
     }
+    if (outcome.runId !== undefined) {
+      const put = db.prepare(
+        `INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, source_todo_id, correlation_id, hop_count, definition_hash, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?) ON CONFLICT (run_id, edge_id) DO NOTHING`,
+      );
+      for (const h of outcome.handoffs) {
+        put.run(randomUUID(), outcome.routine, outcome.runId, h.edgeId, h.target, h.action, h.sourceTodoId ?? null, h.correlationId, h.hopCount, h.definitionHash, now.toISOString());
+      }
+    }
+    // Only settled rows have settled_at.
+    db.prepare("DELETE FROM handoff_events WHERE settled_at < ?").run(new Date(now.getTime() - HANDOFF_RETENTION_MS).toISOString());
     prune(db, now);
     return true;
   });
@@ -263,4 +280,93 @@ export function listHeldSlots(file: string): HeldCronSlot[] {
 
 export function deleteHeldSlot(file: string, routine: string): void {
   openDb(file).prepare("DELETE FROM held_cron_slots WHERE routine = ?").run(routine);
+}
+
+interface HandoffDbRow {
+  id: string; source: string; run_id: string; edge_id: string; target: string; action: "start" | "queue"; task: string | null;
+  correlation_id: string; hop_count: number; definition_hash: string; status: HandoffEvent["status"]; reason: string | null;
+  hold_expires_at: string | null; created_at: string; settled_at: string | null;
+}
+const fromHandoffRow = (r: HandoffDbRow): HandoffRow => ({
+  id: r.id, source: r.source, runId: r.run_id, edgeId: r.edge_id, target: r.target, action: r.action, correlationId: r.correlation_id,
+  hopCount: r.hop_count, definitionHash: r.definition_hash, status: r.status, createdAt: r.created_at,
+  ...(r.task !== null ? { task: r.task } : {}), ...(r.reason !== null ? { reason: r.reason } : {}),
+  ...(r.settled_at !== null ? { settledAt: r.settled_at } : {}), ...(r.hold_expires_at !== null ? { holdExpiresAt: r.hold_expires_at } : {}),
+});
+
+/** Every handoff of the last 30 days, newest first. */
+export function listHandoffs(file: string): HandoffRow[] {
+  return (openDb(file).prepare("SELECT * FROM handoff_events ORDER BY created_at DESC, rowid DESC").all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
+}
+
+/** The starts still to deliver, oldest first. */
+export function dueHandoffs(file: string): HandoffRow[] {
+  return (openDb(file).prepare("SELECT * FROM handoff_events WHERE status IN ('pending', 'held') AND action = 'start' ORDER BY created_at, rowid")
+    .all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
+}
+
+/** Before each delivery pass: a start left in the middle (a crash, a lost lease) may have happened, so
+ * it is never repeated. False = `leaseHolder` doesn't hold the lease; nothing changed. */
+export function recoverHandoffs(file: string, leaseHolder: string, now: Date): boolean {
+  return transact(file, (db) => {
+    if (!holdsLease(db, leaseHolder, now)) return false;
+    db.prepare("UPDATE handoff_events SET status = 'failed', reason = 'interrupted while starting — not re-run automatically', settled_at = ? WHERE status = 'starting'")
+      .run(now.toISOString());
+    return true;
+  });
+}
+
+/** Reserves a start (and its place under the hourly cap) before the target is touched. "capped" = it was
+ * refused; "gone" = it's no longer waiting, or the lease is lost. */
+export function claimHandoff(file: string, leaseHolder: string, id: string, now: Date): "claimed" | "capped" | "gone" {
+  return transact(file, (db) => {
+    if (!holdsLease(db, leaseHolder, now)) return "gone";
+    const e = db.prepare("SELECT source, edge_id FROM handoff_events WHERE id = ? AND status IN ('pending', 'held')").get(id) as { source: string; edge_id: string } | undefined;
+    if (!e) return "gone";
+    const at = now.toISOString();
+    const { n } = db.prepare("SELECT COUNT(*) AS n FROM handoff_events WHERE source = ? AND edge_id = ? AND claimed_at > ? AND status IN ('starting', 'delivered', 'failed')")
+      .get(e.source, e.edge_id, new Date(now.getTime() - 60 * 60_000).toISOString()) as { n: number };
+    if (n >= HANDOFF_MAX_PER_HOUR) {
+      db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?, settled_at = ? WHERE id = ?").run(RATE_CAP_REASON, at, id);
+      return "capped";
+    }
+    db.prepare("UPDATE handoff_events SET status = 'starting', reason = NULL, claimed_at = ? WHERE id = ?").run(at, id);
+    return "claimed";
+  });
+}
+
+/** Moves unsettled handoffs on, while `leaseHolder` holds the lease. A held one expires 24 h after it was made. */
+export function settleHandoffs(
+  file: string, leaseHolder: string, ids: readonly string[], status: "held" | "delivered" | "deduped" | "refused" | "failed", reason: string | undefined, now: Date,
+): void {
+  transact(file, (db) => {
+    if (!holdsLease(db, leaseHolder, now)) return;
+    for (const id of ids) {
+      const e = db.prepare("SELECT created_at FROM handoff_events WHERE id = ? AND status IN ('pending', 'held', 'starting')").get(id) as { created_at: string } | undefined;
+      if (!e) continue;
+      db.prepare("UPDATE handoff_events SET status = ?, reason = ?, hold_expires_at = COALESCE(?, hold_expires_at), settled_at = ? WHERE id = ?").run(
+        status, reason ?? null, status === "held" ? new Date(Date.parse(e.created_at) + HANDOFF_HOLD_MS).toISOString() : null,
+        status === "held" ? null : now.toISOString(), id,
+      );
+    }
+  });
+}
+
+/** Handoffs a cap stopped in the last day, as warnings on the sprout that made them. */
+export function handoffProblems(file: string, now: Date): CoordinationProblem[] {
+  const rows = openDb(file).prepare(
+    "SELECT DISTINCT source, target, reason FROM handoff_events WHERE status = 'refused' AND reason IN (?, ?) AND settled_at > ? ORDER BY source, target, reason",
+  ).all(HOP_CAP_REASON, RATE_CAP_REASON, new Date(now.getTime() - 86_400_000).toISOString()) as { source: string; target: string; reason: string }[];
+  return rows.map((r) => ({ routine: r.source, severity: "warning", text: `its handoff to ${r.target} was stopped: ${r.reason}` }));
+}
+
+/** A sprout was deleted (call in its lane): nothing waits for it or because of it any more. The signals
+ * it set stay until they expire. */
+export function forgetSproutCoordination(file: string, routine: string, now: Date): void {
+  transact(file, (db) => {
+    db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?1 || ' was deleted', settled_at = ?2 WHERE status IN ('pending', 'held') AND (source = ?1 OR target = ?1)")
+      .run(routine, now.toISOString());
+    db.prepare("DELETE FROM held_cron_slots WHERE routine = ?").run(routine);
+    db.prepare("DELETE FROM signal_rejections WHERE routine = ?").run(routine);
+  });
 }

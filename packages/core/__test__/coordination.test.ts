@@ -184,6 +184,7 @@ describe("coordinationCatalogProblems", () => {
       "b: quota is also set by a — the last one wins", "b: hands off in a loop: b → c → a → b",
       "c: hands off in a loop: c → a → b → c", "orphan: nothing starts this yet",
     ]);
+    expect(texts([named("a", { then: [{ ...edge, target: "gone" }] })], "warning")).toEqual(["a: hands off to gone, which doesn't exist"]);
     expect(texts([named("bad", { group: 5 })], "error")).toHaveLength(1);
     expect(texts([named("a", { then: [edge] }), named("b", {}, triggered)], "warning")).toEqual([]);
   });

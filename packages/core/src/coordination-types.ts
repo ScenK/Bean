@@ -26,6 +26,8 @@ export interface SignalEntry {
   pinned?: true; pinExpiresAt?: string;
   shadow?: { value: string; note?: string; by: string; runId?: string; at: string; expiresAt?: string; cleared?: true };
   version: number;
+  /** On a read that knows the saved sprouts: the one that set it is gone. */
+  sourceDeleted?: true;
 }
 
 /** A write refused because the sprout doesn't declare it. */
@@ -174,7 +176,8 @@ export function coordinationOf(r: Routine): { writes: SignalWriteDecl[]; require
 export const describeCoordinationErrors = (r: Routine): string[] => coordinationOf(r).errors;
 
 /** Every sprout's own errors, plus what only shows across sprouts, as warnings: several writers of
- * one signal, a guard on a signal nobody sets, a handoff loop, and a sprout nothing starts. */
+ * one signal, a guard on a signal nobody sets, a handoff loop or one to a missing sprout, and a sprout
+ * nothing starts. */
 export function coordinationCatalogProblems(routines: readonly Routine[]): CoordinationProblem[] {
   const all = routines.map((r) => ({ r, c: coordinationOf(r) }));
   const targets = new Map(all.map(({ r, c }) => [r.name, [...new Set(c.then.map((e) => e.target))]]));
@@ -188,6 +191,7 @@ export function coordinationCatalogProblems(routines: readonly Routine[]): Coord
       if (others.length > 0) warnings.push(`${key} is also set by ${others.join(", ")} — the last one wins`);
     }
     for (const key of new Set(c.requires.map((g) => g.key))) if (!writers.has(key)) warnings.push(`no sprout sets ${key}`);
+    for (const t of targets.get(r.name)!) if (!targets.has(t)) warnings.push(`hands off to ${t}, which doesn't exist`);
     const loop = loopFrom(r.name, targets);
     if (loop) warnings.push(`hands off in a loop: ${loop.join(" → ")}`);
     if (r.triggered === true && !started.has(r.name)) warnings.push("nothing starts this yet");

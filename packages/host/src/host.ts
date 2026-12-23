@@ -10,7 +10,7 @@ import {
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
   answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
-  deleteRoutine, deleteHeldSlot, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
+  deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
@@ -897,6 +897,7 @@ export async function createHost(deps: HostDeps) {
       },
       runNow: (name, force) => admit(() => routineScheduler.startRunNow(name, {}, force)),
       settleHeld: routineScheduler.settleHeld,
+      handoffProblems: () => handoffProblems(db, new Date()),
       retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
       stopRuns: (name) => {
@@ -906,7 +907,7 @@ export async function createHost(deps: HostDeps) {
       onRoutineDeleted: async (name) => {
         await deleteTodosForRoutine(db, name);
         clearWatch(db, name);
-        deleteHeldSlot(db, name);
+        forgetSproutCoordination(db, name, new Date());
         pruneStepAttempts(db, name, []);
       },
       attempts: (runId) => listStepAttempts(db, runId).map((a) => ({

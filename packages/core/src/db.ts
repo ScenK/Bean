@@ -577,6 +577,34 @@ CREATE TABLE IF NOT EXISTS held_cron_slots (
   slot_at       TEXT NOT NULL,
   blocked_since TEXT
 );
+
+-- What a run's \`then\` edges start, written with the run's signals and delivered later, outside its
+-- lane. task, dedupe_key, created_by and target_todo_id are for \`then: queue\` (#1672).
+CREATE TABLE IF NOT EXISTS handoff_events (
+  id              TEXT PRIMARY KEY,
+  source          TEXT NOT NULL,
+  run_id          TEXT NOT NULL,
+  edge_id         TEXT NOT NULL,
+  target          TEXT NOT NULL,
+  action          TEXT NOT NULL CHECK (action IN ('start', 'queue')),
+  task            TEXT,
+  source_todo_id  TEXT,
+  correlation_id  TEXT NOT NULL,
+  hop_count       INTEGER NOT NULL,
+  dedupe_key      TEXT,
+  created_by      TEXT,
+  definition_hash TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('pending', 'starting', 'held', 'delivered', 'deduped', 'refused', 'failed')),
+  reason          TEXT,
+  target_todo_id  TEXT,
+  hold_expires_at TEXT,
+  created_at      TEXT NOT NULL,
+  claimed_at      TEXT,
+  settled_at      TEXT,
+  UNIQUE (run_id, edge_id)
+);
+CREATE INDEX IF NOT EXISTS he_due ON handoff_events(status, created_at);
+CREATE INDEX IF NOT EXISTS he_rate ON handoff_events(source, edge_id, claimed_at);
 `;
 
 const cache = new Map<string, DatabaseSync>();

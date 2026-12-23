@@ -1,6 +1,6 @@
-import { describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
+import { coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem } from "@bean/core";
 import type {
-  GuardRefusal,
+  CoordinationProblem, GuardRefusal,
   SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 
@@ -36,6 +36,9 @@ export interface RoutineStateView {
   /** Sinks that won't deliver (#1221: a retired owner-DM or Home sink, a DM or unknown destination,
    * notify with no desktop), after any coordination errors that stop its automatic runs — listed under Needs fixing. Absent = none. */
   sinkProblems?: string[];
+  /** What's wrong with how it's wired to other sprouts, handoffs a cap stopped included. Names signals:
+   * owner only. Absent = nothing. */
+  coordinationProblems?: Omit<CoordinationProblem, "routine">[];
 }
 
 /** One executed step of a run, for the Dashboard's full-output view. `resume` is Bean's own
@@ -79,6 +82,8 @@ export interface RoutineHandlerDeps {
   saveRoutine: (routine: Routine) => Promise<void>;
   /** The routine host's `sinkProblems`, shown on each sprout's state. Absent = none. */
   sinkProblems?: (routine: Routine) => Promise<string[]>;
+  /** Handoffs a cap stopped lately (core's `handoffProblems`). Absent = none. */
+  handoffProblems?: () => CoordinationProblem[];
   deleteRoutine: (name: string) => Promise<void>;
   loadStates: () => Promise<Record<string, RoutineState>>;
   isRunning: (name: string) => boolean;
@@ -246,7 +251,9 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       const [routines, states] = await Promise.all([deps.loadRoutines(), deps.loadStates()]);
       const out: Record<string, RoutineStateView> = {};
       const now = new Date();
+      const wiring = [...coordinationCatalogProblems(routines), ...(deps.handoffProblems?.() ?? [])];
       for (const r of routines) {
+        const coordinationProblems = wiring.flatMap(({ routine, ...p }) => (routine === r.name ? [p] : []));
         const s = states[r.name];
         const ended = endedView(r, s, now);
         const sinkProblems = [...describeCoordinationErrors(r), ...((await deps.sinkProblems?.(r)) ?? [])];
@@ -258,6 +265,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
           ...(ended ? { ended } : {}),
           ...(s?.pausedUntil && Date.parse(s.pausedUntil) > now.getTime() ? { pausedUntil: s.pausedUntil } : {}),
           ...(sinkProblems.length > 0 ? { sinkProblems } : {}),
+          ...(coordinationProblems.length > 0 ? { coordinationProblems } : {}),
           lastRun: s?.lastRun, missed: s?.missed, history: s?.history ?? [],
           running: deps.isRunning(r.name), runningCount: deps.runningCount(r.name),
           ...(r.todoDriven && deps.queueCounts ? { queue: await deps.queueCounts(r.name) } : {}),
