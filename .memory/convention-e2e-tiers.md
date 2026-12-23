@@ -13,9 +13,9 @@ Who runs the suite:
 - **Pull-request CI** — `test:e2e:ci` (`--grep @ci`): at most **10** tagged tests on boot, crash
   recovery, chat round trip, abort, history restore, contrast, delegate spawn, terminal teardown.
   Adding a tag means removing one.
-  A re-run (any attempt after the first, main included) uses `macos-26-intel`: `macos-latest` is arm64
-  and GitHub cancels a job that waits 15 min for a runner. The shipped app stays arm64-only, so a
-  failure only on a re-run may be the architecture, not a flake.
+  The first attempt (main included) uses `macos-26-intel`, a re-run `macos-latest` (arm64): the arm64
+  pool is often full by day and GitHub cancels a job that waits 15 min for a runner. The shipped app
+  is arm64-only, so a failure on only one of the two may be the architecture, not a flake.
 - **Main-push CI** — the full suite on a clean runner. A red run blocks nobody and is not the next
   task's job: it is the **E2E Patrol** sprout's input.
 - **Dev sessions** — never the full suite; optionally the specs covering the diff.
