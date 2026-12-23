@@ -167,12 +167,13 @@ export function commitRunOutcome(
     }
     if (outcome.runId !== undefined) {
       const put = db.prepare(
-        `INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, task, dedupe_key, created_by, source_todo_id, correlation_id, hop_count, definition_hash, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?) ON CONFLICT (run_id, edge_id) DO NOTHING`,
+        `INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, task, dedupe_key, created_by, source_todo_id, correlation_id, hop_count, definition_hash, status, reason, created_at, settled_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, edge_id) DO NOTHING`,
       );
       for (const h of outcome.handoffs) {
         put.run(randomUUID(), outcome.routine, outcome.runId, h.edgeId, h.target, h.action, h.task ?? null, h.dedupeKey ?? null, h.createdBy ?? null,
-          h.sourceTodoId ?? null, h.correlationId, h.hopCount, h.definitionHash, now.toISOString());
+          h.sourceTodoId ?? null, h.correlationId, h.hopCount, h.definitionHash,
+          h.refused === undefined ? "pending" : "refused", h.refused ?? null, now.toISOString(), h.refused === undefined ? null : now.toISOString());
       }
     }
     // Only settled rows have settled_at.

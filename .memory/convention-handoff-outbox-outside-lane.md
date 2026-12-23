@@ -20,7 +20,7 @@
   `task` is copied at enqueue, so later edits to the edge don't refuse it; it is never filled from output.
 - **Merging is pending-only and per author** (`todos_open_dedupe`): a running todo may have read stale state, and
   merging a member's into the owner's would give it the owner's rights. `created_by` rides run → event → todo
-  (any member todo in a drain marks what it queues), checked with `memberTodoEligible` at enqueue and again at
+  (a drain's `on` route counts only the todos that took it; several members' is refused, never given to one), checked with `memberTodoEligible` at enqueue and again at
   drain. Any new path back to `pending` must handle that index (`releaseTodo` drops the key, `retryTodo` refuses).
 - A drain's chain is the longest among its todos (`result.chain`), and a merge keeps the longer one, so loops still
   reach the hop cap.

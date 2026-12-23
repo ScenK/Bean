@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  addTodo, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
+  addTodo, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
   handoffHash, handoffProblems, HOP_CAP_REASON, listHandoffs, listSignalRejections, listSignals, RATE_CAP_REASON, recoverHandoffs, runRoutine,
   settleHandoffs, upsertHeldSlot,
   type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem,
@@ -85,7 +85,7 @@ describe("firedEdges", () => {
     expect(ids(okRun("1", {}, { status: "failed" }))).toEqual([]);
     expect(ids(okRun("1", {}, { status: "needs-attention" }))).toEqual([]);
     expect(ids(okRun("1", { stopped: true }))).toEqual([]);
-    expect(ids(okRun("1", { fromMember: "mia", routes: [{ stepId: "s1", route: "ship" }] }))).toEqual([]);
+    expect(ids(okRun("1", { members: ["mia"], routes: [{ stepId: "s1", route: "ship" }] }))).toEqual([]);
     expect(ids(okRun("1", {}, { steps: [] }))).toEqual([]);
   });
 
@@ -120,9 +120,9 @@ describe("the runner's part", () => {
       model: "m", delegate: async () => "", tools: [], findSkill: () => undefined, now: () => at(0),
       todos: { claim: async () => todos.shift(), setStatus: async () => {} },
     });
-    expect(result.routes).toEqual([{ stepId: "judge", route: "ship" }, { stepId: "judge", route: "ship" }]);
+    expect(result.routes).toEqual([{ stepId: "judge", route: "ship", member: "mia" }, { stepId: "judge", route: "ship" }]);
     expect(result.chain).toEqual({ correlationId: "long", hopCount: 3 });
-    expect(result.fromMember).toBe("mia");
+    expect(result.members).toEqual(["mia"]);
   });
 });
 
@@ -443,13 +443,28 @@ describe("then: queue (#1672)", () => {
   it("a member's run queues as that member, and never onto delegate or command steps", async () => {
     const privileged = sprout("c", { todoDriven: true, steps: [{ kind: "command", command: "true" }] });
     const { w, sched } = queueRig([sprout("a", { then: [queue("b"), queue("c", { id: "q2" }), edge("d")] }), taker({ steps: chat }), privileged, sprout("d")]);
-    w.results.a = (id) => okRun(id, { fromMember: "mia" });
+    w.results.a = (id) => okRun(id, { members: ["mia"] });
     await sched.runNow("a");
     await settledRows(2);
     expect(await listTodos(file, "b")).toMatchObject([{ createdBy: "mia" }]);
     expect(await texts("c")).toEqual([]);
     expect(rows().find((r) => r[1] === "c")).toEqual(["a", "c", "refused", "c runs delegate or command steps — only the owner can queue on it"]);
     expect(w.ran).not.toContain("d");
+  });
+
+  it("each route's task belongs to whoever took that route; several members' is refused, visibly", async () => {
+    const steps = [{ id: "s", kind: "chat", instruction: "x", route: { paths: ["left", "right", "mine", "both"].map((when) => ({ when, goto: "end" })) } }] as Routine["steps"];
+    const on = (route: string): HandoffEdge => queue("b", { id: route, on: { stepId: "s", route } });
+    const { w, sched } = queueRig([sprout("a", { steps, then: [...["left", "right", "mine", "both"].map(on), queue("b", { id: "any" })] }), taker({ steps: chat })]);
+    const took = (route: string, member?: string) => ({ stepId: "s", route, ...(member ? { member } : {}) });
+    w.results.a = (id) => okRun(id, { members: ["alice", "bob"], routes: [took("left", "alice"), took("right", "bob"), took("mine"), took("both", "alice"), took("both", "bob")] });
+    await sched.runNow("a");
+    await settledRows(5);
+    const by = Object.fromEntries((await listTodos(file, "b")).map((x) => [x.dedupeKey, x.createdBy]));
+    expect(by).toEqual({ "a/left": "alice", "a/right": "bob", "a/mine": undefined });
+    const refused = listHandoffs(file).filter((h) => h.status === "refused");
+    expect(refused.map((h) => [h.edgeId, h.reason]).sort()).toEqual([["any", MIXED_MEMBERS_REASON], ["both", MIXED_MEMBERS_REASON]]);
+    expect(refused[0]!.settledAt).toBeDefined();
   });
 
   it("queues while the target is on hold, keeps the task of an edge edited since, and refuses what takes none", async () => {

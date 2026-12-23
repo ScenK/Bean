@@ -181,13 +181,14 @@ export function queuePreview(target: string, routines: readonly Routine[], state
   // A watch is turned on from its own page: that checks the source first.
   if (!t.enabled) return { text: "Off — won't take tasks from other sprouts", bad: true, ...(t.watch ? {} : { fix: "on" as const }) };
   const queues = `Queues in ${target} — `;
-  if (s?.standing?.kind === "group") return { text: `${queues}runs once its group is resumed.` };
-  if (s?.standing?.blocked?.length) return { text: `${queues}runs once it's off hold (${guardsText(s.standing.blocked)}).` };
-  if (t.cron === undefined) return { text: `${queues}runs when queued.` };
+  const hold = s?.standing?.kind === "group" ? "once its group is resumed"
+    : s?.standing?.blocked?.length ? `once it's off hold (${guardsText(s.standing.blocked)})` : undefined;
+  // A scheduled run already waiting on the hold takes the task; otherwise a schedule's next slot does.
+  if (t.cron === undefined || s?.standing?.heldSlotAt) return { text: `${queues}runs ${hold ?? "when queued"}.` };
   if (s?.pausedUntil) return { text: `${queues}${pausedText(s.pausedUntil, now, zone).replace(/^./, (c) => c.toLowerCase())}.` };
   try {
     const next = nextRun(t.cron, now, zone.timeZone);
-    return { text: `${queues}next runs ${whenLabel(next, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(next, zone)}.` };
+    return { text: `${queues}next runs ${whenLabel(next, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(next, zone)}${hold ? `, ${hold}` : ""}.` };
   } catch {
     return bad("Its schedule never comes up, so the task would wait.");
   }

@@ -14,6 +14,8 @@ export const HANDOFF_HOLD_MS = 24 * 60 * 60_000;
 export const HOP_CAP_REASON = `a chain stops after ${HANDOFF_MAX_HOPS} handoffs in a row`;
 export const RATE_CAP_REASON = `it already fired ${HANDOFF_MAX_PER_HOUR} times within an hour`;
 
+export const MIXED_MEMBERS_REASON = "tasks from several people led to it, so it can't be queued as one of them";
+
 /** Which chain a run belongs to, and how many handoffs led to it. */
 export interface HandoffLineage { correlationId: string; hopCount: number }
 
@@ -22,7 +24,10 @@ export interface HandoffLineage { correlationId: string; hopCount: number }
 interface HandoffTask { task?: string; dedupeKey?: string; createdBy?: string }
 
 /** A handoff to record with its run. */
-export interface NewHandoff extends HandoffLineage, HandoffTask { edgeId: string; target: string; action: "start" | "queue"; definitionHash: string; sourceTodoId?: string }
+export interface NewHandoff extends HandoffLineage, HandoffTask { edgeId: string; target: string; action: "start" | "queue"; definitionHash: string; sourceTodoId?: string;
+  /** Recorded as refused, with this reason. */
+  refused?: string;
+}
 /** A stored one, with what delivering it needs. */
 export interface HandoffRow extends HandoffEvent, HandoffTask { correlationId: string; definitionHash: string }
 
@@ -46,12 +51,23 @@ export function firedEdges(routine: Routine, result: RoutineRunResult): HandoffE
   const { record } = result;
   if (record.id === undefined || result.stopped || record.status === "failed" || record.steps.length === 0) return [];
   return coordinationOf(routine).then.filter((e) => {
-    if (result.fromMember !== undefined && e.action === "start") return false;
+    if (result.members !== undefined && e.action === "start") return false;
     if (record.quiet !== undefined && !e.includeQuiet) return false;
     const on = e.on;
     if (on === undefined || on === "ok") return record.status === "ok";
-    return result.routes?.some((r) => r.stepId === on.stepId && r.route === on.route && (!r.quiet || e.includeQuiet)) ?? false;
+    return matchingRoutes(e, on, result).length > 0;
   });
+}
+
+const matchingRoutes = (e: HandoffEdge, on: { route: string; stepId: string }, result: RoutineRunResult): NonNullable<RoutineRunResult["routes"]> =>
+  (result.routes ?? []).filter((r) => r.stepId === on.stepId && r.route === on.route && (!r.quiet || e.includeQuiet));
+
+/** Whose todos led to `e`: those that took its route, or the whole run's. One member's makes the task theirs,
+ * the owner's beside it included; several members' has no one author, so it's refused. */
+function authorOf(e: HandoffEdge, result: RoutineRunResult): { createdBy?: string; refused?: string } {
+  const members = typeof e.on === "object" ? new Set(matchingRoutes(e, e.on, result).flatMap((r) => r.member ?? [])) : new Set(result.members);
+  const [createdBy] = members;
+  return members.size > 1 ? { refused: MIXED_MEMBERS_REASON } : createdBy !== undefined ? { createdBy } : {};
 }
 
 export function newHandoffs(source: string, edges: readonly HandoffEdge[], result: RoutineRunResult, from: HandoffLineage | undefined, all: readonly Routine[]): NewHandoff[] {
@@ -62,7 +78,7 @@ export function newHandoffs(source: string, edges: readonly HandoffEdge[], resul
     ...(todo !== undefined && more.length === 0 ? { sourceTodoId: todo } : {}),
     ...(e.action === "queue" ? {
       task: e.task.trim(), dedupeKey: e.dedupeKey?.trim() ?? `${source}/${e.id}`,
-      ...(result.fromMember !== undefined ? { createdBy: result.fromMember } : {}),
+      ...authorOf(e, result),
     } : {}),
   }));
 }

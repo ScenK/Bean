@@ -169,7 +169,11 @@ test("a queued task's preview says when it runs, on the core's clock, or why it 
   const text = (t: Routine, s?: RoutineStateView): string => queuePreview("b", [t], s ? { b: s } : {}, now, tokyo).text;
   expect(text(b)).toMatch(/^Queues in b — next runs tomorrow 08:00/);
   expect(text({ ...b, cron: undefined, triggered: true })).toBe("Queues in b — runs when queued.");
-  expect(text(b, st({ standing: held() }))).toBe("Queues in b — runs once it's off hold (quota = low).");
+  expect(text(b, st({ standing: held() }))).toMatch(/next runs tomorrow 08:00.*, once it's off hold \(quota = low\)\.$/);
+  expect(text(b, st({ standing: held({ heldSlotAt: "2026-12-19T23:00:00.000Z" }) }))).toBe("Queues in b — runs once it's off hold (quota = low).");
+  const paused = st({ standing: { kind: "group", text: "Group paused", runningCount: 0 } });
+  expect(text(b, paused)).toMatch(/next runs tomorrow 08:00.*, once its group is resumed\.$/); // its slots are skipped meanwhile
+  expect(text({ ...b, cron: undefined, triggered: true }, paused)).toBe("Queues in b — runs once its group is resumed.");
   expect(text(r("b"))).toBe("It doesn't take tasks — nothing is queued.");
   expect(queuePreview("b", [{ ...b, enabled: false }], {}, now, tokyo)).toMatchObject({ bad: true, fix: "on" });
   expect(newEdge(b, "x", "queue")).toEqual({ id: "then-1", target: "x", action: "queue", task: "" });
