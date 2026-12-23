@@ -104,8 +104,10 @@ const activeSignals = (snap: StandingSnapshot, only?: ReadonlySet<string>): unkn
 
 const when = (e: HandoffEdge): string =>
   `${typeof e.on === "object" ? `step ${clip(e.on.stepId, 80)} answers ${clip(e.on.route, 80)}` : "ok"}${e.includeQuiet ? " (quiet runs too)" : ""}`;
-const edges = (snap: StandingSnapshot): { from: string; to: string; on: string }[] =>
-  deriveConnections(snap.routines).handoffs.map(({ source, edge }) => ({ from: source, to: clip(edge.target, 100), on: when(edge) }));
+const edges = (snap: StandingSnapshot): { from: string; to: string; on: string; queues?: string }[] =>
+  deriveConnections(snap.routines).handoffs.map(({ source, edge }) => ({
+    from: source, to: clip(edge.target, 100), on: when(edge), ...(edge.action === "queue" ? { queues: clip(edge.task) } : {}),
+  }));
 
 /** The paused groups, with their sprouts. Never the reason: like a signal's note, it's free text. */
 const pausedGroups = (snap: StandingSnapshot, only?: Routine): unknown[] => snap.groupHolds.flatMap((h) => {
@@ -124,8 +126,8 @@ export function sproutAwareness(r: Routine, snap: StandingSnapshot, view: Awaren
     ...standing,
     ...capped("pausedGroup", pausedGroups(snap, r), 1),
     ...capped("signals", activeSignals(snap, new Set([...c.requires, ...c.writes].map((x) => x.key))), MAX_SIGNALS),
-    ...capped("startedBy", all.filter((e) => e.to === r.name).map(({ from, on }) => ({ sprout: from, on })), MAX_EDGES),
-    ...capped("starts", all.filter((e) => e.from === r.name).map(({ to, on }) => ({ sprout: to, on })), MAX_EDGES),
+    ...capped("startedBy", all.filter((e) => e.to === r.name).map(({ from, to: _, ...e }) => ({ sprout: from, ...e })), MAX_EDGES),
+    ...capped("starts", all.filter((e) => e.from === r.name).map(({ to, from: _, ...e }) => ({ sprout: to, ...e })), MAX_EDGES),
     ...capped("problems", [...coordinationCatalogProblems(snap.routines), ...handoffProblems(dbFile, snap.now)]
       .filter((p) => p.routine === r.name).map((p) => clip(p.text)), 10),
   };

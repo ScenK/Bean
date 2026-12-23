@@ -103,6 +103,17 @@ const attach = async (state: string, ops?: string[]): Promise<void> => {
 };
 
 describe("Signals in the Dashboard", () => {
+  test("recent handoffs show a queued task and whether it merged (#1672)", async () => {
+    const event = { source: "a", target: "b", runId: "r", edgeId: "q", action: "queue" as const, task: "Triage it", hopCount: 1, createdAt: ago(5) };
+    board.events = [{ ...event, id: "2", status: "deduped", reason: "the same task was already waiting" }, { ...event, id: "1", status: "delivered" }];
+    const root = await mount([sprout("a", { then: [{ id: "q", target: "b", action: "queue", task: "Triage it" }] }), sprout("b")], {});
+    await settle(40); await open(root);
+    const rows = [...root.querySelectorAll("[data-handoff]")].map((el) => el.textContent);
+    expect(rows[0]).toMatch(/deduped.*Triage it.*already waiting/);
+    expect(rows[1]).toMatch(/delivered.*Triage it/);
+    expect(root.querySelector("[data-connection]")!.textContent).toContain("on ok, queues a task");
+  });
+
   test("a paused group resumes from here; one no sprout is in any more is cleared (#1671)", async () => {
     board.signals = [];
     board.groups = [{ group: "Left", pausedAt: ago(9), version: 7 }, { group: "Ops", pausedAt: ago(5), version: 3 }];

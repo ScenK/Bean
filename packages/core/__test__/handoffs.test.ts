@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  claimHandoff, claimSchedulerLease, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
+  addTodo, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
   handoffHash, handoffProblems, HOP_CAP_REASON, listHandoffs, listSignalRejections, listSignals, RATE_CAP_REASON, recoverHandoffs, runRoutine,
   settleHandoffs, upsertHeldSlot,
   type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem,
@@ -52,6 +52,7 @@ function rig(defs: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
     commitSignals: (routine, runId, s, handoffs = []) => { commitRunOutcome(file, "me", { ...s, routine, ...(runId ? { runId } : {}), handoffs }, w.clock); },
     handoffs: {
       recover: (t) => recoverHandoffs(file, "me", t), due: () => dueHandoffs(file),
+      queue: (e, t) => enqueueHandoffTodo(file, "me", e, t),
       claim: (id, t) => claimHandoff(file, "me", id, t), settle: (ids, s, why, t) => settleHandoffs(file, "me", ids, s, why, t),
     },
     ...over,
@@ -84,7 +85,7 @@ describe("firedEdges", () => {
     expect(ids(okRun("1", {}, { status: "failed" }))).toEqual([]);
     expect(ids(okRun("1", {}, { status: "needs-attention" }))).toEqual([]);
     expect(ids(okRun("1", { stopped: true }))).toEqual([]);
-    expect(ids(okRun("1", { fromMember: true, routes: [{ stepId: "s1", route: "ship" }] }))).toEqual([]);
+    expect(ids(okRun("1", { fromMember: "mia", routes: [{ stepId: "s1", route: "ship" }] }))).toEqual([]);
     expect(ids(okRun("1", {}, { steps: [] }))).toEqual([]);
   });
 
@@ -102,7 +103,7 @@ describe("firedEdges", () => {
 
 describe("the runner's part", () => {
   it("reports a route step's last round, and a member's todo", async () => {
-    const answers = ["not yet\nROUTE: again", "no\nVERDICT: FAIL", "fine\nROUTE: ship"];
+    const answers = ["not yet\nROUTE: again", "no\nVERDICT: FAIL", "fine\nROUTE: ship", "fine\nROUTE: ship"];
     const r = sprout("a", {
       todoDriven: true,
       steps: [
@@ -110,14 +111,18 @@ describe("the runner's part", () => {
         { id: "check", kind: "chat", instruction: "check", gate: { onFail: { goto: "judge" } } },
       ],
     });
-    const todos: TodoItem[] = [{ id: "t", routine: "a", text: "x", status: "running", createdAt: "x", order: 0, createdBy: "mia" }];
+    const base = { routine: "a", text: "x", status: "running" as const, createdAt: "x" };
+    const todos: TodoItem[] = [
+      { ...base, id: "t", order: 0, createdBy: "mia", correlationId: "long", hops: 3 }, { ...base, id: "u", order: 1, correlationId: "short", hops: 1 },
+    ];
     const result = await runRoutine(r, {
       chat: async (a) => ({ content: String(a.messages[0]?.content ?? "").includes("executing step") ? answers.shift()! : "digest", toolCalls: [] }),
       model: "m", delegate: async () => "", tools: [], findSkill: () => undefined, now: () => at(0),
       todos: { claim: async () => todos.shift(), setStatus: async () => {} },
     });
-    expect(result.routes).toEqual([{ stepId: "judge", route: "ship" }]);
-    expect(result.fromMember).toBe(true);
+    expect(result.routes).toEqual([{ stepId: "judge", route: "ship" }, { stepId: "judge", route: "ship" }]);
+    expect(result.chain).toEqual({ correlationId: "long", hopCount: 3 });
+    expect(result.fromMember).toBe("mia");
   });
 });
 
@@ -371,6 +376,7 @@ describe("delivery", () => {
       canSchedule: () => held,
       handoffs: {
         recover: (t) => recoverHandoffs(file, "me", t), due: () => dueHandoffs(file),
+        queue: () => "gone",
         claim: (id, t) => { const out = claimHandoff(file, "me", id, t); if (held) { held = false; lease("other"); } return out; },
         settle: (ids, s, why, t) => settleHandoffs(file, "me", ids, s, why, t),
       },
@@ -383,5 +389,138 @@ describe("delivery", () => {
     await tick(1);
     expect(rows()[0]![2]).toBe("failed");
     expect(w.ran).toEqual([]);
+  });
+});
+
+describe("then: queue (#1672)", () => {
+  const queue = (target: string, over: object = {}): HandoffEdge => ({ id: "q", target, action: "queue", task: " do it ", ...over }) as HandoffEdge;
+  const chat = [{ kind: "chat", instruction: "x" }] as Routine["steps"];
+  const taker = (over: Partial<Routine> = {}): Routine => sprout("b", { todoDriven: true, ...over });
+  /** The real queue behind the scheduler; a run takes one todo and carries its chain on, as the runner does. */
+  const queueRig = (defs: Routine[]) => {
+    const t = rig(defs, { hasPendingTodos: async (r) => (await listTodos(file, r)).some((x) => x.status === "pending"), claimTodo: (r) => claimTodo(file, r) });
+    return t;
+  };
+  const texts = async (name = "b") => (await listTodos(file, name)).map((x) => [x.text, x.status]);
+  const waiting = (): string[][] => rows().map((r) => r.slice(2));
+
+  it("queues the trimmed task with its origin, and a triggered target drains it promptly", async () => {
+    const { w, sched } = queueRig([sprout("a", { then: [queue("b")] }), taker()]);
+    await sched.runNow("a");
+    await vi.waitFor(() => { expect(w.ran).toEqual(["a", "b"]); });
+    expect(rows()).toEqual([["a", "b", "delivered"]]);
+    expect(await listTodos(file, "b")).toMatchObject([{ text: "do it", status: "pending", source: "a", dedupeKey: "a/q", hops: 1, correlationId: "run1" }]);
+    expect(openDb(file).prepare("SELECT h.task, t.id FROM handoff_events h JOIN todos t ON t.id = h.target_todo_id").all()).toMatchObject([{ task: "do it" }]);
+  });
+
+  it("merges into a pending twin on the longer chain; behind a running one it queues", async () => {
+    const [a, b] = [sprout("a", { then: [queue("b")] }), taker({ enabled: true, triggered: undefined, cron: "0 0 1 1 *" })];
+    const { w, tick } = queueRig([a, b]);
+    const over = { action: "queue" as const, task: "do it", dedupeKey: "k" };
+    put(a, b, over, "r1");
+    put(a, b, { ...over, hopCount: 4, correlationId: "long" }, "r2");
+    await tick(0);
+    expect(waiting()).toEqual([["deduped", "the same task was already waiting"], ["delivered"]]);
+    expect(await listTodos(file, "b")).toMatchObject([{ hops: 4, correlationId: "long" }]);
+    expect((await claimTodo(file, "b"))?.hops).toBe(4);
+    put(a, b, over, "r3");
+    await tick(1);
+    expect(await texts()).toEqual([["do it", "running"], ["do it", "pending"]]);
+    expect(w.ran).toEqual([]); // on a schedule: it waits for the slot
+  });
+
+  it("never merges across authors, and finished todos block nothing", async () => {
+    const [a, b] = [sprout("a", { then: [queue("b")] }), taker({ steps: chat })];
+    const over = { action: "queue" as const, task: "t", dedupeKey: "k" };
+    [{}, { createdBy: "mia" }, { createdBy: "leo" }].forEach((x, i) => put(a, b, { ...over, ...x }, `r${i}`));
+    for (const e of dueHandoffs(file)) expect(enqueueHandoffTodo(file, "me", e, at(0))).toBe("queued");
+    expect((await listTodos(file, "b")).map((x) => x.createdBy)).toEqual([undefined, "mia", "leo"]);
+    await updateTodoStatus(file, (await listTodos(file, "b"))[0]!.id, "done");
+    put(a, b, over, "r9");
+    expect(enqueueHandoffTodo(file, "me", dueHandoffs(file)[0]!, at(0))).toBe("queued");
+  });
+
+  it("a member's run queues as that member, and never onto delegate or command steps", async () => {
+    const privileged = sprout("c", { todoDriven: true, steps: [{ kind: "command", command: "true" }] });
+    const { w, sched } = queueRig([sprout("a", { then: [queue("b"), queue("c", { id: "q2" }), edge("d")] }), taker({ steps: chat }), privileged, sprout("d")]);
+    w.results.a = (id) => okRun(id, { fromMember: "mia" });
+    await sched.runNow("a");
+    await settledRows(2);
+    expect(await listTodos(file, "b")).toMatchObject([{ createdBy: "mia" }]);
+    expect(await texts("c")).toEqual([]);
+    expect(rows().find((r) => r[1] === "c")).toEqual(["a", "c", "refused", "c runs delegate or command steps — only the owner can queue on it"]);
+    expect(w.ran).not.toContain("d");
+  });
+
+  it("queues while the target is on hold, keeps the task of an edge edited since, and refuses what takes none", async () => {
+    const a = sprout("a", { then: [queue("b")] });
+    const over = { action: "queue" as const, task: "old words", dedupeKey: "k" };
+    const held = taker({ requires: [{ mode: "needs", key: "never", is: "x" }] });
+    put(a, held, over, "r1");
+    const t = queueRig([sprout("a", { then: [queue("b", { task: "new words", includeQuiet: true })] }), held]);
+    await t.tick(0);
+    expect(await texts()).toEqual([["old words", "pending"]]);
+    expect(t.w.ran).toEqual([]);
+    for (const [i, [target, why]] of ([[sprout("b"), "b doesn't take tasks"], [taker({ enabled: false }), "b is off"], [undefined, "b doesn't exist"]] as const).entries()) {
+      t.w.defs = [a, ...(target ? [target] : [])];
+      put(a, held, over, `x${i}`);
+      await t.tick(0);
+      expect(rows()[0]).toEqual(["a", "b", "refused", why]);
+    }
+  });
+
+  it("a loop of queued tasks stops at the hop cap", async () => {
+    const t = rig([sprout("a", { todoDriven: true, then: [queue("b")] }), taker({ then: [queue("a")] })], {
+      hasPendingTodos: async (r) => (await listTodos(file, r)).some((x) => x.status === "pending"), claimTodo: (r) => claimTodo(file, r),
+      runRoutine: async (r, _todo, _signal, claim) => {
+        const todo = await claim!(r.name);
+        if (!todo) return okRun("none", {}, { steps: [] });
+        await updateTodoStatus(file, todo.id, "done");
+        return okRun(todo.id, todo.correlationId ? { chain: { correlationId: todo.correlationId, hopCount: todo.hops! } } : {});
+      },
+    });
+    await addTodo(file, "a", "go");
+    await t.sched.runNow("a");
+    // A task that lands as its target frees its slot waits for the next tick.
+    await vi.waitFor(async () => { await t.sched.tick(); expect(rows()[0]?.[3]).toBe(HOP_CAP_REASON); });
+    expect(listHandoffs(file).map((h) => h.hopCount)).toEqual([6, 5, 4, 3, 2, 1]);
+    expect(new Set(listHandoffs(file).map((h) => h.correlationId)).size).toBe(1);
+  });
+
+  it("the hourly cap counts new tasks, not merged ones; without the lease nothing changes", async () => {
+    const [a, b] = [sprout("a", { then: [queue("b")] }), taker()];
+    const over = { action: "queue" as const, task: "t", dedupeKey: "k" };
+    const send = async (run: string) => { put(a, b, over, run); return enqueueHandoffTodo(file, "me", dueHandoffs(file)[0]!, at(0)); };
+    for (let i = 0; i < 20; i++) {
+      expect(await send(`r${i}`)).toBe("queued");
+      expect(await send(`again${i}`)).toBe("deduped");
+      await claimTodo(file, "b");
+    }
+    expect(await send("over")).toBe("capped");
+    expect(rows()[0]![3]).toBe(RATE_CAP_REASON);
+    put(a, b, over, "lost");
+    expect(enqueueHandoffTodo(file, "other", dueHandoffs(file)[0]!, at(0))).toBe("gone");
+    expect(rows()[0]![2]).toBe("pending");
+  });
+
+  it("the todo and the settled handoff land together or not at all", async () => {
+    put(sprout("a", { then: [queue("b")] }), taker(), { action: "queue", task: "t", dedupeKey: "k" });
+    openDb(file).exec("CREATE TRIGGER boom BEFORE UPDATE ON handoff_events BEGIN SELECT RAISE(ABORT, 'disk'); END");
+    expect(() => enqueueHandoffTodo(file, "me", dueHandoffs(file)[0]!, at(0))).toThrow("disk");
+    expect([await texts(), waiting()]).toEqual([[], [["pending"]]]);
+  });
+
+  it("a retry keeps the author and key, and refuses beside a pending twin", async () => {
+    const [a, b] = [sprout("a", { then: [queue("b")] }), taker({ steps: chat })];
+    const send = (run: string) => { put(a, b, { action: "queue", task: "t", dedupeKey: "k", createdBy: "mia" }, run); enqueueHandoffTodo(file, "me", dueHandoffs(file)[0]!, at(0)); };
+    send("r1");
+    const first = (await claimTodo(file, "b"))!;
+    await updateTodoStatus(file, first.id, "failed", "boom");
+    send("r2");
+    await expect(retryTodo(file, first.id)).rejects.toThrow("already waiting in the queue");
+    expect((await listTodos(file, "b"))[0]).toMatchObject({ status: "failed", resultSummary: "boom" });
+    await claimTodo(file, "b");
+    await retryTodo(file, first.id);
+    expect((await listTodos(file, "b"))[0]).toMatchObject({ status: "pending", createdBy: "mia", dedupeKey: "k" });
   });
 });

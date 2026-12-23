@@ -102,6 +102,7 @@ export function QueueTab(props: QueueTabProps) {
         .catch((e) => setError(ipcErrorMessage(e) ?? "couldn't remove the todo"))}
     >{label}</button>
   );
+  const from = (t: TodoItem) => (t.source ? <span class="bean-routines-todo-chip" title="Queued by another sprout">from {t.source}</span> : null);
   const pendingRow = (t: TodoItem) => {
     const editing = editingId === t.id;
     const commitEdit = (): void => {
@@ -145,6 +146,7 @@ export function QueueTab(props: QueueTabProps) {
         ) : (
           <>
             <span class="bean-routines-todo-text">{t.text}</span>
+            {from(t)}
             <span class="bean-routines-todo-actions">
               <button type="button" class="bean-routines-todo-link bean-routines-todo-quiet" onClick={() => { setEditingId(t.id); setEditText(t.text); }}>Edit</button>
               {removeLink(t, "Remove")}
@@ -188,6 +190,7 @@ export function QueueTab(props: QueueTabProps) {
                 <span class="bean-routines-todo-text">{t.text}</span>
                 {t.resultSummary ? <div class="bean-routines-todo-why">{t.resultSummary}</div> : null}
               </div>
+              {from(t)}
               {retry(t)}
               {removeLink(t, "Dismiss")}
             </div>
@@ -205,6 +208,7 @@ export function QueueTab(props: QueueTabProps) {
             <div key={t.id} class="bean-routines-todo bean-routines-todo--running">
               <span class="bean-routines-todo-dot" />
               <span class="bean-routines-todo-text">{t.text}</span>
+              {from(t)}
               <span class="bean-routines-todo-chip">running now</span>
             </div>
           ))}

@@ -8,7 +8,7 @@ import type { RoutineStateView } from "@bean/host";
 import { cadenceText } from "../src/renderer/components/routines/cadence.js";
 import { scheduleZone } from "../src/renderer/components/routines/core-zone.js";
 import {
-  bindWrite, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine,
+  bindWrite, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine,
 } from "../src/renderer/components/routines/coordination-text.js";
 
 const p = (name: string, path = `/w/${name}`): Project => ({ name, path });
@@ -161,6 +161,18 @@ test("a handoff's preview says what would happen now, and what a click can fix",
   expect(handoffPreview("chained", list, {}).fix).toBe("on");
   expect(handoffPreview("ping", list, {})).toMatchObject({ bad: true });
   expect(handoffPreview("nope", list, {}).text).toContain("doesn't exist");
+});
+
+test("a queued task's preview says when it runs, on the core's clock, or why it won't (#1672)", () => {
+  const now = new Date("2026-12-20T12:00:00Z"); // 21:00 in Tokyo
+  const b = r("b", [], { todoDriven: true });
+  const text = (t: Routine, s?: RoutineStateView): string => queuePreview("b", [t], s ? { b: s } : {}, now, tokyo).text;
+  expect(text(b)).toMatch(/^Queues in b — next runs tomorrow 08:00/);
+  expect(text({ ...b, cron: undefined, triggered: true })).toBe("Queues in b — runs when queued.");
+  expect(text(b, st({ standing: held() }))).toBe("Queues in b — runs once it's off hold (quota = low).");
+  expect(text(r("b"))).toBe("It doesn't take tasks — nothing is queued.");
+  expect(queuePreview("b", [{ ...b, enabled: false }], {}, now, tokyo)).toMatchObject({ bad: true, fix: "on" });
+  expect(newEdge(b, "x", "queue")).toEqual({ id: "then-1", target: "x", action: "queue", task: "" });
 });
 
 test("deleting names who hands off to it and who waits on its signals", () => {

@@ -352,10 +352,11 @@ export function SignalsView(props: {
       {data && board !== "no" ? (
         <section class="bean-dash-signals-section" aria-label="Recent handoffs">
           <div class="bean-field-label">RECENT HANDOFFS</div>
-          {data.events.length === 0 ? <div class="bean-routines-coord-note">No sprout has started another yet.</div> : data.events.map((e) => (
+          {data.events.length === 0 ? <div class="bean-routines-coord-note">No sprout has handed off to another yet.</div> : data.events.map((e) => (
             <div key={e.id} class="bean-routines-coord-row" data-handoff={e.status}>
               {sproutLink(e.source)} → {sproutLink(e.target)}
               <span class={e.status === "refused" || e.status === "failed" ? "bean-routines-coord-note--bad" : ""}>{e.status}</span>
+              {e.action === "queue" ? <span>“{e.task}”</span> : null}
               <span class="bean-routines-hold-source">{e.reason ? `${e.reason} · ` : ""}{agoText(e.createdAt, now)}{runLink(e.source, e.runId)}</span>
             </div>
           ))}
