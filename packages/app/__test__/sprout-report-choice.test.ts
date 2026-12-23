@@ -240,6 +240,24 @@ describe("Then start another sprout (#1669)", () => {
     expect(root.textContent).toContain("Unsaved changes");
   });
 
+  it("a new sprout can't take an existing name, whatever its case: not from Choose a sprout…, not from Save", async () => {
+    routines = [sprout()];
+    const root = await mountPanel();
+    // Added elsewhere since the panel loaded.
+    routines = [...routines, sprout({ name: "next", description: "keep me" })];
+    await press(root, "Blank");
+    const name = root.querySelector<HTMLInputElement>('[aria-label="Sprout name"]')!;
+    act(() => { name.value = "Next"; name.dispatchEvent(new Event("input")); });
+    act(() => root.querySelector<HTMLButtonElement>('[data-recipe-edit="when"]')!.click());
+    await press(root, "After another sprout");
+    act(() => root.querySelector<HTMLButtonElement>(".bean-routines-hold .bean-chip-menu-trigger")!.click());
+    await press(root, "report");
+    expect(root.textContent).toContain('a sprout named "next" already exists');
+    expect(root.querySelector<HTMLInputElement>('[aria-label="Sprout name"]')!.value).toBe("Next");
+    await save(root);
+    expect(saves).toEqual([]);
+  });
+
   it("a notify-only watch offers no handoff", async () => {
     routines = [sprout({ cron: undefined, enabled: true, steps: [], watch: { kind: "feed", url: "https://example.invalid/feed.xml" } })];
     const root = await mountPanel();

@@ -706,6 +706,12 @@ export function RoutinesPanel() {
     setSaving(true);
     setSavedName(undefined);
     try {
+      // A save replaces the file of that name (file names ignore case): a new sprout never takes an existing one's.
+      if (!selected) {
+        const files = (JSON.parse(unreadableJson) as UnreadableFile[]).map((f) => f.file.replace(/\.json$/, ""));
+        const taken = [...(await window.bean.routinesList()).map((r) => r.name), ...files].find((n) => n.toLowerCase() === draft.name.toLowerCase());
+        if (taken !== undefined) throw new Error(`a sprout named "${taken}" already exists — pick another name`);
+      }
       await window.bean.routinesSave({ ...draft, sinks: cleanChatSinks(draft.sinks) });
       markSaved(draft);
       setError("");
