@@ -147,9 +147,9 @@ function gapsChanged(a: Cut, b: Cut, d: { removed: number[]; added: number[] }, 
       return !many.includes(few[0]!) || many.some((g) => breaks(g) > breaks(few[0]!));
     }
     if (x[0] !== y[0] || x.at(-1) !== y.at(-1)) return true;
-    // Reworded into more or fewer units: an extra break may be a split or merged paragraph, an extra plain gap is not.
-    const inner = (gs: string[]): string[] => gs.slice(1, -1).filter((g) => x.length === y.length || wide(g));
-    return !isDeepStrictEqual(inner(x), inner(y));
+    const [p, q] = [x.slice(1, -1), y.slice(1, -1)];
+    // Reworded into more or fewer units: nothing says which gaps match, so any wide one may be a split, merged or moved break.
+    return x.length === y.length ? !isDeepStrictEqual(p, q) : [...p, ...q].some(wide);
   });
 }
 

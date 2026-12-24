@@ -116,6 +116,8 @@ describe("sproutChanges", () => {
     ["a break lost next to the changed words", "Check A.\n\n- Flag invoices.", "Check A.\n- Flag all invoices.", NOTE, ["- Flag invoices."], ["- Flag all invoices."]],
     ["paragraphs split", "Check A. Check B.\n\nCheck C.", "Check A.\n\nCheck B.\n\nCheck D.", NOTE, ["Check C."], ["Check D."]],
     ["two paragraphs reworded into one", "Flag it.\n\nTell me.", "Flag it and tell me.", NOTE, ["Flag it.", "Tell me."], ["Flag it and tell me."]],
+    ["a break moved while the sentence count changed", "Check A.\n\nFlag B.", "Check all A. Flag all B.\n\nLog results.", NOTE, ["Check A.", "Flag B."], ["Check all A.", "Flag all B.", "Log results."]],
+    ["the same with fewer sentences", "Check A. Flag B.\n\nLog C.", "Check all A.\n\nFlag all B.", NOTE, ["Check A.", "Flag B.", "Log C."], ["Check all A.", "Flag all B."]],
     ["a removed sentence takes a paragraph break along", "One.\n\nTwo. Three.", "One. Three.", NOTE, ["Two."], []],
     ["an added sentence splits a paragraph", "One. Three.", "One.\n\nTwo. Three.", NOTE, [], ["Two."]],
     ["the repeated line that stays keeps its gap", "Stop.\n\nGo.\n\nStop.", "Stop.\n\nGo.", "", ["Stop."], []],
