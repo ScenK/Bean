@@ -50,6 +50,19 @@ test("sprout draft card: a commitment shows when it stops; Save writes it on wit
     expect(saved).toMatchObject({ enabled: true, description: draft.description, feedBrain: true, sinks: {} });
     expect(saved.until).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
+    // #1695: a replacement lists a setting the draft dropped, before Save.
+    const [step] = draft.steps;
+    await writeFile(join(beanDir, "routines", "album-watch.json"), JSON.stringify({ ...saved, steps: [{ ...step, model: "model-a" }] }), "utf8");
+    stub.queue({ toolCall: { name: "propose_routine", args: { json: JSON.stringify({ ...draft, until: saved.until }) } } });
+    await chat.locator(".bean-input--composer").fill("search again tomorrow too");
+    await chat.locator(".bean-send").click();
+    const edit = chat.locator(".bean-routine-draft").last();
+    const changes = edit.getByRole("region", { name: "What changes" });
+    await expect(changes).toContainText("Step 1 model: model-a → default");
+    await expect(changes).toContainText("Nothing else changes.");
+    await expect(changes.locator(".bean-routine-change")).toHaveCount(1);
+    await edit.getByRole("button", { name: "Cancel" }).click();
+
     // #1673: a group pause lists the sprouts it stops; Cancel leaves them running.
     for (const [button, settled] of [["Cancel", "Cancelled"], ["Pause", "Paused"]] as const) {
       stub.queue({ toolCall: { name: "propose_group_pause", args: { action: "pause", group: "Ops", until: null } } });

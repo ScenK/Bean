@@ -423,6 +423,11 @@ export function routineProposalCard(input: RoutineProposalCardInput): object {
       ...(input.problem
         ? [{ type: "TextBlock", text: `Can't save: ${input.problem}`, wrap: true, color: "attention" }]
         : [
+            // The lines come escaped for markdown, which a TextBlock parses; a blank line is its line break.
+            ...(input.changes ? [
+              { type: "TextBlock", text: "What changes", weight: "bolder", wrap: true },
+              { type: "TextBlock", text: input.changes.join("\n").replaceAll("\n", "\n\n"), wrap: true, spacing: "small" },
+            ] : []),
             { type: "FactSet", facts },
             ...(input.warnings ?? []).map((w) => ({ type: "TextBlock", text: `Heads up: ${w}`, wrap: true, color: "warning" })),
             ...(input.ownerEnables ? [{ type: "TextBlock", text: `Starts off — ${input.ownerEnables} turns it on.`, wrap: true, isSubtle: true }] : []),

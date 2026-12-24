@@ -136,6 +136,15 @@ off, then `enableWatch` seeds it from now. No "Open in editor" button: selecting
 already-open Sprouts window needs a new open-target channel — cut, edit in Sprouts after saving.
 Chatops Save also refuses a draft whose `until` has passed, and an owner replacement refuses once
 the saved sprout changed since the card (`PendingRoutine.prior`, same JSON-snapshot rule).
+**What changes (#1695).** A desktop draft that replaces a saved sprout carries `RoutineDraftCard.changes`
+= `sproutChanges(prior, next)` (`sprout-changes.ts`, pure, no model), `next` = what a successful Save
+leaves (`enabled: true`, `ownerApproved`). Rule: **every differing field gives a line** — the tables there only
+add labels, an unlisted field shows under its own name, and words that read the same fall back to raw
+values. Never filter a field out: the card ends with "Nothing else changes."
+In chat (#1696) only the owner's own draft in the owner's own DM shows the list (`PendingRoutine.direct` + `byOwner`;
+it can hold instructions and signal names, so never a shared channel); `next` keeps the card's Enabled toggle, as that
+Save does. `changeCardLines` escapes and fits it in 1,000 characters: every changed field is named before any text is
+spent on, and **when anything was cut the last line says so** — never "Nothing else changes." then.
 **Unified drafting (#1222).** Home, the owner's Discord DM and Teams DM share one rule: personal
 monitoring = `feedBrain: true` + `sinks: {}`. The tool also teaches ongoing monitoring
 (`update`→`end` / `nothing`→`quiet`, no `done`, no default `until`) next to one-off commitments, and a

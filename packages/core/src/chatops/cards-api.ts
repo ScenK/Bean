@@ -295,6 +295,9 @@ export interface RoutineProposalCardInput {
   sinks: string[];
   /** Set when members can queue todos and one digest covers several members' todos. */
   todoNote?: string;
+  /** What Save changes in the sprout it replaces: escaped, ready-to-show lines (`changeCardLines`), the
+   * last one saying whether anything was cut. Only on the owner's own draft in their own DM. */
+  changes?: string[];
   /** Schedule pitfalls (e.g. a day-of-month step that restarts monthly) — the draft still saves. */
   warnings?: string[];
   /** Validation failure: shown instead of a Save button. */

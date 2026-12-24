@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  describeSchedule, describeStep, draftReplaces, parseRoutineCommand, routineCardInput, routineDraftCard, RoutineProposalStore, routineListText, RUNS_UNTIL_OFF,
+  changeCardLines, CHANGE_LINES_MAX, describeSchedule, describeStep, draftReplaces, parseRoutineCommand, routineCardInput, routineDraftCard, RoutineProposalStore, routineListText, RUNS_UNTIL_OFF,
 } from "../src/chatops/routine-proposals.js";
 import { draftNames } from "../src/routine-store.js";
 import { homeDestination } from "../src/sprout-trigger.js";
@@ -226,5 +226,63 @@ describe("desktop drafts (#982)", () => {
     expect(names.archived).toEqual(archived.slice(2).map((r) => r.name));
     expect(names.existing).toHaveLength(14);
     expect(draftNames([...archived].reverse(), now)).toEqual(draftNames(archived, now));
+  });
+});
+
+describe("What changes on a chat card (#1696)", () => {
+  const size = (lines: string[]): number => lines.join("\n").length;
+  const NOTHING_ELSE = "Nothing else changes.";
+
+  test("only the owner's own DM draft that replaces a saved sprout and can be saved carries the list", () => {
+    const saved: Routine = { ...base, needsOwnerApproval: true, until: "2026-01-01", enabled: false }; // archived
+    const input = (over: object = {}, proposal: object = {}) => routineCardInput({
+      id: "p", conversationId: "dm", proposedBy: "Scen", proposedById: "u1", byOwner: true, direct: true, createdAt: 0, ...over,
+      proposal: { routine: { ...saved, cron: "0 8 * * 1-5" }, updating: true, prior: JSON.stringify(saved), ...proposal },
+    }, [], "Scen");
+    const { changes, ...today } = input();
+    expect(changes?.[0]).toMatch(/^• When: Weekdays at 7:00 AM .* → Weekdays at 8:00 AM /);
+    expect(changes?.join("\n")).toContain("Waiting for your approval: on → removed"); // Save approves it
+    expect(changes?.at(-1)).toBe(NOTHING_ELSE);
+    expect(input({ direct: undefined })).toEqual(today);
+    expect(input({ byOwner: false })).not.toHaveProperty("changes");
+    expect(input({}, { prior: undefined, updating: false })).not.toHaveProperty("changes");
+    expect(input({}, { problem: "bad cron" })).not.toHaveProperty("changes");
+  });
+
+  test("text reads literally: no markdown, link, entity or mention", () => {
+    const [line] = changeCardLines([{ label: "Step 1 instruction", added: ["# **Hi** [x](https://a.test) <@1> @everyone &lt; www.b.test"] }]);
+    expect(line).toBe("• Step 1 instruction:\n➕ \\# \\*\\*Hi\\*\\* \\[x\\](https:\u200b//a.test) \\<@\u200b1\\> @\u200beveryone \\&lt; www.\u200bb.test");
+    expect(changeCardLines([])).toEqual(["Nothing changes."]);
+  });
+
+  test("at the limit everything shows; one character over, the last line says it was cut", () => {
+    const text = (n: number) => changeCardLines([{ label: "About", added: ["x".repeat(n)] }]);
+    const most = CHANGE_LINES_MAX - size(text(0));
+    expect(size(text(most))).toBe(CHANGE_LINES_MAX);
+    expect(text(most).at(-1)).toBe(NOTHING_ELSE);
+    const over = text(most + 1);
+    expect(size(over)).toBeLessThanOrEqual(CHANGE_LINES_MAX);
+    expect(over[0]).toMatch(/x…$/);
+    expect(over.at(-1)).toMatch(/^Some changes are cut to fit — /);
+  });
+
+  test("far over: every field is named, short changes stay whole, and both sides of a long one show", () => {
+    const lines = changeCardLines([
+      { label: "Step 1 instruction", removed: ["*".repeat(3000)], added: ["😀".repeat(3000)] },
+      { label: "Step 1 model", from: "opus" },
+      { label: "Step 2 instruction", removed: ["y".repeat(9000)] },
+    ]);
+    expect(size(lines)).toBeLessThanOrEqual(CHANGE_LINES_MAX);
+    expect(lines[0]).toMatch(/^• Step 1 instruction:\n➖ (\\\*)+…\n➕ (😀)+…$/u); // no half escape or emoji
+    expect(lines[1]).toBe("• Step 1 model: opus → removed");
+    expect(lines[2]).toMatch(/^• Step 2 instruction:\n➖ y+…$/);
+    expect(lines.at(-1)).toMatch(/^Some changes are cut/);
+  });
+
+  test("more names than fit: the last line counts the ones left out", () => {
+    const lines = changeCardLines(Array.from({ length: 200 }, (_, i) => ({ label: `Step ${i + 1} model`, from: "a", to: "b" })));
+    expect(size(lines)).toBeLessThanOrEqual(CHANGE_LINES_MAX);
+    expect(lines.at(-1)).toContain(`${200 - (lines.length - 1)} of them not listed`);
+    expect(changeCardLines([{ label: "k".repeat(2000), to: "x" }])).toEqual([expect.stringContaining("1 of them not listed")]);
   });
 });

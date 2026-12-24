@@ -4,9 +4,10 @@ import type { ProposedRoutine } from "../converse.js";
 import { parseCron } from "../cron.js";
 import { DEFAULT_PERSONA } from "../persona.js";
 import { coordinationOf, describeCoordinationErrors } from "../coordination-types.js";
-import { isArchived, isCoordinated, memberTodoEligible, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
+import { isArchived, isCoordinated, memberTodoEligible, ownerApproved, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
 import { clock, weekdaysLabel } from "../schedule-words.js";
 import { pauseLabel } from "../sprout-switch.js";
+import { sproutChanges, type SproutChange } from "../sprout-changes.js";
 import { homeDestination } from "../sprout-trigger.js";
 import type { Project } from "../types.js";
 import { isFolderProblem, sproutProblems, sproutProjects, type SproutProblem } from "../usage-sections.js";
@@ -25,6 +26,8 @@ export interface PendingRoutine {
   proposedById: string;
   /** false = an admin's draft: it saves switched off, create-only, and the owner gets a DM. */
   byOwner: boolean;
+  /** Drafted in a 1:1 with Bean: only there may the card compare it with the saved sprout. */
+  direct?: true;
   /** Where it was drafted (the conversation's display name), for the owner notice. */
   where?: string;
   /** How the card names a Home sink: `homeDestination` (#1069). */
@@ -180,6 +183,61 @@ export function scheduleWarnings(r: Routine): string[] {
     : [];
 }
 
+/** Changes in a chat card fit in this many characters, escapes and line breaks included (a Discord field holds 1,024). */
+export const CHANGE_LINES_MAX = 1_000;
+const CHANGES_CUT = "Some changes are cut to fit — ask me on the desktop to see them in full.";
+const changesLeftOut = (n: number): string => `Some changes are cut to fit, ${n} of them not listed — ask me on the desktop to see them in full.`;
+
+/** Any text as literal one-line chat text: no markdown, entity, link or mention. */
+const literal = (s: string): string =>
+  unmarked(s.replace(/[\r\n]+/g, " ")).replace(/&(?=#?\w+;)/g, "\\&").replace(/:\/\//g, ":\u200b//").replace(/\bwww\./gi, "$&\u200b");
+
+/** At most `max` characters of escaped text, never ending inside an escape or a surrogate pair. */
+function cutEscaped(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let out = "";
+  for (const [token] of s.matchAll(/\\.|[^]/gu)) {
+    if (out.length + token.length > max - 1) break;
+    out += token;
+  }
+  return `${out}…`;
+}
+
+/** The card's What changes lines, within `CHANGE_LINES_MAX`. When they don't all fit, every changed field
+ * is named first, the changes share the rest of the room, and the last line says so. */
+export function changeCardLines(changes: SproutChange[]): string[] {
+  if (changes.length === 0) return ["Nothing changes."];
+  const items = changes.map((c) => {
+    const rows = (mark: string, ls: string[] = []): string => ls.map((l) => `\n${mark} ${literal(l)}`).join("");
+    const [before, after] = c.removed || c.added
+      ? [rows("➖", c.removed), rows("➕", c.added)]
+      : [` ${literal(c.from ?? "not set")}`, ` → ${literal(c.to ?? "removed")}`];
+    return { name: `• ${literal(c.label)}:`, before, after };
+  });
+  const full = [...items.map((i) => i.name + i.before + i.after), "Nothing else changes."];
+  if (full.join("\n").length <= CHANGE_LINES_MAX) return full;
+
+  const cutName = (i: { name: string }): string => `${i.name} …`;
+  const names = items.map(cutName);
+  if ([...names, CHANGES_CUT].join("\n").length > CHANGE_LINES_MAX) {
+    let shown = names.length - 1;
+    while (shown > 0 && [...names.slice(0, shown), changesLeftOut(names.length - shown)].join("\n").length > CHANGE_LINES_MAX) shown--;
+    return [...names.slice(0, shown), changesLeftOut(names.length - shown)];
+  }
+  const lines = [...names];
+  const size = (i: number): number => items[i]!.before.length + items[i]!.after.length;
+  for (const [done, i] of items.map((_, n) => n).sort((a, b) => size(a) - size(b)).entries()) {
+    const { name, before, after } = items[i]!;
+    // An equal share of the room left (short changes leave more to the long ones), plus the " …" it replaces.
+    const room = Math.floor((CHANGE_LINES_MAX - [...lines, CHANGES_CUT].join("\n").length) / (items.length - done)) + 2;
+    if (room < Math.min(size(i), 40)) continue;
+    // Both sides stay visible: a removal shown without what replaced it would mislead.
+    const cutAfter = cutEscaped(after, Math.max(Math.floor(room / 2), room - before.length));
+    lines[i] = name + cutEscaped(before, room - cutAfter.length) + cutAfter;
+  }
+  return [...lines, CHANGES_CUT];
+}
+
 export function routineCardInput(
   p: PendingRoutine, people: { id: string; name: string }[], ownerName: string,
 ): RoutineProposalCardInput {
@@ -197,8 +255,13 @@ export function routineCardInput(
     ...(isCoordinated({ ...r, triggered: undefined }) ? ["Keeps its group, signals, guards and handoffs — see them in its Sprouts file."] : []),
   ];
   const stops = stopsLabel(r);
+  // The comparison can hold instructions and signal names: only the owner's own DM shows it.
+  // `ownerApproved`: what this card's Save writes.
+  const changes = p.byOwner && p.direct && p.proposal.prior !== undefined
+    ? changeCardLines(sproutChanges(JSON.parse(p.proposal.prior) as Routine, ownerApproved(r))) : undefined;
   return {
     ...base,
+    ...(changes ? { changes } : {}),
     ...(r.description ? { description: r.description } : {}),
     schedule: `${describeSchedule(r)} · ${stops ? `stops ${stops}` : RUNS_UNTIL_OFF.toLowerCase()}`,
     steps: r.steps.map(describeStep),
@@ -228,6 +291,9 @@ export interface RoutineDraftCard {
   /** "Dec 20, 2026, or sooner if found", or RUNS_UNTIL_OFF; absent only on a problem card. */
   stops?: string;
   replaces?: DraftReplaces;
+  /** What Save changes in the sprout it replaces ([] = nothing); absent on a new sprout, a problem
+   * card, and from an older core. */
+  changes?: SproutChange[];
   /** Validation failure: shown instead of Save. */
   problem?: string;
 }
@@ -299,10 +365,11 @@ function stripQuotes(s: string): string {
   return s.slice(start, end);
 }
 
-/** Free text (a project/skill name, a folder's basename) as inert chat text: one line, markdown
- * escaped, and no `@` that could mention anyone. */
-const inert = (s: string): string =>
-  s.replace(/\s+/g, " ").trim().replace(/[\\`*_~|<>[\]#]/g, "\\$&").replace(/@/g, "@\u200b");
+/** Markdown escaped, and no `@` that could mention anyone. */
+const unmarked = (s: string): string => s.replace(/[\\`*_~|<>[\]#]/g, "\\$&").replace(/@/g, "@\u200b");
+
+/** Free text (a project/skill name, a folder's basename) as inert chat text: one line, `unmarked`. */
+const inert = (s: string): string => unmarked(s.replace(/\s+/g, " ").trim());
 
 /** A short marker for one problem; folders show their basename only (no absolute paths in channels). */
 function problemText(p: SproutProblem): string {

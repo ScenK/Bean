@@ -98,8 +98,8 @@ function proposalCard(input: ProposalCardInput): object {
 // Discord rejects an embed field value over 1024 chars. The tail is often a delegate's whole
 // final answer, and a rejected edit used to crash the bot mid-run — keep only the newest end.
 const FIELD_VALUE_LIMIT = 1024;
-function clampField(text: string): string {
-  return text.length <= FIELD_VALUE_LIMIT ? text : text.slice(0, FIELD_VALUE_LIMIT - 1) + "…";
+function clampField(text: string, max = FIELD_VALUE_LIMIT): string {
+  return text.length <= max ? text : text.slice(0, max - 1) + "…";
 }
 // Plain text (the tail is the agent's prose, see proseOnly), so markdown renders.
 function clampTail(tail: string): string {
@@ -324,21 +324,24 @@ function skillResultCard(input: SkillResultCardInput): object {
 // CURRENT state. An invalid draft shows the reason and only Cancel.
 function routineProposalCard(input: RoutineProposalCardInput): object {
   const id = input.proposalId;
+  // What changes takes up to 1,000 of the embed's 6,000 characters, so the other texts get less beside it.
+  const small = input.changes ? 300 : FIELD_VALUE_LIMIT;
   const fields = input.problem
     ? [{ name: "Can't save", value: clampField(input.problem) }]
     : [
+        ...(input.changes ? [{ name: "What changes", value: clampField(input.changes.join("\n")) }] : []),
         { name: "When", value: clampField(input.schedule) },
         { name: "Steps", value: clampField(input.steps.join("\n") || "None — it only notifies") },
         { name: "Sends to", value: clampField(input.sinks.join("\n")) },
-        ...(input.todoNote ? [{ name: "Todos", value: clampField(input.todoNote) }] : []),
-        ...(input.warnings?.length ? [{ name: "Heads up", value: clampField(input.warnings.join("\n")) }] : []),
-        ...(input.ownerEnables ? [{ name: "Starts off", value: clampField(`${input.ownerEnables} turns it on.`) }] : []),
+        ...(input.todoNote ? [{ name: "Todos", value: clampField(input.todoNote, small) }] : []),
+        ...(input.warnings?.length ? [{ name: "Heads up", value: clampField(input.warnings.join("\n"), small) }] : []),
+        ...(input.ownerEnables ? [{ name: "Starts off", value: clampField(`${input.ownerEnables} turns it on.`, small) }] : []),
       ];
   return {
     embeds: [{
       title: (input.updating ? `Bean proposes replacing sprout ${input.name}` : `Bean proposes sprout ${input.name}`).slice(0, 256),
       // 1000, not 4096: Discord also caps a whole embed at 6000 chars, and the fields take up to ~3.2k.
-      ...(input.description ? { description: input.description.slice(0, 1000) } : {}),
+      ...(input.description ? { description: input.changes ? clampField(input.description, 600) : input.description.slice(0, 1000) } : {}),
       fields,
     }],
     // A non-owner's draft: no toggle (it always saves off).

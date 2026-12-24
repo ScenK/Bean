@@ -225,6 +225,20 @@ test("routine proposal card: FactSet, warnings, toggle/save/cancel", () => {
   expect(card.actions[0]?.title).toBe("Enabled: on");
 });
 
+test("routine proposal card shows What changes above the facts, and is unchanged without it (#1696)", () => {
+  const input = {
+    proposalId: "routine-1", name: "standup", updating: true, enabled: true,
+    schedule: "Weekdays at 9:00 AM (UTC)", steps: [], sinks: ["This chat"],
+  };
+  type Card = { body: { type: string; text?: string }[] };
+  const plain = routineProposalCard(input) as Card;
+  const card = routineProposalCard({ ...input, changes: ["• About:\n➕ hi", "Nothing else changes."] }) as Card;
+  expect(card.body.map((b) => b.text ?? b.type)).toEqual([
+    "Bean proposes replacing sprout standup", "What changes", "• About:\n\n➕ hi\n\nNothing else changes.", "FactSet",
+  ]);
+  expect({ ...card, body: card.body.filter((_, i) => i !== 1 && i !== 2) }).toEqual(plain);
+});
+
 test("a non-owner's routine draft: Save draft + Cancel, no toggle, starts off", () => {
   const card = routineProposalCard({
     proposalId: "routine-3", name: "standup", updating: false, enabled: false,

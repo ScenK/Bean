@@ -4350,6 +4350,27 @@ describe("owner routines from chat (#285)", () => {
   const ownerDm = { ...msg, direct: true, text: "send me a weekday 7am summary" };
   const dmTap = (beanAction: string, proposalId: string, fromId = "u1") => ({ conversationId: "c1", fromId, fromName: fromId, direct: true, value: { beanAction, proposalId } });
 
+  test("an owner-DM replacement lists what Save changes, and the toggle updates it (#1696)", async () => {
+    const saved = routineJson as Routine;
+    const h = setup({ ...routineJson, cron: "0 8 * * 1-5" }, [saved]);
+    const effects = fx();
+    await h.bot.onMessage(ownerDm, effects);
+    const card = effects.cards.at(-1) as { proposalId: string; changes?: string[] };
+    expect(card.changes).toEqual([expect.stringMatching(/^• When: .*7:00 AM.* → .*8:00 AM/), "Nothing else changes."]);
+    await h.bot.onCardAction(dmTap("toggle-routine", card.proposalId), effects);
+    expect((effects.updates.at(-1)!.card as { changes?: string[] }).changes).toContain("• Status: on → off");
+    await h.bot.onCardAction(dmTap("save-routine", card.proposalId), effects);
+    expect(h.store).toEqual([{ ...saved, cron: "0 8 * * 1-5", enabled: false }]);
+    // The same edit in a channel, and a new sprout in the DM: today's card.
+    for (const [existing, m] of [[[saved], { ...ownerDm, direct: false }], [[], ownerDm]] as const) {
+      const other = setup({ ...routineJson, cron: "0 8 * * 1-5" }, [...existing]);
+      const ofx = fx();
+      await other.bot.onMessage(m, ofx);
+      expect(ofx.cards.at(-1)).toMatchObject({ kind: "routine-proposal" });
+      expect(ofx.cards.at(-1)).not.toHaveProperty("changes");
+    }
+  });
+
   test("the owner's 1:1 \"send it to me\" draft goes through feedBrain — a direct owner DM is refused (#1221)", async () => {
     for (const [chatops, why] of [[[{ transport: "discord" }], /DM-to-you sink is retired.*feedBrain/], [[{ transport: "discord", user: "u1" }], /DMs the owner directly.*feedBrain/]] as const) {
       const refused = setup({ ...routineJson, sinks: { chatops } });
