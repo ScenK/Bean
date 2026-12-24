@@ -84,12 +84,12 @@ test("long drag lists scroll and dropping selects the visible skill after scroll
   try {
     const page = await app.firstWindow();
     await expect(page.locator(".bean-orb-body")).toBeAttached();
-    await page.evaluate(() => document.getElementById("bean")!.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true })));
+    await page.evaluate(() => {
+      document.getElementById("bean")!.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true }));
+      // Like a real drag, keep sending dragover from the start: the app's watchdog closes the bloom after 800ms of silence.
+      setInterval(() => document.dispatchEvent(new DragEvent("dragover", { cancelable: true })), 200);
+    });
     await expect(page.locator(".bean-drag-bloom--open")).toBeAttached();
-    // Keep the native drag watchdog alive while assertions inspect the list.
-    await page.evaluate(() => { (window as any).heartbeat = setInterval(() => {
-      document.dispatchEvent(new DragEvent("dragover", { cancelable: true }));
-    }, 200); });
     const list = page.locator("#bean-drag-bloom .bean-tile-scroll");
     expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
     await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });

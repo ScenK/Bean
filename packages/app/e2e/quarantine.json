@@ -10,11 +10,5 @@
     "file": "agent-chip-model.e2e.ts",
     "issue": 1474,
     "since": "2026-12-16"
-  },
-  {
-    "title": "long drag lists scroll and dropping selects the visible skill after scrolling",
-    "file": "avatar-visibility.e2e.ts",
-    "issue": 1710,
-    "since": "2026-12-24"
   }
 ]
