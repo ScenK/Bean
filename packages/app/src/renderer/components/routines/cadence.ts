@@ -1,3 +1,4 @@
+import type { Routine } from "@bean/core";
 import { parseCron } from "@bean/core/cron";
 
 // The cadence sentence model, shared by the Recipe tab and the rail (moved from RoutinesPanel).
@@ -66,3 +67,7 @@ export function humanCadence(cron: string): string {
     : s.day === "weekend" ? "Weekends" : DOW_SHORT[Number(s.day)]!;
   return `${dw} ${s.hour}:${pad2(s.minute)}`;
 }
+
+/** When a sprout without a watch starts by itself: its schedule, or which sprouts start it. */
+export const cadenceText = (r: Routine, sources: readonly string[] = []): string =>
+  r.triggered ? `After ${sources.length > 0 ? sources.join(", ") : "another sprout"}` : humanCadence(r.cron ?? "");

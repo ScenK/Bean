@@ -160,6 +160,31 @@ test("routines: build a route in the editor, save, reload, paths intact", async 
     await expect(win.locator(".bean-routines-step").first().locator(".bean-routines-step-edge")).toHaveText("⑂2");
     await readStep(win.locator(".bean-routines-step").nth(1));
     await expect(win.locator(".bean-routines-step").nth(1).locator(".bean-routines-step-path")).toHaveText("on path · bug");
+
+    // #1669: a hold, a handoff on the route's label and a signal the step can set, saved together.
+    await win.getByRole("button", { name: "Edit when it runs" }).click();
+    await win.getByRole("button", { name: "+ Hold while…" }).click();
+    await win.getByLabel("Condition 1 signal").fill("quota");
+    await win.getByLabel("Condition 1 value").fill("low");
+    await expect(win.locator(".bean-routines-guards-read")).toHaveText("Holds while quota = low.");
+    await win.getByRole("button", { name: "Edit the report" }).click();
+    await win.getByRole("button", { name: "+ Then start another sprout…" }).click();
+    await win.getByLabel("Handoff 1 sprout").selectOption("nightly");
+    await win.getByLabel("Handoff 1 condition").selectOption({ label: "step 1 chooses bug" });
+    await win.getByRole("tab", { name: "Settings" }).click();
+    await win.getByRole("button", { name: "+ Add a signal…" }).click();
+    await win.getByLabel("Signal 1 name").fill("triaged");
+    await win.getByLabel("Signal 1 values").fill("yes, no");
+    await win.getByRole("button", { name: "Save sprout" }).click();
+    await expect.poll(async () => {
+      const saved = JSON.parse(await readFile(file, "utf8")) as { steps: { id?: string }[]; requires?: unknown; then?: unknown; writes?: unknown };
+      const ids = saved.steps.map((s) => s.id);
+      return JSON.stringify([saved.requires, saved.then, saved.writes]).replaceAll(ids[0]!, "S1").replaceAll(ids[2]!, "S3");
+    }).toBe(JSON.stringify([
+      [{ mode: "blockIf", key: "quota", is: "low" }],
+      [{ id: "then-1", target: "nightly", action: "start", on: { route: "bug", stepId: "S1" } }],
+      [{ key: "triaged", values: ["yes", "no"], ttlMinutes: 1440, on: "step", stepId: "S3" }], // the last step by default
+    ]));
   } finally {
     await app.close();
     await Promise.allSettled([stub.close(), home.cleanup()]);

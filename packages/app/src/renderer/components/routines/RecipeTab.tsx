@@ -5,6 +5,8 @@ import type { AvailableModel, CliName, Proactivity, Project, Routine, RoutineCha
 import { homeDmNames, type HomeDms } from "@bean/core/sprout-trigger";
 import type { DestinationView, RoutineStateView } from "@bean/host";
 import type { Capabilities } from "../../shared/capabilities.js";
+import { GuardsEditor, GuardsRead, HandoffsEditor, HandoffsRead } from "./Coordination.js";
+import { NOTHING_STARTS, plainProblem, sourcesOf } from "./coordination-text.js";
 import { StepsEditor } from "./StepsEditor.js";
 import { chatTargets, isDmSink } from "./chat-sinks.js";
 import { DestinationPicker } from "./DestinationPicker.js";
@@ -15,6 +17,8 @@ import { buildCron, DAY_OPTIONS, TIME_OPTIONS, timeLabel, toSentence, type DaySe
 
 export const NO_NOTIFY = (host: string | undefined): string =>
   `${host ?? "this core"} can't raise a desktop notification — uncheck it`;
+
+export type TriggerKind = "schedule" | "watch" | "after";
 
 export interface RecipeTabProps {
   draft: Routine;
@@ -32,7 +36,7 @@ export interface RecipeTabProps {
   zone: ScheduleZone;
   customCron: boolean;
   setCustomCron: (v: boolean) => void;
-  setTrigger: (kind: "schedule" | "watch") => void;
+  setTrigger: (kind: TriggerKind) => void;
   setWatch: (watch: RoutineWatch) => void;
   setWatchKind: (kind: RoutineWatch["kind"]) => void;
   setWatchWindow: (window: WatchWindow | undefined) => void;
@@ -51,6 +55,11 @@ export interface RecipeTabProps {
   sameSink: (from: RoutineChatopsSink, to: RoutineChatopsSink) => RoutineChatopsSink;
   refresh: () => Promise<unknown>;
   reloadDestinations: () => Promise<void>;
+  states: Record<string, RoutineStateView>;
+  /** Turns on an off handoff target, or makes it start after others. */
+  fixTarget: (name: string, fix: "on" | "switch") => void;
+  /** Open on Report's edit panel ("Choose a sprout…" came here to finish a handoff). */
+  startOnReport: boolean;
 }
 
 // The Recipe tab: trigger (When), the steps and the digest sinks (Report).
@@ -58,8 +67,11 @@ export function RecipeTab(props: RecipeTabProps) {
   const {
     draft, setDraft, selected, creating, savedRoutine, selectedState, status, notifyOnly, checking, canWrite, checkNow,
     caps, zone, customCron, setCustomCron, setTrigger, setWatch, setWatchKind, setWatchWindow, skills, projects, catalogReady,
-    clis, models, beanName, proactivity, homeDms, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations,
+    clis, models, beanName, proactivity, homeDms, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations, states, fixTarget, startOnReport,
   } = props;
+  const board = caps.support("boardList");
+  const coordination = { draft, setDraft, selected, routines, board };
+  const sources = draft.triggered ? sourcesOf(draft.name, routines) : [];
   // --- cadence derivations --------------------------------------------------
   const sentence = toSentence(draft.cron ?? "");
   const cadenceCustom = customCron || sentence === null;
@@ -106,7 +118,7 @@ export function RecipeTab(props: RecipeTabProps) {
 
   // When and Report read first; Edit opens one in place as the composer shell. One panel is open at a
   // time across When, Report and the steps (a step opening closes these, and these collapse the steps).
-  const [open, setOpen] = useState<"when" | "report" | null>(null);
+  const [open, setOpen] = useState<"when" | "report" | null>(startOnReport ? "report" : null);
   const editRef = useRef<HTMLDivElement>(null);
   // Focus goes back to a panel's Edit link only when that panel is closed (Done / ⌘↩ / Esc) — never when
   // a step opening closes it, or the step's own focus would be taken away (AGY review P1).
@@ -158,8 +170,11 @@ export function RecipeTab(props: RecipeTabProps) {
                 <div class="bean-field-label">WHEN</div>
                 <span class="bean-skills-spacer" />
                 <div class="bean-rb-seg bean-rb-seg--small" role="group" aria-label="Trigger">
-                  <button type="button" aria-pressed={!draft.watch} class={`bean-rb-seg-btn${draft.watch ? "" : " bean-rb-seg-btn--on"}`} onClick={() => setTrigger("schedule")}>Schedule</button>
+                  <button type="button" aria-pressed={!draft.watch && !draft.triggered} class={`bean-rb-seg-btn${draft.watch || draft.triggered ? "" : " bean-rb-seg-btn--on"}`} onClick={() => setTrigger("schedule")}>Schedule</button>
                   <button type="button" aria-pressed={Boolean(draft.watch)} class={`bean-rb-seg-btn${draft.watch ? " bean-rb-seg-btn--on" : ""}`} onClick={() => setTrigger("watch")}>Watch</button>
+                  {board === "yes" || draft.triggered ? (
+                    <button type="button" aria-pressed={draft.triggered === true} class={`bean-rb-seg-btn${draft.triggered ? " bean-rb-seg-btn--on" : ""}`} onClick={() => setTrigger("after")}>After another sprout</button>
+                  ) : null}
                 </div>
               </div>
           {draft.watch ? (
@@ -251,6 +266,11 @@ export function RecipeTab(props: RecipeTabProps) {
                 Editing the {draft.watch.kind === "command" ? "command" : "feed URL"} re-seeds — what's there now won't fire.
               </span>
             </>
+          ) : draft.triggered ? (
+            <div class="bean-routines-sentence">
+              {sources.length > 0 ? <>Runs after <b>{sources.join(", ")}</b>{draft.todoDriven ? ", only if the queue has items" : ""}.</>
+                : <>Runs when another sprout starts it. {NOTHING_STARTS}.</>}
+            </div>
           ) : (
             <>
             {cadenceCustom ? (
@@ -292,6 +312,7 @@ export function RecipeTab(props: RecipeTabProps) {
             </div>
             </>
           )}
+              <GuardsEditor {...coordination} />
               {doneRow}
             </div>
           ) : (
@@ -313,6 +334,10 @@ export function RecipeTab(props: RecipeTabProps) {
                   ) : null}
                   {status?.detail ? <div class={`bean-routines-watch-error bean-routines-watch-error--${status.tone}`}>{status.detail}</div> : null}
                 </>
+              ) : draft.triggered ? (
+                <div class="bean-routines-read-sentence">
+                  {sources.length > 0 ? <>After <b>{sources.join(", ")}</b>{draft.todoDriven ? ", only if the queue has items" : ""}.</> : <>After another sprout. {NOTHING_STARTS}.</>}
+                </div>
               ) : (
                 <>
                   <div class="bean-routines-read-sentence">
@@ -322,6 +347,7 @@ export function RecipeTab(props: RecipeTabProps) {
                   <span class={`bean-routines-next bean-routines-next--${nrv.ok ? "ok" : "bad"}`}><span class="bean-routines-next-dot" />{nrv.text}</span>
                 </>
               )}
+              <GuardsRead draft={draft} board={board} />
             </>
           )}
         </section>
@@ -362,7 +388,7 @@ export function RecipeTab(props: RecipeTabProps) {
           {/* Legacy sinks that no longer deliver (#1221): shown so the owner can remove them — never stripped silently. */}
           {selectedState?.sinkProblems?.length ? (
             <div class="bean-routines-section-note bean-routines-row-sub--bad" role="note">
-              {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
+              {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {plainProblem(p, (savedRoutine ?? draft).steps)}</div>)}
             </div>
           ) : null}
           {notifyOnly ? null : (
@@ -535,6 +561,7 @@ export function RecipeTab(props: RecipeTabProps) {
           ) : null}
                 </div>
               </div>
+              <HandoffsEditor {...coordination} states={states} zone={zone} notifyOnly={notifyOnly} canSave={canWrite("routinesSave")} fixTarget={fixTarget} />
               <div class="bean-routines-report-summary">{digestLine}</div>
               {doneRow}
             </div>
@@ -546,9 +573,10 @@ export function RecipeTab(props: RecipeTabProps) {
                 {editLink("report", "the report")}
               </div>
               {digestLine}
+              <HandoffsRead draft={draft} routines={routines} states={states} zone={zone} board={board} />
               {selectedState?.sinkProblems?.length ? (
                 <div class="bean-routines-report-warn" role="note">
-                  {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {p}</div>)}
+                  {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {plainProblem(p, (savedRoutine ?? draft).steps)}</div>)}
                 </div>
               ) : null}
               {draft.sinks.notify && !canNotify ? <div class="bean-routines-report-warn" role="note">{NO_NOTIFY(caps.host)}</div> : null}

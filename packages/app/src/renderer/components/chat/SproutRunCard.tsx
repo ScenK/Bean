@@ -1,5 +1,6 @@
 import type { SproutRunPlan } from "@bean/core";
 import type { CardRecordState } from "@bean/core/card-record";
+import { runAnywayLabel } from "@bean/core/sprout-trigger";
 import { cardHead, cardStatus, outcomeStatus } from "./CardBubble.js";
 
 /** "Run the X sprout" confirm card (modeled on TodoCard): what a tap does and where results go;
@@ -9,6 +10,7 @@ export function SproutRunCard({
   state,
   result,
   outcome,
+  canForce,
   onTrigger,
   onDismiss,
 }: {
@@ -17,6 +19,8 @@ export function SproutRunCard({
   result?: string;
   /** How a `done` card ended (`sproutOutcome`). */
   outcome?: CardRecordState;
+  /** This core takes a run past a hold (`chatBoardConfirm` supported). */
+  canForce: boolean;
   onTrigger: () => void;
   onDismiss: () => void;
 }) {
@@ -32,9 +36,11 @@ export function SproutRunCard({
       {state === "pending" ? (
         <>
           <div class="bean-delegate-task">{plan.actionLine}</div>
+          {plan.held ? <div class="bean-delegate-ask" role="note">{`On hold: ${plan.held.text}`}</div> : null}
+          {plan.thenTargets ? <div class="bean-delegate-ask">{`Then may start: ${plan.thenTargets.join(", ")}`}</div> : null}
           <div class="bean-delegate-ask">{`Results go to ${plan.resultsTo}`}</div>
           <div class="bean-card-actions">
-            <button type="button" class="bean-btn" onClick={onTrigger}>{check ? "Check now" : "Run"}</button>
+            <button type="button" class="bean-btn" onClick={onTrigger}>{plan.held?.canForce && canForce ? runAnywayLabel(plan) : check ? "Check now" : "Run"}</button>
             <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
           </div>
         </>

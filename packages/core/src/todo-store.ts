@@ -17,15 +17,25 @@ export interface TodoItem {
   order: number;
   /** The non-owner chatops speaker who queued it; absent = the owner's. */
   createdBy?: string;
+  /** Queued by another sprout's `then: queue` (#1672): that sprout, the chain it carries on and how
+   * many handoffs led here, and the key a repeat merges on while this one is pending. */
+  source?: string;
+  correlationId?: string;
+  hops?: number;
+  dedupeKey?: string;
 }
 
 interface TodoRow {
   id: string; routine: string; text: string; status: string;
   created_at: string; finished_at: string | null; result_summary: string | null; ord: number;
-  created_by: string | null;
+  created_by: string | null; dedupe_key: string | null; source: string | null; correlation_id: string | null; hops: number;
 }
 
-const SELECT = "SELECT id, routine, text, status, created_at, finished_at, result_summary, ord, created_by FROM todos";
+const COLUMNS = "id, routine, text, status, created_at, finished_at, result_summary, ord, created_by, dedupe_key, source, correlation_id, hops";
+const SELECT = `SELECT ${COLUMNS} FROM todos`;
+/** Another pending todo already holds this row's key (`todos_open_dedupe` allows one per author). */
+const HAS_PENDING_TWIN = `EXISTS (SELECT 1 FROM todos t WHERE t.id <> todos.id AND t.status = 'pending' AND t.routine = todos.routine
+  AND t.dedupe_key = todos.dedupe_key AND COALESCE(t.created_by, '') = COALESCE(todos.created_by, ''))`;
 
 function toItem(r: TodoRow): TodoItem {
   return {
@@ -33,6 +43,8 @@ function toItem(r: TodoRow): TodoItem {
     createdAt: r.created_at, finishedAt: r.finished_at ?? undefined,
     resultSummary: r.result_summary ?? undefined, order: r.ord,
     ...(r.created_by ? { createdBy: r.created_by } : {}),
+    ...(r.source !== null ? { source: r.source } : {}), ...(r.correlation_id !== null ? { correlationId: r.correlation_id } : {}),
+    ...(r.hops > 0 ? { hops: r.hops } : {}), ...(r.dedupe_key !== null ? { dedupeKey: r.dedupe_key } : {}),
   };
 }
 
@@ -149,7 +161,7 @@ export async function updateTodoStatus(
 export async function claimTodo(file: string, routine: string): Promise<TodoItem | undefined> {
   const row = openDb(file).prepare(
     "UPDATE todos SET status = 'running' WHERE id = (SELECT id FROM todos WHERE routine = ? AND status = 'pending' ORDER BY ord ASC, created_at ASC LIMIT 1) " +
-    "AND status = 'pending' RETURNING id, routine, text, status, created_at, finished_at, result_summary, ord, created_by",
+    `AND status = 'pending' RETURNING ${COLUMNS}`,
   ).get(routine) as unknown as TodoRow | undefined;
   return row ? toItem(row) : undefined;
 }
@@ -159,15 +171,18 @@ export async function claimTodo(file: string, routine: string): Promise<TodoItem
 export async function claimAnswers(file: string, routine: string, limit: number): Promise<TodoItem[]> {
   const rows = openDb(file).prepare(
     "UPDATE todos SET status = 'running' WHERE id IN (SELECT id FROM todos WHERE routine = ? AND status = 'pending' ORDER BY ord ASC, created_at ASC LIMIT ?) " +
-    "AND status = 'pending' RETURNING id, routine, text, status, created_at, finished_at, result_summary, ord, created_by",
+    `AND status = 'pending' RETURNING ${COLUMNS}`,
   ).all(routine, limit) as unknown as TodoRow[];
   return rows.map(toItem).sort((a, b) => a.order - b.order);
 }
 
 /** Hands a claimed answer back to the queue (running → pending), keeping its place; `note` marks
- * that it already went back once (#1135). Its dispatch row stays open with it. */
+ * that it already went back once (#1135). Its dispatch row stays open with it. When a repeat was queued
+ * meanwhile both stay: this one gives up its key. */
 export async function releaseTodo(file: string, id: string, note: string): Promise<void> {
-  openDb(file).prepare("UPDATE todos SET status = 'pending', result_summary = ? WHERE id = ? AND status = 'running'").run(note, id);
+  openDb(file).prepare(
+    `UPDATE todos SET status = 'pending', result_summary = ?, dedupe_key = CASE WHEN ${HAS_PENDING_TWIN} THEN NULL ELSE dedupe_key END WHERE id = ? AND status = 'running'`,
+  ).run(note, id);
 }
 
 /** Exact-todo claim (Run now, #923): this one todo pending → running, or undefined when a drain
@@ -175,7 +190,7 @@ export async function releaseTodo(file: string, id: string, note: string): Promi
 export async function claimTodoById(file: string, id: string): Promise<TodoItem | undefined> {
   const row = openDb(file).prepare(
     "UPDATE todos SET status = 'running' WHERE id = ? AND status = 'pending' " +
-    "RETURNING id, routine, text, status, created_at, finished_at, result_summary, ord, created_by",
+    `RETURNING ${COLUMNS}`,
   ).get(id) as unknown as TodoRow | undefined;
   return row ? toItem(row) : undefined;
 }
@@ -227,11 +242,13 @@ export async function clearFinishedTodos(file: string, routine: string): Promise
   openDb(file).prepare("DELETE FROM todos WHERE routine = ? AND status IN ('done', 'failed')").run(routine);
 }
 
+/** Back in the queue as it was, author and dedupe key included. */
 export async function retryTodo(file: string, id: string): Promise<void> {
   const changed = openDb(file)
-    .prepare("UPDATE todos SET status = 'pending', finished_at = NULL, result_summary = NULL WHERE id = ? AND status = 'failed'")
+    .prepare(`UPDATE todos SET status = 'pending', finished_at = NULL, result_summary = NULL WHERE id = ? AND status = 'failed' AND NOT ${HAS_PENDING_TWIN}`)
     .run(id);
-  if (changed.changes === 0) throw new Error("only failed todos can be retried");
+  if (changed.changes > 0) return;
+  throw new Error(getTodo(file, id)?.status === "failed" ? "the same task is already waiting in the queue" : "only failed todos can be retried");
 }
 
 /** Startup recovery: anything still `running` was interrupted by a quit/crash mid-run.

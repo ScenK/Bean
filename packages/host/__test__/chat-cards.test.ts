@@ -15,12 +15,13 @@ const stub = (): object => new Proxy(() => undefined, { get: (_t, k) => (k === "
 function setup() {
   const sends = { send: vi.fn(async () => ({ ok: true as const, label: "x" })), release: vi.fn() };
   const routineDrafts = { save: vi.fn(async () => ({ ok: true as const, name: "x" })), release: vi.fn() };
+  const coordination = { confirm: vi.fn(async () => ({ done: true as const })), cancel: vi.fn(() => true), release: vi.fn() };
   const threads = new Proxy({ list: vi.fn(async () => []) }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : vi.fn()) });
-  const given: Record<string, unknown> = { isChatClient: (c: number) => c === CHAT, sends, routineDrafts, threads };
+  const given: Record<string, unknown> = { isChatClient: (c: number) => c === CHAT, sends, routineDrafts, coordination, threads };
   const sessions = createChatSessions(new Proxy(given, { get: (t, k) => (k in t ? t[k as string] : stub()) }) as never);
   sessions.attach(CHAT, A);
   sessions.attach(CHAT, B);
-  return { sessions, sends, routineDrafts, threads };
+  return { sessions, sends, routineDrafts, coordination, threads };
 }
 const until = async (ok: () => boolean): Promise<void> => {
   for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
@@ -41,6 +42,19 @@ describe("chat cards, staging and history (#1539)", () => {
     expect(live()).toBe(false);
     expect(sends.release).toHaveBeenCalledWith(A);
     expect(routineDrafts.release).toHaveBeenCalledWith(A);
+  });
+
+  it("a signal or group card is answered only by its own chat; `{ cancel }` drops it, a release drops them all (#1673)", async () => {
+    const { sessions, coordination } = setup();
+    await expect(sessions.coordinationAnswer(OTHER, A, "signal", "c1")).rejects.toThrow(/chat window/);
+    await expect(sessions.coordinationAnswer(CHAT, A, "signal", { cancel: 3 })).rejects.toThrow(/malformed/);
+    expect(await sessions.coordinationAnswer(CHAT, A, "signal", "c1")).toEqual({ done: true });
+    expect(coordination.confirm).toHaveBeenCalledWith("c1", "signal", A);
+    await sessions.coordinationAnswer(CHAT, B, "group", { cancel: "c2" });
+    expect(coordination.cancel).toHaveBeenCalledWith("c2", "group", B);
+    expect(coordination.confirm).toHaveBeenCalledTimes(1);
+    sessions.release(CHAT, A);
+    expect(coordination.release).toHaveBeenCalledWith(A);
   });
 
   it("the history sidebar is the chat window's only", async () => {

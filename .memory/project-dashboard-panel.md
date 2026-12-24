@@ -59,7 +59,7 @@ Mapping decisions worth keeping:
   collapsed/expanded sets.
 - **Deep links (#379).** Routine digest notifications and finished routine bubbles open the
   Dashboard with a `DashboardTarget` (`routine` + run `startedAt`), validated in main
-  (`parseDashboardTarget`/`openComponentPayload`). Main stores it for a fresh window (pulled on
+  (`parseDashboardTarget`/`openComponentPayload`); #1668 adds its Signals view and the Sprouts panel's own target (`buildTargetDelivery`). Main stores it for a fresh window (pulled on
   mount) and pushes it to an open one — never stores for an open window, or a later reopen jumps to
   an old run. The panel holds it as `pending` until `bucketKeyFor()` matches (the bubble finishes
   before the scheduler persists the record), suppressing the `buckets[0]` fallback meanwhile; a rail
@@ -74,6 +74,12 @@ Mapping decisions worth keeping:
   `deleteMemories([id])`, so Persona loses the row too. It stays out of the run day folds and the
   default selection (`buckets[0]`, else the newest Remembered day) on purpose — merging it into
   the day headers made a memory-only today fold the run days the contrast guard measures.
+- **Signals (#1670)** is one rail row above Remembered (`SignalsView.tsx`; wording and edits in the pure
+  `signals.ts`). The row is hidden until something uses signals (the panel probes `boardList` with `limit: 1`),
+  is never the default selection, and stays selected once picked. The badge comes from `routinesState` alone.
+  An edit is checked against the entry seen when it opened (`Edit.seen`), never the polled one; editing a pinned
+  signal sends `pin` again, because `set` would end the pin. Its status line speaks only for the owner's own
+  actions, never a poll. An unknown key's deep link ("Set it now") opens an edit at version 0.
 - `runs.ts` is pure and unit-tested (`__test__/dashboard-runs.test.ts`); the panel holds the JSX.
 
 **Adding any new component window touches five places** — miss one and it fails at a different

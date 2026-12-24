@@ -38,9 +38,10 @@ describe("useCapabilities().support", () => {
     await flush();
     expect(caps.support("getModel")).toBe("unknown"); // the handshake hasn't answered
     expect(handshakes).toHaveLength(1);
-    handshakes[0]!(hs("1.0.0", ["getModel", "futureOp"]));
+    handshakes[0]!(hs("1.0.0", ["getModel", "futureOp", "boardList"]));
     await flush();
     expect(caps.support("getModel")).toBe("yes");
+    expect(caps.support("boardList")).toBe("yes");
     expect(caps.support("translate")).toBe("no"); // not in the core's ops
     expect(caps.support("futureOp")).toBe("no"); // the core runs it; this shell can't send it
     expect(caps.coreBehind).toBe(true);
@@ -53,6 +54,7 @@ describe("useCapabilities().support", () => {
     handshakes[0]!(hs("2.0.0"));
     await flush();
     expect(caps.support("translate")).toBe("yes");
+    expect(caps.support("boardList")).toBe("no"); // #1668: and so no `force` either
     expect(caps.coreBehind).toBe(false);
     await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "reconnecting" }); });
     await flush();

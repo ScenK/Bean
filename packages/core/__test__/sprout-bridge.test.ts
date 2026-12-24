@@ -1,8 +1,14 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerRoutineTrigger, parentSproutExtend, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult,
+  answerRoutineTrigger, answerTodoRun, parentSproutExtend, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult, sproutRunFacts,
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
+import { closeDb, openDb } from "../src/db.js";
+import { planSproutRun } from "../src/sprout-trigger.js";
+import { queueTodoDispatch } from "../src/todo-store.js";
 import type { Routine } from "../src/routine-store.js";
 import type { TriggerResult } from "../src/routine-scheduler.js";
 
@@ -313,5 +319,78 @@ describe("replace (#1664)", () => {
   it("drops a malformed one", () => {
     const base = { type: "routine-trigger", requestId: "q", name: "digest", action: "replace", origin: {} };
     for (const bad of [base, { ...base, draft: 5 }, { ...base, draft: "{}", prior: "" }, { ...base, action: "run", draft: "{}" }]) expect(parseRoutineTrigger(bad)).toBeUndefined();
+  });
+});
+
+describe("blocked sprouts (#1666)", () => {
+  const blocked = { text: "deploy = busy", canForce: true };
+  const ask = (r: Routine, action: "run" | "check", result: TriggerResult) =>
+    answerRoutineTrigger({ type: "routine-trigger", requestId: "q", name: r.name, action, origin: {} }, {
+      load: async () => [r], facts: async () => ({ pending: 0, seeded: true }), trigger: async () => result, held: () => true, file: "", runTodo: vi.fn(),
+    });
+
+  it("answer their own code, never busy and never the signal", async () => {
+    const refused: TriggerResult = { status: "refused", reason: "it's on hold", blocked };
+    expect(await ask(schedule, "run", refused)).toEqual({ status: "refused", reason: "blocked" });
+    expect(await ask(watch, "check", { status: "checked", result: { newItems: 0, blocked } })).toEqual({ status: "refused", reason: "blocked" });
+    // Its new items did queue.
+    expect(await ask(watch, "check", { status: "checked", result: { newItems: 2, blocked } })).toEqual({ status: "checked", newItems: 2 });
+
+    let answer: (raw: unknown) => void = () => {};
+    const port: ParentPort = {
+      connected: () => true, onMessage: (cb) => { answer = cb; }, onDisconnect: () => {},
+      send: () => answer({ type: "routine-trigger-result", requestId: "r", status: "refused", reason: "blocked" }),
+    };
+    expect(await parentSproutTrigger(port, 1_000, () => "r")("digest", "run", {})).toEqual({ status: "refused", reason: "digest is on hold right now" });
+  });
+
+  it("force crosses only as true on a run, check or todo, and reaches the scheduler (#1673)", async () => {
+    const wire = (over: object) => parseRoutineTrigger({ type: "routine-trigger", requestId: "q", name: "digest", action: "run", origin: {}, ...over });
+    expect(wire({ force: true })).toMatchObject({ force: true });
+    for (const bad of [{ force: false }, { force: "yes" }, { action: "pause", pause: "skip", force: true }]) expect(wire(bad)).toBeUndefined();
+    const trigger = vi.fn(async (): Promise<TriggerResult> => ({ status: "started", done: new Promise(() => {}) }));
+    const deps = { load: async () => [schedule], facts: async () => ({ pending: 0, seeded: true }), trigger, held: () => true, file: "", runTodo: vi.fn() };
+    await answerRoutineTrigger(wire({ force: true })!, deps);
+    expect(trigger).toHaveBeenLastCalledWith("digest", "run", {}, true);
+    await answerRoutineTrigger(wire({})!, deps);
+    expect(trigger).toHaveBeenLastCalledWith("digest", "run", {});
+    const sent: unknown[] = [];
+    const port: ParentPort = { connected: () => true, onMessage: () => {}, onDisconnect: () => {}, send: (m) => { sent.push(m); } };
+    let n = 0;
+    const client = parentSproutTrigger(port, 5, () => `r${++n}`);
+    await Promise.all([client("digest", "todo", {}, "job-1", true), client("digest", "run", {})]);
+    expect(sent).toEqual([
+      { type: "routine-trigger", requestId: "r1", name: "digest", action: "todo", origin: {}, job: "job-1", force: true },
+      { type: "routine-trigger", requestId: "r2", name: "digest", action: "run", origin: {} },
+    ]);
+  });
+
+  it("the card's facts say what holds the sprout; a plan keeps the hold only where it stops the tap (#1673)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
+    const file = join(dir, "bean.db");
+    const requires = [{ mode: "needs" as const, key: "deploy", is: "idle" }];
+    const held = { text: "needs deploy = idle (never set)", on: "deploy", canForce: true };
+    const then = [{ id: "a", target: "ship", action: "start" as const }];
+    const drain: Routine = { ...schedule, todoDriven: true, requires, then };
+    const facts = await sproutRunFacts(file, drain);
+    expect(facts.held).toEqual(held);
+    expect(planSproutRun(drain, 2, true, undefined, facts.held)).toMatchObject({ plan: { held: { text: held.text, canForce: true }, todoDriven: true, thenTargets: ["ship"] } });
+    expect((await sproutRunFacts(file, { ...drain, needsOwnerApproval: true })).held).toMatchObject({ canForce: false });
+    // A guard doesn't stop a watch with steps from being checked; its paused group does.
+    const poll = planSproutRun({ ...watch, requires }, 0, true, undefined, held) as { plan: { held?: object } };
+    expect(poll.plan.held).toBeUndefined();
+    expect(planSproutRun(watch, 0, true, undefined, { ...held, group: true })).toMatchObject({ plan: { action: "check", held: {} } });
+    closeDb(file);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("a queued todo's Run now says blocked, not changed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
+    const file = join(dir, "bean.db");
+    const q = queueTodoDispatch(file, { routine: "digest", text: "t" }, { surface: "teams", conversation: "c" });
+    const runTodo = async (): Promise<TriggerResult> => ({ status: "refused", reason: "it's on hold", blocked });
+    expect(await answerTodoRun(q.jobId, { file, held: () => true, runTodo })).toEqual({ status: "refused", reason: "blocked" });
+    closeDb(file);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

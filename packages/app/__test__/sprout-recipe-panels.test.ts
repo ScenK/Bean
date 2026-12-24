@@ -16,7 +16,7 @@ let routines: Routine[] = [];
 const stubBean = (): void => {
   const fixed: Record<string, unknown> = {
     routinesState: {}, routinesBuilds: [], listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], todosList: [],
-    routinesSinkRecipients: {}, handshake: { capabilities: [] },
+    routinesSinkRecipients: {}, handshake: { capabilities: [] }, coreStatus: { kind: "local" },
   };
   const own = { availableClis: async () => ["claude"], availableModels: async () => [] };
   (window as unknown as { bean: unknown }).bean = new Proxy(own, {
@@ -120,5 +120,67 @@ describe("Recipe tab panels", () => {
     routines = [sprout({ sinks: {} })];
     const root = await mount();
     expect(root.querySelector(".bean-routines-report .bean-routines-digest-line")!.textContent).toBe("No digest sink — results stay in the Dashboard.");
+  });
+});
+
+describe("After another sprout, and guards (#1669)", () => {
+  const press = (root: HTMLElement, text: string): void => act(() => [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click());
+  const type = (root: HTMLElement, label: string, value: string): void => act(() => {
+    const el = root.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+    el.value = value;
+    el.dispatchEvent(new Event("input"));
+  });
+
+  it("cold start: the read view adds nothing, and edit mode only the + links", async () => {
+    routines = [sprout()];
+    const root = await mount();
+    expect(root.querySelector(".bean-routines-hold, .bean-routines-coord, .bean-routines-handoff-line, .bean-routines-guards-read, .bean-routines-row-standing")).toBeNull();
+    edit(root, "when");
+    expect(root.querySelector(".bean-routines-coord")!.textContent).toBe("+ Hold while…/Only run when…");
+    edit(root, "report");
+    expect(root.querySelector(".bean-routines-coord")!.textContent).toBe("+ Then start another sprout…");
+  });
+
+  it("switching the trigger and back keeps the schedule and reads as unchanged", async () => {
+    routines = [sprout({ cron: "15 7 * * 2" })];
+    const root = await mount();
+    edit(root, "when");
+    press(root, "After another sprout");
+    expect(root.textContent).toContain("Unsaved changes");
+    expect(root.querySelector(".bean-routines-head")!.textContent).toContain("Nothing starts this yet");
+    press(root, "Watch");
+    press(root, "Schedule");
+    expect(root.querySelector(".bean-routines-cron-cap")!.textContent).toContain("15 7 * * 2");
+    expect(root.textContent).not.toContain("Unsaved changes");
+  });
+
+  it("a notify-only watch comes back notify-only after a switch and back", async () => {
+    routines = [sprout({ cron: undefined, watch: { kind: "feed", url: "https://example.invalid/feed.xml" }, steps: [], sinks: { notify: true } })];
+    const root = await mount();
+    edit(root, "when");
+    press(root, "After another sprout");
+    press(root, "Schedule");
+    expect(root.textContent).toContain("Unsaved changes");
+    press(root, "Watch");
+    expect(root.textContent).not.toContain("Unsaved changes");
+    expect(root.querySelectorAll(".bean-routines-step")).toHaveLength(0);
+  });
+
+  it("a guard reads back in words, offers declared signals and warns when nothing sets one", async () => {
+    routines = [sprout(), {
+      ...sprout({ name: "probe", cron: undefined }), watch: { kind: "command", command: "true" }, todoDriven: true,
+      writes: [{ key: "quota", values: ["ok", "low"], ttlMinutes: 60, on: "poll" }],
+    }];
+    const root = await mount();
+    edit(root, "when");
+    press(root, "+ Hold while…");
+    expect([...root.querySelectorAll("#bean-signal-keys option")].map((o) => (o as HTMLOptionElement).value)).toEqual(["quota"]);
+    type(root, "Condition 1 signal", "quota");
+    type(root, "Condition 1 value", "low");
+    expect(root.querySelector(".bean-routines-guards-read")!.textContent).toBe("Holds while quota = low.");
+    expect(root.textContent).not.toContain("Nothing sets this yet");
+    press(root, "Only run when…");
+    type(root, "Condition 2 signal", "deploy");
+    expect(root.querySelector(".bean-routines-when")!.textContent).toContain("Nothing sets this yet · Set it now");
   });
 });

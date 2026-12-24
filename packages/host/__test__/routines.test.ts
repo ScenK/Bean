@@ -47,6 +47,21 @@ test("routine state carries the host's sink problems, so the panel lists the spr
   expect(state.r).not.toHaveProperty("sinkProblems");
 });
 
+test("routine state carries coordination problems, handoffs a cap stopped included (#1667)", async () => {
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [routine, { ...routine, name: "a", then: [{ id: "e", target: "gone", action: "start" }] }],
+    saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0,
+    runNow: async () => ({ started: true }),
+    handoffProblems: () => [{ routine: "a", severity: "warning", text: "stopped" }],
+  });
+  const state = await h.state();
+  expect(state.a?.coordinationProblems).toEqual([
+    { severity: "warning", text: "hands off to gone, which doesn't exist" }, { severity: "warning", text: "stopped" },
+  ]);
+  expect(state.r).not.toHaveProperty("coordinationProblems");
+});
+
 test("routine state fills the queue for every todo-driven sprout, cron included", async () => {
   const queueCounts = vi.fn(async () => ({ pending: 2, running: 3 }));
   const h = buildRoutineHandlers({
@@ -210,4 +225,22 @@ test("re-enabling a paused cron sprout after its slot passed starts no run — v
   expect(runRoutine).not.toHaveBeenCalled();
   expect(states.panel?.lastRun).toBe(clock.toISOString());
   expect(states.bot?.lastRun).toBe(clock.toISOString());
+});
+
+test("force reaches the scheduler only as true, and a save settles the held slot (#1666)", async () => {
+  const runNow = vi.fn(async () => ({ started: false as const, reason: "on hold", blocked: { text: "k = v", canForce: true } }));
+  const retryLast = vi.fn(async () => ({ started: true as const }));
+  const settleHeld = vi.fn(async () => {});
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [], saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0, runNow, retryLast, settleHeld,
+  });
+  expect(await h.runNow("r", "yes")).toMatchObject({ started: false, blocked: { text: "k = v" } });
+  await h.runNow("r", true);
+  await h.retryLast("r", "id", true);
+  expect(runNow.mock.calls).toEqual([["r"], ["r", true]]);
+  expect(retryLast).toHaveBeenCalledExactlyOnceWith("r", "id", true);
+  const off = { name: "r", enabled: false, cron: "0 8 * * *", steps: [{ kind: "chat" as const, instruction: "x" }], sinks: {} };
+  await h.save(off);
+  expect(settleHeld).toHaveBeenCalledExactlyOnceWith(off);
 });

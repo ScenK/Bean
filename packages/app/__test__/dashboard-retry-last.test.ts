@@ -133,6 +133,43 @@ test("re-queueing a todo settles every card of it, not another todo's", async ()
   expect(root.querySelectorAll(".bean-dash-notice--ok")).toHaveLength(2);
 });
 
+const press = (root: HTMLElement, text: string): Promise<void> => act(async () => {
+  [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+  await new Promise((r) => setTimeout(r, 0));
+}) as Promise<void>;
+const hold = { started: false, reason: "it's on hold — waiting on a signal", blocked: { text: "ci = red", canForce: true } };
+
+test("a run or a retry a hold refuses says what holds it, and Run anyway forces that same one (#1670)", async () => {
+  const retry = vi.fn(async () => hold);
+  const { root, runNow } = await mount({ history: [run("boom")], retryLast: "rec-1" }, retry);
+  runNow.mockResolvedValueOnce(hold as never);
+  await press(root, "Run from the start");
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("On hold · ci = red");
+  await press(root, "Run anyway");
+  expect(runNow.mock.calls).toEqual([["Nightly"], ["Nightly", true]]);
+  expect(buttons(root)).not.toContain("Run anyway");
+  await press(root, "Retry last step");
+  await press(root, "Run anyway");
+  expect(retry.mock.calls).toEqual([["Nightly", "rec-1"], ["Nightly", "rec-1", true]]);
+  // One the core won't force offers nothing.
+  retry.mockResolvedValueOnce({ ...hold, blocked: { text: "ci = red", canForce: false } });
+  await press(root, "Retry last step");
+  expect(buttons(root)).not.toContain("Run anyway");
+});
+
+test("a todo re-queued on a held sprout says it waits, not that the next pass takes it (#1670)", async () => {
+  const standing = { kind: "blocked" as const, text: "", runningCount: 0, blocked: [{ guard: { mode: "blockIf" as const, key: "ci", is: "red" }, why: "set" as const }] };
+  const { root, runNow } = await mount({ history: [run("[todo: ship it] boom")], standing });
+  const bean = (window as unknown as { bean: Record<string, unknown> }).bean;
+  bean.routinesAttempts = async () => [0, 1, 2].map((stepIndex) => ({ stepIndex, round: 0, kind: "chat", ok: stepIndex < 2, output: "out", todoId: "t1" }));
+  bean.todosRetry = async () => {};
+  await press(root, "Retry todo");
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Queued again · Blocked · ci = red");
+  await press(root, "Run anyway");
+  expect(runNow).toHaveBeenLastCalledWith("Nightly", true);
+  expect(root.querySelector(".bean-dash-notice")?.textContent).toBe("Started — running in background");
+});
+
 test("an older remote core (no ops in its handshake) never shows Retry last step — nor Run from the start (#1532)", async () => {
   const { root } = await mount({ history: [run("boom")], retryLast: "rec-1" });
   await act(async () => { pushStatus?.({ kind: "remote", host: "me@box", state: "attached" } as CoreStatus); });

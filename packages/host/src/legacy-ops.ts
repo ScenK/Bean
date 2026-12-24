@@ -61,6 +61,12 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "shiftReminder",
   // Snooze / Wake in Home's Seeds (#1655).
   "snoozeSeed",
+  // The signals board and a held run's Drop (#1668).
+  "boardList", "boardSet", "routinesDropHeld",
+  // Pause and resume a sprout group (#1671).
+  "groupHold",
+  // A chat's signal and group-pause cards (#1673).
+  "chatBoardConfirm", "chatGroupPauseConfirm",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

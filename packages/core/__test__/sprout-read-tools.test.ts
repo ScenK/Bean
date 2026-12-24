@@ -25,7 +25,7 @@ async function tools(skills: Skill[] = []) {
 
 it("read_sprout returns the definition and recent outcomes; unknown names error", async () => {
   const run = await tools();
-  const out = JSON.parse(await run("read_sprout", { name: "refund-watch" }));
+  const out = JSON.parse((await run("read_sprout", { name: "refund-watch" })).split("\nWhere it stands now")[0]!);
   expect(out.definition).toEqual(watch);
   expect(out.lastRun).toBe("2026-11-22T06:00:00.000Z");
   expect(out.recentRuns).toEqual([{ startedAt: "2026-11-22T06:00:00.000Z", status: "ok", quiet: "no reply yet" }]);
