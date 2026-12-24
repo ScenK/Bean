@@ -1,7 +1,10 @@
 import type { ComponentChildren } from "preact";
-import type { Project, Routine } from "@bean/core";
+import type { GroupHold, Project, Routine } from "@bean/core";
+import { groupOf, sameGroup } from "@bean/core/standing";
+import { GROUP_NAME_MAX } from "@bean/core/coordination-types";
 import type { RoutineStateView } from "@bean/host";
 import { derivedSectionLabel, isListedUnder, toggleListedUnder } from "./sprout-sections.js";
+import { adoptGroup, groupNames, holdFor } from "./group-text.js";
 import { pad2 } from "./cadence.js";
 import type { Support } from "../../shared/capabilities.js";
 import { WritesEditor } from "./Coordination.js";
@@ -36,6 +39,9 @@ export interface SettingsTabProps {
   routines: Routine[];
   /** support("boardList"): whether signals can be edited here. */
   board: Support;
+  /** support("groupHold"): whether groups are edited here. */
+  groups: Support;
+  groupHolds: GroupHold[];
   /** The declared signal whose lifetime to put the cursor on, until `onFocused`. */
   focusTtl: number | undefined;
   onFocused: () => void;
@@ -44,7 +50,10 @@ export interface SettingsTabProps {
 // The Settings tab (D5): a two-column form — Listed under, Type, Parallel, Ends — and the danger row.
 // Every control keeps today's handler, note and canWrite disable.
 export function SettingsTab(props: SettingsTabProps) {
-  const { draft, setDraft, selected, projects, ended, savedRoutine, notifyOnly, can, canWrite, restore, setWatchNotifyOnly, setTodoDriven, dropParallel, remove, reviewing, host, routines, board, focusTtl, onFocused } = props;
+  const { draft, setDraft, selected, projects, ended, savedRoutine, notifyOnly, can, canWrite, restore, setWatchNotifyOnly, setTodoDriven, dropParallel, remove, reviewing, host, routines, board, groups, groupHolds, focusTtl, onFocused } = props;
+  const groupList = groupNames(routines);
+  const joining = holdFor(draft.group, groupHolds);
+  const savedGroup = savedRoutine && groupOf(savedRoutine);
   const row = (label: string, body: ComponentChildren, cls = "") => (
     <div class={`bean-routines-setting${cls ? ` ${cls}` : ""}`}>
       <div class="bean-routines-setting-label">{label}</div>
@@ -74,6 +83,20 @@ export function SettingsTab(props: SettingsTabProps) {
           <span class="bean-routines-section-note">Only where this sprout appears in lists. Each step still starts in the folder set on that step.</span>
         </>
       ), "bean-routines-listed") : null}
+
+      {groups === "yes" ? row("Group", (
+        <>
+          <input class="bean-input bean-input--boxed bean-routines-group-input" type="text" list="bean-sprout-groups" spellcheck={false} maxLength={GROUP_NAME_MAX} placeholder="None" aria-label="Group"
+            value={typeof draft.group === "string" ? draft.group : ""}
+            onInput={(e) => setDraft({ ...draft, group: (e.target as HTMLInputElement).value || undefined })}
+            onChange={(e) => setDraft({ ...draft, group: adoptGroup((e.target as HTMLInputElement).value, groupList) })} />
+          <datalist id="bean-sprout-groups">{groupList.map((g) => <option key={g} value={g} />)}</datalist>
+          {joining && !(savedGroup !== undefined && sameGroup(savedGroup, joining.group)) ? (
+            <span class="bean-routines-coord-note bean-routines-coord-note--bad" role="note">This group is paused — saving pauses this sprout.</span>
+          ) : null}
+          <span class="bean-routines-section-note">Sprouts in one group can be paused and resumed together.</span>
+        </>
+      )) : draft.group !== undefined ? row("Group", <span class="bean-routines-read-sentence">{String(draft.group)}</span>) : null}
 
       {row("Type", draft.watch ? (
         <>

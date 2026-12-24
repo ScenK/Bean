@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import type { HandoffEvent, OwnerSignalMutation, Routine, SignalEntry, SignalRejection } from "@bean/core";
+import type { GroupHold, HandoffEvent, OwnerSignalMutation, Routine, SignalEntry, SignalRejection } from "@bean/core";
 import type { BoardQuery, BoardSetResult, RoutineStateView } from "@bean/host";
 import type { CoreStatus, DashboardTarget } from "../src/channels.js";
 import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
@@ -62,10 +62,10 @@ describe("signals.ts", () => {
 const settle = (ms = 0): Promise<void> => act(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, ms / 4)); }) as Promise<void>;
 let pushStatus: ((s: CoreStatus) => void) | undefined;
 let pushTarget: ((t: DashboardTarget) => void) | undefined;
-let board: { signals: SignalEntry[]; events: HandoffEvent[]; rejections: SignalRejection[]; fail: boolean };
+let board: { signals: SignalEntry[]; events: HandoffEvent[]; rejections: SignalRejection[]; groups: GroupHold[]; fail: boolean };
 let answer: (m: OwnerSignalMutation) => BoardSetResult;
 let bean: Record<string, ReturnType<typeof vi.fn>>;
-beforeEach(() => { board = { signals: [entry()], events: [], rejections: [], fail: false }; answer = () => ({ ok: true }); });
+beforeEach(() => { board = { signals: [entry()], events: [], rejections: [], groups: [], fail: false }; answer = () => ({ ok: true }); });
 afterEach(() => { act(() => pushStatus?.({ kind: "local" })); for (const r of [...document.body.children]) act(() => render(null, r)); document.body.innerHTML = ""; });
 
 const run = { id: "rec-1", startedAt: ago(60), finishedAt: ago(59), status: "ok", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }] };
@@ -76,7 +76,7 @@ const mount = async (routines: Routine[], states: Record<string, RoutineStateVie
     onCoreStatus: vi.fn((fn: typeof pushStatus) => { pushStatus = fn; }), coreStatus: vi.fn(async () => ({ kind: "local" })),
     handshake: vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities: [] })),
     boardList: vi.fn(async ({ section }: BoardQuery) => { if (board.fail) throw new Error("database is locked"); return { section, items: board[section] }; }),
-    boardSet: vi.fn(async (m: OwnerSignalMutation) => answer(m)), openComponent: vi.fn(async () => {}),
+    boardSet: vi.fn(async (m: OwnerSignalMutation) => answer(m)), groupHold: vi.fn(async () => ({ ok: true })), openComponent: vi.fn(async () => {}),
     routinesRunNow: vi.fn(async () => ({ started: true })), routinesDropHeld: vi.fn(async () => true),
   };
   (window as unknown as { bean: unknown }).bean = bean;
@@ -96,7 +96,36 @@ const type = (root: HTMLElement, value: string): Promise<void> => act(async () =
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }) as Promise<void>;
 
+const attach = async (state: string, ops?: string[]): Promise<void> => {
+  bean.handshake!.mockResolvedValue({ contract: 9, core: "1.0.0", platform: "linux", capabilities: [], ...(ops ? { ops } : {}) });
+  await act(async () => { pushStatus!({ kind: "remote", host: "me@box", state } as CoreStatus); });
+  await settle();
+};
+
 describe("Signals in the Dashboard", () => {
+  test("recent handoffs show a queued task and whether it merged (#1672)", async () => {
+    const event = { source: "a", target: "b", runId: "r", edgeId: "q", action: "queue" as const, task: "Triage it", hopCount: 1, createdAt: ago(5) };
+    board.events = [{ ...event, id: "2", status: "deduped", reason: "the same task was already waiting" }, { ...event, id: "1", status: "delivered" }];
+    const root = await mount([sprout("a", { then: [{ id: "q", target: "b", action: "queue", task: "Triage it" }] }), sprout("b")], {});
+    await settle(40); await open(root);
+    const rows = [...root.querySelectorAll("[data-handoff]")].map((el) => el.textContent);
+    expect(rows[0]).toMatch(/deduped.*Triage it.*already waiting/);
+    expect(rows[1]).toMatch(/delivered.*Triage it/);
+    expect(root.querySelector("[data-connection]")!.textContent).toContain("on ok, queues a task");
+  });
+
+  test("a paused group resumes from here; one no sprout is in any more is cleared (#1671)", async () => {
+    board.signals = [];
+    board.groups = [{ group: "Left", pausedAt: ago(9), version: 7 }, { group: "Ops", pausedAt: ago(5), version: 3 }];
+    const root = await mount([sprout("a", { group: "ops" })], {});
+    await settle(40); await open(root); // the pause alone brings the Signals row
+    const hold = (g: string): HTMLElement => root.querySelector(`[data-group-hold="${g}"]`)!;
+    expect(hold("Left").textContent).toContain("no sprout is in it");
+    await press(hold("Left"), "Clear");
+    await press(hold("Ops"), "Resume");
+    expect(bean.groupHold!.mock.calls).toEqual([[{ action: "resume", group: "Left", version: 7 }], [{ action: "resume", group: "Ops", version: 3 }]]);
+  });
+
   test("no rail row until something uses signals; then it's never the default, and stays picked across polls", async () => {
     board.signals = [];
     const cold = await mount([sprout("plain")], { plain: state({ history: [run as never] }) });
@@ -186,14 +215,9 @@ describe("Signals in the Dashboard", () => {
     expect(root.querySelector(".bean-read-failed")).toBeNull();
   });
 
-  // Last: it swaps the window's cached handshake.
+  // Last two: they swap the window's cached handshake.
   test("away freezes the last values with their time; an older core gets the wiring and no controls", async () => {
     const root = await mount([deploy, probe], { deploy: state(), probe: state() });
-    const attach = async (state: string, ops?: string[]): Promise<void> => {
-      bean.handshake!.mockResolvedValue({ contract: 9, core: "1.0.0", platform: "linux", capabilities: [], ...(ops ? { ops } : {}) });
-      await act(async () => { pushStatus!({ kind: "remote", host: "me@box", state } as CoreStatus); });
-      await settle();
-    };
     await attach("reconnecting");
     await attach("attached", ["boardList", "boardSet"]);
     await open(root);
@@ -205,5 +229,17 @@ describe("Signals in the Dashboard", () => {
     expect(root.textContent).toContain("This core ignores holds and handoffs");
     expect(["Edit", "Pin", "Clear"].map((b) => find(root, b))).toEqual([undefined, undefined, undefined]);
     expect(root.querySelectorAll("[data-connection]")).toHaveLength(2);
+  });
+
+  test("a core that can't pause groups is never asked for them (#1671)", async () => {
+    board.groups = [{ group: "Ops", pausedAt: ago(5), version: 3 }];
+    const root = await mount([sprout("a", { group: "Ops" })], {});
+    await attach("reconnecting"); // each attach reads the ops again
+    await attach("attached", ["boardList", "boardSet"]);
+    bean.boardList!.mockClear();
+    await settle(40);
+    await open(root);
+    expect(root.querySelector("[data-group-hold]")).toBeNull();
+    expect(bean.boardList!.mock.calls.some(([q]) => (q as BoardQuery).section === "groups")).toBe(false);
   });
 });

@@ -3,6 +3,8 @@
 // scheduler all pick run vs check by the same rule.
 import type { Routine, RunStatus } from "./routine-store.js";
 import type { TriggerResult } from "./routine-scheduler.js";
+import { coordinationOf } from "./coordination-types.js";
+import type { RunHold } from "./standing.js";
 
 /** What triggering a saved sprout means right now. A watch drains through its queue, so with
  * nothing queued (or no steps at all) the useful action is checking its source; everything
@@ -41,7 +43,18 @@ export interface SproutRunPlan {
   paused: boolean;
   /** A check queues new items (steps) rather than only sending them on (notify-only). */
   queuesNew: boolean;
+  /** It wouldn't start now. The card still shows; `canForce` = the owner may run it once anyway. Names
+   * signals: owner only. */
+  held?: { text: string; canForce: boolean };
+  /** Works through its queue: a run past a hold takes one task. */
+  todoDriven?: true;
+  /** The sprouts that may start when this run ends. Names the wiring: owner only. */
+  thenTargets?: string[];
 }
+
+/** The button that runs a held sprout once. */
+export const runAnywayLabel = (p: Pick<SproutRunPlan, "action" | "todoDriven">): string =>
+  p.action === "check" ? "Check anyway" : p.todoDriven ? "Run 1 task anyway" : "Run anyway";
 
 /** Why there's no card: a paused watch, a watch that was never reviewed, or a todo sprout with
  * nothing queued. Each surface words its own reply. */
@@ -60,12 +73,16 @@ function resultsTo(r: Routine, action: "run" | "check", home: string): string {
 }
 
 /** The card for "run the X sprout", from the saved definition, its pending todos, and whether a
- * watch's seen-set is seeded. `home` = homeDestination's wording for a Home post. */
-export function planSproutRun(r: Routine, pendingCount: number, seeded: boolean, home = homeDestination("Bean")): { plan: SproutRunPlan } | { blocked: SproutRunBlock } {
+ * watch's seen-set is seeded. `home` = homeDestination's wording for a Home post; `hold` = what keeps it
+ * from starting now (`runHold`). */
+export function planSproutRun(r: Routine, pendingCount: number, seeded: boolean, home = homeDestination("Bean"), hold?: RunHold): { plan: SproutRunPlan } | { blocked: SproutRunBlock } {
   if (r.watch && !r.enabled) return { blocked: seeded ? "off" : "review" };
   const action = sproutTriggerAction(r, pendingCount);
   if (action === "run" && r.todoDriven && pendingCount === 0) return { blocked: "empty" };
   const w = r.watch;
+  // Guards alone don't stop a watch with steps from being checked: what it finds just waits in its queue.
+  const held = hold && (action === "run" || hold.group || r.steps.length === 0) ? { text: hold.text, canForce: hold.canForce } : undefined;
+  const then = action === "run" ? [...new Set(coordinationOf(r).then.map((e) => e.target))] : [];
   const actionLine = action === "check" && w
     ? `Checks ${w.kind === "feed" ? w.url : "its command"} now${w.window ? ", even outside its window" : ""}`
     : r.todoDriven ? `Works through ${plural(pendingCount, "queued todo")}` : "Runs its steps once now";
@@ -73,6 +90,7 @@ export function planSproutRun(r: Routine, pendingCount: number, seeded: boolean,
     plan: {
       routine: r.name, action, actionLine, resultsTo: resultsTo(r, action, home),
       paused: !r.enabled, queuesNew: Boolean(w && r.steps.length > 0),
+      ...(held ? { held } : {}), ...(action === "run" && r.todoDriven ? { todoDriven: true as const } : {}), ...(then.length > 0 ? { thenTargets: then } : {}),
     },
   };
 }
@@ -93,8 +111,8 @@ export function sproutFinishText(name: string, status: RunStatus | "interrupted"
 }
 
 /** Run or check a sprout for a chat, the result going to `origin` (`channel` absent = the
- * owner's DM; `actor` = who tapped). What a bot's `routines.sprouts.trigger` is; the scheduler
+ * owner's DM; `actor` = who tapped; `force` = past a hold, once). What a bot's `routines.sprouts.trigger` is; the scheduler
  * host records the dispatch (`withDispatch`, dispatch-store.ts) and names it by `jobId`. */
-export type SproutTrigger = (name: string, action: "run" | "check", origin: SproutOrigin) => Promise<TriggerResult & { jobId?: string }>;
+export type SproutTrigger = (name: string, action: "run" | "check", origin: SproutOrigin, force?: boolean) => Promise<TriggerResult & { jobId?: string }>;
 /** `keepBrief: false` = an off-the-record desktop chat: the dispatch never stores the run's brief. */
 export interface SproutOrigin { channel?: string; actor?: string; keepBrief?: boolean }

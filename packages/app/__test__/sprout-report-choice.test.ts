@@ -202,6 +202,26 @@ describe("Then start another sprout (#1669)", () => {
     expect(root.querySelectorAll(".bean-routines-digest-line")).toHaveLength(1);
   });
 
+  it("queues a task on a sprout that takes them, with when it runs and an optional dedupe key (#1672)", async () => {
+    routines = [sprout(), sprout({ name: "next", enabled: true }), sprout({ name: "inbox", enabled: true, cron: undefined, triggered: true, todoDriven: true })];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    await press(root, "+ Then queue in…");
+    expect([...select(root, "Handoff 1 sprout").options].map((o) => o.value)).toEqual(["", "inbox"]);
+    pick(select(root, "Handoff 1 sprout"), "inbox");
+    const type = (label: string, value: string): void => act(() => {
+      const el = root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      el.value = value;
+      el.dispatchEvent(new Event("input"));
+    });
+    type("Handoff 1 task", "Triage it");
+    type("Handoff 1 dedupe key", "x");
+    type("Handoff 1 dedupe key", "");
+    expect(root.querySelector(".bean-routines-handoffs")!.textContent).toContain("Queues in inbox — runs when queued.");
+    await save(root);
+    expect(saves[0]!.then).toEqual([{ id: "then-1", target: "inbox", action: "queue", task: "Triage it" }]);
+  });
+
   it("an off target says so and can be switched to After another sprout", async () => {
     routines = [sprout({ then: [{ id: "t", target: "next", action: "start" }] }), sprout({ name: "next" })];
     const root = await mountPanel();

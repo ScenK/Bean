@@ -1,5 +1,6 @@
 import type { ProposedTodo } from "@bean/core";
 import type { CardRecordState } from "@bean/core/card-record";
+import { runAnywayLabel } from "@bean/core/sprout-trigger";
 import { cardHead, cardStatus, outcomeStatus } from "./CardBubble.js";
 
 /** Draft-todo confirm card: unlike Note/SkillCard there's only one field to show (the todo
@@ -11,6 +12,7 @@ export function TodoCard({
   state,
   result,
   outcome,
+  canForce,
   onRun,
   onQueue,
   onDismiss,
@@ -20,6 +22,8 @@ export function TodoCard({
   result?: string;
   /** How a `done` card ended (`sproutOutcome`). */
   outcome?: CardRecordState;
+  /** This core takes a run past a hold (`chatBoardConfirm` supported). */
+  canForce: boolean;
   onRun: () => void;
   onQueue: () => void;
   onDismiss: () => void;
@@ -32,20 +36,26 @@ export function TodoCard({
     : ended ? ended.status
     : cardStatus(state === "dismissed" ? "Dismissed" : "Expired");
 
+  // Held: Run now would only queue it, so it offers the one run past the hold — also once it's queued.
+  const anyway = todo.held?.canForce && canForce;
+  const runLabel = anyway ? runAnywayLabel({ action: "run", todoDriven: true }) : "Run now";
   return (
     <div class="bean-card">
       {cardHead(`Sprout "${todo.routine}"`, "todo", status)}
       <div class="bean-delegate-task">{todo.text}</div>
       {state === "pending" && (
-        <div class="bean-delegate-ask">{`Run now runs only this task${ahead ? ` · Queue: ${ahead}` : ""}`}</div>
+        <div class="bean-delegate-ask">{`${runLabel} runs only this task${ahead ? ` · Queue: ${ahead}` : ""}`}</div>
       )}
+      {state === "pending" && todo.held ? <div class="bean-delegate-ask" role="note">{`On hold: ${todo.held.text}`}</div> : null}
       {(ended ? ended.detail : result) !== undefined && <div class="bean-delegate-ask">{ended ? ended.detail : result}</div>}
       {state === "pending" ? (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" onClick={onRun}>Run now</button>
+          <button type="button" class="bean-btn" onClick={onRun}>{runLabel}</button>
           <button type="button" class="bean-btn" onClick={onQueue}>Queue</button>
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Dismiss</button>
         </div>
+      ) : state === "queued" && anyway ? (
+        <div class="bean-card-actions"><button type="button" class="bean-btn" onClick={onRun}>{runLabel}</button></div>
       ) : null}
     </div>
   );

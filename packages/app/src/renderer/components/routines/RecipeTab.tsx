@@ -561,7 +561,7 @@ export function RecipeTab(props: RecipeTabProps) {
           ) : null}
                 </div>
               </div>
-              <HandoffsEditor {...coordination} states={states} notifyOnly={notifyOnly} canSave={canWrite("routinesSave")} fixTarget={fixTarget} />
+              <HandoffsEditor {...coordination} states={states} zone={zone} notifyOnly={notifyOnly} canSave={canWrite("routinesSave")} fixTarget={fixTarget} />
               <div class="bean-routines-report-summary">{digestLine}</div>
               {doneRow}
             </div>
@@ -573,7 +573,7 @@ export function RecipeTab(props: RecipeTabProps) {
                 {editLink("report", "the report")}
               </div>
               {digestLine}
-              <HandoffsRead draft={draft} routines={routines} states={states} board={board} />
+              <HandoffsRead draft={draft} routines={routines} states={states} zone={zone} board={board} />
               {selectedState?.sinkProblems?.length ? (
                 <div class="bean-routines-report-warn" role="note">
                   {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {plainProblem(p, (savedRoutine ?? draft).steps)}</div>)}

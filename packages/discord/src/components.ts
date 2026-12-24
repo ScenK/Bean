@@ -1,10 +1,10 @@
 import type {
   CardBuilders, FinishedCardInput, ReminderCardInput,
   NoteProposalCardInput, NoteResultCardInput, NoteArchiveProposalCardInput, NoteArchiveResultCardInput, ProposalCardInput, RunningCardInput,
-  SkillProposalCardInput, SkillResultCardInput, RoutineProposalCardInput, RoutineResultCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
+  SkillProposalCardInput, SkillResultCardInput, RoutineProposalCardInput, RoutineResultCardInput, CoordinationCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CliName,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS } from "@bean/core";
 
 // Raw Discord API component payloads (type 1 = action row, 2 = button, 3 = string select).
 // Plain JSON keeps the builders pure/testable and discord.js accepts them directly.
@@ -223,7 +223,7 @@ function todoProposalCard(input: TodoProposalCardInput): object {
       ...(lines.length ? { footer: { text: lines.join(" · ") } } : {}),
     }],
     components: [row([
-      ...(input.runNow ? [{ type: BUTTON, style: 1, label: "Run now", custom_id: `bean:run-todo:${input.proposalId}` }] : []),
+      ...(input.runNow ? [{ type: BUTTON, style: 1, label: todoRunLabel(input), custom_id: `bean:run-todo:${input.proposalId}` }] : []),
       { type: BUTTON, style: 3, label: "Queue", custom_id: `bean:queue-todo:${input.proposalId}` },
       { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-todo:${input.proposalId}` },
     ])],
@@ -267,6 +267,7 @@ function todoResultCard(input: TodoResultCardInput): object {
 // Same contents as the desktop card; once tapped (`result` set) it shows the outcome and no buttons.
 function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput): object {
   const fields = [
+    ...sproutRunLines(plan).map((line) => ({ name: "Note", value: clampField(line) })),
     { name: "Results go to", value: clampField(plan.resultsTo) },
     ...(plan.paused ? [{ name: "On demand", value: "Runs once now — no schedule" }] : []),
     ...(result !== undefined ? [{ name: "Result", value: clampField(result) }] : []),
@@ -274,8 +275,23 @@ function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput): object
   return {
     embeds: [{ title: `Sprout "${plan.routine}"`.slice(0, 256), description: plan.actionLine.slice(0, 4096), fields }],
     components: result !== undefined ? [] : [row([
-      { type: BUTTON, style: 3, label: plan.action === "check" ? "Check now" : "Run", custom_id: `bean:run-sprout:${proposalId}` },
+      { type: BUTTON, style: 3, label: sproutRunLabel(plan), custom_id: `bean:run-sprout:${proposalId}` },
       { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-sprout:${proposalId}` },
+    ])],
+  };
+}
+
+/** The owner-DM signal / group-pause card (#1673). */
+function coordinationCard({ card, result }: CoordinationCardInput): object {
+  const { confirm, cancel } = coordinationActions(card);
+  return {
+    embeds: [{
+      title: card.title.slice(0, 256), description: clampInstruction([card.change, ...card.lines.map((l) => `- ${l}`)].join("\n")),
+      ...(result !== undefined ? { fields: [{ name: "Result", value: clampField(result) }] } : {}),
+    }],
+    components: result !== undefined ? [] : [row([
+      { type: BUTTON, style: 3, label: COORDINATION_WORDS[card.action].verb, custom_id: `bean:${confirm}:${card.id}` },
+      { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:${cancel}:${card.id}` },
     ])],
   };
 }
@@ -492,6 +508,6 @@ function liveSessionResultCard(input: LiveSessionResultCardInput): object {
 export const discordCards: CardBuilders = {
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard,
   reminderCard,
-  skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, sendCard, routineProposalCard, routineResultCard,
+  skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,
   liveSessionProposalCard, liveSessionResultCard,
 };

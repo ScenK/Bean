@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BLOCKED_REASON, consumeHeldSlot, createRoutineScheduler, deleteHeldSlot, dropHeldSlot, getHeldSlot, listHeldSlots, upsertHeldSlot,
+  applyGroupHold, BLOCKED_REASON, consumeHeldSlot, createRoutineScheduler, deleteHeldSlot, dropHeldSlot, getHeldSlot, GROUP_PAUSED_REASON, listGroupHolds, listHeldSlots, upsertHeldSlot,
   type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem, type WatchItem,
 } from "../src/index.js";
 import { closeDb } from "../src/db.js";
@@ -325,13 +325,16 @@ describe("runs by hand", () => {
     expect(t.held()).toMatchObject({ slotAt: iso(8), blockedSince: iso(8, 1) }); // forced once only
   });
 
-  it.each([1, 3])("force claims exactly one todo (maxParallel %i); unblocked, it drains as usual", async (maxParallel) => {
+  it.each([1, 3])("force claims exactly one todo (maxParallel %i), also once the hold has cleared; without it, it drains as usual", async (maxParallel) => {
     const t = rig({ ...base, todoDriven: true, maxParallel });
     t.w.queue = ["a", "b", "c", "e"];
     await t.sched.runNow("s", {}, true);
     expect(t.w.claimed).toEqual(["a"]);
     t.block(false);
-    await t.sched.runNow("s", {}, true);
+    const run = await t.sched.trigger("s", "run", {}, true);
+    if (run.status === "started") await run.done;
+    expect(t.w.claimed).toEqual(["a", "b"]);
+    await t.sched.runNow("s");
     expect(t.w.queue).toEqual([]);
   });
 
@@ -413,5 +416,113 @@ describe("runs by hand", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await vi.waitFor(() => { end(); return first.started ? Promise.race([first.done, new Promise((_, no) => setTimeout(no, 20))]) : undefined; });
     err.mockRestore();
+  });
+});
+
+describe("group pause (#1671)", () => {
+  const free = (over: Partial<Routine> = {}): Routine => ({ ...base, requires: undefined, group: "Ops", ...over });
+  const watch = (over: Partial<Routine> = {}): Routine =>
+    noCron({ requires: undefined, group: "Ops", steps: [], watch: { kind: "command", command: "x", everyMinutes: 1 }, writes: [{ key: "deploy", values: ["busy"], ttlMinutes: null, on: "poll" }], ...over });
+  const grouped = (def: Routine, over: Partial<RoutineSchedulerDeps> = {}) => {
+    const t = rig(def, { groupHolds: (now) => listGroupHolds(file, now), ...over });
+    const seen = () => listGroupHolds(file, t.w.clock).find((h) => h.pausedAt)?.version ?? 0;
+    return {
+      ...t,
+      pause: (until: Date | null = null) => applyGroupHold(file, { action: "pause", group: "ops", version: seen(), until: until?.toISOString() ?? null }, t.w.clock),
+      resume: () => applyGroupHold(file, { action: "resume", group: "ops", version: seen() }, t.w.clock),
+    };
+  };
+
+  it("skips cron slots and never fires a stale one on resume, across a restart, leaving the definition alone", async () => {
+    const missed = vi.fn();
+    const t = grouped(free(), { onMissed: missed });
+    t.pause();
+    await t.tick(d(7, 1));
+    await t.tick(d(8, 1));
+    await t.restart(d(10, 30));
+    t.w.clock = d(11, 5); // 11:00 passed with no tick before the resume
+    t.resume();
+    await t.tick(d(11, 6));
+    await t.restart(d(11, 7));
+    expect(t.runs()).toBe(0);
+    expect(missed).not.toHaveBeenCalled();
+    expect(t.deps.saveRoutine).not.toHaveBeenCalled();
+    await t.tick(d(12, 1));
+    expect(t.runs()).toBe(1);
+  });
+
+  it("a timed pause ends by itself: the slot at its end runs, the ones inside it don't", async () => {
+    const t = grouped(free());
+    t.pause(d(9));
+    await t.tick(d(8, 59));
+    expect(t.runs()).toBe(0);
+    await t.tick(d(9, 1));
+    await t.tick(d(9, 2));
+    expect(t.runs()).toBe(1);
+  });
+
+  it.each([true, false])("drops a held slot (a tick saw the pause: %s)", async (seenByTick) => {
+    const t = grouped(free({ requires: base.requires }));
+    await t.tick(d(7, 1));
+    expect(t.held()?.blockedSince).toBeDefined();
+    t.w.clock = d(7, 5);
+    t.pause();
+    if (seenByTick) await t.tick(d(7, 6));
+    t.w.clock = d(7, 10);
+    t.resume();
+    await t.tick(d(7, 11));
+    expect(t.held()?.blockedSince).toBeUndefined();
+    t.block(false);
+    await t.tick(d(7, 12));
+    expect(t.runs()).toBe(0);
+  });
+
+  it("a run by hand is refused without naming the group in its reason; force runs it once", async () => {
+    const t = grouped(free({ todoDriven: true }));
+    t.w.queue = ["a", "b"];
+    t.pause();
+    const r = await t.sched.runNow("s");
+    expect(r).toMatchObject({ started: false, reason: GROUP_PAUSED_REASON, blocked: { text: "ops is paused", canForce: true } });
+    expect(await t.sched.runNow("s", {}, true)).toMatchObject({ started: true });
+    await t.tick(d(7, 1));
+    expect(t.w.claimed).toEqual(["a"]);
+  });
+
+  it("a pause mid-drain finishes the current todo and claims no other", async () => {
+    const t = grouped(noCron({ requires: undefined, group: "Ops", triggered: true, todoDriven: true }));
+    t.w.queue = ["a", "b"];
+    t.deps.runRoutine = vi.fn(async (r, _todo, _s, next) => {
+      expect(await next!(r.name)).toMatchObject({ id: "a" });
+      t.pause();
+      expect(await next!(r.name)).toBeUndefined();
+      const at = t.w.clock.toISOString();
+      return { record: { id: "r", startedAt: at, finishedAt: at, status: "ok" as const, digest: "d", steps: [] }, digest: "d", results: [] };
+    });
+    await t.sched.tick();
+    expect(t.w.queue).toEqual(["b"]);
+    await t.tick(d(7, 1));
+    expect(t.deps.runRoutine).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops watch polls; one already in flight drops its items unseen and its signal writes", async () => {
+    const commitSignals = vi.fn();
+    const t = grouped(watch(), { commitSignals });
+    t.w.items = [{ id: "i", title: "i" }];
+    let paused = false;
+    t.deps.pollWatch = vi.fn(async (_w, onWrites) => {
+      onWrites?.([{ op: "set", key: "deploy", value: "busy" }]);
+      if (!paused) { paused = true; t.pause(); }
+      return t.w.items;
+    });
+    await t.tick(d(7, 1));
+    await t.tick(d(7, 30));
+    expect(await t.sched.checkNow("s")).toMatchObject({ newItems: 0, blocked: { canForce: true } });
+    expect(t.deps.pollWatch).toHaveBeenCalledTimes(1);
+    expect([t.w.seen.size, commitSignals.mock.calls.length, vi.mocked(t.deps.deliverDigest).mock.calls.length]).toEqual([0, 0, 0]);
+    t.resume();
+    await t.tick(d(7, 31));
+    expect(t.w.seen).toEqual(new Set(["i"]));
+    expect(commitSignals).toHaveBeenCalledTimes(1);
+    expect(t.deps.deliverDigest).toHaveBeenCalledTimes(1);
   });
 });

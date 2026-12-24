@@ -108,6 +108,13 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
     name: "plain", enabled: false, cron: "0 6 * * *", sinks: { note: true },
     steps: [{ kind: "chat", instruction: "check the build" }],
   }), "utf8");
+  // #1672: feeder queues on inbox, whose schedule doesn't come up during the test.
+  await writeFile(join(dir, "feeder.json"), JSON.stringify({
+    name: "feeder", enabled: false, cron: "0 6 * * *", sinks: {}, steps: [{ kind: "command", command: "echo fed" }],
+  }), "utf8");
+  await writeFile(join(dir, "inbox.json"), JSON.stringify({
+    name: "inbox", enabled: true, cron: "0 3 1 1 *", todoDriven: true, sinks: {}, steps: [{ kind: "command", command: "true" }],
+  }), "utf8");
   const saved = async (): Promise<Record<string, unknown>> =>
     (JSON.parse(await readFile(file, "utf8")) as { sinks: Record<string, unknown> }).sinks;
 
@@ -154,6 +161,31 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
     await expect(win.getByLabel(BRIEF)).toHaveCount(0);
     await win.getByRole("button", { name: "Save sprout" }).click();
     await expect.poll(saved).toEqual({ note: true });
+
+    // Then queue in… (#1672): two runs leave one waiting task, marked with the sprout it came from.
+    await win.locator(".bean-routines-row", { hasText: "feeder" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click();
+    await win.getByRole("button", { name: "+ Then queue in…" }).click();
+    await win.getByLabel("Handoff 1 sprout").selectOption("inbox");
+    await win.getByLabel("Handoff 1 task").fill("Sort the feed");
+    await expect(win.locator(".bean-routines-handoffs")).toContainText("Queues in inbox — next runs");
+    await win.getByRole("button", { name: "Save sprout" }).click();
+    await expect.poll(async () => (JSON.parse(await readFile(join(dir, "feeder.json"), "utf8")) as { then?: unknown }).then)
+      .toEqual([{ id: "then-1", target: "inbox", action: "queue", task: "Sort the feed" }]);
+    const statuses = (): Promise<string[]> => win.evaluate(async () => {
+      const page = await (window as unknown as { bean: Window["bean"] }).bean.boardList({ section: "events" });
+      return page.items.map((e) => (e as { status: string }).status);
+    });
+    for (const want of [["delivered"], ["deduped", "delivered"]]) {
+      await win.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.routinesRunNow("feeder"));
+      await expect.poll(statuses).toEqual(want);
+    }
+    await win.locator(".bean-routines-row", { hasText: "inbox" }).click();
+    await win.getByRole("tab", { name: /^Queue/ }).click();
+    const waiting = win.locator(".bean-routines-todo--pending");
+    await expect(waiting).toHaveCount(1);
+    await expect(waiting).toContainText("Sort the feed");
+    await expect(waiting).toContainText("from feeder");
   } finally {
     await app.close();
     await home.cleanup();

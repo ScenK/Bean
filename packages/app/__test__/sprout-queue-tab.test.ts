@@ -59,6 +59,12 @@ describe("Queue tab", () => {
     expect(texts(group(root, "UP NEXT"))).toEqual(["task p2", "task p1"]); // todosList order, as the core sends it
   });
 
+  it("a todo another sprout queued says which one (#1672)", async () => {
+    todos = [todo("p1", "pending", 1, { source: "triage" }), todo("p2", "pending", 2)];
+    const root = await mountQueue();
+    expect([...root.querySelectorAll(".bean-routines-todo--pending")].map((el) => el.querySelector(".bean-routines-todo-chip")?.textContent)).toEqual(["from triage", undefined]);
+  });
+
   it("no failed todos = no NEEDS YOU; done todos fold under one Finished row", async () => {
     todos = [todo("d1", "done", 1, { finishedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() }), todo("d2", "done", 2), todo("p1", "pending", 3)];
     const root = await mountQueue();

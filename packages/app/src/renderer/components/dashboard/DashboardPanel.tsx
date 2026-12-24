@@ -127,6 +127,7 @@ export function DashboardPanel() {
   const canRunNow = caps.support("routinesRunNow") !== "no";
   // Signals, and running past a hold (an older core would refuse the extra argument).
   const board = caps.support("boardList");
+  const groupsOn = caps.support("groupHold") === "yes";
   const attemptsSupport = caps.support("routinesAttempts");
   const memoriesSupported = caps.support("listMemories") !== "no";
   const core = useCoreStatus();
@@ -182,7 +183,7 @@ export function DashboardPanel() {
   const readBoardUsed = async (): Promise<void> => {
     if (board !== "yes") return;
     try {
-      const pages = await Promise.all((["signals", "events"] as const).map((section) => window.bean.boardList({ section, limit: 1 })));
+      const pages = await Promise.all((["signals", "events", ...(groupsOn ? ["groups" as const] : [])] as const).map((section) => window.bean.boardList({ section, limit: 1 })));
       setBoardUsed(pages.some((p) => p.items.length > 0));
     } catch {
       setBoardUsed((was) => was ?? true); // not known to be empty: the pane says what failed
@@ -228,7 +229,7 @@ export function DashboardPanel() {
   };
 
   useEffect(() => { void refresh(); }, []);
-  useEffect(() => { void readBoardUsed(); }, [board]);
+  useEffect(() => { void readBoardUsed(); }, [board, groupsOn]);
   useEffect(() => {
     window.bean.onDashboardTarget(openTarget);
     void window.bean.getPendingDashboardTarget().then((t) => { if (t) openTarget(t); }, () => {});

@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { HandoffEvent, OwnerSignalMutation, Routine, SignalEntry, SignalRejection } from "@bean/core";
+import type { GroupHold, HandoffEvent, OwnerSignalMutation, Routine, SignalEntry, SignalRejection } from "@bean/core";
 import { deriveConnections, signalValue } from "@bean/core/standing";
 import { SIGNAL_TOKEN_RE } from "@bean/core/coordination-types";
-import type { BoardPage, RoutineStateView } from "@bean/host";
+import type { RoutineStateView } from "@bean/host";
 import type { DashboardRunTarget } from "../../../channels.js";
+import { readBoard } from "../../shared/board.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { useCoreRead } from "../../shared/core-read.js";
 import { ReadFailed } from "../../shared/ReadFailed.js";
 import { stripIpcPrefix } from "../../shared/remote-refusal.js";
 import { OLD_CORE_NOTICE } from "../routines/Coordination.js";
 import { signalSourceText, valuesOf } from "../routines/coordination-text.js";
+import { holdText, membersOf, resumeChange, resumeNote } from "../routines/group-text.js";
 import { wallClock, whenLabel, type ScheduleZone } from "../routines/core-zone.js";
 import { agoText } from "../routines/watch-status.js";
 import {
@@ -21,20 +23,6 @@ import {
 // the sprouts are wired, and what started what. Wording and edits are signals.ts.
 
 const EVENTS_PAGE = 20;
-
-type Rows<S extends BoardPage["section"]> = Extract<BoardPage, { section: S }>["items"];
-/** `section`'s rows, up to `pages` pages. `more` = there are others. */
-async function readBoard<S extends BoardPage["section"]>(section: S, pages = Infinity, limit = 100): Promise<{ items: Rows<S>; more: boolean }> {
-  const items: unknown[] = [];
-  let after: string | undefined;
-  for (let n = 0; n < pages; n++) {
-    const page = await window.bean.boardList({ section, limit, ...(after !== undefined ? { after } : {}) });
-    items.push(...page.items);
-    after = page.next;
-    if (after === undefined) break;
-  }
-  return { items: items as Rows<S>, more: after !== undefined };
-}
 
 /** The row being changed. `seen` is the entry the owner looked at: polls don't move it. */
 interface Edit { kind: SignalEditKind; key: string; seen: SignalEntry | undefined; value: string; pinDays: string; conflict?: { now: SignalEntry | undefined }; error?: string }
@@ -51,16 +39,23 @@ export function SignalsView(props: {
   refresh: () => Promise<void>; openRun: (target: DashboardRunTarget) => void;
 }) {
   const { routines, states, zone, away, focus, onFocused, refresh, openRun } = props;
-  const board = useCapabilities().support("boardList");
+  const caps = useCapabilities();
+  const board = caps.support("boardList");
+  // An older core has no group pauses to ask for.
+  const groupsOn = caps.support("groupHold") === "yes";
   const [eventPages, setEventPages] = useState(1);
   const read = useCoreRead("boardList", async () => {
-    const [signals, rejections, events] = await Promise.all([readBoard("signals"), readBoard("rejections"), readBoard("events", eventPages, EVENTS_PAGE)]);
-    return { signals: signals.items as SignalEntry[], rejections: rejections.items as SignalRejection[], events: events.items as HandoffEvent[], moreEvents: events.more, at: new Date() };
+    const [signals, rejections, events, groups] = await Promise.all([
+      readBoard("signals"), readBoard("rejections"), readBoard("events", eventPages, EVENTS_PAGE),
+      groupsOn ? readBoard("groups") : undefined,
+    ]);
+    return { signals: signals.items as SignalEntry[], rejections: rejections.items as SignalRejection[], events: events.items as HandoffEvent[], moreEvents: events.more, groups: (groups?.items ?? []) as GroupHold[], at: new Date() };
   });
   // The last answer stays through a failed read, dated.
   const last = useRef(read.state === "ready" ? read.value : undefined);
   if (read.state === "ready") last.current = read.value;
   const data = last.current;
+  useEffect(() => { if (groupsOn && data) void read.reload(); }, [groupsOn]);
   const [edit, setEdit] = useState<Edit | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
@@ -242,6 +237,9 @@ export function SignalsView(props: {
     const a = await window.bean.routinesRunNow(r.name, true);
     return a.started ? `${r.name} started` : a.reason || "couldn't start the run";
   });
+  const resume = (h: GroupHold, members: Routine[]): Promise<void> => act(async () =>
+    ("conflict" in await window.bean.groupHold(resumeChange(h)) ? "It changed since you looked — check it and try again."
+      : members.length > 0 ? `${h.group} resumed — its sprouts run at their next time` : `${h.group}'s pause cleared`));
   const drop = (r: Routine, slotAt: string): Promise<void> => act(async () =>
     (await window.bean.routinesDropHeld(r.name, slotAt) ? `Dropped — ${r.name} runs at its next time` : "That run isn't waiting any more"));
 
@@ -293,6 +291,27 @@ export function SignalsView(props: {
             ))}
           </section>
 
+          {data && data.groups.length > 0 ? (
+            <section class="bean-dash-signals-section" aria-label="Paused groups">
+              <div class="bean-field-label">PAUSED GROUPS</div>
+              {data.groups.map((h) => {
+                const members = membersOf(h.group, routines);
+                const note = resumeNote(members, states);
+                return (
+                  <div key={h.group} class="bean-routines-coord-row" data-group-hold={h.group}>
+                    <b>{h.group}</b>
+                    <span class="bean-routines-hold-source">
+                      {holdText(h, now, zone)} · {members.length === 0 ? "no sprout is in it" : `${members.length} sprout${members.length === 1 ? "" : "s"}`}{h.reason ? ` · ${h.reason}` : ""}{note ? ` · on resume, ${note}` : ""}
+                    </span>
+                    {canWrite || away ? (members.length === 0
+                      ? button("Clear", () => void resume(h, members), { name: `Clear the pause of ${h.group}` })
+                      : button("Resume", () => void resume(h, members), { name: `Resume group ${h.group}` })) : null}
+                  </div>
+                );
+              })}
+            </section>
+          ) : null}
+
           {data ? (
             <section class="bean-dash-signals-section" aria-label="Signals">
               <div class="bean-field-label">SIGNALS</div>
@@ -333,10 +352,11 @@ export function SignalsView(props: {
       {data && board !== "no" ? (
         <section class="bean-dash-signals-section" aria-label="Recent handoffs">
           <div class="bean-field-label">RECENT HANDOFFS</div>
-          {data.events.length === 0 ? <div class="bean-routines-coord-note">No sprout has started another yet.</div> : data.events.map((e) => (
+          {data.events.length === 0 ? <div class="bean-routines-coord-note">No sprout has handed off to another yet.</div> : data.events.map((e) => (
             <div key={e.id} class="bean-routines-coord-row" data-handoff={e.status}>
               {sproutLink(e.source)} → {sproutLink(e.target)}
               <span class={e.status === "refused" || e.status === "failed" ? "bean-routines-coord-note--bad" : ""}>{e.status}</span>
+              {e.action === "queue" ? <span>“{e.task}”</span> : null}
               <span class="bean-routines-hold-source">{e.reason ? `${e.reason} · ` : ""}{agoText(e.createdAt, now)}{runLink(e.source, e.runId)}</span>
             </div>
           ))}

@@ -1,6 +1,7 @@
 import type { CliName } from "../launcher.js";
 import type { AvailableModel } from "../models.js";
-import type { SproutRunPlan } from "../sprout-trigger.js";
+import { runAnywayLabel, type SproutRunPlan } from "../sprout-trigger.js";
+import type { CoordinationCard } from "../coordination-cards.js";
 import type { SkillBrowserChange } from "../frontmatter.js";
 
 export interface ProposalCardInput {
@@ -174,7 +175,19 @@ export interface TodoProposalCardInput {
   answer?: boolean;
   /** When the sprout runs next (todoRunHint), shown by Queue on an answer card. */
   when?: string;
+  /** Something holds the sprout (#1673): what the reader may know of it; `force` = Run now runs it anyway. */
+  held?: { line: string; force?: true };
 }
+
+/** A held sprout's one line for anyone who may not see what holds it. */
+export const TODO_HELD_MEMBER = "It's on hold — runs once the owner's hold clears";
+/** The same for the owner in a shared chat; the details follow in their DM. */
+export const BLOCKED_IN_DM = "Blocked — I'll give details in our DM";
+export const todoHeldOwner = (on: string): string => `Queued — waiting on \`${on}\``;
+
+/** The Run now button's words on a todo card. */
+export const todoRunLabel = (input: Pick<TodoProposalCardInput, "held">): string =>
+  input.held?.force ? runAnywayLabel({ action: "run", todoDriven: true }) : "Run now";
 
 /** A todo card's title. */
 export const todoCardTitle = (input: TodoProposalCardInput): string =>
@@ -182,6 +195,7 @@ export const todoCardTitle = (input: TodoProposalCardInput): string =>
 
 /** The lines under a todo card's text: what Run now and Queue each do. */
 export function todoCardLines(input: TodoProposalCardInput): string[] {
+  if (input.held) return [input.held.line, ...(input.runNow ? [`${todoRunLabel(input)}: runs only this task`] : [])];
   if (input.answer) {
     return [
       ...(input.runNow ? [`Run now: runs ${input.routine} now with your answer`] : []),
@@ -204,6 +218,21 @@ export interface SproutRunCardInput {
   plan: SproutRunPlan;
   result?: string;
 }
+
+/** A sprout-run card's lines under what it does: what holds it, and what may start after it. */
+export const sproutRunLines = (p: SproutRunPlan): string[] => [
+  ...(p.held ? [`On hold: ${p.held.text}`] : []),
+  ...(p.thenTargets ? [`Then may start: ${p.thenTargets.join(", ")}`] : []),
+];
+export const sproutRunLabel = (p: SproutRunPlan): string =>
+  p.held?.canForce ? runAnywayLabel(p) : p.action === "check" ? "Check now" : "Run";
+
+/** A signal or group-pause card (#1673), only ever in the owner's DM. `result` set = answered: shown in
+ * place with no buttons. */
+export interface CoordinationCardInput { card: CoordinationCard; result?: string }
+/** Its buttons' beanActions. */
+export const coordinationActions = (c: CoordinationCard): { confirm: string; cancel: string } =>
+  c.kind === "signal" ? { confirm: "confirm-signal", cancel: "cancel-signal" } : { confirm: "confirm-group-pause", cancel: "cancel-group-pause" };
 
 /** The owner-DM send card (#689): one platform's destinations only. `options` are ordered
  * pick → aliased → most recently seen; `pick` (an option id) is set only for a confident match.
@@ -338,6 +367,8 @@ export interface CardBuilders {
   todoProposalCard: (input: TodoProposalCardInput) => object;
   todoResultCard: (input: TodoResultCardInput) => object;
   sproutRunCard: (input: SproutRunCardInput) => object;
+  /** Optional: only surfaces that wire `coordination` need it. */
+  coordinationCard?: (input: CoordinationCardInput) => object;
   /** Optional: only surfaces that wire `send` need it. */
   sendCard?: (input: SendCardInput) => object;
   /** Optional: only surfaces that wire `reminders` need it. */

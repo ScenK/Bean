@@ -100,12 +100,38 @@ test("sprouts window: project sections, Needs fixing, Listed under, fold survive
       await app.close();
     }
 
+    // #1671: two sprouts share a group, whatever its case.
+    for (const [name, group] of [["ship", "Ops"], ["probe-disk", "ops"]] as const) {
+      await writeFile(join(beanDir, "routines", `${name}.json`), JSON.stringify({
+        name, group, enabled: true, cron: "0 3 1 1 *", sinks: {}, steps: [{ kind: "chat", instruction: "check" }],
+      }), "utf8");
+    }
     const restarted = await launchBean(env, userDataDir);
     try {
       const win = await open(restarted);
       await expect(row(win, "", "nightly")).toBeVisible();
       await expect(section(win, home.projectPath).locator(".bean-notes-group")).toHaveAttribute("aria-expanded", "false");
       await expect(row(win, home.projectPath, "in-demo")).toHaveCount(0);
+
+      // By group: one section for both, its Pause beside the fold button, reached and used by keyboard.
+      await win.getByRole("button", { name: "By group" }).click();
+      const ops = section(win, "group:ops");
+      await expect(ops.locator(".bean-routines-row")).toHaveCount(2);
+      await expect(row(win, "!no-group", "nightly")).toBeVisible();
+      await expect(win.locator("button button")).toHaveCount(0);
+      await ops.locator(".bean-notes-group").focus();
+      await win.keyboard.press("Tab");
+      const pause = win.getByRole("button", { name: /^Pause group ops$/i });
+      await expect(pause).toBeFocused();
+      await win.keyboard.press("Enter");
+      await win.getByRole("button", { name: "Until I resume it" }).click();
+      await expect(ops.locator(".bean-routines-group-line")).toContainText("Paused until you resume it");
+      const saved = JSON.parse(await readFile(join(beanDir, "routines", "ship.json"), "utf8")) as { enabled: boolean };
+      expect(saved.enabled).toBe(true); // the pause is over the sprout, not in it
+      await win.getByRole("button", { name: /^Resume group ops$/i }).click();
+      await win.getByRole("button", { name: "Resume now" }).click();
+      await expect(pause).toBeVisible();
+      await expect(ops.locator(".bean-routines-group-line")).toHaveCount(0);
     } finally {
       await restarted.close();
     }

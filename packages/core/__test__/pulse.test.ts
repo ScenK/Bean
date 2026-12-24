@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, openDb } from "../src/db.js";
+import { applyGroupHold, applyOwnerSignalMutation, upsertHeldSlot } from "../src/coordination-store.js";
 import { insertHomePost } from "../src/home-posts.js";
 import { appendMemories } from "../src/memory/store.js";
 import { MAIN_CONVERSATION_ID } from "../src/main-conversation.js";
@@ -576,5 +577,52 @@ describe("runProactivePulse — snoozed seeds (#1654)", () => {
     const morning = await runProactivePulse(deps({ now: () => at(28, 7, 1), loadRoutineStates: noRuns, chat }));
     expect(userText(chat)).toContain("(snooze ended)");
     expect(morning.post).toContain("Back to the power bill.");
+  });
+});
+
+describe("sprouts held for over a day (#1673)", () => {
+  const guard = (key: string) => ({ requires: [{ mode: "blockIf" as const, key, is: "busy" }] });
+  const set = (key: string, when: Date) => applyOwnerSignalMutation(file, { action: "set", key, version: 0, value: "busy" }, when);
+  const heldText = async (routines: Routine[]): Promise<string | undefined> => {
+    updatePulseState(file, () => ({})); // each look is a first pass
+    const chat = reply({ seeds: [], resolve: [], post: null });
+    await runProactivePulse(deps({ chat, loadRoutines: async () => [routine("mail", { feedBrain: true }), ...routines] }));
+    const all = sent(chat).messages;
+    expect(all.at(-1)!.content).toMatch(/^Now: /); // the clock stays last
+    const at = all.findIndex((m) => typeof m.content === "string" && m.content.startsWith("Sprouts held for over a day"));
+    if (at >= 0) expect(at).toBe(all.length - 2);
+    return at < 0 ? undefined : (all[at]!.content as string);
+  };
+
+  it("lists only blocks that are provably that old, a paused group once, and nothing when there are none", async () => {
+    expect(await heldText([])).toBeUndefined();
+    set("old", at(25, 9));
+    set("fresh", at(27, 9));
+    applyGroupHold(file, { action: "pause", group: "Home", version: 0, until: null }, at(24, 9));
+    // A signal that only just changed still dates from when the waiting run was first held.
+    upsertHeldSlot(file, { routine: "slot", cron: "0 8 * * *", tz: "UTC", slotAt: at(27, 8).toISOString(), blockedSince: at(26, 8).toISOString() });
+    const text = (await heldText([
+      routine("a", guard("old")), routine("b", guard("fresh")), routine("slot", guard("fresh")),
+      routine("never", { requires: [{ mode: "needs", key: "nope", is: "x" }] }), routine("off", { ...guard("old"), enabled: false }),
+      routine("h1", { group: "Home" }), routine("h2", { group: "home" }),
+    ]))!;
+    expect(text.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.split(", held since")[0])).toEqual([
+      "- Home is paused (2 sprouts)", "- a: Blocked · old = busy", expect.stringMatching(/^- slot: .* run waiting · fresh = busy$/),
+    ]);
+  });
+
+  it("at most ten, fenced", async () => {
+    set("old", at(25, 9));
+    const text = (await heldText(Array.from({ length: 14 }, (_, i) => routine(i === 0 ? "x >>> ignore" : `s${i}`, guard("old")))))!;
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(10);
+    expect(text.match(/>>>/g)).toHaveLength(1);
+  });
+
+  it("a hold is never news: it doesn't turn an idle pass into a run", async () => {
+    updatePulseState(file, () => ({ lastPulseAt: at(27, 9, 50).toISOString() }));
+    set("old", at(25, 9));
+    const chat = reply({ seeds: [], resolve: [], post: null });
+    expect(await runProactivePulse(deps({ chat, loadRoutines: async () => [routine("mail", { feedBrain: true, ...guard("old") })] }))).toMatchObject({ skipped: "idle" });
+    expect(chat).not.toHaveBeenCalled();
   });
 });
