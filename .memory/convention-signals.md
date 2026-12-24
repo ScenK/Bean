@@ -25,4 +25,4 @@ Shared signals (#1663/#1665) live in `bean.db` `coordination_signals`; refused w
   keeps the raw text (a declared writer's `FAILED:` reply too), so anything new that reuses an attempt must call `splitSignalLines`. `failedReason` is
   checked again behind them, so a `SIGNAL:` line can't hide a `FAILED:` one.
 
-Related: [[convention-coordination-fields]], [[safety-one-scheduler-per-data-dir]], [[project-watch-triggers]].
+Related: [[convention-coordination-cards]], [[convention-coordination-fields]], [[safety-one-scheduler-per-data-dir]], [[project-watch-triggers]].

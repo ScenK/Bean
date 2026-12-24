@@ -4,6 +4,7 @@ import {
   routinesDir, routineStateFile, skillsDir,
 } from "../config.js";
 import { setBeanGitIdentity } from "../agent-rules.js";
+import { createCoordinationCards } from "../coordination-cards.js";
 import { conversationDispatches } from "../dispatch-store.js";
 import { listDestinations } from "../destinations.js";
 import { appendMemories, deleteMemories, loadMemories, makeRankByMeaning, shareMemory } from "../memory/store.js";
@@ -52,7 +53,7 @@ export type SharedBotDeps = Pick<TeamsBotDeps,
   | "skillProposals" | "saveSkill"
   | "appendMemories" | "deleteMemories" | "shareMemory" | "dream" | "autoMemoryEnabled"
   | "systemControlsEnabled" | "webSearchEnabled" | "seeds" | "plantSeed" | "resolveSeed" | "snoozeSeed" | "schedule" | "muteEvent" | "imageGen"
-  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send" | "channelProjects" | "dbFile"
+  | "catalog" | "mainLog" | "onOwnerExchange" | "chatter" | "away" | "reminders" | "send" | "channelProjects" | "dbFile" | "coordination"
 > & {
   routines: Omit<NonNullable<TeamsBotDeps["routines"]>, "recipients" | "sprouts">;
 };
@@ -104,6 +105,8 @@ export function sharedBotDeps(opts: {
     archiveNote: (slug) => archiveNote(db, slug),
     restoreNote: (slug) => restoreNoteOutcome(db, slug),
     todoProposals: new TodoProposalStore(),
+    // Ten minutes, like every other card here.
+    coordination: createCoordinationCards({ dbFile: db, stateFile: routineStateFile(dir), routines: () => loadRoutines(routinesDir(dir), true), expiryMs: 10 * 60_000 }),
     queueTodo: async (routine, text, createdBy) => {
       const target = resolveTodoRoutine(await loadRoutines(routinesDir(dir)), routine, createdBy !== undefined);
       await addTodo(db, routine, text, undefined, undefined, createdBy);

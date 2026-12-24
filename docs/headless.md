@@ -79,7 +79,7 @@ Day to day:
 bean-core update                 # latest signed release; lists running work and asks before stopping it
 bean-core update --yes           # same, stops running work without asking
 ./bean-core-<newer>/install.sh   # upgrade from a tarball: installs that version, flips current/previous, restarts
-bean-core rollback               # swap current and previous, restart
+bean-core rollback               # swap current and previous, restart (a version without group pauses runs paused groups)
 bean-core --version              # prints `bean-core <ver> contract <n>`; reads nothing
 bean-core audit --since 24h      # who ran what from Discord/Teams (see Run audit log)
 ./bean-core-<ver>/install.sh --uninstall   # or ~/.local/share/bean-core/current/install.sh --uninstall

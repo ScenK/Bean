@@ -10,6 +10,8 @@
   `requires`/`then`/`writes` is removed for the same reason (dirty = JSON compare).
 - **Deep link** `openComponent("routines", { routine, tab?, prefillWrite? })` edits the *draft* only,
   and asks before leaving another sprout's unsaved edits.
+- **Then queue in…** offers only todo-driven targets; `queuePreview` words the timing on the core's clock (not
+  `todoRunHint`, which is Node-side and in the core's process zone). No gate for a core without `queue`: its save refuses.
 - **Refusals:** an on-demand sprout's standing never says "blocked", so the refused Run now's own
   `blocked` drives the header banner. *Run anyway* passes `force` once; nothing is remembered.
 - **Malformed wiring** still lists (Needs fixing) and can be switched off: that save sends the saved

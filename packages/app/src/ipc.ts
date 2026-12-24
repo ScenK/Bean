@@ -1,7 +1,7 @@
 import {
   SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, launchInTerminal, scratchDir, availableModels, pickModel, resolveWireModel,
   type Project, type LaunchRequest, type LaunchSpawnFn, type CliName, type Memory, type NoteDraft,
-  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation,
+  type Persona, type Routine, type CliModels, type RoutineBrief, type RoutineWatch, type ChatRequest, type OwnerSignalMutation, type GroupHoldMutation,
 } from "@bean/core";
 import {
   buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
@@ -406,9 +406,9 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.delegateStart, (e, req: DelegateStartRequest, mountId: unknown) => chats.delegateStart(e.sender.id, mountId, req));
   ipcMain.on(IPC.delegateCancel, (_e, taskId: string) => host.cancelDelegate(taskId));
   ipcMain.on(IPC.delegateRevoke, (e, mountId: unknown) => chats.revokeGrant(e.sender.id, mountId));
-  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread));
-  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown) =>
-    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread));
+  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown, force: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread, force));
+  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown, force: unknown) =>
+    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread, force));
   ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
   ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta));
   ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown) => chats.liveStop(e.sender.id, mountId, sessionId));
@@ -573,6 +573,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.sendToDestination, (e, proposalId: unknown, optionId: unknown, mountId: unknown) =>
     chats.sendToDestination(e.sender.id, mountId, proposalId, optionId));
   ipcMain.handle(IPC.routineDraftSave, (e, id: unknown, mountId: unknown) => chats.routineDraftSave(e.sender.id, mountId, id));
+  ipcMain.handle(IPC.chatBoardConfirm, (e, answer: unknown, mountId: unknown) => chats.coordinationAnswer(e.sender.id, mountId, "signal", answer));
+  ipcMain.handle(IPC.chatGroupPauseConfirm, (e, answer: unknown, mountId: unknown) => chats.coordinationAnswer(e.sender.id, mountId, "group", answer));
   ipcMain.handle(IPC.destinationsRetarget, (_e, alias: unknown, surface: unknown, conversationId: unknown) =>
     destinations.retarget(alias, surface, conversationId));
 
@@ -592,6 +594,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.routinesDropHeld, (_e, name: string, slotAt: string) => routines.dropHeld(name, slotAt));
   ipcMain.handle(IPC.boardList, (_e, query: BoardQuery) => host.board.list(query));
   ipcMain.handle(IPC.boardSet, (_e, change: OwnerSignalMutation) => host.board.set(change));
+  ipcMain.handle(IPC.groupHold, (_e, change: GroupHoldMutation) => host.board.hold(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
   ipcMain.handle(IPC.routineStop, (_e, name: unknown) => routines.stop(name));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));

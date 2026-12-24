@@ -21,4 +21,4 @@ tick, each todo claim (`laneClaim`), notify-only delivery (`handOff`), and runs 
 - `reason` texts name no signal (`BLOCKED_REASON`); `blocked.text` does, so it stays on owner surfaces. The
   bot bridge sends only the `blocked` code.
 
-Related: [[convention-signals]], [[convention-coordination-fields]], [[project-todo-driven-routines]].
+Related: [[convention-group-holds]] (a paused group skips instead of holding), [[convention-signals]], [[convention-coordination-fields]], [[project-todo-driven-routines]].

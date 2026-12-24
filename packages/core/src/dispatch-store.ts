@@ -204,14 +204,14 @@ export async function enqueueDispatchNotice(outbox: string, d: Dispatch & { surf
  * and closed at its end, then `deliver` (the owed-results sweep) posts it. Replaces the old
  * in-memory finish closure, which a restart mid-run dropped. */
 export function withDispatch(
-  trigger: (name: string, action: "run" | "check", opts: RunOpts & { brief: true }) => Promise<TriggerResult>,
+  trigger: (name: string, action: "run" | "check", opts: RunOpts & { brief: true }, force?: boolean) => Promise<TriggerResult>,
   deps: { file: string; surface: DispatchSurface; deliver: () => Promise<void>; now?: () => Date },
 ): SproutTrigger {
-  return async (name, action, origin: SproutOrigin) => {
+  return async (name, action, origin: SproutOrigin, force) => {
     // The run's bounded brief is the result the origin is owed (#918); a chat sink resolving to
     // the origin is skipped for that run, so the result isn't posted there twice (#920).
     const chat = deps.surface === "desktop" ? undefined : { transport: deps.surface, ...(origin.channel ? { channel: origin.channel } : {}) };
-    const t = await trigger(name, action, { brief: true, ...(chat ? { origin: chat } : {}) });
+    const t = await trigger(name, action, { brief: true, ...(chat ? { origin: chat } : {}) }, ...(force ? [true] : []));
     if (t.status !== "started") return t;
     let id: string;
     try {

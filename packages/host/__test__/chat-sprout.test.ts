@@ -127,3 +127,18 @@ describe("a desktop todo card's Run now / Queue (#923)", () => {
     await expect(t.sessions.todoDispatch(CLIENT, B, "nightly", "fix it", "queue", THREAD)).rejects.toThrow();
   });
 });
+
+describe("a held sprout or task from a desktop chat (#1673)", () => {
+  it("passes the hold back with its words, and force only when the tap asked for it", async () => {
+    const t = setup();
+    t.sessions.attach(CLIENT, A);
+    const blocked = { text: "deploy = busy", canForce: true };
+    t.sproutRun.mockResolvedValueOnce({ status: "refused", reason: "it's on hold", blocked } as never);
+    expect(await t.sessions.sproutRun(CLIENT, A, "digest", THREAD)).toEqual({ reason: "it's on hold", blocked });
+    expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: true });
+    await t.sessions.sproutRun(CLIENT, A, "digest", THREAD, true);
+    expect(t.sproutRun).toHaveBeenLastCalledWith("digest", { channel: THREAD, keepBrief: true }, true);
+    await t.sessions.todoDispatch(CLIENT, A, "nightly", "fix it", "run", THREAD, true);
+    expect(t.todoDispatch).toHaveBeenLastCalledWith({ routine: "nightly", text: "fix it" }, "run", { channel: THREAD, keepBrief: true }, true);
+  });
+});

@@ -74,6 +74,12 @@ Mapping decisions worth keeping:
   `deleteMemories([id])`, so Persona loses the row too. It stays out of the run day folds and the
   default selection (`buckets[0]`, else the newest Remembered day) on purpose — merging it into
   the day headers made a memory-only today fold the run days the contrast guard measures.
+- **Signals (#1670)** is one rail row above Remembered (`SignalsView.tsx`; wording and edits in the pure
+  `signals.ts`). The row is hidden until something uses signals (the panel probes `boardList` with `limit: 1`),
+  is never the default selection, and stays selected once picked. The badge comes from `routinesState` alone.
+  An edit is checked against the entry seen when it opened (`Edit.seen`), never the polled one; editing a pinned
+  signal sends `pin` again, because `set` would end the pin. Its status line speaks only for the owner's own
+  actions, never a poll. An unknown key's deep link ("Set it now") opens an edit at version 0.
 - `runs.ts` is pure and unit-tested (`__test__/dashboard-runs.test.ts`); the panel holds the JSX.
 
 **Adding any new component window touches five places** — miss one and it fails at a different

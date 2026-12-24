@@ -5,6 +5,9 @@ import type { SproutRunPlan } from "../sprout-trigger.js";
 export interface PendingSproutRun {
   id: string;
   plan: SproutRunPlan;
+  /** Its card said what holds the sprout and offered to run it once anyway (#1673). Frozen here: a tap
+   * only names the proposal. */
+  force?: true;
   conversationId: string;
   /** Platform id of whoever asked: only they may tap (owner-only today, but a second owner id
    * or a forged tap must not reuse someone else's card). */

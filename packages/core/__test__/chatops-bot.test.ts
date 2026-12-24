@@ -43,6 +43,9 @@ import { SkillProposalStore } from "../src/chatops/skill-proposals.js";
 import { RoutineProposalStore } from "../src/chatops/routine-proposals.js";
 import { SproutRunProposalStore } from "../src/chatops/sprout-run-proposals.js";
 import type { SproutTriggerAnswer } from "../src/chatops/sprout-bridge.js";
+import { createCoordinationCards, type CoordinationCard } from "../src/coordination-cards.js";
+import { applyOwnerSignalMutation, listSignals } from "../src/coordination-store.js";
+import { sproutRunFacts } from "../src/chatops/sprout-bridge.js";
 import { SendProposalStore } from "../src/chatops/send-proposals.js";
 import type { Destination } from "../src/destinations.js";
 import type { TriggerResult } from "../src/routine-scheduler.js";
@@ -7749,5 +7752,125 @@ describe("bot-held session hand-over (#1589)", () => {
     await run("one more", h.gen);
     expect(acks.at(-1)).toEqual({ refused: "no-session" });
     expect(h.sent).toEqual(["also the lint"]);
+  });
+});
+
+describe("holds, signal and group cards (#1673)", () => {
+  const ship: Routine = {
+    name: "ship", enabled: true, cron: "0 7 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {}, group: "Work",
+    requires: [{ mode: "blockIf", key: "deploy", is: "busy" }], then: [{ id: "a", target: "after", action: "start" }],
+  };
+  const drain: Routine = { ...ship, name: "drain", todoDriven: true };
+  function setup(call: { name: string; args: object }, content = "On it.") {
+    const dir = mkdtempSync(join(tmpdir(), "bean-hold-"));
+    const file = dbFile(dir);
+    const triggered: unknown[][] = [];
+    const notices: string[] = [];
+    const offered: string[][] = [];
+    const h = { call: call as { name: string; args: object } | undefined };
+    const routines = async (): Promise<Routine[]> => [ship, drain];
+    const made = makeDeps({
+      chat: async ({ tools }) => {
+        const names = (tools ?? []).map((t) => t.name);
+        offered.push(names);
+        return { content, toolCalls: h.call && names.includes(h.call.name) ? [h.call] : [] };
+      },
+      cards: {
+        ...fakeCards, sproutRunCard: (i: object) => ({ kind: "sprout-run", ...i }), coordinationCard: (i: object) => ({ kind: "board", ...i }),
+      } as CardBuilders,
+      coordination: createCoordinationCards({ dbFile: file, stateFile: join(dir, ".state.json"), routines }),
+      listTodoRoutines: async () => ["drain"],
+      queueTodoDispatch: async () => ({ jobId: "job-1", ahead: 0, routine: drain }),
+      routines: {
+        transport: "discord", load: routines, save: async () => {}, create: async () => {},
+        notifyOwner: async (t) => { notices.push(t); }, recipients: async () => [], proposals: new RoutineProposalStore(),
+        sprouts: { trigger: async (...a) => { triggered.push(a); return { status: "started" }; }, facts: (r) => sproutRunFacts(file, r), proposals: new SproutRunProposalStore() },
+      },
+    });
+    made.deps.roles = makeRoles({ dbPath: file, surface: "discord", ownerId: "u1", ownerName: "Scen", memberIds: ["mia"] });
+    applyOwnerSignalMutation(file, { action: "set", key: "deploy", version: 0, value: "busy" }, new Date());
+    return { h, file, triggered, notices, offered, deps: made.deps, bot: buildTeamsBot(made.deps), value: () => listSignals(file).find((x) => x.key === "deploy")?.value };
+  }
+  const dm = { conversationId: "dm-1", text: "do it", fromId: "u1", fromName: "Scen", direct: true };
+  const channel = { conversationId: "c1", scopeId: "s1", text: "do it", fromId: "u1", fromName: "Scen", direct: false };
+  const tap = (at: typeof dm | typeof channel, beanAction: string, proposalId: string, fromId = "u1") =>
+    ({ conversationId: at.conversationId, ...("scopeId" in at ? { scopeId: at.scopeId } : {}), direct: at.direct, fromId, fromName: fromId, value: { beanAction, proposalId } });
+  const setIdle = { name: "propose_signal", args: { action: "set", key: "deploy", value: "idle", ttlMinutes: null } };
+
+  test("only the owner's DM is offered the cards; another person, chat or a replay changes nothing", async () => {
+    const t = setup(setIdle);
+    await t.bot.onMessage(channel, fx());
+    await t.bot.onMessage({ ...dm, fromId: "mia", fromName: "Mia", conversationId: "dm-2" }, fx());
+    expect(t.offered.flat()).not.toContain("propose_signal");
+    const effects = fx();
+    await t.bot.onMessage(dm, effects);
+    const { card } = effects.cards.at(-1) as { card: CoordinationCard };
+    expect(card).toMatchObject({ kind: "signal", change: "busy → idle, until cleared", lines: ["Lets 2 sprouts run: ship, drain"] });
+    await t.bot.onCardAction(tap(dm, "confirm-signal", card.id, "mia"), effects);
+    await t.bot.onCardAction(tap(channel, "confirm-signal", card.id), effects);
+    expect(t.value()).toBe("busy");
+    await t.bot.onCardAction(tap(dm, "confirm-signal", card.id), effects);
+    expect(t.value()).toBe("idle");
+    expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "board", result: "Set" });
+    applyOwnerSignalMutation(t.file, { action: "set", key: "deploy", version: listSignals(t.file)[0]!.version, value: "busy" }, new Date());
+    await t.bot.onCardAction(tap(dm, "confirm-signal", card.id), effects);
+    expect(t.value()).toBe("busy");
+    const records = t.deps.conversations.history("dm-1").map((x) => x.content).filter((c) => c.startsWith("[card: "));
+    expect(records).toEqual(["[card: signal — pending]", "[card: signal — set]"]);
+  });
+
+  test("drift posts the new version instead; Cancel uses a card up", async () => {
+    const t = setup(setIdle);
+    const effects = fx();
+    await t.bot.onMessage(dm, effects);
+    const { card } = effects.cards.at(-1) as { card: CoordinationCard };
+    applyOwnerSignalMutation(t.file, { action: "set", key: "deploy", version: listSignals(t.file)[0]!.version, value: "frozen" }, new Date());
+    await t.bot.onCardAction(tap(dm, "confirm-signal", card.id), effects);
+    expect(t.value()).toBe("frozen");
+    expect(effects.updates.at(-1)?.card).toMatchObject({ result: "This changed — here's the new version" });
+    const next = (effects.cards.at(-1) as { card: CoordinationCard }).card;
+    expect(next.change).toBe("frozen → idle, until cleared");
+    await t.bot.onCardAction(tap(dm, "cancel-signal", next.id), effects);
+    await t.bot.onCardAction(tap(dm, "confirm-signal", next.id), effects);
+    expect(t.value()).toBe("frozen");
+  });
+
+  test("a held sprout's card says so and its tap is forced; a shared chat sees no signal, the owner's DM does", async () => {
+    const t = setup({ name: "propose_sprout_run", args: { routine: "ship" } });
+    const inDm = fx();
+    await t.bot.onMessage(dm, inDm);
+    const own = inDm.cards.at(-1) as { proposalId: string; plan: object };
+    expect(own.plan).toMatchObject({ held: { text: "deploy = busy", canForce: true }, thenTargets: ["after"] });
+    await t.bot.onCardAction(tap(dm, "run-sprout", own.proposalId), inDm);
+    expect(t.triggered.at(-1)).toEqual(["ship", "run", { actor: "u1" }, undefined, true]);
+    expect(t.notices).toEqual([]);
+    const shared = fx();
+    await t.bot.onMessage(channel, shared);
+    expect(JSON.stringify(shared.cards)).not.toMatch(/deploy|after/);
+    expect(JSON.stringify(shared.cards)).toContain("Blocked — I'll give details in our DM");
+    await vi.waitFor(() => expect(t.notices).toEqual(["ship is held: deploy = busy"]));
+  });
+
+  test("a held todo's card: the owner sees the key and one forced task; a member only that it's on hold", async () => {
+    const t = setup({ name: "propose_todo", args: { routine: "drain", text: "fix it" } });
+    const own = fx();
+    await t.bot.onMessage(dm, own);
+    const card = own.cards.at(-1) as { proposalId: string };
+    expect(card).toMatchObject({ held: { line: "Queued — waiting on `deploy`", force: true }, runNow: true });
+    await t.bot.onCardAction(tap(dm, "run-todo", card.proposalId), own);
+    expect(t.triggered.at(-1)).toEqual(["drain", "todo", {}, "job-1", true]);
+    const theirs = fx();
+    await t.bot.onMessage({ ...channel, fromId: "mia", fromName: "Mia" }, theirs);
+    expect(theirs.cards.at(-1)).toMatchObject({ held: { line: "It's on hold — runs once the owner's hold clears" } });
+    expect(theirs.cards.at(-1)).not.toHaveProperty("runNow");
+    expect(JSON.stringify(theirs.cards)).not.toContain("deploy");
+  });
+
+  test("asked in a shared chat, the promised details really reach the owner's DM", async () => {
+    const t = setup({ name: "none", args: {} }, "Blocked — I'll give details in our DM");
+    await t.bot.onMessage(channel, fx());
+    await vi.waitFor(() => expect(t.notices).toEqual(["ship is held: deploy = busy\ndrain is held: deploy = busy"]));
+    await t.bot.onMessage({ ...channel, fromId: "mia", fromName: "Mia" }, fx());
+    expect(t.notices).toHaveLength(1);
   });
 });

@@ -72,7 +72,7 @@
 - **The signals board is its own bounded read (#1668):** `boardList` pages one section (≤100 rows, ≤256 KiB, cursor ≤512 bytes);
   `routinesState` carries only a ≤1 KiB `standing` per sprout, since it's polled every 5 s with full history. `boardSet` answers
   `{ conflict, current }` instead of throwing. `force` on `routinesRunNow`/`CheckNow`/`RetryLast` is a trailing optional argument an older core
-  refuses: send it only when true and `support("boardList") === "yes"`. A `routinesState` key starting with "/" is a file that
+  refuses: send it only when true and `support("boardList") === "yes"` (`chatSproutRun`/`chatTodoDispatch`: `support("chatBoardConfirm")`, #1673). A `routinesState` key starting with "/" is a file that
   doesn't load (`unreadable`), not a sprout.
 - **Core-wide state** (not per chat — #1330: a bot started/stopped; #1331: a synced chat's sidebar row) goes out as `{type:"event", kind}`
   to the attached shell only: no seq, no replay; the shell re-reads the state on every attach.

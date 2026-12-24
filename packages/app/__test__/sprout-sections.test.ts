@@ -1,14 +1,14 @@
 import { expect, test } from "vitest";
 import type { Project, Routine } from "@bean/core";
 import {
-  ARCHIVED, NEEDS_FIXING, SCRATCH, UNCHECKED, derivedSectionLabel, folderName, sproutSections, toggleListedUnder, uncheckedSections, withUnreadable,
+  ARCHIVED, NEEDS_FIXING, NO_GROUP, SCRATCH, UNCHECKED, derivedSectionLabel, folderName, groupSections, sproutSections, toggleListedUnder, uncheckedSections, withUnreadable,
 } from "../src/renderer/components/routines/sprout-sections.js";
 import type { SignalWriteDecl } from "@bean/core";
 import type { RoutineStateView } from "@bean/host";
 import { cadenceText } from "../src/renderer/components/routines/cadence.js";
 import { scheduleZone } from "../src/renderer/components/routines/core-zone.js";
 import {
-  bindWrite, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine,
+  bindWrite, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine,
 } from "../src/renderer/components/routines/coordination-text.js";
 
 const p = (name: string, path = `/w/${name}`): Project => ({ name, path });
@@ -163,10 +163,36 @@ test("a handoff's preview says what would happen now, and what a click can fix",
   expect(handoffPreview("nope", list, {}).text).toContain("doesn't exist");
 });
 
+test("a queued task's preview says when it runs, on the core's clock, or why it won't (#1672)", () => {
+  const now = new Date("2026-12-20T12:00:00Z"); // 21:00 in Tokyo
+  const b = r("b", [], { todoDriven: true });
+  const text = (t: Routine, s?: RoutineStateView): string => queuePreview("b", [t], s ? { b: s } : {}, now, tokyo).text;
+  expect(text(b)).toMatch(/^Queues in b — next runs tomorrow 08:00/);
+  expect(text({ ...b, cron: undefined, triggered: true })).toBe("Queues in b — runs when queued.");
+  expect(text(b, st({ standing: held() }))).toMatch(/next runs tomorrow 08:00.*, once it's off hold \(quota = low\)\.$/);
+  expect(text(b, st({ standing: held({ heldSlotAt: "2026-12-19T23:00:00.000Z" }) }))).toBe("Queues in b — runs once it's off hold (quota = low).");
+  const paused = st({ standing: { kind: "group", text: "Group paused", runningCount: 0 } });
+  expect(text(b, paused)).toMatch(/next runs tomorrow 08:00.*, once its group is resumed\.$/); // its slots are skipped meanwhile
+  expect(text({ ...b, cron: undefined, triggered: true }, paused)).toBe("Queues in b — runs once its group is resumed.");
+  expect(text(r("b"))).toBe("It doesn't take tasks — nothing is queued.");
+  expect(queuePreview("b", [{ ...b, enabled: false }], {}, now, tokyo)).toMatchObject({ bad: true, fix: "on" });
+  expect(newEdge(b, "x", "queue")).toEqual({ id: "then-1", target: "x", action: "queue", task: "" });
+});
+
 test("deleting names who hands off to it and who waits on its signals", () => {
   const src = r("probe", [], { writes: [{ key: "quota", values: ["low"], ttlMinutes: null, on: "poll" }], watch: { kind: "command", command: "true" }, cron: undefined });
   const a = r("a", [], { then: [{ id: "t", target: "probe", action: "start" }] });
   const b = r("b", [], { requires: [{ mode: "blockIf", key: "quota", is: "low" }] });
   expect(dependentsText("probe", [src, a, b])).toBe("\n\nStarted by: a. Those handoffs will do nothing.\n\nWaiting on signals it sets: b (quota).");
   expect(dependentsText("b", [src, a, b])).toBe("");
+});
+
+test("by group: Needs fixing first, groups A–Z whatever their case, then No group, Archived last (#1671)", () => {
+  const r = (name: string, group?: unknown): Routine => ({ name, enabled: true, cron: "0 8 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }], ...(group !== undefined ? { group: group as string } : {}) });
+  const all = [r("a", "ops"), r("b", "Data"), r("c", "OPS"), r("d"), r("bad", "ops"), r("odd", 5), r("gone", "ops")];
+  const by = groupSections(sproutSections(all, [], new Set(), new Set(["gone"]), new Set(), new Set(["bad", "odd"])), all);
+  expect(by.map((s) => [s.key, s.label, s.rows.map((x) => x.routine.name)])).toEqual([
+    [NEEDS_FIXING, "Needs fixing", ["bad", "odd"]], ["group:data", "Data", ["b"]], ["group:ops", "ops", ["a", "c", "bad"]],
+    [NO_GROUP, "No group", ["d"]], [ARCHIVED, "Archived", ["gone"]],
+  ]);
 });

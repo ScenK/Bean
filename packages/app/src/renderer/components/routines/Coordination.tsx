@@ -5,7 +5,7 @@ import { evaluateGuards, guardsText } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
 import type { Support } from "../../shared/capabilities.js";
 import {
-  addRow, bindWrite, declaredKeys, DEFAULT_TTL, guardsSentence, handoffPreview, newEdge, otherWriters, rowProblem, rowsOf,
+  addRow, bindWrite, declaredKeys, DEFAULT_TTL, guardsSentence, handoffPreview, newEdge, otherWriters, queuePreview, rowProblem, rowsOf,
   setRow, shortTtlNote, signalSourceText, stepLabel, valuesOf, withDraft,
 } from "./coordination-text.js";
 import type { ScheduleZone } from "./core-zone.js";
@@ -106,16 +106,16 @@ const onText = (e: Partial<HandoffEdge>, draft: Routine): string => {
 };
 
 /** Handoffs in words, for Report's read view and an older core. */
-export function HandoffsRead({ draft, routines, states, board }: { draft: Routine; routines: Routine[]; states: Record<string, RoutineStateView>; board: Support }) {
+export function HandoffsRead({ draft, routines, states, zone, board }: { draft: Routine; routines: Routine[]; states: Record<string, RoutineStateView>; zone: ScheduleZone; board: Support }) {
   const { then } = coordinationOf(draft);
   if (then.length === 0) return null;
   return (
     <>
       {then.map((e) => {
-        const p = board === "yes" ? handoffPreview(e.target, routines, states) : undefined;
+        const p = board !== "yes" ? undefined : e.action === "queue" ? queuePreview(e.target, routines, states, new Date(), zone) : handoffPreview(e.target, routines, states);
         return (
           <div key={e.id} class="bean-routines-handoff-line">
-            When {onText(e, draft)}, starts <b>{e.target}</b>{e.includeQuiet ? " — quiet runs too" : ""}
+            When {onText(e, draft)}, {e.action === "queue" ? <>queues “{e.task}” in</> : "starts"} <b>{e.target}</b>{e.includeQuiet ? " — quiet runs too" : ""}
             {p?.bad ? <span class="bean-routines-coord-note--bad"> · {p.text}</span> : null}
           </div>
         );
@@ -125,13 +125,14 @@ export function HandoffsRead({ draft, routines, states, board }: { draft: Routin
   );
 }
 
-/** "Then start another sprout…" in Report's edit panel. */
+/** "Then start another sprout…" and "Then queue in…" in Report's edit panel. */
 export function HandoffsEditor(props: EditorProps & {
-  states: Record<string, RoutineStateView>; notifyOnly: boolean; canSave: boolean; fixTarget: (name: string, fix: "on" | "switch") => void;
+  states: Record<string, RoutineStateView>; zone: ScheduleZone; notifyOnly: boolean; canSave: boolean; fixTarget: (name: string, fix: "on" | "switch") => void;
 }) {
-  const { draft, setDraft, selected, routines, board, states, notifyOnly, canSave, fixTarget } = props;
-  if (board !== "yes") return <HandoffsRead draft={draft} routines={routines} states={states} board={board} />;
-  const targets = routines.filter((r) => r.name !== (selected ?? draft.name) && !states[r.name]?.ended?.archived).map((r) => r.name);
+  const { draft, setDraft, selected, routines, board, states, zone, notifyOnly, canSave, fixTarget } = props;
+  if (board !== "yes") return <HandoffsRead draft={draft} routines={routines} states={states} zone={zone} board={board} />;
+  const targets = routines.filter((r) => r.name !== (selected ?? draft.name) && !states[r.name]?.ended?.archived);
+  const takers = targets.filter((r) => r.todoDriven);
   const routes = draft.steps.flatMap((s, i) => (s.id ? (s.route?.paths ?? []).map((p) => ({ route: p.when, stepId: s.id!, label: `${stepLabel(draft.steps, i)} chooses ${p.when}` })) : []));
   const loops = coordinationCatalogProblems(withDraft(routines, draft, selected)).filter((p) => p.routine === draft.name && p.text.startsWith("hands off in a loop"));
   return (
@@ -141,7 +142,9 @@ export function HandoffsEditor(props: EditorProps & {
         if (!e) return <Broken key={i} onRemove={() => setDraft(setRow(draft, "then", i, undefined))} />;
         const target = text(e.target);
         const on = typeof e.on === "object" && e.on !== null ? routes.findIndex((r) => r.route === (e.on as { route: string }).route && r.stepId === (e.on as { stepId: string }).stepId) : -2;
-        const preview = target ? handoffPreview(target, routines, states) : undefined;
+        const queue = e.action === "queue";
+        const { task, dedupeKey } = e as { task?: unknown; dedupeKey?: unknown };
+        const preview = !target ? undefined : queue ? queuePreview(target, routines, states, new Date(), zone) : handoffPreview(target, routines, states);
         return (
           <div key={text(e.id) || i} class="bean-routines-coord-item">
             <div class="bean-routines-coord-row bean-routines-sentence">
@@ -156,11 +159,18 @@ export function HandoffsEditor(props: EditorProps & {
                 {on === -1 ? <option value="-1">a choice that&apos;s gone</option> : null}
                 {routes.map((r, n) => <option key={n} value={String(n)}>{r.label}</option>)}
               </select>
-              start
+              {queue ? (
+                <>
+                  queue
+                  <input class="bean-input bean-routines-coord-task" type="text" placeholder="Task" aria-label={`Handoff ${i + 1} task`} value={text(task)}
+                    onInput={(ev) => setDraft(setRow(draft, "then", i, { ...e, task: val(ev) }))} />
+                  in
+                </>
+              ) : "start"}
               <select class="bean-routines-chip-select" aria-label={`Handoff ${i + 1} sprout`} value={target}
                 onChange={(ev) => setDraft(setRow(draft, "then", i, { ...e, target: val(ev) }))}>
                 <option value="" disabled>choose a sprout…</option>
-                {[...new Set([...targets, ...(target ? [target] : [])])].map((n) => <option key={n} value={n}>{n}</option>)}
+                {[...new Set([...(queue ? takers : targets).map((r) => r.name), ...(target ? [target] : [])])].map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
               <label class="bean-routines-sink-row">
                 <input type="checkbox" checked={e.includeQuiet === true}
@@ -172,7 +182,18 @@ export function HandoffsEditor(props: EditorProps & {
               </label>
               <Remove label={`Remove handoff ${i + 1}`} onClick={() => setDraft(setRow(draft, "then", i, undefined))} />
             </div>
-            <RowProblem draft={draft} field="then" i={i} started={target !== ""} />
+            {queue ? (
+              <label class="bean-routines-coord-row">
+                Dedupe key
+                <input class="bean-input bean-input--boxed" type="text" spellcheck={false} placeholder="optional" aria-label={`Handoff ${i + 1} dedupe key`}
+                  title="While a task with the same key waits, another isn't added. Empty = this handoff's own." value={text(dedupeKey)}
+                  onInput={(ev) => {
+                    const { dedupeKey: _k, ...rest } = e as { dedupeKey?: unknown };
+                    setDraft(setRow(draft, "then", i, val(ev) ? { ...rest, dedupeKey: val(ev) } : rest));
+                  }} />
+              </label>
+            ) : null}
+            <RowProblem draft={draft} field="then" i={i} started={target !== "" && (!queue || text(task) !== "")} />
             {preview ? (
               <div class={`bean-routines-coord-note${preview.bad ? " bean-routines-coord-note--bad" : ""}`} role="note">
                 {preview.text}
@@ -187,7 +208,12 @@ export function HandoffsEditor(props: EditorProps & {
         );
       })}
       {loops.map((p) => <div key={p.text} class="bean-routines-coord-note" role="note">This {p.text}. A chain stops after a few handoffs.</div>)}
-      {notifyOnly ? null : <button type="button" class="bean-routines-sink-add" onClick={() => setDraft(addRow(draft, "then", newEdge(draft, "")))}>+ Then start another sprout…</button>}
+      {notifyOnly ? null : (
+        <div class="bean-routines-coord-row">
+          <button type="button" class="bean-routines-sink-add" onClick={() => setDraft(addRow(draft, "then", newEdge(draft, "")))}>+ Then start another sprout…</button>
+          {takers.length > 0 ? <button type="button" class="bean-routines-sink-add" onClick={() => setDraft(addRow(draft, "then", newEdge(draft, "", "queue")))}>+ Then queue in…</button> : null}
+        </div>
+      )}
     </div>
   );
 }
@@ -303,15 +329,16 @@ export function HoldBanner(props: {
   const { state, guards, refusal, zone, asOf, canAct, runAnyway, drop } = props;
   const standing = state?.standing;
   const held = standing?.blocked ?? [];
+  const group = standing?.kind === "group" ? standing.text : undefined;
   // Who set each one isn't in the 5 s state poll: read when what blocks changes.
   const wanted = JSON.stringify([held, guards]);
   const [read, setRead] = useState<{ wanted: string; signals: ReadonlyMap<string, SignalEntry> }>();
   const signals = read?.wanted === wanted ? read.signals : undefined;
   const now = new Date();
   // A refused run whose standing says nothing: its saved guards against the signals.
-  const blocked = held.length > 0 || !refusal || !signals ? held : evaluateGuards(guards, [...signals.values()], now).blocked;
+  const blocked = held.length > 0 || group || !refusal || !signals ? held : evaluateGuards(guards, [...signals.values()], now).blocked;
   useEffect(() => {
-    if (!canAct || (held.length === 0 && !refusal)) return;
+    if (!canAct || group || (held.length === 0 && !refusal)) return;
     let live = true;
     const load = async (): Promise<void> => {
       const found = new Map<string, SignalEntry>();
@@ -326,12 +353,12 @@ export function HoldBanner(props: {
     void load().catch(() => {}); // the cause still shows; who set it is extra
     return () => { live = false; };
   }, [wanted, refusal, canAct]);
-  if (held.length === 0 && !refusal) return null;
+  if (held.length === 0 && !group && !refusal) return null;
   return (
     <div class="bean-routines-banner bean-routines-hold" role="status">
       <div class="bean-routines-hold-causes">
         <b>{standing?.heldSlotAt ? "Its scheduled run is waiting" : "On hold"}</b>
-        {blocked.length === 0 ? <span> · {refusal!.text}</span> : blocked.map((b) => (
+        {blocked.length === 0 ? <span> · {group ?? refusal!.text}</span> : blocked.map((b) => (
           <div key={`${b.guard.mode}:${b.guard.key}:${b.guard.is}`}>
             {guardsText([b])}{signals ? <span class="bean-routines-hold-source"> · {signalSourceText(signals.get(b.guard.key), now, zone)}</span> : null}
           </div>
@@ -342,7 +369,9 @@ export function HoldBanner(props: {
         <div class="bean-routines-coord-row">
           {refusal?.canForce === false ? null : <button type="button" class="bean-routines-todo-link" disabled={runAnyway.disabled} onClick={runAnyway.run}>{runAnyway.label}</button>}
           {standing?.heldSlotAt ? <button type="button" class="bean-routines-todo-link" onClick={() => drop(standing.heldSlotAt!)}>Drop this run</button> : null}
-          <button type="button" class="bean-routines-todo-link" onClick={() => openSignal((blocked[0]?.guard ?? guards[0])?.key)}>Open signal</button>
+          {group || (blocked.length === 0 && guards.length === 0) ? null : (
+            <button type="button" class="bean-routines-todo-link" onClick={() => openSignal((blocked[0]?.guard ?? guards[0])?.key)}>Open signal</button>
+          )}
         </div>
       ) : null}
     </div>
