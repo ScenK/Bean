@@ -114,7 +114,9 @@ function textChange(label: string, a: string | undefined, b: string | undefined,
   const units = (s: string): string => (kind === "prose" ? s.replace(/(?<=[.!?])[^\S\n]+(?=\S)|(?<=[。！？])(?=[^\n])/g, "\n") : s);
   // shortcut: a spacing change between sentences goes unlisted when the wording changed too; diff separators if that ever matters.
   const d = a === undefined || b === undefined ? { removed: [], added: [] } : noteLineDiff(units(a), units(b));
-  const { removed, added } = d.removed.length + d.added.length > 0 ? d : { removed: whole(a), added: whole(b) };
+  // Moved text is on both sides, and the lines alone don't say where it went: show both texts whole.
+  const moved = d.removed.some((l) => d.added.some((m) => squash(m) === squash(l)));
+  const { removed, added } = d.removed.length + d.added.length > 0 && !moved ? d : { removed: whole(a), added: whole(b) };
   const spacing = a !== undefined && b !== undefined && a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
   return {
     label: spacing ? `${label} (only spacing)` : label,

@@ -96,6 +96,15 @@ describe("sproutChanges", () => {
       .toEqual([{ label: "Step 1 instruction", removed: [last] }]);
   });
 
+  test.each([
+    ["sentences swapped", "Run tests. Deploy.", "Deploy. Run tests."],
+    ["a sentence moved while another changed", "Run tests. Deploy. Tell me.", "Deploy. Run tests. Tell Sam."],
+    ["lines swapped", "Run tests\nDeploy", "Deploy\nRun tests"],
+  ])("moved text shows both whole texts: %s", (_name, before, after) => {
+    expect(steps([{ ...step, instruction: before }], [{ ...step, instruction: after }]))
+      .toEqual([{ label: "Step 1 instruction", removed: before.split("\n"), added: after.split("\n") }]);
+  });
+
   test("a spacing-only instruction change shows both whole texts", () => {
     expect(steps([{ ...step, instruction: "One. Two." }], [{ ...step, instruction: "One.\n\nTwo." }]))
       .toEqual([{ label: "Step 1 instruction (only spacing)", removed: ["One. Two."], added: ["One.", "", "Two."] }]);
