@@ -7,6 +7,7 @@ import { coordinationOf, describeCoordinationErrors } from "../coordination-type
 import { isArchived, isCoordinated, memberTodoEligible, routesToDone, stopsLabel, watchEveryMinutes, type Routine, type RoutineStep } from "../routine-store.js";
 import { clock, weekdaysLabel } from "../schedule-words.js";
 import { pauseLabel } from "../sprout-switch.js";
+import type { SproutChange } from "../sprout-changes.js";
 import { homeDestination } from "../sprout-trigger.js";
 import type { Project } from "../types.js";
 import { isFolderProblem, sproutProblems, sproutProjects, type SproutProblem } from "../usage-sections.js";
@@ -228,6 +229,9 @@ export interface RoutineDraftCard {
   /** "Dec 20, 2026, or sooner if found", or RUNS_UNTIL_OFF; absent only on a problem card. */
   stops?: string;
   replaces?: DraftReplaces;
+  /** What Save changes in the sprout it replaces ([] = nothing); absent on a new sprout, a problem
+   * card, and from an older core. */
+  changes?: SproutChange[];
   /** Validation failure: shown instead of Save. */
   problem?: string;
 }

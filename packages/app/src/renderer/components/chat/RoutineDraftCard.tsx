@@ -1,4 +1,4 @@
-import type { RoutineDraftCard as RoutineDraft } from "@bean/core";
+import type { RoutineDraftCard as RoutineDraft, SproutChange } from "@bean/core";
 import { blockedLine, cardHead, cardStatus, mayHaveGoneThrough } from "./CardBubble.js";
 
 export type RoutineDraftState = "pending" | "sending" | "saved" | "unknown" | "dismissed" | "expired";
@@ -9,6 +9,26 @@ export function draftReplaceLine(card: Pick<RoutineDraft, "name" | "replaces">):
   if (card.replaces === "paused") return `Replaces «${card.name}» and turns it back on`;
   if (card.replaces === "live") return `Replaces «${card.name}»`;
   return undefined;
+}
+
+/** Changed text past this many characters or lines starts collapsed. */
+const LONG_CHARS = 400;
+const LONG_LINES = 6;
+
+function Change({ change: c }: { change: SproutChange }) {
+  if (!c.removed && !c.added) {
+    return <div class="bean-routine-change"><b>{`${c.label}:`}</b>{` ${c.from ?? "not set"} → ${c.to ?? "removed"}`}</div>;
+  }
+  const lines = [...(c.removed ?? []).map((l) => ["-", l] as const), ...(c.added ?? []).map((l) => ["+", l] as const)];
+  const diff = (
+    <pre class="bean-proposal-diff" aria-label={`${c.label}: changed text`}>
+      {lines.map(([op, l], i) => <div key={i} class={op === "+" ? "bean-diff-add" : "bean-diff-del"}>{op} {l}</div>)}
+    </pre>
+  );
+  const long = lines.length > LONG_LINES || lines.reduce((n, [, l]) => n + l.length, 0) > LONG_CHARS;
+  return long
+    ? <details class="bean-routine-change"><summary><b>{`${c.label}:`}</b>{` ${c.removed?.length ?? 0} removed, ${c.added?.length ?? 0} added`}</summary>{diff}</details>
+    : <div class="bean-routine-change"><b>{`${c.label}:`}</b>{diff}</div>;
 }
 
 /** propose_routine confirm card (#982): what Bean watches for, how, where it tells you and when it
@@ -45,6 +65,13 @@ export function RoutineDraftCard({
       )}
       {state === "unknown" ? mayHaveGoneThrough("Sprouts") : null}
       {replace && <div class="bean-offer-ask" role="note">{replace}</div>}
+      {card.changes && !card.problem ? (
+        <section class="bean-routine-changes" aria-label="What changes">
+          <div class="bean-routine-changes-title">What changes</div>
+          {card.changes.map((c, i) => <Change key={i} change={c} />)}
+          <div>{card.changes.length > 0 ? "Nothing else changes." : "Nothing changes."}</div>
+        </section>
+      ) : null}
       {card.problem
         ? <div class="bean-offer-ask" role="alert">{`Can't save: ${card.problem}`}</div>
         : (

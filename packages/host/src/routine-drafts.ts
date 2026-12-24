@@ -1,5 +1,5 @@
 import {
-  caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, routineDraftCard,
+  caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, ownerApproved, routineDraftCard, sproutChanges,
   type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
@@ -79,7 +79,10 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
         ...(shown.routine.feedBrain && deps.proactivity?.() === "off" ? { checkInsOff: true } : {}),
         ...(shown.routine.sinks?.notify && !deps.notify ? { noNotify: true } : {}),
       };
-      return routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()), context);
+      const card = routineDraftCard(id, shown, replaces, homeDestination(deps.personaName?.() ?? "Bean", await deps.homeDms?.()), context);
+      const prior = problem ? undefined : routines.find((r) => r.name === name);
+      // Against what a successful Save leaves in place: on, approved, a watch with the draft's own end.
+      return prior ? { ...card, changes: sproutChanges(prior, ownerApproved({ ...shown.routine, enabled: true })) } : card;
     },
     /** Saves it on (a watch seeded from now). Everything the card showed is checked again first:
      * the draft, its end date, and the sprout it replaces (its state and its whole definition).

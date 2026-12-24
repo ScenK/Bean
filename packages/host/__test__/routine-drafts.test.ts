@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { definitionSnapshot, inheritRoutineFields, type ProposedRoutine, type Routine } from "@bean/core";
+import { definitionSnapshot, inheritRoutineFields, sproutChanges, withDefaultUntil, type ProposedRoutine, type Routine } from "@bean/core";
 import { createAttachments } from "../src/attachments.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "../src/routine-drafts.js";
 
@@ -164,6 +164,31 @@ describe("desktop sprout drafts (#982)", () => {
     await bad.propose({ ...cron, sinks: { chatops: [{ transport: "discord", user: "x" }] } });
     expect(await bad.confirm("d1")).toEqual({ ok: false, error: expect.stringMatching(/only to named chat destinations/) });
     expect(bad.save).not.toHaveBeenCalled();
+  });
+
+  test("the card's changes are exactly what Save writes, for a cron and a watch (#1695)", async () => {
+    const { until: _until, feedBrain: _feed, ...drafted } = cron; // the model wrote neither
+    const cronDraft = withDefaultUntil({ ...drafted, enabled: false, cron: "0 8 * * *" }, now) as Routine;
+    const cases: [Routine, Routine, string[]][] = [
+      [{ ...cron, enabled: false, group: "Ops", needsOwnerApproval: true }, cronDraft, ["When", "Status", "Waiting for your approval"]],
+      [{ ...feed, enabled: false, until: "2026-10-01" }, { ...feed, enabled: false }, ["Stops", "Status"]],
+      [{ ...feed, until: undefined }, { ...feed, steps: [{ ...check, instruction: "Out yet?" }] }, ["Stops", "Step 1 instruction"]],
+      [cron, cron, []],
+    ];
+    for (const [saved, draft, labels] of cases) {
+      const s = setup([saved]);
+      const { changes } = await s.propose(draft);
+      expect(changes!.map((c) => c.label)).toEqual(expect.arrayContaining(labels));
+      if (labels.length === 0) expect(changes).toEqual([]);
+      expect(await s.confirm("d1")).toMatchObject({ ok: true });
+      const { needsOwnerApproval: _approval, ...written } = s.store[0]!; // the real save drops it (ownerApproved)
+      expect(changes).toEqual(sproutChanges(saved, written));
+    }
+  });
+
+  test("a new sprout and a card that can't be saved list no changes (#1695)", async () => {
+    expect(await setup().propose(cron)).not.toHaveProperty("changes");
+    expect(await setup([cron]).propose({ ...cron, cron: "0 8 * * *" }, "bad")).not.toHaveProperty("changes");
   });
 
   test("a draft that failed validation never saves", async () => {

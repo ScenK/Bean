@@ -1430,6 +1430,12 @@ button.bean-pulse-caption:hover, button.bean-pulse-caption:focus-visible { color
 .bean-routine-draft-row { display: flex; flex-direction: column; gap: 2px; }
 .bean-routine-draft-row dt { color: var(--bean-text-dim); font-size: 11px; }
 .bean-routine-draft-row dd { margin: 0; color: var(--bean-text); font-size: 12px; overflow-wrap: anywhere; }
+.bean-routine-changes { display: flex; flex-direction: column; gap: 6px; color: var(--bean-text); font-size: 12px; }
+.bean-routine-changes-title { color: var(--bean-text-dim); font-size: 11px; }
+/* pre-wrap: a spacing-only difference must stay visible. */
+.bean-routine-change { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bean-routine-change > summary { cursor: pointer; }
+.bean-routine-change > .bean-proposal-diff { margin-top: 4px; }
 .bean-btn {
   font: 600 12px sans-serif;
   line-height: 14px; /* fixed, so an emoji glyph (💬) can't grow the button past its text-only siblings */

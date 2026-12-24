@@ -685,7 +685,7 @@ export function ownerApproved(r: Routine): Routine {
 
 /** `projects: []` is stored as absent and `group` trimmed + NFC. Nothing else is rewritten: a legacy owner-DM or Home sink
  * stays as written (sinkPolicyProblems flags it; delivery skips it) until the owner repairs it. */
-function normalizeRoutine(r: Routine): Routine {
+export function normalizeRoutine(r: Routine): Routine {
   const { projects, ...rest } = r;
   const out = projects?.length === 0 ? rest : r;
   return typeof r.group === "string" ? { ...out, group: r.group.trim().normalize("NFC") } : out;
