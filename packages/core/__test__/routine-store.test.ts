@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   appendRunRecord, createRoutine, deleteRoutine, describeRoutineError, isValidRoutine, loadRoutines,
-  loadRoutineStates, resolveTodoRoutine, todoRunHint, saveRoutine, saveRoutineStates, sinkPolicyProblems, sinkSaveProblem,
+  loadRoutineStates, resolveTodoRoutine, todoRunHint, saveRoutine, saveRoutineStates, sinkPolicyProblems, sinkSaveProblem, unreadableNameProblem,
   type Routine, type RoutineChatopsSink, type RunRecord, type SinkPolicyContext,
 } from "../src/routine-store.js";
 import type { Destination } from "../src/destinations.js";
@@ -36,6 +36,24 @@ describe("save/load/delete routines", () => {
     expect(await loadRoutines(dir)).toEqual([routine()]);
     expect(await readdir(dir)).toEqual(["morning-triage.json"]);
     await expect(createRoutine(dir, routine({ name: "../evil" }))).rejects.toThrow();
+  });
+  it("saveRoutine never replaces a file that doesn't load, only a readable one (#1702)", async () => {
+    const dir = await tmp();
+    const file = join(dir, "morning-triage.json");
+    for (const bytes of ["{nope", JSON.stringify({ name: "morning-triage" })]) {
+      await writeFile(file, bytes, "utf8");
+      await expect(saveRoutine(dir, routine())).rejects.toThrow(/can't read "morning-triage\.json"/);
+      expect(await readFile(file, "utf8")).toBe(bytes);
+    }
+    expect(await readdir(dir)).toEqual(["morning-triage.json"]);
+    await writeFile(file, JSON.stringify(routine()), "utf8");
+    await saveRoutine(dir, routine({ enabled: false }));
+    expect(await loadRoutines(dir)).toEqual([routine({ enabled: false })]);
+  });
+  it("unreadableNameProblem ignores case and matches the whole name", () => {
+    const files = [{ file: "Album.json" }];
+    expect(unreadableNameProblem("album", files)).toMatch(/"Album\.json"/);
+    expect(unreadableNameProblem("album-2", files)).toBeUndefined();
   });
   it("skips invalid files and non-json entries, missing dir → []", async () => {
     expect(await loadRoutines("/nonexistent/nowhere")).toEqual([]);

@@ -18,7 +18,7 @@ import { searchMemoriesTool } from "../memory/search.js";
 import { HOME_THREAD_ID } from "../desktop-chats.js";
 import type { Dispatch } from "../dispatch-store.js";
 import {
-  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, type Routine, type RoutineState,
+  caseClash, chatRoutineProblem, definitionSnapshot, isCoordinated, OWNER_COORDINATION, draftNames, hasEnded, isArchived, ownerApproved, todoRunHint, unreadableNameProblem, type Routine, type RoutineState,
 } from "../routine-store.js";
 import { destinationLabel, matchDestination, type Destination, type DestinationKey } from "../destinations.js";
 import type { OutboxMessage } from "../outbox.js";
@@ -385,6 +385,8 @@ export interface TeamsBotDeps {
   routines?: {
     transport: "discord" | "teams";
     load: () => Promise<Routine[]>;
+    /** Files `load` skips (core's `unreadableRoutineFiles`): a draft may not take their names. */
+    unreadable: () => Promise<{ file: string; error: string }[]>;
     save: (routine: Routine) => Promise<void>;
     create: (routine: Routine) => Promise<void>;
     notifyOwner: (text: string) => Promise<void>;
@@ -1356,6 +1358,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const draftName = String(proposal.routine.name);
       const current = isOwner ? await deps.routines.load() : [];
       const target = current.find((x) => x.name === draftName);
+      const unreadable = unreadableNameProblem(draftName, await deps.routines.unreadable());
+      if (unreadable && !proposal.problem) proposal = { ...proposal, problem: unreadable };
       // An invalid draft can be any shape; its card offers no Save. converse() already carried over the
       // fields it left out, so the definition it took them from must still be the saved one.
       if (isOwner && !proposal.problem) {
@@ -2328,6 +2332,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
     if (hasEnded(routine, new Date())) {
       await fail("its end date has passed — ask me again with a later one");
+      return;
+    }
+    const unreadable = unreadableNameProblem(name, await r.unreadable());
+    if (unreadable) {
+      await fail(unreadable);
       return;
     }
     // An admin's draft never replaces a routine: case-insensitive check here (the filesystem may

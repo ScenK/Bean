@@ -17,6 +17,7 @@ function setup(agentOutput: string | Error, over: Partial<RoutineBuilderDeps> = 
   const saved: Routine[] = [];
   const deps: RoutineBuilderDeps = {
     loadRoutines: async () => saved,
+    unreadable: async () => [],
     saveRoutine: vi.fn(async (r: Routine) => { saved.push(r); }),
     loadSkills: async () => [skill],
     saveSkill: vi.fn(async () => {}),
@@ -95,6 +96,17 @@ describe("routine builder", () => {
     await flush();
     await expect(t.builder.start(brief())).rejects.toThrow(/already exists/);
     expect(t.deps.saveSkill).not.toHaveBeenCalledWith("build-routine", expect.anything());
+  });
+
+  it("refuses a name an unreadable file has, at the start and at the save (#1702)", async () => {
+    const files: { file: string; error: string }[] = [];
+    const t = setup(ok, { unreadable: async () => files });
+    await t.builder.start(brief());
+    files.push({ file: "Review-Queue.json", error: "bad JSON" });
+    await flush();
+    expect(t.builder.list()[0]).toMatchObject({ status: "failed", error: expect.stringMatching(/can't read "Review-Queue\.json"/) });
+    await expect(t.builder.start(brief())).rejects.toThrow(/can't read "Review-Queue\.json"/);
+    expect(t.deps.saveRoutine).not.toHaveBeenCalled();
   });
 
   it("cancel drops the build and stops the agent", async () => {

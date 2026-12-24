@@ -1,6 +1,6 @@
 import {
   briefToRoutine, buildStageFromLine, composePrompt, describeRoutineError, discoverFeedUrl, looksLikeFeed,
-  parseBuildResult,
+  parseBuildResult, unreadableNameProblem,
 } from "@bean/core";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ export interface AgentHandle { done: Promise<string>; cancel: () => void }
 
 export interface RoutineBuilderDeps {
   loadRoutines: () => Promise<Routine[]>;
+  /** Files `loadRoutines` skips (core's `unreadableRoutineFiles`): a build may not take their names. */
+  unreadable: () => Promise<{ file: string; error: string }[]>;
   saveRoutine: (routine: Routine) => Promise<void>;
   loadSkills: () => Promise<Skill[]>;
   saveSkill: (name: string, markdown: string) => Promise<void>;
@@ -80,6 +82,8 @@ export function createRoutineBuilder(deps: RoutineBuilderDeps) {
     if ((await deps.loadRoutines()).some((r) => r.name === routine.name)) {
       throw new Error(`a sprout named "${routine.name}" already exists — rename the brief`);
     }
+    const unreadable = unreadableNameProblem(routine.name, await deps.unreadable());
+    if (unreadable) throw new Error(unreadable);
     if (!live(entry)) return; // cancelled while validating
     await deps.saveRoutine({ ...routine, enabled: false });
     // Drafted skills go in after the routine landed, and only under a free name — never
@@ -150,6 +154,8 @@ export function createRoutineBuilder(deps: RoutineBuilderDeps) {
       if ((await deps.loadRoutines()).some((r) => r.name === brief.name)) {
         throw new Error(`a sprout named "${brief.name}" already exists — pick another name`);
       }
+      const unreadable = unreadableNameProblem(brief.name, await deps.unreadable());
+      if (unreadable) throw new Error(unreadable);
       const entry: RoutineBuildView = { name: brief.name, brief, status: "building", stage: "sent", startedAt: now().toISOString() };
       builds.set(brief.name, entry);
       void (brief.sourceKind === "feed" ? buildFeed(entry) : buildCommand(entry)).catch((err: unknown) => {

@@ -488,6 +488,7 @@ export async function createHost(deps: HostDeps) {
   const builds = buildsDir(dir);
   const routineBuilder = createRoutineBuilder({
     loadRoutines: () => loadRoutines(routinesPath),
+    unreadable: () => unreadableRoutineFiles(routinesPath),
     saveRoutine: (r) => saveKnownSinks(r),
     loadSkills,
     saveSkill: (name, md) => saveSkill(skillsDir(dir), name, md),
@@ -597,6 +598,7 @@ export async function createHost(deps: HostDeps) {
   // `handlers` is built below) so restore, rebase and the per-sprout lane apply the same way.
   const routineDrafts = buildRoutineDraftHandlers({
     loadRoutines: () => loadRoutines(routinesPath),
+    unreadable: () => unreadableRoutineFiles(routinesPath),
     save: (r, prior) => handlers.routines.replace(r, prior),
     enableWatch: (name, until) => routineScheduler.enableWatch(name, false, until),
     cliModels: () => cliModels, destinations: () => listDestinations(db), newId: randomUUID,

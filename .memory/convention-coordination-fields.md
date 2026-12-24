@@ -14,7 +14,8 @@ edit must neither hide the sprout nor make `expire()` repost its notice every ti
   `sproutStanding` text do, so those are owner-only.
 - The chat draft tool doesn't offer these fields. `inheritRoutineFields` carries them over once,
   in `converse()`, which also puts the definition it read on the draft (`ProposedRoutine.prior`). The card
-  and the save compare that one, never a fresh load, and refuse a name differing only in case (`caseClash`). A chatops replacement touching them is saved by the scheduler host
+  and the save compare that one, never a fresh load, and refuse a name differing only in case (`caseClash`)
+  or held by a file that doesn't load (`unreadableNameProblem`; `saveRoutine` itself never replaces such a file, #1702). A chatops replacement touching them is saved by the scheduler host
   (`parentSproutReplace` → `routines.replace`, snapshot checked in the lane), never by the bot's own write.
 - `standing.ts` and what it imports stay node-free (a test walks the imports).
 
