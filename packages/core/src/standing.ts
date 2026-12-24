@@ -1,7 +1,7 @@
 // Node-free (exported as `@bean/core/standing`): where a sprout stands, whether its guards pass and
 // what a signal change would do — one derivation for the scheduler, the panels, the brain and the bots.
 import {
-  coordinationOf, describeCoordinationErrors,
+  coordinationOf, describeCoordinationErrors, groupProblem,
   type GroupHold, type GuardBlock, type HandoffEdge, type HeldCronSlot, type SignalEntry, type SignalGuard, type SignalWriteDecl, type SproutStanding,
   type StandingKind,
 } from "./coordination-types.js";
@@ -53,8 +53,11 @@ const guardText = ({ guard: g, why }: GuardBlock): string =>
   g.mode === "blockIf" ? `${g.key} = ${g.is}`
     : `needs ${g.key} = ${g.is}${why === "never-set" ? " (never set)" : why === "set" ? "" : ` (${why})`}`;
 
+/** What blocks, in words. Names signals: owner only. */
+export const guardsText = (blocked: readonly GuardBlock[]): string => blocked.map(guardText).join(", ");
+
 const timeText = (at: Date): string => at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-const whenText = (at: Date): string => `${at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}, ${timeText(at)}`;
+export const whenText = (at: Date): string => `${at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}, ${timeText(at)}`;
 
 /** What standing reads of a sprout's runtime state: `.state.json` plus the host's live facts. */
 export type StandingState = Partial<RoutineState> & {
@@ -66,8 +69,36 @@ export type StandingState = Partial<RoutineState> & {
 };
 
 /** Groups match by NFC and ignore case. */
-export const sameGroup = (a: string, b: string): boolean =>
-  a.trim().normalize("NFC").toLowerCase() === b.trim().normalize("NFC").toLowerCase();
+export const groupKey = (name: string): string => name.trim().normalize("NFC").toLowerCase();
+export const sameGroup = (a: string, b: string): boolean => groupKey(a) === groupKey(b);
+
+/** `r`'s group, or undefined when it has none or a hand edit broke it. */
+export const groupOf = (r: Routine): string | undefined => (r.group !== undefined && !groupProblem(r.group) ? r.group : undefined);
+
+/** How a hold reads at `now`: a timed pause ends by itself, as if resumed then. */
+export const settledHold = (h: GroupHold, now: Date): GroupHold =>
+  h.pausedAt !== undefined && past(h.pausedUntil, now) ? { group: h.group, resumedAt: h.pausedUntil!, version: h.version } : h;
+
+/** The hold row of `r`'s group at `now`; it's paused when `pausedAt` is set. */
+export function groupHoldOf(r: Routine, holds: readonly GroupHold[], now: Date): GroupHold | undefined {
+  const group = groupOf(r);
+  const hold = group === undefined ? undefined : holds.find((h) => sameGroup(h.group, group));
+  return hold && settledHold(hold, now);
+}
+
+/** A paused group, in words. Names the group: owner only. */
+export const groupPausedText = (h: GroupHold): string => `${h.group} is paused${h.pausedUntil ? ` until ${whenText(new Date(h.pausedUntil))}` : ""}`;
+
+/** What keeps `r` from running at `now`, for a confirm card. `on` = the same in a few words ("deploy", "the
+ * iTester group"); `canForce` = the owner may still run it once anyway. Names signals: owner only. */
+export interface RunHold { text: string; on: string; canForce: boolean; group?: true }
+export function runHold(r: Routine, signals: readonly SignalEntry[], groupHolds: readonly GroupHold[], now: Date): RunHold | undefined {
+  const canForce = !r.needsOwnerApproval && !hasEnded(r, now);
+  const hold = groupHoldOf(r, groupHolds, now);
+  if (hold?.pausedAt !== undefined) return { text: groupPausedText(hold), on: `the ${hold.group} group`, canForce, group: true };
+  const { blocked } = evaluateGuards(coordinationOf(r).requires, signals, now);
+  return blocked.length > 0 ? { text: guardsText(blocked), on: [...new Set(blocked.map((b) => b.guard.key))].join(", "), canForce } : undefined;
+}
 
 /** One line on where `routine` stands, the first that applies: archived → ended → fix → review → off
  * → group → paused → blocked → pollError → empty → scheduled | triggered. `errors` = what stops its
@@ -87,12 +118,10 @@ export function sproutStanding(
     if (routine.watch && state?.seeded === false) return out("review", "Needs review");
     return out("off", routine.watch || routine.triggered ? "Paused" : "On demand");
   }
-  const { group } = routine;
-  const hold = group === undefined ? undefined
-    : groupHolds.find((h) => sameGroup(h.group, group) && h.pausedAt !== undefined && !past(h.pausedUntil, now));
-  if (hold) {
-    return out("group", `${hold.group} is paused${hold.pausedUntil ? ` until ${whenText(new Date(hold.pausedUntil))}` : ""}`, {
-      since: hold.pausedAt!, ...(hold.pausedUntil ? { clearsAt: hold.pausedUntil } : {}),
+  const hold = groupHoldOf(routine, groupHolds, now);
+  if (hold?.pausedAt !== undefined) {
+    return out("group", groupPausedText(hold), {
+      since: hold.pausedAt, ...(hold.pausedUntil ? { clearsAt: hold.pausedUntil } : {}),
     });
   }
   const pausedUntil = routine.cron !== undefined && !past(state?.pausedUntil, now) ? state?.pausedUntil : undefined;
@@ -102,7 +131,7 @@ export function sproutStanding(
   if (blocked.length > 0) {
     const held = heldSlot?.blockedSince !== undefined ? heldSlot : undefined;
     const since = held?.blockedSince ?? blocked.flatMap((b) => b.since ?? []).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-    return out("blocked", `${held ? `${timeText(new Date(held.slotAt))} run waiting` : "Blocked"} · ${blocked.map(guardText).join(", ")}`, {
+    return out("blocked", `${held ? `${timeText(new Date(held.slotAt))} run waiting` : "Blocked"} · ${guardsText(blocked)}`, {
       blocked, ...(since !== undefined ? { since } : {}), ...(clearsAt !== undefined ? { clearsAt } : {}), ...(held ? { heldSlotAt: held.slotAt } : {}),
     });
   }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { failedReason } from "./agent-rules.js";
 import { dbFile, scratchDir } from "./config.js";
 import { runDelegate, type DelegateSpawnFn } from "./delegate.js";
 import { isValidSessionId, recordDelegateSession } from "./delegate-runs.js";
@@ -15,6 +16,7 @@ import {
   type CommandStepRequest, type DelegateStepRequest, type DelegateStepResult,
 } from "./routine-runner.js";
 import { recordRun, releaseRun, updateRunPid } from "./run-queue.js";
+import { withBoardOut } from "./signal-writes.js";
 import { spawnEnv } from "./spawn-env.js";
 
 export interface RoutineStepDeps {
@@ -92,8 +94,12 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
               ...(sessionId && isValidSessionId(sessionId) ? { sessionId } : {}),
             });
           },
-          // A failed run's images ride the rejection, so the runner still reports them.
-          onError: (err, _final, images) => { cleanup(); reject(images?.length ? Object.assign(err, { images }) : err); },
+          // A failed run's images ride the rejection, so the runner still reports them; so does the
+          // whole reply of one that answered `FAILED:` (any other error has its own message).
+          onError: (err, final, images) => {
+            cleanup();
+            reject(Object.assign(err, images?.length ? { images } : {}, final !== undefined && failedReason(final) === err.message ? { reply: final } : {}));
+          },
           onSessionStart: (pid, sessionId) => {
             if (pid) updateRunPid(dir, runId, pid); // a resume fallback is a new child
             recordDelegateSession(dbFile(dir), { surface: "routine", cli, sessionId, projectPath, instruction: req.instruction });
@@ -119,12 +125,13 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
     const priorFile = req.priorOutput !== undefined ? resolve(tmpdir(), `bean-prior-${randomUUID()}`) : undefined;
     try {
       if (priorFile) writeFileSync(priorFile, req.priorOutput!, { mode: 0o600, flag: "wx" });
-      return await runShellCommand(req.command, {
+      const { result, writes } = await withBoardOut(resolve(dir), (boardFile) => runShellCommand(req.command, {
         cwd,
-        env: spawnEnv({ PATH: deps.path, ...req.env, ...(priorFile ? { BEAN_PRIOR_OUTPUT_FILE: priorFile } : {}) }),
+        env: spawnEnv({ PATH: deps.path, ...req.env, ...(priorFile ? { BEAN_PRIOR_OUTPUT_FILE: priorFile } : {}), BEAN_BOARD_OUT: boardFile }),
         timeoutMs: req.timeoutMinutes ? req.timeoutMinutes * 60_000 : ROUTINE_STEP_TIMEOUT_MS,
         ...(req.signal ? { signal: req.signal } : {}),
-      });
+      }));
+      return writes.length > 0 ? { ...result, writes } : result;
     } finally {
       if (priorFile) rmSync(priorFile, { force: true });
       if (perTodo && !hold) rmSync(perTodo, { recursive: true, force: true });

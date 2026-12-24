@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import {
 import {
   deliverPulsePost, runDueScheduleNudges, runPulseIfDue, startPulse, type PulseLoopDeps, type PulseMemo, type WakeReason,
 } from "../src/pulse.js";
+import { applyGroupHold, applyOwnerSignalMutation } from "@bean/core";
 import { buildSeedHandlers } from "../src/handlers.js";
 
 let dir: string;
@@ -332,4 +333,19 @@ describe("seed handlers (#1157)", () => {
     expect(h.resolve(id, "dismissed", 1, "wrong")).toMatchObject({ status: "dismissed", dismissReason: "wrong" });
     expect(getMindItem(file, id)?.status).toBe("dismissed");
   });
+});
+
+test("a signal or group change never wakes a pass (#1673)", async () => {
+  const { h, deps } = setup();
+  const handle = startPulse({ ...deps, wakeDebounceMs: 5, minWakeSpacingMs: 0 });
+  try {
+    await vi.waitFor(() => expect(h.passes).toBe(1));
+    h.now = new Date(NOON.getTime() + 60_000);
+    applyOwnerSignalMutation(file, { action: "set", key: "deploy", version: 0, value: "busy" }, h.now);
+    applyGroupHold(file, { action: "pause", group: "Work", version: 0, until: null }, h.now);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(h.passes).toBe(1);
+  } finally {
+    handle.stop();
+  }
 });

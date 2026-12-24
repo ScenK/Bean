@@ -1,7 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
-import { appendMemories, dbFile, groupDesktopChats, recordDestination, saveDesktopChat, setAlias } from "@bean/core";
+import {
+  appendMemories, applyGroupHold, applyOwnerSignalMutation, claimSchedulerLease, commitRunOutcome, dbFile, groupDesktopChats, recordDestination,
+  releaseSchedulerLease, saveDesktopChat, setAlias, upsertHeldSlot,
+} from "@bean/core";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
@@ -141,6 +144,24 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
   // Persona (#858) and the Dashboard's Remembered day (#860): a memory with a context label, so
   // its muted re: line is measured.
   await appendMemories(db, [{ id: "mem1", text: "Only in staging", context: "deploy cluster", createdAt: new Date().toISOString() }]);
+  // #1670: a sprout held on a pinned signal with its slot waiting, a refused write and a handoff, for the
+  // Dashboard's Signals pane.
+  const seeded = new Date();
+  await writeFile(join(home.homeDir, ".bean", "routines", "deployer.json"), JSON.stringify({
+    name: "deployer", group: "Ops", enabled: true, cron: "0 7 * * 1", steps: [{ kind: "chat", instruction: "ship it" }], sinks: {}, requires: [{ mode: "blockIf", key: "ci", is: "red" }],
+  }), "utf8");
+  applyGroupHold(db, { action: "pause", group: "Old crew", version: 0, until: null }, seeded); // #1671
+  applyOwnerSignalMutation(db, { action: "pin", key: "ci", version: 0, value: "red", note: "until the fix lands" }, seeded);
+  claimSchedulerLease(db, "seed", "seed", seeded.getTime(), 60_000);
+  commitRunOutcome(db, "seed", {
+    routine: "weekly", runId: "11111111-2222-4333-8444-555555555555", signals: [{ op: "set", key: "ci", value: "ok", ttlMinutes: null }],
+    rejected: [{ op: "set", key: "quota", value: "low", sourceKind: "chat", stepId: "ship" }],
+    handoffs: [{ edgeId: "gone", target: "deployer", action: "start", correlationId: "c", hopCount: 1, definitionHash: "old" }],
+  }, seeded);
+  releaseSchedulerLease(db, "seed");
+  upsertHeldSlot(db, {
+    routine: "deployer", cron: "0 7 * * 1", tz: Intl.DateTimeFormat().resolvedOptions().timeZone, slotAt: seeded.toISOString(), blockedSince: seeded.toISOString(),
+  });
   // A fake claude that reads its turns and never picks one up, so the chat's live row stays
   // "Not read yet" (#746) for the scan below.
   const bin = join(home.homeDir, "fake-bin");
@@ -191,6 +212,19 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
       // The steps outline (design C): agent label ink on rows, the strip and the read view, plus the
       // composer-styled edit panel, in both themes.
       if (kind === "routines") {
+        // #1671: By group, one group paused so its line, dots and Resume are measured.
+        await win.getByRole("button", { name: "By group" }).click();
+        await win.getByRole("button", { name: "Pause group Ops" }).click();
+        await win.getByRole("button", { name: "Until I resume it" }).click();
+        await expect(win.locator(".bean-routines-group-line")).toContainText("Paused until you resume it");
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `routines by group / ${theme}`).toEqual([]);
+        }
+        // Resumed: the Dashboard scan below reads the sprout as held on its signal.
+        await win.getByRole("button", { name: "Resume group Ops" }).click();
+        await win.getByRole("button", { name: "Resume now" }).click();
+        await expect(win.getByRole("button", { name: "Pause group Ops" })).toBeVisible();
         await win.locator(".bean-routines-row", { hasText: "weekly" }).click();
         await win.locator(".bean-routines-step").nth(1).locator(".bean-routines-step-row").click();
         for (const theme of ["hearth", "graphite"]) {
@@ -227,6 +261,26 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
           await setTheme(win, theme);
           expect(await win.evaluate(SCAN), `dashboard remembered / ${theme}`).toEqual([]);
         }
+        // #1670: the Signals pane, its folds open and an edit under way.
+        await win.locator("[data-signals-row]").click();
+        const pane = win.locator(".bean-dash-signals");
+        await expect(pane.getByRole("button", { name: "Run anyway" })).toBeVisible();
+        await expect(pane.getByRole("button", { name: "Unpin & use ok" })).toBeVisible();
+        await expect(pane.locator("[data-handoff]")).toHaveCount(1);
+        await expect(pane.locator('[data-group-hold="Old crew"]')).toBeVisible();
+        await pane.locator("[data-signal-rejections] summary").click();
+        await expect(pane.getByRole("button", { name: "Allow…" })).toBeVisible();
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard signals / ${theme}`).toEqual([]);
+        }
+        await pane.getByRole("button", { name: "Edit ci" }).click();
+        await expect(pane.getByLabel("Value of ci")).toBeFocused();
+        await pane.getByLabel("Value of ci").fill("not valid!");
+        for (const theme of ["hearth", "graphite"]) {
+          await setTheme(win, theme);
+          expect(await win.evaluate(SCAN), `dashboard signals edit / ${theme}`).toEqual([]);
+        }
       }
       // #505: the history sidebar inline (default width) is covered above; narrow the window and
       // scan its overlay too.
@@ -256,6 +310,21 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         }
         await stop.click();
         await expect(win.getByText("Stopped by you.")).toBeVisible();
+        // #1673: a pending group pause card, and a sprout card on hold.
+        for (const [name, args, shows] of [
+          ["propose_group_pause", { action: "pause", group: "Ops", until: null }, "deployer"],
+          ["propose_sprout_run", { routine: "deployer" }, "On hold"],
+        ] as const) {
+          stub.queue({ toolCall: { name, args } });
+          await win.locator(".bean-input--composer").fill("go on");
+          await win.locator(".bean-input--composer").press("Enter");
+          await expect(win.locator(".bean-card").last()).toContainText(shows);
+          for (const theme of ["hearth", "graphite"]) {
+            await setTheme(win, theme);
+            expect(await win.evaluate(SCAN), `${name} card / ${theme}`).toEqual([]);
+          }
+          await win.locator(".bean-card").last().getByRole("button", { name: "Cancel" }).click();
+        }
         // #746: a live message the agent hasn't picked up — its outline and "Not read yet" caption
         // (revealed after ~1.5s; toBeVisible waits past the hidden phase).
         await win.locator(".bean-agent-seg--agent").click();

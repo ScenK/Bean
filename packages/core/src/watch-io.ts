@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve as resolvePath } from "node:path";
 import { loadChatopsOwners } from "./chatops/catalog.js";
 import { safeFetch } from "./safe-fetch.js";
+import { withBoardOut } from "./signal-writes.js";
 import { spawnEnv } from "./spawn-env.js";
 import type { HomeDms } from "./sprout-trigger.js";
 import type { WatchPollDeps } from "./watch.js";
@@ -25,11 +26,11 @@ export async function fetchText(url: string): Promise<string> {
 
 /** `/bin/sh -c` with the resolved login-shell PATH (same shape as resolvedPathSpawnFn), so a
  * Finder-launched Bean still finds `gh`/`acli`. Known limit: on timeout only the shell gets
- * SIGTERM — pipeline children may linger. */
-export function execWatchCommand(resolvedPath: string): WatchPollDeps["exec"] {
-  return (command) => new Promise((resolve, reject) => {
+ * SIGTERM — pipeline children may linger. Every run gets a `BEAN_BOARD_OUT` file under `dir` (~/.bean). */
+export function execWatchCommand(resolvedPath: string, dir: string): WatchPollDeps["exec"] {
+  const run = (command: string, boardFile: string): Promise<string> => new Promise((resolve, reject) => {
     execFile("/bin/sh", ["-c", command], {
-      timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER, env: spawnEnv({ PATH: resolvedPath }),
+      timeout: COMMAND_TIMEOUT_MS, maxBuffer: COMMAND_MAX_BUFFER, env: spawnEnv({ PATH: resolvedPath, BEAN_BOARD_OUT: boardFile }),
     }, (err, stdout, stderr) => {
       if (!err) { resolve(stdout); return; }
       const e = err as NodeJS.ErrnoException & { code?: number | string; killed?: boolean };
@@ -38,6 +39,11 @@ export function execWatchCommand(resolvedPath: string): WatchPollDeps["exec"] {
       reject(new Error(detail ? `${detail} (${why})` : why));
     });
   });
+  return async (command, onWrites) => {
+    const { result, writes } = await withBoardOut(resolvePath(dir), (file) => run(command, file));
+    onWrites?.(writes);
+    return result;
+  };
 }
 
 /** Read-only CLIs worth telling the brief model about. */

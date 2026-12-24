@@ -109,6 +109,10 @@ process.stdin.on("data", (d) => {
         send({ type: "push", mountId: m.args[1], seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "done", result: "ok", mountId: m.args[1] } });
         continue;
       }
+      if (text === "signal") {
+        send({ type: "result", id: m.id, ok: true, value: { reply: "Here:", coordinationCard: { id: "c-" + m.id, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } } });
+        continue;
+      }
       // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
       // on the core — a live session (one turn, then waiting) and a delegate.
       if (text !== "work") { send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } }); continue; }
@@ -148,10 +152,15 @@ process.stdin.on("data", (d) => {
     };
     const value = m.op === "getModel" ? "gpt-remote" : m.op === "getConfig" ? config
       : m.op === "listSkills" ? [{ name: "remote-skill", description: "On the core.", body: "Do it." }]
-      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly])]
+      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", group: "Ops", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly])]
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } },
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
+      : m.op === "boardList" ? { section: m.args[0].section, items: m.args[0].section === "signals" ? [{ key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 }] : m.args[0].section === "groups" ? [{ group: "Ops", pausedAt: ago, version: 2 }] : [] }
+      : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
+      : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
+      : m.op === "routinesDropHeld" ? true
+      : m.op === "chatBoardConfirm" ? { done: true }
       : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? persona
@@ -407,6 +416,14 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await chat.keyboard.press("Control+`");
     await expect(chat.locator(".bean-term")).toHaveCount(0);
 
+    // #1673: a signal card is answered by its id on the core that made it.
+    await chat.locator(".bean-input--composer").fill("signal");
+    await chat.locator(".bean-send").click();
+    const signal = chat.locator(".bean-card", { hasText: "Clear ci" });
+    await signal.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect(signal.getByRole("status")).toHaveText("Cleared");
+    expect(await callsOf("chatBoardConfirm")).toEqual([[expect.stringMatching(/^c-/), expect.any(String)]]);
+
     // #1537: the skills live on the core — edit/save goes over the wire, and its retro proposal approves there.
     const skills = await open("skills");
     await expect(skills.locator(".bean-skills-path")).toHaveText("Skills on me@box");
@@ -421,7 +438,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
 
     // #1541: the shell announced it keeps note links; Persona, memories and Notes are edited on the core.
     const attaches = (await readFile(`${log}.attach`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { features?: string[] });
-    expect(attaches.at(-1)!.features).toContain("noteLink");
+    expect(attaches.at(-1)!.features).toEqual(expect.arrayContaining(["noteLink", "coordinationCards"]));
     const persona = await open("persona");
     await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
     const memory = persona.locator('[data-memory-id="m1"] .bean-memory-input');
@@ -486,6 +503,34 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     expect(runCalls.filter((c) => c.op === "routinesRetryLast").map((c) => c.args)).toEqual([["nightly", "rec-1"]]);
     expect(runCalls.filter((c) => c.op === "routinesRunNow").map((c) => c.args)).toEqual([["nightly"]]);
     expect(runCalls.some((c) => c.op === "routinesAttempts" && c.args[0] === "rec-1")).toBe(true);
+    // #1668: the signals board, a held run's Drop and `force` cross the wire; an omitted force adds no argument (above).
+    const board = await dashboard.evaluate(() => {
+      const { bean } = window as unknown as { bean: Window["bean"] };
+      return Promise.all([
+        bean.boardList({ section: "signals" }), bean.boardSet({ action: "clear", key: "ci", version: 2 }),
+        bean.routinesDropHeld("nightly", "2026-12-01T07:00:00.000Z"), bean.routinesRunNow("nightly", true),
+      ]);
+    });
+    expect(board).toMatchObject([{ section: "signals", items: [{ key: "ci" }] }, { conflict: true, current: { version: 3 } }, true, { started: true }]);
+    expect((await callsOf("routinesRunNow")).at(-1)).toEqual(["nightly", true]);
+    // #1671: group pauses cross the wire too; a stale version comes back as a conflict.
+    expect(await dashboard.evaluate(() => {
+      const { bean } = window as unknown as { bean: Window["bean"] };
+      return Promise.all([bean.boardList({ section: "groups" }), bean.groupHold({ action: "resume", group: "Ops", version: 1 })]);
+    })).toMatchObject([{ section: "groups", items: [{ group: "Ops" }] }, { conflict: true, current: { version: 2 } }]);
+    expect(await callsOf("groupHold")).toEqual([[{ action: "resume", group: "Ops", version: 1 }]]);
+    // #1670: a signal's deep link opens the Signals pane on it; an edit the core refuses keeps what was typed.
+    await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
+    const ci = dashboard.locator('[data-signal="ci"]');
+    await expect(ci).toHaveClass(/bean-dash-signal--lit/);
+    await ci.getByRole("button", { name: "Edit ci" }).click();
+    await ci.getByLabel("Value of ci").fill("ok");
+    await ci.getByRole("button", { name: "Save" }).click();
+    await expect(ci.getByRole("button", { name: "Set anyway" })).toBeVisible();
+    await expect(ci.getByLabel("Value of ci")).toHaveValue("ok");
+    await ci.getByRole("button", { name: "Keep current" }).click();
+    await expect(ci).toBeFocused();
+    expect((await callsOf("boardSet")).at(-1)).toEqual([{ action: "set", key: "ci", version: 3, value: "ok" }]);
 
     const settings = await open("settings");
     const key = settings.locator('input[type="password"]');
@@ -703,6 +748,8 @@ test("remote core: update the core from About", async () => {
     const sprouts = await open("routines");
     await expect(sprouts.locator('.bean-routines-section[data-section="!archived"]')).toBeVisible();
     await expect(sprouts.locator(".bean-routines-catalog-error, .bean-routines-list-error")).toHaveCount(0);
+    // #1671: it has a group, but this core can't pause one: no switch, no control.
+    await expect(sprouts.locator(".bean-routines-rail-view")).toHaveCount(0);
     const dashboard = await open("dashboard");
     await expect(dashboard.locator("#bean-dashboard-list .bean-panel-empty")).toHaveText("Nothing has run yet — sprouts report here once they finish.");
     await expect(dashboard.locator(".bean-dash-remembered-unavailable")).toHaveText("This core is too old for that — update it in About.");
@@ -717,6 +764,14 @@ test("remote core: update the core from About", async () => {
     await expect(persona.locator("body")).toContainText("The persona and memories can be edited only on the core's machine.");
     const notes = await open("notes");
     await expect(notes.locator(".bean-panel-empty-text")).toHaveText(/core's machine/);
+    // #1670: an older core's Dashboard has no Signals; its deep link says why, with nothing to press.
+    await expect(dashboard.locator("[data-signals-row]")).toHaveCount(0);
+    await sprouts.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals", signal: "ci" }));
+    await expect(dashboard.locator(".bean-dash-signals")).toContainText("This core ignores holds and handoffs");
+    await expect(dashboard.locator(".bean-dash-signals .bean-routines-todo-link")).toHaveCount(0);
+    // #1668: refused in the shell, never sent.
+    expect(await dashboard.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.boardList({ section: "signals" }).then(() => "answered", (e: Error) => e.message)))
+      .not.toBe("answered");
     const sent = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => (JSON.parse(l) as { op: string }).op);
     expect(sent.filter((op) => !LEGACY_V9_OPS.includes(op))).toEqual([]);
     expect(errors).toEqual([]);

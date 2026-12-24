@@ -28,7 +28,7 @@ describe("spawnEnv", () => {
     let out = "";
     child.stdout?.on("data", (c: Buffer) => { out += c.toString(); });
     await new Promise((r) => child.on("close", r));
-    const watchOut = await execWatchCommand(process.env.PATH ?? "")("env");
+    const watchOut = await execWatchCommand(process.env.PATH ?? "", mkdtempSync(join(tmpdir(), "bean-env-")))("env");
     expect(out).toContain("GIT_AUTHOR_NAME=Bean");
     for (const text of [out, watchOut]) expect(text).not.toMatch(/OPENAI_API_KEY|DISCORD_TOKEN/);
   });

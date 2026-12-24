@@ -528,6 +528,97 @@ CREATE TABLE IF NOT EXISTS mind_items (
   reconciled_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS mind_items_status ON mind_items(status, updated_at);
+
+-- Signals sprouts share (coordination-store.ts). version is the AUTOINCREMENT key, so a revision is
+-- never reused, even for a key pruned and set again: a stale owner edit can't match a newer row.
+-- While pinned, the owner's value holds and automated reports land in shadow_*.
+CREATE TABLE IF NOT EXISTS coordination_signals (
+  key               TEXT NOT NULL UNIQUE,
+  value             TEXT NOT NULL,
+  note              TEXT,
+  set_by            TEXT NOT NULL,
+  run_id            TEXT,
+  updated_at        TEXT NOT NULL,
+  expires_at        TEXT,
+  cleared_at        TEXT,
+  pinned            INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  pin_expires_at    TEXT,
+  shadow_value      TEXT,
+  shadow_note       TEXT,
+  shadow_by         TEXT,
+  shadow_run_id     TEXT,
+  shadow_at         TEXT,
+  shadow_expires_at TEXT,
+  shadow_cleared    INTEGER NOT NULL DEFAULT 0 CHECK (shadow_cleared IN (0, 1)),
+  version           INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
+-- Signal writes refused because the sprout doesn't declare them, one row per distinct write.
+CREATE TABLE IF NOT EXISTS signal_rejections (
+  id          TEXT PRIMARY KEY,
+  routine     TEXT NOT NULL,
+  step_id     TEXT NOT NULL DEFAULT '',
+  op          TEXT NOT NULL CHECK (op IN ('set', 'clear')),
+  key         TEXT NOT NULL,
+  value       TEXT NOT NULL DEFAULT '',
+  source_kind TEXT NOT NULL,
+  count       INTEGER NOT NULL DEFAULT 1,
+  last_at     TEXT NOT NULL,
+  dismissed   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (routine, step_id, op, key, value)
+);
+
+-- The cron slot a sprout's guards hold back, at most one per sprout. blocked_since NULL = that slot was
+-- run, dropped or skipped: the row stays as the schedule's cursor, so a crash can't bring it back.
+CREATE TABLE IF NOT EXISTS held_cron_slots (
+  routine       TEXT PRIMARY KEY,
+  cron          TEXT NOT NULL,
+  tz            TEXT NOT NULL,
+  slot_at       TEXT NOT NULL,
+  blocked_since TEXT
+);
+
+-- The owner's pause over a sprout group (coordination-store.ts). A resumed group keeps its row: its members'
+-- schedules restart from resumed_at. group_key = how names match (standing.ts groupKey); version as in
+-- coordination_signals.
+CREATE TABLE IF NOT EXISTS group_holds (
+  group_name   TEXT NOT NULL,
+  group_key    TEXT NOT NULL UNIQUE,
+  paused_at    TEXT,
+  paused_until TEXT,
+  resumed_at   TEXT,
+  paused_by    TEXT NOT NULL CHECK (paused_by = 'owner'),
+  reason       TEXT,
+  version      INTEGER PRIMARY KEY AUTOINCREMENT
+);
+
+-- What a run's \`then\` edges start, written with the run's signals and delivered later, outside its
+-- lane. task, dedupe_key, created_by and target_todo_id are for \`then: queue\` (#1672).
+CREATE TABLE IF NOT EXISTS handoff_events (
+  id              TEXT PRIMARY KEY,
+  source          TEXT NOT NULL,
+  run_id          TEXT NOT NULL,
+  edge_id         TEXT NOT NULL,
+  target          TEXT NOT NULL,
+  action          TEXT NOT NULL CHECK (action IN ('start', 'queue')),
+  task            TEXT,
+  source_todo_id  TEXT,
+  correlation_id  TEXT NOT NULL,
+  hop_count       INTEGER NOT NULL,
+  dedupe_key      TEXT,
+  created_by      TEXT,
+  definition_hash TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('pending', 'starting', 'held', 'delivered', 'deduped', 'refused', 'failed')),
+  reason          TEXT,
+  target_todo_id  TEXT,
+  hold_expires_at TEXT,
+  created_at      TEXT NOT NULL,
+  claimed_at      TEXT,
+  settled_at      TEXT,
+  UNIQUE (run_id, edge_id)
+);
+CREATE INDEX IF NOT EXISTS he_due ON handoff_events(status, created_at);
+CREATE INDEX IF NOT EXISTS he_rate ON handoff_events(source, edge_id, claimed_at);
 `;
 
 const cache = new Map<string, DatabaseSync>();
@@ -588,6 +679,12 @@ export function openDb(file: string): DatabaseSync {
     // Member todos (#283): the non-owner chatops speaker who queued it; NULL = the owner's (desktop,
     // watch-created, legacy rows, or the owner on chat) — only NULL rows may reach delegate/command steps.
     ["todos", "created_by", "TEXT"],
+    // Todos another sprout queued (#1672): what repeats merge on while it's pending, the sprout it came
+    // from, and the handoff chain it carries on. NULL / 0 = queued by a person or a watch.
+    ["todos", "dedupe_key", "TEXT"],
+    ["todos", "source", "TEXT"],
+    ["todos", "correlation_id", "TEXT"],
+    ["todos", "hops", "INTEGER NOT NULL DEFAULT 0"],
     // Chime-in claim (#445), after #444's chatops_chatty.
     ["chatops_chatty", "inflight_until", "INTEGER"],
     // Channel memory capture (#463).
@@ -626,6 +723,9 @@ export function openDb(file: string): DatabaseSync {
   }
   // After the ALTERs: on an older bean.db turn_key only exists from here. NULLs never collide.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS chatops_turns_key ON chatops_turns(conversation_id, turn_key)");
+  // Pending only: a running todo may have read stale state, so its repeat must queue. Per author: merging
+  // a member's todo into the owner's would run it with the owner's rights.
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS todos_open_dedupe ON todos(routine, dedupe_key, COALESCE(created_by, '')) WHERE status = 'pending' AND dedupe_key IS NOT NULL");
   cache.set(file, db);
   if (isNew) migrateFromFiles(db, dirname(file));
   migrateNoteSearch(db);

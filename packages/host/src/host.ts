@@ -8,9 +8,10 @@ import {
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
-  answerRoutineTrigger, answerTodoRun, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
+  answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
-  deleteRoutine, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
+  applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
+  deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
@@ -18,7 +19,7 @@ import {
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
-  type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
+  type SignalEntry, type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli,
 } from "@bean/core";
@@ -50,6 +51,7 @@ import { PULSE_LIVE, startPulse, type PulseHandle } from "./pulse.js";
 import { startBots, type HostBotsOptions } from "./bots.js";
 import { buildNotesHandlers } from "./notes.js";
 import { createRoutineBuilder, sweepStaleBuildDirs } from "./routine-builder.js";
+import { buildBoardHandlers } from "./coordination.js";
 import { buildRoutineHandlers, type Admission } from "./routines.js";
 import { buildRoutineDraftHandlers, canSaveDrafts } from "./routine-drafts.js";
 import type { ClientId, HostPush } from "./shell-ops.js";
@@ -146,7 +148,7 @@ export async function createHost(deps: HostDeps) {
     const admission = start();
     void track(admission.then((a) => (a.started ? a.done : undefined))).catch(() => {});
     const a = await admission;
-    return a.started ? { started: true } : { started: false, reason: a.reason };
+    return a.started ? { started: true } : a;
   };
   // A remote shell's attachment (#808): its chats' pushes are numbered and buffered for a replay, and
   // a lost shell's work waits out the grace. Local windows never attach; their pushes pass through.
@@ -410,6 +412,7 @@ export async function createHost(deps: HostDeps) {
     }),
     onFeedBrainRun: () => pulseHandle?.wake(),
     canSchedule: () => schedulerLease.held() && !updating, // fails closed past the last good renewal
+    leaseHolder: schedulerLease.holderId,
     alarm: (routine, error) => {
       if (deps.notification.available()) {
         void deps.notification.send({ title: `Sprout: ${routine.name}`, body: `Can't check for new items — ${error}`, meta: { open: "routines" } });
@@ -440,20 +443,20 @@ export async function createHost(deps: HostDeps) {
   // Set once the chat sessions exist; a sweep before then leaves desktop results owed.
   let deliverDesktopSprout: ((d: Dispatch) => boolean) | undefined;
   let threadsOfChat: ((mountKey: string) => string[]) | undefined;
-  const triggerSprout = (name: string, action: "run" | "check", opts: Parameters<typeof routineScheduler.trigger>[2]) => {
-    if (action !== "run") return routineScheduler.trigger(name, action);
+  const triggerSprout = (name: string, action: "run" | "check", opts: Parameters<typeof routineScheduler.trigger>[2], force = false) => {
+    if (action !== "run") return routineScheduler.trigger(name, action, {}, force);
     if (updating) return Promise.resolve({ status: "refused" as const, reason: UPDATING });
     // Busy until the admitted run finishes, not just until it is admitted.
     let finished: Promise<unknown> = Promise.resolve();
-    const admitted = routineScheduler.trigger(name, action, opts).then((t) => { if (t.status === "started") finished = t.done; return t; });
+    const admitted = routineScheduler.trigger(name, action, opts, force).then((t) => { if (t.status === "started") finished = t.done; return t; });
     void track(admitted.then(() => finished)).catch(() => {});
     return admitted;
   };
   // Run now for one queued todo (#923): busy like a sprout run, until that run ends.
-  const runTodoNow = (name: string, todoId: string): ReturnType<typeof routineScheduler.runTodo> => {
+  const runTodoNow = (name: string, todoId: string, force = false): ReturnType<typeof routineScheduler.runTodo> => {
     if (updating) return Promise.resolve({ status: "refused" as const, reason: UPDATING });
     let finished: Promise<unknown> = Promise.resolve();
-    const admitted = routineScheduler.runTodo(name, todoId).then((t) => { if (t.status === "started") finished = t.done; return t; });
+    const admitted = routineScheduler.runTodo(name, todoId, force).then((t) => { if (t.status === "started") finished = t.done; return t; });
     void track(admitted.then(() => finished)).catch(() => {});
     return admitted;
   };
@@ -601,6 +604,8 @@ export async function createHost(deps: HostDeps) {
     homeDms: () => reachableHomeDms(dir),
     notify: !deps.headless, proactivity: () => runtime.getProactivity(),
   });
+  // propose_signal / propose_group_pause (#1673): kept until answered or their chat closes.
+  const coordination = createCoordinationCards({ dbFile: db, stateFile: routineStateFile(dir), routines: () => loadRoutines(routinesPath, true) });
   // The running turn per chat (mount id), so image progress can find its bubble.
   const chatTurnIds = new Map<string, string>();
   const paths = {
@@ -670,6 +675,8 @@ export async function createHost(deps: HostDeps) {
     todoAhead: (r) => pendingTodoCount(db, r),
     backgroundWork: { stateFile: routineStateFile(dir), running: liveSprouts, threadsOf: (k) => threadsOfChat?.(k) ?? [] },
     proposeSend: sends.propose,
+    // Local chats, and remote shells that show these cards.
+    coordination: (clientId) => (!attachments.isClient(clientId) || attachments.hasFeature(clientId, "coordinationCards") ? coordination : undefined),
     // Local chats, and remote shells that render the card (#1539): an older v9 shell gets no propose_routine.
     routineDrafts: (clientId) => (canSaveDrafts(attachments, clientId) ? routineDrafts : undefined),
     imageGen: {
@@ -753,7 +760,7 @@ export async function createHost(deps: HostDeps) {
     deskTurn: (id, text, generation) => bots.deskTurn("discord", id, text, generation),
   });
   const sessions = createChatSessions({
-    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, botHeld,
+    isChatClient, chat, memory, threads, delegateTasks, liveTasks, push, react, plans, sends, routineDrafts, coordination, botHeld,
     gatherContext: buildGatherContext(runtime),
     // `bots` starts last (below); a Continue only runs once the host is up.
     deskContinue: buildDeskContinueHandler({
@@ -793,21 +800,33 @@ export async function createHost(deps: HostDeps) {
     refuseStart,
     track,
     // Lease holder only, like a bot's tap: the holder's start closes any other host's open dispatch.
-    sproutRun: (name, origin) => (schedulerLease.held()
-      ? chatSproutTrigger(name, "run", origin)
+    sproutRun: (name, origin, force) => (schedulerLease.held()
+      ? chatSproutTrigger(name, "run", origin, force)
       : Promise.resolve({ status: "refused" as const, reason: SPROUTS_STANDBY })),
     // A todo card's Run now / Queue (#923): queued with its dispatch (any host may — the row follows a
     // pending todo), then Run now asks this host's scheduler, lease holder only.
-    todoDispatch: async (todo, mode, origin) => {
-      resolveTodoRoutine(await loadRoutines(routinesPath), todo.routine); // throws a user-facing reason
-      const q = queueTodoDispatch(db, { ...todo, ...(mode === "run" ? { front: true } : {}) }, {
+    todoDispatch: async (todo, mode, origin, force) => {
+      const routine = resolveTodoRoutine(await loadRoutines(routinesPath), todo.routine); // throws a user-facing reason
+      // A hold's "Run anyway" on a task this chat already queued names its job: that one runs, never a copy or a twin.
+      const again = typeof force === "string" ? getDispatch(db, force) : undefined;
+      if (typeof force === "string") {
+        const task = again?.todoId ? getTodo(db, again.todoId) : undefined;
+        if (!again || !task || again.status !== undefined || again.surface !== "desktop" || again.conversation !== origin.channel || again.routine !== todo.routine) {
+          return { reason: "That task isn't in the queue any more" };
+        }
+        if (task.status !== "pending") return { jobId: again.id, outcome: "running" as const };
+      }
+      const q = again ? { jobId: again.id, ahead: 0 } : queueTodoDispatch(db, { ...todo, ...(mode === "run" ? { front: true } : {}) }, {
         surface: "desktop", conversation: origin.channel, ...(origin.keepBrief === false ? { keepBrief: false } : {}),
       });
       if (mode === "queue") return { jobId: q.jobId, outcome: "queued" as const, ahead: q.ahead };
-      const a = await answerTodoRun(q.jobId, { file: db, held: schedulerLease.held, runTodo: runTodoNow });
+      const a = await answerTodoRun(q.jobId, { file: db, held: schedulerLease.held, runTodo: runTodoNow }, force !== undefined);
+      const held = a.status === "refused" && a.reason === "blocked" && routine ? (await sproutRunFacts(db, routine)).held : undefined;
       return a.status === "started" ? { jobId: q.jobId, outcome: "running" as const }
         : a.status === "next" ? { jobId: q.jobId, outcome: "next" as const }
-        : { jobId: q.jobId, outcome: "queued" as const, ahead: 0, reason: a.status === "refused" && a.reason === "standby" ? SPROUTS_STANDBY : "It couldn't start now" };
+        : { jobId: q.jobId, outcome: "queued" as const, ahead: 0, reason: a.status === "refused" && a.reason === "standby" ? SPROUTS_STANDBY
+          : a.status === "refused" && a.reason === "blocked" ? "It's on hold — waiting on a signal" : "It couldn't start now",
+          ...(held ? { blocked: held } : {}) };
     },
     sproutOutcomes: (thread) => threadDispatches(db, thread).map((d) => {
       if (d.status === undefined) return { jobId: d.id };
@@ -851,6 +870,8 @@ export async function createHost(deps: HostDeps) {
   });
 
   const personaHandlers = buildPersonaHandlers(paths);
+  const boardSignals = async (): Promise<SignalEntry[]> =>
+    listSignals(db, { routines: (await loadRoutines(routinesPath)).map((r) => r.name) });
   const handlers = {
     chat: sessions,
     threads,
@@ -875,6 +896,14 @@ export async function createHost(deps: HostDeps) {
     sends,
     routineDrafts,
     skillProposals: buildSkillProposalHandlers({ loadSkills: loadLayeredSkills, projectSkillsDir: skillsDir(projectDir), skillsDir: skillsDir(dir), dbFile: db }),
+    board: buildBoardHandlers({
+      signals: boardSignals,
+      events: (page) => listHandoffs(db, page),
+      rejections: () => listSignalRejections(db),
+      change: (m) => applyOwnerSignalMutation(db, m, new Date()),
+      groups: () => listGroupHolds(db, new Date()),
+      hold: (m) => applyGroupHold(db, m, new Date()),
+    }),
     routines: buildRoutineHandlers({
       loadRoutines: () => loadRoutines(routinesPath),
       // Model check only when enabling/enabled: pausing must never be blocked by a model that
@@ -893,8 +922,13 @@ export async function createHost(deps: HostDeps) {
         const todos = await listTodos(db, name);
         return { pending: todos.filter((t) => t.status === "pending").length, running: todos.filter((t) => t.status === "running").length };
       },
-      runNow: (name) => admit(() => routineScheduler.startRunNow(name)),
-      retryLast: (name, runId) => admit(() => routineScheduler.startRetryLast(name, runId)),
+      runNow: (name, force) => admit(() => routineScheduler.startRunNow(name, {}, force)),
+      settleHeld: routineScheduler.settleHeld,
+      board: { signals: boardSignals, heldSlots: () => listHeldSlots(db), rejections: () => listSignalRejections(db), groups: () => listGroupHolds(db, new Date()) },
+      unreadable: () => unreadableRoutineFiles(routinesPath),
+      dropHeld: (name, slotAt) => routineScheduler.dropHeld(name, slotAt),
+      handoffProblems: () => handoffProblems(db, new Date()),
+      retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
       stopRuns: (name) => {
         routineBubbles.stopping(name);
@@ -903,6 +937,7 @@ export async function createHost(deps: HostDeps) {
       onRoutineDeleted: async (name) => {
         await deleteTodosForRoutine(db, name);
         clearWatch(db, name);
+        forgetSproutCoordination(db, name, new Date());
         pruneStepAttempts(db, name, []);
       },
       attempts: (runId) => listStepAttempts(db, runId).map((a) => ({
@@ -915,7 +950,7 @@ export async function createHost(deps: HostDeps) {
       watch: {
         isSeeded: (r) => (r.watch ? isWatchSeeded(db, r.name, watchSourceKey(r.watch)) : true),
         pollFailures: (name) => routineScheduler.pollFailures(name),
-        checkNow: (name) => routineScheduler.checkNow(name),
+        checkNow: (name, force) => routineScheduler.checkNow(name, force),
         previewWatch: routines.pollWatch,
         enableWatch: (name, queueExisting, until, expect) => routineScheduler.enableWatch(name, queueExisting, until, expect),
         sinkRecipients: () => sinkRecipients(dir),

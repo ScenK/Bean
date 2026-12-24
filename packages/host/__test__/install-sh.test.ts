@@ -78,6 +78,7 @@ describe("install.sh", { timeout: 30_000 }, () => {
     const back = spawnSync("/bin/sh", [wrapper, "rollback"], { env: { HOME: home, PATH: `${join(t, "bin")}:/usr/bin:/bin` }, encoding: "utf8" });
     expect(back.status).toBe(0);
     expect(back.stdout).toContain("bean-core on: 1.0.0");
+    expect(back.stdout).toMatch(/If 1\.0\.0 is from before sprout signals: it skips sprouts that start after another one, and ignores holds/);
     expect(readlinkSync(join(root, "current"))).toBe("versions/1.0.0");
     expect(readlinkSync(join(root, "previous"))).toBe("versions/2.0.0");
     expect(readFileSync(join(t, "calls"), "utf8")).toMatch(/kickstart -k gui\/\d+\/dev\.bean\.core/);

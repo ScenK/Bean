@@ -1256,6 +1256,32 @@ describe("propose_send", () => {
   });
 });
 
+describe("propose_signal and propose_group_pause (#1673)", () => {
+  it("are offered only with coordinationAvailable, byte-stable, with no signal or group in them", async () => {
+    const offered: ToolSpec[][] = [];
+    const deps: ConverseDeps = { model: "m", chat: async ({ tools }) => { offered.push(tools ?? []); return { content: "", toolCalls: [] }; } };
+    const ours = (i: number) => offered[i]!.filter((t) => ["propose_signal", "propose_group_pause"].includes(t.name));
+    await conv({ latestUserText: "x", deps });
+    await conv({ latestUserText: "x", deps, coordinationAvailable: true });
+    await conv({ latestUserText: "clear deploy", deps, coordinationAvailable: true, sproutCatalog: [{ name: "ship" }], now: () => new Date(2027, 0, 1) });
+    expect(ours(0)).toEqual([]);
+    expect(ours(1)).toHaveLength(2);
+    expect(JSON.stringify(ours(2))).toBe(JSON.stringify(ours(1)));
+  });
+
+  it("hand back the checked proposal; a bad one goes back to the model to fix; an un-offered call is refused", async () => {
+    const call = (name: string, args: unknown) => depsReturning("", [{ name, args }]);
+    const ok = await conv({ latestUserText: "x", deps: call("propose_signal", { action: "set", key: "deploy", value: "busy", ttlMinutes: 60 }), coordinationAvailable: true });
+    expect(ok.proposedCoordination).toEqual({ kind: "signal", action: "set", key: "deploy", value: "busy", ttlMinutes: 60 });
+    const group = await conv({ latestUserText: "x", deps: call("propose_group_pause", { action: "resume", group: "Work" }), coordinationAvailable: true });
+    expect(group.proposedCoordination).toEqual({ kind: "group", action: "resume", group: "Work" });
+    let round = 0;
+    const fixing: ConverseDeps = { model: "m", chat: async () => ({ content: "", toolCalls: [{ name: "propose_signal", args: { action: "set", key: "deploy", value: "busy", ...(round++ ? { ttlMinutes: null } : {}) } }] }) };
+    expect((await conv({ latestUserText: "x", deps: fixing, coordinationAvailable: true })).proposedCoordination).toMatchObject({ ttlMinutes: null });
+    expect((await conv({ latestUserText: "x", deps: call("propose_signal", { action: "clear", key: "deploy" }) })).proposedCoordination).toBeUndefined();
+  });
+});
+
 test("a failing chat call surfaces the real reason, not a blanket API-key blame", async () => {
   const deps: ConverseDeps = {
     model: "gpt-5.6-luna",

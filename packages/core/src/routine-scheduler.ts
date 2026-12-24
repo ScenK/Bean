@@ -1,8 +1,12 @@
 // packages/core/src/routine-scheduler.ts
 import { nextRun } from "./cron.js";
-import { describeCoordinationErrors } from "./coordination-types.js";
-import { appendRunRecord, hasEnded, isArchived, isExpired, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
+import { randomUUID } from "node:crypto";
+import { coordinationOf, describeCoordinationErrors, type GroupHold, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
+import { judgeBatch, type RunSignals, type SignalWrite } from "./signal-writes.js";
+import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
+import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, longestChain, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
+import { evaluateGuards, groupHoldOf, groupPausedText, guardsText } from "./standing.js";
 import { takesAnswers } from "./sprout-answers.js";
 import { DONE_FOOTER, type RoutineRunResult } from "./routine-runner.js";
 import type { TodoItem } from "./todo-store.js";
@@ -21,6 +25,32 @@ export interface WatchSeenDeps {
   /** Records ids as seen; returns the ones that weren't. */
   markNew: (routine: string, ids: string[]) => string[];
 }
+
+/** The held cron slots (`held_cron_slots` in bean.db; a Map in tests). */
+export interface HeldSlotDeps {
+  get: (routine: string) => HeldCronSlot | undefined;
+  upsert: (slot: Required<HeldCronSlot>) => void;
+  consume: (routine: string, slotAt: string) => void;
+  drop: (routine: string, slotAt: string) => boolean;
+  delete: (routine: string) => void;
+}
+
+/** The handoff outbox (`handoff_events` in bean.db). Every write checks the scheduler lease itself. */
+export interface HandoffDeps {
+  /** Fails starts that were left half-done. False = the lease isn't ours. */
+  recover: (now: Date) => boolean;
+  due: () => HandoffRow[];
+  claim: (id: string, now: Date) => "claimed" | "capped" | "gone";
+  /** Queues the handoff's task on its target and settles it, at once. */
+  queue: (e: HandoffRow, now: Date) => "queued" | "deduped" | "capped" | "gone";
+  settle: (ids: string[], status: "held" | "delivered" | "deduped" | "refused" | "failed", reason: string | undefined, now: Date) => void;
+}
+
+/** Its guards or its group's pause refused it. `text` names the signals or the group, so it's for the owner only; the `reason` beside it doesn't. */
+export interface GuardRefusal { text: string; canForce: boolean }
+/** Key-free: a refusal's reason can reach a shared channel. */
+export const BLOCKED_REASON = "it's on hold — waiting on a signal";
+export const GROUP_PAUSED_REASON = "it's on hold — its group is paused";
 
 export interface RoutineSchedulerDeps {
   loadRoutines: () => Promise<Routine[]>;
@@ -50,7 +80,19 @@ export interface RoutineSchedulerDeps {
    * Absent = no exact-todo runs. */
   claimTodoById?: (id: string) => Promise<TodoItem | undefined>;
   /** Watch triggers (all optional — absent = watch routines never poll). */
-  pollWatch?: (watch: RoutineWatch) => Promise<WatchItem[]>;
+  /** `onWrites` gets the signals a live poll's command reported; checks that must commit none omit it. */
+  pollWatch?: (watch: RoutineWatch, onWrites?: (writes: SignalWrite[]) => void) => Promise<WatchItem[]>;
+  /** Commits what a run or a live poll (`runId` absent) reported and hands off, at once and only while
+   * this host holds the scheduler lease. Absent = both are dropped. */
+  commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => void;
+  /** Absent = nothing is handed off. */
+  handoffs?: HandoffDeps;
+  /** Every signal now, for the `requires` guards. Absent = guards aren't checked. */
+  signals?: () => SignalEntry[];
+  /** The groups' pauses as they read at `now` (`listGroupHolds`). Absent = no group is ever paused. */
+  groupHolds?: (now: Date) => GroupHold[];
+  /** Absent = a blocked slot isn't recorded; it just stays due. */
+  heldSlots?: HeldSlotDeps;
   watchSeen?: WatchSeenDeps;
   addTodo?: (routine: string, text: string) => Promise<void>;
   saveRoutine?: (routine: Routine) => Promise<void>;
@@ -74,14 +116,17 @@ export type SchedulerPause = { until: Date } | { skipNext: true } | { resume: tr
 /** ISO times; `notPaused` = a resume found no pause in force and changed nothing. */
 export type SchedulerPauseOutcome = { pausedUntil: string; skipped?: string } | { resumed: true } | { notPaused: true };
 
-export interface WatchCheckResult { newItems: number; error?: string }
+/** `blocked` = guards keep its items from being delivered or run, though it was checked; or its group is
+ * paused, and it wasn't. */
+export interface WatchCheckResult { newItems: number; error?: string; blocked?: GuardRefusal }
 
 /** The chat conversation a triggered run was started from (`channel` absent = the owner's DM). */
 export interface RunOrigin { transport: "discord" | "teams"; channel?: string }
 
 /** A triggered run's asks: `brief` = each outcome carries its run's brief; `origin` = where the
- * result goes back to, so a chat sink resolving there is skipped (#920). */
-export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed }
+ * result goes back to, so a chat sink resolving there is skipped (#920). `lineage` = the handoff that
+ * started it. */
+export interface RunOpts { brief?: boolean; origin?: RunOrigin; retry?: RetrySeed; lineage?: HandoffLineage }
 
 /** One admitted run. `id` = its RunRecord id (absent when it threw before a record existed).
  * `brief` = the chat sinks' body for this run alone, capped at RUN_BRIEF_MAX — only when the
@@ -97,7 +142,7 @@ export type TriggerResult =
   | { status: "started"; done: Promise<TriggerOutcome> }
   /** Run now with every slot busy (#923): the todo waits at the front of the queue and runs next. */
   | { status: "next" }
-  | { status: "refused"; reason: string }
+  | { status: "refused"; reason: string; blocked?: GuardRefusal }
   | { status: "checked"; result: WatchCheckResult };
 
 /** A run's brief bound: a chat-sized answer, not the full report (that stays in the record). */
@@ -129,11 +174,11 @@ export interface FillResult { runs: RunOutcome[]; stopped: boolean }
 
 /** A run-now/retry admission: `done` (the runs' end) stays nested so a lane or an `await` of the
  * admission never waits on the run itself. */
-export type SchedulerAdmission = { started: true; done: Promise<FillResult> } | { started: false; reason: string };
+export type SchedulerAdmission = { started: true; done: Promise<FillResult> } | { started: false; reason: string; blocked?: GuardRefusal };
 
 /** An admission awaited to its end — what the full-await `runNow`/`retryLast` answer. */
-async function finished(a: SchedulerAdmission): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
-  if (!a.started) return { started: false, reason: a.reason };
+async function finished(a: SchedulerAdmission): Promise<{ started: boolean; reason?: string; blocked?: GuardRefusal; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
+  if (!a.started) return a;
   const ran = await a.done; // outside the lane: the run's own commit takes it
   return {
     started: true,
@@ -163,6 +208,9 @@ function asOrdinary(result: RoutineRunResult): RoutineRunResult {
     ...(result.footer ? { footer: result.footer.replace(line, "") } : {}),
   };
 }
+
+/** How many todos a forced run may still claim past the guards. */
+interface ForceBudget { left: number }
 
 const TICK_MS = 30_000;
 export const ALARM_AFTER = 3;
@@ -217,7 +265,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   // Run-now todos that found every slot busy (#923), per routine, newest last: a freed slot runs the
   // newest, matching the queue (each Run now goes in front of the last). A drain or worker usually takes it first (it's at the queue's front), and then its
   // exact claim just loses. In memory only — after a restart the queue's front order still holds.
-  const waiting = new Map<string, string[]>();
+  const waiting = new Map<string, { id: string; force: boolean }[]>();
   // One serial lane per sprout (#980): a keyed promise chain. Only short admission (re-read the
   // definition, check it, take the slot / claim the todo) and commit (re-read, check, write the
   // ending / hand off poll results) phases run in it — never a run, a poll's fetch, fill() or
@@ -238,16 +286,96 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Malformed coordination fields: nothing starts it automatically until they're fixed (it still
    * expires and runs by hand). */
   const broken = (r: Routine): boolean => describeCoordinationErrors(r).length > 0;
+  /** What `force` never gets past, though a plain run by hand may. */
+  const forceProblem = (r: Routine): string | undefined =>
+    r.needsOwnerApproval ? "it needs your approval first" : ended(r) ? `it ended ${untilLabel(r.until)} — give it a later end date first` : undefined;
+  const groupHold = (r: Routine): GroupHold | undefined => (r.group === undefined ? undefined : groupHoldOf(r, deps.groupHolds?.(now()) ?? [], now()));
+  /** `r`'s group is paused: unlike a guard's hold, its polls stop and its slots are skipped, not held. */
+  const groupBlock = (r: Routine): GuardRefusal | undefined => {
+    const h = groupHold(r);
+    return h?.pausedAt !== undefined ? { text: groupPausedText(h), canForce: forceProblem(r) === undefined } : undefined;
+  };
+  /** Why `r`'s group or its guards hold it now, or undefined. Synchronous, like refuseRun. */
+  const guardBlock = (r: Routine): GuardRefusal | undefined => {
+    const group = groupBlock(r);
+    if (group) return group;
+    const { requires } = coordinationOf(r);
+    if (!deps.signals || requires.length === 0) return undefined;
+    const { blocked } = evaluateGuards(requires, deps.signals(), now());
+    return blocked.length > 0 ? { text: guardsText(blocked), canForce: forceProblem(r) === undefined } : undefined;
+  };
+  const blockReason = (r: Routine): string => (groupBlock(r) ? GROUP_PAUSED_REASON : BLOCKED_REASON);
   let timer: ReturnType<typeof setInterval> | undefined;
   const checkSinks = async (routine: Routine, result: RoutineRunResult): Promise<RoutineRunResult> =>
     withSinkProblems(result, (await deps.sinkProblems?.(routine)) ?? []);
 
-  const scheduleBase = (state: RoutineState | undefined): Date => {
-    const last = state?.lastRun ? new Date(state.lastRun) : startedAt;
+  const zone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const sameSchedule = (h: HeldCronSlot, r: Routine): boolean => h.cron === r.cron && h.tz === zone();
+  /** The sprout's held-slot row, when it belongs to the schedule it has now. */
+  const heldOf = (r: Routine): HeldCronSlot | undefined => {
+    const h = deps.heldSlots?.get(r.name);
+    return h && sameSchedule(h, r) ? h : undefined;
+  };
+  /** Its slot still waits: not consumed, and no run or pause (its group's too) since covers it. */
+  const isWaiting = (h: HeldCronSlot | undefined, r: Routine, state: RoutineState | undefined): h is HeldCronSlot => {
+    if (h?.blockedSince === undefined) return false;
+    const at = Date.parse(h.slotAt);
+    const group = groupHold(r);
+    if (group?.pausedAt !== undefined || (group?.resumedAt !== undefined && Date.parse(group.resumedAt) > at)) return false;
+    return !(state?.lastRun && Date.parse(state.lastRun) >= at) && !(state?.pausedUntil && Date.parse(state.pausedUntil) > at);
+  };
+  /** Any run, pause or switch-off consumes the waiting slot. */
+  const consumeHeld = (name: string): void => {
+    const h = deps.heldSlots?.get(name);
+    if (h?.blockedSince !== undefined) deps.heldSlots!.consume(name, h.slotAt);
+  };
+
+  const scheduleBase = (r: Routine, state: RoutineState | undefined, held?: HeldCronSlot): Date => {
+    const ran = state?.lastRun ? new Date(state.lastRun) : startedAt;
+    const last = held && Date.parse(held.slotAt) > ran.getTime() ? new Date(held.slotAt) : ran;
     // A pause (#1565): the next slot is the first at or after pausedUntil (nextRun is strictly after
     // its base, so 1 ms back) — every slot inside it is consumed with no run, notice or catch-up.
-    const resume = state?.pausedUntil ? new Date(Date.parse(state.pausedUntil) - 1) : undefined;
-    return resume && resume > last ? resume : last;
+    // The group's last resume counts the same way, so resuming many sprouts fires no stale slots.
+    const resumes = [state?.pausedUntil, groupHold(r)?.resumedAt].flatMap((t) => (t ? [Date.parse(t) - 1] : []));
+    return new Date(Math.max(last.getTime(), ...resumes));
+  };
+
+  /** The latest slot due by `at` (a waiting one, or any passed since), or undefined. */
+  const dueSlot = (r: Routine, state: RoutineState | undefined, at: Date): Date | undefined => {
+    const held = heldOf(r);
+    let slot = isWaiting(held, r, state) ? new Date(held.slotAt) : undefined;
+    let from = slot ?? scheduleBase(r, state, held);
+    for (;;) {
+      let next: Date;
+      try {
+        next = nextRun(r.cron ?? "", from);
+      } catch {
+        return slot; // unparseable cron in a hand-edited file, or no fire within a year
+      }
+      if (next > at) return slot;
+      if (next <= from) return slot ?? next; // a fall-back's repeated hour scans backwards
+      slot = from = next;
+    }
+  };
+
+  /** Records `r`'s latest due slot as held (in its lane). Never a RunRecord: see
+   * .memory/convention-blocks-are-state-not-runs.md. */
+  const hold = (r: Routine, state: RoutineState | undefined): void => {
+    const slot = r.cron !== undefined && deps.heldSlots ? dueSlot(r, state, now()) : undefined;
+    if (slot) deps.heldSlots!.upsert({ routine: r.name, cron: r.cron!, tz: zone(), slotAt: slot.toISOString(), blockedSince: now().toISOString() });
+  };
+
+  /** Brings the held slot in line with a definition that changed (in its lane): off or no longer
+   * scheduled consumes it; another schedule starts from now, so neither the old slot nor one the new
+   * schedule would have had before the edit runs. */
+  const settleHeld = async (r: Routine): Promise<void> => {
+    const h = deps.heldSlots?.get(r.name);
+    if (!h) return;
+    if (!r.enabled || r.cron === undefined) return consumeHeld(r.name);
+    if (sameSchedule(h, r)) return;
+    await updateState(r.name, (s) => s?.lastRun && Date.parse(s.lastRun) >= Date.parse(h.slotAt) ? s
+      : { ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined });
+    deps.heldSlots!.delete(r.name);
   };
 
   // Every .state.json write goes through one chain: ticks overlap (a long run keeps one tick
@@ -283,6 +411,26 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try { deps.pruneAttempts?.(name, keep); } catch (err) { console.warn("bean: step attempt prune failed", err instanceof Error ? err.name : err); }
   };
 
+  /** Before the run's record is saved. A failed write loses the signals and handoffs, never the run. */
+  const commitSignals = (routine: string, runId: string | undefined, s: RunSignals = { signals: [], rejected: [] }, handoffs: NewHandoff[] = []): void => {
+    if (s.signals.length + s.rejected.length + handoffs.length === 0) return;
+    try {
+      deps.commitSignals?.(routine, runId, s, ...(handoffs.length > 0 ? [handoffs] : []));
+    } catch (err) {
+      console.error(`bean: routine "${routine}" couldn't save its signals and handoffs`, err);
+    }
+  };
+  const commitRun = async (routine: Routine, result: RoutineRunResult, lineage: HandoffLineage | undefined): Promise<void> => {
+    const edges = deps.handoffs ? firedEdges(routine, result) : [];
+    let handoffs: NewHandoff[] = [];
+    try {
+      if (edges.length > 0) handoffs = newHandoffs(routine.name, edges, result, longestChain(lineage, result.chain), await deps.loadRoutines());
+    } catch (err) {
+      console.error(`bean: routine "${routine.name}" couldn't hand off`, err);
+    }
+    commitSignals(routine.name, result.record.id, result.signals, handoffs);
+  };
+
   // Consecutive poll failures, in memory (resets on restart — the alarm is a nudge, not a log).
   const failures = new Map<string, number>();
   const polling = new Set<string>();
@@ -301,9 +449,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     const left = count(routine.name) - 1;
     if (left > 0) running.set(routine.name, left);
     else running.delete(routine.name);
+    void wakeHandoffs(); // this run's own, and any held because the slot was taken
     const next = waiting.get(routine.name)?.pop();
     if (waiting.get(routine.name)?.length === 0) waiting.delete(routine.name);
-    if (next !== undefined && !stopped && mayFire()) void runExact(routine, next); // settles its own errors
+    if (next !== undefined && !stopped && mayFire()) void runExact(routine, next.id, next.force); // settles its own errors
     if (!ran || !routine.watch || stopped || !mayFire()) return;
     // Against the current definition: a watch disabled mid-run must not run its check again.
     void deps.loadRoutines().then(async (all) => {
@@ -317,14 +466,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** The single run (maxParallel 1, plain routines): one runRoutine call drains the queue.
    * Resolves with the run's status (a throw before a record exists counts as failed). A stopped
    * run is recorded but goes to no sink and triggers no post-run watch poll. */
-  async function execute(routine: Routine, ctl: AbortController, opts: RunOpts, grace: boolean): Promise<FillResult> {
+  async function execute(routine: Routine, ctl: AbortController, opts: RunOpts, grace: boolean, budget?: ForceBudget): Promise<FillResult> {
     let run: RunOutcome = { status: "failed" };
     let stoppedRun = false;
     try {
       await stamp(routine.name);
-      const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace) : undefined, opts.retry));
+      const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry));
       run = outcomeOf(result);
       stoppedRun = result.stopped === true;
+      await commitRun(routine, result, opts.lineage);
       const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record);
       if (result.record.done && !stoppedRun) await settleDone(routine, result, run, opts, save);
       else {
@@ -343,27 +493,27 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Run now (#923): one slot, taken synchronously, runs exactly this todo — never the rest of the
    * queue, and its end starts no post-run poll or drain. A lost claim (a drain took it) frees the
    * slot with no run. Undefined = no free slot (nothing taken). */
-  function runExact(routine: Routine, todoId: string): Promise<FillResult> | undefined {
+  function runExact(routine: Routine, todoId: string, force: boolean): Promise<FillResult> | undefined {
     const claimById = deps.claimTodoById;
     if (!claimById || refuseRun(routine)) return undefined;
     running.set(routine.name, count(routine.name) + 1);
     let claimed = false;
     const once = (): Promise<TodoItem | undefined> => (claimed ? Promise.resolve(undefined) : (claimed = true, claimById(todoId)));
-    return worker(routine, once, admit(routine.name), {}, false, ended(routine));
+    return worker(routine, once, admit(routine.name), {}, false, ended(routine), force ? { left: 1 } : undefined);
   }
 
   /** A maxParallel worker: claim a todo, run it as its own run, repeat until nothing's pending.
    * `postRun` false = its end polls nothing (a Run-now run, #923).
    * A lost claim ends the worker with no bubble, record or digest. Resolves with one status per
    * claimed todo. */
-  async function worker(routine: Routine, claim: (name: string) => Promise<TodoItem | undefined>, ctl: AbortController, opts: RunOpts, postRun: boolean, grace: boolean): Promise<FillResult> {
+  async function worker(routine: Routine, claim: (name: string) => Promise<TodoItem | undefined>, ctl: AbortController, opts: RunOpts, postRun: boolean, grace: boolean, budget?: ForceBudget): Promise<FillResult> {
     const runs: RunOutcome[] = [];
     let stoppedRun = false;
     // A stopped worker claims nothing more; a todo whose claim was in flight at the Stop still
     // goes to runRoutine, which fails it unrun (its signal is already aborted).
     // Each claim is admitted in the sprout's lane against the current definition: once a sibling's
     // done ended the sprout or a restore came in (either changes `until`), or it's archived, it stops.
-    const admitted = laneClaim(routine, claim, grace);
+    const admitted = laneClaim(routine, claim, grace, budget);
     const next = (): Promise<TodoItem | undefined> => (ctl.signal.aborted ? Promise.resolve(undefined) : admitted(routine.name));
     try {
       for (let todo = await next(); todo; todo = await next()) {
@@ -372,6 +522,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           const result = await checkSinks(routine, await deps.runRoutine(routine, todo, ctl.signal));
           runs[at] = outcomeOf(result);
           if (result.stopped) stoppedRun = true;
+          await commitRun(routine, result, opts.lineage);
           const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, true);
           if (result.record.done && !result.stopped) await settleDone(routine, result, runs[at]!, opts, save);
           else {
@@ -381,6 +532,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         } catch (err) {
           console.error(`bean: routine "${routine.name}" todo run failed`, err);
         }
+        void wakeHandoffs();
       }
     } catch (err) {
       console.error(`bean: routine "${routine.name}" claim failed`, err);
@@ -435,32 +587,51 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
    * a sibling's done ended the sprout or a restore came in (either changes `until`), once it's
    * archived, and once its deadline passes — unless `grace`: the sprout had already ended when the
    * run was admitted (read synchronously at admission, before any await — only a run by hand gets
-   * that, the tick never admits an ended sprout). */
-  function laneClaim(routine: Routine, claim: (name: string) => Promise<TodoItem | undefined>, grace: boolean): (name: string) => Promise<TodoItem | undefined> {
+   * that, the tick never admits an ended sprout). Guards hold every claim, unless a forced run's
+   * `budget` pays for it: shared by that run's workers, and once spent they stop. */
+  function laneClaim(routine: Routine, claim: (name: string) => Promise<TodoItem | undefined>, grace: boolean, budget?: ForceBudget): (name: string) => Promise<TodoItem | undefined> {
     return (name) => withSprout(name, async () => {
       const c = await find(name);
       // Paused since admission (#1234): no further todos; a run by hand on a paused sprout keeps draining.
       const paused = routine.enabled && c?.enabled === false;
       // Broken since admission: the same, unless it was started by hand while broken.
-      return c && !paused && (broken(routine) || !broken(c)) && !isArchived(c, now()) && c.until === routine.until && (grace || !ended(c)) ? claim(name) : undefined;
+      if (!c || paused || (!broken(routine) && broken(c)) || isArchived(c, now()) || c.until !== routine.until || (!grace && ended(c))) return undefined;
+      if (budget ? budget.left <= 0 || forceProblem(c) : guardBlock(c)) return undefined;
+      const todo = await claim(name);
+      if (todo && budget) {
+        budget.left--;
+        try {
+          consumeHeld(name); // an exact forced todo is the waiting slot's run too (fill already did it for the rest)
+        } catch (err) {
+          console.error(`bean: routine "${name}" couldn't consume its held slot`, err); // the todo is claimed: it must run
+        }
+      }
+      return todo;
     });
   }
 
   /** Starts runs into the routine's free slots (maxParallel − live). The slots are taken
    * synchronously, before any await, so concurrent fills never overcommit. Resolves when the
    * started runs end, with one outcome per run they made. Each run/worker's Stop handle is
-   * registered here, with its slot. */
-  async function fill(routine: Routine, opts: RunOpts = {}): Promise<FillResult> {
+   * registered here, with its slot. `forced` = the owner confirmed one run past its guards: a
+   * todo-driven sprout takes one todo, also when the hold has cleared by now. A waiting cron slot is consumed first (this run is it); if that can't be
+   * saved it throws synchronously, so the caller's admission fails with nothing started. */
+  function fill(routine: Routine, opts: RunOpts = {}, forced = false): Promise<FillResult> {
+    consumeHeld(routine.name);
+    return startRuns(routine, opts, forced);
+  }
+  async function startRuns(routine: Routine, opts: RunOpts, forced: boolean): Promise<FillResult> {
     const slots = deps.claimTodo ? parallelSlots(routine) : 1;
     const free = slots - count(routine.name);
     if (free <= 0) return { runs: [], stopped: false };
+    const budget: ForceBudget | undefined = forced ? { left: 1 } : undefined;
     running.set(routine.name, count(routine.name) + free);
     const grace = ended(routine); // at admission, before any await (see laneClaim)
-    if (slots === 1 || !deps.claimTodo) return execute(routine, admit(routine.name), opts, grace);
+    if (slots === 1 || !deps.claimTodo) return execute(routine, admit(routine.name), opts, grace, budget);
     const claim = deps.claimTodo;
     const ctls = Array.from({ length: free }, () => admit(routine.name));
     await stamp(routine.name).catch((err: unknown) => console.error(`bean: routine "${routine.name}" stamp failed`, err));
-    const all = await Promise.all(ctls.map((ctl) => worker(routine, claim, ctl, opts, true, grace)));
+    const all = await Promise.all(ctls.map((ctl) => worker(routine, claim, ctl, opts, true, grace, budget)));
     return { runs: all.flatMap((r) => r.runs), stopped: all.some((r) => r.stopped) };
   }
 
@@ -474,6 +645,13 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (live >= slots) return slots > 1 ? `${live}/${slots} running` : "already running";
     return undefined;
   };
+  /** `refuseRun`, then the guards unless `force`. */
+  const refuse = (routine: Routine, force: boolean): { reason: string; blocked?: GuardRefusal } | undefined => {
+    const reason = refuseRun(routine) ?? (force ? forceProblem(routine) : undefined);
+    if (reason) return { reason };
+    const blocked = force ? undefined : guardBlock(routine);
+    return blocked && { reason: blockReason(routine), blocked };
+  };
   const noSuch = (name: string): string => `no sprout named "${name}"`;
 
   const pollDue = (routine: Routine & { watch: RoutineWatch }, state: RoutineState | undefined, at: Date): boolean =>
@@ -481,28 +659,30 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
 
   /** New items on a notify-only watch: the digest is built here (no model, no runRoutine) and
    * one RunRecord is written per fire, so the Dashboard and run list show it. */
-  /** False = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
-  async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean): Promise<boolean> {
+  /** The fire's run id. Undefined = `lost()` turned true before delivery started (lease gone): nothing was delivered. */
+  async function fireNotify(routine: Routine, items: WatchItem[], at: string, lost: () => boolean): Promise<string | undefined> {
+    const id = randomUUID();
     const digest = watchDigest(items);
     const fired = await checkSinks(routine, {
-      digest, results: [], record: { startedAt: at, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
+      digest, results: [], record: { id, startedAt: at, finishedAt: now().toISOString(), status: "ok", digest, steps: [] },
     });
     await appendAndPrune(routine.name, fired.record, () => count(routine.name) > 0);
     // ponytail: a lease lost during the history save leaves that one record undelivered; the new
     // holder re-offers the items (not marked seen). Delivery itself, once started, can't be recalled.
-    if (lost()) return false;
+    if (lost()) return undefined;
     await deps.deliverDigest(routine, fired);
-    return true;
+    return id;
   }
 
   /** One poll: seed on first sight (fires nothing), otherwise diff against the seen-set.
    * Todo-driven watches only queue — the queue is the due signal tick() drains. */
   /** `auto` = a scheduled/post-run poll: a lease lost mid-poll drops its results with no side
    * effects (nothing marked seen, so the new holder's next poll re-offers them). Check now isn't. */
-  async function poll(routine: Routine, auto = false): Promise<WatchCheckResult> {
+  async function poll(routine: Routine, auto = false, force = false): Promise<WatchCheckResult> {
     const watch = routine.watch;
     const lost = (): boolean => auto && !mayFire();
     if (!watch || !deps.pollWatch || !deps.watchSeen) return { newItems: 0, error: "watch polling isn't available" };
+    if (auto && groupBlock(routine)) return { newItems: 0 }; // a paused group's watches aren't checked
     if (polling.has(routine.name)) return { newItems: 0, error: "already checking" };
     const at = now().toISOString();
     // A failed check OR a failed hand-off (todo insert, digest delivery) is one failure: it
@@ -519,13 +699,14 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     polling.add(routine.name);
     try {
       let items: WatchItem[];
+      let writes: SignalWrite[] = [];
       try {
-        items = await deps.pollWatch(watch);
+        items = await deps.pollWatch(watch, (w) => { writes = w; });
       } catch (err) {
         return await fail(err);
       }
       // The hand-off is the poll's commit, in the sprout's lane against the current definition.
-      return await withSprout(routine.name, () => handOff(items));
+      return await withSprout(routine.name, () => handOff(items, writes));
     } catch (err) {
       console.error(`bean: watch "${routine.name}" poll failed`, err);
       return await fail(err);
@@ -533,7 +714,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       polling.delete(routine.name);
     }
 
-    async function handOff(items: WatchItem[]): Promise<WatchCheckResult> {
+    async function handOff(items: WatchItem[], writes: SignalWrite[]): Promise<WatchCheckResult> {
       if (!watch || !deps.watchSeen) return { newItems: 0 };
       // Edited while this poll was in flight: these results belong to the old source — drop
       // them rather than seeding/stamping the new one with them. Ended, or restored (`until`
@@ -542,19 +723,29 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       if (!current?.watch || watchSourceKey(current.watch) !== watchSourceKey(watch)) return { newItems: 0 };
       if (ended(current) || current.until !== routine.until) return { newItems: 0 };
       if (lost()) return { newItems: 0 };
+      // Paused while this poll was in flight: dropped whole — nothing seen, seeded, or written to a signal.
+      const paused = force ? undefined : groupBlock(current);
+      if (paused) return { newItems: 0, blocked: paused };
       const unique = [...new Map(items.map((i) => [i.id, i])).values()];
       const ids = unique.map((i) => i.id);
       const source = watchSourceKey(watch);
       let fresh: WatchItem[] = [];
+      let runId: string | undefined;
+      const blocked = force ? undefined : guardBlock(current);
+      let signals: RunSignals | undefined; // stays unset on a seeding poll
       if (!deps.watchSeen.isSeeded(routine.name, source)) {
         deps.watchSeen.seed(routine.name, source, ids);
       } else {
         const unseen = new Set(deps.watchSeen.unseen(routine.name, ids));
         fresh = unique.filter((i) => unseen.has(i.id));
+        signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
         // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
         // crash or failed insert re-offers it next poll instead of silently dropping it.
-        if (fresh.length > 0 && routine.steps.length === 0) {
-          if (!(await fireNotify(routine, fresh, at, lost))) return { newItems: 0 };
+        if (blocked && fresh.length > 0 && routine.steps.length === 0) {
+          fresh = []; // on hold: left unseen, so the first poll after it delivers them
+        } else if (fresh.length > 0 && routine.steps.length === 0) {
+          runId = await fireNotify(routine, fresh, at, lost);
+          if (runId === undefined) return { newItems: 0 };
         } else {
           for (const item of fresh) {
             if (lost()) return { newItems: 0 }; // the rest stay unseen for the new holder
@@ -562,11 +753,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
             deps.watchSeen.markNew(routine.name, [item.id]);
           }
         }
-        deps.watchSeen.markNew(routine.name, ids); // refresh seen_at for everything still there
+        // Refresh seen_at for everything still there, except what's held back above.
+        const handed = new Set(fresh.map((i) => i.id));
+        deps.watchSeen.markNew(routine.name, ids.filter((id) => handed.has(id) || !unseen.has(id)));
       }
       failures.delete(routine.name);
       await updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: undefined }));
-      return { newItems: fresh.length };
+      // Every live poll, new items or not — last, so a poll that failed anywhere above commits none.
+      commitSignals(routine.name, runId, signals);
+      return { newItems: fresh.length, ...(blocked ? { blocked } : {}) };
     }
   }
 
@@ -599,6 +794,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         }
       }
       for (const r of routines) {
+        // Switched off or off its schedule by a save that didn't settle this (a bot's own write).
+        if ((!r.enabled || r.cron === undefined) && deps.heldSlots?.get(r.name)?.blockedSince !== undefined) await settleCurrent(r.name);
         if (isExpired(r, now())) await expire(r).catch((err: unknown) => console.error(`bean: sprout "${r.name}" expiry failed`, err));
       }
     } catch (err) {
@@ -612,15 +809,22 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     for (const r of candidates) if (!go.includes(r) && checking.get(r.name) === token) checking.delete(r.name);
     let started: ({ ran: Promise<FillResult> } | undefined)[];
     try {
+      // Guards are read here, after this pass's polls: those may have just changed the signals.
       started = await Promise.all(go.map((r) => withSprout(r.name, async () => {
         const c = await find(r.name);
+        const state = c?.cron !== undefined && c.requires !== undefined ? (await deps.loadStates())[r.name] : undefined;
         if (checking.get(r.name) !== token) return undefined;
         checking.delete(r.name);
-        return c?.enabled && !ended(c) && !broken(c) && mayFire() ? { ran: fill(c) } : undefined;
-      })));
+        if (!c?.enabled || ended(c) || broken(c) || !mayFire()) return undefined;
+        if (groupBlock(c)) return undefined; // paused since this pass looked: the next one skips the slot
+        if (!guardBlock(c)) return { ran: fill(c) };
+        hold(c, state);
+        return undefined;
+      }).catch((err: unknown) => { console.error(`bean: routine "${r.name}" admission failed`, err); return undefined; })));
     } finally {
       unflag();
     }
+    await wakeHandoffs(); // after the polls and the due runs
     await Promise.all(started.map((s) => s?.ran));
 
     async function consider(routine: Routine, state: RoutineState | undefined, nowT: Date): Promise<void> {
@@ -636,6 +840,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         if (hasWork) due.push(routine);
         return;
       }
+      if (routine.triggered && routine.cron === undefined) {
+        // No schedule of its own, but todos waiting on it are work (#1666).
+        if (!broken(routine) && routine.todoDriven && deps.hasPendingTodos && await deps.hasPendingTodos(routine.name)) due.push(routine);
+        return;
+      }
       // A missed slot whose move didn't save is never caught up (stamp() — a Run now — clears it).
       if (missedNames.has(routine.name)) return;
       const offAt = seenOff.get(routine.name);
@@ -644,24 +853,157 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         // already did since the off sighting. Dropped only once saved: a failed write retries next tick.
         await updateState(routine.name, (s) => s?.lastRun && new Date(s.lastRun) >= offAt ? s
           : { ...(s ?? { history: [] }), lastRun: nowT.toISOString(), missed: undefined, pausedUntil: undefined }); // the tick's time: a slow poll before this mustn't skip a slot
+        consumeHeld(routine.name);
         seenOff.delete(routine.name);
         return;
       }
-      let dueAt: Date;
-      try {
-        dueAt = nextRun(routine.cron ?? "", scheduleBase(state));
-      } catch {
-        return; // unparseable cron in a hand-edited file — skip, panel save validates
-      }
-      if (dueAt.getTime() > nowT.getTime()) return;
-      if (broken(routine) || (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name)))) {
-        // Broken, or an empty queue: consume the slot without a run — otherwise this stale due time
+      const held = deps.heldSlots?.get(routine.name);
+      if (held && !sameSchedule(held, routine)) return settleCurrent(routine.name);
+      if (held?.blockedSince !== undefined && !isWaiting(held, routine, state)) consumeHeld(routine.name); // its group was paused since
+      if (!dueSlot(routine, state, nowT)) return;
+      if (broken(routine) || groupBlock(routine) || (routine.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(routine.name)))) {
+        // Broken, its group paused, or an empty queue: consume the slot without a run — otherwise this stale due time
         // refires every tick forever (same shape as the missed/no-catch-up rule).
         await updateState(routine.name, (prior) => ({ ...(prior ?? { history: [] }), lastRun: now().toISOString(), missed: undefined }));
+        consumeHeld(routine.name);
         return;
       }
       due.push(routine);
     }
+  }
+
+  // One delivery pass at a time; wakes that come before the next one starts share it.
+  let passes: Promise<void> = Promise.resolve();
+  let nextPass: Promise<void> | undefined;
+  /** Delivers what the outbox holds. Never await it in a sprout's lane: it takes the targets' lanes. */
+  function wakeHandoffs(): Promise<void> {
+    if (!deps.handoffs) return Promise.resolve();
+    const outbox = deps.handoffs;
+    if (nextPass) return nextPass;
+    nextPass = passes = passes.then(() => { nextPass = undefined; return deliverHandoffs(outbox); })
+      .catch((err: unknown) => console.error("bean: delivering handoffs failed", err));
+    return nextPass;
+  }
+
+  async function deliverHandoffs(outbox: HandoffDeps): Promise<void> {
+    if (sweeping) await sweeping;
+    if (stopped || !mayFire()) return;
+    // Passes never overlap, so a row still `starting` here was left by a dead holder or a lost lease.
+    if (!outbox.recover(now())) return;
+    const byTarget = new Map<string, HandoffRow[]>();
+    for (const e of outbox.due()) {
+      if (e.holdExpiresAt !== undefined && Date.parse(e.holdExpiresAt) <= now().getTime()) outbox.settle([e.id], "refused", "held too long", now());
+      else if (e.hopCount > HANDOFF_MAX_HOPS) outbox.settle([e.id], "refused", HOP_CAP_REASON, now());
+      else byTarget.set(e.target, [...(byTarget.get(e.target) ?? []), e]);
+    }
+    if (byTarget.size === 0) return;
+    const all = await deps.loadRoutines();
+    let queued = false;
+    await Promise.all([...byTarget].map(async ([target, events]) => {
+      try {
+        // Tasks first: a start on the same sprout then finds them.
+        for (const e of events) if (e.action === "queue" && await queueOn(outbox, e)) queued = true;
+        const starts = events.filter((e) => e.action === "start");
+        if (starts.length > 0) await startFrom(outbox, target, starts, all);
+      } catch (err) {
+        console.error(`bean: handing off to "${target}" failed`, err);
+      }
+    }));
+    // Not awaited: the tick waits for a pass of its own. A sprout on a schedule still waits for its slot.
+    if (queued) void tick().catch((err: unknown) => console.error("bean: running queued handoffs failed", err));
+  }
+
+  /** Queues one `then: queue` task, in the target's lane so an ending sprout can't get one after its
+   * queue is dropped. True = there's a new todo. What holds the target back holds its queue, not this. */
+  function queueOn(outbox: HandoffDeps, e: HandoffRow): Promise<boolean> {
+    return withSprout(e.target, async () => {
+      const v = await judgeHandoff(e, await deps.loadRoutines());
+      if ("go" in v) return outbox.queue(e, now()) === "queued";
+      if (e.status !== v.status || e.reason !== v.reason) outbox.settle([e.id], v.status, v.reason, now());
+      return false;
+    });
+  }
+
+  /** One start of `target` for all its waiting handoffs, on the longest chain among them. */
+  async function startFrom(outbox: HandoffDeps, target: string, events: HandoffRow[], all: Routine[]): Promise<void> {
+    const open: HandoffRow[] = [];
+    // Judged before reserving, so one that has to wait isn't at risk of a crash mid-start on every tick.
+    for (const e of [...events].sort((a, b) => b.hopCount - a.hopCount)) {
+      const v = await judgeHandoff(e, all);
+      if ("go" in v) open.push(e);
+      else if (e.status !== v.status || e.reason !== v.reason) outbox.settle([e.id], v.status, v.reason, now());
+    }
+    for (let e = open.shift(); e; e = open.shift()) {
+      if (outbox.claim(e.id, now()) !== "claimed") continue;
+      const { id, correlationId, hopCount } = e;
+      const event = e;
+      let out: { ran: Promise<FillResult> } | { status: "held" | "refused"; reason: string };
+      try {
+        out = await withSprout(target, async () => {
+          const v = await judgeHandoff(event, await deps.loadRoutines());
+          if (!("go" in v)) return v;
+          checking.delete(target); // an in-flight tick's due decision for it is now stale
+          return { ran: fill(v.go, { lineage: { correlationId, hopCount } }) }; // no await since judgeHandoff's last checks
+        });
+      } catch (err) {
+        console.error(`bean: handoff to "${target}" couldn't start it`, err);
+        outbox.settle([id], "failed", "it couldn't be started", now());
+        return;
+      }
+      const rest = open.map((o) => o.id);
+      if ("ran" in out) {
+        void out.ran.catch((err: unknown) => console.error(`bean: routine "${target}" run failed`, err));
+        outbox.settle([id], "delivered", undefined, now());
+        outbox.settle(rest, "deduped", "another handoff started it at the same time", now());
+        return;
+      }
+      if (out.status === "held") return outbox.settle([id, ...rest], "held", out.reason, now());
+      outbox.settle([id], "refused", out.reason, now());
+    }
+  }
+
+  /** Whether a handoff may start (or queue on) its target now, has to wait, or never will. The source may be off: a
+   * run that ended its sprout still hands off. */
+  async function judgeHandoff(e: HandoffRow, all: Routine[]): Promise<{ go: Routine } | { status: "held" | "refused"; reason: string }> {
+    const refused = (reason: string) => ({ status: "refused" as const, reason });
+    const held = (reason: string) => ({ status: "held" as const, reason });
+    const source = all.find((r) => r.name === e.source);
+    const edge = source && coordinationOf(source).then.find((x) => x.id === e.edgeId);
+    if (!edge) return refused("this handoff was removed");
+    const target = all.find((r) => r.name === e.target);
+    if (!target) return refused(`${e.target} doesn't exist`);
+    if (isArchived(target, now())) return refused(`${e.target} is archived`);
+    if (ended(target)) return refused(`${e.target} ended`);
+    if (target.needsOwnerApproval) return refused(`${e.target} needs your approval first`);
+    if (!target.enabled) return refused(`${e.target} is off`);
+    if (broken(target)) return refused(`${e.target} needs fixing`);
+    if (target.steps.length === 0) return refused(`${e.target} has no steps to run`);
+    const stale = refused("the handoff or its target changed since");
+    if (e.action === "queue") {
+      // Not the hash: the task was copied when the run ended, so other edits don't matter.
+      if (edge.action !== "queue" || edge.target !== e.target) return stale;
+      if (!target.todoDriven) return refused(`${e.target} doesn't take tasks`);
+      if (e.createdBy !== undefined && !memberTodoEligible(target)) return refused(`${e.target} ${MEMBER_TODO_REFUSAL}`);
+      return stopped || !mayFire() ? held("Bean isn't running sprouts right now") : { go: target };
+    }
+    if (handoffHash(edge, target) !== e.definitionHash) return stale;
+    if (target.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(target.name))) return refused("nothing queued");
+    const pausedUntil = target.cron !== undefined ? (await deps.loadStates())[target.name]?.pausedUntil : undefined;
+    // Nothing below awaits: the caller takes the slot right after.
+    if (stopped || !mayFire()) return held("Bean isn't running sprouts right now");
+    if (pausedUntil !== undefined && Date.parse(pausedUntil) > now().getTime()) return held(`${e.target} is paused`);
+    if (target.watch && !inWatchWindow(target.watch.window, now())) return held(`outside ${e.target}'s hours`);
+    if (guardBlock(target)) return held(blockReason(target));
+    const busy = refuseRun(target);
+    return busy ? held(busy) : { go: target };
+  }
+
+  /** `settleHeld` against the saved definition, in the sprout's lane. */
+  function settleCurrent(name: string): Promise<void> {
+    return withSprout(name, async () => {
+      const c = await find(name);
+      if (c && mayFire()) await settleHeld(c);
+    });
   }
 
   /** Expiry (#980), the lease holder's tick, in the sprout's lane: post "Nothing by <date> —
@@ -676,9 +1018,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const c = await find(routine.name);
       if (!c || !isExpired(c, now()) || count(c.name) > 0 || !mayFire()) return;
       const at = now().toISOString();
-      const digest = `Nothing by ${untilLabel(c.until)} — extend?`;
+      const onHold = heldOf(c)?.blockedSince !== undefined || guardBlock(c) !== undefined; // no signal names: sinks may be shared
+      const digest = `Nothing by ${untilLabel(c.until)}${onHold ? " (it was on hold)" : ""} — extend?`;
       await deps.deliverDigest(c, { digest, results: [], ending: "expired", record: { startedAt: at, finishedAt: at, status: "ok", digest, steps: [] } });
       await save({ ...c, enabled: false });
+      deps.heldSlots?.delete(c.name);
       await deps.dropPendingTodos?.(c.name);
     });
   }
@@ -696,17 +1040,19 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     for (const routine of routines) {
       const state = states[routine.name];
       // Ended: never fired again (tick() expires it); a restore rebases it.
-      if (!routine.enabled || !routine.cron || !state?.lastRun || ended(routine)) continue;
+      if (!routine.enabled || !routine.cron || ended(routine)) continue;
+      const held = heldOf(routine);
+      if (isWaiting(held, routine, state) || !state?.lastRun) continue; // on hold isn't missed: the first tick runs it or keeps holding
       let at: Date;
       try {
-        at = nextRun(routine.cron, scheduleBase(state)); // a pause (#1565) moves the base past it
+        at = nextRun(routine.cron, scheduleBase(routine, state, held)); // a pause (#1565) moves the base past it
       } catch { continue; } // bad cron — ignore
       if (!state.missed && at.getTime() >= startedAt.getTime()) continue;
       // Every missed slot moves (a todo landing before the first tick mustn't catch it up); only
-      // the notice skips a broken sprout, or a todo-driven one whose queue was empty — it'd have skipped that fire.
+      // the notice skips a broken sprout, one whose group is paused, or a todo-driven one whose queue was empty — it'd have skipped that fire.
       moved.push(routine.name);
       missedNames.add(routine.name);
-      const idle = broken(routine) || (!state.missed && routine.todoDriven && deps.hasPendingTodos
+      const idle = broken(routine) || groupBlock(routine) !== undefined || (!state.missed && routine.todoDriven && deps.hasPendingTodos
         && !(await deps.hasPendingTodos(routine.name).catch(() => true)));
       if (!idle) missed.push({ name: routine.name, at: at.toISOString() });
     }
@@ -725,33 +1071,46 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (missed.length > 0 && mayFire()) deps.onMissed?.(missed);
   }
 
-  async function check(name: string, routine: Routine | undefined): Promise<WatchCheckResult> {
+  async function check(name: string, routine: Routine | undefined, force: boolean): Promise<WatchCheckResult> {
     if (!routine?.watch || isArchived(routine, now())) return { newItems: 0, error: `no watch sprout named "${name}"` };
     if (!routine.enabled) return { newItems: 0, error: "enable the sprout first" };
     if (ended(routine)) return { newItems: 0, error: `it ended ${untilLabel(routine.until)} — give it a later end date first` };
-    const result = await poll(routine);
-    if (result.newItems > 0 && routine.steps.length > 0) void tick();
+    const problem = force ? forceProblem(routine) : undefined;
+    if (problem) return { newItems: 0, error: problem };
+    const paused = force ? undefined : groupBlock(routine);
+    if (paused) return { newItems: 0, blocked: paused };
+    const result = await poll(routine, false, force);
+    if (routine.steps.length === 0) return result;
+    const failed = (err: unknown): void => console.error(`bean: watch "${name}" post-check run failed`, err);
+    if (!force) {
+      if (result.newItems > 0) void tick().catch(failed);
+    } else if (await deps.hasPendingTodos?.(name)) { // queued by this check or an earlier one, while it was on hold
+      const run = await startRunNow(name, {}, true);
+      if (!run.started) return { ...result, error: result.error ?? run.reason };
+      void run.done.catch(failed);
+    }
     return result;
   }
 
   /** Admits a run now (refused only when every slot is taken) and resolves on admission; `done` is
-   * the runs' end. Nested in an object so the lane never awaits it. */
-  async function startRunNow(name: string, opts: { brief?: boolean } = {}): Promise<SchedulerAdmission> {
+   * the runs' end. Nested in an object so the lane never awaits it. `force` = past its guards, once
+   * ("Run anyway"); it bypasses nothing else. */
+  async function startRunNow(name: string, opts: { brief?: boolean } = {}, force = false): Promise<SchedulerAdmission> {
     const admitted = await withSprout(name, async () => {
       const routine = await find(name);
       if (!routine) return { reason: noSuch(name) };
-      const reason = refuseRun(routine);
-      if (reason) return { reason };
+      const verdict = refuse(routine, force);
+      if (verdict) return verdict;
       checking.delete(name); // an in-flight tick's due decision for it is now stale
-      return { run: fill(routine, opts) }; // no await between the check above and fill's synchronous slot grab
+      return { run: fill(routine, opts, force) }; // no await between the check above and fill's synchronous slot grab
     });
-    return admitted.run ? { started: true, done: admitted.run } : { started: false, reason: admitted.reason };
+    return "run" in admitted ? { started: true, done: admitted.run } : { started: false, ...admitted };
   }
 
   /** Admits a run from a failed run's last step (#1499): the sprout's newest run, re-checked here
    * against the current definition and saved attempts (`retryLastEligible`). A normal run otherwise —
    * new record, usual sinks. Resolves on admission, like `startRunNow`. */
-  async function startRetryLast(name: string, runId: string): Promise<SchedulerAdmission> {
+  async function startRetryLast(name: string, runId: string, force = false): Promise<SchedulerAdmission> {
     const admitted = await withSprout(name, async () => {
       const routine = await find(name);
       if (!routine) return { reason: noSuch(name) };
@@ -760,12 +1119,12 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       if (!deps.stepAttempts) return { reason: "retries aren't available here" };
       const check = retryLastEligible(routine, newest, deps.stepAttempts(runId));
       if (!check.ok) return { reason: check.reason };
-      const reason = refuseRun(routine); // after the awaits: nothing may take the slot before fill
-      if (reason) return { reason };
+      const verdict = refuse(routine, force); // after the awaits: nothing may take the slot before fill
+      if (verdict) return verdict;
       checking.delete(name);
-      return { run: fill(routine, { retry: check.seed }) }; // no await between the checks above and fill's slot grab
+      return { run: fill(routine, { retry: check.seed }, force) }; // no await between the checks above and fill's slot grab
     });
-    return admitted.run ? { started: true, done: admitted.run } : { started: false, reason: admitted.reason };
+    return "run" in admitted ? { started: true, done: admitted.run } : { started: false, ...admitted };
   }
 
   return {
@@ -774,6 +1133,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         .catch((err: unknown) => console.error("bean: moving missed sprouts to their next slot failed", err))
         .then(() => { if (sweeping === sweep) sweeping = undefined; });
       sweeping = sweep;
+      void wakeHandoffs(); // what the last holder left
       timer = setInterval(() => void tick(), TICK_MS);
     },
     /** Stops the routine's live runs (a no-op when idle): each in-flight step is cancelled, its
@@ -795,11 +1155,26 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
      * fires, a slot that passed while it was ended is not caught up, and a stale missed flag goes. */
     async rebase(name: string): Promise<void> {
       await updateState(name, (s) => ({ ...(s ?? { history: [] }), lastRun: now().toISOString(), missed: undefined, pausedUntil: undefined }));
+      consumeHeld(name);
       missedNames.delete(name);
+    },
+    /** After a save, in the sprout's lane: a held slot follows the new definition at once instead of on
+     * the next tick, which settles it anyway if this fails or another host holds the lease. */
+    async settleHeld(routine: Routine): Promise<void> {
+      if (!mayFire()) return;
+      await settleHeld(routine).catch((err: unknown) => console.error(`bean: sprout "${routine.name}"'s held slot didn't settle`, err));
+    },
+    /** The owner drops the waiting run they saw. False = that slot isn't the one waiting any more. */
+    async dropHeld(name: string, slotAt: string): Promise<boolean> {
+      return withSprout(name, async () => {
+        if (!deps.heldSlots?.drop(name, slotAt)) return false;
+        checking.delete(name); // an in-flight tick may have decided to run it
+        return true;
+      });
     },
     /** A cron sprout's dated pause (#1565), state only — the host checks the definition, in its lane.
      * `until` = no run before it; `skipNext` = until just past the next slot (a pause's first slot
-     * when paused); `resume` = clear it and restart from now like rebase(), so no stale slot runs. */
+     * when paused), or only the waiting slot when one is held; `resume` = clear it and restart from now like rebase(), so no stale slot runs. */
     async pause(routine: Routine, req: SchedulerPause): Promise<SchedulerPauseOutcome> {
       let out = { resumed: true } as SchedulerPauseOutcome; // assigned in the callback below
       await withStates((all) => {
@@ -810,9 +1185,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           return { ...all, [routine.name]: { ...base, lastRun: now().toISOString(), missed: undefined, pausedUntil: undefined } };
         }
         let pausedUntil: string;
+        const held = heldOf(routine);
+        if ("skipNext" in req && isWaiting(held, routine, s)) {
+          deps.heldSlots!.drop(routine.name, held.slotAt);
+          out = { pausedUntil: new Date(Date.parse(held.slotAt) + 1).toISOString(), skipped: held.slotAt };
+          return undefined;
+        }
         if ("skipNext" in req) {
           // From now at the earliest: a slot already due (a run still going, a tick not yet here) isn't "next".
-          const base = scheduleBase(s);
+          const base = scheduleBase(routine, s);
           const slot = nextRun(routine.cron ?? "", base > now() ? base : now());
           pausedUntil = new Date(slot.getTime() + 1).toISOString();
           out = { pausedUntil, skipped: slot.toISOString() };
@@ -824,6 +1205,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       });
       if ("notPaused" in out) return out;
       if ("resumed" in out) missedNames.delete(routine.name);
+      consumeHeld(routine.name);
       // Like startRunNow: an in-flight tick's due decision (made before this) is stale — it mustn't
       // admit a slot the pause just covered. A pending re-enable sighting would clear the new pause.
       checking.delete(routine.name);
@@ -846,26 +1228,26 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     startRetryLast,
     /** `startRunNow`, resolving once its runs finish: their worst status, each run's outcome (none when
      * no run happened) and whether one was stopped. `brief` = each outcome carries its run's brief. */
-    async runNow(name: string, opts: { brief?: boolean } = {}): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
-      return finished(await startRunNow(name, opts));
+    async runNow(name: string, opts: { brief?: boolean } = {}, force = false): Promise<{ started: boolean; reason?: string; blocked?: GuardRefusal; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
+      return finished(await startRunNow(name, opts, force));
     },
     /** `startRetryLast`, resolving once the run ends (as `runNow`). */
-    async retryLast(name: string, runId: string): Promise<{ started: boolean; reason?: string; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
-      return finished(await startRetryLast(name, runId));
+    async retryLast(name: string, runId: string, force = false): Promise<{ started: boolean; reason?: string; blocked?: GuardRefusal; status?: RunStatus; runs?: RunOutcome[]; stopped?: true }> {
+      return finished(await startRetryLast(name, runId, force));
     },
     /** Poll a watch right now, ignoring its window (runNow doesn't poll). New todo-driven items
-     * drain via a tick. */
-    async checkNow(name: string): Promise<WatchCheckResult> {
-      return check(name, (await deps.loadRoutines()).find((r) => r.name === name));
+     * drain via a tick. `force` = past its guards, once: new items are delivered, or one todo runs. */
+    async checkNow(name: string, force = false): Promise<WatchCheckResult> {
+      return check(name, (await deps.loadRoutines()).find((r) => r.name === name), force);
     },
     /** Run or check (pick with `sproutTriggerAction`), answering as soon as the run is admitted:
      * `done` resolves when every slot this call took has finished. A run also refuses a
      * todo-driven sprout whose queue is empty (runNow would start a no-op drain). */
-    async trigger(name: string, action: "run" | "check", opts: RunOpts = {}): Promise<TriggerResult> {
+    async trigger(name: string, action: "run" | "check", opts: RunOpts = {}, force = false): Promise<TriggerResult> {
       if (action === "check") {
         const routine = await find(name);
         if (!routine) return { status: "refused", reason: noSuch(name) };
-        return { status: "checked", result: await check(name, routine) };
+        return { status: "checked", result: await check(name, routine, force) };
       }
       return withSprout(name, async (): Promise<TriggerResult> => {
         const routine = await find(name);
@@ -874,36 +1256,41 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         if (routine.todoDriven && routine.steps.length > 0 && deps.hasPendingTodos && !(await deps.hasPendingTodos(name))) {
           return { status: "refused", reason: "queue's empty now" };
         }
-        const reason = refuseRun(routine);
-        if (reason) return { status: "refused", reason };
+        const verdict = refuse(routine, force);
+        if (verdict) return { status: "refused", ...verdict };
         checking.delete(name);
-        return { status: "started", done: fill(routine, opts).then((r) => triggerOutcome(r.runs)) }; // fill takes its slots synchronously
+        return { status: "started", done: fill(routine, opts, force).then((r) => triggerOutcome(r.runs)) }; // fill takes its slots synchronously
       });
     },
     /** Run now for one queued todo (#923, `todoId` already at the queue's front): runs only it in a
      * free slot (`started`), or, every slot busy, leaves it first in line — the running drain or
-     * worker takes it next, else the next freed slot runs it (`next`). Never stops a running task. */
-    async runTodo(name: string, todoId: string): Promise<TriggerResult> {
+     * worker takes it next, else the next freed slot runs it (`next`). Never stops a running task.
+     * On hold, it's refused and stays queued, unless `force`: then this one todo runs. */
+    async runTodo(name: string, todoId: string, force = false): Promise<TriggerResult> {
       return withSprout(name, async (): Promise<TriggerResult> => {
         const routine = await find(name);
         if (!routine) return { status: "refused", reason: noSuch(name) };
         // An answer on a plain sprout (#1135): a normal run, which claims every pending answer.
         // Already running = `next`: the answer waits for the run after this one.
         if (!routine.todoDriven && takesAnswers(routine)) {
-          const reason = refuseRun(routine);
-          if (reason) return isArchived(routine, now()) ? { status: "refused", reason } : { status: "next" };
+          const verdict = refuse(routine, force);
+          if (verdict) return isArchived(routine, now()) || verdict.blocked || (force && forceProblem(routine)) ? { status: "refused", ...verdict } : { status: "next" };
           checking.delete(name);
           return { status: "started", done: fill(routine).then((r) => triggerOutcome(r.runs)) };
         }
         if (!routine.todoDriven || routine.steps.length === 0 || !deps.claimTodoById) return { status: "refused", reason: `"${name}" doesn't take tasks` };
         // Not "next in line": an archived sprout has no slot coming for it.
         if (isArchived(routine, now())) return { status: "refused", reason: refuseRun(routine)! };
-        const run = runExact(routine, todoId); // no await between the load above and the slot grab
+        const problem = force ? forceProblem(routine) : undefined;
+        if (problem) return { status: "refused", reason: problem };
+        const blocked = force ? undefined : guardBlock(routine);
+        if (blocked) return { status: "refused", reason: blockReason(routine), blocked };
+        const run = runExact(routine, todoId, force); // no await between the load above and the slot grab
         if (run) {
           checking.delete(name);
           return { status: "started", done: run.then((r) => triggerOutcome(r.runs)) };
         }
-        waiting.set(name, [...(waiting.get(name) ?? []), todoId]);
+        waiting.set(name, [...(waiting.get(name) ?? []), { id: todoId, force }]);
         return { status: "next" };
       });
     },

@@ -4,7 +4,8 @@
 // dispatched from this conversation — never another person's task text.
 import type { ActionTool } from "./converse.js";
 import type { Dispatch } from "./dispatch-store.js";
-import { loadRoutineStates } from "./routine-store.js";
+import { loadRoutineStates, type Routine } from "./routine-store.js";
+import { awarenessBlock, fleetAwareness, holdWord, readStandings, signalText, type AwarenessView } from "./sprout-awareness.js";
 import { getTodo, listOpenTodos, type TodoItem } from "./todo-store.js";
 
 export interface BackgroundWorkDeps {
@@ -19,6 +20,10 @@ export interface BackgroundWorkDeps {
   dispatches: () => Dispatch[];
   /** Set = a non-owner speaker's platform id: only their own todos and jobs. Absent = the owner. */
   viewer?: string;
+  /** The saved sprouts: adds where they stand. Absent = not known here. */
+  routines?: () => Promise<Routine[]>;
+  /** Who reads the answer; absent = the owner in private, or a member when `viewer` is set. */
+  view?: AwarenessView;
 }
 
 // Bounds on what one tool result carries back into the model's context.
@@ -35,11 +40,13 @@ export interface BackgroundWorkReport {
   /** Owner only: open todos per sprout. */
   queues?: { sprout: string; pending: number; running: number }[];
   /** Non-owner only: their own open todos. `position` = 1 is the next one the sprout takes. */
-  myTodos?: { id: string; sprout: string; text: string; status: "pending" | "running"; position?: number }[];
+  myTodos?: { id: string; sprout: string; text: string; status: "pending" | "running"; position?: number; hold?: string }[];
   /** Jobs dispatched from this conversation, newest first. */
-  dispatched: { job: string; sprout: string; task?: string; state: JobState; position?: number; result?: string; at: string; finishedAt?: string }[];
+  dispatched: { job: string; sprout: string; task?: string; state: JobState; position?: number; hold?: string; result?: string; at: string; finishedAt?: string }[];
   /** Owner only: each sprout's last finished run. */
   lastResults?: { sprout: string; status: string; finishedAt: string; summary?: string }[];
+  /** Owner only: `fleetAwareness`. */
+  board?: Record<string, unknown>;
 }
 
 /** 1-based place among the sprout's pending todos (queue order = `claimTodo`'s), or undefined. */
@@ -58,6 +65,16 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
   const owner = deps.viewer === undefined;
   const open = await listOpenTodos(deps.file);
   const pos = positions(open);
+  const routines = await deps.routines?.();
+  const snap = routines && await readStandings(routines, { stateFile: deps.stateFile, dbFile: deps.file }, new Date());
+  const view = deps.view ?? (owner ? "owner" : "member");
+  // A digest or a job's result can quote what a step printed.
+  const shared = view !== "owner" && routines ? signalText(routines, deps.file) : undefined;
+  /** Why a non-owner's queued task isn't moving, in one word. */
+  const hold = (sprout: string, pending: boolean): { hold?: string } => {
+    const word = pending && !owner && view !== "owner" ? holdWord(snap?.standings.get(sprout), view) : undefined;
+    return word ? { hold: word } : {};
+  };
   const openById = new Map(open.map((t) => [t.id, t]));
 
   const jobs = deps.dispatches()
@@ -71,8 +88,8 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
       const position = todo && state === "queued" ? pos.get(todo.id) : undefined;
       return {
         job: d.id, sprout: d.routine, ...(todo ? { task: clip(todo.text, MAX_TEXT) } : {}), state,
-        ...(position !== undefined ? { position } : {}),
-        ...(d.brief ? { result: clip(d.brief, MAX_RESULT) } : {}),
+        ...(position !== undefined ? { position } : {}), ...hold(d.routine, state === "queued"),
+        ...(d.brief && !shared?.inText(d.brief) ? { result: clip(d.brief, MAX_RESULT) } : {}),
         at: d.createdAt, ...(d.finishedAt ? { finishedAt: d.finishedAt } : {}),
       };
     });
@@ -80,7 +97,7 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
   if (!owner) {
     const mine = open.filter((t) => t.createdBy === deps.viewer).map((t) => ({
       id: t.id, sprout: t.routine, text: clip(t.text, MAX_TEXT), status: t.status as "pending" | "running",
-      ...(pos.has(t.id) ? { position: pos.get(t.id) } : {}),
+      ...(pos.has(t.id) ? { position: pos.get(t.id) } : {}), ...hold(t.routine, t.status === "pending"),
     }));
     return { myTodos: mine, dispatched: jobs };
   }
@@ -93,16 +110,23 @@ export async function backgroundWork(deps: BackgroundWorkDeps): Promise<Backgrou
     queues.set(t.routine, q);
   }
   const live = await deps.running?.().catch(() => undefined);
-  const states = await loadRoutineStates(deps.stateFile);
+  const states = snap?.states ?? await loadRoutineStates(deps.stateFile);
+  const hidden = (sprout: string, digest: string): boolean => {
+    if (view === "owner") return false;
+    const r = routines?.find((x) => x.name === sprout);
+    // Sprouts that couldn't be loaded can't be checked.
+    return !shared || shared.inText(digest) || (r !== undefined && shared.inSprout(r));
+  };
   const lastResults = Object.entries(states).flatMap(([sprout, s]) => {
     const last = s.history[0];
-    return last ? [{ sprout, status: last.status, finishedAt: last.finishedAt, ...(last.digest ? { summary: clip(last.digest, MAX_TEXT) } : {}) }] : [];
+    return last ? [{ sprout, status: last.status, finishedAt: last.finishedAt, ...(last.digest && !hidden(sprout, last.digest) ? { summary: clip(last.digest, MAX_TEXT) } : {}) }] : [];
   });
   return {
     running: live ? live.filter((r) => r.runs > 0).map((r) => ({ sprout: r.name, runs: r.runs })) : "unknown",
     queues: [...queues.values()],
     dispatched: jobs,
     lastResults,
+    ...(snap ? { board: fleetAwareness(snap, view) } : {}),
   };
 }
 
@@ -112,9 +136,12 @@ export function makeBackgroundWorkTool(deps: BackgroundWorkDeps): ActionTool {
       name: "background_work",
       description: "Read-only status of Bean's background sprout work: which sprouts are running now, how many todos are "
         + "queued, the jobs dispatched from this conversation with their outcome and queue position, and each sprout's "
-        + "last result. Use it to answer what's running, how a dispatched task went, or how many are left.",
+        + "last result, and which sprouts are paused, blocked or failing their checks and why. Use it to answer what's running, why a sprout didn't run, how a dispatched task went, or how many are left.",
       parameters: { type: "object", properties: {} },
     },
-    run: async () => JSON.stringify(await backgroundWork(deps)),
+    run: async () => {
+      const { board, ...report } = await backgroundWork(deps);
+      return JSON.stringify(report) + (board && Object.keys(board).length > 0 ? awarenessBlock("Where the sprouts stand now", board) : "");
+    },
   };
 }

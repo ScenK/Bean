@@ -32,6 +32,12 @@ describe("scheduler lease", () => {
     expect(claimSchedulerLease(file, "a", "A", 120_002, TTL)).toMatchObject({ holder: "b" });
   });
 
+  it("holderId is the id in the lease row", () => {
+    const lease = holdSchedulerLease({ file, label: "A", onAcquired: () => {}, onBlocked: () => {}, onLost: () => {} });
+    expect(claimSchedulerLease(file, "b", "B", Date.now(), TTL)).toMatchObject({ holder: lease.holderId() });
+    lease.stop();
+  });
+
   it("two schedulers on one data directory: exactly one fires a due routine", async () => {
     const routine: Routine = { name: "morning", enabled: true, cron: "30 6 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
     let states: Record<string, RoutineState> = { morning: { lastRun: new Date(2026, 6, 11, 6, 30).toISOString(), history: [] } };

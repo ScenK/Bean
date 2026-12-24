@@ -1,5 +1,5 @@
 import { PROACTIVITY_LEVELS } from "@bean/core";
-import { argsOk, briefGuard, coRecipientsGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, watchGuard, type Capability, type Guard } from "@bean/host";
+import { argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, groupHoldGuard, guard as g, pauseGuard, PLAN_CONTROLS, routineGuard, watchGuard, type Capability, type Guard } from "@bean/host";
 import { IPC, NO_CORE } from "./channels.js";
 
 /** Who owns a channel (#807) — the one table a shell and a host agree on:
@@ -90,8 +90,8 @@ export const CHANNEL_CONTRACT = {
   delegateCancel: core(str),
   delegateRevoke: core(str),
   delegateEvent: core(delegateEvent),
-  chatSproutRun: core(str, str, str),
-  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str),
+  chatSproutRun: core(str, str, str, opt(bool)),
+  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
   sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
   liveSend: core(str, str, str, opt(arr(handoffItem))),
@@ -148,6 +148,8 @@ export const CHANNEL_CONTRACT = {
   getPendingDroppedUrl: shell,
   dashboardTarget: shell,
   getPendingDashboardTarget: shell,
+  sproutsTarget: shell,
+  getPendingSproutsTarget: shell,
   moveWindowBy: shell,
   resizeWindowToContent: shell,
   setAvatarMode: shell,
@@ -246,6 +248,8 @@ export const CHANNEL_CONTRACT = {
   channelProjectsSet: core(oneOf("discord", "teams"), str, arr(str)),
   sendToDestination: core(str, str, str),
   routineDraftSave: core(str, str),
+  chatBoardConfirm: core(cardAnswerGuard, str),
+  chatGroupPauseConfirm: core(cardAnswerGuard, str),
   skillProposalsList: core(),
   skillProposalsApprove: core(str),
   skillProposalsReject: core(str),
@@ -253,13 +257,17 @@ export const CHANNEL_CONTRACT = {
   routinesList: core(),
   routinesSave: core(routine),
   routinesDelete: core(str),
-  routinesRunNow: core(str),
-  routinesRetryLast: core(str, str),
+  boardList: core(boardListGuard),
+  boardSet: core(boardSetGuard),
+  groupHold: core(groupHoldGuard),
+  routinesDropHeld: core(str, str),
+  routinesRunNow: core(str, opt(bool)),
+  routinesRetryLast: core(str, str, opt(bool)),
   routinesPause: core(str, pauseGuard),
   routineStop: core(str),
   routinesState: core(),
   routinesAttempts: core(str),
-  routinesCheckNow: core(str),
+  routinesCheckNow: core(str, opt(bool)),
   routinesPreviewWatch: core(watch),
   routinesEnableWatch: core(str, bool),
   routinesSinkRecipients: core(),

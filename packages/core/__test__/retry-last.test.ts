@@ -25,7 +25,7 @@ const attempt = (stepIndex: number, over: Partial<StepAttempt> = {}): StepAttemp
 const record = (steps: RoutineStep[], over: Partial<RunRecord> = {}): RunRecord => ({
   id: "run-1", startedAt: "2026-12-16T06:00:00.000Z", finishedAt: "2026-12-16T06:05:00.000Z", status: "failed", digest: "d",
   steps: steps.map((s, i) => ({ kind: s.kind, ok: i < steps.length - 1, summary: `sum ${i}` })),
-  stepsHash: stepsHash(steps), ...over,
+  stepsHash: stepsHash(routine(steps)), ...over,
 });
 
 const attempts = (n: number): StepAttempt[] => Array.from({ length: n }, (_, i) => attempt(i, { ok: i < n - 1 }));

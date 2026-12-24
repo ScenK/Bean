@@ -1,6 +1,7 @@
 // packages/core/src/routine-runner.ts
 import { createHash, randomUUID } from "node:crypto";
 import type { ActionTool, ConverseDeps, ConvoMsg, ToolCall } from "./converse.js";
+import { longestChain, type HandoffLineage } from "./handoffs.js";
 import { ARCHIVE_GRACE_DAYS, DEFAULT_GATE_ROUNDS, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, usesGates, type Routine, type RoutineStep, type RunRecord, type RunStatus, type StepKind } from "./routine-store.js";
 import { STOPPED_BY_YOU, type CommandStepOutcome } from "./command-step.js";
 import type { Skill } from "./types.js";
@@ -12,6 +13,8 @@ import { selectRelevantMemories } from "./memory/store.js";
 import { quoteFence } from "./prompt.js";
 import type { MindItem } from "./mind-store.js";
 import { dropRouteLine, gateVerdict, lastLine, parseVerdict, routeLabel, type StepAttempt } from "./step-attempts.js";
+import { coordinationOf } from "./coordination-types.js";
+import { failedBehindSignals, judgeBatch, judgeSignalLines, signalContract, splitSignalLines, type RunSignals } from "./signal-writes.js";
 import { RETRO_SKILL, retroSession, type RetroDeps } from "./retro.js";
 import { isDoneEnd, isQuietEnd, stepGroups, stepLanes } from "./routine-graph.js";
 import { MAX_ANSWERS, answerReceipt, answerStepIndex, answersBlock, isAnswerStep } from "./sprout-answers.js";
@@ -96,7 +99,8 @@ export interface RoutineRunnerDeps {
   chat: ConverseDeps["chat"];
   model: string;
   /** Runs a delegate step to completion; rejects on failure/cancel/timeout (timeout owned by the impl).
-   * A rejection may carry an `images` array: paths the failed agent generated, reported like a pass's. */
+   * A rejection may carry an `images` array: paths the failed agent generated, reported like a pass's,
+   * and `reply`: the whole answer of an agent that said `FAILED:`. */
   delegate: (req: DelegateStepRequest) => Promise<string | DelegateStepResult>;
   /** Runs a command step; resolves with its exit code + output tail, rejects on timeout (the
    * impl kills the process group). Absent = command steps fail with a clear error. */
@@ -173,10 +177,14 @@ export interface StepResult {
 /** `todoIds` = every todo this run took, in order (absent = it took none) — a delivered drain
  * leaves its quiet todos out, as `results` (what the digest was built from) does; `record.steps`
  * keeps every step. */
+/** `signals`: what the run's completed steps reported, for the scheduler to commit (absent = nothing). */
+/** `members`: whose todos it took, the owner's aside. `chain`: the longest handoff chain
+ * among the todos it took. `routes`: what each route step chose in its last round, per
+ * todo (`quiet` = that todo ended quiet, `member` = whose it is). Both decide the run's handoffs. */
 /** `ending`: the sprout ends with this delivery — `done` (a route reached it, `record.done`) or
  * `expired` (the scheduler's "Nothing by <date>" notice, never recorded). Chat sinks get it as chat
  * context, and "only post when a run needs me" doesn't mute it: it asks the owner something. */
-export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired" }
+export interface RoutineRunResult { record: RunRecord; digest: string; results: StepResult[]; stopped?: true; footer?: string; todoIds?: string[]; ending?: "done" | "expired"; signals?: RunSignals; members?: string[]; chain?: HandoffLineage; routes?: { stepId: string; route: string; quiet?: true; member?: string }[] }
 
 /** Ends a done run's delivery (#980): the recommended next step, with the archive grace spelled out. */
 export const DONE_FOOTER = `Want me to keep watching? Otherwise I'll file this away in ${ARCHIVE_GRACE_DAYS === 7 ? "a week" : `${ARCHIVE_GRACE_DAYS} days`}.`;
@@ -475,6 +483,7 @@ interface Ran {
   /** Full output (recordAttempt keeps it raw); `said` = a command's raw stdout or the output. */
   output: string; said: string; verdict?: string; chose?: string;
   result: StepResult; attempt: StepAttempt;
+  signals?: RunSignals;
   session?: { cli: CliName; sessionId: string };
 }
 
@@ -495,6 +504,8 @@ async function runSteps(
   deps: RoutineRunnerDeps,
   timeoutMs: number,
   results: StepResult[],
+  /** Filled with each step's latest round's signals, by step index, in the order they finished. */
+  board: Map<number, RunSignals>,
   instructionSuffix: string,
   labelPrefix: string,
   runId: string,
@@ -509,6 +520,13 @@ async function runSteps(
   const now = deps.now ?? (() => new Date());
   const steps = routine.steps;
   const graph = usesGates(steps);
+  const declared = coordinationOf(routine).writes;
+  /** What step `i` may write. A retro step reads other sprouts' runs, so it never writes. */
+  const writesOf = (i: number) => {
+    const step = steps[i]!;
+    if (!step.id || (step.kind === "chat" && step.skill === RETRO_SKILL)) return [];
+    return declared.filter((d) => d.on === "step" && d.stepId === step.id);
+  };
   const byId = new Map(steps.flatMap((st, i) => (st.id ? [[st.id, i] as const] : [])));
   const groups = new Map(stepGroups(steps).map((g) => [g.first, g] as const));
   const name = (i: number): string => steps[i]?.id ?? `step ${i + 1}`;
@@ -541,10 +559,25 @@ async function runSteps(
     if (fresh) { prior = ""; fb = ""; }
     // A command step takes no prompt: the todo reaches it as env vars, gate feedback is dropped.
     const labels = step.route?.paths.map((p) => p.when) ?? [];
+    const writes = writesOf(index);
+    const source = { sourceKind: step.kind, ...(step.id ? { stepId: step.id } : {}) };
+    let signals: RunSignals | undefined;
+    let raw: string | undefined; // a declared writer's whole reply, for its attempt: `output` loses SIGNAL lines, or is only a failure's reason
+    /** Reads and removes a model step's SIGNAL lines; a `FAILED:` answer still fails the step. */
+    const takeSignals = (text: string): string => {
+      if (writes.length === 0) return text;
+      raw = text;
+      const split = splitSignalLines(text);
+      const failed = failedReason(text) ?? failedBehindSignals(split.text);
+      if (failed !== undefined) throw new Error(failed);
+      signals = judgeSignalLines(writes, split.lines, source);
+      return split.text;
+    };
     if (answers && answers.at === undefined && isAnswerStep(step)) answers.at = index;
     const effective = step.kind === "command" ? step : {
       ...step,
       instruction: step.instruction + instructionSuffix + (index === answers?.at ? answers.block : "") + fb +
+        (writes.length > 0 ? signalContract(writes) : "") +
         (step.gate ? VERDICT_CONTRACT : "") +
         (step.route ? routeContract(labels) : ""),
     } as RoutineStep;
@@ -580,6 +613,7 @@ async function runSteps(
         output = commandOutput(res.output, exitCode);
         // Ungated, a non-zero exit is a failed step; gated, it's a FAIL verdict the gate routes.
         if (exitCode !== 0 && !step.gate) ok = false;
+        signals = judgeBatch(writes, res.writes ?? [], source);
       } else {
         const skill = resolveSkill(deps, effective.skill);
         if (skill) skillHash = createHash("sha256").update(skill.body).digest("hex");
@@ -609,7 +643,9 @@ async function runSteps(
           });
           ({ output, ...ran } = typeof res === "string" ? { output: res } : res);
           // Its target was skipped by a route or failed: say so rather than pass it off as resumed.
-          if (effective.continues && !resume) output = `(No earlier session from ${effective.continues} to continue — started fresh.)\n${output}`;
+          const note = effective.continues && !resume ? `(No earlier session from ${effective.continues} to continue — started fresh.)\n` : "";
+          output = note + takeSignals(output);
+          if (raw !== undefined) raw = note + raw;
         } else {
           const session = retro ? retroSession(deps.retro!, routine.name, deps.findSkill, now) : undefined;
           const expiry = new AbortController();
@@ -624,6 +660,7 @@ async function runSteps(
           if (deps.signal?.aborted) throw new Error(STOPPED_BY_YOU);
           // The delegates' `FAILED:` contract: a source it couldn't read fails the step (no route,
           // run failed) instead of passing for "nothing new"; a failed retro publishes nothing.
+          if (!session) output = takeSignals(output);
           const failed = failedReason(output);
           if (failed !== undefined) throw new Error(failed);
           if (session) output = session.finish(output);
@@ -632,7 +669,8 @@ async function runSteps(
     } catch (err) {
       ok = false;
       output = err instanceof Error ? err.message : String(err);
-      const images = (err as { images?: unknown } | null | undefined)?.images;
+      const { images, reply } = (err ?? {}) as { images?: unknown; reply?: unknown };
+      if (writes.length > 0 && typeof reply === "string") raw = reply;
       if (Array.isArray(images) && images.length) ran = { ...ran, images: images.map(String) };
     }
     // Parsed from the full output, before any cap; a failed adapter still reports a pinned cli.
@@ -642,7 +680,7 @@ async function runSteps(
     // `otherwise` (the walk stops there — the Dashboard names it as the stopping step).
     // A command's attempt keeps its stdout untrimmed (only the exit line added), so a retry can hand
     // it to the next command byte for byte; `output` is the trimmed display form.
-    const kept = exitCode !== undefined && said !== undefined ? rawCommandOutput(said, exitCode) : undefined;
+    const kept = exitCode !== undefined && said !== undefined ? rawCommandOutput(said, exitCode) : raw;
     said ??= output;
     const chose = step.route && ok ? routeLabel(said, labels) : undefined;
     const verdict = step.route ? chose ?? (ok && step.route.otherwise === undefined ? NO_MATCH : undefined) : exitCode !== undefined ? (exitCode === 0 ? "PASS" : "FAIL")
@@ -657,7 +695,7 @@ async function runSteps(
     const model = ran.model ?? (effective.kind === "delegate" ? effective.model
       : effective.kind === "chat" ? effective.model ?? deps.model : undefined);
     return {
-      index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}),
+      index, round, ok, output, said, ...(verdict ? { verdict } : {}), ...(chose ? { chose } : {}), ...(signals ? { signals } : {}),
       // A fresh step's session is never handed on (no later round or step resumes it).
       ...(cli && ran.sessionId && !fresh ? { session: { cli, sessionId: ran.sessionId } } : {}),
       result: {
@@ -699,6 +737,8 @@ async function runSteps(
     latest.delete(r.index);
     latest.set(r.index, r.result);
     deps.recordAttempt?.(r.attempt);
+    board.delete(r.index); // only the latest round counts, and only if it completed
+    if (r.ok && r.signals) board.set(r.index, r.signals);
     if (!r.ok) allOk = false;
   };
 
@@ -714,8 +754,9 @@ async function runSteps(
 
   for (const r of seed?.steps ?? []) {
     // Rebuilt as the full run committed it: a command's raw stdout is its output minus the exit line.
-    const said = r.kind === "command" ? commandStdout(r.output) : r.output;
-    const output = r.kind === "command" ? commandOutput(said, 0) : r.output;
+    const said = r.kind === "command" ? commandStdout(r.output)
+      : writesOf(r.index).length > 0 ? splitSignalLines(r.output).text : r.output;
+    const output = r.kind === "command" ? commandOutput(said, 0) : said;
     results.push({
       index: r.index, kind: r.kind, ok: true, output: r.images?.length ? appendBlock(output, imageBlock(r.images)) : output,
       ...(r.stepId ? { stepId: r.stepId } : {}), ...(r.cli ? { cli: r.cli } : {}), ...(r.verdict ? { verdict: r.verdict } : {}),
@@ -821,13 +862,19 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const timeoutMs = deps.stepTimeoutMs ?? ROUTINE_STEP_TIMEOUT_MS;
   const id = (deps.newId ?? randomUUID)();
   const startedAt = now().toISOString();
-  const hash = stepsHash(routine.steps);
+  const hash = stepsHash(routine);
   const results: StepResult[] = [];
+  const signals: RunSignals = { signals: [], rejected: [] };
+  const report = (board: Map<number, RunSignals>): void => {
+    for (const b of board.values()) { signals.signals.push(...b.signals); signals.rejected.push(...b.rejected); }
+  };
   let status: RunStatus = "ok";
   const worst = (next: RunStatus): void => { if (RANK[next] > RANK[status]) status = next; };
   const attention: string[] = [];
   let stoppedAt: number | undefined; // the step the user's Stop landed on
   const todoIds: string[] = [];
+  const memberOf = new Map<string, string>(); // todo id → the member who queued it
+  let chain: HandoffLineage | undefined;
   let done = false; // a pass reached "done": claim nothing more, end the sprout after delivery
   // Passes a route ended quiet: their results stay in the record but out of the digest and sinks.
   const quietResults = new Set<StepResult>();
@@ -843,6 +890,8 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   const runTodo = async (item: TodoItem, setStatus: NonNullable<RoutineRunnerDeps["todos"]>["setStatus"]): Promise<void> => {
     const labelPrefix = `[todo: ${item.text}] `;
     todoIds.push(item.id);
+    if (item.createdBy) memberOf.set(item.id, item.createdBy);
+    if (item.correlationId !== undefined) chain = longestChain(chain, { correlationId: item.correlationId, hopCount: item.hops ?? 0 });
     // Drain-time gate (#283), against this run's definition: the owner may have added a delegate
     // or command step since a member queued this. Their todo text must never reach one.
     if (item.createdBy && !memberTodoEligible(routine)) {
@@ -853,15 +902,17 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
       return;
     }
     const scoped: StepResult[] = []; // prior-outputs chain is per-todo, never cross-todo
+    const board = new Map<number, RunSignals>();
     // Watch todos and parallel todos get their own scratch subdir (see DelegateStepRequest.todoId).
     const outcome = await runSteps(
-      routine, deps, timeoutMs, scoped,
+      routine, deps, timeoutMs, scoped, board,
       queuedTaskData(item.text),
       labelPrefix,
       id,
       { id: item.id, text: item.text, scratch: Boolean(routine.watch) || parallelSlots(routine) > 1 },
     );
     results.push(...scoped);
+    if (!item.createdBy) report(board); // a member's words may steer this run: it sets no signals
     if (outcome.quiet !== undefined) markQuiet(scoped, outcome.quiet, labelPrefix, item.id);
     if (outcome.done) done = true;
     const last = scoped[scoped.length - 1];
@@ -937,12 +988,14 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     const answers = await refuseMemberAnswers(claimed);
     const given = answers.length ? { block: answersBlock(answers.map((a) => a.text)) } as { block: string; at?: number } : undefined;
     let outcome: PassOutcome;
+    const board = new Map<number, RunSignals>();
     try {
-      outcome = await runSteps(routine, deps, timeoutMs, results, "", "", id, undefined, given, retry);
+      outcome = await runSteps(routine, deps, timeoutMs, results, board, "", "", id, undefined, given, retry);
     } catch (err) {
       await settleAnswers(answers, { status: "failed" }, false);
       throw err;
     }
+    report(board);
     await settleAnswers(answers, outcome, given?.at !== undefined);
     if (outcome.quiet !== undefined) markQuiet(results, outcome.quiet, "");
     if (outcome.done) done = true;
@@ -965,6 +1018,17 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     };
   }
 
+  const lastRound = new Map<string, StepResult>();
+  for (const r of results) if (r.stepId) lastRound.set(`${r.todoId ?? ""}\n${r.stepId}`, r);
+  const routes = [...lastRound.values()].flatMap((r) => (r.chose === undefined || r.reusedFrom ? []
+    : [{
+      stepId: r.stepId!, route: r.chose, ...(quietResults.has(r) ? { quiet: true as const } : {}),
+      ...(r.todoId !== undefined && memberOf.has(r.todoId) ? { member: memberOf.get(r.todoId)! } : {}),
+    }]));
+  const reported = {
+    ...(signals.signals.length + signals.rejected.length > 0 ? { signals } : {}),
+    ...(memberOf.size > 0 ? { members: [...new Set(memberOf.values())] } : {}), ...(chain ? { chain } : {}), ...(routes.length > 0 ? { routes } : {}),
+  };
   // Every pass went quiet: a fixed line per pass, no model digest, and `record.quiet` keeps sinks off.
   const delivered = results.filter((r) => !quietResults.has(r));
   if (status === "ok" && quietLines.length > 0 && delivered.length === 0) {
@@ -975,7 +1039,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
     const quiet = quietLines.length === 1 ? quietLines[0]!.reason : `${quietLines.length} todos, each nothing new`;
     return {
       record: { id, startedAt, finishedAt: now().toISOString(), status, digest, steps: stepsOf(), quiet, stepsHash: hash },
-      digest, results: [], ...(todoIds.length ? { todoIds } : {}),
+      digest, results: [], ...(todoIds.length ? { todoIds } : {}), ...reported,
     };
   }
 
@@ -1009,7 +1073,7 @@ export async function runRoutine(routine: Routine, deps: RoutineRunnerDeps, todo
   // Only the todos the digest covers: a quiet todo's origin chat mustn't decide where it goes.
   const covered = todoIds.filter((t) => !quietTodos.has(t));
   return {
-    record, digest, results: delivered, ...(covered.length ? { todoIds: covered } : {}),
+    record, digest, results: delivered, ...reported, ...(covered.length ? { todoIds: covered } : {}),
     ...(done ? { footer, ending: "done" as const } : {}),
   };
 }

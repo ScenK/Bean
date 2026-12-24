@@ -40,6 +40,8 @@ export function notesDir(dir: string): string { return join(dir, "notes"); }
 export function routinesDir(dir: string): string { return join(dir, "routines"); }
 export function routineStateFile(dir: string): string { return join(dir, "routines", ".state.json"); }
 export function outboxDir(dir: string): string { return join(dir, "outbox"); }
+// Per-run files commands report signals through (BEAN_BOARD_OUT); swept when the scheduler starts.
+export function boardOutDir(dir: string): string { return join(dir, "tmp", "board-out"); }
 export function runsDir(dir: string): string { return join(dir, "runs"); }
 export function modelMemoryFile(dir: string): string { return join(dir, "model-memory.json"); }
 // The Discord/Teams bots the user switched on — the host restarts them at boot (#805).

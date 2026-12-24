@@ -57,7 +57,7 @@ export interface HoldSchedulerLeaseOpts {
 /** Takes the scheduler lease and heartbeats it. A refused process stands by and takes over once
  * the holder's heartbeat expires (crash) or it releases (clean quit). A sleeping Mac's own expired
  * lease is just renewed on wake, unless another process took it meanwhile (→ onLost). */
-export function holdSchedulerLease(opts: HoldSchedulerLeaseOpts): { stop: () => void; held: () => boolean } {
+export function holdSchedulerLease(opts: HoldSchedulerLeaseOpts): { stop: () => void; held: () => boolean; holderId: () => string } {
   const ttl = opts.ttlMs ?? SCHEDULER_LEASE_TTL_MS;
   const now = opts.now ?? Date.now;
   const holder = randomUUID();
@@ -102,5 +102,9 @@ export function holdSchedulerLease(opts: HoldSchedulerLeaseOpts): { stop: () => 
   };
   beat();
   // Fails closed between beats too: a stalled renewal stops scheduling at the old expiry.
-  return { stop, held: () => state === "held" && now() < heldUntil };
+  return {
+    stop, held: () => state === "held" && now() < heldUntil,
+    /** Our id in `leases.holder`, for a transaction that must check the lease itself. */
+    holderId: () => holder,
+  };
 }

@@ -85,6 +85,10 @@
       "types": "./dist/chatops/quote-block.d.ts",
       "default": "./dist/chatops/quote-block.js"
     },
+    "./coordination-types": {
+      "types": "./dist/coordination-types.d.ts",
+      "default": "./dist/coordination-types.js"
+    },
     "./standing": {
       "types": "./dist/standing.d.ts",
       "default": "./dist/standing.js"

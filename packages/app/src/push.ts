@@ -31,6 +31,7 @@ export const PUSH_ROUTES = {
   [IPC.awayChanged]: "broadcast",
   [IPC.componentDroppedUrl]: "window",
   [IPC.dashboardTarget]: "window",
+  [IPC.sproutsTarget]: "window",
   [IPC.chatShowHome]: "window",
   [IPC.chatShowSynced]: "window",
   [IPC.chatPrompt]: "window",
