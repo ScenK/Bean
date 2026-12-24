@@ -539,3 +539,45 @@ describe("then: queue (#1672)", () => {
     expect((await listTodos(file, "b"))[0]).toMatchObject({ status: "pending", createdBy: "mia", dedupeKey: "k" });
   });
 });
+
+describe("Bean killed mid-chain (#1699)", () => {
+  const chain = (): Routine[] => [sprout("a", { then: [edge("b")] }), sprout("b")];
+  const never = new Promise<void>(() => {});
+  /** The next Bean, on what the killed one left on disk. */
+  const restart = async (states: Record<string, RoutineState>) => {
+    const onInterrupted = vi.fn();
+    const next = rig(chain(), { onInterrupted });
+    next.w.states = states;
+    next.w.clock = at(5);
+    next.sched.start();
+    await next.tick(5);
+    await next.tick(6);
+    next.sched.stop();
+    return { ran: next.w.ran, states: next.w.states, onInterrupted };
+  };
+
+  it("in the target: its run shows as failed, and the delivered handoff doesn't start it again", async () => {
+    const { w, sched } = rig(chain());
+    w.gates.b = never;
+    await sched.runNow("a");
+    await vi.waitFor(() => { expect(w.ran).toEqual(["a", "b"]); });
+    await settledRows(1);
+    const next = await restart(w.states);
+    expect(next.ran).toEqual([]);
+    expect(next.states.b?.history.map((h) => h.status)).toEqual(["failed"]);
+    expect(next.states.a?.history.map((h) => h.status)).toEqual(["ok"]);
+    expect(next.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "b", at: at(0).toISOString(), chained: false }]);
+    expect(rows()).toEqual([["a", "b", "delivered"]]);
+  });
+
+  it("in the source: nothing after it starts", async () => {
+    const { w, sched } = rig(chain());
+    w.gates.a = never;
+    void sched.runNow("a");
+    await vi.waitFor(() => { expect(w.ran).toEqual(["a"]); });
+    const next = await restart(w.states);
+    expect(next.ran).toEqual([]);
+    expect(next.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "a", at: at(0).toISOString(), chained: true }]);
+    expect(rows()).toEqual([]);
+  });
+});

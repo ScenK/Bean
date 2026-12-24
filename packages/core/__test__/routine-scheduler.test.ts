@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRoutineScheduler, type RoutineSchedulerDeps } from "../src/routine-scheduler.js";
+import { createRoutineScheduler, INTERRUPTED_DIGEST, type RoutineSchedulerDeps } from "../src/routine-scheduler.js";
 import type { Routine, RoutineRunResult, RoutineState, RunRecord } from "../src/index.js";
 
 const routine = (over: Partial<Routine> = {}): Routine => ({
@@ -276,12 +276,9 @@ describe("routine scheduler", () => {
     vi.useFakeTimers();
     let clock = d(9, 0); // started at 9:00; 6:30 on the 11th and 12th passed while closed
     const { deps, getStates } = makeDeps({ now: () => clock });
-    let first = true; // seed once, then read back what the scheduler saved
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } });
     const onMissed = vi.fn();
-    const sched = createRoutineScheduler({
-      ...deps, onMissed,
-      loadStates: async () => (first ? ((first = false), { morning: { lastRun: d(6, 30, 10).toISOString(), history: [] } }) : getStates()),
-    });
+    const sched = createRoutineScheduler({ ...deps, onMissed });
     sched.start();
     await sched.tick(); // waits for the move: the missed slot doesn't run
     expect(getStates().morning).toMatchObject({ missed: undefined, lastRun: d(9, 0).toISOString() });
@@ -297,12 +294,9 @@ describe("routine scheduler", () => {
   it("start() repairs a sprout an earlier session left flagged missed instead of firing it at a random time", async () => {
     vi.useFakeTimers();
     const { deps, getStates } = makeDeps({ now: () => d(9, 0) });
-    let first = true;
+    await deps.saveStates({ morning: { lastRun: d(6, 30, 10).toISOString(), missed: true, history: [] } });
     const onMissed = vi.fn();
-    const sched = createRoutineScheduler({
-      ...deps, onMissed,
-      loadStates: async () => (first ? ((first = false), { morning: { lastRun: d(6, 30, 10).toISOString(), missed: true, history: [] } }) : getStates()),
-    });
+    const sched = createRoutineScheduler({ ...deps, onMissed });
     sched.start();
     await sched.tick();
     expect(deps.runRoutine).not.toHaveBeenCalled();
@@ -454,5 +448,96 @@ describe("step attempt pruning", () => {
     expect(keep).toHaveLength(20);
     expect(keep[0]).toBe("new");
     expect(keep).not.toContain("old-19"); // the 21st run was evicted with its attempts
+  });
+});
+
+describe("runs cut off when Bean died (#1699)", () => {
+  const SINCE = d(7, 0).toISOString();
+  /** A Bean starting on `states`; `disk.states` is what it saved, for the next Bean to start on. */
+  function boot(states: Record<string, RoutineState>, over: Partial<RoutineSchedulerDeps> = {}) {
+    const disk = { states };
+    const onInterrupted = vi.fn();
+    const deliverDigest = vi.fn<RoutineSchedulerDeps["deliverDigest"]>(async () => {});
+    const { deps } = makeDeps({
+      now: () => d(9, 0), loadStates: async () => disk.states, saveStates: async (s) => { disk.states = JSON.parse(JSON.stringify(s)) as typeof s; },
+      loadRoutines: async () => [routine({ cron: undefined, triggered: true })], deliverDigest, onInterrupted, ...over,
+    });
+    const sched = createRoutineScheduler(deps);
+    return { disk, deps, sched, onInterrupted, deliverDigest };
+  }
+  const started = async (sched: ReturnType<typeof createRoutineScheduler>): Promise<void> => { sched.start(); await sched.tick(); sched.stop(); };
+
+  it("records it as failed and reports it once, never re-running it; a second start is silent", async () => {
+    const order: string[] = [];
+    const b = boot({ morning: { lastRun: SINCE, runningSince: SINCE, history: [] } });
+    b.deliverDigest.mockImplementation(async () => { order.push(`deliver after ${b.disk.states.morning?.history.length} saved`); });
+    await started(b.sched);
+    expect(b.disk.states.morning?.history).toEqual([expect.objectContaining({ startedAt: SINCE, status: "failed", digest: INTERRUPTED_DIGEST })]);
+    expect(b.disk.states.morning?.history[0]?.stepsHash).toBeUndefined(); // no "retry from its last step"
+    expect(b.disk.states.morning?.runningSince).toBeUndefined();
+    expect(b.onInterrupted).toHaveBeenCalledExactlyOnceWith([{ name: "morning", at: SINCE, chained: false }]);
+    expect(order).toEqual(["deliver after 1 saved"]);
+    expect(b.deps.runRoutine).not.toHaveBeenCalled();
+
+    const again = boot(b.disk.states);
+    await started(again.sched);
+    expect(again.onInterrupted).not.toHaveBeenCalled();
+    expect(again.deliverDigest).not.toHaveBeenCalled();
+    expect(again.disk.states.morning?.history).toHaveLength(1);
+  });
+
+  it("one failed delivery blocks neither the notice nor the others, and what's delivered names no later sprout", async () => {
+    const cut = { runningSince: SINCE, history: [] };
+    const b = boot({ morning: cut, evening: cut }, {
+      loadRoutines: async () => [
+        routine({ cron: undefined, triggered: true, then: [{ id: "e", target: "secret-next", action: "start" }] }),
+        routine({ name: "evening", cron: undefined, triggered: true }),
+      ],
+    });
+    b.deliverDigest.mockRejectedValueOnce(new Error("outbox full"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await started(b.sched);
+    expect(b.deliverDigest.mock.calls.map(([r, res]) => [r.name, res.digest, res.record.status, res.results])).toEqual([
+      ["morning", INTERRUPTED_DIGEST, "failed", []], ["evening", INTERRUPTED_DIGEST, "failed", []],
+    ]);
+    expect(b.onInterrupted).toHaveBeenCalledExactlyOnceWith([
+      { name: "morning", at: SINCE, chained: true }, { name: "evening", at: SINCE, chained: false },
+    ]);
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
+  });
+
+  it("a host without the lease records and posts nothing, and its own run by hand leaves the mark alone", async () => {
+    const states = { morning: { runningSince: SINCE, history: [] } };
+    const b = boot(states, { canSchedule: () => false });
+    await started(b.sched);
+    expect(b.disk.states).toEqual(states);
+    expect(b.onInterrupted).not.toHaveBeenCalled();
+    expect(b.deliverDigest).not.toHaveBeenCalled();
+    await b.sched.runNow("morning");
+    expect(b.disk.states.morning).toMatchObject({ runningSince: SINCE, history: [{ status: "ok" }] });
+  });
+
+  it("the mark is on disk while a run goes, and gone in the same write as its record", async () => {
+    let end!: () => void;
+    const writes: [boolean, number][] = [];
+    const b = boot({}, { runRoutine: () => new Promise((res) => { end = () => res(runResult()); }) });
+    const save = b.deps.saveStates;
+    b.deps.saveStates = async (s) => { await save(s); const m = b.disk.states.morning!; writes.push([m.runningSince !== undefined, m.history.length]); };
+    const run = b.sched.runNow("morning");
+    await vi.waitFor(() => expect(end).toBeDefined());
+    expect(b.disk.states.morning?.runningSince).toBe(d(9, 0).toISOString());
+    end();
+    await run;
+    expect(writes).toEqual([[true, 0], [false, 1]]);
+  });
+
+  it("a run that throws while Bean stays up isn't interrupted", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const b = boot({}, { runRoutine: async () => { throw new Error("boom"); } });
+    await b.sched.runNow("morning");
+    expect(b.disk.states.morning).toBeDefined();
+    expect(b.disk.states.morning?.runningSince).toBeUndefined();
+    logged.mockRestore();
   });
 });
