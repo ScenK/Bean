@@ -141,6 +141,10 @@ the saved sprout changed since the card (`PendingRoutine.prior`, same JSON-snaps
 leaves (`enabled: true`, `ownerApproved`). Rule: **every differing field gives a line** — the tables there only
 add labels, an unlisted field shows under its own name, and words that read the same fall back to raw
 values. Never filter a field out: the card ends with "Nothing else changes."
+In chat (#1696) only the owner's own draft in the owner's own DM shows the list (`PendingRoutine.direct` + `byOwner`;
+it can hold instructions and signal names, so never a shared channel); `next` keeps the card's Enabled toggle, as that
+Save does. `changeCardLines` escapes and fits it in 1,000 characters: every changed field is named before any text is
+spent on, and **when anything was cut the last line says so** — never "Nothing else changes." then.
 **Unified drafting (#1222).** Home, the owner's Discord DM and Teams DM share one rule: personal
 monitoring = `feedBrain: true` + `sinks: {}`. The tool also teaches ongoing monitoring
 (`update`→`end` / `nothing`→`quiet`, no `done`, no default `until`) next to one-off commitments, and a

@@ -1378,7 +1378,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       };
       const pending = deps.routines.proposals.add({
         proposal, conversationId: at.conversationId, proposedBy: at.fromName,
-        proposedById: at.fromId, byOwner: isOwner, ...(at.channelName ? { where: at.channelName } : {}),
+        proposedById: at.fromId, byOwner: isOwner, ...(at.direct === true ? { direct: true as const } : {}), ...(at.channelName ? { where: at.channelName } : {}),
         home: homeDestination(at.persona.name, await deps.routines.homeDms?.()),
         ...(routineAuthoring?.channelId ? { channelId: routineAuthoring.channelId } : {}),
         context,

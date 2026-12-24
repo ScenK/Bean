@@ -323,6 +323,19 @@ test("routine card: toggle shows the current state, an invalid draft offers only
   expect(JSON.stringify(draft.embeds)).toContain("Scen turns it on.");
 });
 
+test("routine card: What changes is the first field, and the longest card stays within Discord's limits (#1696)", () => {
+  const long = "x".repeat(5000);
+  const card = discordCards.routineProposalCard!({
+    proposalId: "routine-1", name: long, updating: true, enabled: true, description: long, schedule: long, steps: [long], sinks: [long],
+    todoNote: long, warnings: [long], ownerEnables: long, changes: ["x".repeat(978), "Nothing else changes."],
+  }) as { embeds: { title: string; description: string; fields: { name: string; value: string }[] }[] };
+  const { title, description, fields } = card.embeds[0]!;
+  expect(fields[0]).toEqual({ name: "What changes", value: `${"x".repeat(978)}\nNothing else changes.` });
+  expect(fields).toHaveLength(7);
+  expect(fields.every((f) => f.value.length <= 1024)).toBe(true);
+  expect(title.length + description.length + fields.reduce((n, f) => n + f.name.length + f.value.length, 0)).toBeLessThanOrEqual(6000);
+});
+
 test("note archive cards: Archive/Cancel on the proposal, Restore with the note id on the receipt only", () => {
   const p = JSON.stringify(discordCards.noteArchiveProposalCard({
     proposalId: "archive-1", title: "Groceries", updated: "2026-10-01T12:00:00.000Z", snippet: "milk and eggs",
