@@ -110,6 +110,41 @@ describe("sproutChanges", () => {
       .toEqual([{ label: "Step 1 instruction (only spacing)", removed: ["One. Two."], added: ["One.", "", "Two."] }]);
   });
 
+  const NOTE = " (spacing changed too)";
+  test.each<[string, string, string, string, string[], string[]]>([
+    ["paragraphs merged elsewhere", "Check A.\n\nCheck B.\n\nCheck C.", "Check A. Check B.\n\nCheck D.", NOTE, ["Check C."], ["Check D."]],
+    ["a break lost next to the changed words", "Check A.\n\n- Flag invoices.", "Check A.\n- Flag all invoices.", NOTE, ["- Flag invoices."], ["- Flag all invoices."]],
+    ["paragraphs split", "Check A. Check B.\n\nCheck C.", "Check A.\n\nCheck B.\n\nCheck D.", NOTE, ["Check C."], ["Check D."]],
+    ["two paragraphs reworded into one", "Flag it.\n\nTell me.", "Flag it and tell me.", NOTE, ["Flag it.", "Tell me."], ["Flag it and tell me."]],
+    ["a break moved while the sentence count changed", "Check A.\n\nFlag B.", "Check all A. Flag all B.\n\nLog results.", NOTE, ["Check A.", "Flag B."], ["Check all A.", "Flag all B.", "Log results."]],
+    ["the same with fewer sentences", "Check A. Flag B.\n\nLog C.", "Check all A.\n\nFlag all B.", NOTE, ["Check A.", "Flag B.", "Log C."], ["Check all A.", "Flag all B."]],
+    ["a removed sentence takes a paragraph break along", "One.\n\nTwo. Three.", "One. Three.", NOTE, ["Two."], []],
+    ["an added sentence splits a paragraph", "One. Three.", "One.\n\nTwo. Three.", NOTE, [], ["Two."]],
+    ["the repeated line that stays keeps its gap", "Stop.\n\nGo.\n\nStop.", "Stop.\n\nGo.", "", ["Stop."], []],
+    ["a paragraph added in the middle", "One.\n\nThree.", "One.\n\nTwo. More.\n\nThree.", "", [], ["Two.", "More."]],
+    ["a paragraph added at the start", "Two.", "One.\n\nTwo.", "", [], ["One."]],
+    ["a paragraph added at the end", "One.", "One.\n\nTwo.", "", [], ["Two."]],
+    ["a paragraph removed", "One.\n\nTwo.\n\nThree.", "One.\n\nThree.", "", ["Two."], []],
+    ["the last sentence of a paragraph removed", "One. Two.\n\nThree.", "One.\n\nThree.", "", ["Two."], []],
+    ["a paragraph reworded into fewer sentences", "One.\n\nTwo. More.\n\nThree.", "One.\n\nBoth.\n\nThree.", "", ["Two.", "More."], ["Both."]],
+    ["wording only", "One.\n\nTwo. Three.", "One.\n\nTwo. Four.", "", ["Three."], ["Four."]],
+    ["Chinese sentences split", "甲。乙。丙。", "甲。\n乙。丁。", NOTE, ["丙。"], ["丁。"]],
+  ])("spacing beside changed words: %s", (_name, before, after, note, removed, added) => {
+    const lines = { ...(removed.length > 0 ? { removed } : {}), ...(added.length > 0 ? { added } : {}) };
+    expect(steps([{ ...step, instruction: before }], [{ ...step, instruction: after }])).toEqual([{ label: `Step 1 instruction${note}`, ...lines }]);
+    expect(diff({ description: before }, { description: after })).toEqual([{ label: `About${note}`, ...lines }]);
+  });
+
+  test("spacing beside changed words: commands and the watch command", () => {
+    const [before, after] = ["cd app\n\nmake\nmake test", "cd app\nmake\nmake check"];
+    const lines = { removed: ["make test"], added: ["make check"] };
+    const command = (c: string) => ({ kind: "command", id: "a", command: c });
+    expect(steps([command(before)], [command(after)])).toEqual([{ label: `Step 1 command${NOTE}`, ...lines }]);
+    expect(steps([command(before)], [command("cd app\n\nmake\nmake check\nmake lint")])).toEqual([{ label: "Step 1 command", removed: ["make test"], added: ["make check", "make lint"] }]);
+    const watch = (c: string) => ({ cron: undefined, watch: { kind: "command", command: c } });
+    expect(diff(watch(before), watch(after))).toEqual([{ label: `Watch command${NOTE}`, ...lines }]);
+  });
+
   test("steps added, removed and reordered, by id", () => {
     const [a, b, c] = ["a", "b", "c"].map((id) => ({ kind: "chat", id, instruction: `Do ${id}.` }));
     expect(steps([a!, c!], [a!, b!, c!])).toEqual([{ label: "Step 2 added", added: ["type: chat", "id: b", "instruction: Do b."] }]);
