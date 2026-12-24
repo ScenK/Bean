@@ -2,7 +2,7 @@
 import { nextRun } from "./cron.js";
 import { randomUUID } from "node:crypto";
 import { coordinationOf, describeCoordinationErrors, type GroupHold, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
-import { judgeBatch, type RunSignals, type SignalWrite } from "./signal-writes.js";
+import { judgeBatch, type RunSignals, type BoardReport } from "./signal-writes.js";
 import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
 import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, longestChain, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
@@ -81,7 +81,7 @@ export interface RoutineSchedulerDeps {
   claimTodoById?: (id: string) => Promise<TodoItem | undefined>;
   /** Watch triggers (all optional — absent = watch routines never poll). */
   /** `onWrites` gets the signals a live poll's command reported; checks that must commit none omit it. */
-  pollWatch?: (watch: RoutineWatch, onWrites?: (writes: SignalWrite[]) => void) => Promise<WatchItem[]>;
+  pollWatch?: (watch: RoutineWatch, onWrites?: (writes: BoardReport) => void) => Promise<WatchItem[]>;
   /** Commits what a run or a live poll (`runId` absent) reported and hands off, at once and only while
    * this host holds the scheduler lease. Absent = both are dropped. */
   commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => void;
@@ -107,10 +107,17 @@ export interface RoutineSchedulerDeps {
   /** Fired once at start(), after the move to the next slot landed, with every sprout that missed
    * a slot while Bean was closed (desktop: a Home post; headless: an owner DM). */
   onMissed?: (missed: MissedSprout[]) => void;
+  /** Fired once at start(), after their failed records were saved, with every sprout whose run the
+   * last Bean left unfinished (same path to the owner as `onMissed`). */
+  onInterrupted?: (interrupted: InterruptedSprout[]) => void;
 }
 
 /** A sprout that missed a slot while Bean was closed: `at` = its first missed slot (ISO). */
 export interface MissedSprout { name: string; at: string }
+/** A sprout cut off mid-run: `at` = when that run started (ISO), `chained` = it has sprouts after it (`then`). */
+export interface InterruptedSprout { name: string; at: string; chained: boolean }
+/** An interrupted run's digest. Names no other sprout or signal: its destinations may be shared. */
+export const INTERRUPTED_DIGEST = "Bean stopped before this run finished. Nothing was re-run.";
 /** A dated pause's change (#1565): see the scheduler's `pause`. */
 export type SchedulerPause = { until: Date } | { skipNext: true } | { resume: true };
 /** ISO times; `notPaused` = a resume found no pause in force and changed nothing. */
@@ -147,6 +154,9 @@ export type TriggerResult =
 
 /** A run's brief bound: a chat-sized answer, not the full report (that stays in the record). */
 export const RUN_BRIEF_MAX = 4_000;
+
+/** A run in progress, by its start (ISO). */
+interface LiveRun { since: string }
 
 /** Folds per-run outcomes into one. */
 export function triggerOutcome(perRun: RunOutcome[]): TriggerOutcome {
@@ -407,13 +417,38 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   const updateState = (name: string, fn: (s: RoutineState | undefined) => RoutineState): Promise<void> =>
     withStates((all) => ({ ...all, [name]: fn(all[name]) }));
 
-  /** Saves the record, then drops step attempts of runs the history just evicted (and of
+  // This process's live runs per sprout. Their earliest start is on disk as `runningSince` while any
+  // is live, so a Bean killed mid-run leaves it behind for the next start (sweepInterrupted).
+  const liveRuns = new Map<string, Set<LiveRun>>();
+  const liveSince = (name: string): string | undefined => [...(liveRuns.get(name) ?? [])].map((r) => r.since).sort()[0];
+  /** Undefined without the lease: a standby host's run by hand mustn't read as the holder's. */
+  const beginRun = (name: string): LiveRun | undefined => {
+    if (!mayFire()) return undefined;
+    const run = { since: now().toISOString() };
+    liveRuns.set(name, (liveRuns.get(name) ?? new Set<LiveRun>()).add(run));
+    return run;
+  };
+  const marker = (name: string): Pick<RoutineState, "runningSince"> => {
+    const runningSince = liveSince(name);
+    return runningSince === undefined ? {} : { runningSince };
+  };
+  /** Ends `run`: the state fields to save with it. Empty when it already ended or was never marked. */
+  const endRun = (name: string, run: LiveRun | undefined): Pick<RoutineState, "runningSince"> =>
+    run && liveRuns.get(name)?.delete(run) ? { runningSince: liveSince(name) } : {};
+  /** A run that threw before its record was saved: this Bean is still up, so it wasn't interrupted. */
+  const dropRun = async (name: string, run: LiveRun | undefined): Promise<void> => {
+    if (!run || !liveRuns.get(name)?.has(run)) return;
+    await updateState(name, (s) => ({ ...(s ?? { history: [] }), ...endRun(name, run) }))
+      .catch((err: unknown) => console.error(`bean: routine "${name}" couldn't clear its running mark`, err));
+  };
+
+  /** Saves the record (which ends `run`, in the same write), then drops step attempts of runs the history just evicted (and of
    * interrupted runs) — skipped while a run of this routine is live, its rows aren't saved yet
    * (a sibling parallel run; the last finisher prunes). */
-  const appendAndPrune = async (name: string, record: RunRecord, live: () => boolean = () => false, worker = false): Promise<void> => {
+  const appendAndPrune = async (name: string, record: RunRecord, live: () => boolean = () => false, worker = false, run?: LiveRun): Promise<void> => {
     let keep: string[] = [];
     await updateState(name, (s) => {
-      const next = appendRunRecord(s, record);
+      const next = { ...appendRunRecord(s, record), ...endRun(name, run) };
       keep = next.history.flatMap((r) => (r.id ? [r.id] : []));
       if (worker) pendingKeep.set(name, keep);
       return next;
@@ -451,7 +486,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
 
   /** Stamp lastRun at start so a crash mid-run doesn't refire the same slot forever. */
   const stamp = async (name: string): Promise<void> => {
-    await updateState(name, (prior) => ({ ...(prior ?? { history: [] }), lastRun: now().toISOString(), missed: undefined }));
+    await updateState(name, (prior) => ({ ...(prior ?? { history: [] }), lastRun: now().toISOString(), missed: undefined, ...marker(name) }));
     missedNames.delete(name); // clear in lockstep with the disk stamp above — an attempted
     // run (success or failure) counts as "handled," so a throw below can't leave tick() stuck
     // skipping this routine forever while disk already says not-missed.
@@ -483,6 +518,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   async function execute(routine: Routine, ctl: AbortController, opts: RunOpts, grace: boolean, budget?: ForceBudget): Promise<FillResult> {
     let run: RunOutcome = { status: "failed" };
     let stoppedRun = false;
+    const live = beginRun(routine.name);
     try {
       await stamp(routine.name);
       const result = await checkSinks(routine, await named(routine.name, ctl, undefined, () =>
@@ -490,7 +526,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       run = outcomeOf(result);
       stoppedRun = result.stopped === true;
       await commitRun(routine, result, opts.lineage);
-      const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record);
+      const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, false, live);
       if (result.record.done && !stoppedRun) await settleDone(routine, result, run, opts, save);
       else {
         await save(result.record);
@@ -499,6 +535,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     } catch (err) {
       console.error(`bean: routine "${routine.name}" run failed`, err);
     } finally {
+      await dropRun(routine.name, live);
       settleStop(routine.name, ctl);
       release(routine, !stoppedRun);
     }
@@ -533,12 +570,18 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try {
       for (let todo = await next(); todo; todo = await next()) {
         const at = runs.push({ status: "failed" }) - 1; // replaced by the record's once the run returns
+        const live = beginRun(routine.name);
         try {
-          const result = await checkSinks(routine, await named(routine.name, ctl, todo, () => deps.runRoutine(routine, todo, ctl.signal)));
+          const result = await checkSinks(routine, await named(routine.name, ctl, todo, async () => {
+            // The todo is claimed: it runs even if the mark can't be saved.
+            if (live) await updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), ...marker(routine.name) }))
+              .catch((err: unknown) => console.error(`bean: routine "${routine.name}" couldn't save its running mark`, err));
+            return deps.runRoutine(routine, todo, ctl.signal);
+          }));
           runs[at] = outcomeOf(result);
           if (result.stopped) stoppedRun = true;
           await commitRun(routine, result, opts.lineage);
-          const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, true);
+          const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, true, live);
           if (result.record.done && !result.stopped) await settleDone(routine, result, runs[at]!, opts, save);
           else {
             await save(result.record);
@@ -546,6 +589,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           }
         } catch (err) {
           console.error(`bean: routine "${routine.name}" todo run failed`, err);
+        } finally {
+          await dropRun(routine.name, live);
         }
         void wakeHandoffs();
       }
@@ -714,7 +759,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     polling.add(routine.name);
     try {
       let items: WatchItem[];
-      let writes: SignalWrite[] = [];
+      let writes: BoardReport = [];
       try {
         items = await deps.pollWatch(watch, (w) => { writes = w; });
       } catch (err) {
@@ -729,7 +774,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       polling.delete(routine.name);
     }
 
-    async function handOff(items: WatchItem[], writes: SignalWrite[]): Promise<WatchCheckResult> {
+    async function handOff(items: WatchItem[], writes: BoardReport): Promise<WatchCheckResult> {
       if (!watch || !deps.watchSeen) return { newItems: 0 };
       // Edited while this poll was in flight: these results belong to the old source — drop
       // them rather than seeding/stamping the new one with them. Ended, or restored (`until`
@@ -1042,6 +1087,41 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     });
   }
 
+  /** Records every run the last Bean left unfinished as failed, then tells the owner and each sprout's
+   * destinations. Never re-runs one, nor starts what comes after it. Its state write must be the first
+   * this scheduler queues at start(), so no new run's mark can replace an old one before it's read. */
+  async function sweepInterrupted(): Promise<void> {
+    const cut: { name: string; record: RunRecord }[] = [];
+    await withStates((all) => {
+      if (!mayFire()) return undefined;
+      const next = { ...all };
+      for (const [name, s] of Object.entries(all)) {
+        if (s.runningSince === undefined || liveSince(name) !== undefined) continue; // ours is still going
+        const record: RunRecord = {
+          id: randomUUID(), startedAt: s.runningSince, finishedAt: now().toISOString(), status: "failed", digest: INTERRUPTED_DIGEST, steps: [],
+        };
+        cut.push({ name, record });
+        next[name] = { ...appendRunRecord(s, record), runningSince: undefined };
+      }
+      return cut.length > 0 ? next : undefined;
+    });
+    if (cut.length === 0 || !mayFire()) return;
+    const routines = await deps.loadRoutines().catch((err: unknown): Routine[] => {
+      console.error("bean: loading sprouts to report interrupted runs failed", err);
+      return [];
+    });
+    const interrupted = cut.map(({ name, record }): InterruptedSprout => {
+      const routine = routines.find((r) => r.name === name);
+      // Not awaited: a slow destination mustn't hold up the notice or the first tick.
+      if (routine) {
+        void deps.deliverDigest(routine, { digest: record.digest, results: [], record })
+          .catch((err: unknown) => console.error(`bean: sprout "${name}" couldn't deliver its interrupted run`, err));
+      }
+      return { name, at: record.startedAt, chained: routine !== undefined && coordinationOf(routine).then.length > 0 };
+    });
+    deps.onInterrupted?.(interrupted);
+  }
+
   /** Moves every enabled cron sprout whose slot passed while Bean was closed (base = lastRun,
    * fire < startedAt) — or that an earlier version left flagged `missed` — to its next slot
    * (lastRun = startedAt, flag cleared). The missed slot is never run: no catch-up by design. */
@@ -1144,8 +1224,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
 
   return {
     start(): void {
-      const sweep: Promise<void> = sweepMissed()
-        .catch((err: unknown) => console.error("bean: moving missed sprouts to their next slot failed", err))
+      // Side by side: sweepMissed must read who's paused now, not after the other's save (#1564).
+      const sweep: Promise<void> = Promise.all([
+        sweepInterrupted().catch((err: unknown) => console.error("bean: recording interrupted sprout runs failed", err)),
+        sweepMissed().catch((err: unknown) => console.error("bean: moving missed sprouts to their next slot failed", err)),
+      ])
         .then(() => { if (sweeping === sweep) sweeping = undefined; });
       sweeping = sweep;
       void wakeHandoffs(); // what the last holder left

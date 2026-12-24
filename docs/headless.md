@@ -32,7 +32,7 @@ One data directory runs one scheduler, so run one core per `~/.bean` (or per vol
   `bean-core: Sprouts failed: Sprouts and reminders paused: another Bean is scheduling — …`. It
   takes over when the holder stops, or ~90 s after the holder crashes.
 - Sends desktop notices (reminders without a chat target, `notify` sinks, failing watches,
-  sprouts missed while it was down) to the owner's DM through the first configured bot (Discord,
+  sprouts missed while it was down or cut off mid-run) to the owner's DM through the first configured bot (Discord,
   then Teams). With no bot, it logs them.
 - Finds CLIs (`claude`, `codex`, `opencode`, `agy`) through the login shell's `PATH`, as the desktop app
   does, because a service gets a minimal `PATH`. `agy` (Antigravity) has no credentials file to
@@ -247,8 +247,9 @@ container on the same volume before first start); `~/.bean` is `/data/.bean` the
    A bot that fails to start is logged (`bean-core: discord stopped — …`) and retried twice.
 
 4. **Notices.** Desktop notifications on a Mac (reminders, a failing watch, `notify` sinks,
-   sprouts missed while `bean-core` was down) arrive as DMs to the owner of the first configured
-   bot, or as log lines with no bot. Missed sprouts do not catch up; they resume at their next slot.
+   sprouts missed while `bean-core` was down or cut off when it stopped) arrive as DMs to the owner of the first configured
+   bot, or as log lines with no bot. Missed sprouts do not catch up; they resume at their next slot. A run
+   that was cut off is marked failed and isn't run again.
 
 5. **Shared delegate login.** Use a separate, dedicated subscription account, never your
    personal login.

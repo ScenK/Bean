@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { getDispatch, listPendingHomePosts, loadPulseState, pendingTodoCount, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
-import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, missedHomeNotice, startDreamChecks } from "../src/host.js";
+import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, interruptedHomeNotice, interruptedNotice, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
 // main.ts isn't unit-testable; this boots the real host on a fresh data dir (no Electron) and checks
 // the seams the shell relies on: chats refuse non-chat clients, pushes route by mount, quit hooks stop it.
@@ -144,6 +144,19 @@ test("missedHomeNotice: one sprout reads singular, an earlier day's slot carries
     { name: "b", at: new Date(2026, 11, 16, 8, 5).toISOString() },
     { name: "c", at: new Date(2026, 11, 16, 8, 30).toISOString() },
   ], now)).toContain("3 sprouts missed their time: **a** (Dec 15, 07:00), **b** (08:05) and **c** (08:30).");
+});
+
+test("interrupted notices: one or several sprouts, with and without sprouts after them (#1699)", () => {
+  const now = new Date(2026, 11, 16, 9, 0);
+  const cut = (name: string, chained = false) => ({ name, at: new Date(2026, 11, 16, 7, 0).toISOString(), chained });
+  expect(interruptedHomeNotice([cut("brief")], now))
+    .toBe("I stopped before 1 sprout run finished: **brief** (started 07:00). I marked it failed and didn't run it again. Use **Run now** in the Sprouts window to start it again.");
+  expect(interruptedHomeNotice([cut("brief", true)], now)).toContain("The sprouts after it weren't started by that run.");
+  expect(interruptedHomeNotice([cut("a", true), cut("b")], now))
+    .toBe("I stopped before 2 sprout runs finished: **a** (started 07:00) and **b** (started 07:00). I marked them failed and didn't run them again. The sprouts after **a** weren't started by that run. Use **Run now** in the Sprouts window to start one again.");
+  expect(interruptedNotice([cut("brief")])).toBe('Bean stopped before these sprout runs finished (marked failed, not re-run): "brief".');
+  expect(interruptedNotice([cut("a", true), cut("b", true), cut("c")]))
+    .toBe('Bean stopped before these sprout runs finished (marked failed, not re-run): "a", "b", "c". The sprouts after "a", "b" weren\'t started by those runs.');
 });
 
 // #1221: headless, `notification` is an owner DM — a sprout's notify sink never rides it (skipped and

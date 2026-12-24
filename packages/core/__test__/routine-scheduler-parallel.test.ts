@@ -330,3 +330,44 @@ describe("maxParallel workers", () => {
     expect(t.states().q?.history.map((h) => h.status).sort()).toEqual(["failed", "ok", "ok"]);
   });
 });
+
+describe("the running mark with several workers (#1699)", () => {
+  it("stays until the last one ends, and a crash leaves one interrupted record", async () => {
+    const runs = gatedRuns();
+    const t = setup(cronQueue({ maxParallel: 2 }), [todo("1"), todo("2")], { runRoutine: runs.runRoutine });
+    const run = t.sched.runNow("q");
+    await vi.waitFor(() => expect(runs.openIds()).toHaveLength(2));
+    const bothLive = t.states();
+    expect(bothLive.q?.runningSince).toBeDefined();
+    runs.release("1");
+    await vi.waitFor(() => expect(t.states().q?.history).toHaveLength(1));
+    expect(t.states().q?.runningSince).toBeDefined();
+    runs.release("2");
+    await run;
+    expect(t.states().q?.history).toHaveLength(2);
+    expect(t.states().q?.runningSince).toBeUndefined();
+
+    let saved = bothLive; // killed while both ran
+    const onInterrupted = vi.fn();
+    const next = setup(cronQueue({ maxParallel: 2 }), [], { loadStates: async () => saved, saveStates: async (s) => { saved = s; }, onInterrupted });
+    next.sched.start();
+    await next.sched.tick();
+    next.sched.stop();
+    expect(saved.q?.history.map((h) => h.status)).toEqual(["failed"]);
+    expect(onInterrupted).toHaveBeenCalledOnce();
+  });
+
+  it("covers a Run-now todo; a lost claim leaves nothing behind", async () => {
+    const runs = gatedRuns();
+    const t = setup(cronQueue(), [], { runRoutine: runs.runRoutine, claimTodoById: async (id) => (id === "gone" ? undefined : todo(id)) });
+    const lost = await t.sched.runTodo("q", "gone");
+    if (lost.status === "started") await lost.done;
+    expect(t.states().q?.runningSince).toBeUndefined();
+    const ran = await t.sched.runTodo("q", "1");
+    await vi.waitFor(() => expect(runs.openIds()).toEqual(["1"]));
+    expect(t.states().q?.runningSince).toBeDefined();
+    runs.release("1");
+    if (ran.status === "started") await ran.done;
+    expect(t.states().q?.runningSince).toBeUndefined();
+  });
+});
