@@ -1,7 +1,7 @@
 import type { GroupHold, GroupHoldMutation, Routine } from "@bean/core";
 import { groupKey, groupOf, sameGroup } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
-import { whenLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
+import { datedLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
 
 // Sprout groups and their pause (#1671): wording and choices. Pure, so it's unit-tested.
 
@@ -37,10 +37,7 @@ export const resumeChange = (h: GroupHold): GroupHoldMutation => ({ action: "res
 /** "Paused until tomorrow 09:00". */
 export function holdText(h: GroupHold, now: Date, zone: ScheduleZone): string {
   if (h.pausedUntil === undefined) return "Paused until you resume it";
-  const end = new Date(h.pausedUntil);
-  // A weekday alone is ambiguous from a week out.
-  const date = end.getTime() - now.getTime() >= 6 * 86_400_000 ? `${end.toLocaleDateString("en-US", { timeZone: zone.timeZone, month: "short", day: "numeric" })}, ` : "";
-  return `Paused until ${date}${whenLabel(end, now, zone.timeZone)}${zoneTail(zone)}`;
+  return `Paused until ${datedLabel(new Date(h.pausedUntil), now, zone.timeZone)}${zoneTail(zone)}`;
 }
 
 /** The group header's second line: its pause, and how many of its sprouts wait on something of their own. */

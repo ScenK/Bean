@@ -58,6 +58,12 @@ export function whenLabel(next: Date, now: Date, timeZone?: string): string {
   return `${n.weekday} ${n.hhmm}`;
 }
 
+/** `whenLabel`, with the date from six days out ("Dec 28, Mon 09:00"): a weekday alone is ambiguous from a week out. */
+export function datedLabel(at: Date, now: Date, timeZone?: string): string {
+  const date = at.getTime() - now.getTime() >= 6 * 86_400_000 ? `${at.toLocaleDateString("en-US", { timeZone, month: "short", day: "numeric" })}, ` : "";
+  return `${date}${whenLabel(at, now, timeZone)}`;
+}
+
 /** What follows a core-clock time: " devbox time (Asia/Tokyo)", the unknown-zone notice, or nothing (a local core). */
 export const zoneTail = (zone: ScheduleZone | undefined): string =>
   zone?.unknown ? ` (${UNKNOWN_TZ})` : zone?.timeZone ? ` ${zone.label}` : "";
