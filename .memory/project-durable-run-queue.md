@@ -94,7 +94,11 @@ Two independent reasons drove this, not just one:
 ## Explicitly out of scope
 
 Sprout steps (`routine-steps.ts`) record their runs but leave no outbox notice — they already have
-their own interruption tracking (`RoutineState.missed`, `recoverInterruptedTodos`).
+their own interruption tracking: `RoutineState.runningSince` (#1699) is set while any run of the sprout is
+live and cleared in the same `.state.json` write as the last one's record, so one still there at the lease
+holder's next start = Bean died mid-run. `sweepInterrupted` (`routine-scheduler.ts`) saves one `failed` record,
+then delivers it to the sprout's sinks and tells the owner once (`onInterrupted`); it never re-runs anything.
+Todos have `recoverInterruptedTodos`. A new path that starts runs must go through `beginRun`/`endRun`.
 
 No literal "resume" of a dead detached child (no fd to reattach to) — the reported message just
 prompts the user to re-ask.

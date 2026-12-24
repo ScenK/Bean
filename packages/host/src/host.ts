@@ -19,7 +19,7 @@ import {
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
-  type SignalEntry, type CliModels, type CliName, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
+  type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli,
 } from "@bean/core";
@@ -103,20 +103,37 @@ export function startDreamChecks(canRun: () => boolean, check: () => Promise<voi
 export const missedNotice = (missed: MissedSprout[]): string =>
   `Missed while Bean was down (not run — no catch-up): ${missed.map((m) => `"${m.name}"`).join(", ")}. They resume at their next slot.`;
 
+/** Sprouts cut off mid-run when Bean stopped (headless: an owner DM). */
+export function interruptedNotice(cut: InterruptedSprout[]): string {
+  const names = (of: InterruptedSprout[]): string => of.map((s) => `"${s.name}"`).join(", ");
+  const chained = cut.filter((s) => s.chained);
+  return `Bean stopped before these sprout runs finished (marked failed, not re-run): ${names(cut)}.${chained.length > 0 ? ` The sprouts after ${names(chained)} weren't started by ${chained.length > 1 ? "those runs" : "that run"}.` : ""}`;
+}
+
 const pad2 = (n: number): string => String(n).padStart(2, "0");
+/** Local time of `iso`, with its date when that isn't `now`'s day. */
+const localSlot = (iso: string, now: Date): string => {
+  const at = new Date(iso);
+  const time = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+  return at.toDateString() === now.toDateString() ? time : `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
+};
+const andList = (items: string[]): string => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] ?? "");
 /** The desktop's Home post for sprouts that missed a slot while Bean was closed (#1465), in Bean's
  * words. Slot times are local; one on an earlier day than `now` carries its date. */
 export function missedHomeNotice(missed: MissedSprout[], now: Date): string {
-  const slot = (iso: string): string => {
-    const at = new Date(iso);
-    const time = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
-    return at.toDateString() === now.toDateString() ? time : `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
-  };
-  const items = missed.map((m) => `**${m.name}** (${slot(m.at)})`);
-  const list = items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0];
+  const list = andList(missed.map((m) => `**${m.name}** (${localSlot(m.at, now)})`));
   return missed.length === 1
     ? `While I was closed, 1 sprout missed its time: ${list}. I didn't run it. It'll run at its next slot. Use **Run now** in the Sprouts window to catch it up.`
     : `While I was closed, ${missed.length} sprouts missed their time: ${list}. I didn't run them. They'll run at their next slot. Use **Run now** in the Sprouts window to catch one up.`;
+}
+/** The desktop's Home post for sprouts cut off mid-run (#1699), in Bean's words. */
+export function interruptedHomeNotice(cut: InterruptedSprout[], now: Date): string {
+  const one = cut.length === 1;
+  const list = andList(cut.map((s) => `**${s.name}** (started ${localSlot(s.at, now)})`));
+  const chained = cut.filter((s) => s.chained);
+  const after = chained.length === 0 ? ""
+    : ` The sprouts after ${one ? "it" : andList(chained.map((s) => `**${s.name}**`))} weren't started by ${chained.length > 1 ? "those runs" : "that run"}.`;
+  return `I stopped before ${one ? "1 sprout run" : `${cut.length} sprout runs`} finished: ${list}. I marked ${one ? "it" : "them"} failed and didn't run ${one ? "it" : "them"} again.${after} Use **Run now** in the Sprouts window to start ${one ? "it" : "one"} again.`;
 }
 
 /** The Electron-free host: the stateful registries (chat mounts and turns, delegates, live sessions,
@@ -385,6 +402,14 @@ export async function createHost(deps: HostDeps) {
   // Routine host + scheduler (core routine-wiring.ts), on the same resolved login-shell PATH
   // spawn as delegate-tasks (safety-packaged-app-path-detection).
   let pulseHandle: PulseHandle | undefined;
+  const postHomeNotice = (body: string): void => {
+    try {
+      insertHomePost(db, { sprout: loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body, kind: "reminder" });
+      homeBubble?.refresh();
+    } catch (err) {
+      console.error("bean: sprout notice Home post failed", err);
+    }
+  };
   const routines = createRoutineWiring({
     dir,
     builtinDir: projectDir,
@@ -429,14 +454,11 @@ export async function createHost(deps: HostDeps) {
     // post: outside Pulse's daily cap). The scheduler runs under the lease, so only the holder posts.
     onMissed: deps.headless
       ? (missed) => { void deps.notification.send({ body: missedNotice(missed) }); }
-      : (missed) => {
-        try {
-          insertHomePost(db, { sprout: loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), body: missedHomeNotice(missed, new Date()), kind: "reminder" });
-          homeBubble?.refresh();
-        } catch (err) {
-          console.error("bean: missed sprouts Home post failed", err);
-        }
-      },
+      : (missed) => postHomeNotice(missedHomeNotice(missed, new Date())),
+    // Runs the last Bean died in the middle of: told the same way, once.
+    onInterrupted: deps.headless
+      ? (cut) => { void deps.notification.send({ body: interruptedNotice(cut) }); }
+      : (cut) => postHomeNotice(interruptedHomeNotice(cut, new Date())),
   });
   const routineScheduler = routines.scheduler;
   const SPROUTS_STANDBY = "Sprouts are paused on this Bean — another Bean process runs them for this data directory.";

@@ -254,6 +254,15 @@ describe("routine state", () => {
     const states = await loadRoutineStates(file);
     expect(states["morning-triage"]?.history).toHaveLength(1);
   });
+  it("keeps runningSince across a save; a file from before it, or a bad value, loads without (#1699)", async () => {
+    const file = join(await tmp(), ".state.json");
+    const lastRun = "2026-07-12T06:30:00.000Z";
+    await saveRoutineStates(file, { a: { runningSince: lastRun, history: [] }, b: { lastRun, history: [record()] }, c: { runningSince: "soon", history: [] } });
+    const states = await loadRoutineStates(file);
+    expect(states.a?.runningSince).toBe(lastRun);
+    expect(states.b).toEqual({ lastRun, history: [record()] });
+    expect(states.c?.runningSince).toBeUndefined();
+  });
   it("appendRunRecord caps history at 20 and clears missed", () => {
     let state = appendRunRecord(undefined, record());
     expect(state.history).toHaveLength(1);
