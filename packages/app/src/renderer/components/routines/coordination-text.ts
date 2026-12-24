@@ -3,7 +3,7 @@ import { coordinationOf } from "@bean/core/coordination-types";
 import { nextRun } from "@bean/core/cron";
 import { guardsText } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
-import { hereSuffix, pausedText, wallClock, whenLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
+import { datedLabel, hereSuffix, pausedText, wallClock, whenLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
 import { agoText, everyMinutes, intervalText, needsReview } from "./watch-status.js";
 import { withStepIds } from "./step-ids.js";
 
@@ -187,8 +187,10 @@ export function queuePreview(target: string, routines: readonly Routine[], state
   if (t.cron === undefined || s?.standing?.heldSlotAt) return { text: `${queues}runs ${hold ?? "when queued"}.` };
   if (s?.pausedUntil) return { text: `${queues}${pausedText(s.pausedUntil, now, zone).replace(/^./, (c) => c.toLowerCase())}.` };
   try {
-    const next = nextRun(t.cron, now, zone.timeZone);
-    return { text: `${queues}next runs ${whenLabel(next, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(next, zone)}${hold ? `, ${hold}` : ""}.` };
+    // As the scheduler does: a timed group pause's slots are skipped, one right at its end runs (`nextRun` is strictly after its base).
+    const resumes = s?.standing?.kind === "group" && s.standing.clearsAt ? Date.parse(s.standing.clearsAt) - 1 : 0;
+    const next = nextRun(t.cron, new Date(Math.max(now.getTime(), resumes)), zone.timeZone);
+    return { text: `${queues}next runs ${datedLabel(next, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(next, zone)}${hold ? `, ${hold}` : ""}.` };
   } catch {
     return bad("Its schedule never comes up, so the task would wait.");
   }

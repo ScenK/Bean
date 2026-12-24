@@ -173,6 +173,12 @@ test("a queued task's preview says when it runs, on the core's clock, or why it 
   expect(text(b, st({ standing: held({ heldSlotAt: "2026-12-19T23:00:00.000Z" }) }))).toBe("Queues in b — runs once it's off hold (quota = low).");
   const paused = st({ standing: { kind: "group", text: "Group paused", runningCount: 0 } });
   expect(text(b, paused)).toMatch(/next runs tomorrow 08:00.*, once its group is resumed\.$/); // its slots are skipped meanwhile
+  const pausedTo = (clearsAt: string): RoutineStateView => st({ standing: { kind: "group", text: "Group paused", runningCount: 0, clearsAt } });
+  expect(text(b, pausedTo("2026-12-21T12:00:00.000Z"))).toMatch(/next runs Tue 08:00.*, once its group is resumed\.$/); // past tomorrow's slot (#1686)
+  expect(text(b, pausedTo("2026-12-21T23:00:00.000Z"))).toMatch(/next runs Tue 08:00/); // a slot right at the end runs
+  expect(text(b, pausedTo("2026-12-21T23:00:00.001Z"))).toMatch(/next runs Wed 08:00/);
+  expect(text(b, pausedTo("2026-12-27T12:00:00.000Z"))).toMatch(/next runs Dec 28, Mon 08:00/);
+  expect(text(b, pausedTo("2026-12-20T11:00:00.000Z"))).toMatch(/next runs tomorrow 08:00/); // already over
   expect(text({ ...b, cron: undefined, triggered: true }, paused)).toBe("Queues in b — runs once its group is resumed.");
   expect(text(r("b"))).toBe("It doesn't take tasks — nothing is queued.");
   expect(queuePreview("b", [{ ...b, enabled: false }], {}, now, tokyo)).toMatchObject({ bad: true, fix: "on" });
