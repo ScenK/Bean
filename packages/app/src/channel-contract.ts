@@ -91,7 +91,7 @@ export const CHANNEL_CONTRACT = {
   delegateRevoke: core(str),
   delegateEvent: core(delegateEvent),
   chatSproutRun: core(str, str, str, opt(bool)),
-  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(bool)),
+  chatTodoDispatch: core(str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
   sproutEvent: core(sproutEvent),
   liveStart: core(liveStart, str),
   liveSend: core(str, str, str, opt(arr(handoffItem))),

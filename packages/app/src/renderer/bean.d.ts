@@ -34,7 +34,7 @@ declare global {
       chatSproutRun(name: string, thread: string, mountId: string, force?: boolean): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }>;
       /** A todo card's Run now / Queue (#923): `jobId` names the dispatch its result returns under.
        * `force` as in `chatSproutRun`; it runs the task a held Run now queued, not a second one. */
-      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean): Promise<TodoDispatchAnswer | { reason: string }>;
+      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string): Promise<TodoDispatchAnswer | { reason: string }>;
       /** A sprout run this chat started has ended (its result turn's text). */
       onSproutEvent(cb: (e: SproutPush) => void): void;
       /** Start an agent session in this chat (mount); history is handed over as quoted context. */

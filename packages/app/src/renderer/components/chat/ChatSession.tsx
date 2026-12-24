@@ -3037,7 +3037,7 @@ export function ChatSession({
         threadRef.current = { id: crypto.randomUUID(), title: threadTitle(text) };
         onActive(threadRef.current.id);
       }
-      const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force);
+      const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force && (item.jobId ?? true));
       if (!("jobId" in res)) {
         set({ state: item.state });
         todoTapsRef.current.delete(id);

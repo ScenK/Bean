@@ -8,7 +8,7 @@ import {
   loadConfig, saveConfig, loadLayeredSkills, loadProjects, loadProjectsStrict, saveProjects, saveSkill, deleteSkill, loadPersona, loadPersonaNameSync, savePersona,
   makeOpenAIConverse, makeOpenAIEmbed, makeRankByMeaning, makeOpenAIImageGen, loadMemories, appendMemories, updateMemory, updateMemoryCategory, renameMemoryCategory,
   deleteMemories, extractMemories, maybeDream, getMemoryMeta, restoreDreamRun, dreamDetails, holdSchedulerLease, enqueueOutbox, countOutbox,
-  answerRoutineTrigger, answerTodoRun, createCoordinationCards, openTodoDispatch, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
+  answerRoutineTrigger, answerTodoRun, createCoordinationCards, getDispatch, getTodo, queueTodoDispatch, pendingTodoCount, resolveTodoRoutine, sproutRunFacts, withDispatch, enqueueDispatchNotice, threadDispatches, markDispatchDelivered, dispatchContext, type Dispatch, loadNotes, saveNote, archiveNote, restoreNote, purgeNote, starNote,
   loadNoteHistory, saveNoteImage, loadNoteImage, detectClis, loginShellPath, resolveCliPath, loadRoutines, saveRoutine,
   applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listHandoffs, listHeldSlots, listSignalRejections, listSignals, unreadableRoutineFiles,
   deleteRoutine, forgetSproutCoordination, handoffProblems, loadRoutineStates, runDelegate, killAllDelegates, killAllCommands, ROUTINE_STEP_TIMEOUT_MS, addTodo, listTodos,
@@ -807,14 +807,20 @@ export async function createHost(deps: HostDeps) {
     // pending todo), then Run now asks this host's scheduler, lease holder only.
     todoDispatch: async (todo, mode, origin, force) => {
       const routine = resolveTodoRoutine(await loadRoutines(routinesPath), todo.routine); // throws a user-facing reason
-      // A hold's "Run anyway" repeats the call: it runs the task the first one queued, never a second copy.
-      const again = force ? openTodoDispatch(db, origin.channel, todo) : undefined;
-      if (again && !again.pending) return { jobId: again.jobId, outcome: "running" as const };
-      const q = again ? { jobId: again.jobId, ahead: 0 } : queueTodoDispatch(db, { ...todo, ...(mode === "run" ? { front: true } : {}) }, {
+      // A hold's "Run anyway" on a task this chat already queued names its job: that one runs, never a copy or a twin.
+      const again = typeof force === "string" ? getDispatch(db, force) : undefined;
+      if (typeof force === "string") {
+        const task = again?.todoId ? getTodo(db, again.todoId) : undefined;
+        if (!again || !task || again.status !== undefined || again.surface !== "desktop" || again.conversation !== origin.channel || again.routine !== todo.routine) {
+          return { reason: "That task isn't in the queue any more" };
+        }
+        if (task.status !== "pending") return { jobId: again.id, outcome: "running" as const };
+      }
+      const q = again ? { jobId: again.id, ahead: 0 } : queueTodoDispatch(db, { ...todo, ...(mode === "run" ? { front: true } : {}) }, {
         surface: "desktop", conversation: origin.channel, ...(origin.keepBrief === false ? { keepBrief: false } : {}),
       });
       if (mode === "queue") return { jobId: q.jobId, outcome: "queued" as const, ahead: q.ahead };
-      const a = await answerTodoRun(q.jobId, { file: db, held: schedulerLease.held, runTodo: runTodoNow }, force);
+      const a = await answerTodoRun(q.jobId, { file: db, held: schedulerLease.held, runTodo: runTodoNow }, force !== undefined);
       const held = a.status === "refused" && a.reason === "blocked" && routine ? (await sproutRunFacts(db, routine)).held : undefined;
       return a.status === "started" ? { jobId: q.jobId, outcome: "running" as const }
         : a.status === "next" ? { jobId: q.jobId, outcome: "next" as const }

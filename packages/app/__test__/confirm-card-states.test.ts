@@ -198,7 +198,7 @@ describe("confirm card taps in the chat (#1540)", () => {
       await tap("Run now");
       expect(shown().textContent).toContain("Queued — waiting on `deploy`");
       await tap("Run 1 task anyway");
-      expect(bean.chatTodoDispatch.mock.calls.map((c) => Boolean(c[5]))).toEqual([false, true]);
+      expect(bean.chatTodoDispatch.mock.calls.map((c) => c[5])).toEqual([false, "j1"]);
       expect(shown().textContent).toContain("Running only this task");
     });
 

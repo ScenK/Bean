@@ -298,7 +298,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
   chatSproutRun: op((h, c, name, thread, mountId, force) => h.chat.sproutRun(c, mountId, name, thread, force), str, str, str, opt(bool)),
-  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force), str, str, oneOf("run", "queue"), str, str, opt(bool)),
+  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
   delegateCancel: op((h, _c, taskId) => h.cancelDelegate(taskId), str),
   // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),

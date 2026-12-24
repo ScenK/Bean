@@ -129,16 +129,6 @@ export function threadDispatches(file: string, thread: string): Dispatch[] {
   return conversationDispatches(file, "desktop", thread);
 }
 
-/** The newest open dispatch this chat `thread` queued for exactly this task (#1673); `pending` = no run
- * has taken it yet. */
-export function openTodoDispatch(file: string, thread: string, todo: { routine: string; text: string }): { jobId: string; pending: boolean } | undefined {
-  const r = openDb(file).prepare(
-    `SELECT d.id AS id, t.status AS status FROM sprout_dispatches d JOIN todos t ON t.id = d.todo_id
-     WHERE d.surface = 'desktop' AND d.conversation = ? AND d.routine = ? AND d.status IS NULL AND t.text = ? ORDER BY d.created_at DESC LIMIT 1`,
-  ).get(thread, todo.routine, todo.text.trim()) as unknown as { id: string; status: string } | undefined;
-  return r && { jobId: r.id, pending: r.status === "pending" };
-}
-
 /** The origin has the result (a restored desktop chat read it): no sweep hands it off again. */
 export function markDispatchDelivered(file: string, id: string, now: () => Date = () => new Date()): void {
   openDb(file).prepare("UPDATE sprout_dispatches SET delivered_at = ? WHERE id = ? AND status IS NOT NULL AND delivered_at IS NULL")

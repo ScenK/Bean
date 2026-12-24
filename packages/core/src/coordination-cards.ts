@@ -4,9 +4,9 @@
 import { randomUUID } from "node:crypto";
 import { COORDINATION_WORDS } from "./card-record.js";
 import { applyGroupHold, applyOwnerSignalMutation } from "./coordination-store.js";
-import { coordinationOf, groupProblem, MAX_TTL_MINUTES, SIGNAL_KEY_RE, SIGNAL_TOKEN_RE } from "./coordination-types.js";
+import { coordinationOf, describeCoordinationErrors, groupProblem, MAX_TTL_MINUTES, SIGNAL_KEY_RE, SIGNAL_TOKEN_RE } from "./coordination-types.js";
 import type { Routine } from "./routine-store.js";
-import { untilTime } from "./routine-until.js";
+import { hasEnded, untilTime } from "./routine-until.js";
 import { SIGNAL_NOTE_MAX } from "./signal-writes.js";
 import { readStandings, type StandingSnapshot } from "./sprout-awareness.js";
 import { evaluateGuards, groupKey, groupOf, sameGroup, signalImpact, signalValue, whenText } from "./standing.js";
@@ -126,18 +126,22 @@ function groupEffect(p: ProposedGroupPause, s: StandingSnapshot, dbFile: string)
   if (p.action === "resume" && !hold) return `${p.group} isn't paused.`;
   if (p.action === "pause" && hold && hold.pausedUntil === p.until && hold.reason === p.reason) return `${hold.group} is already ${until(p.until)}.`;
   const all = members.map((r) => r.name);
-  const tasks = members.reduce((n, r) => n + (r.todoDriven ? pendingTodoCount(dbFile, r.name) : 0), 0);
+  const queued = (of: Routine[]): number => of.reduce((n, r) => n + (r.todoDriven ? pendingTodoCount(dbFile, r.name) : 0), 0);
   // The standing of a paused member says "group", so read what a resume leaves waiting from its guards.
   const still = p.action === "resume" ? members.filter((r) => evaluateGuards(coordinationOf(r).requires, s.signals, s.now).blocked.length > 0).map((r) => r.name) : [];
+  // One that's off, ended or broken doesn't run its queue either.
+  const runnable = p.action === "resume" ? queued(members.filter((r) => r.enabled && !hasEnded(r, s.now) && describeCoordinationErrors(r).length === 0 && !still.includes(r.name))) : 0;
+  const waiting = queued(members) - runnable;
   const dropped = p.action === "pause" ? all.filter((n) => s.standings.get(n)?.heldSlotAt !== undefined) : [];
   return {
     version: hold?.version ?? 0,
     change: `${hold ? until(hold.pausedUntil) : "running"} → ${p.action === "pause" ? until(p.until) : "running"}`,
-    facts: { all, tasks, still, dropped },
+    facts: { all, runnable, waiting, still, dropped },
     lines: [
       `${p.action === "pause" ? "Pauses" : "Resumes"} ${count(all.length, "sprout")}${all.length > 0 ? `: ${names(all)}` : ""}`,
       ...(dropped.length > 0 ? [`Drops ${count(dropped.length, "waiting run")}: ${names(dropped)}`] : []),
-      ...(tasks > 0 ? [`${count(tasks, "queued task")} ${p.action === "pause" ? "will wait" : "can run"}`] : []),
+      ...(runnable > 0 ? [`${count(runnable, "queued task")} can run`] : []),
+      ...(waiting > 0 ? [`${count(waiting, "queued task")} will ${p.action === "pause" ? "" : "still "}wait`] : []),
       ...(still.length > 0 ? [`Still held by a signal: ${names(still)}`] : []),
       ...(p.action === "pause" && p.reason ? [`Reason: ${p.reason}`] : []),
     ],

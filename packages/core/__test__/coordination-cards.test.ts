@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createCoordinationCards, parseProposedGroupPause, parseProposedSignal, type CoordinationProposal } from "../src/coordination-cards.js";
+import { createCoordinationCards, parseProposedGroupPause, parseProposedSignal, type CoordinationCard, type CoordinationProposal } from "../src/coordination-cards.js";
 import { applyGroupHold, applyOwnerSignalMutation, listGroupHolds, listSignals, upsertHeldSlot } from "../src/coordination-store.js";
 import { closeDb } from "../src/db.js";
 import type { Routine } from "../src/routine-store.js";
@@ -119,8 +119,12 @@ describe("a group card (#1673)", () => {
     expect(await s.confirm(pause.id, "group", "chat-a")).toEqual({ done: true });
     expect(listGroupHolds(file, now)[0]).toMatchObject({ pausedAt: now.toISOString(), reason: "trip" });
     const resume = await cardOf(s, { kind: "group", action: "resume", group: "work" });
-    expect(resume.lines).toEqual(["Resumes 2 sprouts: ship, drain", "1 queued task can run", "Still held by a signal: ship, drain"]);
-    expect(await s.confirm(resume.id, "group", "chat-a")).toEqual({ done: true });
+    expect(resume.lines).toEqual(["Resumes 2 sprouts: ship, drain", "1 queued task will still wait", "Still held by a signal: ship, drain"]);
+    // The signal clears before the tap: what can run changed, so the card is shown again.
+    applyOwnerSignalMutation(file, { action: "clear", key: "deploy", version: listSignals(file, now)[0]!.version }, now);
+    const now2 = await s.confirm(resume.id, "group", "chat-a") as { changed: CoordinationCard };
+    expect(now2.changed.lines).toEqual(["Resumes 2 sprouts: ship, drain", "1 queued task can run"]);
+    expect(await s.confirm(now2.changed.id, "group", "chat-a")).toEqual({ done: true });
     expect(listGroupHolds(file, now)[0]?.pausedAt).toBeUndefined();
     expect(await s.propose({ kind: "group", action: "resume", group: "work" }, "a")).toEqual({ problem: "work isn't paused." });
     expect(await s.propose({ kind: "group", action: "pause", group: "home" }, "a")).toEqual({ problem: "There's no sprout group called home. You have: work." });

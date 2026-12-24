@@ -169,7 +169,7 @@ describe("service contract (#807)", () => {
       ...(["chatBoardConfirm", "chatGroupPauseConfirm"] as const).flatMap((k): [keyof typeof IPC, unknown[], boolean][] => [
         [k, ["c1", "m"], true], [k, [{ cancel: "c1" }, "m"], true], [k, [{ cancel: 1 }, "m"], false], [k, ["c1"], false], [k, ["c1", "m", true], false]]),
       ["chatSproutRun", ["n", "t", "m"], true], ["chatSproutRun", ["n", "t", "m", true], true], ["chatSproutRun", ["n", "t", "m", "yes"], false], ["chatSproutRun", ["n", "t", "m", true, 1], false],
-      ["chatTodoDispatch", ["n", "x", "run", "t", "m"], true], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true], true],
+      ["chatTodoDispatch", ["n", "x", "run", "t", "m"], true], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true], true], ["chatTodoDispatch", ["n", "x", "run", "t", "m", "job-1"], true],
       ["chatTodoDispatch", ["n", "x", "run", "t", "m", 1], false], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true, 1], false],
     ];
     for (const [k, args, ok] of cases) {

@@ -11,7 +11,8 @@
   `{ cancel: id }` on the same op. In memory only: a restart expires pending cards.
 - **`force` is frozen when the card is made** from the hold it showed. A sprout that becomes held later is refused;
   the desktop card goes back to waiting with *Run anyway*, a bot says it's on hold and the owner asks again. A
-  forced tap on a queued todo reuses its job (`openTodoDispatch`), never a second one.
+  forced tap on a queued todo sends its job id as `force`: that job runs or it's refused, never a match by text.
+  `force` always means one task, also when the hold cleared before the tap: the button said "1 task".
 - **Shared chats:** cards and replies say only "Blocked — I'll give details in our DM"; `bot.ts` sends the key to
   the owner's DM itself when that sentence is used. Keep the sentence (`BLOCKED_IN_DM`) word for word.
 - **Desktop:** a connection lost after the tap is "unknown — check Signals", never offered again. Move a card's

@@ -7,7 +7,6 @@ import {
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
 import { closeDb, openDb } from "../src/db.js";
-import { openTodoDispatch } from "../src/dispatch-store.js";
 import { planSproutRun } from "../src/sprout-trigger.js";
 import { queueTodoDispatch } from "../src/todo-store.js";
 import type { Routine } from "../src/routine-store.js";
@@ -381,20 +380,6 @@ describe("blocked sprouts (#1666)", () => {
     const poll = planSproutRun({ ...watch, requires }, 0, true, undefined, held) as { plan: { held?: object } };
     expect(poll.plan.held).toBeUndefined();
     expect(planSproutRun(watch, 0, true, undefined, { ...held, group: true })).toMatchObject({ plan: { action: "check", held: {} } });
-    closeDb(file);
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("a queued task is found again by its chat, sprout and text, never another's (#1673)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "bean-bridge-"));
-    const file = join(dir, "bean.db");
-    const q = queueTodoDispatch(file, { routine: "digest", text: " fix it " }, { surface: "desktop", conversation: "t1" });
-    expect(openTodoDispatch(file, "t1", { routine: "digest", text: "fix it" })).toEqual({ jobId: q.jobId, pending: true });
-    for (const [thread, routine, text] of [["t2", "digest", "fix it"], ["t1", "feed", "fix it"], ["t1", "digest", "other"]] as const) {
-      expect(openTodoDispatch(file, thread, { routine, text })).toBeUndefined();
-    }
-    openDb(file).prepare("UPDATE todos SET status = 'running' WHERE id = ?").run(q.todo.id);
-    expect(openTodoDispatch(file, "t1", { routine: "digest", text: "fix it" })).toEqual({ jobId: q.jobId, pending: false });
     closeDb(file);
     rmSync(dir, { recursive: true, force: true });
   });

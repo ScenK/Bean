@@ -53,9 +53,9 @@ export interface ChatSessionsDeps {
   sproutRun?: (name: string, origin: SproutOrigin, force?: boolean) => Promise<TriggerResult & { jobId?: string }>;
   /** A todo card's Run now / Queue (#923): queues the todo with its dispatch (origin = the chat's
    * thread); Run now then runs only it (`running`) or leaves it first in line (`next`). `reason` = it
-   * didn't start (still queued). Absent = the card can't dispatch here. */
-  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string; keepBrief: boolean }, force?: boolean)
-    => Promise<TodoDispatchAnswer>;
+   * didn't start (still queued). `force` = past a hold: true for a new task, else the job id of one already queued. Absent = the card can't dispatch here. */
+  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string; keepBrief: boolean }, force?: true | string)
+    => Promise<TodoDispatchAnswer | { reason: string }>;
   /** A restored thread's sprout dispatches, the closed ones marked delivered (#921). */
   sproutOutcomes?: (thread: string) => SproutOutcome[];
   /** Epoch ms, for the task grants' idle clock (tests). */
@@ -83,7 +83,7 @@ export interface ChatSessionsDeps {
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
 export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next" | "queued"; ahead?: number; reason?: string;
-  /** Queued, and this holds the sprout: a repeat with `force` runs that same task once anyway. */
+  /** Queued, and this holds the sprout: a repeat with this `jobId` as `force` runs that same task once anyway. */
   blocked?: RunHold;
 }
 
@@ -535,7 +535,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) return { reason: refused };
       if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
       sproutThreads.set(thread, k);
-      return deps.todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
+      return deps.todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true || typeof force === "string" ? [force] as const : [] as const));
     },
     /** A desktop dispatch's hand-off: pushed to the chat that holds its thread. False = no open chat
      * has it yet (it's delivered when that thread is restored); a thread that no chat holds and

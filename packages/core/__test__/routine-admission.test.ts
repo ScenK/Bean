@@ -325,13 +325,16 @@ describe("runs by hand", () => {
     expect(t.held()).toMatchObject({ slotAt: iso(8), blockedSince: iso(8, 1) }); // forced once only
   });
 
-  it.each([1, 3])("force claims exactly one todo (maxParallel %i); unblocked, it drains as usual", async (maxParallel) => {
+  it.each([1, 3])("force claims exactly one todo (maxParallel %i), also once the hold has cleared; without it, it drains as usual", async (maxParallel) => {
     const t = rig({ ...base, todoDriven: true, maxParallel });
     t.w.queue = ["a", "b", "c", "e"];
     await t.sched.runNow("s", {}, true);
     expect(t.w.claimed).toEqual(["a"]);
     t.block(false);
-    await t.sched.runNow("s", {}, true);
+    const run = await t.sched.trigger("s", "run", {}, true);
+    if (run.status === "started") await run.done;
+    expect(t.w.claimed).toEqual(["a", "b"]);
+    await t.sched.runNow("s");
     expect(t.w.queue).toEqual([]);
   });
 
