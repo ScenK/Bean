@@ -14,9 +14,13 @@ export const SIGNAL_NOTE_MAX = 200;
 
 /** One write as reported, not yet checked against what the sprout declares. */
 export type SignalWrite = { op: "set"; key: string; value: string; note?: string } | { op: "clear"; key: string };
+/** What a command's `BEAN_BOARD_OUT` file held: its writes, or why it couldn't be read. The reason is
+ * always Bean's own fixed wording, never the report's text or a path. */
+export type BoardReport = readonly SignalWrite[] | { unreadable: string };
 /** A write the sprout declares, with its declaration's lifetime (null = until cleared). */
 export type SignalMutation = SignalWrite & { ttlMinutes: number | null };
-/** A refused write, for `signal_rejections`. `sourceKind`: the step's kind, or "watch". */
+/** A refused write, for `signal_rejections`. `sourceKind`: the step's kind, or "watch". An empty `key` =
+ * a report that couldn't be read, with the reason in `value`. */
 export interface RejectedWrite { stepId?: string; op: "set" | "clear"; key: string; value?: string; sourceKind: string }
 /** What a finished run (or poll) wants committed. */
 export interface RunSignals { signals: SignalMutation[]; rejected: RejectedWrite[] }
@@ -26,7 +30,8 @@ const LINE = "SIGNAL:";
 /** The JSONL a command wrote. Throws on anything malformed or over a limit: a batch is all or nothing. */
 export function parseBoardOut(bytes: Uint8Array): SignalWrite[] {
   if (bytes.byteLength > BOARD_OUT_MAX_BYTES) throw new Error(`more than ${BOARD_OUT_MAX_BYTES} bytes`);
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new Error("not UTF-8 text"); }
   const lines = text.split("\n").filter((l) => l.trim());
   if (lines.length > BOARD_OUT_MAX_RECORDS) throw new Error(`more than ${BOARD_OUT_MAX_RECORDS} records`);
   return lines.map((line, i) => {
@@ -53,8 +58,8 @@ export function parseBoardOut(bytes: Uint8Array): SignalWrite[] {
 const inUse = new Set<string>();
 
 /** Runs a command with a private file it may report signals through (`BEAN_BOARD_OUT`), and hands back
- * what it wrote. A malformed report is dropped whole and logged; it never fails the command. */
-export async function withBoardOut<T>(dir: string, run: (file: string) => Promise<T>): Promise<{ result: T; writes: SignalWrite[] }> {
+ * what it wrote. A malformed report is dropped whole, with the reason; it never fails the command. */
+export async function withBoardOut<T>(dir: string, run: (file: string) => Promise<T>): Promise<{ result: T; writes: BoardReport }> {
   const folder = boardOutDir(dir);
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const name = `${process.pid}-${randomUUID()}.jsonl`;
@@ -63,11 +68,12 @@ export async function withBoardOut<T>(dir: string, run: (file: string) => Promis
   try {
     writeFileSync(file, "", { mode: 0o600, flag: "wx" });
     const result = await run(file);
-    let writes: SignalWrite[] = [];
+    let writes: BoardReport;
     try {
       writes = parseBoardOut(readBounded(file));
     } catch (err) {
-      console.warn(`bean: ignored a command's signals: ${err instanceof Error ? err.message : "unreadable"}`);
+      writes = { unreadable: err instanceof Error ? err.message : "unreadable" };
+      console.warn(`bean: ignored a command's signals: ${writes.unreadable}`);
     }
     return { result, writes };
   } finally {
@@ -84,8 +90,10 @@ function readBounded(file: string): Uint8Array {
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return new Uint8Array(); // removed = nothing to report
-    throw err;
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "ENOENT") return new Uint8Array(); // removed = nothing to report
+    // Node's message names the per-run path, which would make every repeat a new refusal.
+    throw new Error(code === "ELOOP" ? "not a regular file" : "the file can't be opened");
   }
   try {
     if (!fstatSync(fd).isFile()) throw new Error("not a regular file");
@@ -144,8 +152,9 @@ export function failedBehindSignals(output: string): string | undefined {
 }
 
 /** Checks a command's writes against what its step (or poll) declares. One undeclared write refuses
- * the whole batch, like a malformed one. */
-export function judgeBatch(decls: readonly SignalWriteDecl[], writes: readonly SignalWrite[], source: { sourceKind: string; stepId?: string }): RunSignals {
+ * the whole batch; one that couldn't be read is a single refusal with the reason. */
+export function judgeBatch(decls: readonly SignalWriteDecl[], writes: BoardReport, source: { sourceKind: string; stepId?: string }): RunSignals {
+  if ("unreadable" in writes) return { signals: [], rejected: [{ ...source, op: "set", key: "", value: writes.unreadable }] };
   const signals: SignalMutation[] = [];
   const rejected: RejectedWrite[] = [];
   for (const w of writes) {

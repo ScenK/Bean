@@ -192,6 +192,15 @@ describe("Signals in the Dashboard", () => {
     expect(bean.boardSet).toHaveBeenLastCalledWith({ action: "dismissRejection", id: "r1" });
   });
 
+  test("an unreadable report says why, and can only be dismissed", async () => {
+    board.rejections = [{ ...refusal, key: "", value: "record 1 isn't JSON", sourceKind: "command" }];
+    const root = await mount([deploy, probe], { deploy: state(), probe: state({ rejectedWrites: 1 }) });
+    await open(root);
+    const row = root.querySelector("[data-signal-rejections] .bean-routines-coord-row")!;
+    expect(row.textContent).toContain("probe sent a signal report Bean couldn't read: record 1 isn't JSON");
+    expect([...row.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Dismiss"]);
+  });
+
   test("a deep link highlights its signal; one that was never set opens ready to set", async () => {
     const root = await mount([deploy, report], { deploy: state(), report: state() });
     await act(async () => { pushTarget!({ view: "signals", signal: "ci" }); });

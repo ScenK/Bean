@@ -49,12 +49,14 @@ describe("BEAN_BOARD_OUT", () => {
     expect(await commandStep("true")).toEqual({ exitCode: 0, output: "" });
   });
 
-  it("malformed, linked, piped or removed reports are dropped without failing the command", async () => {
+  it("malformed, linked, piped or folder reports come back as a reason without failing the command; a removed one is nothing", async () => {
     writeFileSync(join(dir, "elsewhere"), SET);
-    for (const cmd of [
-      `echo nope > "$BEAN_BOARD_OUT"`, `ln -sf "${join(dir, "elsewhere")}" "$BEAN_BOARD_OUT"`, `rm "$BEAN_BOARD_OUT"`,
-      `rm "$BEAN_BOARD_OUT"; mkfifo "$BEAN_BOARD_OUT"`, `rm "$BEAN_BOARD_OUT"; mkdir -p "$BEAN_BOARD_OUT/x"`,
-    ]) expect(await commandStep(cmd), cmd).toEqual({ exitCode: 0, output: "" });
+    for (const [cmd, unreadable] of [
+      [`echo nope > "$BEAN_BOARD_OUT"`, "record 1 isn't JSON"], [`printf '\\377' > "$BEAN_BOARD_OUT"`, "not UTF-8 text"],
+      [`ln -sf "${join(dir, "elsewhere")}" "$BEAN_BOARD_OUT"`, "not a regular file"],
+      [`rm "$BEAN_BOARD_OUT"; mkfifo "$BEAN_BOARD_OUT"`, "not a regular file"], [`rm "$BEAN_BOARD_OUT"; mkdir -p "$BEAN_BOARD_OUT/x"`, "not a regular file"],
+    ] as const) expect(await commandStep(cmd), cmd).toEqual({ exitCode: 0, output: "", writes: { unreadable } });
+    expect(await commandStep(`rm "$BEAN_BOARD_OUT"`)).toEqual({ exitCode: 0, output: "" });
     expect(left()).toEqual([]);
   });
 
@@ -281,6 +283,46 @@ describe("signals through the scheduler", () => {
     await saveRoutine(join(dir, "routines"), { ...w, writes: undefined });
     await scheduler.checkNow("w");
     expect(listSignalRejections(dbFile(dir))).toMatchObject([{ routine: "w", key: "quota", value: "low", sourceKind: "watch" }]);
+  });
+
+  it("an unreadable report from a command step is one refused write that counts up; the run stays ok, a failed one leaves none", async () => {
+    const save = (command: string) => saveRoutine(join(dir, "routines"), routine([{ kind: "command", id: "c", command }], { writes: [decl("c")] }));
+    const { scheduler } = wire();
+    lease(holder);
+    const refused = () => listSignalRejections(dbFile(dir));
+    await save(`printf '%s\\nsecret' '${SET}' > "$BEAN_BOARD_OUT"; exit 1`);
+    await scheduler.runNow("r");
+    expect(refused()).toEqual([]);
+    await save(`printf '%s\\nsecret' '${SET}' > "$BEAN_BOARD_OUT"`);
+    for (let i = 0; i < 2; i++) expect((await scheduler.runNow("r")).runs![0]!.status).toBe("ok");
+    expect(refused()).toMatchObject([{ routine: "r", stepId: "c", key: "", value: "record 2 isn't JSON", sourceKind: "command", count: 2 }]);
+    expect(signal()).toBeUndefined();
+  });
+
+  it("a later step's failure keeps what a completed step reported: its valid write, or its unreadable report", async () => {
+    const { scheduler } = wire();
+    lease(holder);
+    for (const report of [SET, "nope"]) {
+      await saveRoutine(join(dir, "routines"), routine(
+        [{ kind: "command", id: "c", command: `echo '${report}' > "$BEAN_BOARD_OUT"` }, { kind: "command", id: "d", command: "exit 1" }], { writes: [decl("c")] }));
+      expect((await scheduler.runNow("r")).runs![0]!.status).toBe("failed");
+    }
+    expect(signal()).toMatchObject({ value: "low" });
+    expect(listSignalRejections(dbFile(dir))).toMatchObject([{ stepId: "c", key: "", value: "record 1 isn't JSON", count: 1 }]);
+  });
+
+  it("an unreadable report from a live watch poll is a refused write; a seeding poll's isn't", async () => {
+    lease(holder);
+    await saveRoutine(join(dir, "routines"), {
+      name: "w", enabled: true, watch: { kind: "command", command: `echo '{"id":"1","text":"one"}'; echo nope > "$BEAN_BOARD_OUT"` }, steps: [], sinks: {},
+      writes: [{ key: "quota", values: ["low"], ttlMinutes: null, on: "poll" }],
+    });
+    const { scheduler } = wire();
+    await scheduler.checkNow("w"); // seeds
+    expect(listSignalRejections(dbFile(dir))).toEqual([]);
+    expect(await scheduler.checkNow("w")).toEqual({ newItems: 0 });
+    expect(listSignalRejections(dbFile(dir))).toMatchObject([{ routine: "w", key: "", value: "record 1 isn't JSON", sourceKind: "watch" }]);
+    expect(signal()).toBeUndefined();
   });
 
   it.each(["saving its state", "marking items seen"])("a poll with nothing new that fails %s commits no signals; the next good one does", async (what) => {

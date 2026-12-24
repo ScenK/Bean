@@ -131,7 +131,7 @@ export function makeRoutineSteps(deps: RoutineStepDeps): Pick<RoutineHostDeps, "
         timeoutMs: req.timeoutMinutes ? req.timeoutMinutes * 60_000 : ROUTINE_STEP_TIMEOUT_MS,
         ...(req.signal ? { signal: req.signal } : {}),
       }));
-      return writes.length > 0 ? { ...result, writes } : result;
+      return "unreadable" in writes || writes.length > 0 ? { ...result, writes } : result;
     } finally {
       if (priorFile) rmSync(priorFile, { force: true });
       if (perTodo && !hold) rmSync(perTodo, { recursive: true, force: true });
