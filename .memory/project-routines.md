@@ -141,6 +141,8 @@ the saved sprout changed since the card (`PendingRoutine.prior`, same JSON-snaps
 leaves (`enabled: true`, `ownerApproved`). Rule: **every differing field gives a line** — the tables there only
 add labels, an unlisted field shows under its own name, and words that read the same fall back to raw
 values. Never filter a field out: the card ends with "Nothing else changes."
+A text whose words **and** blank space changed lists only the words, so its label says `(spacing changed too)` (#1701);
+a sentence or paragraph added or removed with its own gap gets no note, an unclear case does.
 In chat (#1696) only the owner's own draft in the owner's own DM shows the list (`PendingRoutine.direct` + `byOwner`;
 it can hold instructions and signal names, so never a shared channel); `next` keeps the card's Enabled toggle, as that
 Save does. `changeCardLines` escapes and fits it in 1,000 characters: every changed field is named before any text is

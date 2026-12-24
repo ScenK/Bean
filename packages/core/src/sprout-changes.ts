@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { describeSchedule, RUNS_UNTIL_OFF } from "./chatops/routine-proposals.js";
-import { noteLineDiff } from "./note-diff.js";
+import { lineDiffIndexes } from "./note-diff.js";
 import { normalizeRoutine, stopsLabel, type Routine } from "./routine-store.js";
 
 /** One difference between a saved sprout and the draft that would replace it. */
@@ -108,18 +108,64 @@ function valueChange(label: string, a: unknown, b: unknown, from: string | undef
   return { label, ...(f !== undefined ? { from: f } : {}), ...(t !== undefined ? { to: t } : {}) };
 }
 
-/** Line by line; prose lines are cut into sentences first, as an instruction is often one long paragraph. */
+/** What separates two compared pieces: line breaks with any blank lines and, in prose, the space between sentences. */
+const GAP = {
+  code: /(\n(?:[^\S\n]*\n)*)/,
+  prose: /(\n(?:[^\S\n]*\n)*|(?<=[.!?])[^\S\n]+(?=\S)|(?<=[。！？])(?=[^\n]))/,
+};
+/** `gaps[i]` is the blank space before `units[i]`; the last gap follows the last unit. */
+interface Cut { units: string[]; gaps: string[] }
+
+/** Line by line; prose lines are cut into sentences too, as an instruction is often one long paragraph. */
+function cutText(s: string, kind: "prose" | "code"): Cut {
+  const units: string[] = [];
+  const gaps = [""];
+  s.split(GAP[kind]).forEach((part, i) => {
+    if (i % 2 === 0 && part.trim() !== "") { units.push(part); gaps.push(""); }
+    else gaps[gaps.length - 1] += part;
+  });
+  return { units, gaps };
+}
+
+/** Whether the gaps differ beyond what the listed units bring along. In doubt, yes: "Nothing else changes." must hold. */
+function gapsChanged(a: Cut, b: Cut, d: { removed: number[]; added: number[] }, kind: "prose" | "code"): boolean {
+  const kept = (c: Cut, gone: number[]): number[] => { const out = new Set(gone); return c.units.flatMap((_, i) => (out.has(i) ? [] : [i])); };
+  const [ka, kb] = [kept(a, d.removed), kept(b, d.added)];
+  // A huge rewrite is compared by counts, so its kept units may not line up.
+  if (ka.length !== kb.length || ka.some((i, k) => a.units[i] !== b.units[kb[k]!])) return true;
+  const breaks = (g: string): number => g.split("\n").length;
+  const wide = (g: string): boolean => (kind === "prose" ? g.includes("\n") : g !== "\n");
+  // The gaps between one kept unit and the next, on both sides.
+  const between = (c: Cut, k: number[], n: number): string[] => c.gaps.slice((k[n - 1] ?? -1) + 1, (k[n] ?? c.units.length) + 1);
+  return Array.from({ length: ka.length + 1 }, (_, n) => n).some((n) => {
+    const [x, y] = [between(a, ka, n), between(b, kb, n)];
+    const [few, many] = x.length <= y.length ? [x, y] : [y, x];
+    const [atStart, atEnd] = [n === 0, n === ka.length];
+    if (few.length === 1 && many.length > 1) {
+      // Units only added or only removed: one of the gaps around them is theirs, the widest one was there without them.
+      if (atStart || atEnd) return (atStart && many[0] !== few[0]) || (atEnd && many.at(-1) !== few[0]);
+      return !many.includes(few[0]!) || many.some((g) => breaks(g) > breaks(few[0]!));
+    }
+    if (x[0] !== y[0] || x.at(-1) !== y.at(-1)) return true;
+    // Reworded into more or fewer units: an extra break may be a split or merged paragraph, an extra plain gap is not.
+    const inner = (gs: string[]): string[] => gs.slice(1, -1).filter((g) => x.length === y.length || wide(g));
+    return !isDeepStrictEqual(inner(x), inner(y));
+  });
+}
+
 function textChange(label: string, a: string | undefined, b: string | undefined, kind: "prose" | "code"): SproutChange {
   const whole = (s: string | undefined): string[] => (s === undefined ? [] : s.split("\n"));
-  const units = (s: string): string => (kind === "prose" ? s.replace(/(?<=[.!?])[^\S\n]+(?=\S)|(?<=[。！？])(?=[^\n])/g, "\n") : s);
-  // shortcut: a spacing change between sentences goes unlisted when the wording changed too; diff separators if that ever matters.
-  const d = a === undefined || b === undefined ? { removed: [], added: [] } : noteLineDiff(units(a), units(b));
+  const [x, y] = [cutText(a ?? "", kind), cutText(b ?? "", kind)];
+  const d = a === undefined || b === undefined ? { removed: [], added: [] } : lineDiffIndexes(x.units, y.units);
+  const listed = { removed: d.removed.map((i) => x.units[i]!), added: d.added.map((j) => y.units[j]!) };
   // Moved text is on both sides, and the lines alone don't say where it went: show both texts whole.
-  const moved = d.removed.some((l) => d.added.some((m) => squash(m) === squash(l)));
-  const { removed, added } = d.removed.length + d.added.length > 0 && !moved ? d : { removed: whole(a), added: whole(b) };
+  const moved = listed.removed.some((l) => listed.added.some((m) => squash(m) === squash(l)));
+  const short = d.removed.length + d.added.length > 0 && !moved;
+  const { removed, added } = short ? listed : { removed: whole(a), added: whole(b) };
   const spacing = a !== undefined && b !== undefined && a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+  const note = spacing ? " (only spacing)" : short && gapsChanged(x, y, d, kind) ? " (spacing changed too)" : "";
   return {
-    label: spacing ? `${label} (only spacing)` : label,
+    label: label + note,
     ...(removed.length > 0 ? { removed } : {}), ...(added.length > 0 ? { added } : {}),
   };
 }
