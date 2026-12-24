@@ -91,9 +91,13 @@ export function ownerChange(kind: SignalEditKind, key: string, value: string, pi
 
 const byModel = (r: SignalRejection): boolean => r.sourceKind === "delegate" || r.sourceKind === "chat";
 
+/** A command's whole report that couldn't be read: there is no write to allow. */
+export const isUnreadable = (r: SignalRejection): boolean => r.key === "";
+
 /** What a refused write tried, after the sprout's name. */
-export const rejectionText = (r: SignalRejection): string =>
-  `tried to ${r.op === "clear" ? `clear ${r.key}` : `set ${r.key} = ${r.value ?? ""}`} (not allowed)${byModel(r) && r.op === "set" ? " · value suggested by the model" : ""}`;
+export const rejectionText = (r: SignalRejection): string => isUnreadable(r)
+  ? `sent a signal report Bean couldn't read: ${r.value ?? ""}`
+  : `tried to ${r.op === "clear" ? `clear ${r.key}` : `set ${r.key} = ${r.value ?? ""}`} (not allowed)${byModel(r) && r.op === "set" ? " · value suggested by the model" : ""}`;
 
 /** "Allow…": its Settings with the write drafted. A clear, or a value no declaration could hold, only opens them. */
 export const allowTarget = (r: SignalRejection): SproutsTarget => ({

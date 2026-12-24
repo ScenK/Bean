@@ -553,7 +553,8 @@ CREATE TABLE IF NOT EXISTS coordination_signals (
   version           INTEGER PRIMARY KEY AUTOINCREMENT
 );
 
--- Signal writes refused because the sprout doesn't declare them, one row per distinct write.
+-- Signal writes refused because the sprout doesn't declare them, one row per distinct write. An empty
+-- key = a report that couldn't be read, with the reason in value.
 CREATE TABLE IF NOT EXISTS signal_rejections (
   id          TEXT PRIMARY KEY,
   routine     TEXT NOT NULL,

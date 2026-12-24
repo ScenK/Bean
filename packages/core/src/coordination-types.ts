@@ -32,7 +32,8 @@ export interface SignalEntry {
   sourceDeleted?: true;
 }
 
-/** A write refused because the sprout doesn't declare it. */
+/** A write refused because the sprout doesn't declare it — or, with an empty `key`, a command's whole
+ * report Bean couldn't read, `value` being the reason. */
 export interface SignalRejection {
   id: string; routine: string; stepId?: string; op: "set" | "clear"; key: string; value?: string;
   sourceKind: string; count: number; lastAt: string;

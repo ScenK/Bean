@@ -2,7 +2,7 @@
 import { nextRun } from "./cron.js";
 import { randomUUID } from "node:crypto";
 import { coordinationOf, describeCoordinationErrors, type GroupHold, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
-import { judgeBatch, type RunSignals, type SignalWrite } from "./signal-writes.js";
+import { judgeBatch, type RunSignals, type BoardReport } from "./signal-writes.js";
 import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
 import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, longestChain, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
@@ -81,7 +81,7 @@ export interface RoutineSchedulerDeps {
   claimTodoById?: (id: string) => Promise<TodoItem | undefined>;
   /** Watch triggers (all optional — absent = watch routines never poll). */
   /** `onWrites` gets the signals a live poll's command reported; checks that must commit none omit it. */
-  pollWatch?: (watch: RoutineWatch, onWrites?: (writes: SignalWrite[]) => void) => Promise<WatchItem[]>;
+  pollWatch?: (watch: RoutineWatch, onWrites?: (writes: BoardReport) => void) => Promise<WatchItem[]>;
   /** Commits what a run or a live poll (`runId` absent) reported and hands off, at once and only while
    * this host holds the scheduler lease. Absent = both are dropped. */
   commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => void;
@@ -714,7 +714,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     polling.add(routine.name);
     try {
       let items: WatchItem[];
-      let writes: SignalWrite[] = [];
+      let writes: BoardReport = [];
       try {
         items = await deps.pollWatch(watch, (w) => { writes = w; });
       } catch (err) {
@@ -729,7 +729,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       polling.delete(routine.name);
     }
 
-    async function handOff(items: WatchItem[], writes: SignalWrite[]): Promise<WatchCheckResult> {
+    async function handOff(items: WatchItem[], writes: BoardReport): Promise<WatchCheckResult> {
       if (!watch || !deps.watchSeen) return { newItems: 0 };
       // Edited while this poll was in flight: these results belong to the old source — drop
       // them rather than seeding/stamping the new one with them. Ended, or restored (`until`

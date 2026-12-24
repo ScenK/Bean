@@ -15,7 +15,7 @@ import { holdText, membersOf, resumeChange, resumeNote } from "../routines/group
 import { wallClock, whenLabel, type ScheduleZone } from "../routines/core-zone.js";
 import { agoText } from "../routines/watch-status.js";
 import {
-  allowTarget, blockedCauses, connectionLines, heldSlotText, impactText, ownerChange, PIN_FOR, rejectionText, runOf,
+  allowTarget, blockedCauses, connectionLines, heldSlotText, impactText, isUnreadable, ownerChange, PIN_FOR, rejectionText, runOf,
   shadowValue, sortSignals, type SignalEditKind,
 } from "./signals.js";
 
@@ -324,7 +324,7 @@ export function SignalsView(props: {
                       <span><i>{r.routine}</i> {rejectionText(r)} <span class="bean-routines-hold-source">· {r.count} time{r.count === 1 ? "" : "s"}, last {agoText(r.lastAt, now)}</span></span>
                       {canWrite || away ? (
                         <>
-                          {button("Allow…", () => void window.bean.openComponent("routines", allowTarget(r)))}
+                          {isUnreadable(r) ? null : button("Allow…", () => void window.bean.openComponent("routines", allowTarget(r)))}
                           {button("Dismiss", () => void change({ action: "dismissRejection", id: r.id }, "Dismissed"))}
                         </>
                       ) : null}
