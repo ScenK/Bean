@@ -66,6 +66,11 @@ describe("service contract (#807)", () => {
       .toEqual(["chatSproutRun", "chatTodoDispatch", "routineDraftSave", "routineStop", ...sprouts].sort());
     const remoteOk = (k: string, ...args: unknown[]): boolean => argsOk(REMOTE_OPS[k]!.args, args);
     const localOk = (k: keyof typeof CHANNEL_CONTRACT, ...args: unknown[]): boolean => contractRefusal(IPC[k as keyof typeof IPC], args, []) === undefined;
+    for (const ok of [remoteOk, localOk]) { // one run (#1681), or every run without it
+      expect(ok("routineStop", "Nightly")).toBe(true);
+      expect(ok("routineStop", "Nightly", "routine:Nightly:t1")).toBe(true);
+      for (const bad of [null, 1, {}]) expect(ok("routineStop", "Nightly", bad)).toBe(false);
+    }
     expect(remoteOk("routinesRetryLast", "Nightly", "rec-1")).toBe(true);
     expect(remoteOk("routinesRetryLast", "Nightly", 1)).toBe(false);
     expect(remoteOk("routinesPause", "Nightly", { resumeOn: "2026-12-22" })).toBe(true);

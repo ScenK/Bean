@@ -930,9 +930,9 @@ export async function createHost(deps: HostDeps) {
       handoffProblems: () => handoffProblems(db, new Date()),
       retryLast: (name, runId, force) => admit(() => routineScheduler.startRetryLast(name, runId, force)),
       canRetryLast: (r, run) => run.id !== undefined && retryLastEligible(r, run, listStepAttempts(db, run.id)).ok,
-      stopRuns: (name) => {
-        routineBubbles.stopping(name);
-        routineScheduler.stopRuns(name);
+      stopRuns: (name, run) => {
+        routineBubbles.stopping(name, run);
+        routineScheduler.stopRuns(name, run);
       },
       onRoutineDeleted: async (name) => {
         await deleteTodosForRoutine(db, name);

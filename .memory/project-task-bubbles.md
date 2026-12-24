@@ -8,9 +8,8 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
 - **Sprout Stop sits beside the bubble, not in it.** The bubble is a `<button>`, so the Stop
   button is its sibling inside `.bean-bubble-item`, overlaid on room the detail reserves
   (`.bean-bubble-stop-room`). A click on that room (a near miss beside Stop) is ignored, so it
-  can't toggle the bubble shut and take Stop with it (#1093). It stops by `TaskJob.routine` (the sprout's real name from the
-  host's start event — `name` may be a todo's text), says "Stop all N runs" when N bubbles share
-  it, and keeps keyboard focus across re-renders. The host's `createRoutineBubbles` (`task-status.ts`) flips the bubbles
+  can't toggle the bubble shut and take Stop with it (#1093). It stops only its own run (#1681), by `TaskJob.routine` (the sprout's real name from the
+  host's start event — `name` may be a todo's text) plus the bubble's id; "Stop all N runs" is the Sprouts panel's. It keeps keyboard focus across re-renders. The host's `createRoutineBubbles` (`task-status.ts`) flips the stopped run's bubble
   to "Stopping…" at once and drops step events until the finish; a `stopped` finish is non-sticky.
 
 - **Purpose: "Bean is alive / Bean is broken", not a mirror of any one window.** Sources:

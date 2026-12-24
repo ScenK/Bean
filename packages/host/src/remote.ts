@@ -433,7 +433,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
   groupHold: op((h, _c, change) => h.board.hold(change), groupHoldGuard),
   routinesDropHeld: op((h, _c, name, slotAt) => h.routines.dropHeld(name, slotAt), str, str),
-  routineStop: op((h, _c, name) => h.routines.stop(name), str),
+  routineStop: op((h, _c, name, run) => h.routines.stop(name, run), str, opt(str)),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
   // Sprouts authoring, watches and the builder (#1535). A typed step folder is checked on the core
   // (checkRemoteStepProjects); a watch is validated before it's polled; enable is idempotent (`alreadyEnabled`).

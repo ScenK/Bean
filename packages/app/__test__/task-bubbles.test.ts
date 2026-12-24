@@ -37,25 +37,30 @@ test("Stop renders only in an expanded running sprout bubble, outside the bubble
   expect(stop.textContent).toBe("Stop");
   expect(stop.closest(".bean-bubble")).toBeNull();
   stop.click();
-  expect(onStop).toHaveBeenCalledExactlyOnceWith("r");
+  expect(onStop).toHaveBeenCalledExactlyOnceWith("r", "routine:r:1");
   // Clicking Stop doesn't toggle the bubble shut.
   expect(box.querySelector(".bean-bubble-stop")).not.toBeNull();
 });
 
-test("Stop names every live run of the sprout, disables while stopping, and keeps focus across re-renders", () => {
+test("Stop is for its own run among siblings, disables while stopping, and keeps focus across re-renders", () => {
   const jobs = [job("routine:r:1", { routine: "r" }), job("routine:r:2", { routine: "r" })];
-  const { box, b, open } = mount(jobs);
+  const { box, b, onStop, open } = mount(jobs);
+  open("routine:r:2");
+  box.querySelector<HTMLElement>(".bean-bubble-stop")!.click();
+  expect(onStop).toHaveBeenCalledExactlyOnceWith("r", "routine:r:2");
   open("routine:r:1");
   const stop = box.querySelector<HTMLButtonElement>(".bean-bubble-stop")!;
-  expect(stop.textContent).toBe("Stop all 2 runs");
+  expect(stop.textContent).toBe("Stop");
   stop.focus();
   b.update([...jobs]); // a step event re-renders the stack
   expect(document.activeElement?.classList.contains("bean-bubble-stop")).toBe(true);
-  b.update(jobs.map((j) => ({ ...j, line: "Stopping…" })));
+  b.update([{ ...jobs[0]!, line: "Stopping…" }, jobs[1]!]);
   const stopping = box.querySelector<HTMLButtonElement>(".bean-bubble-stop")!;
   expect(stopping.disabled).toBe(true);
   expect(stopping.textContent).toBe("Stopping…");
   expect((document.activeElement as HTMLElement).dataset.id).toBe("routine:r:1");
+  open("routine:r:2"); // the sibling's stays live
+  expect(box.querySelector<HTMLButtonElement>(".bean-bubble-stop")!.disabled).toBe(false);
 });
 
 test("the stack holds still under the pointer: a vanished memory bubble's click still opens Persona", () => {
@@ -139,14 +144,14 @@ test("a live session waiting on the user has no caret and doesn't count as runni
   expect(b.running()).toBe(true);
 });
 
-test("a frozen stack's Stop counts runs that started under the pointer and still shows Stopping", () => {
+test("a frozen stack's Stop still shows Stopping", () => {
   const { box, b, open } = mount([job("routine:r:1", { routine: "r" })]);
   open("routine:r:1");
   box.querySelector(".bean-bubble-stack")!.dispatchEvent(new Event("pointermove"));
   b.update([job("routine:r:1", { routine: "r" }), job("routine:r:2", { routine: "r" })]);
   expect(box.querySelectorAll(".bean-bubble")).toHaveLength(1); // held
-  expect(box.querySelector(".bean-bubble-stop")!.textContent).toBe("Stop all 2 runs");
-  b.update([job("routine:r:1", { routine: "r", line: "Stopping…" }), job("routine:r:2", { routine: "r", line: "Stopping…" })]);
+  expect(box.querySelector(".bean-bubble-stop")!.textContent).toBe("Stop");
+  b.update([job("routine:r:1", { routine: "r", line: "Stopping…" }), job("routine:r:2", { routine: "r" })]);
   expect(box.querySelector<HTMLButtonElement>(".bean-bubble-stop")!.disabled).toBe(true);
 });
 
@@ -176,7 +181,7 @@ describe("clicks survive a re-rendering stack (#1093)", () => {
     b.update([{ ...r, line: "step two" }, job("delegate:1", { kind: "delegate", steps: undefined })]);
     expect(stop.isConnected).toBe(true); // the DOM wasn't touched
     lift(stop);
-    expect(onStop).toHaveBeenCalledExactlyOnceWith("r");
+    expect(onStop).toHaveBeenCalledExactlyOnceWith("r", "routine:r:1");
     await new Promise((res) => setTimeout(res));
     expect(box.textContent).toContain("step two"); // caught up; the new bubble waits for pointerleave
     box.querySelector(".bean-bubble-stack")!.dispatchEvent(new Event("pointerleave"));

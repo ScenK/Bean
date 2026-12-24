@@ -10,12 +10,12 @@ import type { DashboardRunTarget } from "../channels.js";
 // session or Bean turn opens that chat (dismissing it once finished) — the chat shows its detail and output.
 // A bot's live session opens its Discord/Teams conversation as a synced chat the same way.
 // The Home bubble (#961) opens Home and never dismisses: only draining the posts clears it.
-// A running sprout's expanded detail carries the one control: Stop. It sits beside the bubble's
+// A running sprout's expanded detail carries the one control: Stop, for that run only. It sits beside the bubble's
 // <button> (a button can't nest one), overlaid on room reserved in the detail.
 // While the pointer is over the stack, a change that adds, removes or reorders bubbles waits until
 // it leaves: a 10s-lingering bubble vanishing under the cursor would slide its neighbour into the
 // spot, and the click would land there (a memory bubble's click opening a delegate's chat). The
-// shown bubbles' content and the Stop count still follow the latest list, so Stop never undersells.
+// shown bubbles' content still follows the latest list.
 // While a button is pressed on the stack, pushes don't touch the DOM at all (#1093): a click fires
 // only when pointerdown and pointerup hit the same node, and a render in between detaches it, so
 // Stop / open / expand would silently do nothing. They catch up right after the click.
@@ -64,8 +64,9 @@ const opensChat = (j: TaskJob): boolean =>
   ((j.kind === "live" || j.kind === "delegate") && (j.mountId !== undefined || j.synced !== undefined))
   || (j.kind === "chat" && j.mountId !== undefined);
 
-function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh: boolean, now: number, stop?: string): string {
+function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh: boolean, now: number): string {
   const running = j.state === "running";
+  const stop = open && running && j.kind === "routine" && j.routine; // only running sprouts get one
   const steps = j.steps ?? [];
   const bar = running && steps.length > 0 && j.step !== undefined
     ? `<div class="bean-bubble-bar"><div style="width:${Math.round(((j.step + 0.5) / steps.length) * 100)}%"></div></div>`
@@ -100,17 +101,9 @@ function bubble(j: TaskJob, open: boolean, quiet: boolean, tail: boolean, fresh:
       ${quiet ? "" : `<span class="bean-bubble-line">${esc(j.line)}${caret}</span>`}
       ${bar}${detail}
     </button>`;
-  if (!stop || !j.routine) return html;
+  if (!stop) return html;
   const stopping = j.line === STOPPING_LINE;
-  return `<div class="bean-bubble-item">${html}<button type="button" class="bean-bubble-stop" data-routine="${esc(j.routine)}"${stopping ? " disabled" : ""}>${stopping ? "Stopping…" : esc(stop)}</button></div>`;
-}
-
-/** The Stop label for an expanded bubble, or undefined when it gets none (only running sprouts do).
- * Stop ends every live run of the sprout, so say so when there's more than one. */
-function stopLabel(j: TaskJob, jobs: readonly TaskJob[]): string | undefined {
-  if (j.kind !== "routine" || j.state !== "running" || !j.routine) return undefined;
-  const n = jobs.filter((x) => x.kind === "routine" && x.state === "running" && x.routine === j.routine).length;
-  return n > 1 ? `Stop all ${n} runs` : "Stop";
+  return `<div class="bean-bubble-item">${html}<button type="button" class="bean-bubble-stop" data-routine="${esc(stop)}" data-run="${esc(j.id)}"${stopping ? " disabled" : ""}>${stopping ? "Stopping…" : "Stop"}</button></div>`;
 }
 
 // A busy Discord channel can stack many turns at once; past this, the oldest fold into a
@@ -123,7 +116,7 @@ export function createTaskBubbles(
   container: HTMLElement, onHeight: (h: number) => void, onDismiss: (id: string) => void, onOpenMemory: () => void = () => {},
   onOpenRun: (target: DashboardRunTarget) => void = () => {},
   onOpenChat: (mountId: string) => void = () => {},
-  onStop: (routine: string) => void = () => {},
+  onStop: (routine: string, run: string) => void = () => {},
   onOpenHome: () => void = () => {},
   onOpenSynced: (synced: NonNullable<TaskJob["synced"]>) => void = () => {},
 ) {
@@ -165,8 +158,7 @@ export function createTaskBubbles(
     // An open job that left (or folded into the pill) would otherwise keep every visible one quiet.
     if (openId && !shown.some((j) => j.id === openId)) openId = undefined;
     const html = shown.map((j, i) =>
-      bubble(j, j.id === openId, openId !== undefined && j.id !== openId, i === shown.length - 1, !seen.has(j.id), now,
-        j.id === openId ? stopLabel(j, latest) : undefined));
+      bubble(j, j.id === openId, openId !== undefined && j.id !== openId, i === shown.length - 1, !seen.has(j.id), now));
     const failed = hidden.filter((j) => j.state === "failed" && j.kind !== "home").length;
     const posts = hidden.find((j) => j.kind === "home")?.count ?? 0;
     // Oldest end of the stack (farthest from the bean), so it lands there in either direction.
@@ -237,7 +229,7 @@ export function createTaskBubbles(
   stack.addEventListener("click", (e) => {
     const stop = (e.target as HTMLElement).closest<HTMLButtonElement>(".bean-bubble-stop");
     if (stop) {
-      if (!stop.disabled && stop.dataset.routine) onStop(stop.dataset.routine);
+      if (!stop.disabled && stop.dataset.routine && stop.dataset.run) onStop(stop.dataset.routine, stop.dataset.run);
       return;
     }
     // A near miss beside Stop lands on its reserved room inside the bubble: don't collapse it.

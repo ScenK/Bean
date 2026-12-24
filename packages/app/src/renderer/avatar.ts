@@ -174,7 +174,7 @@ if (el && orbSlot && hint && bloom && bubbles) {
     () => void window.bean.openComponent("persona"),
     (target) => void window.bean.openComponent("dashboard", target),
     (mountId) => window.bean.openChatMount(mountId),
-    (routine) => void window.bean.routineStop(routine),
+    (routine, run) => void window.bean.routineStop(routine, run),
     () => window.bean.openChatHome(),
     (s) => window.bean.openChatSynced(s.surface, s.conversationId),
   );

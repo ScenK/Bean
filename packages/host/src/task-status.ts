@@ -106,8 +106,8 @@ export const homeJob = (count: number, name: string, startedAt = Date.now()): Ta
 /** A stopping sprout bubble's line — the renderer disables its Stop on it. */
 export const STOPPING_LINE = "Stopping…";
 
-/** Core's routine host events onto the registry, plus the user's Stop: `stopping(routine)` turns that
- * sprout's running bubbles to "Stopping…" at once, and later step events can't overwrite it. A
+/** Core's routine host events onto the registry, plus the user's Stop: `stopping(routine, run?)` turns that
+ * sprout's running bubbles (or only `run`'s, by bubble id) to "Stopping…" at once, and later step events can't overwrite it. A
  * stopped finish lingers and clears like a delegate's Stop — it isn't a failure to chase. */
 export function createRoutineBubbles(status: TaskStatus) {
   const stopping = new Set<string>(); // bubble ids
@@ -123,9 +123,9 @@ export function createRoutineBubbles(status: TaskStatus) {
         status.finish(e.id, e.state, e.line, e.stopped ? false : undefined, { runStartedAt: e.startedAt });
       }
     },
-    stopping(routine: string): void {
+    stopping(routine: string, run?: string): void {
       for (const j of status.list()) {
-        if (j.kind !== "routine" || j.routine !== routine || j.state !== "running") continue;
+        if (j.kind !== "routine" || j.routine !== routine || j.state !== "running" || (run !== undefined && j.id !== run)) continue;
         stopping.add(j.id);
         status.upsert(j.id, { line: STOPPING_LINE });
       }
