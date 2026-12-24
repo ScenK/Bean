@@ -299,6 +299,18 @@ describe("signals through the scheduler", () => {
     expect(signal()).toBeUndefined();
   });
 
+  it("a later step's failure keeps what a completed step reported: its valid write, or its unreadable report", async () => {
+    const { scheduler } = wire();
+    lease(holder);
+    for (const report of [SET, "nope"]) {
+      await saveRoutine(join(dir, "routines"), routine(
+        [{ kind: "command", id: "c", command: `echo '${report}' > "$BEAN_BOARD_OUT"` }, { kind: "command", id: "d", command: "exit 1" }], { writes: [decl("c")] }));
+      expect((await scheduler.runNow("r")).runs![0]!.status).toBe("failed");
+    }
+    expect(signal()).toMatchObject({ value: "low" });
+    expect(listSignalRejections(dbFile(dir))).toMatchObject([{ stepId: "c", key: "", value: "record 1 isn't JSON", count: 1 }]);
+  });
+
   it("an unreadable report from a live watch poll is a refused write; a seeding poll's isn't", async () => {
     lease(holder);
     await saveRoutine(join(dir, "routines"), {

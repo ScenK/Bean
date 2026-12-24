@@ -8,6 +8,7 @@ Shared signals (#1663/#1665) live in `bean.db` `coordination_signals`; refused w
   undeclared write refuses it); model lines are judged one by one. Nothing here changes a verdict.
 - **An unreadable report is a refused write too** (#1700): `op: set`, an empty `key`, the reason in `value`. Keep reasons
   fixed Bean wording — report text would leak, and a per-run path would make every repeat a new row.
+  It is kept or dropped exactly where a valid write would be: a completed step's survives a later step's failure.
 - **Commit.** The runner only collects (`RoutineRunResult.signals`: completed steps, latest round, never a
   stopped run or a member's todo); the scheduler hands it to `commitRunOutcome` before the run record is
   saved. That transaction re-checks the scheduler lease itself, so don't add another write path.
