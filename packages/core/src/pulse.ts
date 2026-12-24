@@ -1,4 +1,6 @@
 import { localDay } from "./chatops/turn-cap.js";
+import { getHeldSlot, listGroupHolds, listSignals } from "./coordination-store.js";
+import { coordinationOf } from "./coordination-types.js";
 import { openDb } from "./db.js";
 import type { ConverseDeps, ConvoMsg } from "./converse.js";
 import { listPendingHomePosts } from "./home-posts.js";
@@ -14,6 +16,7 @@ import {
 } from "./pulse-schedule.js";
 import { endReason, routesToDone, untilTime, type Routine, type RoutineState, type RunRecord } from "./routine-store.js";
 import { hasSeedsSection } from "./routine-runner.js";
+import { groupKey, groupOf, sproutStanding } from "./standing.js";
 import type { Proactivity } from "./types.js";
 
 // The proactive brain's reflection pass (#1156): one tool-free model call over the opted-in
@@ -211,6 +214,8 @@ const PULSE_SYSTEM = [
   "don't restate a block already reminded, and fold a block starting within 15 minutes into a check-in.",
   "An event marked muted by the owner is one they called off or don't want to hear about: never bring it up in a",
   "check-in or overview unless a NEW run moved it, but still reuse its key in events.",
+  "When a list of sprouts held for over a day is below, you may mention one in a check-in if the owner seems to have",
+  "forgotten it — once, never again while it stays held, and never as a reason to post on its own.",
 ].join("\n");
 
 const fenced = (label: string, body: string): ConvoMsg =>
@@ -295,6 +300,28 @@ const objs = (v: unknown): Record<string, unknown>[] =>
 
 /** One reflection pass. Throws when the model call fails, returns a tool call, or replies with no
  * JSON — nothing is written then. */
+const LONG_BLOCK_MS = 24 * 60 * 60_000;
+const LONG_BLOCKS_MAX = 10;
+
+/** The sprouts something has provably held for over a day (#1673), longest first: a waiting run's block, a
+ * paused group (one line), or a signal that hasn't changed since. One nothing dates — a signal never set —
+ * is left out. Only read when a pass runs anyway: a hold is never news. */
+function longBlocks(file: string, routines: readonly Routine[], states: Record<string, RoutineState>, now: Date): string[] {
+  const signals = listSignals(file, { now });
+  const holds = listGroupHolds(file, now);
+  const lines = new Map<string, { since: string; text: string; sprouts: number }>();
+  for (const r of routines) {
+    const s = sproutStanding(r, states[r.name], signals, holds, getHeldSlot(file, r.name), coordinationOf(r).errors, now);
+    if ((s.kind !== "blocked" && s.kind !== "group") || s.since === undefined || now.getTime() - Date.parse(s.since) <= LONG_BLOCK_MS) continue;
+    const key = s.kind === "group" ? `group ${groupKey(groupOf(r)!)}` : `sprout ${r.name}`;
+    const line = lines.get(key);
+    if (line) line.sprouts++;
+    else lines.set(key, { since: s.since, text: s.kind === "group" ? s.text : `${r.name}: ${s.text}`, sprouts: 1 });
+  }
+  return [...lines.entries()].sort(([, a], [, b]) => Date.parse(a.since) - Date.parse(b.since)).slice(0, LONG_BLOCKS_MAX)
+    .map(([key, l]) => `- ${clip(l.text, 200)}${key.startsWith("group ") ? ` (${l.sprouts} sprout${l.sprouts === 1 ? "" : "s"})` : ""}, held since ${local(l.since)}`);
+}
+
 export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   const file = deps.dbFile;
   const now = deps.now?.() ?? new Date();
@@ -305,7 +332,8 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
 
   const result: PulseResult = { level };
 
-  const routines = (await deps.loadRoutines()).filter((r) => r.feedBrain === true);
+  const allRoutines = await deps.loadRoutines();
+  const routines = allRoutines.filter((r) => r.feedBrain === true);
   let states: Record<string, RoutineState> | undefined;
   try {
     states = await deps.loadRoutineStates();
@@ -355,6 +383,8 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
   // Today's schedule overview may go out once per local day even inside the cooldown (#1208).
   const morningOpen = !silent && result.postBlocked === "cooldown" && schedule.briefedDay !== localDay(now);
 
+  const held = states ? longBlocks(file, allRoutines, states, now) : [];
+
   // Most stable first, most volatile last (OpenAI prefix caching, #1212): memories and seeds rarely
   // change between passes, the schedule and sprout digests change per run, and the clock and posting
   // eligibility change every pass — so they ride alone in the trailing message.
@@ -367,6 +397,7 @@ export async function runProactivePulse(deps: PulseDeps): Promise<PulseResult> {
     fenced("What Bean's personal sprouts found (newest run first)", states ? sproutBlock(routines, states, freshSince, now) : "(unavailable)"),
     fenced("The recent conversation with the owner (Home and their DMs), oldest first",
       turns.map((t) => `[${t.created_at}] ${turnLabel(t)}: ${clip(t.content, TURN_TEXT_MAX)}`).join("\n") || "(none yet)"),
+    ...(held.length > 0 ? [fenced("Sprouts held for over a day", held.join("\n"))] : []),
     {
       role: "user",
       content: `Now: ${now.toString()}. Last check-in: ${local(state.lastPostAt)}. ` +

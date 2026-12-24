@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
-  addTodo, applyOwnerSignalMutation, awarenessView, claimSchedulerLease, commitRunOutcome, listHandoffs, makeBackgroundWorkTool, makeSproutReadTools, upsertHeldSlot,
+  addTodo, applyGroupHold, applyOwnerSignalMutation, awarenessView, claimSchedulerLease, commitRunOutcome, listHandoffs, makeBackgroundWorkTool, makeSproutReadTools, upsertHeldSlot,
   type AwarenessView, type Routine,
 } from "../src/index.js";
 import { closeDb } from "../src/db.js";
@@ -164,4 +164,16 @@ it("listHandoffs pages newest first, and a pruned marker ends the list", () => {
   expect(first?.runId).toBe("r3");
   expect(listHandoffs(dbFile, { after: first!.id }).map((h) => h.runId)).toEqual(["r2", "r1"]);
   expect(listHandoffs(dbFile, { after: "gone" })).toEqual([]);
+});
+
+it("a paused group: the owner reads which and since when, never the note; others get the bare word (#1671)", async () => {
+  applyGroupHold(dbFile, { action: "pause", group: "Nightlies", version: 0, until: null, reason: "secret note" }, new Date());
+  const g = await read("guarded");
+  expect(g.now).toMatchObject({ standing: "Nightlies is paused", pausedGroup: [{ group: "Nightlies", sprouts: ["guarded"] }] });
+  const fleet = String(await work());
+  expect(fleet).toContain('"pausedGroups":[{"group":"Nightlies"');
+  for (const text of [g.raw, fleet]) expect(text).not.toContain("secret note");
+  expect((await read("guarded", "admin")).now).toEqual({ standing: "blocked" });
+  expect((await read("guarded", "member")).now).toEqual({ standing: "on hold" });
+  expect(String(await work("admin"))).not.toMatch(/nightlies/i);
 });

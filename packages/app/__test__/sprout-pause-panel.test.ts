@@ -44,10 +44,12 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
   let routines: Routine[] = [];
   let states: Record<string, RoutineStateView> = {};
   const calls: [string, SproutPauseRequest][] = [];
+  const hits: unknown[][] = [];
+  let answers: Record<string, unknown> = {};
   const stubBean = (): void => {
     const fixed: Record<string, unknown> = {
       routinesBuilds: [], listSkills: [], listProjects: [], getConfig: {}, destinationsList: [], todosList: [],
-      routinesSinkRecipients: {}, handshake: { capabilities: [] },
+      routinesSinkRecipients: {}, handshake: { capabilities: [] }, coreStatus: { kind: "local" },
     };
     const own = { availableClis: async () => ["claude"], availableModels: async () => [] };
     (window as unknown as { bean: unknown }).bean = new Proxy(own, {
@@ -55,6 +57,8 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
         if (key in t) return t[key as keyof typeof t];
         if (key === "routinesList") return async () => routines;
         if (key === "routinesState") return async () => states;
+        if (key === "boardList") return async () => ({ section: "signals", items: [{ key: "quota", value: "low", setBy: "probe", updatedAt: new Date(Date.now() - 720_000).toISOString(), version: 3 }] });
+        if (["routinesRunNow", "routinesCheckNow", "routinesDropHeld", "openComponent"].includes(key)) return async (...args: unknown[]) => { hits.push([key, ...args]); return answers[key]; };
         if (key === "routinesPause") return async (name: string, req: SproutPauseRequest) => {
           calls.push([name, req]);
           if ("resume" in req) { states = { ...states, [name]: view() }; return { status: "resumed", name }; }
@@ -79,7 +83,7 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
   };
   const row = (root: HTMLElement, name: string): HTMLElement =>
     [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.querySelector(".bean-skills-row-name")?.textContent === name)!;
-  afterEach(() => { document.body.innerHTML = ""; calls.length = 0; });
+  afterEach(() => { document.body.innerHTML = ""; calls.length = 0; hits.length = 0; answers = {}; });
 
   // The header's Pause ▾ / Resume ▾ menu (A3): the same pause() requests as the row.
   const openSprout = async (root: HTMLElement, name: string): Promise<void> => {
@@ -185,5 +189,62 @@ describe("Sprouts panel Pause… menu (#1566)", () => {
     await flush();
     expect(calls).toEqual([["daily", { skipNext: true }]]);
     expect(root.querySelector(".bean-routines-head .bean-status--error")?.textContent).toContain("another Bean process runs sprouts");
+  });
+
+  // #1669: a hold on a signal, and the ways past it.
+  const standing = (extra: object = {}): RoutineStateView["standing"] => ({
+    kind: "blocked", text: "", runningCount: 0,
+    blocked: [{ guard: { mode: "blockIf", key: "quota", is: "low" }, why: "set", value: "low" }], ...extra,
+  });
+  const press = async (root: HTMLElement, text: string): Promise<void> => {
+    await act(async () => { [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click(); });
+    await flush();
+  };
+
+  it("a held run says what blocks it and who set that; Run anyway, Drop this run and Open signal act on it", async () => {
+    const slot = "2026-12-20T07:00:00.000Z";
+    routines = [sprout("daily", { requires: [{ mode: "blockIf", key: "quota", is: "low" }] })];
+    states = { daily: view({ standing: standing({ heldSlotAt: slot }) }) };
+    answers = { routinesRunNow: { started: true }, routinesDropHeld: true };
+    const root = await mount();
+    expect(row(root, "daily").textContent).toMatch(/\d\d:00 run waiting · quota = low/);
+    await openSprout(root, "daily");
+    expect(root.querySelector(".bean-routines-hold")!.textContent).toContain("quota = low · set by probe 12m ago · until cleared");
+    await press(root, "Run anyway");
+    await press(root, "Drop this run");
+    await press(root, "Open signal");
+    expect(hits).toEqual([["routinesRunNow", "daily", true], ["routinesDropHeld", "daily", slot], ["openComponent", "dashboard", { view: "signals", signal: "quota" }]]);
+  });
+
+  it("a queue offers one task; a plain Run now never sends force", async () => {
+    routines = [sprout("drain", { todoDriven: true }), sprout("asked", { enabled: false, requires: [{ mode: "blockIf", key: "quota", is: "low" }] })];
+    states = { drain: view({ standing: standing() }) };
+    answers = { routinesRunNow: { started: false, reason: "it's on hold", blocked: { text: "quota = low", canForce: true } } };
+    const root = await mount();
+    await openSprout(root, "drain");
+    const anyway = [...root.querySelectorAll<HTMLButtonElement>(".bean-routines-hold button")][0]!;
+    expect([anyway.textContent, anyway.disabled]).toEqual(["Run 1 task anyway", true]); // nothing queued
+    // On demand: its standing doesn't say blocked, so the refused run does.
+    await openSprout(root, "asked");
+    expect(root.querySelector(".bean-routines-hold")).toBeNull();
+    await press(root, "Run now");
+    expect(hits).toEqual([["routinesRunNow", "asked"]]);
+    expect(root.querySelector(".bean-routines-hold")!.textContent).toContain("quota = low · set by probe 12m ago · until cleared");
+    await press(root, "Open signal");
+    expect(hits.pop()).toEqual(["openComponent", "dashboard", { view: "signals", signal: "quota" }]);
+    await press(root, "Run anyway");
+    expect(hits[1]).toEqual(["routinesRunNow", "asked", true]);
+  });
+
+  it("one that starts after another has no Pause ▾; failing stays red while blocked", async () => {
+    routines = [sprout("next", { cron: undefined, triggered: true })];
+    states = {};
+    const root = await mount();
+    expect(row(root, "next").textContent).toContain("Nothing starts this yet");
+    await openSprout(root, "next");
+    expect(root.querySelector(".bean-routines-head-actions .bean-routines-pause-btn")).toBeNull();
+    expect(dotKind(sprout("a"), view({ standing: standing() }))).toBe("paused");
+    expect(dotKind(sprout("a"), view({ standing: standing(), history: [{ status: "failed" } as RoutineStateView["history"][number]] }))).toBe("failed");
+    expect(dotKind(sprout("a", { cron: undefined, triggered: true, enabled: false }), view())).toBe("off");
   });
 });

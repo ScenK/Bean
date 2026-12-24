@@ -14,9 +14,11 @@ import type { AvailableModel } from "./models.js";
 import { isLiveCli, type LiveCli } from "./live-session.js";
 import { chatRoutineProblem, definitionSnapshot, inheritRoutineFields, isCoordinated, OWNER_COORDINATION, resolveSinkUsers, withDefaultUntil, COMMITMENT_DAYS, type Routine } from "./routine-store.js";
 import type { Destination, SendCard } from "./destinations.js";
+import { parseProposedGroupPause, parseProposedSignal, type CoordinationCard, type CoordinationProposal } from "./coordination-cards.js";
 import type { RoutineDraftCard } from "./chatops/routine-proposals.js";
 import type { CliModels } from "./cli-models.js";
 import type { SproutRunPlan } from "./sprout-trigger.js";
+import type { RunHold } from "./standing.js";
 import { seedsData, type MindItem } from "./mind-store.js";
 import { scheduleData, type ScheduleEvent } from "./pulse-schedule.js";
 import { noteLineDiff } from "./note-diff.js";
@@ -192,6 +194,8 @@ export interface ProposedTodo {
   routine: string; text: string;
   /** Pending todos it would wait behind — filled in by the host for the card, never by the model. */
   ahead?: number;
+  /** What holds the sprout now — the host's too, for the owner's desktop card. */
+  held?: RunHold;
 }
 /** A sprout the model asked to run or check; the host decides the action (planSproutRun). */
 export interface ProposedSproutRun { routine: string; }
@@ -263,6 +267,8 @@ export interface ProposedPlan { plan: InteractivePlan }
 export interface LinkedNote { slug: string; title: string; version: number; body: string; }
 export interface ConverseResult {
   reply: string; model?: string; proposedRun?: ProposedRun; proposedNote?: ProposedNote; proposedNoteArchive?: ProposedNoteArchive; proposedDelegate?: ProposedDelegate; proposedLiveSession?: ProposedLiveSession; proposedSkill?: ProposedSkill; proposedTodo?: ProposedTodo; proposedSproutRun?: ProposedSproutRun; proposedRoutine?: ProposedRoutine; proposedSend?: ProposedSend; proposedPlan?: ProposedPlan;
+  /** propose_signal / propose_group_pause, checked for shape only: the surface works out what it does. */
+  proposedCoordination?: CoordinationProposal;
   /** Files produced by generate_image this turn — set by surface handlers (buildChatHandler
    * fills dataUrl for inline rendering), never by converse() itself; bots use sendFile instead. */
   generatedImages?: Array<{ path: string; dataUrl?: string }>;
@@ -278,6 +284,8 @@ export interface ConverseResult {
   /** The confirm card for proposedSend — set by the desktop handler (matched destinations), never
    * by converse() itself. */
   sendCard?: SendCard;
+  /** The confirm card for proposedCoordination — set by the desktop handler, never by converse() itself. */
+  coordinationCard?: CoordinationCard;
   /** The confirm card for proposedRoutine — set by the desktop handler (it keeps the draft for the
    * Save), never by converse() itself. */
   routineDraft?: RoutineDraftCard;
@@ -516,6 +524,43 @@ const PROPOSE_SEND: ToolSpec = {
       text: { type: "string", description: "the message exactly as it should be posted" },
     },
     required: ["destination", "text"],
+  },
+};
+
+// Constants, never an enum of today's signals or groups: those change between turns, and a tool spec that
+// changed with them would break the prompt cache. The card names what a wrong one would touch.
+const PROPOSE_SIGNAL: ToolSpec = {
+  name: "propose_signal",
+  description:
+    "Set or clear one of the signals the user's sprouts check before they run (background_work and " +
+    "read_sprout show them), when the user asks for exactly that. Bean works out which sprouts it lets " +
+    "run or holds, and the user confirms a card; nothing changes until they do. Pinning a signal is done in Dashboard.",
+  parameters: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["set", "clear"] },
+      key: { type: "string", description: "the signal's key, exactly as it appears" },
+      value: { type: "string", description: "set only: the new value, one word" },
+      ttlMinutes: { type: ["integer", "null"], description: "set only, always given: minutes until it expires, or null to keep it until it's cleared" },
+      note: { type: "string", description: "set only: a short reason, if the user gave one" },
+    },
+    required: ["action", "key"],
+  },
+};
+const PROPOSE_GROUP_PAUSE: ToolSpec = {
+  name: "propose_group_pause",
+  description:
+    "Pause a whole group of the user's sprouts, or resume a paused one, when the user asks for exactly " +
+    "that. Bean lists every sprout it touches and the user confirms a card; nothing changes until they do.",
+  parameters: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["pause", "resume"] },
+      group: { type: "string", description: "the group's name as the user said it" },
+      until: { type: "string", description: "pause only: when it resumes by itself, YYYY-MM-DD (the start of that day) or an ISO date-time; leave out for until resumed" },
+      reason: { type: "string", description: "pause only: a short reason, if the user gave one" },
+    },
+    required: ["action", "group"],
   },
 };
 
@@ -997,6 +1042,8 @@ export interface ConverseInput {
   routineAuthoring?: RoutineAuthoring;
   /** Offer propose_send (default false — the desktop; the surface resolves the name). */
   sendAvailable?: boolean;
+  /** Offer propose_signal and propose_group_pause (default false): the desktop and the owner's own DM only. */
+  coordinationAvailable?: boolean;
   /** The chat's continuable agent session: offers propose_delegate `continue` and rides as quoted
    * data in the per-turn context. Absent = no `continue`. */
   activeSession?: ActiveAgentSession;
@@ -1083,6 +1130,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     roleNote,
     routineAuthoring,
     sendAvailable = false,
+    coordinationAvailable = false,
     activeSession,
     seeds = [],
     schedule,
@@ -1198,6 +1246,7 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
     ...(sproutCatalog.length > 0 ? [proposeSproutRunTool(sproutCatalog)] : []),
     ...(routineAuthoring ? [proposeRoutineTool(routineAuthoring, actions.some((a) => a.spec.name === "set_sprout_enabled"))] : []),
     ...(sendAvailable ? [PROPOSE_SEND] : []),
+    ...(coordinationAvailable ? [PROPOSE_SIGNAL, PROPOSE_GROUP_PAUSE] : []),
     ...(planOffered ? [proposePlanTool(projects, liveClis, sproutCatalog.length > 0, todoRoutines.length > 0)] : []),
     ...actions.map((a) => a.spec),
   ];
@@ -1500,6 +1549,21 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
         continue;
       }
       return card({ proposedSend: { destination, text: args.text } });
+    }
+
+    const boardCall = toolCalls.find((c) => c.name === "propose_signal" || c.name === "propose_group_pause");
+    if (boardCall) {
+      const signalCall = boardCall.name === "propose_signal";
+      const p = signalCall ? parseProposedSignal(boardCall.args) : parseProposedGroupPause(boardCall.args, now());
+      if (typeof p === "string") {
+        // Like propose_routine: the model fixes its own arguments while rounds remain.
+        if (round < 2) {
+          messages.push({ role: "assistant", content, toolCalls: [boardCall] });
+          messages.push({ role: "tool", content: `error: ${p} Fix it and call ${boardCall.name} again, or ask the user.`, toolCallId: boardCall.id ?? boardCall.name });
+        } else reject(boardCall, p);
+        continue;
+      }
+      return card({ proposedCoordination: { kind: signalCall ? "signal" : "group", ...p } as CoordinationProposal });
     }
 
     const actionCalls = toolCalls.filter((c) => actionByName.has(c.name));

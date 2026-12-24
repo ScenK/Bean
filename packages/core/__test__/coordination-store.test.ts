@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  applyOwnerSignalMutation, claimSchedulerLease, commitRunOutcome, listSignalRejections, listSignals,
+  applyGroupHold, applyOwnerSignalMutation, claimSchedulerLease, commitRunOutcome, listGroupHolds, listSignalRejections, listSignals,
   type OwnerSignalMutation, type RunSignals, type SignalEntry,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
@@ -116,7 +116,7 @@ describe("owner edits", () => {
     expect(s).toMatchObject({ value: "ok", setBy: "owner", pinned: true, version: v, shadow: { value: "lower", by: "r", runId: "run3", at: at(3).toISOString() } });
     expect(own({ action: "unpin", key: "k", version: v, shadowAt: at(2).toISOString() }, at(4))).toEqual({ ok: false, current: s });
     const un = own({ action: "unpin", key: "k", version: v, shadowAt: at(3).toISOString() }, at(4));
-    expect(un).toMatchObject({ ok: true, signal: { value: "lower", setBy: "r", runId: "run3", expiresAt: at(63).toISOString() } });
+    expect(un).toMatchObject({ ok: true, signal: { value: "lower", setBy: "r", runId: "run3", expiresAt: at(63).toISOString(), updatedAt: at(4).toISOString() } }); // in force since the unpin, not the report
     expect(un.signal!.pinned).toBeUndefined();
     expect(un.signal!.version).toBeGreaterThan(v);
   });
@@ -177,5 +177,46 @@ describe("owner edits", () => {
       { action: "set", key: "k", version: 0, value: "a", expiresAt: at(-1).toISOString() },
     ] as OwnerSignalMutation[]) expect(() => own(m, at(0))).toThrow();
     expect(get(at(0))).toBeUndefined();
+  });
+});
+
+describe("applyGroupHold (#1671)", () => {
+  const pause = (group: string, version: number, min: number, until: string | null = null) => applyGroupHold(file, { action: "pause", group, version, until }, at(min));
+  const resume = (group: string, version: number, min: number) => applyGroupHold(file, { action: "resume", group, version }, at(min));
+
+  it("keeps one row per group whatever its case or Unicode form, and a resume leaves a tombstone", () => {
+    const p = pause(" Caf\u00e9 ", 0, 0);
+    expect(p).toMatchObject({ ok: true, hold: { group: "Caf\u00e9", pausedAt: at(0).toISOString() } });
+    expect(resume("CAFE\u0301", p.ok ? p.hold!.version : -1, 5)).toMatchObject({ ok: true });
+    expect(listGroupHolds(file, at(6))).toEqual([{ group: "Caf\u00e9", resumedAt: at(5).toISOString(), version: expect.any(Number) }]);
+  });
+
+  it("a repeat is harmless; a different change against an old version is a conflict", () => {
+    const until = at(60).toISOString();
+    const first = pause("ops", 0, 0, until);
+    expect(pause("ops", 0, 1, until)).toEqual(first);
+    const v = first.ok ? first.hold!.version : -1;
+    expect(pause("ops", 0, 1)).toEqual({ ok: false, current: first.ok ? first.hold : undefined });
+    expect(resume("ops", 0, 1).ok).toBe(false);
+    const resumed = resume("ops", v, 2);
+    expect(resume("ops", v, 3)).toEqual(resumed); // still resumed at minute 2
+    const again = pause("ops", 0, 4);
+    expect(again.ok && again.hold!.version).toBeGreaterThan(v);
+    expect(resume("ops", v, 5).ok).toBe(false); // an old window's Resume never ends the new pause
+  });
+
+  it("a timed pause that ran out reads as resumed at its end, and can be paused again", () => {
+    pause("ops", 0, 0, at(10).toISOString());
+    expect(listGroupHolds(file, at(9))[0]?.pausedAt).toBeDefined();
+    expect(listGroupHolds(file, at(11))).toEqual([{ group: "ops", resumedAt: at(10).toISOString(), version: expect.any(Number) }]);
+    expect(pause("ops", 0, 12).ok).toBe(true);
+  });
+
+  it("resuming a group that was never paused writes nothing; malformed input throws", () => {
+    expect(resume("ops", 0, 0)).toEqual({ ok: true });
+    expect(listGroupHolds(file, at(0))).toEqual([]);
+    expect(() => pause("  ", 0, 0)).toThrow(/group must be/);
+    expect(() => pause("ops", 0, 0, at(-1).toISOString())).toThrow(/future/);
+    expect(() => pause("ops", 0, 0, "soon")).toThrow(/future/);
   });
 });

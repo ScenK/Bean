@@ -29,7 +29,7 @@ async function attachedCore() {
 describe("remote call wire hygiene (#1531)", () => {
   it("announces its features on attach", async () => {
     const { frames, core } = await attachedCore();
-    expect(frames[0]).toMatchObject({ type: "attach", features: ["routineDrafts", "noteLink"] });
+    expect(frames[0]).toMatchObject({ type: "attach", features: ["routineDrafts", "noteLink", "coordinationCards"] });
     core.detach();
   });
 

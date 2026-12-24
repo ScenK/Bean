@@ -9,14 +9,14 @@ import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveB
 import type { TerminalEvent, TerminalStartResult } from "../terminal-tasks.js";
 import type { ChatopsBot, ChatopsEvent, ChatopsState } from "@bean/host";
 import type { InterruptedRunNotice } from "../ipc.js";
-import type { BoardPage, BoardQuery, BoardSetResult, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
+import type { BoardPage, BoardQuery, BoardSetResult, GroupHoldAnswer, SkillProposalView, StepAttemptView, Admission, RoutineStateView, SinkRecipients, BriefDraft, MemoryBatch, CloseTurn, RoutineBuildView, DestinationView, ChannelScopeView, NameRawResult, SendResult, RoutineDraftResult } from "@bean/host";
 import type { SyncedChatRow } from "@bean/core";
 import type { SyncedChatEvent, SyncedChatListing, SyncedSendResult } from "@bean/host";
 import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, DeskLinkReply } from "@bean/host";
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
+import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, WatchCheckResult } from "@bean/core";
 
 declare global {
   interface Window {
@@ -29,10 +29,12 @@ declare global {
       /** Dismiss / End: this chat's task grant ends (follow-ups get a card again). */
       delegateRevoke(mountId: string): void;
       onDelegateEvent(cb: (e: DelegateEvent) => void): void;
-      /** A sprout card's Run (#921): resolves at admission — `jobId`, or `reason` it didn't start. */
-      chatSproutRun(name: string, thread: string, mountId: string): Promise<{ jobId?: string; reason?: string }>;
-      /** A todo card's Run now / Queue (#923): `jobId` names the dispatch its result returns under. */
-      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string): Promise<TodoDispatchAnswer | { reason: string }>;
+      /** A sprout card's Run (#921): resolves at admission — `jobId`, or `reason` it didn't start (`blocked` = a
+       * hold's own words). `force` (#1673) = past a hold, once: only for a core that supports `chatBoardConfirm`. */
+      chatSproutRun(name: string, thread: string, mountId: string, force?: boolean): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }>;
+      /** A todo card's Run now / Queue (#923): `jobId` names the dispatch its result returns under.
+       * `force` as in `chatSproutRun`; it runs the task a held Run now queued, not a second one. */
+      chatTodoDispatch(routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean | string): Promise<TodoDispatchAnswer | { reason: string }>;
       /** A sprout run this chat started has ended (its result turn's text). */
       onSproutEvent(cb: (e: SproutPush) => void): void;
       /** Start an agent session in this chat (mount); history is handed over as quoted context. */
@@ -198,6 +200,8 @@ declare global {
       routinesAttempts(runId: string): Promise<StepAttemptView[]>;
       boardList(query: BoardQuery): Promise<BoardPage>;
       boardSet(change: OwnerSignalMutation): Promise<BoardSetResult>;
+      /** Call it only when `support("groupHold")` is "yes". */
+      groupHold(change: GroupHoldMutation): Promise<GroupHoldAnswer>;
       routinesDropHeld(name: string, slotAt: string): Promise<boolean>;
       /** `force` = past its guards, once: pass it only when `support("boardList")` is "yes". */
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;
@@ -334,6 +338,10 @@ declare global {
       sendToDestination(proposalId: string, optionId: string, mountId: string): Promise<SendResult>;
       /** Saves a propose_routine card's draft, switched on (#982). Only the chat (mount) whose turn built it. */
       routineDraftSave(id: string, mountId: string): Promise<RoutineDraftResult>;
+      /** A signal card's answer (#1673): its id confirms, `{ cancel }` cancels. `changed` = nothing was applied. */
+      chatBoardConfirm(answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer>;
+      /** The same for a group-pause card. */
+      chatGroupPauseConfirm(answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer>;
       chatopsStart(bot: ChatopsBot): Promise<void>;
       chatopsStop(bot: ChatopsBot): Promise<void>;
       onChatopsEvent(cb: (e: ChatopsEvent) => void): void;

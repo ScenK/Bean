@@ -1,14 +1,18 @@
-import type { HandoffEvent, HandoffRow, OwnerSignalMutation, OwnerSignalResult, SignalEntry, SignalRejection, SproutStanding } from "@bean/core";
+import { groupKey, type GroupHold, type GroupHoldMutation, type GroupHoldResult, type HandoffEvent, type HandoffRow, type OwnerSignalMutation, type OwnerSignalResult, type SignalEntry, type SignalRejection, type SproutStanding } from "@bean/core";
 
 /** One bounded page (#1668): signals and events are too big for the panels' 5 s `routinesState` poll. */
-export interface BoardQuery { section: "signals" | "events" | "rejections"; after?: string; limit?: number }
+export interface BoardQuery { section: "signals" | "events" | "rejections" | "groups"; after?: string; limit?: number }
 /** `next` = pass it as `after` for the rest; absent = that was all. */
 export type BoardPage =
   | { section: "signals"; items: SignalEntry[]; next?: string }
   | { section: "events"; items: HandoffEvent[]; next?: string }
-  | { section: "rejections"; items: SignalRejection[]; next?: string };
+  | { section: "rejections"; items: SignalRejection[]; next?: string }
+  /** The groups paused now, one no sprout is in any more included. */
+  | { section: "groups"; items: GroupHold[]; next?: string };
 /** `conflict` = the signal changed since the owner looked; `current` is how it reads now (absent = it's gone). */
 export type BoardSetResult = { ok: true; signal?: SignalEntry } | { conflict: true; current?: SignalEntry };
+/** `conflict` = the pause changed since the owner looked; `current` is how it is now (absent = not paused). */
+export type GroupHoldAnswer = { ok: true; hold?: GroupHold } | { conflict: true; current?: GroupHold };
 
 export const BOARD_PAGE_MAX = 100;
 const BOARD_PAGE_DEFAULT = 50;
@@ -27,6 +31,8 @@ export interface BoardDeps {
   events: (page: { after?: string; limit: number }) => HandoffRow[];
   rejections: () => SignalRejection[];
   change: (m: OwnerSignalMutation) => OwnerSignalResult;
+  groups: () => GroupHold[];
+  hold: (m: GroupHoldMutation) => GroupHoldResult;
 }
 
 export function buildBoardHandlers(deps: BoardDeps) {
@@ -56,8 +62,13 @@ export function buildBoardHandlers(deps: BoardDeps) {
       }
       if (section === "events") {
         const rows = deps.events({ ...(after !== undefined ? { after } : {}), limit: limit + 1 })
-          .map(({ correlationId: _c, definitionHash: _d, ...e }): HandoffEvent => e);
+          .map(({ correlationId: _c, definitionHash: _d, dedupeKey: _k, createdBy: _b, ...e }): HandoffEvent => e);
         return { section, ...fit(rows, limit, (e) => e.id) };
+      }
+      if (section === "groups") {
+        const key = (h: GroupHold): string => groupKey(h.group);
+        const rows = deps.groups().filter((h) => h.pausedAt !== undefined).sort((a, b) => (key(a) < key(b) ? -1 : 1));
+        return { section, ...fit(rows.filter((h) => after === undefined || key(h) > after), limit, key) };
       }
       if (section !== "rejections") throw new Error("no such section");
       // Keyed by time then id: a repeated write moves its row to the top, so a row can't be the marker.
@@ -69,6 +80,12 @@ export function buildBoardHandlers(deps: BoardDeps) {
     set: (change: OwnerSignalMutation): BoardSetResult => {
       if (bytes(change) > BOARD_CHANGE_BYTES) throw new Error("that signal change is too large");
       const r = deps.change(change);
+      return r.ok ? r : { conflict: true, ...(r.current ? { current: r.current } : {}) };
+    },
+    /** The owner pauses or resumes a group, checked against the pause they saw. */
+    hold: (change: GroupHoldMutation): GroupHoldAnswer => {
+      if (bytes(change) > BOARD_CHANGE_BYTES) throw new Error("that group change is too large");
+      const r = deps.hold(change);
       return r.ok ? r : { conflict: true, ...(r.current ? { current: r.current } : {}) };
     },
   };

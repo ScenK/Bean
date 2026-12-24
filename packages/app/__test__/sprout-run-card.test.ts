@@ -7,9 +7,9 @@ import type { CardRecordState } from "@bean/core/card-record";
 import { SproutRunCard } from "../src/renderer/components/chat/SproutRunCard.js";
 
 const plan = { routine: "Bean Release", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: true, queuesNew: false } as SproutRunPlan;
-const mount = (state: "pending" | "running" | "done" | "dismissed", result?: string, outcome?: CardRecordState): HTMLElement => {
+const mount = (state: "pending" | "running" | "done" | "dismissed", result?: string, outcome?: CardRecordState, over: Partial<SproutRunPlan> = {}, canForce = true): HTMLElement => {
   const root = document.createElement("div");
-  act(() => render(h(SproutRunCard, { plan, state, result, outcome, onTrigger: () => {}, onDismiss: () => {} }), root));
+  act(() => render(h(SproutRunCard, { plan: { ...plan, ...over }, state, result, outcome, canForce, onTrigger: () => {}, onDismiss: () => {} }), root));
   return root;
 };
 const status = (root: HTMLElement): string => {
@@ -45,4 +45,16 @@ test("a pending sprout card shows what a tap does and its two buttons", () => {
   expect(status(root)).toBe("");
   expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Run", "Cancel"]);
   expect(root.textContent).toContain("Results go to this chat");
+});
+
+test("a held card says why; the run past it is offered only where the core takes one (#1673)", () => {
+  const first = (root: HTMLElement): string | null | undefined => root.querySelector("button")?.textContent;
+  const held = { text: "deploy = busy", on: "deploy", canForce: true };
+  const root = mount("pending", undefined, undefined, { held, thenTargets: ["after"] });
+  expect(root.querySelector("[role=note]")?.textContent).toBe("On hold: deploy = busy");
+  expect(root.textContent).toContain("Then may start: after");
+  expect(first(root)).toBe("Run anyway");
+  expect(first(mount("pending", undefined, undefined, { held, todoDriven: true }))).toBe("Run 1 task anyway");
+  expect(first(mount("pending", undefined, undefined, { held: { ...held, canForce: false } }))).toBe("Run");
+  expect(first(mount("pending", undefined, undefined, { held }, false))).toBe("Run");
 });

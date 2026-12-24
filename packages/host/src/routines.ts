@@ -1,6 +1,6 @@
 import { coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem, sproutStanding } from "@bean/core";
 import type {
-  CoordinationProblem, GuardRefusal, HeldCronSlot, SignalEntry, SignalRejection, SproutStanding,
+  CoordinationProblem, GroupHold, GuardRefusal, HeldCronSlot, SignalEntry, SignalRejection, SproutStanding,
   SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 import { boundStanding } from "./coordination.js";
@@ -93,7 +93,7 @@ export interface RoutineHandlerDeps {
   /** Handoffs a cap stopped lately (core's `handoffProblems`). Absent = none. */
   handoffProblems?: () => CoordinationProblem[];
   /** What standing reads from bean.db. Absent = no signals. */
-  board?: { signals: () => Promise<SignalEntry[]>; heldSlots: () => HeldCronSlot[]; rejections: () => SignalRejection[] };
+  board?: { signals: () => Promise<SignalEntry[]>; heldSlots: () => HeldCronSlot[]; rejections: () => SignalRejection[]; groups?: () => GroupHold[] };
   /** Files that don't load as sprouts (core's `unreadableRoutineFiles`). */
   unreadable?: () => Promise<{ file: string; error: string }[]>;
   /** The scheduler's `dropHeld`. */
@@ -267,6 +267,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       ]);
       const heldSlots = deps.board?.heldSlots() ?? [];
       const rejections = deps.board?.rejections() ?? [];
+      const groupHolds = deps.board?.groups?.() ?? [];
       const out: Record<string, RoutineStateView> = {};
       const now = new Date();
       const wiring = [...coordinationCatalogProblems(routines), ...(deps.handoffProblems?.() ?? [])];
@@ -298,7 +299,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
           });
         }
         view.standing = boundStanding(sproutStanding(r, { ...s, runningCount: view.runningCount, seeded: view.seeded, queue: view.queue },
-          signals, [], heldSlots.find((h) => h.routine === r.name), errors, now));
+          signals, groupHolds, heldSlots.find((h) => h.routine === r.name), errors, now));
         out[r.name] = view;
       }
       for (const u of unreadable) {

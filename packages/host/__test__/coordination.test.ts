@@ -11,7 +11,7 @@ const signal = (key: string, more: Partial<SignalEntry> = {}): SignalEntry => ({
 const event = (id: string, target = "t"): HandoffRow => ({
   id, source: "a", runId: "r", edgeId: "e", target, action: "start", hopCount: 1, status: "delivered", createdAt: "2026-12-01T00:00:00.000Z", correlationId: "c", definitionHash: "h",
 });
-const board = (o: Partial<BoardDeps> = {}) => buildBoardHandlers({ signals: async () => [], events: () => [], rejections: () => [], change: () => ({ ok: true }), ...o });
+const board = (o: Partial<BoardDeps> = {}) => buildBoardHandlers({ signals: async () => [], events: () => [], rejections: () => [], change: () => ({ ok: true }), groups: () => [], hold: () => ({ ok: true }), ...o });
 
 describe("boardList", () => {
   it("pages signals by key, 50 at a time unless asked", async () => {
@@ -53,6 +53,14 @@ describe("boardList", () => {
     rows = rows.map((r) => (r.id === "3" ? { ...r, lastAt: "2026-12-09T00:00:00.000Z" } : r));
     expect((await h.list({ section: "rejections", after: first.next! })).items).toMatchObject([{ id: "2" }, { id: "1" }]);
   });
+});
+
+it("lists only the groups paused now, by name (#1671)", async () => {
+  const groups = [{ group: "Ops", pausedAt: "t", version: 2 }, { group: "data", pausedAt: "t", version: 1 }, { group: "old", resumedAt: "t", version: 3 }];
+  const h = board({ groups: () => groups });
+  const first = await h.list({ section: "groups", limit: 1 });
+  expect(first).toEqual({ section: "groups", items: [groups[1]], next: "data" });
+  expect(await h.list({ section: "groups", after: "data" })).toEqual({ section: "groups", items: [groups[0]] });
 });
 
 it("boardSet answers a typed conflict and refuses an oversized change", () => {
@@ -102,6 +110,19 @@ test("over the wire: the board, a held run's Drop, force, and switching a broken
     expect(state.guarded?.standing).toMatchObject({ kind: "blocked", text: "Blocked · ci = red" });
     expect(state.broken?.standing?.kind).toBe("fix");
     expect(state["/torn.json"]?.unreadable).toMatchObject({ file: "torn.json" });
+
+    // A group's pause overlays its sprouts without touching their files (#1671).
+    save("grouped", { group: "Ops" });
+    const file = readFileSync(join(dir, "routines", "grouped.json"), "utf8");
+    const paused = await call("groupHold", { action: "pause", group: "ops", version: 0, until: null }) as { hold: { version: number } };
+    expect(await call("boardList", { section: "groups" })).toMatchObject({ items: [{ group: "ops", version: paused.hold.version }] });
+    expect((await host.handlers.routines.state()).grouped?.standing).toMatchObject({ kind: "group", text: "ops is paused" });
+    expect(await call("routinesRunNow", "grouped")).toMatchObject({ started: false, blocked: { canForce: true } });
+    expect(await call("groupHold", { action: "resume", group: "ops", version: 0 })).toMatchObject({ conflict: true, current: { group: "ops" } });
+    expect(await call("groupHold", { action: "resume", group: "ops", version: paused.hold.version })).toMatchObject({ ok: true });
+    expect((await host.handlers.routines.state()).grouped?.standing?.kind).toBe("scheduled");
+    expect(readFileSync(join(dir, "routines", "grouped.json"), "utf8")).toBe(file);
+    await expect(call("groupHold", { action: "pause", group: "ops", version: 0 })).rejects.toThrow("malformed");
 
     expect(await call("routinesRunNow", "guarded")).toMatchObject({ started: false, blocked: expect.anything() });
     expect(await call("routinesRunNow", "guarded", true)).toEqual({ started: true });

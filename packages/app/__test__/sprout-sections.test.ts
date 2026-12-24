@@ -1,8 +1,15 @@
 import { expect, test } from "vitest";
 import type { Project, Routine } from "@bean/core";
 import {
-  ARCHIVED, NEEDS_FIXING, SCRATCH, derivedSectionLabel, folderName, sproutSections, toggleListedUnder,
+  ARCHIVED, NEEDS_FIXING, NO_GROUP, SCRATCH, UNCHECKED, derivedSectionLabel, folderName, groupSections, sproutSections, toggleListedUnder, uncheckedSections, withUnreadable,
 } from "../src/renderer/components/routines/sprout-sections.js";
+import type { SignalWriteDecl } from "@bean/core";
+import type { RoutineStateView } from "@bean/host";
+import { cadenceText } from "../src/renderer/components/routines/cadence.js";
+import { scheduleZone } from "../src/renderer/components/routines/core-zone.js";
+import {
+  bindWrite, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine,
+} from "../src/renderer/components/routines/coordination-text.js";
 
 const p = (name: string, path = `/w/${name}`): Project => ({ name, path });
 const r = (name: string, folders: string[] = [], extra: Partial<Routine> = {}): Routine => ({
@@ -77,4 +84,115 @@ test("a sprout the core reports sink problems for is Needs fixing, not Scratch (
   expect(fix?.key).toBe(NEEDS_FIXING);
   expect(fix?.rows.map((row) => row.routine.name)).toEqual(["legacy"]);
   expect(rest.map((s) => [s.key, s.rows.map((row) => row.routine.name)])).toEqual([[SCRATCH, ["fine"]]]);
+});
+
+// #1669: holds, signals and handoffs.
+const tokyo = scheduleZone({ host: "devbox", tz: "Asia/Tokyo" }, "UTC");
+const st = (extra: Partial<RoutineStateView> = {}): RoutineStateView => ({ history: [], running: false, runningCount: 0, ...extra });
+const held = (extra: object = {}) => ({
+  kind: "blocked" as const, text: "", runningCount: 0,
+  blocked: [{ guard: { mode: "blockIf" as const, key: "quota", is: "low" }, why: "set" as const, value: "low" }], ...extra,
+});
+
+test("a sprout with broken wiring is Needs fixing even before the catalogs answer; a file that doesn't load is listed there", () => {
+  const list = uncheckedSections([r("a"), r("bad")], new Set(), new Set(["bad"]));
+  expect(list.map((s) => [s.key, s.rows.map((x) => x.routine.name)])).toEqual([[NEEDS_FIXING, ["bad"]], [UNCHECKED, ["a"]]]);
+  const file = { file: "broken.json", error: "isn't JSON" };
+  expect(withUnreadable(list, [file])[0]).toMatchObject({ key: NEEDS_FIXING, files: [file], rows: [{ routine: { name: "bad" } }] });
+  expect(withUnreadable([], [file]).map((s) => s.key)).toEqual([NEEDS_FIXING]);
+  expect(withUnreadable(list, [])).toBe(list);
+});
+
+test("the rail's extra line says blocked, waiting, running-then-blocked or unstarted — and nothing otherwise", () => {
+  expect(standingLine(r("a"), st({ standing: held() }), false, tokyo)).toBe("Blocked · quota = low");
+  expect(standingLine(r("a"), st({ standing: held({ heldSlotAt: "2026-12-20T22:00:00.000Z" }) }), false, tokyo)).toBe("07:00 run waiting · quota = low");
+  expect(standingLine(r("a"), st({ runningCount: 1, standing: held() }), false, tokyo)).toBe("Running · then blocked by quota = low");
+  expect(standingLine(r("a"), st({ standing: { kind: "scheduled", text: "Next run…", runningCount: 0 } }), false, tokyo)).toBeUndefined();
+  const next = r("next", [], { cron: undefined, triggered: true });
+  expect(isOrphan(next, [next])).toBe(true);
+  expect(standingLine(next, st(), true, tokyo)).toBe("Nothing starts this yet");
+  const first = r("first", [], { then: [{ id: "x", target: "next", action: "start" }] });
+  expect(isOrphan(next, [first, next])).toBe(false);
+  expect([cadenceText(next, ["first"]), cadenceText(next), cadenceText(first)]).toEqual(["After first", "After another sprout", "Daily 8:00"]);
+});
+
+test("guards, sources and problems read in words, never a raw step id", () => {
+  expect(guardsSentence([{ mode: "blockIf", key: "A", is: "low" }, { mode: "blockIf", key: "B", is: "red" }, { mode: "needs", key: "C", is: "green" }]))
+    .toBe("Holds while A = low or B = red. Also needs C = green.");
+  expect(guardsSentence([{ mode: "needs", key: "C", is: "green" }])).toBe("Only runs when C = green.");
+  const now = new Date("2026-12-20T12:00:00Z");
+  const s = { key: "quota", value: "low", setBy: "probe", updatedAt: "2026-12-20T11:48:00Z", expiresAt: "2026-12-20T13:30:00Z", version: 1 };
+  expect(signalSourceText(s, now, tokyo)).toBe("set by probe 12m ago · expires today 22:30");
+  expect(signalSourceText({ ...s, setBy: "owner", pinned: true }, now, tokyo)).toBe("pinned by you 12m ago · until you unpin it");
+  const steps: Routine["steps"] = [{ kind: "chat", id: "secret-id", skill: "triage", instruction: "x" }];
+  expect(plainProblem('then 2 needs a route label that step "secret-id" declares', steps)).toBe("handoff 2 needs a route label that step 1 · triage declares");
+  const gone = r("a", [], { writes: [{ key: "k", values: ["v"], ttlMinutes: null, on: "step", stepId: 'old "id"' }] });
+  expect(rowProblem(gone, "writes", 0)).toBe("uses a step that's gone — pick another");
+});
+
+test("a refused write goes into the draft: a new 24 h row, or the row that already sets it", () => {
+  const w = { key: "quota", value: "low", sourceKind: "step" as const, stepId: "s" };
+  const base = r("a", [], { steps: [{ kind: "chat", id: "s", instruction: "x" }] });
+  const one = prefillWrite(base, w);
+  expect(one).toMatchObject({ row: 0, draft: { writes: [{ key: "quota", values: ["low"], ttlMinutes: 1440, on: "step", stepId: "s" }] } });
+  const two = prefillWrite(one.draft, { ...w, value: "ok" });
+  expect(two).toMatchObject({ row: 0, draft: { writes: [{ values: ["low", "ok"] }] } });
+  expect(prefillWrite(two.draft, { key: "quota", value: "ok", sourceKind: "poll" }).draft.writes).toHaveLength(2);
+});
+
+test("binding a write gives the step an id; ids of handoffs never repeat; an emptied list reads as unchanged", () => {
+  const base = r("a");
+  const bound = bindWrite({ ...base, writes: [{ key: "k", values: ["v"], ttlMinutes: 60, on: "poll" }] }, 0, 0);
+  expect((bound.writes![0] as Extract<SignalWriteDecl, { on: "step" }>).stepId).toBe(bound.steps[0]!.id);
+  expect(newEdge({ ...base, then: [newEdge(base, "x")] }, "y").id).toBe("then-2");
+  expect(JSON.stringify(setRow(setRow(base, "then", 0, newEdge(base, "x")), "then", 0, undefined))).toBe(JSON.stringify(base));
+  const watch = r("w", [], { cron: undefined, watch: { kind: "command", command: "true", everyMinutes: 60 } });
+  expect(shortTtlNote(watch, { on: "poll", ttlMinutes: 30 })).toBe("Runs out before the next check (every hour).");
+  expect(shortTtlNote(watch, { on: "poll", ttlMinutes: 120 })).toBeUndefined();
+});
+
+test("a handoff's preview says what would happen now, and what a click can fix", () => {
+  const off = r("off", [], { enabled: false });
+  const chained = r("chained", [], { enabled: false, cron: undefined, triggered: true });
+  const list = [r("on"), off, chained, r("ping", [], { steps: [] })];
+  expect(handoffPreview("on", list, {})).toEqual({ text: "Starts right after this one." });
+  expect(handoffPreview("on", list, { on: st({ standing: held() }) }).text).toBe("On hold now (quota = low) — the start waits up to 24 hours.");
+  expect(handoffPreview("off", list, {})).toMatchObject({ text: "Off — won't start from other sprouts", fix: "switch" });
+  expect(handoffPreview("chained", list, {}).fix).toBe("on");
+  expect(handoffPreview("ping", list, {})).toMatchObject({ bad: true });
+  expect(handoffPreview("nope", list, {}).text).toContain("doesn't exist");
+});
+
+test("a queued task's preview says when it runs, on the core's clock, or why it won't (#1672)", () => {
+  const now = new Date("2026-12-20T12:00:00Z"); // 21:00 in Tokyo
+  const b = r("b", [], { todoDriven: true });
+  const text = (t: Routine, s?: RoutineStateView): string => queuePreview("b", [t], s ? { b: s } : {}, now, tokyo).text;
+  expect(text(b)).toMatch(/^Queues in b — next runs tomorrow 08:00/);
+  expect(text({ ...b, cron: undefined, triggered: true })).toBe("Queues in b — runs when queued.");
+  expect(text(b, st({ standing: held() }))).toMatch(/next runs tomorrow 08:00.*, once it's off hold \(quota = low\)\.$/);
+  expect(text(b, st({ standing: held({ heldSlotAt: "2026-12-19T23:00:00.000Z" }) }))).toBe("Queues in b — runs once it's off hold (quota = low).");
+  const paused = st({ standing: { kind: "group", text: "Group paused", runningCount: 0 } });
+  expect(text(b, paused)).toMatch(/next runs tomorrow 08:00.*, once its group is resumed\.$/); // its slots are skipped meanwhile
+  expect(text({ ...b, cron: undefined, triggered: true }, paused)).toBe("Queues in b — runs once its group is resumed.");
+  expect(text(r("b"))).toBe("It doesn't take tasks — nothing is queued.");
+  expect(queuePreview("b", [{ ...b, enabled: false }], {}, now, tokyo)).toMatchObject({ bad: true, fix: "on" });
+  expect(newEdge(b, "x", "queue")).toEqual({ id: "then-1", target: "x", action: "queue", task: "" });
+});
+
+test("deleting names who hands off to it and who waits on its signals", () => {
+  const src = r("probe", [], { writes: [{ key: "quota", values: ["low"], ttlMinutes: null, on: "poll" }], watch: { kind: "command", command: "true" }, cron: undefined });
+  const a = r("a", [], { then: [{ id: "t", target: "probe", action: "start" }] });
+  const b = r("b", [], { requires: [{ mode: "blockIf", key: "quota", is: "low" }] });
+  expect(dependentsText("probe", [src, a, b])).toBe("\n\nStarted by: a. Those handoffs will do nothing.\n\nWaiting on signals it sets: b (quota).");
+  expect(dependentsText("b", [src, a, b])).toBe("");
+});
+
+test("by group: Needs fixing first, groups A–Z whatever their case, then No group, Archived last (#1671)", () => {
+  const r = (name: string, group?: unknown): Routine => ({ name, enabled: true, cron: "0 8 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }], ...(group !== undefined ? { group: group as string } : {}) });
+  const all = [r("a", "ops"), r("b", "Data"), r("c", "OPS"), r("d"), r("bad", "ops"), r("odd", 5), r("gone", "ops")];
+  const by = groupSections(sproutSections(all, [], new Set(), new Set(["gone"]), new Set(), new Set(["bad", "odd"])), all);
+  expect(by.map((s) => [s.key, s.label, s.rows.map((x) => x.routine.name)])).toEqual([
+    [NEEDS_FIXING, "Needs fixing", ["bad", "odd"]], ["group:data", "Data", ["b"]], ["group:ops", "ops", ["a", "c", "bad"]],
+    [NO_GROUP, "No group", ["d"]], [ARCHIVED, "Archived", ["gone"]],
+  ]);
 });

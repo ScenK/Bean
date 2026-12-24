@@ -3432,7 +3432,33 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   align-self: auto; margin: 0; height: 30px; padding: 0 14px; color: var(--bean-error);
   border-color: color-mix(in oklch, var(--bean-error) 45%, var(--bean-border));
 }
+/* What sprouts share (#1669): guards under When, handoffs under Report, signals under Settings, the header's hold. */
+.bean-routines-coord { display: flex; flex-direction: column; gap: 6px; }
+.bean-routines-handoffs { border-top: 1px solid var(--bean-border); padding-top: 8px; }
+.bean-routines-coord-item { display: flex; flex-direction: column; gap: 2px; }
+.bean-routines-coord-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 12.5px; color: var(--bean-text); }
+.bean-routines-coord-row .bean-input { width: 130px; flex: none; }
+.bean-routines-coord-row .bean-input.bean-routines-coord-minutes { width: 90px; }
+.bean-routines-coord-row .bean-input.bean-routines-coord-task { width: 220px; }
+.bean-routines-coord-row .bean-routines-sink-add { align-self: auto; font-size: 12.5px; }
+.bean-routines-coord-note, .bean-routines-handoff-line { font-size: 12px; line-height: 1.5; color: var(--bean-text-dim); overflow-wrap: anywhere; }
+.bean-routines-coord-note .bean-routines-custom-link { margin-left: 0; font-size: 12px; }
+.bean-routines-coord-note--bad { color: var(--bean-error); }
+.bean-routines-handoff-line b { color: var(--bean-text); }
+.bean-routines-hold { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; color: var(--bean-text); background: var(--bean-surface-2); }
+.bean-routines-hold-causes { flex: 1 1 240px; min-width: 0; }
+.bean-routines-hold-source { color: var(--bean-text-dim); }
+.bean-routines-hold .bean-routines-todo-link { font-size: 12px; }
 @media (max-width: 640px) { .bean-routines-setting { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
+
+/* Sprout groups (#1671): the rail's view switch, and a group head's fold button with Pause beside it. */
+.bean-routines-rail-view { align-self: center; margin: 2px 0 6px; }
+.bean-routines-rail-head { display: flex; align-items: center; gap: 4px; }
+.bean-routines-rail-head > .bean-routines-rail-section { flex: 1; min-width: 0; width: auto; overflow-wrap: anywhere; }
+.bean-chip-menu-trigger.bean-routines-group-btn { flex: none; font-size: 11.5px; padding: 2px 6px; margin-top: 6px; white-space: nowrap; }
+.bean-routines-group-line { margin: 0 8px 4px; }
+.bean-routines-group-note { padding: 2px 10px 4px; }
+.bean-routines-settings .bean-routines-group-input { max-width: 260px; }
 
 /* Sprout page shell (handoff ticket 1): header, status line, banner, tabs, save bar. */
 .bean-routines-head { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--bean-border); margin: 0 -22px; padding: 0 22px; }
@@ -4661,6 +4687,18 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-dash-remembered-row .bean-dash-meta { overflow-wrap: anywhere; }
 .bean-dash-footer .bean-dash-link { margin-left: 8px; }
 
+/* Dashboard Signals pane (#1670); its rows and notes are the Sprouts editor's coordination ones. */
+.bean-dash-dot--signals { background: var(--bean-text-dim); }
+.bean-dash-signals, .bean-dash-signals-section { display: flex; flex-direction: column; }
+.bean-dash-signals { gap: 18px; outline: none; }
+.bean-dash-signals-section { gap: 6px; }
+.bean-dash-signals .bean-dash-link, .bean-dash-signals .bean-routines-todo-link { align-self: auto; font-size: 12px; }
+.bean-dash-signals-fold > summary { font-size: 12.5px; color: var(--bean-text); cursor: pointer; overflow-wrap: anywhere; }
+.bean-dash-signals-fold > .bean-routines-coord-row { padding: 4px 0 4px 16px; }
+.bean-dash-signal { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-top: 1px solid var(--bean-border); }
+.bean-dash-signal--lit { background: var(--bean-surface-2); border-radius: 8px; }
+.bean-dash-signal-edit { display: flex; flex-direction: column; gap: 4px; }
+
 /* Sprouts list sections (#883): Needs fixing rows, also/missing-skill notes, Listed under chips. */
 .bean-routines-row-note { color: var(--bean-text-dim); }
 /* Sprout rail (handoff ticket 2, D1): title, error banners, section heads, one meta line + short second lines. */
@@ -4682,6 +4720,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-row-line { margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--bean-text-dim); overflow-wrap: anywhere; }
 .bean-routines-row-line--bad, .bean-routines-row .bean-routines-fix-text { color: var(--bean-error); font-size: 11.5px; }
 .bean-routines-row .bean-routines-fix-btn { font-size: 11.5px; }
+.bean-routines-row-standing { color: var(--bean-accent-text); }
+.bean-routines-row--file { display: flex; padding: 7px 10px; }
 .bean-routines-row-mark { flex: none; width: 30px; text-align: center; color: var(--bean-accent-text); }
 .bean-routines-row--build .bean-routines-build-mark { margin: 2px 8px 0; }
 /* The selected row is a quiet surface with an outline, not the accent fill (D1); its ink stays the row's own. */

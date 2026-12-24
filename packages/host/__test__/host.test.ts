@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { listPendingHomePosts, loadPulseState, updatePulseState } from "@bean/core";
+import { getDispatch, listPendingHomePosts, loadPulseState, pendingTodoCount, updatePulseState } from "@bean/core";
 import { DISCONNECT_GRACE_MS, HEARTBEAT_TIMEOUT_MS, IDLE_TAKEOVER_S } from "../src/attachments.js";
 import { DREAM_CHECK_EVERY_MS, DREAM_FIRST_CHECK_MS, createHost, missedHomeNotice, startDreamChecks } from "../src/host.js";
 
@@ -404,6 +404,38 @@ test("chatopsStart/Stop persist before settling; the update latch refuses Start 
     await host.handlers.chatopsStop("discord");
     expect(enabled()).toEqual([]);
     host.coreUpdate.open();
+  } finally {
+    for (const fn of quit) fn();
+  }
+});
+
+test("Run 1 task anyway runs the job its card queued, not a twin with the same text; one that's gone is refused (#1673)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-host-"));
+  mkdirSync(join(dir, "routines"));
+  writeFileSync(join(dir, "routines", "drain.json"), JSON.stringify({
+    name: "drain", enabled: true, triggered: true, todoDriven: true, steps: [{ kind: "command", command: "true" }], sinks: {},
+    requires: [{ mode: "needs", key: "ready", is: "yes" }],
+  }));
+  const quit: (() => void)[] = [];
+  const host = await createHost({
+    dir, builtinDir: dir, push: vi.fn(), onJobs: vi.fn(), notification: { name: "n", available: () => false, send: vi.fn() },
+    isChatClient: () => true, onQuit: (fn) => quit.push(fn), bots: { root: dir, onEvent: vi.fn(), onSynced: vi.fn() },
+  });
+  try {
+    const [A, T] = ["a0000000-0000-4000-8000-000000000001", "b0000000-0000-4000-8000-000000000001"];
+    const chats = host.handlers.chat;
+    chats.attach(1, A);
+    const run = (force?: true | string, thread = T) => chats.todoDispatch(1, A, "drain", "fix it", "run", thread, force);
+    const [one, two] = [await run() as { jobId: string }, await run() as { jobId: string }];
+    expect(one).toMatchObject({ outcome: "queued", blocked: { on: "ready" } });
+    const db = join(dir, "bean.db");
+    expect(await run(one.jobId, "b0000000-0000-4000-8000-000000000002")).toHaveProperty("reason"); // another chat's
+    expect(await run(one.jobId)).toEqual({ jobId: one.jobId, outcome: "running" });
+    await vi.waitFor(() => expect(getDispatch(db, one.jobId)?.status).toBe("ok"), { timeout: 5000 });
+    expect(getDispatch(db, two.jobId)?.status).toBeUndefined();
+    expect(pendingTodoCount(db, "drain")).toBe(1);
+    expect(await run(one.jobId)).toEqual({ reason: "That task isn't in the queue any more" });
+    expect(pendingTodoCount(db, "drain")).toBe(1);
   } finally {
     for (const fn of quit) fn();
   }
