@@ -479,3 +479,23 @@ test("note update card keeps whole long lines, a long title, and escaped backtic
   expect(oneHuge).not.toContain("No lines changed");
   expect(oneHuge).toMatch(/…1 more changed line\(s\) not shown$/);
 });
+
+test("signal and group cards show everything they do, then only the outcome (#1673)", () => {
+  const buttons = (c: object): string[] => (c as { components: { components: { label: string }[] }[] }).components.flatMap((r) => r.components.map((b) => b.label));
+  const card = { id: "c-1", kind: "signal" as const, action: "clear" as const, title: "Clear deploy", change: "busy → not set", lines: ["Lets 1 sprout run: ship"] };
+  const s = JSON.stringify(discordCards.coordinationCard!({ card }));
+  for (const text of ["Clear deploy", "busy → not set", "Lets 1 sprout run: ship"]) expect(s).toContain(text);
+  expect(s).toContain("bean:confirm-signal:c-1");
+  expect(s).toContain("bean:cancel-signal:c-1");
+  expect(buttons(discordCards.coordinationCard!({ card }))).toEqual(["Clear", "Cancel"]);
+  expect(JSON.stringify(discordCards.coordinationCard!({ card: { ...card, kind: "group", action: "pause" } }))).toContain("bean:confirm-group-pause:c-1");
+  const done = discordCards.coordinationCard!({ card, result: "Cleared" });
+  expect(buttons(done)).toEqual([]);
+  expect(JSON.stringify(done)).toContain("Cleared");
+  const plan = { routine: "drain", action: "run" as const, actionLine: "Works through 2 queued todos", resultsTo: "this chat", paused: false, queuesNew: false, todoDriven: true as const, thenTargets: ["after"] };
+  const held = discordCards.sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "deploy = busy", canForce: true } } });
+  expect(buttons(held)).toEqual(["Run 1 task anyway", "Cancel"]);
+  expect(JSON.stringify(held)).toContain("On hold: deploy = busy");
+  expect(JSON.stringify(held)).toContain("Then may start: after");
+  expect(buttons(discordCards.sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
+});

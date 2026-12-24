@@ -60,7 +60,12 @@ describe("strict coordination validator", () => {
     ["undeclared route", raw({ then: [{ ...edge, on: { stepId: "check", route: "nope" } }] }), /route label/],
     ["route without a step", raw({ then: [{ ...edge, on: { route: "low" } }] }), /stepId/],
     ["extra edge field", raw({ then: [{ ...edge, task: "x" }] }), /unknown field "task"/],
-    ["queue, until #1672", raw({ then: [{ ...edge, action: "queue", task: "x" }] }), /isn't available yet/],
+    ["queue without a task", raw({ then: [{ ...edge, action: "queue" }] }), /needs a task/],
+    ["blank task", raw({ then: [{ ...edge, action: "queue", task: "  " }] }), /needs a task/],
+    ["long task", raw({ then: [{ ...edge, action: "queue", task: "x".repeat(513) }] }), /needs a task/],
+    ["control char in a task", raw({ then: [{ ...edge, action: "queue", task: "a\nb" }] }), /needs a task/],
+    ["empty dedupe key", raw({ then: [{ ...edge, action: "queue", task: "x", dedupeKey: "" }] }), /dedupe key/],
+    ["extra queue field", raw({ then: [{ ...edge, action: "queue", task: "x", text: "y" }] }), /unknown field "text"/],
   ])("refuses %s", (_label, r, want) => {
     expect(describeCoordinationErrors(r)[0]).toMatch(want);
     expect(coordinationSaveProblem(r, undefined)).toMatch(want);
@@ -102,7 +107,7 @@ describe("load-safe files", () => {
     const dir = await dirWith({});
     await createRoutine(dir, raw({ group: " Cafe\u0301 " }));
     expect((await loadRoutines(dir))[0]?.group).toBe("Caf\u00e9");
-    await expect(createRoutine(dir, raw({ name: "z", then: [{ ...edge, action: "queue", task: "t" }] }))).rejects.toThrow(/isn't available yet/);
+    await expect(createRoutine(dir, raw({ name: "z", then: [{ ...edge, action: "queue", task: "t" }] }))).resolves.toBeUndefined();
   });
 
   it("a broken sprout can only be switched off", async () => {
@@ -186,6 +191,9 @@ describe("coordinationCatalogProblems", () => {
     ]);
     expect(texts([named("a", { then: [{ ...edge, target: "gone" }] })], "warning")).toEqual(["a: hands off to gone, which doesn't exist"]);
     expect(texts([named("bad", { group: 5 })], "error")).toHaveLength(1);
+    const queue = named("a", { then: [{ ...edge, action: "queue", task: "t" }] });
+    expect(texts([queue, named("b", { todoDriven: true })], "error")).toEqual([]);
+    expect(texts([queue, named("b", {})], "error")).toEqual(["a: queues tasks on b, which doesn't take tasks"]);
     expect(texts([named("a", { then: [edge] }), named("b", {}, triggered)], "warning")).toEqual([]);
   });
 });
@@ -214,6 +222,7 @@ describe("an after-another-sprout sprout in words", () => {
   it("schedule, list, receipt and run card", () => {
     expect(describeSchedule(triggered)).toBe("After another sprout");
     expect(todoRunHint(triggered, new Date())).toBe("It runs when another sprout starts it.");
+    expect(todoRunHint({ ...triggered, todoDriven: true }, new Date())).toBe("It runs within a minute or so.");
     expect(planSproutRun(triggered, 0, true)).toMatchObject({ plan: { action: "run", paused: false } });
     const list = routineListText([triggered, { ...triggered, name: "b", enabled: false }, raw({ name: "c", group: 5 })], [], new Set(), "UTC");
     expect(list).toContain("**a** — on — After another sprout");

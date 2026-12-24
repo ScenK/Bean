@@ -1,5 +1,5 @@
 import { STOPPING_LINE, type TaskJob } from "@bean/host/task-status";
-import type { DashboardTarget } from "../channels.js";
+import type { DashboardRunTarget } from "../channels.js";
 
 // Design 2a "speech bubble": one bubble per running job or failure, stacked above the bean, newest
 // nearest the bean and the only one with a tail. Click a bubble to expand its detail (read-only);
@@ -121,7 +121,7 @@ export const HOLD_MS = 10_000;
 
 export function createTaskBubbles(
   container: HTMLElement, onHeight: (h: number) => void, onDismiss: (id: string) => void, onOpenMemory: () => void = () => {},
-  onOpenRun: (target: DashboardTarget) => void = () => {},
+  onOpenRun: (target: DashboardRunTarget) => void = () => {},
   onOpenChat: (mountId: string) => void = () => {},
   onStop: (routine: string) => void = () => {},
   onOpenHome: () => void = () => {},

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
+import { groupProblem, SIGNAL_KEY_RE, SIGNAL_TOKEN_RE, type CoordinationProblem, type GroupHold, type HandoffEvent, type HeldCronSlot, type SignalEntry, type SignalRejection } from "./coordination-types.js";
 import { openDb } from "./db.js";
 import { HANDOFF_HOLD_MS, HANDOFF_MAX_PER_HOUR, HOP_CAP_REASON, RATE_CAP_REASON, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { SIGNAL_NOTE_MAX, type RunSignals, type SignalMutation } from "./signal-writes.js";
-import { signalValue } from "./standing.js";
+import { groupKey, settledHold, signalValue } from "./standing.js";
 
 /** How long an expired or cleared signal stays listed. */
 export const SIGNAL_RETENTION_MS = 7 * 86_400_000;
@@ -83,8 +83,10 @@ const past = (iso: string | undefined, now: Date): boolean => iso !== undefined 
 function unpinned(s: SignalEntry, now: Date, at: string): SignalEntry {
   const { key, version, shadow } = s;
   if (shadow && !shadow.cleared && !past(shadow.expiresAt, now)) {
+    // Its value counts from when the pin stopped hiding it, not from the report itself.
+    const from = past(s.pinExpiresAt, now) ? s.pinExpiresAt! : now.toISOString();
     return {
-      key, version, value: shadow.value, setBy: shadow.by, updatedAt: shadow.at,
+      key, version, value: shadow.value, setBy: shadow.by, updatedAt: Date.parse(shadow.at) > Date.parse(from) ? shadow.at : from,
       ...(shadow.note !== undefined ? { note: shadow.note } : {}),
       ...(shadow.runId !== undefined ? { runId: shadow.runId } : {}),
       ...(shadow.expiresAt !== undefined ? { expiresAt: shadow.expiresAt } : {}),
@@ -167,11 +169,13 @@ export function commitRunOutcome(
     }
     if (outcome.runId !== undefined) {
       const put = db.prepare(
-        `INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, source_todo_id, correlation_id, hop_count, definition_hash, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?) ON CONFLICT (run_id, edge_id) DO NOTHING`,
+        `INSERT INTO handoff_events (id, source, run_id, edge_id, target, action, task, dedupe_key, created_by, source_todo_id, correlation_id, hop_count, definition_hash, status, reason, created_at, settled_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, edge_id) DO NOTHING`,
       );
       for (const h of outcome.handoffs) {
-        put.run(randomUUID(), outcome.routine, outcome.runId, h.edgeId, h.target, h.action, h.sourceTodoId ?? null, h.correlationId, h.hopCount, h.definitionHash, now.toISOString());
+        put.run(randomUUID(), outcome.routine, outcome.runId, h.edgeId, h.target, h.action, h.task ?? null, h.dedupeKey ?? null, h.createdBy ?? null,
+          h.sourceTodoId ?? null, h.correlationId, h.hopCount, h.definitionHash,
+          h.refused === undefined ? "pending" : "refused", h.refused ?? null, now.toISOString(), h.refused === undefined ? null : now.toISOString());
       }
     }
     // Only settled rows have settled_at.
@@ -282,26 +286,80 @@ export function deleteHeldSlot(file: string, routine: string): void {
   openDb(file).prepare("DELETE FROM held_cron_slots WHERE routine = ?").run(routine);
 }
 
+interface GroupRow { group_name: string; paused_at: string | null; paused_until: string | null; resumed_at: string | null; reason: string | null; version: number }
+const fromGroupRow = (r: GroupRow): GroupHold => ({
+  group: r.group_name, version: r.version,
+  ...(r.paused_at !== null ? { pausedAt: r.paused_at } : {}), ...(r.paused_until !== null ? { pausedUntil: r.paused_until } : {}),
+  ...(r.resumed_at !== null ? { resumedAt: r.resumed_at } : {}), ...(r.reason !== null ? { reason: r.reason } : {}),
+});
+
+/** Every group ever paused, as it reads at `now`: an ended timed pause is already a resume, with no write. */
+export function listGroupHolds(file: string, now: Date): GroupHold[] {
+  return (openDb(file).prepare("SELECT * FROM group_holds ORDER BY group_key").all() as unknown as GroupRow[]).map((r) => settledHold(fromGroupRow(r), now));
+}
+
+/** The owner pauses a group (`until` null = until resumed) or resumes it. `version` = the pause they saw;
+ * 0 = it wasn't paused. */
+export type GroupHoldMutation =
+  | { action: "pause"; group: string; version: number; until: string | null; reason?: string }
+  | { action: "resume"; group: string; version: number };
+/** `ok: false` = the pause changed since they looked; `current` is how it reads now (absent = not paused). */
+export type GroupHoldResult = { ok: true; hold?: GroupHold } | { ok: false; current?: GroupHold };
+
+/** Applies the owner's pause or resume. One that's already so changes nothing and succeeds, so a repeat
+ * (a lost answer, two windows) is harmless. Throws on malformed input. */
+export function applyGroupHold(file: string, m: GroupHoldMutation, now: Date): GroupHoldResult {
+  const problem = groupProblem(m.group);
+  if (problem) throw new Error(problem);
+  if (m.action === "pause") {
+    if (m.until !== null && !(Date.parse(m.until) > now.getTime())) throw new Error("the end time must be a date in the future");
+    if (m.reason !== undefined && m.reason.length > SIGNAL_NOTE_MAX) throw new Error(`a reason can have up to ${SIGNAL_NOTE_MAX} characters`);
+  }
+  const key = groupKey(m.group);
+  return transact(file, (db): GroupHoldResult => {
+    const row = db.prepare("SELECT * FROM group_holds WHERE group_key = ?").get(key) as unknown as GroupRow | undefined;
+    const cur = row && settledHold(fromGroupRow(row), now);
+    const paused = cur?.pausedAt !== undefined ? cur : undefined;
+    const until = m.action === "pause" && m.until !== null ? new Date(m.until).toISOString() : undefined;
+    const reason = m.action === "pause" ? m.reason?.trim() || undefined : undefined;
+    const already = m.action === "resume" ? !paused : paused !== undefined && paused.pausedUntil === until && paused.reason === reason;
+    if (already) return { ok: true, ...(cur ? { hold: cur } : {}) };
+    if (m.version !== (paused?.version ?? 0)) return { ok: false, ...(paused ? { current: paused } : {}) };
+    const at = now.toISOString();
+    const next: Omit<GroupHold, "version"> = m.action === "pause"
+      ? { group: m.group.trim().normalize("NFC"), pausedAt: paused?.pausedAt ?? at, ...(until ? { pausedUntil: until } : {}), ...(reason ? { reason } : {}) }
+      : { group: cur!.group, resumedAt: at };
+    const { lastInsertRowid } = db.prepare(
+      "INSERT OR REPLACE INTO group_holds (group_name, group_key, paused_at, paused_until, resumed_at, paused_by, reason) VALUES (?, ?, ?, ?, ?, 'owner', ?)",
+    ).run(next.group, key, next.pausedAt ?? null, next.pausedUntil ?? null, next.resumedAt ?? null, next.reason ?? null);
+    return { ok: true, hold: { ...next, version: Number(lastInsertRowid) } };
+  });
+}
+
 interface HandoffDbRow {
-  id: string; source: string; run_id: string; edge_id: string; target: string; action: "start" | "queue"; task: string | null;
+  id: string; source: string; run_id: string; edge_id: string; target: string; action: "start" | "queue"; task: string | null; dedupe_key: string | null; created_by: string | null;
   correlation_id: string; hop_count: number; definition_hash: string; status: HandoffEvent["status"]; reason: string | null;
   hold_expires_at: string | null; created_at: string; settled_at: string | null;
 }
 const fromHandoffRow = (r: HandoffDbRow): HandoffRow => ({
   id: r.id, source: r.source, runId: r.run_id, edgeId: r.edge_id, target: r.target, action: r.action, correlationId: r.correlation_id,
   hopCount: r.hop_count, definitionHash: r.definition_hash, status: r.status, createdAt: r.created_at,
-  ...(r.task !== null ? { task: r.task } : {}), ...(r.reason !== null ? { reason: r.reason } : {}),
+  ...(r.task !== null ? { task: r.task } : {}), ...(r.dedupe_key !== null ? { dedupeKey: r.dedupe_key } : {}), ...(r.created_by !== null ? { createdBy: r.created_by } : {}),
+  ...(r.reason !== null ? { reason: r.reason } : {}),
   ...(r.settled_at !== null ? { settledAt: r.settled_at } : {}), ...(r.hold_expires_at !== null ? { holdExpiresAt: r.hold_expires_at } : {}),
 });
 
-/** Every handoff of the last 30 days, newest first. */
-export function listHandoffs(file: string): HandoffRow[] {
-  return (openDb(file).prepare("SELECT * FROM handoff_events ORDER BY created_at DESC, rowid DESC").all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
+/** The handoffs of the last 30 days, newest first; `after` = only those behind the row with that id. */
+export function listHandoffs(file: string, page: { after?: string; limit?: number } = {}): HandoffRow[] {
+  return (openDb(file).prepare(
+    `SELECT * FROM handoff_events WHERE ?1 IS NULL OR (created_at, rowid) < (SELECT created_at, rowid FROM handoff_events WHERE id = ?1)
+     ORDER BY created_at DESC, rowid DESC LIMIT ?2`,
+  ).all(page.after ?? null, page.limit ?? -1) as unknown as HandoffDbRow[]).map(fromHandoffRow);
 }
 
-/** The starts still to deliver, oldest first. */
+/** The handoffs still to deliver, oldest first. */
 export function dueHandoffs(file: string): HandoffRow[] {
-  return (openDb(file).prepare("SELECT * FROM handoff_events WHERE status IN ('pending', 'held') AND action = 'start' ORDER BY created_at, rowid")
+  return (openDb(file).prepare("SELECT * FROM handoff_events WHERE status IN ('pending', 'held') ORDER BY created_at, rowid")
     .all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
 }
 
@@ -323,15 +381,49 @@ export function claimHandoff(file: string, leaseHolder: string, id: string, now:
     if (!holdsLease(db, leaseHolder, now)) return "gone";
     const e = db.prepare("SELECT source, edge_id FROM handoff_events WHERE id = ? AND status IN ('pending', 'held')").get(id) as { source: string; edge_id: string } | undefined;
     if (!e) return "gone";
-    const at = now.toISOString();
-    const { n } = db.prepare("SELECT COUNT(*) AS n FROM handoff_events WHERE source = ? AND edge_id = ? AND claimed_at > ? AND status IN ('starting', 'delivered', 'failed')")
-      .get(e.source, e.edge_id, new Date(now.getTime() - 60 * 60_000).toISOString()) as { n: number };
-    if (n >= HANDOFF_MAX_PER_HOUR) {
-      db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?, settled_at = ? WHERE id = ?").run(RATE_CAP_REASON, at, id);
-      return "capped";
-    }
-    db.prepare("UPDATE handoff_events SET status = 'starting', reason = NULL, claimed_at = ? WHERE id = ?").run(at, id);
+    if (overHourlyCap(db, id, e.source, e.edge_id, now)) return "capped";
+    db.prepare("UPDATE handoff_events SET status = 'starting', reason = NULL, claimed_at = ? WHERE id = ?").run(now.toISOString(), id);
     return "claimed";
+  });
+}
+
+/** Refuses handoff `id` when its edge has used up the hour. */
+function overHourlyCap(db: DatabaseSync, id: string, source: string, edgeId: string, now: Date): boolean {
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM handoff_events WHERE source = ? AND edge_id = ? AND claimed_at > ? AND status IN ('starting', 'delivered', 'failed')")
+    .get(source, edgeId, new Date(now.getTime() - 60 * 60_000).toISOString()) as { n: number };
+  if (n < HANDOFF_MAX_PER_HOUR) return false;
+  db.prepare("UPDATE handoff_events SET status = 'refused', reason = ?, settled_at = ? WHERE id = ?").run(RATE_CAP_REASON, now.toISOString(), id);
+  return true;
+}
+
+/** Queues a `then: queue` handoff's task on its target and settles the handoff, in one transaction.
+ * "deduped" = the same author's todo with that key is still pending; it stands for both, on the longer
+ * chain. "capped" and "gone" as in `claimHandoff`. */
+export function enqueueHandoffTodo(file: string, leaseHolder: string, e: HandoffRow, now: Date): "queued" | "deduped" | "capped" | "gone" {
+  return transact(file, (db) => {
+    if (!holdsLease(db, leaseHolder, now) || e.task === undefined) return "gone";
+    if (!db.prepare("SELECT 1 FROM handoff_events WHERE id = ? AND status IN ('pending', 'held')").get(e.id)) return "gone";
+    const at = now.toISOString();
+    const key = e.dedupeKey ?? null;
+    const by = e.createdBy ?? null;
+    const settle = (status: "delivered" | "deduped", reason: string | null, todoId: string): void => {
+      db.prepare("UPDATE handoff_events SET status = ?, reason = ?, target_todo_id = ?, claimed_at = ?, settled_at = ? WHERE id = ?").run(status, reason, todoId, at, at, e.id);
+    };
+    const twin = db.prepare("SELECT id FROM todos WHERE routine = ? AND dedupe_key = ? AND COALESCE(created_by, '') = COALESCE(?, '') AND status = 'pending'")
+      .get(e.target, key, by) as { id: string } | undefined;
+    if (twin) {
+      db.prepare("UPDATE todos SET correlation_id = ?1, hops = ?2 WHERE id = ?3 AND hops < ?2").run(e.correlationId, e.hopCount, twin.id);
+      settle("deduped", "the same task was already waiting", twin.id);
+      return "deduped";
+    }
+    if (overHourlyCap(db, e.id, e.source, e.edgeId, now)) return "capped";
+    const todoId = randomUUID();
+    db.prepare(
+      `INSERT INTO todos (id, routine, text, status, created_at, ord, created_by, dedupe_key, source, correlation_id, hops)
+       SELECT ?1, ?2, ?3, 'pending', ?4, COALESCE(MAX(ord), 0) + 1, ?5, ?6, ?7, ?8, ?9 FROM todos WHERE routine = ?2`,
+    ).run(todoId, e.target, e.task, at, by, key, e.source, e.correlationId, e.hopCount);
+    settle("delivered", null, todoId);
+    return "queued";
   });
 }
 

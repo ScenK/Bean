@@ -11,6 +11,7 @@ import { extractMemories, memoryCategories } from "../memory/extract.js";
 import { makeReminderTools, reminderInConversation, reminderSetLine } from "./reminder-tools.js";
 import { makeTodoTools } from "./todo-tools.js";
 import { makeBackgroundWorkTool } from "../background-work.js";
+import { awarenessView } from "../sprout-awareness.js";
 import { makeSproutReadTools } from "../sprout-read-tools.js";
 import { searchChatsTool } from "../chat-search.js";
 import { searchMemoriesTool } from "../memory/search.js";
@@ -26,9 +27,10 @@ import { muteEventTool, mutedLine, type ScheduleEvent } from "../pulse-schedule.
 import { findLiveSprout, setSproutEnabled, setSproutEnabledTool, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult } from "../sprout-switch.js";
 import type { TodoItem } from "../todo-store.js";
 import { answerCard, answerTodoText } from "../sprout-answers.js";
-import type { SproutExtendClient, SproutPauseClient, SproutReplaceClient, SproutTriggerClient } from "./sprout-bridge.js";
+import type { CoordinationAnswer, CoordinationCard, CoordinationCards } from "../coordination-cards.js";
+import type { SproutRunFacts, SproutExtendClient, SproutPauseClient, SproutReplaceClient, SproutTriggerClient } from "./sprout-bridge.js";
 import { homeDestination, planSproutRun, sproutCheckText, type HomeDms, type SproutRunBlock } from "../sprout-trigger.js";
-import { CARD_LEAD, cardRecord, type CardRecordKind, type CardRecordState } from "../card-record.js";
+import { CARD_LEAD, cardRecord, COORDINATION_CHANGED, COORDINATION_WORDS, type CardRecordKind, type CardRecordState } from "../card-record.js";
 import type { SproutRunProposalStore } from "./sprout-run-proposals.js";
 import type { SendProposalStore } from "./send-proposals.js";
 import { cancelReminder, describeRepeat } from "../reminders.js";
@@ -50,7 +52,7 @@ import { LIVE_CLIS, isLiveCli, type LiveCli } from "../live-session.js";
 import { TURN_QUEUE_FULL } from "../turn-live-session.js";
 import { LIVE_AGENT_NAMES } from "../handoff.js";
 import { CHATOPS_COMMANDS } from "./commands.js";
-import { lastSaidLine, skillBrowserChange, type CardBuilders, type NoContinueReason, type NoteResultCardInput } from "./cards-api.js";
+import { BLOCKED_IN_DM, lastSaidLine, skillBrowserChange, TODO_HELD_MEMBER, todoHeldOwner, type CardBuilders, type NoContinueReason, type NoteResultCardInput } from "./cards-api.js";
 import { formatAmbientBlock, formatCarriedBlock, formatRepliedBlock, REPLIED_UNAVAILABLE, type AmbientMessage, type RepliedMessage } from "./ambient.js";
 import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
 import { insertTurn, type ConversationStore } from "./conversation.js";
@@ -350,6 +352,8 @@ export interface TeamsBotDeps {
   dbFile?: string;
   /** A `/new` ended this thread's desktop binding (#1580): ids only, to the host. */
   onBindingEnded?: (e: { conversationId: string; desktopId: string; generation: string }) => void;
+  /** The owner's signal and group-pause cards (#1673), offered in their DM only. Absent = never offered. */
+  coordination?: CoordinationCards;
   /** Owner-DM sends (#689): propose_send is offered only in the owner's real DM with the bot,
    * resolving names among this surface's destinations. Absent = never offered. */
   send?: {
@@ -415,8 +419,8 @@ export interface TeamsBotDeps {
     sprouts?: {
       /** `todo` = Run now for the todo queued as `job` (#923). */
       trigger: SproutTriggerClient;
-      /** A sprout's pending todos and whether its watch is seeded, for planSproutRun. */
-      facts: (routine: Routine) => Promise<{ pending: number; seeded: boolean }>;
+      /** A sprout's pending todos, whether its watch is seeded and what holds it, for planSproutRun. */
+      facts: (routine: Routine) => Promise<SproutRunFacts>;
       proposals: SproutRunProposalStore;
       /** Live run slots per sprout, from the scheduler host (`parentSproutRunning`); undefined = unknown. */
       running?: () => Promise<{ name: string; runs: number }[] | undefined>;
@@ -1245,7 +1249,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const result = await converse({
         skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
-        actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file }),
+        actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, view: awarenessView(role, n.direct === true) }),
         history: await modelHistory(hid),
         latestUserText: sproutFailureAsk(n.sprout),
         delegateAvailable: false, noteAvailable: false, liveSessionAvailable: false,
@@ -1322,14 +1326,22 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const name = result.proposedSproutRun.routine;
       const routine = at.sproutRoutines.find((r) => r.name === name);
       if (!routine) return true; // converse already refused names outside the catalog
-      const { pending, seeded } = await sprouts.facts(routine);
-      const out = planSproutRun(routine, pending, seeded, homeDestination(at.persona.name, await deps.routines?.homeDms?.()));
+      const { pending, seeded, held } = await sprouts.facts(routine);
+      const out = planSproutRun(routine, pending, seeded, homeDestination(at.persona.name, await deps.routines?.homeDms?.()), held);
       if ("blocked" in out) {
         await fx.post(SPROUT_BLOCKED[out.blocked](name));
         return true;
       }
+      if (at.direct !== true) {
+        // Others read this chat: what holds it and what it's wired to go to the owner's DM.
+        delete out.plan.thenTargets;
+        if (out.plan.held) {
+          out.plan.held.text = BLOCKED_IN_DM;
+          void sendHeldDetails([routine]);
+        }
+      }
       const p = sprouts.proposals.add({
-        plan: out.plan, conversationId: at.conversationId, proposedById: at.fromId,
+        plan: out.plan, ...(out.plan.held?.canForce ? { force: true as const } : {}), conversationId: at.conversationId, proposedById: at.fromId,
         ...(at.direct ? {} : { channel: at.conversationId }),
       });
       const activityId = await fx.postCard(deps.cards.sproutRunCard({ proposalId: p.id, plan: out.plan }));
@@ -1843,6 +1855,83 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     return true;
   }
 
+  /** What a todo card may say about what holds its sprout; undefined = nothing does. */
+  async function todoHeld(name: string, isOwner: boolean, direct: boolean): Promise<{ line: string; force?: true } | undefined> {
+    const facts = deps.routines?.sprouts?.facts;
+    const routine = facts && (await deps.routines!.load()).find((r) => r.name === name);
+    const hold = routine && (await facts(routine)).held;
+    if (!hold) return undefined;
+    return {
+      line: !isOwner ? TODO_HELD_MEMBER : direct ? todoHeldOwner(hold.on) : BLOCKED_IN_DM,
+      ...(isOwner && hold.canForce ? { force: true as const } : {}),
+    };
+  }
+
+  /** The details a shared chat was only promised, to the owner's DM. */
+  async function sendHeldDetails(routines: Routine[]): Promise<void> {
+    try {
+      const facts = deps.routines?.sprouts?.facts;
+      if (!facts) return;
+      const held = (await Promise.all(routines.map(async (r) => ({ name: r.name, hold: (await facts(r)).held })))).filter((h) => h.hold);
+      const shown = held.slice(0, 20).map((h) => `${h.name} is held: ${h.hold!.text}`);
+      if (held.length > shown.length) shown.push(`…and ${held.length - shown.length} more — see Dashboard`);
+      await deps.routines!.notifyOwner(shown.length > 0 ? shown.join("\n") : "Nothing holds your sprouts right now.");
+    } catch (err) {
+      console.error("bean: sending hold details failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // Signal and group-pause cards (#1673): the owner's DM only. The store keeps what was confirmed; this
+  // keeps the posted card, to settle it in place.
+  const boardCards = new Map<string, { card: CoordinationCard; conversationId: string; fromId: string; activityId: string }>();
+  const boardOwner = (conversationId: string, fromId: string): string => `${conversationId}|${fromId}`;
+  const boardKind = (c: CoordinationCard): CardRecordKind => (c.kind === "signal" ? "signal" : "group pause");
+  async function postBoardCard(card: CoordinationCard, at: { conversationId: string; fromId: string }, fx: BotEffects): Promise<void> {
+    const activityId = await fx.postCard(deps.cards.coordinationCard!({ card }));
+    boardCards.set(card.id, { card, conversationId: at.conversationId, fromId: at.fromId, activityId });
+    if (boardCards.size > 200) boardCards.delete(boardCards.keys().next().value!);
+    recordCard(at.conversationId, boardKind(card), "pending");
+  }
+
+  async function handleBoardAction(proposalId: string | undefined, confirm: boolean, action: CardAction, fx: BotEffects): Promise<void> {
+    const store = deps.coordination;
+    if (!proposalId || !store) return;
+    const c = boardCards.get(proposalId);
+    if (c && (c.conversationId !== action.conversationId || ![action.fromId, action.fromAltId].includes(c.fromId))) {
+      await fx.post("Only whoever asked for that change can confirm it, in the chat they asked in.");
+      return;
+    }
+    if (!c) {
+      await fx.post("That card expired — ask me again.");
+      return;
+    }
+    boardCards.delete(proposalId);
+    const { card } = c;
+    const owner = boardOwner(c.conversationId, c.fromId);
+    const settle = async (state: CardRecordState, result: string): Promise<void> => {
+      recordCard(c.conversationId, boardKind(card), state);
+      await fx.updateCard(c.activityId, deps.cards.coordinationCard!({ card, result }));
+    };
+    if (!confirm) {
+      store.cancel(card.id, card.kind, owner);
+      await settle("cancelled", "Cancelled");
+      return;
+    }
+    let a: CoordinationAnswer;
+    try {
+      a = await store.confirm(card.id, card.kind, owner);
+    } catch (err) {
+      a = { problem: `Couldn't change it: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if ("done" in a) {
+      const word = COORDINATION_WORDS[card.action].done;
+      await settle(word.toLowerCase() as CardRecordState, word);
+    } else if ("changed" in a) {
+      await settle("expired", COORDINATION_CHANGED);
+      await postBoardCard(a.changed, c, fx);
+    } else await settle("failed", a.problem);
+  }
+
   async function handleTodoAction(
     kind: "run-todo" | "queue-todo" | "cancel-todo",
     proposalId: string | undefined,
@@ -1905,7 +1994,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           let note: string;
           let state: CardRecordState = "queued"; // a start that didn't happen leaves it first in the queue
           try {
-            const t = await sprouts.trigger(name, "todo", {}, q.jobId);
+            const t = await sprouts.trigger(name, "todo", {}, q.jobId, ...(pending.force ? [true] : []));
             if (t.status === "started") state = "running";
             note = t.status === "started" ? (pending.answer ? `Running ${name} now with your answer — I'll post here when it's done.` : "Running only this task — I'll post the result here.")
               : t.status === "next" ? (pending.answer ? `${name} is busy right now — your answer is next in line.` : `${name} is working on another task. Yours runs next, right after it.`)
@@ -1922,6 +2011,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         recordCard(pending.conversationId, "todo", "queued", name);
         await updateTo(resultCard("queued", note));
         const when = q.routine ? todoRunHint(q.routine, new Date()) : "";
+        const held = pending.answer ? undefined : await todoHeld(name, isOwner, action.direct === true);
+        if (held) {
+          await fx.post(`Queued on "${name}". ${held.line === BLOCKED_IN_DM ? "It's on hold for now." : held.line}`);
+          return;
+        }
         await fx.post(pending.answer ? `${name} gets your answer on its next run.${when ? ` ${when}` : ""}`
           : `Queued on "${name}"${q.ahead ? ` (${q.ahead} ahead)` : ""}.${when ? ` ${when}` : ""} I'll report here when it runs.`);
         return;
@@ -2123,8 +2217,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     }
     let result: string;
     let state: CardRecordState = "didn't start";
+    const forced: [jobId?: undefined, force?: true] = pending.force ? [undefined, true] : [];
     try {
-      const t = await sprouts.trigger(plan.routine, plan.action, { ...(pending.channel ? { channel: pending.channel } : {}), ...(action.fromId ? { actor: action.fromId } : {}) });
+      const t = await sprouts.trigger(plan.routine, plan.action, { ...(pending.channel ? { channel: pending.channel } : {}), ...(action.fromId ? { actor: action.fromId } : {}) }, ...forced);
       if (t.status === "started") state = "running";
       else if (t.status === "checked") state = "checked";
       result = t.status === "started" ? "Started — I'll post the result here."
@@ -3395,6 +3490,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           todoTools.push(makeBackgroundWorkTool({
             file: work.file, stateFile: work.stateFile,
             dispatches: () => (msg.direct && !isOwner ? [] : work.dispatches(conversation)),
+            ...(deps.routines ? { routines: deps.routines.load } : {}), view: awarenessView(role, msg.direct),
             ...(isOwner ? (running ? { running } : {}) : { viewer: msg.fromId }),
           }));
         }
@@ -3404,7 +3500,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // them out is their gate); proposals are re-checked against the role below.
         // read_sprout / read_skill / run_history: owner only — step instructions and skill bodies are theirs.
         const readTools = isOwner && work && deps.routines
-          ? makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file })
+          ? makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, view: awarenessView(role, msg.direct) })
           : [];
         const actions = [
           ...(can(role, "notes") ? [noteTool] : []), ...(can(role, "systemControl") ? [systemTool] : []),
@@ -3486,6 +3582,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         const notesTool = ownerDm ? listNotesTool(deps.loadNotes, projects) : undefined;
         const result = await converse({
           ...converseBase,
+          coordinationAvailable: ownerDm && deps.coordination !== undefined && deps.cards.coordinationCard !== undefined,
           seeds,
           ...(schedule ? { schedule } : {}),
           actions: [...converseBase.actions, ...(canMemory ? memoryTools.tools : []), ...(reminderTools?.tools ?? []), ...todoTools, ...(ownerDm && plantSeed ? [plantSeedTool(plantSeed)] : []),
@@ -3517,6 +3614,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           // cardless continuation, whose pickup stays quiet (its end notifies).
           const lead = result.proposedDelegate && !result.proposedDelegate.continue ? notifyOf(msg.direct, msg.fromId, msg.fromName) : undefined;
           await (lead ? fx.reply(text, lead) : fx.reply(text));
+          // The line the owner's role note asks for in a shared chat promises these.
+          if (isOwner && !msg.direct && !result.proposedSproutRun && !result.proposedTodo && reply.includes(BLOCKED_IN_DM)) {
+            void deps.routines?.load().then(sendHeldDetails, () => {});
+          }
         }
         // The owner's main-log exchange shows in the other owner DM too (#1188). Ambient / replied-to
         // blocks, the away reminder and a card's lead-in (v1: its card isn't mirrored) stay here.
@@ -3658,6 +3759,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           recordCard(msg.conversationId, "note archive", "pending");
           return;
         }
+        if (result.proposedCoordination) {
+          if (!ownerDm || !deps.coordination || !deps.cards.coordinationCard) return;
+          const out = await deps.coordination.propose(result.proposedCoordination, boardOwner(msg.conversationId, msg.fromId));
+          if ("problem" in out) await fx.post(out.problem);
+          else await postBoardCard(out.card, msg, fx);
+          return;
+        }
         if (await postSproutFixCard(result, {
           conversationId: msg.conversationId, fromId: msg.fromId, fromName: msg.fromName, direct: msg.direct,
           ...(msg.channelName ? { channelName: msg.channelName } : {}), isOwner, permitted, persona, sprouts, sproutRoutines, routineAuthoring,
@@ -3673,10 +3781,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             ...(report && deps.queueTodoDispatch ? { report } : {}),
           });
           const ahead = await deps.pendingTodos?.(todo.routine).catch(() => undefined);
+          const held = await todoHeld(todo.routine, isOwner, msg.direct === true);
+          if (held?.line === BLOCKED_IN_DM) void sendHeldDetails((await deps.routines?.load())?.filter((r) => r.name === todo.routine) ?? []);
           const runNow = isOwner && deps.queueTodoDispatch !== undefined && can(role, "runRoutines") && deps.routines?.sprouts !== undefined;
+          if (held?.force) pending.force = true;
           const activityId = await fx.postCard(deps.cards.todoProposalCard({
-            proposalId: pending.id, routine: todo.routine, text: todo.text,
-            ...(ahead !== undefined ? { ahead } : {}), ...(runNow ? { runNow: true } : {}),
+            proposalId: pending.id, routine: todo.routine, text: todo.text, ...(held ? { held } : {}),
+            ...(ahead !== undefined ? { ahead } : {}), ...(runNow && (!held || held.force) ? { runNow: true } : {}),
           }));
           deps.todoProposals.setCardActivityId(pending.id, activityId);
           recordCard(msg.conversationId, "todo", "pending", todo.routine);
@@ -3790,6 +3901,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "run-sprout" || beanAction === "cancel-sprout") {
         await handleSproutAction(beanAction, proposalId, action, fx);
+        return;
+      }
+      if (beanAction === "confirm-signal" || beanAction === "cancel-signal" || beanAction === "confirm-group-pause" || beanAction === "cancel-group-pause") {
+        await handleBoardAction(proposalId, beanAction.startsWith("confirm-"), action, fx);
         return;
       }
       if (beanAction === "send-confirm" || beanAction === "send-cancel" || beanAction === "send-pick") {

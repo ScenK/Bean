@@ -12,7 +12,9 @@ export type SignalWriteDecl =
  * is (missing or expired blocks). All of a sprout's guards must pass. */
 export interface SignalGuard { mode: "blockIf" | "needs"; key: string; is: string }
 
-/** What to start (or queue on) when a run ends. `on` absent = "ok"; `includeQuiet` = quiet runs too. */
+/** What to start (or queue on) when a run ends. `on` absent = "ok"; `includeQuiet` = quiet runs too.
+ * `task` is the owner's literal text: never filled in from a run's output. `dedupeKey` = what a repeat
+ * merges on while the first is pending; absent = this edge. */
 export type HandoffEdge = { id: string; target: string; includeQuiet?: boolean; on?: "ok" | { route: string; stepId: string } }
   & ({ action: "start" } | { action: "queue"; task: string; dedupeKey?: string });
 
@@ -70,9 +72,17 @@ export interface CoordinationProblem { routine: string; severity: "error" | "war
 export const SIGNAL_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const SIGNAL_TOKEN_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const MAX_VALUES = 20;
-const MAX_TTL_MINUTES = 525_600;
+export const MAX_TTL_MINUTES = 525_600;
 const MAX_ENTRIES = 32;
-const MAX_GROUP = 60;
+export const HANDOFF_TASK_MAX = 512;
+const DEDUPE_KEY_MAX = 128;
+const isLine = (v: unknown, max: number): boolean => typeof v === "string" && v.trim() !== "" && [...v.trim()].length <= max && !/\p{Cc}/u.test(v);
+export const GROUP_NAME_MAX = 60;
+/** What's wrong with a group's name, or undefined. */
+export function groupProblem(v: unknown): string | undefined {
+  const g = typeof v === "string" ? v.trim().normalize("NFC") : "";
+  return !g || [...g].length > GROUP_NAME_MAX || /\p{Cc}/u.test(g) ? `group must be 1 to ${GROUP_NAME_MAX} characters on one line` : undefined;
+}
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -101,10 +111,8 @@ export function coordinationOf(r: Routine): { writes: SignalWriteDecl[]; require
       if (o.schedulePending !== undefined) errors.push("a sprout that starts after another one has no schedule to pick");
     }
   }
-  if (o.group !== undefined) {
-    const g = typeof o.group === "string" ? o.group.trim().normalize("NFC") : "";
-    if (!g || [...g].length > MAX_GROUP || /\p{Cc}/u.test(g)) errors.push(`group must be 1 to ${MAX_GROUP} characters on one line`);
-  }
+  const badGroup = o.group === undefined ? undefined : groupProblem(o.group);
+  if (badGroup) errors.push(badGroup);
 
   /** The entries of `field` that `check` finds nothing wrong with. */
   const list = <T>(field: string, check: (e: Obj) => string | undefined): T[] => {
@@ -159,9 +167,12 @@ export function coordinationOf(r: Routine): { writes: SignalWriteDecl[]; require
       const paths = isObj(route) && Array.isArray(route.paths) ? (route.paths as unknown[]) : [];
       if (typeof on.route !== "string" || !paths.some((p) => isObj(p) && p.when === on.route)) return `needs a route label that step "${String(on.stepId)}" declares`;
     }
-    // #1672 lifts this, with the task's own checks.
-    if (e.action === "queue") return "queues a task on another sprout, which isn't available yet";
-    if (e.action !== "start") return 'needs action: "start"';
+    if (e.action === "queue") {
+      if (!isLine(e.task, HANDOFF_TASK_MAX)) return `needs a task: 1 to ${HANDOFF_TASK_MAX} characters on one line`;
+      if (e.dedupeKey !== undefined && !isLine(e.dedupeKey, DEDUPE_KEY_MAX)) return `needs its dedupe key to be 1 to ${DEDUPE_KEY_MAX} characters on one line`;
+      return extra(e, ["id", "target", "includeQuiet", "on", "action", "task", "dedupeKey"]);
+    }
+    if (e.action !== "start") return 'needs action: "start" or "queue"';
     return extra(e, ["id", "target", "includeQuiet", "on", "action"]);
   });
   return { writes, requires, then, errors };
@@ -177,7 +188,7 @@ export const describeCoordinationErrors = (r: Routine): string[] => coordination
 
 /** Every sprout's own errors, plus what only shows across sprouts, as warnings: several writers of
  * one signal, a guard on a signal nobody sets, a handoff loop or one to a missing sprout, and a sprout
- * nothing starts. */
+ * nothing starts. A task queued on a sprout that takes none is an error, though it stops no run. */
 export function coordinationCatalogProblems(routines: readonly Routine[]): CoordinationProblem[] {
   const all = routines.map((r) => ({ r, c: coordinationOf(r) }));
   const targets = new Map(all.map(({ r, c }) => [r.name, [...new Set(c.then.map((e) => e.target))]]));
@@ -195,8 +206,10 @@ export function coordinationCatalogProblems(routines: readonly Routine[]): Coord
     const loop = loopFrom(r.name, targets);
     if (loop) warnings.push(`hands off in a loop: ${loop.join(" → ")}`);
     if (r.triggered === true && !started.has(r.name)) warnings.push("nothing starts this yet");
+    const errors = [...new Set(c.then.filter((e) => e.action === "queue").map((e) => e.target))]
+      .filter((t) => all.some((x) => x.r.name === t && x.r.todoDriven !== true)).map((t) => `queues tasks on ${t}, which doesn't take tasks`);
     return [
-      ...c.errors.map((text) => ({ routine: r.name, severity: "error" as const, text })),
+      ...[...c.errors, ...errors].map((text) => ({ routine: r.name, severity: "error" as const, text })),
       ...warnings.map((text) => ({ routine: r.name, severity: "warning" as const, text })),
     ];
   });

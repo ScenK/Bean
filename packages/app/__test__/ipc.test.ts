@@ -1,8 +1,9 @@
 import { describe, expect, it, test, vi } from "vitest";
 import {
   buildThemeHandlers, buildChatopsHandlers, buildLaunchHandler, buildDroppedUrlStore, buildChatPromptStore,
-  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, openComponentPayload, notificationOpens,
+  buildPendingUpdateStore, buildUpdateHandlers, parseDashboardTarget, buildTargetDelivery, openComponentPayload, notificationOpens,
 } from "../src/ipc.js";
+import { IPC } from "../src/channels.js";
 import type { LaunchSpawnFn } from "@bean/core";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -376,7 +377,44 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("chat", { routine: "r" })).toBeUndefined();
     expect(openComponentPayload("dashboard", { routine: "r", startedAt: at })).toEqual({ routine: "r", startedAt: at });
     expect(openComponentPayload("dashboard", "https://x.test")).toBeUndefined();
-    expect(openComponentPayload("routines", { routine: "r" })).toBeUndefined();
+    expect(openComponentPayload("routines", "https://x.test")).toBeUndefined();
+    expect(openComponentPayload("notes", { routine: "r" })).toBeUndefined();
+  });
+
+  test("the Dashboard's Signals view and a sprout's prefilled write (#1668); one bad part rejects the target", () => {
+    expect(openComponentPayload("dashboard", { view: "signals", extra: 1 })).toEqual({ view: "signals" });
+    expect(openComponentPayload("dashboard", { view: "signals", signal: "ci.main" })).toEqual({ view: "signals", signal: "ci.main" });
+    expect(openComponentPayload("dashboard", { view: "signals", signal: "Not a key" })).toBeUndefined();
+    const prefillWrite = { key: "ci.main", value: "red", sourceKind: "step", stepId: "s1" };
+    const open = (v: unknown) => openComponentPayload("routines", v);
+    expect(open({ routine: "r", extra: 1 })).toEqual({ routine: "r" });
+    expect(open({ routine: "r", tab: "settings", prefillWrite: { ...prefillWrite, extra: 1 } })).toEqual({ routine: "r", tab: "settings", prefillWrite });
+    for (const bad of [
+      { tab: "settings" }, { routine: "" }, { routine: "r", tab: "steps" }, { routine: "r", prefillWrite: "x" },
+      { routine: "r", prefillWrite: { ...prefillWrite, key: "NO" } }, { routine: "r", prefillWrite: { ...prefillWrite, value: "a b" } },
+      { routine: "r", prefillWrite: { ...prefillWrite, sourceKind: "chat" } }, { routine: "r", prefillWrite: { ...prefillWrite, stepId: 1 } },
+    ]) expect(open(bad), JSON.stringify(bad)).toBeUndefined();
+  });
+
+  test("a target waits for a fresh or loading window, once; a mounted one only gets the push", () => {
+    const t = buildTargetDelivery();
+    const signals = { view: "signals" as const, signal: "ci" };
+    const sprout = { routine: "r", tab: "settings" as const };
+    t.deliver("dashboard", signals);
+    t.deliver("routines", sprout);
+    expect([t.takeDashboard(), t.takeDashboard()]).toEqual([signals, undefined]);
+    expect([t.takeSprouts(), t.takeSprouts()]).toEqual([sprout, undefined]);
+    const push = vi.fn();
+    t.deliver("routines", sprout, { loading: false, push });
+    expect(push).toHaveBeenCalledExactlyOnceWith(IPC.sproutsTarget, sprout);
+    expect(t.takeSprouts()).toBeUndefined();
+    t.deliver("dashboard", signals, { loading: true, push });
+    expect(push).toHaveBeenLastCalledWith(IPC.dashboardTarget, signals);
+    expect(t.takeDashboard()).toEqual(signals);
+    push.mockClear();
+    t.deliver("chat", "https://x.test", { loading: true, push });
+    t.deliver("routines", undefined, { loading: true, push });
+    expect(push).not.toHaveBeenCalled();
   });
 
   test("openComponent chat payload accepts avatar-dropped images, rejects malformed ones", () => {

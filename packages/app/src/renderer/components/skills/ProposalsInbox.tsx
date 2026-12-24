@@ -26,7 +26,7 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
   const caps = useCapabilities();
-  // Regenerate rejects, then re-runs the retro sprout: both ops or no button (#1532).
+  // Regenerate re-runs the retro sprout, then rejects: both ops or no button (#1532).
   const canRegenerate = caps.support("skillProposalsReject") === "yes" && caps.support("routinesRunNow") === "yes";
   // The evidence run opened inline (proposal id + run id) and its recorded step attempts, or why not.
   const [evidence, setEvidence] = useState<{ key: string; runId: string; attempts?: StepAttemptView[]; error?: string; retryable?: boolean } | undefined>(undefined);
@@ -60,21 +60,22 @@ export function ProposalsInbox({ proposals, onChanged }: { proposals: ProposalLi
     }
   };
 
-  // Regenerate = archive this draft and re-run the retro routine against the current skill. Run now
+  // Regenerate = re-run the retro routine against the current skill and archive this draft. The run is
+  // admitted first (#1669): a sprout that can't start now (on hold, busy) must not cost the draft. Run now
   // answers on admission (#1534), so the run's end is polled, then the lists reload with the new draft.
   const regenerate = async (p: SkillProposalView): Promise<void> => {
     let started = false;
+    let rejected = false;
     await act(p.id, async () => {
+      const run = await window.bean.routinesRunNow(p.routine);
+      if (!run.started) throw new Error(`Kept — couldn't re-run "${p.routine}": ${run.blocked ? `it's on hold (${run.blocked.text})` : run.reason}`);
+      started = true;
       const outcome = await window.bean.skillProposalsReject(p.id);
-      if (outcome.ok) {
-        const run = await window.bean.routinesRunNow(p.routine);
-        if (!run.started) throw new Error(`Rejected, but couldn't re-run "${p.routine}": ${run.reason}`);
-        started = true;
-      }
+      rejected = outcome.ok;
       return outcome;
     });
     if (!started) return;
-    setRegenerating(`Rejected — regenerating ${p.skill} in background.`);
+    setRegenerating(`${rejected ? "Rejected — regenerating" : "Regenerating"} ${p.skill} in background.`);
     while (mounted.current) {
       await new Promise((r) => setTimeout(r, 5000));
       const states = await window.bean.routinesState().catch(() => undefined); // a missed poll just polls again
