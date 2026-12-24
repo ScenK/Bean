@@ -87,7 +87,7 @@ export function RoutineDraftCard({
       {open ? blockedLine(blocked) : null}
       {open ? (
         <div class="bean-card-actions">
-          <button type="button" class="bean-btn" disabled={card.problem !== undefined || blocked !== undefined} onClick={onSave}>Save</button>
+          {card.problem ? null : <button type="button" class="bean-btn" disabled={blocked !== undefined} onClick={onSave}>Save</button>}
           <button type="button" class="bean-btn bean-btn--ghost" onClick={onDismiss}>Cancel</button>
         </div>
       ) : null}

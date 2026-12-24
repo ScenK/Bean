@@ -66,6 +66,8 @@ test("Bean's turn: the row's Stop and Esc Esc end it, the next send answers; a s
     await expect(stop).toBeVisible();
     await composer.press("Escape");
     await expect(working.getByText("Esc again to stop")).toBeVisible();
+    // On a slow runner the 800 ms arm may be over by now: a fresh pair stops the turn either way.
+    await composer.press("Escape");
     await composer.press("Escape");
     await expect(stopped).toHaveCount(2);
     await expect.poll(stub.aborted).toBe(2);

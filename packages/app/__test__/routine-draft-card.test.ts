@@ -67,3 +67,12 @@ test("no difference says Nothing changes; a card without the field looks as befo
   expect(withChanges([]).lines).toContain("Nothing changes.");
   expect(withChanges().lines.join()).not.toMatch(/What changes|Nothing/);
 });
+
+test("a draft with a problem says why and offers no Save (#1702)", () => {
+  const buttons = (problem?: string): string[] => nodes(RoutineDraftCard({
+    card: { ...routineDraftCard("d1", { routine: ongoing, updating: false }, undefined), ...(problem ? { problem } : {}) },
+    state: "pending", onSave: () => {}, onDismiss: () => {},
+  })).filter((n) => n.type === "button").map((n) => text(n));
+  expect(buttons()).toEqual(["Save", "Cancel"]);
+  expect(buttons("Bean can't read it")).toEqual(["Cancel"]);
+});

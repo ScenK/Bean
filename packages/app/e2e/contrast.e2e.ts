@@ -120,6 +120,7 @@ const setTheme = (win: Page, theme: string): Promise<void> => win.evaluate(async
 const WINDOWS = ["chat", "skills", "projects", "routines", "dashboard", "settings", "persona", "about", "notes", "cores"];
 
 test("every component window clears WCAG AA text contrast in both themes", { tag: "@ci" }, async () => {
+  test.setTimeout(90_000); // ten windows: 26-28 s on arm64 CI, over the default 30 s on Intel
   const home = await makeBeanHome();
   // Two saved chats (one with an agent) so the history sidebar's rows, groups and mini-avatars are measured.
   const db = dbFile(join(home.homeDir, ".bean"));
