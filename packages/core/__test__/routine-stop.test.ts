@@ -213,7 +213,7 @@ describe("scheduler stopRuns", () => {
         finishers.push(() => resolve(result(false)));
       });
     });
-    return { runRoutine, signals, finishAll: () => { for (const f of finishers.splice(0)) f(); } };
+    return { runRoutine, signals, finishFirst: () => finishers.shift()?.(), finishAll: () => { for (const f of finishers.splice(0)) f(); } };
   }
 
   function setup(r: Routine, over: Partial<RoutineSchedulerDeps> = {}) {
@@ -262,6 +262,41 @@ describe("scheduler stopRuns", () => {
     expect(claimTodo).toHaveBeenCalledTimes(2);
     expect(queue.map((x) => x.id)).toEqual(["3", "4"]);
     expect(t.deps.deliverDigest).not.toHaveBeenCalled();
+  });
+
+  it("one run: only its worker stops and claims no more; a run already over or unknown stops nothing", async () => {
+    const queue = ["1", "2", "3"].map(todo);
+    const t = setup(routine([{ kind: "chat", instruction: "x" }], { todoDriven: true, maxParallel: 2 }), {
+      claimTodo: async () => queue.shift(), hasPendingTodos: async () => queue.length > 0,
+    });
+    const run = t.sched.runNow("r");
+    await vi.waitFor(() => expect(t.runs.runRoutine).toHaveBeenCalledTimes(2));
+    const aborted = (): (boolean | undefined)[] => t.runs.signals.map((s) => s?.aborted);
+    for (const none of ["routine:r", "routine:r:9", "1", ""]) t.sched.stopRuns("r", none);
+    expect(aborted()).toEqual([false, false]);
+    t.runs.finishFirst(); // todo 1 ends; its worker moves on to 3
+    await vi.waitFor(() => expect(t.runs.runRoutine).toHaveBeenCalledTimes(3));
+    t.sched.stopRuns("r", "routine:r:1");
+    expect(aborted()).toEqual([false, false, false]);
+    queue.push(todo("4"));
+    t.sched.stopRuns("r", "routine:r:2");
+    await vi.waitFor(() => expect(t.sched.runningCount("r")).toBe(1)); // the freed slot stays free
+    expect(aborted()).toEqual([false, true, false]);
+    expect(queue.map((x) => x.id)).toEqual(["4"]);
+    queue.length = 0;
+    t.runs.finishAll();
+    expect(await run).toMatchObject({ runs: expect.arrayContaining([{ status: "ok" }, { status: "ok" }, { status: "failed" }]) });
+    expect(t.deps.deliverDigest).toHaveBeenCalledTimes(2);
+  });
+
+  it("a run without a todo is stopped by its own id", async () => {
+    const t = setup(routine([{ kind: "chat", instruction: "x" }]));
+    const run = t.sched.runNow("r");
+    await vi.waitFor(() => expect(t.runs.runRoutine).toHaveBeenCalled());
+    t.sched.stopRuns("r", "routine:r:1");
+    expect(t.runs.signals[0]?.aborted).toBe(false);
+    t.sched.stopRuns("r", "routine:r");
+    expect(await run).toMatchObject({ stopped: true });
   });
 
   it("a stopped watch run triggers no post-run poll; the next tick still runs it", async () => {

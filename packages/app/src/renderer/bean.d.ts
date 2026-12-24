@@ -207,7 +207,8 @@ declare global {
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;
       routinesRetryLast(name: string, runId: string, force?: boolean): Promise<Admission>;
       routinesPause(name: string, opts: SproutPauseRequest): Promise<SproutPauseResult>;
-      routineStop(name: string): Promise<void>;
+      /** `run` = one run's bubble id (`TaskJob.id`); absent = every live run. */
+      routineStop(name: string, run?: string): Promise<void>;
       routinesCheckNow(name: string, force?: boolean): Promise<WatchCheckResult>;
       routinesPreviewWatch(watch: RoutineWatch): Promise<WatchItem[]>;
       routinesEnableWatch(name: string, queueExisting: boolean): Promise<{ count: number; alreadyEnabled?: true }>;

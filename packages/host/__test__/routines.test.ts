@@ -104,8 +104,12 @@ test("routine stop reaches stopRuns only for a running sprout's name", () => {
   });
   for (const bad of [undefined, 42, { name: "r" }, ["r"], "idle"]) h.stop(bad);
   expect(stopRuns).not.toHaveBeenCalled();
+  for (const bad of [null, 42, { id: "routine:r" }, ["routine:r"]]) h.stop("r", bad); // never "every run"
+  expect(stopRuns).not.toHaveBeenCalled();
   h.stop("r");
-  expect(stopRuns).toHaveBeenCalledExactlyOnceWith("r");
+  expect(stopRuns).toHaveBeenLastCalledWith("r", undefined);
+  h.stop("r", "routine:r:t1");
+  expect(stopRuns).toHaveBeenLastCalledWith("r", "routine:r:t1");
 });
 
 it("buildRoutineHandlers.remove cascades to onRoutineDeleted", async () => {

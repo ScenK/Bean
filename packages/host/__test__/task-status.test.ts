@@ -93,6 +93,19 @@ describe("createRoutineBubbles", () => {
     expect(s.list().map((j) => j.id)).toEqual(["routine:r:2", "routine:other"]);
   });
 
+  it("a Stop for one run marks only its bubble; an unknown run or another sprout's marks none", () => {
+    const s = createTaskStatus(() => {});
+    const b = createRoutineBubbles(s);
+    for (const id of ["routine:r:1", "routine:r:2"]) b.onStatus(start(id, id, "r"));
+    b.onStatus(start("routine:other", "other", "other"));
+    b.stopping("r", "routine:r:gone");
+    b.stopping("r", "routine:other");
+    expect(s.list().map((j) => j.line)).toEqual(["one", "one", "one"]);
+    b.stopping("r", "routine:r:2");
+    b.onStatus({ type: "step", id: "routine:r:1", step: 1, line: "two" });
+    expect(s.list().map((j) => j.line)).toEqual(["two", "Stopping…", "one"]);
+  });
+
   it("an ordinary failed finish stays sticky; a rerun of a stopped id takes step events again", () => {
     vi.useFakeTimers();
     const s = createTaskStatus(() => {});

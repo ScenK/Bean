@@ -23,7 +23,7 @@ import {
 import { loadChatopsOwners } from "./chatops/catalog.js";
 import { listDestinations } from "./destinations.js";
 import { todoDispatchOrigins } from "./dispatch-store.js";
-import type { RunOrigin } from "./routine-scheduler.js";
+import { routineRunId, type RunOrigin } from "./routine-scheduler.js";
 import { namedStepId, stepGroups } from "./routine-graph.js";
 import {
   hasSeedsSection, runRoutine, withImageLines,
@@ -132,7 +132,7 @@ export function createRoutineHost(deps: RoutineHostDeps): RoutineHost {
   };
 
   const runOneRoutine = async (routine: Routine, todo?: TodoItem, signal?: AbortSignal, claim?: (routine: string) => Promise<TodoItem | undefined>, retry?: RetrySeed): Promise<RoutineRunResult> => {
-    const id = todo ? `routine:${routine.name}:${todo.id}` : `routine:${routine.name}`;
+    const id = routineRunId(routine.name, todo?.id);
     const steps = routine.steps.map((st) => {
       const text = st.kind === "command" ? st.command : st.instruction;
       return namedStepId(st) ?? (st.skill || (text.length > 60 ? `${text.slice(0, 59)}…` : text));

@@ -110,8 +110,8 @@ export interface RoutineHandlerDeps {
   retryLast?: (name: string, runId: string, force?: boolean) => Promise<Admission>;
   /** Whether `run`'s last step can be retried now (`retryLastEligible` against its saved attempts). */
   canRetryLast?: (routine: Routine, run: RunRecord) => boolean;
-  /** Stops the sprout's live runs (the scheduler's `stopRuns`); only called for a running name. */
-  stopRuns?: (name: string) => void;
+  /** Stops the sprout's live runs (the scheduler's `stopRuns`), or only `run` (a bubble's id); only called for a running name. */
+  stopRuns?: (name: string, run?: string) => void;
   onRoutineDeleted?: (name: string) => Promise<void>;
   /** A run's step attempts (bean.db), oldest first. */
   attempts?: (runId: string) => StepAttemptView[];
@@ -314,9 +314,11 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
     },
     /** Drops the waiting cron run the owner saw. False = that slot isn't waiting any more. */
     dropHeld: async (name: string, slotAt: string): Promise<boolean> => (await deps.dropHeld?.(name, slotAt)) ?? false,
-    /** A renderer payload: anything but a running sprout's name is ignored. */
-    stop: (name: unknown): void => {
-      if (typeof name === "string" && deps.isRunning(name)) deps.stopRuns?.(name);
+    /** A renderer payload: anything but a running sprout's name is ignored, and so is a malformed
+     * `run` — it never falls back to stopping every run. */
+    stop: (name: unknown, run?: unknown): void => {
+      if (run !== undefined && typeof run !== "string") return;
+      if (typeof name === "string" && deps.isRunning(name)) deps.stopRuns?.(name, run);
     },
     attempts: (runId: string): StepAttemptView[] => (typeof runId === "string" && runId ? deps.attempts?.(runId) ?? [] : []),
     checkNow: (name: string, force?: unknown): Promise<WatchCheckResult> => (force === true ? watch().checkNow(name, true) : watch().checkNow(name)),

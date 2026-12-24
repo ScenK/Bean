@@ -156,9 +156,9 @@ test("a finished routine bubble opens its run in the Dashboard", async () => {
   } finally { await app.close(); await home.cleanup(); }
 });
 
-// #965: Stop's label follows the live run count, so its pill keeps one width — a second run under a
-// held pointer mustn't grow it leftward over the bubble.
-test("an expanded sprout's Stop keeps its width as the run count changes", async () => {
+// #965: Stop's pill keeps one width — "Stopping…" under a held pointer mustn't grow it leftward over
+// the bubble. #1681: a sibling run changes nothing about it.
+test("an expanded sprout's Stop keeps its label beside a sibling run, and its width while stopping", async () => {
   const home = await makeBeanHome({ disabledClis: ["claude", "codex", "opencode", "agy"] });
   const app = await launchBean({ HOME: home.homeDir });
   try {
@@ -187,12 +187,10 @@ test("an expanded sprout's Stop keeps its width as the run count changes", async
       expect(s.x + s.width).toBeLessThan(b.x + b.width);
     };
     await inside();
-    for (const [n, label] of [[2, "Stop all 2 runs"], [12, "Stop all 12 runs"]] as const) {
-      await push(Array.from({ length: n }, (_, i) => run(`routine:nightly:${i + 1}`)));
-      await expect(stop).toHaveText(label);
-      expect((await box(stop)).width).toBeCloseTo(width, 0);
-    }
-    await push([run("routine:nightly:1", "Stopping…")]);
+    await push([run("routine:nightly:1", "Second step"), run("routine:nightly:2")]);
+    await expect(bubble).toContainText("Second step");
+    await expect(stop).toHaveText("Stop");
+    await push([run("routine:nightly:1", "Stopping…"), run("routine:nightly:2")]);
     await expect(stop).toHaveText("Stopping…");
     expect((await box(stop)).width).toBeCloseTo(width, 0);
     await inside();

@@ -596,7 +596,7 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.boardSet, (_e, change: OwnerSignalMutation) => host.board.set(change));
   ipcMain.handle(IPC.groupHold, (_e, change: GroupHoldMutation) => host.board.hold(change));
   ipcMain.handle(IPC.routinesPause, (_e, name: unknown, opts: unknown) => routines.pause(name, opts));
-  ipcMain.handle(IPC.routineStop, (_e, name: unknown) => routines.stop(name));
+  ipcMain.handle(IPC.routineStop, (_e, name: unknown, run: unknown) => routines.stop(name, run));
   ipcMain.handle(IPC.routinesAttempts, (_e, runId: string) => routines.attempts(runId));
   ipcMain.handle(IPC.routinesCheckNow, (_e, name: string, force?: boolean) => routines.checkNow(name, force));
   ipcMain.handle(IPC.routinesPreviewWatch, (_e, w: RoutineWatch) => routines.previewWatch(w));

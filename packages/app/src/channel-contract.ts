@@ -264,7 +264,7 @@ export const CHANNEL_CONTRACT = {
   routinesRunNow: core(str, opt(bool)),
   routinesRetryLast: core(str, str, opt(bool)),
   routinesPause: core(str, pauseGuard),
-  routineStop: core(str),
+  routineStop: core(str, opt(str)),
   routinesState: core(),
   routinesAttempts: core(str),
   routinesCheckNow: core(str, opt(bool)),

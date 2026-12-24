@@ -169,6 +169,9 @@ export function withSinkProblems(result: RoutineRunResult, problems: string[]): 
   return { ...result, digest, record: { ...result.record, digest, status } };
 }
 
+/** One live run's id, also its status bubble's: the sprout, plus its todo when it runs just one. */
+export const routineRunId = (routine: string, todoId?: string): string => (todoId === undefined ? `routine:${routine}` : `routine:${routine}:${todoId}`);
+
 /** What one admission's runs ended with: one outcome per run, and whether a Stop cut one short. */
 export interface FillResult { runs: RunOutcome[]; stopped: boolean }
 
@@ -238,18 +241,29 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   const mayFire = (): boolean => deps.canSchedule?.() ?? true;
   // Per-run Stop handles, registered at admission (before stamp/claims) and dropped when that
   // run/worker settles. `stopRuns(name)` aborts them; `stop()` (shutdown) doesn't touch them.
-  const stops = new Map<string, Set<AbortController>>();
+  // Value = the run (`routineRunId`) the handle is on now; undefined between a worker's todos.
+  const stops = new Map<string, Map<AbortController, string | undefined>>();
   const admit = (name: string): AbortController => {
     const ctl = new AbortController();
-    const set = stops.get(name) ?? new Set();
-    set.add(ctl);
-    stops.set(name, set);
+    const handles = stops.get(name) ?? new Map<AbortController, string | undefined>();
+    handles.set(ctl, undefined);
+    stops.set(name, handles);
     return ctl;
   };
   const settleStop = (name: string, ctl: AbortController): void => {
-    const set = stops.get(name);
-    set?.delete(ctl);
-    if (set?.size === 0) stops.delete(name);
+    const handles = stops.get(name);
+    handles?.delete(ctl);
+    if (handles?.size === 0) stops.delete(name);
+  };
+  /** Runs `run` with `ctl` naming it, so a Stop for a run that already returned finds nothing. */
+  const named = async (name: string, ctl: AbortController, todo: TodoItem | undefined, run: () => Promise<RoutineRunResult>): Promise<RoutineRunResult> => {
+    const handles = stops.get(name);
+    handles?.set(ctl, routineRunId(name, todo?.id));
+    try {
+      return await run();
+    } finally {
+      handles?.set(ctl, undefined);
+    }
   };
   // Sprouts start() found missed, until their move to the next slot lands: nextRun(cron, a stale
   // lastRun) lands on a past due time, so without this a tick would run the missed slot. A move
@@ -471,7 +485,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     let stoppedRun = false;
     try {
       await stamp(routine.name);
-      const result = await checkSinks(routine, await deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry));
+      const result = await checkSinks(routine, await named(routine.name, ctl, undefined, () =>
+        deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry)));
       run = outcomeOf(result);
       stoppedRun = result.stopped === true;
       await commitRun(routine, result, opts.lineage);
@@ -519,7 +534,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       for (let todo = await next(); todo; todo = await next()) {
         const at = runs.push({ status: "failed" }) - 1; // replaced by the record's once the run returns
         try {
-          const result = await checkSinks(routine, await deps.runRoutine(routine, todo, ctl.signal));
+          const result = await checkSinks(routine, await named(routine.name, ctl, todo, () => deps.runRoutine(routine, todo, ctl.signal)));
           runs[at] = outcomeOf(result);
           if (result.stopped) stoppedRun = true;
           await commitRun(routine, result, opts.lineage);
@@ -1137,9 +1152,10 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       timer = setInterval(() => void tick(), TICK_MS);
     },
     /** Stops the routine's live runs (a no-op when idle): each in-flight step is cancelled, its
-     * todo failed, pending todos stay pending, and the next scheduled fire still runs. */
-    stopRuns(name: string): void {
-      for (const ctl of stops.get(name) ?? []) ctl.abort();
+     * todo failed, pending todos stay pending, and the next scheduled fire still runs. `run` (a
+     * `routineRunId`) = only that run; one that isn't live now stops nothing. */
+    stopRuns(name: string, run?: string): void {
+      for (const [ctl, id] of stops.get(name) ?? []) if (run === undefined || id === run) ctl.abort();
     },
     /** Shutdown — not a run's Stop (see stopRuns). */
     stop(): void {
