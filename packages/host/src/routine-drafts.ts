@@ -1,5 +1,5 @@
 import {
-  caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, ownerApproved, routineDraftCard, sproutChanges,
+  caseClash, chatRoutineProblem, definitionSnapshot, draftNames, draftReplaces, hasEnded, homeDestination, ownerApproved, routineDraftCard, sproutChanges, unreadableNameProblem,
   type CliModels, type HomeDms, type Proactivity, type Destination, type DraftReplaces, type ProposedRoutine, type Routine, type RoutineAuthoring, type RoutineDraftCard,
 } from "@bean/core";
 import type { ClientId } from "./shell-ops.js";
@@ -18,6 +18,8 @@ export const canSaveDrafts = (
 
 export interface RoutineDraftDeps {
   loadRoutines: () => Promise<Routine[]>;
+  /** Files `loadRoutines` skips (core's `unreadableRoutineFiles`): a draft may not take their names. */
+  unreadable: () => Promise<{ file: string; error: string }[]>;
   /** The Sprouts panel's save (`buildRoutineHandlers().save`: the lane, restore and rebase). `prior` =
    * the saved definition's JSON the card was built on: "changed", nothing saved, once it differs. */
   save: (routine: Routine, prior: string | undefined) => Promise<"saved" | "changed">;
@@ -68,7 +70,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       const name = String(proposal.routine.name);
       const other = caseClash(name, routines);
       // converse() carried the saved fields into the draft, so that definition must still be the saved one.
-      const problem = proposal.problem ?? (other ? `a sprout named "${other}" already exists — pick another name`
+      const problem = proposal.problem ?? unreadableNameProblem(name, await deps.unreadable()) ?? (other ? `a sprout named "${other}" already exists — pick another name`
         : definitionSnapshot(name, routines) !== proposal.prior ? `"${name}" changed while I was drafting — ask me again` : undefined);
       const shown = problem ? { ...proposal, problem } : proposal;
       const replaces = draftReplaces(name, routines, now());
@@ -101,7 +103,7 @@ export function buildRoutineDraftHandlers(deps: RoutineDraftDeps) {
       let routines: Routine[];
       try { routines = await deps.loadRoutines(); } catch (err) { return giveBack(err instanceof Error ? err.message : String(err)); }
       const at = now();
-      const problem = problemOf(p.routine);
+      const problem = problemOf(p.routine) ?? unreadableNameProblem(name, await deps.unreadable());
       if (problem) return giveBack(problem);
       const other = caseClash(name, routines);
       if (other) return giveBack(`a sprout named "${other}" already exists — pick another name`);

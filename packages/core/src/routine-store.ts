@@ -591,6 +591,15 @@ export function definitionSnapshot(name: string, routines: readonly Routine[]): 
 export const caseClash = (name: string, routines: readonly Routine[]): string | undefined =>
   routines.find((r) => r.name !== name && r.name.toLowerCase() === name.toLowerCase())?.name;
 
+const unreadableFile = (file: string): string =>
+  `Bean can't read "${file}", the sprout file with this name — fix or remove the file, or pick another name`;
+
+/** Why a draft may not take `name` (#1702): one of `files` (`unreadableRoutineFiles`) has it, in any case. */
+export function unreadableNameProblem(name: string, files: readonly { file: string }[]): string | undefined {
+  const hit = files.find((f) => f.file.toLowerCase() === `${name}.json`.toLowerCase());
+  return hit && unreadableFile(hit.file);
+}
+
 /** The names a propose_routine draft sees (#982): `existing` = every name (a draft reusing any
  * replaces it), `live` + the most recently `archived` = what the tool text lists. Each list is
  * sorted by code point so the tool spec stays byte-stable until the set itself changes. */
@@ -738,11 +747,20 @@ async function writeAtomic(file: string, body: string): Promise<void> {
   await rename(tmp, file);
 }
 
+/** Replaces the sprout of that name, but never a file there that doesn't load (#1702). */
 export async function saveRoutine(dir: string, routine: Routine, cliModels?: CliModels[]): Promise<void> {
   const error = describeRoutineError(routine as unknown, cliModels);
   if (error) throw new Error(error);
   await mkdir(dir, { recursive: true });
-  await writeAtomic(join(dir, `${routine.name}.json`), JSON.stringify(normalizeRoutine(routine), null, 2) + "\n");
+  const file = `${routine.name}.json`;
+  let readable: boolean;
+  try {
+    readable = describeRoutineError(JSON.parse(await readFile(join(dir, file), "utf8"))) === null;
+  } catch (err) {
+    readable = (err as NodeJS.ErrnoException).code === "ENOENT"; // nothing there to replace
+  }
+  if (!readable) throw new Error(unreadableFile(file));
+  await writeAtomic(join(dir, file), JSON.stringify(normalizeRoutine(routine), null, 2) + "\n");
 }
 
 /** Create-only save (non-owner drafts, #322): validated like saveRoutine, but `link` refuses an

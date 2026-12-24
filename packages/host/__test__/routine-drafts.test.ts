@@ -12,6 +12,7 @@ const now = new Date(2026, 10, 20, 12);
 function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: () => "off" | "medium" } = {}) {
   let n = 0;
   const store = [...saved];
+  const unreadable: { file: string; error: string }[] = [];
   const save = vi.fn(async (r: Routine, _prior: string | undefined): Promise<"saved" | "changed"> => {
     const i = store.findIndex((x) => x.name === r.name);
     if (i >= 0) store[i] = { ...r }; else store.push({ ...r });
@@ -23,7 +24,7 @@ function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: (
     Object.assign(r, { enabled: true, ...(until !== null ? { until } : {}) });
   });
   const h = buildRoutineDraftHandlers({
-    loadRoutines: async () => store.map((r) => ({ ...r })), save, enableWatch,
+    loadRoutines: async () => store.map((r) => ({ ...r })), unreadable: async () => unreadable, save, enableWatch,
     cliModels: () => [], destinations: () => [], newId: () => `d${++n}`, now: () => now, ...extra,
   });
   /** As converse() hands it over: inherited from `from`, the sprouts it saw. */
@@ -33,7 +34,7 @@ function setup(saved: Routine[] = [], extra: { notify?: boolean; proactivity?: (
       ...(problem ? { problem } : {}),
     } as ProposedRoutine, "m1");
   const confirm = (id: string) => h.save(id, "m1", () => true);
-  return { h, store, save, enableWatch, propose, confirm };
+  return { h, store, unreadable, save, enableWatch, propose, confirm };
 }
 
 describe("desktop sprout drafts (#982)", () => {
@@ -104,6 +105,15 @@ describe("desktop sprout drafts (#982)", () => {
       expect(await s.confirm("d1")).toMatchObject({ ok: false });
       expect(s.save).not.toHaveBeenCalled();
     }
+  });
+
+  test("a name an unreadable file has is refused on the card, and at Save when it broke since (#1702)", async () => {
+    const s = setup();
+    expect((await s.propose(cron)).problem).toBeUndefined();
+    s.unreadable.push({ file: "Album.json", error: "bad JSON" });
+    expect((await s.propose(cron)).problem).toMatch(/can't read "Album\.json".*fix or remove the file, or pick another name/);
+    for (const id of ["d1", "d2"]) expect(await s.confirm(id)).toEqual({ ok: false, error: expect.stringMatching(/can't read/) });
+    expect(s.save).not.toHaveBeenCalled();
   });
 
   test("reusing an archived name shows as a replacement and keeps the saved Listed under", async () => {

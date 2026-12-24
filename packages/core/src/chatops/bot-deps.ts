@@ -20,7 +20,7 @@ import { makeOpenAIEmbed, makeOpenAIImageGen } from "../openai-chat.js";
 import { enqueueOutbox, outboxErrorLine } from "../outbox.js";
 import { loadPersona } from "../persona-store.js";
 import { loadProjects } from "../project-registry.js";
-import { coordinationSaveProblem, createRoutine, isArchived, loadRoutines, loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine } from "../routine-store.js";
+import { coordinationSaveProblem, createRoutine, isArchived, loadRoutines, loadRoutineStates, memberTodoEligible, resolveTodoRoutine, saveRoutine, unreadableRoutineFiles } from "../routine-store.js";
 import { loadLayeredSkills, saveSkill } from "../skill-library.js";
 import { addTodo, cancelPendingTodo, listOpenTodos, pendingTodoCount, queueTodoDispatch } from "../todo-store.js";
 import { withSkillUsage } from "../usage-sections.js";
@@ -180,6 +180,7 @@ export function sharedBotDeps(opts: {
     routines: {
       transport,
       load: () => loadRoutines(routinesDir(dir)),
+      unreadable: () => unreadableRoutineFiles(routinesDir(dir)),
       save: async (r) => {
         const problem = coordinationSaveProblem(r, (await loadRoutines(routinesDir(dir))).find((x) => x.name === r.name));
         if (problem) throw new Error(problem);

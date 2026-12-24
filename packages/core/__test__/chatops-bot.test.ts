@@ -2613,7 +2613,7 @@ test("background_work: the owner gets live counts; a member's DM reads no dispat
       deps.backgroundWork = { file: join(dir, "bean.db"), stateFile: join(dir, ".state.json"), dispatches: (c) => { asked.push(c); return []; } };
       deps.routines = {
         transport: "teams", load: async () => [], save: async () => {}, create: async () => {},
-        notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+        unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
         sprouts: {
           trigger: async () => ({ status: "started" }), facts: async () => ({ pending: 0, seeded: true }),
           proposals: new SproutRunProposalStore(), running: async () => [{ name: "triage", runs: 1 }],
@@ -2647,7 +2647,7 @@ test("read_sprout and background_work name signals in the owner's DM only, never
     deps.backgroundWork = { file: join(dir, "bean.db"), stateFile: join(dir, ".state.json"), dispatches: () => [] };
     deps.routines = {
       transport: "teams", load: async () => [guarded], save: async () => {}, create: async () => {},
-      notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+      unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
     };
     await buildTeamsBot(deps).onMessage({ ...owner, direct, conversationId: direct ? "dm-owner" : "c1" }, fx());
   }
@@ -2669,7 +2669,7 @@ test("read_sprout / read_skill / run_history are offered to the owner only", asy
     deps.backgroundWork = { file: join(dir, "bean.db"), stateFile: join(dir, ".state.json"), dispatches: () => [] };
     deps.routines = {
       transport: "teams", load: async () => [], save: async () => {}, create: async () => {},
-      notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+      unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
     };
     await buildTeamsBot(deps).onMessage({ ...who, direct: true, conversationId: `dm-${who.fromId}` }, fx());
   }
@@ -3706,7 +3706,7 @@ describe("owner routines from chat (#285)", () => {
           if (store.some((x) => x.name === r.name)) throw Object.assign(new Error("EEXIST: file already exists"), { code: "EEXIST" });
           store.push(r);
         },
-        notifyOwner: async (text) => { notices.push(text); },
+        unreadable: async () => [], notifyOwner: async (text) => { notices.push(text); },
         recipients: async () => [{ id: "u1", name: "Scen" }, { id: "mia", name: "Mia" }],
         proposals: new RoutineProposalStore(),
       },
@@ -3790,6 +3790,23 @@ describe("owner routines from chat (#285)", () => {
       await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
       expect(effects.posted.at(-1)).toMatch(/"Mia-Summary" already exists/);
       expect(h.store).toEqual([other]);
+    });
+
+    test("a name an unreadable file has is refused on the card, and at Save when it broke since (#1702)", async () => {
+      const broken = async () => [{ file: "Mia-Summary.json", error: "bad JSON" }];
+      const shown = setup();
+      shown.deps.routines!.unreadable = broken;
+      const first = await draft(shown);
+      expect(first.card.problem).toMatch(/can't read "Mia-Summary\.json".*fix or remove the file, or pick another name/);
+      await shown.bot.onCardAction(tap("save-routine", first.card.proposalId), first.effects);
+      expect(shown.store).toEqual([]);
+      const h = setup();
+      const { effects, card } = await draft(h);
+      expect(card.problem).toBeUndefined();
+      h.deps.routines!.unreadable = broken;
+      await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
+      expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "failed", problem: expect.stringMatching(/can't read/) });
+      expect(h.store).toEqual([]);
     });
 
     test("an admin's draft carrying one is refused", async () => {
@@ -4612,7 +4629,7 @@ test("onCommand answers every catalog command without the model or a live CLI; o
     liveSessions: new LiveSessionRegistry(startFn as never, { dir: mkdtempSync(join(tmpdir(), "bean-bot-")) }),
     routines: {
       transport: "discord", load: async () => [], save: async () => {}, create: async () => {},
-      notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+      unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
     },
   });
   const bot = buildTeamsBot(deps);
@@ -5342,7 +5359,7 @@ describe("sprout runs from chat (#636)", () => {
       cards: { ...fakeCards, sproutRunCard: (i: object) => ({ kind: "sprout-run", ...i }) } as CardBuilders,
       routines: {
         transport: "discord", load: async () => [sched, watch], save: async () => {}, create: async () => {},
-        notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+        unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
         ...(opts.sprouts === false ? {} : {
           sprouts: {
             trigger: async (...a) => { triggered.push(a); return h.result; },
@@ -6152,7 +6169,7 @@ describe("todo card: Run now and Queue (#923)", () => {
       pendingTodos: async () => 2,
       routines: {
         transport: "discord", load: async () => [], save: async () => {}, create: async () => {},
-        notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+        unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
         sprouts: {
           trigger: async (...a) => { triggered.push(a); return answer; },
           facts: async () => ({ pending: 0, seeded: true }), proposals: new SproutRunProposalStore(),
@@ -6754,7 +6771,7 @@ describe("answers to a sprout's post (#1135)", () => {
       queueTodoDispatch: async (t, report) => { dispatched.push([t, report]); return { jobId: `job-${dispatched.length}`, ahead: 0 }; },
       routines: {
         transport: "discord", load: async () => routines, save: async () => {}, create: async () => {},
-        notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+        unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
         sprouts: {
           trigger: async (...a) => { triggered.push(a); return { status: "started" }; },
           facts: async () => ({ pending: 0, seeded: true }), proposals: new SproutRunProposalStore(),
@@ -6842,7 +6859,7 @@ describe("a failed sprout delivered to a chat gets one diagnosis turn (#1136)", 
       cards: { ...fakeCards, sproutRunCard: (i: object) => ({ kind: "sprout-run", ...i }) } as CardBuilders,
       routines: {
         transport: "discord", load: async () => opts.routines ?? [digest, other], save: async () => {}, create: async () => {},
-        notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+        unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
         sprouts: {
           trigger: async (...a) => { triggered.push(a); return { status: "started", done: new Promise(() => {}) } as TriggerResult; },
           facts: async () => ({ pending: 0, seeded: true }), proposals: new SproutRunProposalStore(),
@@ -7804,7 +7821,7 @@ describe("holds, signal and group cards (#1673)", () => {
       queueTodoDispatch: async () => ({ jobId: "job-1", ahead: 0, routine: drain }),
       routines: {
         transport: "discord", load: routines, save: async () => {}, create: async () => {},
-        notifyOwner: async (t) => { notices.push(t); }, recipients: async () => [], proposals: new RoutineProposalStore(),
+        unreadable: async () => [], notifyOwner: async (t) => { notices.push(t); }, recipients: async () => [], proposals: new RoutineProposalStore(),
         sprouts: { trigger: async (...a) => { triggered.push(a); return { status: "started" }; }, facts: (r) => sproutRunFacts(file, r), proposals: new SproutRunProposalStore() },
       },
     });
