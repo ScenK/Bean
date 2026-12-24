@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -297,8 +297,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
   rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
-  chatSproutRun: op((h, c, name, thread, mountId) => h.chat.sproutRun(c, mountId, name, thread), str, str, str),
-  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread), str, str, oneOf("run", "queue"), str, str),
+  chatSproutRun: op((h, c, name, thread, mountId, force) => h.chat.sproutRun(c, mountId, name, thread, force), str, str, str, opt(bool)),
+  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
   delegateCancel: op((h, _c, taskId) => h.cancelDelegate(taskId), str),
   // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
@@ -322,6 +322,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
   sendToDestination: op((h, c, proposalId, optionId, mountId) => h.chat.sendToDestination(c, mountId, proposalId, optionId), str, str, str),
   routineDraftSave: op((h, c, id, mountId) => h.chat.routineDraftSave(c, mountId, id), str, str),
+  // A signal / group-pause card's answer (#1673): only in the chat whose turn built it.
+  chatBoardConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "signal", answer), cardAnswerGuard, str),
+  chatGroupPauseConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "group", answer), cardAnswerGuard, str),
   chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),

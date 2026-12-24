@@ -270,6 +270,9 @@ export const IPC = {
   // propose_send card (#688): the proposal id + the picked option id; main holds the body and rows.
   sendToDestination: "bean:send-to-destination",
   routineDraftSave: "bean:routine-draft-save",
+  // A signal / group-pause card (#1673): its id confirms, `{ cancel: id }` cancels; the host keeps the change.
+  chatBoardConfirm: "bean:chat-board-confirm",
+  chatGroupPauseConfirm: "bean:chat-group-pause-confirm",
   skillProposalsList: "bean:skill-proposals-list",
   skillProposalsApprove: "bean:skill-proposals-approve",
   skillProposalsReject: "bean:skill-proposals-reject",

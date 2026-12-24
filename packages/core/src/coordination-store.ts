@@ -83,8 +83,10 @@ const past = (iso: string | undefined, now: Date): boolean => iso !== undefined 
 function unpinned(s: SignalEntry, now: Date, at: string): SignalEntry {
   const { key, version, shadow } = s;
   if (shadow && !shadow.cleared && !past(shadow.expiresAt, now)) {
+    // Its value counts from when the pin stopped hiding it, not from the report itself.
+    const from = past(s.pinExpiresAt, now) ? s.pinExpiresAt! : now.toISOString();
     return {
-      key, version, value: shadow.value, setBy: shadow.by, updatedAt: shadow.at,
+      key, version, value: shadow.value, setBy: shadow.by, updatedAt: Date.parse(shadow.at) > Date.parse(from) ? shadow.at : from,
       ...(shadow.note !== undefined ? { note: shadow.note } : {}),
       ...(shadow.runId !== undefined ? { runId: shadow.runId } : {}),
       ...(shadow.expiresAt !== undefined ? { expiresAt: shadow.expiresAt } : {}),

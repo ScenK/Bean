@@ -116,7 +116,7 @@ describe("owner edits", () => {
     expect(s).toMatchObject({ value: "ok", setBy: "owner", pinned: true, version: v, shadow: { value: "lower", by: "r", runId: "run3", at: at(3).toISOString() } });
     expect(own({ action: "unpin", key: "k", version: v, shadowAt: at(2).toISOString() }, at(4))).toEqual({ ok: false, current: s });
     const un = own({ action: "unpin", key: "k", version: v, shadowAt: at(3).toISOString() }, at(4));
-    expect(un).toMatchObject({ ok: true, signal: { value: "lower", setBy: "r", runId: "run3", expiresAt: at(63).toISOString() } });
+    expect(un).toMatchObject({ ok: true, signal: { value: "lower", setBy: "r", runId: "run3", expiresAt: at(63).toISOString(), updatedAt: at(4).toISOString() } }); // in force since the unpin, not the report
     expect(un.signal!.pinned).toBeUndefined();
     expect(un.signal!.version).toBeGreaterThan(v);
   });

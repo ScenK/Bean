@@ -3,7 +3,7 @@
 // shape: a request/answer pair, each side's parser rebuilding the message from known fields.
 // Bot → app carries a sprout name, the action frozen on the card, the asking conversation's id and
 // the tapper's id — never message text. A todo card's Run now (#923) carries the job id of the
-// todo + dispatch the bot queued, never the task text. `extend` (#1236) carries a validated YYYY-MM-DD
+// todo + dispatch the bot queued, never the task text. `force` (#1673) carries the owner's "run anyway". `extend` (#1236) carries a validated YYYY-MM-DD
 // end date; `pause` (#1565) a validated resume day, `skip` or `resume`; `replace` (#1664) a confirmed
 // sprout definition and the one it replaces. App → bot carries a status, a fixed
 // refusal code, a check's count, an extension's dates, or a pause's times.
@@ -12,6 +12,8 @@ import type { Routine } from "../routine-store.js";
 import type { TriggerResult, WatchCheckResult } from "../routine-scheduler.js";
 import { planSproutRun, type SproutOrigin, type SproutTrigger } from "../sprout-trigger.js";
 import { getDispatch } from "../dispatch-store.js";
+import { listGroupHolds, listSignals } from "../coordination-store.js";
+import { runHold, type RunHold } from "../standing.js";
 import { listTodos } from "../todo-store.js";
 import { isWatchSeeded } from "../watch-store.js";
 import { watchSourceKey } from "../watch.js";
@@ -45,6 +47,8 @@ export type RoutineTrigger = {
    * none), both JSON. */
   draft?: string;
   prior?: string;
+  /** `run` / `check` / `todo` only (#1673): the owner confirmed running it once past what holds it. */
+  force?: true;
 };
 export type RoutineTriggerAnswer =
   | { status: "started" }
@@ -83,6 +87,7 @@ export function parseRoutineTrigger(v: unknown): RoutineTrigger | undefined {
   if (o.action === "extend" ? !day(o.until) : o.until !== undefined) return undefined;
   if (o.action === "pause" ? !pauseArg(o.pause) : o.pause !== undefined) return undefined;
   if (o.action === "replace" ? !definition(o.draft) || (o.prior !== undefined && !definition(o.prior)) : o.draft !== undefined || o.prior !== undefined) return undefined;
+  if (o.force !== undefined && (o.force !== true || !["run", "check", "todo"].includes(o.action as string))) return undefined;
   if (typeof o.origin !== "object" || o.origin === null) return undefined;
   const { channel, actor } = o.origin as Record<string, unknown>;
   if ((channel !== undefined && !id(channel)) || (actor !== undefined && !id(actor))) return undefined;
@@ -94,6 +99,7 @@ export function parseRoutineTrigger(v: unknown): RoutineTrigger | undefined {
     ...(typeof o.pause === "string" ? { pause: o.pause } : {}),
     ...(typeof o.draft === "string" ? { draft: o.draft } : {}),
     ...(typeof o.prior === "string" ? { prior: o.prior } : {}),
+    ...(o.force === true ? { force: true as const } : {}),
   };
 }
 
@@ -120,10 +126,14 @@ export function parseRoutineTriggerResult(v: unknown): RoutineTriggerResult | un
   return undefined;
 }
 
-/** A sprout's pending todos and whether its watch is seeded — planSproutRun's facts, read
+export interface SproutRunFacts { pending: number; seeded: boolean; held?: RunHold }
+
+/** A sprout's pending todos, whether its watch is seeded and what holds it — planSproutRun's facts, read
  * straight from bean.db (any process on this ~/.bean can, scheduler host or not). */
-export async function sproutRunFacts(dbPath: string, r: Routine): Promise<{ pending: number; seeded: boolean }> {
+export async function sproutRunFacts(dbPath: string, r: Routine, now = new Date()): Promise<SproutRunFacts> {
+  const held = runHold(r, listSignals(dbPath, { now }), listGroupHolds(dbPath, now), now);
   return {
+    ...(held ? { held } : {}),
     pending: (await listTodos(dbPath, r.name)).filter((t) => t.status === "pending").length,
     seeded: r.watch ? isWatchSeeded(dbPath, r.name, watchSourceKey(r.watch)) : true,
   };
@@ -148,7 +158,7 @@ export async function answerRoutineTrigger(req: RoutineTrigger, deps: {
    * still `prior`: the host's `routines.replace`. Absent = refused as unavailable. */
   replace?: (draft: unknown, prior: string | undefined) => Promise<"saved" | "changed">;
 } & TodoRunDeps): Promise<RoutineTriggerAnswer> {
-  if (req.action === "todo") return answerTodoRun(req.job ?? "", deps);
+  if (req.action === "todo") return answerTodoRun(req.job ?? "", deps, req.force);
   if (req.action === "extend") {
     if (!deps.held()) return { status: "refused", reason: "standby" };
     if (!deps.extend || req.until === undefined) return { status: "refused", reason: "unavailable" };
@@ -181,7 +191,7 @@ export async function answerRoutineTrigger(req: RoutineTrigger, deps: {
   if ("blocked" in out) return { status: "refused", reason: out.blocked };
   if (out.plan.action !== req.action) return { status: "refused", reason: "changed" };
   if (req.action === "run" && !deps.held()) return { status: "refused", reason: "standby" };
-  const t = await deps.trigger(routine.name, req.action, req.origin);
+  const t = await deps.trigger(routine.name, req.action, req.origin, ...(req.force ? [true] : []));
   // Fixed text only: the scheduler's own names the signals, which are the owner's.
   if (t.status === "refused" ? t.blocked : t.status === "checked" && t.result.blocked && t.result.newItems === 0) return { status: "refused", reason: "blocked" };
   if (t.status === "checked") return { status: "checked", newItems: t.result.newItems, ...(t.result.error ? { error: t.result.error.slice(0, MAX_ERROR) } : {}) };
@@ -195,18 +205,18 @@ export interface TodoRunDeps {
   file: string;
   held: () => boolean;
   /** The scheduler's exact-todo Run now (`scheduler.runTodo`). */
-  runTodo: (name: string, todoId: string) => Promise<TriggerResult>;
+  runTodo: (name: string, todoId: string, force?: boolean) => Promise<TriggerResult>;
 }
 
 /** Scheduler host: Run now for a todo queued with its dispatch (`queueTodoDispatch`, #923). The job
  * id names both, so no task text crosses. A todo no longer pending was taken by a drain already
  * (`started`); a standby host leaves it queued (`standby`). */
-export async function answerTodoRun(job: string, deps: TodoRunDeps): Promise<RoutineTriggerAnswer> {
+export async function answerTodoRun(job: string, deps: TodoRunDeps, force?: boolean): Promise<RoutineTriggerAnswer> {
   const d = getDispatch(deps.file, job);
   if (!d?.todoId) return { status: "refused", reason: "missing" };
   if (d.status !== undefined) return { status: "started" };
   if (!deps.held()) return { status: "refused", reason: "standby" };
-  const t = await deps.runTodo(d.routine, d.todoId);
+  const t = await deps.runTodo(d.routine, d.todoId, ...(force ? [true] : []));
   if (t.status === "refused" && t.blocked) return { status: "refused", reason: "blocked" };
   // Otherwise the scheduler refuses only a sprout that no longer takes tasks (deleted, or edited).
   return t.status === "started" || t.status === "next" ? { status: t.status } : { status: "refused", reason: "changed" };
@@ -350,8 +360,8 @@ function parentAsk(port: ParentPort, timeoutMs: number, newId: () => string): As
 /** Bot side: `routines.sprouts.trigger` for an app-spawned bot. */
 export function parentSproutTrigger(port: ParentPort = processParentPort, timeoutMs = ROUTINE_TRIGGER_TIMEOUT_MS, newId: () => string = randomUUID): SproutTriggerClient {
   const ask = parentAsk(port, timeoutMs, newId);
-  return async (name, action, origin, job) => {
-    const a = await ask({ name, action, origin, ...(job !== undefined ? { job } : {}) });
+  return async (name, action, origin, job, force) => {
+    const a = await ask({ name, action, origin, ...(job !== undefined ? { job } : {}), ...(force ? { force: true as const } : {}) });
     return typeof a === "string" ? { status: "refused", reason: a } : answerText(name, a);
   };
 }
@@ -401,8 +411,8 @@ export function parentSproutReplace(port: ParentPort = processParentPort, timeou
 
 export type SproutReplaceClient = (routine: Routine, prior: string | undefined) => Promise<string | undefined>;
 
-/** `job` = the `todo` action's queued todo + dispatch. */
-export type SproutTriggerClient = (name: string, action: SproutAction, origin: SproutOrigin, job?: string) => Promise<SproutTriggerAnswer>;
+/** `job` = the `todo` action's queued todo + dispatch; `force` = past a hold, once. */
+export type SproutTriggerClient = (name: string, action: SproutAction, origin: SproutOrigin, job?: string, force?: boolean) => Promise<SproutTriggerAnswer>;
 
 const answerText = (name: string, a: RoutineTriggerAnswer): SproutTriggerAnswer => {
   if (a.status === "started" || a.status === "next") return { status: a.status };

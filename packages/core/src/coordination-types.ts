@@ -72,7 +72,7 @@ export interface CoordinationProblem { routine: string; severity: "error" | "war
 export const SIGNAL_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const SIGNAL_TOKEN_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const MAX_VALUES = 20;
-const MAX_TTL_MINUTES = 525_600;
+export const MAX_TTL_MINUTES = 525_600;
 const MAX_ENTRIES = 32;
 export const HANDOFF_TASK_MAX = 512;
 const DEDUPE_KEY_MAX = 128;

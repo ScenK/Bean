@@ -1,7 +1,7 @@
 # convention — confirm cards leave a record line in the model's history (#941)
 
 Every confirm-first card (run, delegate, note, note archive, skill, todo, sprout, send, sprout draft,
-live session) is in the model's history as one code-built assistant line,
+live session, signal, group pause) is in the model's history as one code-built assistant line,
 `[card: <kind> "<name>" — <state>]` (core `card-record.ts`, node-free subpath
 `@bean/core/card-record`). Without it a follow-up after a card ("tell me when it's done") re-proposed
 the same action, because a tool-only turn leaves no reply text.
@@ -21,7 +21,7 @@ the same action, because a tool-only turn leaves no reply text.
   resolves records no name. A delegate's
   finish record stays the existing `[delegate result]` line; a sprout/todo run's is the dispatch
   notice context (#920).
-- **Never in a line:** note title/body, todo text, send body/destination, instructions, paths,
+- **Never in a line:** a signal's key or value, a group's name, note title/body, todo text, send body/destination, instructions, paths,
   result/error text, who tapped — only kind, state and a clipped catalog name.
 - Lines are assistant-role (never system, never tool specs — the `propose_sprout_run` sentence that
   explains them is static) and not citable for memory. The synced view shows them as status rows.

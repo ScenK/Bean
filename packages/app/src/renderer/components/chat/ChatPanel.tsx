@@ -9,6 +9,7 @@ import { SkillCard } from "./SkillCard.js";
 import { TodoCard } from "./TodoCard.js";
 import { SproutRunCard } from "./SproutRunCard.js";
 import { SendCard } from "./SendCard.js";
+import { CoordinationProposalCard } from "./CoordinationProposalCard.js";
 import { RoutineDraftCard } from "./RoutineDraftCard.js";
 import { LiveOfferCard } from "./LiveOfferCard.js";
 import { DelegateCard } from "./DelegateCard.js";
@@ -180,6 +181,7 @@ export function ChatPanel({
   onTodoDispatch,
   onTodoDismiss,
   onSproutTrigger,
+  onCoordination,
   onSproutDismiss,
   onSendConfirm,
   onSendDismiss,
@@ -329,6 +331,7 @@ export function ChatPanel({
   onTodoDispatch: (id: string, mode: "run" | "queue") => void;
   onTodoDismiss: (id: string) => void;
   onSproutTrigger: (id: string) => void;
+  onCoordination: (id: string, confirm: boolean) => void;
   onSproutDismiss: (id: string) => void;
   onSendConfirm: (id: string, optionId: string) => void;
   onSendDismiss: (id: string) => void;
@@ -465,6 +468,8 @@ export function ChatPanel({
     const s = caps.support(op);
     return s === "yes" ? undefined : s === "no" ? unsupportedCopy(caps) : "Waiting for the core…";
   };
+  // A core without the cards' ops also refuses the runs' extra `force` (#1673).
+  const canForce = caps.support("chatBoardConfirm") === "yes";
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [linkMenu, setLinkMenu] = useState(false);
   useCmdLinks(scrollRef, mountId, { paths: localPaths, urls: pty, onPreview: setFilePreview });
@@ -1548,6 +1553,7 @@ export function ChatPanel({
                   state={it.state}
                   {...(it.result ? { result: it.result } : {})}
                   {...(it.state === "done" ? { outcome: sproutOutcome(it) } : {})}
+                  canForce={canForce}
                   onRun={() => onTodoDispatch(it.id, "run")}
                   onQueue={() => onTodoDispatch(it.id, "queue")}
                   onDismiss={() => onTodoDismiss(it.id)}
@@ -1564,6 +1570,20 @@ export function ChatPanel({
                   blocked={opBlocked("sendToDestination")}
                   onSend={(optionId) => onSendConfirm(it.id, optionId)}
                   onDismiss={() => onSendDismiss(it.id)}
+                />
+              </CardRow>
+            );
+          }
+          if (it.kind === "coordination") {
+            return (
+              <CardRow key={it.id}>
+                <CoordinationProposalCard
+                  card={it.card}
+                  state={it.state}
+                  {...(it.notice ? { notice: it.notice } : {})}
+                  blocked={opBlocked("chatBoardConfirm")}
+                  onConfirm={() => onCoordination(it.id, true)}
+                  onCancel={() => onCoordination(it.id, false)}
                 />
               </CardRow>
             );
@@ -1589,6 +1609,7 @@ export function ChatPanel({
                   state={it.state}
                   result={it.result}
                   {...(it.state === "done" ? { outcome: sproutOutcome(it) } : {})}
+                  canForce={canForce}
                   onTrigger={() => onSproutTrigger(it.id)}
                   onDismiss={() => onSproutDismiss(it.id)}
                 />

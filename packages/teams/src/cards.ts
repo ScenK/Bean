@@ -2,11 +2,11 @@ import type {
   ProposalCardInput, RunningCardInput, FinishedCardInput, NoteProposalCardInput, NoteResultCardInput,
   NoteArchiveProposalCardInput, NoteArchiveResultCardInput,
   ReminderCardInput,
-  SkillProposalCardInput, SkillResultCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
+  SkillProposalCardInput, SkillResultCardInput, CoordinationCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
   RoutineProposalCardInput, RoutineResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CardBuilders,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS } from "@bean/core";
 
 const SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json";
 
@@ -259,7 +259,7 @@ export function todoProposalCard(input: TodoProposalCardInput): object {
       ...todoCardLines(input).map((text) => ({ type: "TextBlock", text, wrap: true, isSubtle: true })),
     ],
     actions: [
-      ...(input.runNow ? [{ type: "Action.Submit", title: "Run now", data: { beanAction: "run-todo", proposalId: input.proposalId } }] : []),
+      ...(input.runNow ? [{ type: "Action.Submit", title: todoRunLabel(input), data: { beanAction: "run-todo", proposalId: input.proposalId } }] : []),
       {
         type: "Action.Submit",
         title: "Queue",
@@ -281,6 +281,7 @@ export function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput):
     body: [
       { type: "TextBlock", size: "medium", weight: "bolder", text: `Sprout "${plan.routine}"`, wrap: true },
       { type: "TextBlock", text: plan.actionLine, wrap: true },
+      ...sproutRunLines(plan).map((text) => ({ type: "TextBlock", text, wrap: true })),
       { type: "TextBlock", text: `Results go to ${plan.resultsTo}`, wrap: true, isSubtle: true },
       ...(plan.paused ? [{ type: "TextBlock", text: "On demand · runs once", wrap: true, isSubtle: true }] : []),
       ...(result !== undefined ? [{ type: "TextBlock", weight: "bolder", text: result, wrap: true }] : []),
@@ -288,11 +289,31 @@ export function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput):
     actions: result !== undefined ? [] : [
       {
         type: "Action.Submit",
-        title: plan.action === "check" ? "Check now" : "Run",
+        title: sproutRunLabel(plan),
         style: "positive",
         data: { beanAction: "run-sprout", proposalId },
       },
       { type: "Action.Submit", title: "Cancel", data: { beanAction: "cancel-sprout", proposalId } },
+    ],
+  };
+}
+
+/** The owner-DM signal / group-pause card (#1673). */
+export function coordinationCard({ card, result }: CoordinationCardInput): object {
+  const { confirm, cancel } = coordinationActions(card);
+  return {
+    $schema: SCHEMA,
+    type: "AdaptiveCard",
+    version: "1.4",
+    body: [
+      { type: "TextBlock", size: "medium", weight: "bolder", text: card.title, wrap: true },
+      { type: "TextBlock", text: card.change, wrap: true },
+      ...card.lines.map((text) => ({ type: "TextBlock", text, wrap: true, isSubtle: true })),
+      ...(result !== undefined ? [{ type: "TextBlock", weight: "bolder", text: result, wrap: true }] : []),
+    ],
+    actions: result !== undefined ? [] : [
+      { type: "Action.Submit", title: COORDINATION_WORDS[card.action].verb, style: "positive", data: { beanAction: confirm, proposalId: card.id } },
+      { type: "Action.Submit", title: "Cancel", data: { beanAction: cancel, proposalId: card.id } },
     ],
   };
 }
@@ -538,6 +559,6 @@ export function liveSessionResultCard(input: LiveSessionResultCardInput): object
 
 export const teamsCards: CardBuilders = {
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard, reminderCard,
-  skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, sendCard, routineProposalCard, routineResultCard,
+  skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,
   liveSessionProposalCard, liveSessionResultCard,
 };

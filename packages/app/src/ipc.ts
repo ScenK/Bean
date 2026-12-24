@@ -406,9 +406,9 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.delegateStart, (e, req: DelegateStartRequest, mountId: unknown) => chats.delegateStart(e.sender.id, mountId, req));
   ipcMain.on(IPC.delegateCancel, (_e, taskId: string) => host.cancelDelegate(taskId));
   ipcMain.on(IPC.delegateRevoke, (e, mountId: unknown) => chats.revokeGrant(e.sender.id, mountId));
-  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread));
-  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown) =>
-    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread));
+  ipcMain.handle(IPC.chatSproutRun, (e, name: unknown, thread: unknown, mountId: unknown, force: unknown) => chats.sproutRun(e.sender.id, mountId, name, thread, force));
+  ipcMain.handle(IPC.chatTodoDispatch, (e, routine: unknown, text: unknown, mode: unknown, thread: unknown, mountId: unknown, force: unknown) =>
+    chats.todoDispatch(e.sender.id, mountId, routine, text, mode, thread, force));
   ipcMain.handle(IPC.liveStart, (e, req: unknown, mountId: unknown) => chats.liveStart(e.sender.id, mountId, req));
   ipcMain.handle(IPC.liveSend, (e, sessionId: unknown, text: unknown, mountId: unknown, delta: unknown) => chats.liveSend(e.sender.id, mountId, sessionId, text, delta));
   ipcMain.on(IPC.liveStop, (e, sessionId: unknown, mountId: unknown) => chats.liveStop(e.sender.id, mountId, sessionId));
@@ -573,6 +573,8 @@ export function registerIpc(electronIpc: IpcLike, deps: RegisterDeps): void {
   ipcMain.handle(IPC.sendToDestination, (e, proposalId: unknown, optionId: unknown, mountId: unknown) =>
     chats.sendToDestination(e.sender.id, mountId, proposalId, optionId));
   ipcMain.handle(IPC.routineDraftSave, (e, id: unknown, mountId: unknown) => chats.routineDraftSave(e.sender.id, mountId, id));
+  ipcMain.handle(IPC.chatBoardConfirm, (e, answer: unknown, mountId: unknown) => chats.coordinationAnswer(e.sender.id, mountId, "signal", answer));
+  ipcMain.handle(IPC.chatGroupPauseConfirm, (e, answer: unknown, mountId: unknown) => chats.coordinationAnswer(e.sender.id, mountId, "group", answer));
   ipcMain.handle(IPC.destinationsRetarget, (_e, alias: unknown, surface: unknown, conversationId: unknown) =>
     destinations.retarget(alias, surface, conversationId));
 
