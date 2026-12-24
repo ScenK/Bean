@@ -1,7 +1,7 @@
 import {
   createGrant, HOME_THREAD_ID, dispatchContext, followUpNote, followUpRefusedNote, followUpRefusedText, GRANT_MISMATCH_TEXT, matchFollowUp,
   matchGrant, memoryLoopback, refreshGrant, reserveFollowUp, revokeGrant, stageImages,
-  type ChatRequest, type ChatTurn, type ConverseResult, type DelegateGrant, type Dispatch, type GrantMismatch, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
+  type ChatRequest, type ChatTurn, type ConverseResult, type CoordinationAnswer, type CoordinationCard, type CoordinationCards, type GuardRefusal, type DelegateGrant, type Dispatch, type GrantMismatch, type RunHold, type SproutOrigin, type TaskAnchor, type TaskContext, type TriggerResult,
 } from "@bean/core";
 import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -50,11 +50,11 @@ export interface ChatSessionsDeps {
   track?: <T>(start: Promise<T>) => Promise<T>;
   /** Runs a sprout for a chat, recording its dispatch (`withDispatch`, surface desktop): `jobId`
    * names it. Absent = sprouts don't run from chats here. */
-  sproutRun?: (name: string, origin: SproutOrigin) => Promise<TriggerResult & { jobId?: string }>;
+  sproutRun?: (name: string, origin: SproutOrigin, force?: boolean) => Promise<TriggerResult & { jobId?: string }>;
   /** A todo card's Run now / Queue (#923): queues the todo with its dispatch (origin = the chat's
    * thread); Run now then runs only it (`running`) or leaves it first in line (`next`). `reason` = it
    * didn't start (still queued). Absent = the card can't dispatch here. */
-  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string; keepBrief: boolean })
+  todoDispatch?: (todo: { routine: string; text: string }, mode: "run" | "queue", origin: { channel: string; keepBrief: boolean }, force?: boolean)
     => Promise<TodoDispatchAnswer>;
   /** A restored thread's sprout dispatches, the closed ones marked delivered (#921). */
   sproutOutcomes?: (thread: string) => SproutOutcome[];
@@ -77,10 +77,15 @@ export interface ChatSessionsDeps {
   /** propose_send's and propose_routine's cards (#688, #982): each owned by the chat that asked. Absent = refused. */
   sends?: Pick<ReturnType<typeof buildSendHandlers>, "send" | "release">;
   routineDrafts?: Pick<ReturnType<typeof buildRoutineDraftHandlers>, "save" | "release">;
+  /** The signal and group-pause cards (#1673), owned the same way. Absent = refused. */
+  coordination?: Pick<CoordinationCards, "confirm" | "cancel" | "release">;
 }
 
 /** What a todo card's tap did (#923): `jobId` names the dispatch its result comes back under. */
-export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next" | "queued"; ahead?: number; reason?: string }
+export interface TodoDispatchAnswer { jobId: string; outcome: "running" | "next" | "queued"; ahead?: number; reason?: string;
+  /** Queued, and this holds the sprout: a repeat with `force` runs that same task once anyway. */
+  blocked?: RunHold;
+}
 
 /** A chat sprout run that was admitted but couldn't be recorded: it runs on, with no result turn. */
 export const SPROUT_UNRECORDED = "Started — see the Dashboard for how it went";
@@ -237,6 +242,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     deps.plans?.release(id);
     deps.sends?.release(id);
     deps.routineDrafts?.release(id);
+    deps.coordination?.release(id);
     deps.deskLink?.release(id);
     dropStaged(id);
     deps.onRelease?.(id);
@@ -423,6 +429,16 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (!deps.routineDrafts) throw new Error("Sprout drafts aren't available.");
       return deps.routineDrafts.save(id, k, () => mounts.holder(k) === client);
     },
+    /** A signal / group-pause card's confirm (its id) or cancel (`{ cancel: id }`): only the chat whose turn built it. */
+    coordinationAnswer: async (client: ClientId, mountId: unknown, kind: CoordinationCard["kind"], answer: unknown): Promise<CoordinationAnswer> => {
+      const k = key(client, mountId);
+      if (!deps.coordination) throw new Error("Signals can't be changed from chats here.");
+      if (typeof answer === "string") return deps.coordination.confirm(answer, kind, k);
+      const id = (answer as { cancel?: unknown } | null)?.cancel;
+      if (typeof id !== "string") throw new Error("malformed card answer");
+      deps.coordination.cancel(id, kind, k); // one that's gone already is as good as cancelled
+      return { done: true };
+    },
     /** The chat window's history sidebar (list, search, star, rename, group, delete): no mount, chat window only. */
     history: (client: ClientId): ChatSessionsDeps["threads"] => {
       if (!deps.isChatClient(client)) throw new Error("Chat history is for the chat window.");
@@ -487,7 +503,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** A sprout card's Run (#921): answers at admission with the run's job id (or why it didn't
      * start). Its end reaches the chat holding `thread` as a `sprout` push (`deliverSprout`). */
-    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown): Promise<{ jobId?: string; reason?: string }> => {
+    sproutRun: async (client: ClientId, mountId: unknown, name: unknown, thread: unknown, force?: unknown): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> => {
       const k = key(client, mountId);
       if (typeof name !== "string" || !name) throw new Error("sprout name must be a string");
       if (typeof thread !== "string" || !THREAD_ID.test(thread)) throw new Error("chat thread id must be a UUID");
@@ -498,8 +514,8 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) return { reason: refused };
       if (!deps.sproutRun) return { reason: "Sprouts don't run from chats on this Bean." };
       sproutThreads.set(thread, k);
-      const t = await deps.sproutRun(name, { channel: thread, keepBrief: !deps.memory.isIncognito(k) });
-      if (t.status === "refused") return { reason: t.reason };
+      const t = await deps.sproutRun(name, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
+      if (t.status === "refused") return { reason: t.reason, ...(t.blocked ? { blocked: t.blocked } : {}) };
       if (t.status !== "started" || !t.jobId) return { reason: SPROUT_UNRECORDED };
       const started: SproutStarted = { mountId: k, jobId: t.jobId, name };
       deps.push(k, "sprout", started);
@@ -507,7 +523,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
     },
     /** A todo card's Run now / Queue (#923). Its result reaches the chat holding `thread` as a
      * `sprout` push, like a sprout card's. */
-    todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
+    todoDispatch: async (client: ClientId, mountId: unknown, routine: unknown, text: unknown, mode: unknown, thread: unknown, force?: unknown): Promise<TodoDispatchAnswer | { reason: string }> => {
       const k = key(client, mountId);
       if (typeof routine !== "string" || !routine || typeof text !== "string" || !text.trim()) throw new Error("todo needs a sprout and a task");
       if (mode !== "run" && mode !== "queue") throw new Error("mode must be run or queue");
@@ -519,7 +535,7 @@ export function createChatSessions(deps: ChatSessionsDeps) {
       if (refused) return { reason: refused };
       if (!deps.todoDispatch) return { reason: "Sprouts don't take tasks from chats on this Bean." };
       sproutThreads.set(thread, k);
-      return deps.todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) });
+      return deps.todoDispatch({ routine, text }, mode, { channel: thread, keepBrief: !deps.memory.isIncognito(k) }, ...(force === true ? [true] : []));
     },
     /** A desktop dispatch's hand-off: pushed to the chat that holds its thread. False = no open chat
      * has it yet (it's delivered when that thread is restored); a thread that no chat holds and

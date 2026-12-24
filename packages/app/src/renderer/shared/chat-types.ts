@@ -1,6 +1,6 @@
 import type { PlanStateEvent } from "@bean/host";
 import { isTextDocument, MAX_TEXT_DOCUMENT_BYTES } from "@bean/core/text-document";
-import type { CliName, InteractivePlan, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
+import type { CliName, InteractivePlan, ReactionEmoji, ImageAttachment, LiveCli, Memory, ProposedDelegate, ProposedLiveSession, ProposedNote, ProposedRun, ProposedSkill, ProposedTodo, RoutineDraftCard, CoordinationCard, SendCard, SproutRunPlan, TurnSource } from "@bean/core";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Renderer copies of core's SUPPORTED_IMAGE_MIMES / MAX_IMAGES_PER_MESSAGE (converse.ts) —
@@ -179,6 +179,9 @@ export type ChatItem =
   | { kind: "send"; id: string; card: SendCard; state: "pending" | "sending" | "sent" | "unknown" | "dismissed" | "expired" }
   // A propose_routine card (#982): main holds the draft (`card.id`); Save / Open in editor hand back the id.
   | { kind: "routine"; id: string; card: RoutineDraftCard; state: "pending" | "sending" | "saved" | "unknown" | "dismissed" | "expired" }
+  // A signal or group-pause card (#1673): main holds the change (`card.id`). `notice` = why the last tap
+  // changed nothing.
+  | { kind: "coordination"; id: string; card: CoordinationCard; state: "pending" | "sending" | "done" | "failed" | "unknown" | "dismissed" | "expired"; notice?: string }
   // `details` expand under the row (e.g. the messages handed over to an agent). `receipt`: an ended
   // live session's CLI session, offered as Continue live; `exiting` = Bean's id for that session
   // while its child is still stopping (the button waits for its `ended` event).

@@ -139,4 +139,81 @@ describe("confirm card taps in the chat (#1540)", () => {
     expect(shown().textContent).toContain("Couldn't save the note: disk full");
     expect(button("Save note")?.disabled).toBe(false);
   });
+
+  describe("signal and hold cards (#1673)", () => {
+    const signal = { id: "c1", kind: "signal", action: "set", title: "Set deploy", change: "busy → idle", lines: ["Lets 1 sprout run: ship"] };
+    const reply = (extra: object, capabilities = ["ops"], ops = ["chatBoardConfirm", "chatGroupPauseConfirm"]): void => {
+      bean.chat = vi.fn(async () => ({ reply: "Here:", model: "m", ...extra }));
+      bean.handshake = vi.fn(async () => ({ contract: 9, core: "1.0.0", platform: "darwin", capabilities, ops }));
+    };
+    const tap = async (label: string): Promise<void> => { await act(async () => { button(label)!.click(); button(label)?.click(); }); await flush(); };
+
+    it("drift shows the new version to confirm; then it settles as Set", async () => {
+      reply({ coordinationCard: signal });
+      const answers = [{ changed: { ...signal, id: "c2", change: "frozen → idle" } }, { done: true }];
+      bean.chatBoardConfirm = vi.fn(async () => answers.shift());
+      await mount();
+      await tap("Set");
+      expect(shown().textContent).toContain("This changed — here's the new version");
+      expect(shown().textContent).toContain("frozen → idle");
+      await tap("Set");
+      expect(bean.chatBoardConfirm.mock.calls.map((c) => c[0])).toEqual(["c1", "c2"]);
+      expect(shown().querySelector(".bean-card [role=status]")?.textContent).toBe("Set");
+      expect(button("Set")).toBeUndefined();
+    });
+
+    it("a lost connection is unknown, never offered again; Cancel tells the core", async () => {
+      reply({ coordinationCard: signal });
+      bean.chatBoardConfirm = vi.fn(async () => { throw LOST; });
+      await mount();
+      await tap("Set");
+      expect(shown().textContent).toContain("May have gone through — check Signals");
+      expect(button("Set")).toBeUndefined();
+      reply({ coordinationCard: { ...signal, id: "g1", kind: "group", action: "pause", title: "Pause Work" } });
+      bean.chatGroupPauseConfirm = vi.fn(async () => ({ done: true }));
+      await ask();
+      await tap("Cancel");
+      expect(bean.chatGroupPauseConfirm).toHaveBeenCalledWith({ cancel: "g1" }, expect.any(String));
+      expect(bean.chatGroupPauseConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    const plan = { routine: "ship", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: false, queuesNew: false };
+    const blocked = { text: "deploy = busy", on: "deploy", canForce: true };
+    it("a sprout refused by a hold waits again with the reason; Run anyway sends force", async () => {
+      reply({ sproutRun: plan });
+      const answers = [{ reason: "it's on hold", blocked }, { jobId: "j1" }];
+      bean.chatSproutRun = vi.fn(async () => answers.shift());
+      await mount();
+      await tap("Run");
+      expect(shown().textContent).toContain("On hold: deploy = busy");
+      await tap("Run anyway");
+      expect(bean.chatSproutRun.mock.calls.map((c) => Boolean(c[3]))).toEqual([false, true]);
+    });
+
+    it("a held todo queues first, then the same card runs that one task", async () => {
+      reply({ proposedTodo: { routine: "drain", text: "fix it" } });
+      const answers = [{ jobId: "j1", outcome: "queued", blocked }, { jobId: "j1", outcome: "running" }];
+      bean.chatTodoDispatch = vi.fn(async () => answers.shift());
+      await mount();
+      await tap("Run now");
+      expect(shown().textContent).toContain("Queued — waiting on `deploy`");
+      await tap("Run 1 task anyway");
+      expect(bean.chatTodoDispatch.mock.calls.map((c) => Boolean(c[5]))).toEqual([false, true]);
+      expect(shown().textContent).toContain("Running only this task");
+    });
+
+    it("a core without the ops never gets force", async () => {
+      reply({ sproutRun: { ...plan, held: blocked } }, ["ops"], []);
+      bean.coreStatus = vi.fn(async () => ({ kind: "remote", host: "me@box", state: "attached" }));
+      bean.chatSproutRun = vi.fn(async () => ({ reason: "it's on hold", blocked }));
+      vi.resetModules(); // the core status and handshake are kept per module
+      const fresh = (await import("../src/renderer/components/chat/ChatWindow.js")).ChatWindow;
+      await act(async () => { render(h(fresh, {}), root); });
+      await flush();
+      await ask();
+      expect(button("Run anyway")).toBeUndefined();
+      await tap("Run");
+      expect(bean.chatSproutRun.mock.calls.map((c) => Boolean(c[3]))).toEqual([false]);
+    });
+  });
 });

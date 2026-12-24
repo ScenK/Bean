@@ -13,12 +13,20 @@ export const CARD_LEAD = "Here's what I'd do:";
 export const CARD_RECORD_PREFIX = "[card: ";
 
 export type CardRecordKind =
-  | "run" | "delegate" | "note" | "note archive" | "skill" | "todo" | "sprout" | "send" | "sprout draft" | "live session" | "plan";
+  | "run" | "delegate" | "note" | "note archive" | "skill" | "todo" | "sprout" | "send" | "sprout draft" | "live session" | "plan" | "signal" | "group pause";
 
 export type CardRecordState =
   | "pending" | "starting" | "running" | "queued" | "sending" | "started" | "saved" | "sent" | "archived"
   | "finished" | "needs attention" | "failed" | "interrupted" | "checked" | "didn't start" | "unknown"
-  | "cancelled" | "dismissed" | "expired";
+  | "set" | "cleared" | "paused" | "resumed" | "cancelled" | "dismissed" | "expired";
+
+/** A signal / group-pause card's button, and the word it settles with. */
+export const COORDINATION_WORDS = {
+  set: { verb: "Set", done: "Set" }, clear: { verb: "Clear", done: "Cleared" },
+  pause: { verb: "Pause", done: "Paused" }, resume: { verb: "Resume", done: "Resumed" },
+} as const;
+/** Its confirm was refused: the facts moved since it was shown. */
+export const COORDINATION_CHANGED = "This changed — here's the new version";
 
 const NAME_MAX = 60;
 

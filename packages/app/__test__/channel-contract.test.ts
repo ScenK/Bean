@@ -26,13 +26,13 @@ describe("service contract (#807)", () => {
     expect(argsOk(REMOTE_OPS.saveNoteImage!.args, [new Uint8Array([1])])).toBe(false);
   });
 
-  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141); host-bound and shell ones never are", () => {
+  it("every non-push, non-special core channel is a remote op (#1541: 125, #1565: 126, #1576: 127, #1579: 129, #1582: 132, #1583: 133, #1668: 140, #1671: 141, #1673: 143); host-bound and shell ones never are", () => {
     // Pushes travel core → shell (the attachment's events); handshake and dismissTask are the shell adapter's own.
     const PUSHES = new Set(["delegateEvent", "sproutEvent", "liveEvent", "planState", "cliAvailabilityChanged", "chatImageProgress",
       "personaChanged", "taskStatus", "memoryUpdated", "chatMainChanged", "syncedChatEvent", "chatopsEvent"]);
     const SPECIAL = new Set(["handshake", "dismissTask"]);
     const core = Object.entries(CHANNEL_CONTRACT).filter(([k, c]) => c.owner === "core" && !PUSHES.has(k) && !SPECIAL.has(k)).map(([k]) => k);
-    expect(core).toHaveLength(141); // #1671: groupHold
+    expect(core).toHaveLength(143); // #1673: chatBoardConfirm, chatGroupPauseConfirm
     expect(core.filter((k) => !Object.hasOwn(REMOTE_OPS, k))).toEqual([]);
     expect(Object.keys(REMOTE_OPS).sort()).toEqual(core.sort());
     for (const [k, c] of Object.entries(CHANNEL_CONTRACT)) if (c.owner !== "core") expect(Object.hasOwn(REMOTE_OPS, k), k).toBe(false);
@@ -165,12 +165,18 @@ describe("service contract (#807)", () => {
       ["routinesRunNow", ["n"], true], ["routinesRunNow", ["n", true], true], ["routinesRunNow", ["n", "yes"], false], ["routinesRunNow", ["n", true, 1], false],
       ["routinesCheckNow", ["n"], true], ["routinesCheckNow", ["n", true], true], ["routinesCheckNow", ["n", 1], false],
       ["routinesRetryLast", ["n", "r"], true], ["routinesRetryLast", ["n", "r", true], true], ["routinesRetryLast", ["n", true], false],
+      // #1673: the chat's cards, and one run past a hold.
+      ...(["chatBoardConfirm", "chatGroupPauseConfirm"] as const).flatMap((k): [keyof typeof IPC, unknown[], boolean][] => [
+        [k, ["c1", "m"], true], [k, [{ cancel: "c1" }, "m"], true], [k, [{ cancel: 1 }, "m"], false], [k, ["c1"], false], [k, ["c1", "m", true], false]]),
+      ["chatSproutRun", ["n", "t", "m"], true], ["chatSproutRun", ["n", "t", "m", true], true], ["chatSproutRun", ["n", "t", "m", "yes"], false], ["chatSproutRun", ["n", "t", "m", true, 1], false],
+      ["chatTodoDispatch", ["n", "x", "run", "t", "m"], true], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true], true],
+      ["chatTodoDispatch", ["n", "x", "run", "t", "m", 1], false], ["chatTodoDispatch", ["n", "x", "run", "t", "m", true, 1], false],
     ];
     for (const [k, args, ok] of cases) {
       expect(contractRefusal(IPC[k], args, []) === undefined, `${k} ${JSON.stringify(args)}`).toBe(ok);
       expect(argsOk(REMOTE_OPS[k]!.args, args), `${k} ${JSON.stringify(args)}`).toBe(ok);
     }
-    for (const k of ["boardList", "boardSet", "routinesDropHeld", "groupHold"]) {
+    for (const k of ["boardList", "boardSet", "routinesDropHeld", "groupHold", "chatBoardConfirm", "chatGroupPauseConfirm"]) {
       expect(SHELL_REMOTE_OPS).toContain(k);
       expect(LEGACY_V9_OPS).not.toContain(k);
     }

@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import {
   finishedCard, reminderCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard, proposalCard, runningCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, routineProposalCard, routineResultCard,
-  liveSessionProposalCard, liveSessionResultCard, sendCard,
+  liveSessionProposalCard, liveSessionResultCard, sendCard, coordinationCard, sproutRunCard,
 } from "../src/cards.js";
 import { DELEGATE_GRANT_LINE } from "@bean/core";
 
@@ -337,4 +337,24 @@ test("note update card: target, versions and changed lines instead of the body; 
 
 test("note result card: a stale save says the note changed since Bean read it (#1429)", () => {
   expect(flatten(noteResultCard({ title: "Trip", savedBy: "bob", outcome: "stale" }))).toContain("changed since Bean read it");
+});
+
+test("signal and group cards show everything they do, then only the outcome (#1673)", () => {
+  const buttons = (c: object): string[] => ((c as { actions: { title: string }[] }).actions).map((a) => a.title);
+  const card = { id: "c-1", kind: "signal" as const, action: "clear" as const, title: "Clear deploy", change: "busy → not set", lines: ["Lets 1 sprout run: ship"] };
+  const s = JSON.stringify(coordinationCard({ card }));
+  for (const text of ["Clear deploy", "busy → not set", "Lets 1 sprout run: ship"]) expect(s).toContain(text);
+  expect(s).toContain('"beanAction":"confirm-signal"');
+  expect(s).toContain('"beanAction":"cancel-signal"');
+  expect(buttons(coordinationCard({ card }))).toEqual(["Clear", "Cancel"]);
+  expect(flatten(coordinationCard({ card: { ...card, kind: "group", action: "pause" } }))).toContain('"beanAction":"confirm-group-pause"');
+  const done = coordinationCard({ card, result: "Cleared" });
+  expect(buttons(done)).toEqual([]);
+  expect(JSON.stringify(done)).toContain("Cleared");
+  const plan = { routine: "drain", action: "run" as const, actionLine: "Works through 2 queued todos", resultsTo: "this chat", paused: false, queuesNew: false, todoDriven: true as const, thenTargets: ["after"] };
+  const held = sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "deploy = busy", canForce: true } } });
+  expect(buttons(held)).toEqual(["Run 1 task anyway", "Cancel"]);
+  expect(JSON.stringify(held)).toContain("On hold: deploy = busy");
+  expect(JSON.stringify(held)).toContain("Then may start: after");
+  expect(buttons(sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
 });

@@ -129,6 +129,16 @@ export function threadDispatches(file: string, thread: string): Dispatch[] {
   return conversationDispatches(file, "desktop", thread);
 }
 
+/** The newest open dispatch this chat `thread` queued for exactly this task (#1673); `pending` = no run
+ * has taken it yet. */
+export function openTodoDispatch(file: string, thread: string, todo: { routine: string; text: string }): { jobId: string; pending: boolean } | undefined {
+  const r = openDb(file).prepare(
+    `SELECT d.id AS id, t.status AS status FROM sprout_dispatches d JOIN todos t ON t.id = d.todo_id
+     WHERE d.surface = 'desktop' AND d.conversation = ? AND d.routine = ? AND d.status IS NULL AND t.text = ? ORDER BY d.created_at DESC LIMIT 1`,
+  ).get(thread, todo.routine, todo.text.trim()) as unknown as { id: string; status: string } | undefined;
+  return r && { jobId: r.id, pending: r.status === "pending" };
+}
+
 /** The origin has the result (a restored desktop chat read it): no sweep hands it off again. */
 export function markDispatchDelivered(file: string, id: string, now: () => Date = () => new Date()): void {
   openDb(file).prepare("UPDATE sprout_dispatches SET delivered_at = ? WHERE id = ? AND status IS NOT NULL AND delivered_at IS NULL")
@@ -204,14 +214,14 @@ export async function enqueueDispatchNotice(outbox: string, d: Dispatch & { surf
  * and closed at its end, then `deliver` (the owed-results sweep) posts it. Replaces the old
  * in-memory finish closure, which a restart mid-run dropped. */
 export function withDispatch(
-  trigger: (name: string, action: "run" | "check", opts: RunOpts & { brief: true }) => Promise<TriggerResult>,
+  trigger: (name: string, action: "run" | "check", opts: RunOpts & { brief: true }, force?: boolean) => Promise<TriggerResult>,
   deps: { file: string; surface: DispatchSurface; deliver: () => Promise<void>; now?: () => Date },
 ): SproutTrigger {
-  return async (name, action, origin: SproutOrigin) => {
+  return async (name, action, origin: SproutOrigin, force) => {
     // The run's bounded brief is the result the origin is owed (#918); a chat sink resolving to
     // the origin is skipped for that run, so the result isn't posted there twice (#920).
     const chat = deps.surface === "desktop" ? undefined : { transport: deps.surface, ...(origin.channel ? { channel: origin.channel } : {}) };
-    const t = await trigger(name, action, { brief: true, ...(chat ? { origin: chat } : {}) });
+    const t = await trigger(name, action, { brief: true, ...(chat ? { origin: chat } : {}) }, ...(force ? [true] : []));
     if (t.status !== "started") return t;
     let id: string;
     try {

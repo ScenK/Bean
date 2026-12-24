@@ -33,6 +33,30 @@ test("chat handler wires skills/projects/persona into converse", async () => {
   expect(out.proposedRun?.composedPrompt).toContain("BODY");
 });
 
+test("signal and group cards are offered only where they show, never in a chat linked to a channel (#1673)", async () => {
+  let offered: string[] = [];
+  const card = { id: "c1", kind: "signal" as const, action: "clear" as const, title: "Clear ci", change: "red → not set", lines: [] };
+  const propose = vi.fn(async () => ({ card }));
+  const handler = buildChatHandler({
+    loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
+    converse: async ({ tools }) => {
+      offered = tools.map((t) => t.name).filter((n) => n === "propose_signal" || n === "propose_group_pause");
+      return { content: "ok", toolCalls: [{ name: "propose_signal", args: { action: "clear", key: "ci" } }] };
+    },
+    getModel: () => "m", projectSkillsDir: "/b/ps", skillsDir: "/b/s", projectsFile: "/b/p.json", personaFile: "/b/persona.json", projectPersonaFile: "/b/pp.json",
+    loadMemories: async () => [], dbFile: "/b/memory.json",
+    coordination: (clientId) => (clientId === 7 ? { propose } : undefined),
+  });
+  expect((await handler({ history: [], message: "clear ci" }, 7, "m1")).coordinationCard).toEqual(card);
+  expect(offered).toHaveLength(2);
+  expect(propose).toHaveBeenCalledWith({ kind: "signal", action: "clear", key: "ci" }, "m1");
+  await handler({ history: [], message: "clear ci" }, 8, "m1"); // an older remote shell
+  expect(offered).toEqual([]);
+  await handler({ history: [], message: "clear ci", bindingGeneration: "g1" }, 7, "m1");
+  expect(offered).toEqual([]);
+  expect(propose).toHaveBeenCalledTimes(1);
+});
+
 test("chat handler offers the desktop hand-off only to a chat that can open a live session", async () => {
   let toolNames: string[] = [];
   let description = "";

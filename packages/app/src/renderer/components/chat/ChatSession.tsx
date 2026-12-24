@@ -31,7 +31,7 @@ import { ADOPT_PREFIX, withSaveAck } from "./ChatSidebar.js";
 import { composePrompt, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, linkedNoteData, type DelegateOutcome } from "@bean/core/prompt";
 import { isTextDocument } from "@bean/core/text-document";
 import { sproutCheckText } from "@bean/core/sprout-trigger";
-import { CARD_LEAD } from "@bean/core/card-record";
+import { CARD_LEAD, COORDINATION_CHANGED } from "@bean/core/card-record";
 import { followUpRefusedText, GRANT_IDLE_MS, GRANT_MISMATCH_TEXT } from "@bean/core/delegate-grant";
 import { beanEfforts } from "@bean/core/models";
 import { dataUrlToAttachment, labelNoteImages, uploadNoteImages, withNoteImageRefs } from "../../shared/note-images.js";
@@ -130,7 +130,7 @@ export const hasRunningSprouts = (items: readonly ChatItem[]): boolean =>
   items.some((it) => (it.kind === "sprout" || it.kind === "todo") && (it.state === "running" || it.state === "sending"));
 
 // Every card that waits on a tap; memory/forgot receipts and status rows aren't decisions.
-const CARD_KINDS: ReadonlySet<ChatItem["kind"]> = new Set(["proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "plan"]);
+const CARD_KINDS: ReadonlySet<ChatItem["kind"]> = new Set(["proposal", "delegate", "note", "skill", "offer", "todo", "sprout", "send", "routine", "coordination", "plan"]);
 
 type PlanItem = Extract<ChatItem, { kind: "plan" }>;
 /** The chat's plan that's starting or hasn't ended (#1456): work — the chat stays mounted (a release
@@ -1524,6 +1524,7 @@ export function ChatSession({
         if (res.proposedTodo) next.push({ kind: "todo", id: newId(), todo: res.proposedTodo, state: "pending" });
         if (res.sproutRun) next.push({ kind: "sprout", id: newId(), plan: res.sproutRun, state: "pending" });
         if (res.sendCard) next.push({ kind: "send", id: newId(), card: res.sendCard, state: "pending" });
+        if (res.coordinationCard) next.push({ kind: "coordination", id: newId(), card: res.coordinationCard, state: "pending" });
         if (res.routineDraft) next.push({ kind: "routine", id: newId(), card: res.routineDraft, state: "pending" });
         if (contTask !== undefined) next.splice(0, next.length, ...placeContinued(next, contTask, continued?.items ?? []));
         if (res.proposedDelegate) {
@@ -2894,7 +2895,7 @@ export function ChatSession({
   // A confirm card's tap (#1540): "saving" holds it to one tap; a refusal puts it back to pending; a connection
   // lost after the call went out may have saved, so the card settles "unknown" and is never offered again.
   // itemsRef too, at once: a second tap before the next render must already see the first.
-  const setCard = (kind: "note" | "skill" | "send" | "routine", id: string, state: "pending" | "saving" | "sending" | "unknown"): void => {
+  const setCard = (kind: "note" | "skill" | "send" | "routine" | "sprout" | "coordination", id: string, state: "pending" | "saving" | "sending" | "running" | "dismissed" | "unknown"): void => {
     const patch = (xs: ChatItem[]): ChatItem[] => xs.map((it) => (it.id === id && it.kind === kind ? { ...it, state } as ChatItem : it));
     itemsRef.current = patch(itemsRef.current);
     setItems(patch);
@@ -3021,11 +3022,14 @@ export function ChatSession({
   const todoTapsRef = useRef(new Set<string>());
   const dispatchTodo = async (id: string, mode: "run" | "queue"): Promise<void> => {
     const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "todo" }> => it.kind === "todo" && it.id === id);
-    if (!item || item.state !== "pending" || todoTapsRef.current.has(id)) return;
+    // Held: the first Run now only queued it; the next one runs that same task past the hold.
+    const force = mode === "run" && item?.todo.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
+    if (!item || (item.state !== "pending" && !(item.state === "queued" && force)) || todoTapsRef.current.has(id)) return;
     todoTapsRef.current.add(id);
     const set = (patch: Partial<Extract<ChatItem, { kind: "todo" }>>): void =>
       setItems((prev) => prev.map((it) => (it.id === id && it.kind === "todo" ? { ...it, ...patch } : it)));
-    set({ state: "sending" });
+    // One already queued keeps its job id through a restart, so it stays a card that awaits its end.
+    set({ state: item.jobId ? "running" : "sending" });
     const { routine, text } = item.todo;
     try {
       // The result's origin is this chat's thread: give an untitled chat one now, so it's in history.
@@ -3033,9 +3037,9 @@ export function ChatSession({
         threadRef.current = { id: crypto.randomUUID(), title: threadTitle(text) };
         onActive(threadRef.current.id);
       }
-      const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId);
+      const res = await window.bean.chatTodoDispatch(routine, text, mode, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force);
       if (!("jobId" in res)) {
-        set({ state: "pending" });
+        set({ state: item.state });
         todoTapsRef.current.delete(id);
         addStatus(res.reason, "error");
         return;
@@ -3043,12 +3047,15 @@ export function ChatSession({
       const { jobId } = res;
       const result = res.outcome === "running" ? "Running only this task — its result comes back here."
         : res.outcome === "next" ? `${routine} is working on another task. Yours runs next, right after it.`
+        : res.blocked ? `Queued — waiting on \`${res.blocked.on}\``
+        : mode === "queue" && item.todo.held ? `Queued — waiting on \`${item.todo.held.on}\``
         : res.reason ? `${res.reason} — it's first in the queue; its result comes back here.`
         : `Queued${res.ahead ? ` · ${res.ahead} ahead` : ""} — I'll report here when it runs.`;
       const early = pendingSproutEndsRef.current.get(jobId);
       pendingSproutEndsRef.current.delete(jobId);
       flushRef.current = true;
-      const settled = { ...item, state: res.outcome === "running" ? "running" as const : "queued" as const, jobId, result };
+      if (res.outcome === "queued") todoTapsRef.current.delete(id);
+      const settled = { ...item, ...(res.blocked ? { todo: { ...item.todo, held: res.blocked } } : {}), state: res.outcome === "running" ? "running" as const : "queued" as const, jobId, result };
       setItems((prev) => {
         const next = prev.map((it) => (it.id === id && it.kind === "todo" ? settled : it));
         return early ? applySproutEnd(next, early).items : next;
@@ -3058,7 +3065,7 @@ export function ChatSession({
         if (lb) void sendRef.current(lb.text, lb.display, true, undefined, lb.source);
       }
     } catch (err) {
-      set({ state: "pending" });
+      set({ state: item.state });
       todoTapsRef.current.delete(id);
       addStatus(`Couldn't hand over the task: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -3075,11 +3082,16 @@ export function ChatSession({
     if (!item || item.state !== "pending") return;
     const settle = (result: string, failed = false): void =>
       setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "done" as const, result, ...(failed ? { failed } : {}) } : it)));
-    setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "running" as const } : it)));
+    setCard("sprout", id, "running");
     const { plan } = item;
+    const force = plan.held?.canForce === true && caps.support("chatBoardConfirm") === "yes";
+    // Held since the card was made: it goes back to waiting, now saying so and offering the one run past it.
+    const hold = (held: NonNullable<typeof plan.held>): void =>
+      setItems((prev) => prev.map((it) => (it.id === id && it.kind === "sprout" ? { ...it, state: "pending" as const, plan: { ...plan, held } } : it)));
     try {
       if (plan.action === "check") {
-        const checked = await window.bean.routinesCheckNow(plan.routine);
+        const checked = await window.bean.routinesCheckNow(plan.routine, force);
+        if (checked.blocked && checked.newItems === 0 && !checked.error) { hold(checked.blocked); return; }
         settle(sproutCheckText(checked, plan.queuesNew), Boolean(checked.error));
       }
       else {
@@ -3088,8 +3100,9 @@ export function ChatSession({
           threadRef.current = { id: crypto.randomUUID(), title: threadTitle(plan.actionLine) };
           onActive(threadRef.current.id);
         }
-        const res = await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId);
+        const res = await window.bean.chatSproutRun(plan.routine, threadRef.current?.id ?? offRecordThreadRef.current, mountId, force);
         const jobId = res.jobId;
+        if (res.blocked) { hold(res.blocked); return; }
         if (!jobId) { settle(res.reason ?? "Couldn't start"); return; }
         const early = pendingSproutEndsRef.current.get(jobId);
         pendingSproutEndsRef.current.delete(jobId);
@@ -3128,6 +3141,30 @@ export function ChatSession({
       if (isConnectionLost(err)) return setState("unknown");
       setState("pending");
       setItems((prev) => [...prev, { kind: "status", id: newId(), text: `Couldn't send: ${err instanceof Error ? err.message : String(err)}`, tone: "error" }]);
+    }
+  };
+
+  // Main keeps the change and re-reads what it would do; when that moved, the card shows the new version.
+  const answerCoordination = async (id: string, confirm: boolean): Promise<void> => {
+    const item = itemsRef.current.find((it): it is Extract<ChatItem, { kind: "coordination" }> => it.kind === "coordination" && it.id === id);
+    if (!item || item.state !== "pending") return;
+    const set = (patch: Partial<Extract<ChatItem, { kind: "coordination" }>>): void =>
+      setItems((prev) => prev.map((it) => (it.id === id && it.kind === "coordination" ? { ...it, notice: undefined, ...patch } : it)));
+    const answer = item.card.kind === "signal" ? window.bean.chatBoardConfirm : window.bean.chatGroupPauseConfirm;
+    if (!confirm) {
+      setCard("coordination", id, "dismissed");
+      answer({ cancel: item.card.id }, mountId).catch(() => {}); // nothing was applied either way
+      return;
+    }
+    setCard("coordination", id, "sending");
+    try {
+      const res = await answer(item.card.id, mountId);
+      if ("done" in res) set({ state: "done" });
+      else if ("changed" in res) set({ state: "pending", card: res.changed, notice: COORDINATION_CHANGED });
+      else set({ state: "failed", notice: res.problem });
+    } catch (err) {
+      if (isConnectionLost(err)) return set({ state: "unknown" });
+      set({ state: "failed", notice: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -3848,6 +3885,7 @@ export function ChatSession({
         onTodoDispatch={(id, mode) => void dispatchTodo(id, mode)}
         onTodoDismiss={dismissTodo}
         onSproutTrigger={(id) => void triggerSprout(id)}
+        onCoordination={(id, confirm) => void answerCoordination(id, confirm)}
         onSproutDismiss={dismissSprout}
         onSendConfirm={(id, optionId) => void confirmSend(id, optionId)}
         onSendDismiss={dismissSend}

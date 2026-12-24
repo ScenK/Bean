@@ -17,7 +17,7 @@ import type { DeskContinueLinkRequest, DeskContinueReply, DeskContinueRequest, D
 import type { PlanAnswer, PlanControl, PlanStateEvent } from "@bean/host";
 import type { InteractivePlan } from "@bean/core";
 import type { AliasResult, ReactionOutcome } from "@bean/core";
-import type { DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, WatchCheckResult } from "@bean/core";
+import type { CoordinationAnswer, GuardRefusal, DesktopChatHit, DesktopChatListing, GroupHoldMutation, OwnerSignalMutation, SproutPauseRequest, SproutPauseResult, WatchCheckResult } from "@bean/core";
 
 contextBridge.exposeInMainWorld("bean", {
   handshake: (): Promise<Handshake> => ipcRenderer.invoke(IPC.handshake),
@@ -27,10 +27,11 @@ contextBridge.exposeInMainWorld("bean", {
   delegateRevoke: (mountId: string): void => ipcRenderer.send(IPC.delegateRevoke, mountId),
   onDelegateEvent: (cb: (e: DelegateEvent) => void) =>
     ipcRenderer.on(IPC.delegateEvent, (_e, ev: DelegateEvent) => cb(ev)),
-  chatSproutRun: (name: string, thread: string, mountId: string): Promise<{ jobId?: string; reason?: string }> =>
-    ipcRenderer.invoke(IPC.chatSproutRun, name, thread, mountId),
-  chatTodoDispatch: (routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string): Promise<TodoDispatchAnswer | { reason: string }> =>
-    ipcRenderer.invoke(IPC.chatTodoDispatch, routine, text, mode, thread, mountId),
+  // `force` is sent only when set: an older core refuses the extra argument.
+  chatSproutRun: (name: string, thread: string, mountId: string, force?: boolean): Promise<{ jobId?: string; reason?: string; blocked?: GuardRefusal }> =>
+    ipcRenderer.invoke(IPC.chatSproutRun, name, thread, mountId, ...(force === true ? [true] : [])),
+  chatTodoDispatch: (routine: string, text: string, mode: "run" | "queue", thread: string, mountId: string, force?: boolean): Promise<TodoDispatchAnswer | { reason: string }> =>
+    ipcRenderer.invoke(IPC.chatTodoDispatch, routine, text, mode, thread, mountId, ...(force === true ? [true] : [])),
   onSproutEvent: (cb: (e: SproutPush) => void) => ipcRenderer.on(IPC.sproutEvent, (_e, ev: SproutPush) => cb(ev)),
   liveStart: (req: LiveStartRequest, mountId: string): Promise<LiveStartResult> => ipcRenderer.invoke(IPC.liveStart, req, mountId),
   // An absent delta is omitted, not sent as undefined: a remote core's JSON wire would make it null.
@@ -290,6 +291,8 @@ contextBridge.exposeInMainWorld("bean", {
   sendToDestination: (proposalId: string, optionId: string, mountId: string): Promise<SendResult> =>
     ipcRenderer.invoke(IPC.sendToDestination, proposalId, optionId, mountId),
   routineDraftSave: (id: string, mountId: string): Promise<RoutineDraftResult> => ipcRenderer.invoke(IPC.routineDraftSave, id, mountId),
+  chatBoardConfirm: (answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer> => ipcRenderer.invoke(IPC.chatBoardConfirm, answer, mountId),
+  chatGroupPauseConfirm: (answer: string | { cancel: string }, mountId: string): Promise<CoordinationAnswer> => ipcRenderer.invoke(IPC.chatGroupPauseConfirm, answer, mountId),
   chatopsStart: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStart, bot),
   chatopsStop: (bot: ChatopsBot): Promise<void> => ipcRenderer.invoke(IPC.chatopsStop, bot),
   onChatopsEvent: (cb: (e: ChatopsEvent) => void) =>

@@ -310,6 +310,21 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         }
         await stop.click();
         await expect(win.getByText("Stopped by you.")).toBeVisible();
+        // #1673: a pending group pause card, and a sprout card on hold.
+        for (const [name, args, shows] of [
+          ["propose_group_pause", { action: "pause", group: "Ops", until: null }, "deployer"],
+          ["propose_sprout_run", { routine: "deployer" }, "On hold"],
+        ] as const) {
+          stub.queue({ toolCall: { name, args } });
+          await win.locator(".bean-input--composer").fill("go on");
+          await win.locator(".bean-input--composer").press("Enter");
+          await expect(win.locator(".bean-card").last()).toContainText(shows);
+          for (const theme of ["hearth", "graphite"]) {
+            await setTheme(win, theme);
+            expect(await win.evaluate(SCAN), `${name} card / ${theme}`).toEqual([]);
+          }
+          await win.locator(".bean-card").last().getByRole("button", { name: "Cancel" }).click();
+        }
         // #746: a live message the agent hasn't picked up — its outline and "Not read yet" caption
         // (revealed after ~1.5s; toBeVisible waits past the hidden phase).
         await win.locator(".bean-agent-seg--agent").click();
