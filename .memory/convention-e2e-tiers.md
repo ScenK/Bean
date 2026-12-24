@@ -45,6 +45,8 @@ file + exact title — never a substring):
   the switch is lost. Wait for `.bean-chat-sidebar-home--active` before the first composer action.
   Seen (#1474): a fake CLI's argv file polled with 15 s — under load the spawned child took 15–25 s
   to write it. A wait on a real child process needs a budget that holds under load; size the test to fit.
+  Seen (#1701): `contrast.e2e.ts` grew to 26–28 s on arm64, so Intel (every PR's first attempt) always
+  hit the 30 s default. The same spec red on several unrelated PRs is not a flake: compare its passing time.
 - No `retries` in `playwright.config.ts`: the avatar startup race
   ([project-e2e-ipc-ready-race.md](project-e2e-ipc-ready-race.md)) looked like a flake and was a
   real bug — quarantine keeps that signal as an issue instead of hiding it.
