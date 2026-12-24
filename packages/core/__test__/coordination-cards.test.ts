@@ -129,6 +129,20 @@ describe("a group card (#1673)", () => {
     expect(await s.propose({ kind: "group", action: "resume", group: "work" }, "a")).toEqual({ problem: "work isn't paused." });
     expect(await s.propose({ kind: "group", action: "pause", group: "home" }, "a")).toEqual({ problem: "There's no sprout group called home. You have: work." });
   });
+
+  it("a resume leaves the tasks of a cron sprout paused on its own waiting (#1688)", async () => {
+    applyGroupHold(file, { action: "pause", group: "Work", version: 0, until: null }, now);
+    await addTodo(file, "drain", "one");
+    const linesWith = async (offsetMs: number) => {
+      writeFileSync(join(dir, ".state.json"), JSON.stringify({ drain: { history: [], pausedUntil: new Date(now.getTime() + offsetMs).toISOString() } }));
+      return (await cardOf(store(), { kind: "group", action: "resume", group: "work" })).lines;
+    };
+    expect(await linesWith(3_600_000)).toEqual(["Resumes 2 sprouts: ship, drain", "1 queued task will still wait"]);
+    expect(await linesWith(-3_600_000)).toEqual(["Resumes 2 sprouts: ship, drain", "1 queued task can run"]);
+    // Left over from when it was on a cron: it pauses nothing now.
+    routines = routines.map((r) => (r.name === "drain" ? { ...r, cron: undefined, triggered: true } : r));
+    expect(await linesWith(3_600_000)).toEqual(["Resumes 2 sprouts: ship, drain", "1 queued task can run"]);
+  });
 });
 
 describe("the tools' arguments", () => {

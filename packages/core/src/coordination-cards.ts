@@ -129,8 +129,10 @@ function groupEffect(p: ProposedGroupPause, s: StandingSnapshot, dbFile: string)
   const queued = (of: Routine[]): number => of.reduce((n, r) => n + (r.todoDriven ? pendingTodoCount(dbFile, r.name) : 0), 0);
   // The standing of a paused member says "group", so read what a resume leaves waiting from its guards.
   const still = p.action === "resume" ? members.filter((r) => evaluateGuards(coordinationOf(r).requires, s.signals, s.now).blocked.length > 0).map((r) => r.name) : [];
+  // Its own pause outlasts the group's (its standing says "group" here too).
+  const paused = (r: Routine): boolean => r.cron !== undefined && Date.parse(s.states[r.name]?.pausedUntil ?? "") > s.now.getTime();
   // One that's off, ended or broken doesn't run its queue either.
-  const runnable = p.action === "resume" ? queued(members.filter((r) => r.enabled && !hasEnded(r, s.now) && describeCoordinationErrors(r).length === 0 && !still.includes(r.name))) : 0;
+  const runnable = p.action === "resume" ? queued(members.filter((r) => r.enabled && !hasEnded(r, s.now) && describeCoordinationErrors(r).length === 0 && !paused(r) && !still.includes(r.name))) : 0;
   const waiting = queued(members) - runnable;
   const dropped = p.action === "pause" ? all.filter((n) => s.standings.get(n)?.heldSlotAt !== undefined) : [];
   return {
