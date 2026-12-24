@@ -16,6 +16,9 @@ export interface PendingTodo {
   report?: { channel?: string };
   /** The owner's answer to a plain sprout's post (#1135): owner-only taps, queued as an answer. */
   answer?: boolean;
+  /** Its card said what holds the sprout and offered to run it once anyway (#1673). Frozen here: a tap
+   * only names the proposal. */
+  force?: true;
   cardActivityId?: string;
   createdAt: number;
 }

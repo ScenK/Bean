@@ -79,7 +79,7 @@ Day to day:
 bean-core update                 # latest signed release; lists running work and asks before stopping it
 bean-core update --yes           # same, stops running work without asking
 ./bean-core-<newer>/install.sh   # upgrade from a tarball: installs that version, flips current/previous, restarts
-bean-core rollback               # swap current and previous, restart
+bean-core rollback               # swap current and previous, restart (a version without group pauses runs paused groups)
 bean-core --version              # prints `bean-core <ver> contract <n>`; reads nothing
 bean-core audit --since 24h      # who ran what from Discord/Teams (see Run audit log)
 ./bean-core-<ver>/install.sh --uninstall   # or ~/.local/share/bean-core/current/install.sh --uninstall
@@ -92,6 +92,10 @@ delegate, sprout run, chat turn, open agent session, or a bot's run) → it list
 changes nothing unless you confirm (or passed `--yes`). Otherwise it flips the links and exits;
 launchd / systemd start the new version. With no core running, the command updates the links
 itself and restarts the service.
+
+Rolling back (or a release note for a downgrade): a core from before sprout signals skips sprouts that
+start after another one (`"triggered": true`) when it loads them, and ignores `requires`, so held
+sprouts run regardless. Their files are kept and work again after the next update.
 
 `--uninstall` stops and removes the service, the wrapper and every installed version. It keeps
 `~/.bean` (config, memories, notes, sprouts) and the macOS log; delete them yourself.

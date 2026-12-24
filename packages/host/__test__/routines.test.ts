@@ -47,6 +47,21 @@ test("routine state carries the host's sink problems, so the panel lists the spr
   expect(state.r).not.toHaveProperty("sinkProblems");
 });
 
+test("routine state carries coordination problems, handoffs a cap stopped included (#1667)", async () => {
+  const h = buildRoutineHandlers({
+    loadRoutines: async () => [routine, { ...routine, name: "a", then: [{ id: "e", target: "gone", action: "start" }] }],
+    saveRoutine: vi.fn(async () => {}), deleteRoutine: vi.fn(async () => {}),
+    loadStates: async () => ({}), isRunning: () => false, runningCount: () => 0,
+    runNow: async () => ({ started: true }),
+    handoffProblems: () => [{ routine: "a", severity: "warning", text: "stopped" }],
+  });
+  const state = await h.state();
+  expect(state.a?.coordinationProblems).toEqual([
+    { severity: "warning", text: "hands off to gone, which doesn't exist" }, { severity: "warning", text: "stopped" },
+  ]);
+  expect(state.r).not.toHaveProperty("coordinationProblems");
+});
+
 test("routine state fills the queue for every todo-driven sprout, cron included", async () => {
   const queueCounts = vi.fn(async () => ({ pending: 2, running: 3 }));
   const h = buildRoutineHandlers({

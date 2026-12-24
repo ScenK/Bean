@@ -57,7 +57,7 @@ export interface RemoteCoreDeps {
 }
 
 /** What this shell announces on `attach` (#1531): grows as the features it names land. */
-export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink"];
+export const SHELL_ATTACH_FEATURES: readonly ShellFeature[] = ["routineDrafts", "noteLink", "coordinationCards"];
 
 /** Stop/cancel controls: never stuck behind reads or uploads waiting for an in-flight slot (#1531). */
 const STOP_OPS = new Set(["chatStop", "routineStop", "delegateCancel", "liveStop", "liveInterrupt", "routinesCancelBuild", "chatopsStop"]);
@@ -454,7 +454,7 @@ const CHAT_WINDOW_OPS = new Set([
   "syncedChatList", "syncedChatGet", "syncedChatSend", "syncedChatResume",
   // #1539: the history sidebar (no mount) and the mount-owned cards and staging.
   "chatThreadList", "chatThreadSearch", "chatThreadDelete", "chatThreadStar", "chatThreadRename", "chatThreadGroup", "chatThreadGroupRename",
-  "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage",
+  "sendToDestination", "routineDraftSave", "planGraduate", "chatStageImage", "chatBoardConfirm", "chatGroupPauseConfirm",
 ]);
 
 /** The IPC adapter for a remote core: the remote-safe core channels go over the wire, with the chat

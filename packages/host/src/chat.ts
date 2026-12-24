@@ -3,7 +3,7 @@ import {
   checkImageAttachments, compactHistory, gapMarkerLine, availableModels, planSproutRun, homeDestination, makeBackgroundWorkTool, makeSproutReadTools, listNotesTool, loadNotes, searchChatsTool, searchMemoriesTool, threadDispatches, type SproutRunBlock,
   type Project, type Skill, type ConverseDeps, type ConverseResult, type ChatRequest, type Persona, type HomeDms,
   type ActiveAgentSession, type SproutExtendResult, type SproutPauseRequest, type SproutPauseResult, type CliName, type Memory, type ActionTool, type AvailableModel, type Routine, type CliModels, type SendCard,
-  type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard,
+  type ProposedRoutine, type RoutineAuthoring, type RoutineDraftCard, type CoordinationCards, type SproutRunFacts,
   DESKTOP_CHAT_MAX_BYTES, HOME_THREAD_ID, DEFAULT_PERSONA, type HomePost, type MindItem, type ScheduleEvent, type DesktopChat, type DesktopChatInput, type DesktopChatListing, type DesktopChatHit, type DispatchStatus,
   CHAT_GAP_MS, MAIN_CONVERSATION_ID, checkKeyedTurns, desktopTurnKey, boundMainLog, pauseReminderTool, type ChatTurn, ConversationStore, type KeyedTurn,
   mainSince, homeMainCursor, setHomeMainCursor, type MainSince, taskContextTail, quoteBlock, quoteWithReply, outboxErrorLine, recordBeanMessage, type OutboxMessage,
@@ -52,7 +52,7 @@ export interface ChatHandlerDeps {
   beanDirPath?: string;
   loadRoutines?: () => Promise<Routine[]>;
   /** A sprout's pending todos and whether its watch is seeded — enables propose_sprout_run. */
-  sproutFacts?: (routine: Routine) => Promise<{ pending: number; seeded: boolean }>;
+  sproutFacts?: (routine: Routine) => Promise<SproutRunFacts>;
   /** The run card names the owner DMs a Home post is copied to (#1069); absent = none. */
   homeDms?: () => Promise<HomeDms>;
   /** Enables background_work (#924): the sprouts' state file, the live run counts, and the chat
@@ -67,6 +67,9 @@ export interface ChatHandlerDeps {
   /** Enables propose_send: matches the spoken destination and keeps the proposal for the Send tap
    * of the chat (mount key) that asked. */
   proposeSend?: (destination: string, body: string, owner: string) => SendCard;
+  /** Enables propose_signal / propose_group_pause (#1673) for a chat whose client shows their cards (else
+   * undefined). Never in a chat linked to a Discord thread: its replies are public there. */
+  coordination?: (clientId: ClientId) => Pick<CoordinationCards, "propose"> | undefined;
   /** Enables propose_routine (#982) for a chat whose client can save it (else undefined): the
    * tool's names (`authoring`, from every sprout) and the card that keeps the draft for its Save. */
   routineDrafts?: (clientId: ClientId) => {
@@ -261,16 +264,18 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
         })
       : undefined;
     const work = deps.backgroundWork;
+    // A chat linked to a Discord thread answers into that thread: no signal or wiring there.
+    const view = channelSafe ? "admin" as const : "owner" as const;
     // The desktop is the owner's own machine: background_work shows everything (no viewer).
     const workTool = work
       ? makeBackgroundWorkTool({
-          file: deps.dbFile, stateFile: work.stateFile, running: async () => work.running(),
+          file: deps.dbFile, stateFile: work.stateFile, view, ...(deps.loadRoutines ? { routines: deps.loadRoutines } : {}), running: async () => work.running(),
           dispatches: () => (mountId === undefined ? [] : work.threadsOf(mountId).flatMap((t) => threadDispatches(deps.dbFile, t))),
         })
       : undefined;
     // The desktop is the owner's: read_sprout / read_skill / run_history over every sprout and skill.
     const readTools = work && deps.loadRoutines
-      ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile })
+      ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile, view })
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
@@ -365,6 +370,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     try { seeds = (await deps.seeds?.(mountId)) ?? []; } catch { /* none this turn */ }
     let schedule: ScheduleEvent[] | undefined;
     try { schedule = await deps.schedule?.(mountId); } catch { /* none this turn */ }
+    const coordination = clientId !== undefined && mountId !== undefined && !channelSafe ? deps.coordination?.(clientId) : undefined;
     const result = await converse({
       cacheKey: "converse-desktop",
       history,
@@ -398,6 +404,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       sproutCatalog: deps.sproutFacts ? routines.map((r) => ({ name: r.name, description: r.description, takesTask: r.todoDriven })) : [],
       webSearch: deps.webSearch?.() ?? false,
       sendAvailable: deps.proposeSend !== undefined && mountId !== undefined,
+      coordinationAvailable: coordination !== undefined,
       ...(drafts ? { routineAuthoring: drafts.authoring(allRoutines) } : {}),
       ...(active ? { activeSession: {
         ...active, projectName: projects.find((p) => p.path === active.projectPath)?.name ?? (basename(active.projectPath) || "scratch"),
@@ -412,6 +419,12 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       result.sendCard = deps.proposeSend(result.proposedSend.destination, result.proposedSend.text, mountId);
       delete result.proposedSend;
     }
+    if (result.proposedCoordination && coordination && mountId !== undefined) {
+      const out = await coordination.propose(result.proposedCoordination, mountId);
+      if ("card" in out) result.coordinationCard = out.card;
+      else result.reply = out.problem;
+      delete result.proposedCoordination;
+    }
     if (result.proposedRoutine && drafts && mountId !== undefined) {
       result.routineDraft = await drafts.propose(result.proposedRoutine, mountId);
       delete result.proposedRoutine;
@@ -419,6 +432,9 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
     if (result.proposedSproutRun && deps.sproutFacts) await planSproutCard(result, routines, deps.sproutFacts, homeDestination(persona.name, await deps.homeDms?.()));
     if (result.proposedTodo && deps.todoAhead) {
       try { result.proposedTodo = { ...result.proposedTodo, ahead: deps.todoAhead(result.proposedTodo.routine) }; } catch { /* the card just omits it */ }
+      const target = routines.find((r) => r.name === result.proposedTodo!.routine);
+      const held = target && (await deps.sproutFacts?.(target))?.held;
+      if (held) result.proposedTodo.held = held;
     }
     if (imageTool && imageTool.paths.length > 0) {
       result.generatedImages = await Promise.all(imageTool.paths.map(async (path) => ({
@@ -487,8 +503,8 @@ async function planSproutCard(
   delete result.proposedSproutRun;
   const routine = routines.find((r) => r.name === name);
   if (!routine) return; // converse already refused names outside the catalog
-  const { pending, seeded } = await facts(routine);
-  const out = planSproutRun(routine, pending, seeded, home);
+  const { pending, seeded, held } = await facts(routine);
+  const out = planSproutRun(routine, pending, seeded, home, held);
   if ("plan" in out) result.sproutRun = out.plan;
   else result.reply = SPROUT_BLOCKED[out.blocked](name);
 }

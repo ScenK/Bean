@@ -4,7 +4,9 @@ import type { ActionTool } from "./converse.js";
 import type { CliName } from "./launcher.js";
 import { dbFile, outboxDir, personaFile, remindersFile, routinesDir, routineStateFile, skillsDir } from "./config.js";
 import type { DelegateSpawnFn } from "./delegate.js";
-import { commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, getHeldSlot, listSignals, upsertHeldSlot } from "./coordination-store.js";
+import {
+  claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, enqueueHandoffTodo, getHeldSlot, listGroupHolds, listSignals, recoverHandoffs, settleHandoffs, upsertHeldSlot,
+} from "./coordination-store.js";
 import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dispatch-store.js";
 import { loadMemories } from "./memory/store.js";
 import { loadPersona } from "./persona-store.js";
@@ -134,18 +136,26 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     claimTodo: (r) => claimTodo(db, r),
     claimTodoById: (id) => claimTodoById(db, id),
     pollWatch: (w, onWrites) => pollWatch(w, watchPoll, onWrites),
-    commitSignals: (routine, runId, signals) => {
-      if (!commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs: [] }, new Date())) {
-        console.warn(`bean: dropped sprout "${routine}"'s signals — this Bean doesn't hold the scheduler lease`);
+    commitSignals: (routine, runId, signals, handoffs = []) => {
+      if (!commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs }, new Date())) {
+        console.warn(`bean: dropped sprout "${routine}"'s signals and handoffs — this Bean doesn't hold the scheduler lease`);
       }
     },
     signals: () => listSignals(db),
+    groupHolds: (now) => listGroupHolds(db, now),
     heldSlots: {
       get: (r) => getHeldSlot(db, r),
       upsert: (s) => upsertHeldSlot(db, s),
       consume: (r, slotAt) => consumeHeldSlot(db, r, slotAt),
       drop: (r, slotAt) => dropHeldSlot(db, r, slotAt),
       delete: (r) => deleteHeldSlot(db, r),
+    },
+    handoffs: {
+      recover: (now) => recoverHandoffs(db, deps.leaseHolder(), now),
+      due: () => dueHandoffs(db),
+      claim: (id, now) => claimHandoff(db, deps.leaseHolder(), id, now),
+      queue: (e, now) => enqueueHandoffTodo(db, deps.leaseHolder(), e, now),
+      settle: (ids, status, reason, now) => settleHandoffs(db, deps.leaseHolder(), ids, status, reason, now),
     },
     watchSeen: {
       isSeeded: (r, source) => isWatchSeeded(db, r, source),

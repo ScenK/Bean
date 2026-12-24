@@ -38,6 +38,17 @@ test("component windows: skills, projects, settings open and render their fixtur
 
     const settings = await open("settings");
     await expect(settings.locator('input[placeholder="sk-…"]')).toBeVisible();
+
+    // #1669: a Sprouts deep link opens the sprout with the refused signal drafted, never saved.
+    const target = { routine: "nightly", prefillWrite: { key: "quota", value: "low", sourceKind: "step", stepId: "check" } };
+    const [sprouts] = await Promise.all([
+      app.waitForEvent("window"),
+      avatar.evaluate((t) => (window as unknown as { bean: { openComponent: (kind: string, payload: unknown) => void } }).bean.openComponent("routines", t), target),
+    ]);
+    await expect(sprouts.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+    await expect(sprouts.getByLabel("Signal 1 name")).toHaveValue("quota");
+    await expect(sprouts.getByLabel("Signal 1 lasts")).toBeFocused();
+    expect(await readFile(join(home.homeDir, ".bean", "routines", "nightly.json"), "utf8")).not.toContain("quota");
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

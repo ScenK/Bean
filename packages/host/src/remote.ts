@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, briefGuard, coRecipientsGuard, CONTRACT_VERSION, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -297,8 +297,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   chatGatherContext: op((h, c, anchor, mountId) => h.chat.gatherContext(c, mountId, anchor), taskAnchor, str),
   rememberOnClose: op((h, c, transcript, opts) => h.chat.rememberOnClose(c, transcript, opts), arr(turn), closeOpts),
   delegateStart: op((h, c, req, mountId) => h.chat.delegateStart(c, mountId, req), delegateStart, str),
-  chatSproutRun: op((h, c, name, thread, mountId) => h.chat.sproutRun(c, mountId, name, thread), str, str, str),
-  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread), str, str, oneOf("run", "queue"), str, str),
+  chatSproutRun: op((h, c, name, thread, mountId, force) => h.chat.sproutRun(c, mountId, name, thread, force), str, str, str, opt(bool)),
+  chatTodoDispatch: op((h, c, routine, text, mode, thread, mountId, force) => h.chat.todoDispatch(c, mountId, routine, text, mode, thread, force), str, str, oneOf("run", "queue"), str, str, opt(g.either(bool, str))),
   delegateCancel: op((h, _c, taskId) => h.cancelDelegate(taskId), str),
   // A delegate card's Dismiss / the agent session's End (epic #1111): the chat's task grant ends.
   delegateRevoke: op((h, c, mountId) => h.chat.revokeGrant(c, mountId), str),
@@ -322,6 +322,9 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   planGraduate: op((h, c, planId, name, mountId) => h.chat.planGraduate(c, mountId, planId, name), str, str, str),
   sendToDestination: op((h, c, proposalId, optionId, mountId) => h.chat.sendToDestination(c, mountId, proposalId, optionId), str, str, str),
   routineDraftSave: op((h, c, id, mountId) => h.chat.routineDraftSave(c, mountId, id), str, str),
+  // A signal / group-pause card's answer (#1673): only in the chat whose turn built it.
+  chatBoardConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "signal", answer), cardAnswerGuard, str),
+  chatGroupPauseConfirm: op((h, c, answer, mountId) => h.chat.coordinationAnswer(c, mountId, "group", answer), cardAnswerGuard, str),
   chatStageImage: op((h, c, data, mime, mountId) => h.chat.stageImage(c, mountId, data, mime), str, str, str),
   // The chat window's history sidebar (#1539): no mount; the host refuses any client but the chat window.
   chatThreadList: op((h, c) => h.chat.history(c).list()),
@@ -421,10 +424,15 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   // Sprouts execution and todo queues (#1534). Run now / Retry last step answer on admission (the panels
   // poll routinesState), so a long run never holds a call slot or fails on a reconnect. A run's step
   // outputs are cut to fit a frame (boundAttempts).
-  routinesRunNow: op((h, _c, name) => h.routines.runNow(name), str),
-  routinesRetryLast: op((h, _c, name, runId) => h.routines.retryLast(name, runId), str, str),
+  routinesRunNow: op((h, _c, name, force) => h.routines.runNow(name, force), str, opt(bool)),
+  routinesRetryLast: op((h, _c, name, runId, force) => h.routines.retryLast(name, runId, force), str, str, opt(bool)),
   // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
   routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
+  // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
+  boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
+  boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),
+  groupHold: op((h, _c, change) => h.board.hold(change), groupHoldGuard),
+  routinesDropHeld: op((h, _c, name, slotAt) => h.routines.dropHeld(name, slotAt), str, str),
   routineStop: op((h, _c, name) => h.routines.stop(name), str),
   routinesAttempts: op((h, _c, runId) => boundAttempts(h.routines.attempts(runId)), str),
   // Sprouts authoring, watches and the builder (#1535). A typed step folder is checked on the core
@@ -434,7 +442,7 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
     return h.routines.save(routine);
   }, routineGuard),
   routinesDelete: op((h, _c, name) => h.routines.remove(name), str),
-  routinesCheckNow: op((h, _c, name) => h.routines.checkNow(name), str),
+  routinesCheckNow: op((h, _c, name, force) => h.routines.checkNow(name, force), str, opt(bool)),
   routinesPreviewWatch: op((h, _c, watch: RoutineWatch) => {
     const error = describeWatchError(watch);
     if (error) throw new Error(error);

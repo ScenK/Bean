@@ -63,6 +63,14 @@ test("flow canvas: full panel width, capped height that scrolls", async () => {
     await expectFullWidthAndScrolls(editor.locator(".bean-flow"));
     await editor.locator(".bean-flow").focus();
     await expect(editor.locator(".bean-flow")).toBeFocused();
+
+    // #1669: the handoff editor fits the panel too.
+    await editor.getByRole("button", { name: "Edit the report" }).click();
+    await editor.getByRole("button", { name: "+ Then start another sprout…" }).click();
+    await editor.getByLabel("Handoff 1 sprout").selectOption("weekly");
+    const handoffs = editor.locator(".bean-routines-handoffs");
+    await expect(handoffs).toContainText("Starts right after this one.");
+    expect(await handoffs.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   } finally {
     await app.close();
     await Promise.allSettled([stub.close(), home.cleanup()]);

@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   addTodo, listTodos, listAllTodos, updateTodoStatus, editTodoText, reorderTodo,
   deleteTodo, clearFinishedTodos, retryTodo, recoverInterruptedTodos,
-  renameTodosRoutine, deleteTodosForRoutine, listOpenTodos, cancelPendingTodo, claimTodo,
+  renameTodosRoutine, deleteTodosForRoutine, listOpenTodos, cancelPendingTodo, claimTodo, releaseTodo,
 } from "../src/index.js";
-import { closeDb } from "../src/db.js";
+import { Worker } from "node:worker_threads";
+import { closeDb, openDb } from "../src/db.js";
 
 let dir: string;
 let file: string;
@@ -128,6 +129,52 @@ describe("todo-store", () => {
   it("retryTodo refuses on non-failed items", async () => {
     const t = await addTodo(file, "nightly", "task");
     await expect(retryTodo(file, t.id)).rejects.toThrow();
+  });
+
+  /** A `then: queue` todo's key, as the outbox writes it. */
+  const setKey = (id: string): unknown => openDb(file).prepare("UPDATE todos SET dedupe_key = 'k' WHERE id = ?").run(id);
+
+  it("releaseTodo keeps both when a repeat was queued meanwhile", async () => {
+    const a = await addTodo(file, "q", "a");
+    setKey(a.id);
+    await claimTodo(file, "q");
+    const b = await addTodo(file, "q", "a");
+    setKey(b.id);
+    await releaseTodo(file, a.id, "back");
+    expect((await listTodos(file, "q")).map((t) => [t.status, t.dedupeKey])).toEqual([["pending", undefined], ["pending", "k"]]);
+    await claimTodo(file, "q");
+    await claimTodo(file, "q");
+    await releaseTodo(file, b.id, "back"); // alone again: it keeps its key
+    expect((await listTodos(file, "q"))[1]).toMatchObject({ status: "pending", dedupeKey: "k", resultSummary: "back" });
+  });
+
+  it("an older bean.db gains the handoff columns and index, also while another process adds them", async () => {
+    const added = { dedupe_key: "TEXT", source: "TEXT", correlation_id: "TEXT", hops: "INTEGER NOT NULL DEFAULT 0" };
+    const { id } = await addTodo(file, "q", "old");
+    const downgrade = (): void => {
+      openDb(file).exec(`DROP INDEX todos_open_dedupe; ${Object.keys(added).map((c) => `ALTER TABLE todos DROP COLUMN ${c};`).join(" ")}`);
+      closeDb(file);
+    };
+    const check = async (): Promise<void> => {
+      expect(await listTodos(file, "q")).toEqual([expect.objectContaining({ id, text: "old" })]);
+      expect(openDb(file).prepare("SELECT hops FROM todos").get()).toEqual({ hops: 0 });
+      expect(openDb(file).prepare("SELECT 1 AS n FROM sqlite_master WHERE name = 'todos_open_dedupe'").get()).toEqual({ n: 1 });
+    };
+    downgrade();
+    await check();
+    downgrade();
+    // Holds the write lock with the columns added but not committed: this open sees them missing, waits, then re-checks.
+    const other = new Worker(`
+      const { parentPort, workerData: { file, sql } } = require("node:worker_threads");
+      const db = new (require("node:sqlite").DatabaseSync)(file);
+      db.exec("BEGIN IMMEDIATE;" + sql);
+      parentPort.postMessage("locked");
+      setTimeout(() => { db.exec("COMMIT"); db.close(); }, 300);
+    `, { eval: true, workerData: { file, sql: Object.entries(added).map(([c, type]) => `ALTER TABLE todos ADD COLUMN ${c} ${type};`).join("") } });
+    const exited = new Promise((r) => other.once("exit", r));
+    await new Promise((r, no) => { other.once("message", r); other.once("error", no); });
+    await check();
+    await exited;
   });
 
   it("recoverInterruptedTodos fails stuck running items", async () => {

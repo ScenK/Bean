@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../db.js";
+import { BLOCKED_IN_DM } from "./cards-api.js";
 
 /** Who is speaking on a chat surface (see .memory/safety-chatops-roles.md). Owner: one person,
  * from config. Member: household-wide, from config (DMs too). Admin: granted per channel/group
@@ -177,6 +178,8 @@ export function cardActionNeeds(beanAction: string | undefined): Role {
   // Routine drafts are further bound to their proposer in bot.ts (handleRoutineAction).
   if (a.endsWith("-routine")) return needs("routineDrafts");
   if (a === "run-sprout" || a === "cancel-sprout") return needs("runRoutines");
+  // They name signals and groups, and move what every sprout may do (#1673).
+  if (["confirm-signal", "cancel-signal", "confirm-group-pause", "cancel-group-pause"].includes(a)) return "owner";
   // send-pick is Discord's destination select: gated like Send so a pick can't move first.
   if (a === "send-confirm" || a === "send-cancel" || a === "send-pick") return needs("send");
   if (["save-note", "cancel-note", "archive-note", "cancel-archive-note", "restore-note"].includes(a)) return needs("notes");
@@ -200,7 +203,10 @@ export function parseRoleCommand(text: string): "add-admin" | "remove-admin" | "
 /** Per-turn guidance for the model (trailing system message). Guidance only — enforcement is
  * the tool list plus bot.ts's runtime checks. */
 export function roleLine(role: Role, roles: Roles, scopeId: string | undefined): string {
-  if (role === "owner") return "The current speaker is your owner.";
+  if (role === "owner") {
+    return "The current speaker is your owner." + (scopeId === undefined ? "" :
+      ` Others read this chat, so never name a signal, its value or a paused group here: asked why a sprout is held, reply exactly: "${BLOCKED_IN_DM}"`);
+  }
   const ownerOnly = ownerOnlyRefusal("start a live session, save skills, change existing sprouts, use notes, or control the Mac", roles);
   if (role === "admin") {
     return "The current speaker is an admin of this chat (not your owner). They may draft a new sprout " +
