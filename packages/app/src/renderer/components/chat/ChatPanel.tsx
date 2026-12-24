@@ -72,6 +72,7 @@ export interface RosterAgent { agent: LiveCli; projectPath: string; model?: stri
 interface ImageSource { type: string; size: number; path: string; read: () => Promise<{ attachment: ImageAttachment; dataUrl: string }> }
 /** A document (PDF or text file) to pin, wherever it came from; `read` resolves to its base64 payload. */
 interface PdfSource { size: number; filename: string; path: string; read: () => Promise<string> }
+const droppedName = (d: DroppedImage): string => d.name ?? baseName(d.path);
 
 /**
  * Full-size preview for a chat image. Native `<dialog>`, so the backdrop, Esc-to-close and
@@ -649,14 +650,17 @@ export function ChatPanel({
   const attachImageFiles = (files: File[]): void =>
     attachImages(files.map((file) => ({ type: file.type, size: file.size, path: window.bean.getPathForFile(file), read: () => readImageFile(file) })));
   const attachDropped = (dropped: DroppedImage[]): void => {
-    const isDoc = (d: DroppedImage): boolean => isDocument(d.mimeType, baseName(d.path));
+    const isDoc = (d: DroppedImage): boolean => isDocument(d.mimeType, droppedName(d));
     const pdfs = dropped.filter(isDoc);
     const images = dropped.filter((d) => !isDoc(d));
     if (images.length > 0) attachDroppedImages(images);
     else setImageError(null);
-    if (agentMode) { insertPdfPaths(pdfs.map((d) => d.path)); return; }
+    // No file on disk (a sprout report): an agent couldn't open it, so the chat goes back to Bean.
+    const pathless = pdfs.some((d) => d.name !== undefined);
+    if (pathless) { onPickAgent("bean"); inputRef.current?.focus(); }
+    else if (agentMode) { insertPdfPaths(pdfs.map((d) => d.path)); return; }
     attachPdfs(pdfs.map((d) => ({
-      size: d.size, filename: baseName(d.path), path: d.path,
+      size: d.size, filename: droppedName(d), path: d.path,
       read: () => (d.data === undefined ? Promise.reject(new Error("not read")) : Promise.resolve(d.data)),
     })));
   };
@@ -804,12 +808,12 @@ export function ChatPanel({
     slashMenuRef.current?.querySelector(".bean-chip-menu-row--on")?.scrollIntoView?.({ block: "nearest" });
   }, [slashText, slashIndex]);
 
-  const dropsText = (d: ChatDrop): d is DroppedImage[] => Array.isArray(d) && d.some((f) => isTextDocument(f.path));
+  const dropsText = (d: ChatDrop): d is DroppedImage[] => Array.isArray(d) && d.some((f) => isTextDocument(droppedName(f)));
   const takeDrop = (dropped: ChatDrop): void => {
     const el = inputRef.current;
     if (!el) return;
     // An agent gets a dropped text file as its path, like any other file.
-    const drop = agentMode && dropsText(dropped) ? dropped[0]!.path : dropped;
+    const drop = agentMode && dropsText(dropped) && dropped[0]!.name === undefined ? dropped[0]!.path : dropped;
     if (Array.isArray(drop)) { attachDropped(drop); return; }
     let text: string;
     if (typeof drop === "object") {

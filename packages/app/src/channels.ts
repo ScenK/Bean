@@ -54,8 +54,9 @@ export interface SproutsTarget {
   prefillWrite?: { key: string; value: string; sourceKind: "poll" | "step"; stepId?: string };
 }
 /** An image, PDF or text file dropped on the avatar, forwarded to chat. `data` (base64) is absent when the
- * avatar didn't read it — unattachable, so the chat only needs type/size to say why. */
-export interface DroppedImage { path: string; mimeType: string; size: number; data?: string }
+ * avatar didn't read it — unattachable, so the chat only needs type/size to say why. `name` = a document with
+ * no file on disk (a sprout report, #1715): `path` is then empty, and only Bean can take it. */
+export interface DroppedImage { path: string; name?: string; mimeType: string; size: number; data?: string }
 /** A skill to open in a new chat as `/skill:<slug> [param] ` in the composer (avatar petal drop, the
  * Skills panel's Open in new chat). */
 export interface SkillDrop { kind: "skill"; skill: string; param?: string }

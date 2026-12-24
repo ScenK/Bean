@@ -6,6 +6,7 @@ import {
 import {
   buildConfigHandlers, type BoardQuery, type ConfigUpdate, type DelegateStartRequest, type Handshake, type HostHandlers, type ShellOps,
 } from "@bean/host";
+import { isTextDocument } from "@bean/core/text-document";
 import { execFile } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -93,9 +94,10 @@ export function buildTargetDelivery(): {
 
 const isDroppedImage = (v: unknown): v is DroppedImage => {
   if (typeof v !== "object" || v === null) return false;
-  const { path, mimeType, size, data } = v as Record<string, unknown>;
+  const { path, name, mimeType, size, data } = v as Record<string, unknown>;
   // `size` is what the chat guards on, so it must match the bytes actually carried.
-  return typeof path === "string" && typeof mimeType === "string" && typeof size === "number" && Number.isSafeInteger(size) && size >= 0
+  return typeof path === "string" && (name === undefined || (typeof name === "string" && /^[^/\\]+$/.test(name) && isTextDocument(name) && path === ""))
+    && typeof mimeType === "string" && typeof size === "number" && Number.isSafeInteger(size) && size >= 0
     && (data === undefined || (typeof data === "string" && data.length === Math.ceil(size / 3) * 4));
 };
 

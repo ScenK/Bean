@@ -2,6 +2,7 @@ import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
 import { documentMarker } from "@bean/core/text-document";
 import { hasPending, newId, type AgentCursor, type AgentId, type ChatItem, type ChatQuote, type LiveStamp, type PerLive, type ReactionName, type UserItem } from "../../shared/chat-types.js";
+import { isReportFile } from "../../shared/report-file.js";
 import { validQuote } from "./quote.js";
 import { validReactions } from "./reactions.js";
 import { validAgentImages, withImageLinks, withoutImageLinks } from "./agent-images.js";
@@ -335,7 +336,9 @@ export function restoreItems(saved: unknown): ChatItem[] {
   });
 }
 
-export const pdfAskAgain = (name: string): string => `📄 ${name} isn't attached anymore — drop it again to keep asking about it.`;
+/** A sprout report (#1715) has no file to drop: it points back to its run. */
+export const pdfAskAgain = (name: string): string => `📄 ${name} isn't attached anymore — ${isReportFile(name)
+  ? "open that run in the Dashboard and press Discuss again" : "drop it again"} to keep asking about it.`;
 
 /** The document a restored chat last attached (its placeholder), so the chat can ask for it again —
  * unless that ask is already in the transcript (a re-restore of a chat that was saved since). */

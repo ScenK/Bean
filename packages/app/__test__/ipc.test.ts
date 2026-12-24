@@ -431,6 +431,14 @@ describe("dashboard targets", () => {
     expect(openComponentPayload("dashboard", [img])).toBeUndefined();
   });
 
+  test("openComponent chat payload accepts a sprout report with no file on disk, rejects malformed ones (#1715)", () => {
+    const report = { path: "", name: "weekly report 2026-12-24 08-00.md", mimeType: "text/markdown", size: 3, data: "AAAA" };
+    expect(openComponentPayload("chat", [report])).toEqual([report]);
+    for (const bad of [{ path: "/tmp/a.md" }, { name: "" }, { name: 1 }, { name: "../a.md" }, { name: "a\\b.md" }, { name: "a.png" }, { size: 9 }]) {
+      expect(openComponentPayload("chat", [{ ...report, ...bad }])).toBeUndefined();
+    }
+  });
+
   test("openComponent chat payload accepts a skill drop, rejects malformed ones", () => {
     expect(openComponentPayload("chat", { kind: "skill", skill: "deploy" })).toEqual({ kind: "skill", skill: "deploy" });
     expect(openComponentPayload("chat", { kind: "skill", skill: "deploy", param: "https://x.test", extra: 1 }))
