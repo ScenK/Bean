@@ -24,6 +24,7 @@ import { coreAwayText, useOnAttached } from "../../shared/core-read.js";
 import { sshCommand } from "../../shared/ssh-command.js";
 import { useCoreStatus } from "../../shared/core-status.js";
 import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shared/remote-refusal.js";
+import { reportDrop } from "../../shared/report-file.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
 
 // Renderer-only view prefs (see .memory/convention-renderer-view-prefs-in-localstorage.md):
@@ -359,6 +360,11 @@ export function DashboardPanel() {
         `${stepText(step, run.steps.length, loaded)}\n\nWhat happened, and what should I do about it?`,
       `Sprout: ${run.routine}`,
     );
+  };
+
+  // Attached to a separate chat, unsent (#1715): the avatar's file-drop route, not `runInChat`, which sends.
+  const discuss = (run: DashRun): void => {
+    void reportDrop(run.routine, run.startedAt, run.digest).then((report) => window.bean.openComponent("chat", [report]));
   };
 
   // A failed read is kept as an error (`retry` reads again); only an answer is cached.
@@ -767,15 +773,18 @@ export function DashboardPanel() {
       ...(run.digest
         ? [spineRow(`${run.id}-digest`, "", "plain", (
             <div class="bean-dash-digest">
-              <button
-                type="button"
-                class="bean-dash-digest-head"
-                aria-expanded={digestOpen}
-                onClick={() => toggle(flippedDigests, setFlippedDigests, run.id)}
-              >
-                <span class="bean-field-label">DIGEST · RUN {ordinal}</span>
-                <span class="bean-dash-resolved-toggle">{digestOpen ? "Hide ▴" : "Read ▾"}</span>
-              </button>
+              <div class="bean-dash-digest-row">
+                <button
+                  type="button"
+                  class="bean-dash-digest-head"
+                  aria-expanded={digestOpen}
+                  onClick={() => toggle(flippedDigests, setFlippedDigests, run.id)}
+                >
+                  <span class="bean-field-label">DIGEST · RUN {ordinal}</span>
+                  <span class="bean-dash-resolved-toggle">{digestOpen ? "Hide ▴" : "Read ▾"}</span>
+                </button>
+                <button type="button" class="bean-btn bean-btn--ghost" aria-label={`Discuss run ${ordinal}'s report`} title="Attach this report to a new chat" onClick={() => discuss(run)}>Discuss</button>
+              </div>
               {digestOpen ? <div class="bean-dash-digest-body"><Markdown text={run.digest} /></div> : null}
             </div>
           ))]

@@ -455,6 +455,15 @@ describe("PDF attachments in saved threads (#731)", () => {
     expect(restoredPdf(restoreItems(saved))).toBe("notes [1].md");
   });
 
+  it("a reopened sprout report points back to its run, once; other files are dropped again (#1715)", () => {
+    const name = "weekly report 2026-12-24 08-00.md";
+    expect(pdfAskAgain(name)).toBe(`📄 ${name} isn't attached anymore — open that run in the Dashboard and press Discuss again to keep asking about it.`);
+    for (const other of ["report.pdf", "notes.md", "report 2026-12-24.md"]) expect(pdfAskAgain(other)).toContain("drop it again");
+    const restored = restoreItems(normalizeForSave([{ kind: "user", id: "u1", text: "sum", pdf: { name, size: 9 }, source: "typed" }]));
+    expect(restoredPdf(restored)).toBe(name);
+    expect(restoredPdf(restoreItems(normalizeForSave([...restored, { kind: "status", id: "s1", text: pdfAskAgain(name), tone: "info" }])))).toBeUndefined();
+  });
+
   it("a restored chat asks for the PDF again, once", () => {
     const restored = restoreItems(normalizeForSave(items));
     expect(restoredPdf(restored)).toBe("report.pdf");

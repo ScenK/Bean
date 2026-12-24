@@ -2046,6 +2046,39 @@ describe("ChatWindow agent mode", () => {
           expect(chip()).toBeNull();
         });
 
+        it("a sprout report attaches unsent, with no path; an unused agent chat goes back to Bean, a used one is left alone (#1715)", async () => {
+          await mountLocal();
+          const report = (name: string) => [{ path: "", name, mimeType: "text/markdown", size: 2, data: btoa("hi") }];
+          const first = "weekly report 2026-12-24 08-00.md";
+          await act(async () => { root.querySelector<HTMLButtonElement>(".bean-agent-seg--agent")!.click(); });
+          await act(async () => { [...document.querySelectorAll<HTMLButtonElement>(".bean-chip-menu-row")].find((b) => b.textContent!.includes("Claude Code"))!.click(); });
+          await flush();
+          composer().blur();
+          await act(async () => { listeners.onComponentDroppedUrl!(report(first)); });
+          await vi.waitFor(() => expect(chip()?.textContent).toContain(first));
+          expect(composer().value).toBe("");
+          expect(document.activeElement).toBe(composer());
+          expect(chip()?.textContent).not.toContain("Use path");
+          expect(bean.chat).not.toHaveBeenCalled();
+          await send("compare 2 and 4");
+          expect(bean.liveStart).not.toHaveBeenCalled();
+          expect(bean.chat!.mock.calls.map((c) => (c[0] as { documents?: unknown }).documents)).toEqual([[{ data: btoa("hi"), filename: first }]]);
+          // The chat is in use now: the next report opens another one.
+          const second = "daily report 2026-12-24 09-00.md";
+          await act(async () => { listeners.onComponentDroppedUrl!(report(second)); });
+          await vi.waitFor(() => expect([...root.querySelectorAll(".bean-chat-pending-file")].some((c) => c.textContent!.includes(second))).toBe(true));
+          expect(root.textContent).not.toContain(`replaces ${first}`);
+          expect(bean.chat).toHaveBeenCalledTimes(1);
+        });
+
+        it("a report over 1 MB is refused with the reason (#1715)", async () => {
+          await mountLocal();
+          await act(async () => { listeners.onComponentDroppedUrl!([{ path: "", name: "w report 2026-12-24 08-00.md", mimeType: "text/markdown", size: 1024 * 1024 + 1 }]); });
+          await flush();
+          expect(root.textContent).toContain("Text files must be 1 MB or smaller.");
+          expect(chip()).toBeNull();
+        });
+
         const docsSent = (): unknown[] => bean.chat!.mock.calls.map((c) => {
           const r = c[0] as { message: string; documents?: Array<{ filename: string }> };
           return [r.message, r.documents?.map((d) => d.filename)];

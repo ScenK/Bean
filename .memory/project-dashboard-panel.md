@@ -80,6 +80,9 @@ Mapping decisions worth keeping:
   An edit is checked against the entry seen when it opened (`Edit.seen`), never the polled one; editing a pinned
   signal sends `pin` again, because `set` would end the pin. Its status line speaks only for the owner's own
   actions, never a poll. An unknown key's deep link ("Set it now") opens an edit at version 0.
+- **Discuss (#1715)** on every DIGEST block attaches exactly `run.digest` to a separate chat, unsent, over the
+  avatar's file-drop route (`openComponent("chat", [DroppedImage])`) — not `runInChat`, which always sends.
+  Dashboard only; the Sprouts History tab links here instead. Name, bytes and recognition: `shared/report-file.ts`.
 - `runs.ts` is pure and unit-tested (`__test__/dashboard-runs.test.ts`); the panel holds the JSX.
 
 **Adding any new component window touches five places** — miss one and it fails at a different

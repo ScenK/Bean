@@ -69,6 +69,10 @@
   (`documentMarker`). A remote core announces it as `Handshake.textDocuments`; without it a text drop says to
   update the core. An unsent pin goes only with the send that names it (`sendMessage`'s `attach`): a queued
   message carries its own, and queue drains, outcome turns and cards' prompts never take a file staged since. A folder also reports a blank type, so `hasFolder` keeps `notes.md/` on the path route.
+- **A sprout report (#1715) is a `DroppedImage` with `name` and an empty `path`**: no file on disk, so the name is
+  never typed or handed to an agent (an unused agent chat goes back to Bean). `pdfAskAgain` recognises it by its
+  name form (`<sprout> report <date> <time>.md`, `report-file.ts`) and points back to the Dashboard — nothing extra is
+  saved, so changing the form breaks that message for older chats.
 - **Agent-mode PDFs (#732) are path-only text** — no staging, no Bean call. A Finder drop inserts the
   path; a paste/browser drag (no path) gets `DOC_NO_PATH`. A *pending* (unsent) pin carried into an
   agent (`takePendingPdf`) leaves Bean: `/claude <ask>` prefixes its path, a mode switch refills the

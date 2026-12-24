@@ -4144,6 +4144,8 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
   border: none;
   cursor: pointer;
 }
+.bean-dash-digest-row { display: flex; align-items: center; gap: 12px; }
+.bean-dash-digest-row .bean-btn { flex: none; }
 .bean-dash-footer { font-size: 12.5px; color: var(--bean-text-dim); }
 /* .bean-md sets no font-size, so a digest would inherit the window's 16px while its own
    headings are 13.5px — headings rendering SMALLER than the prose under them. The body sets
