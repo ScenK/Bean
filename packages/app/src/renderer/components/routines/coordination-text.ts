@@ -1,8 +1,9 @@
 import type { HandoffEdge, Routine, RoutineStep, SignalEntry, SignalGuard, SignalWriteDecl } from "@bean/core";
 import { coordinationOf } from "@bean/core/coordination-types";
+import { nextRun } from "@bean/core/cron";
 import { guardsText } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
-import { wallClock, whenLabel, type ScheduleZone } from "./core-zone.js";
+import { hereSuffix, pausedText, wallClock, whenLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
 import { agoText, everyMinutes, intervalText, needsReview } from "./watch-status.js";
 import { withStepIds } from "./step-ids.js";
 
@@ -92,11 +93,12 @@ export const addRow = (r: Routine, field: "writes" | "requires" | "then", row: S
   setRow(r, field, Array.isArray(r[field]) ? r[field]!.length : 0, row);
 
 /** A new handoff to `target`, with an id no other one here has. */
-export function newEdge(r: Routine, target: string): HandoffEdge {
+export function newEdge(r: Routine, target: string, action: HandoffEdge["action"] = "start"): HandoffEdge {
   const used = new Set(rowsOf<HandoffEdge>(r.then).map((e) => e?.id));
   let n = 1;
   while (used.has(`then-${n}`)) n++;
-  return { id: `then-${n}`, target, action: "start" };
+  const base = { id: `then-${n}`, target };
+  return action === "queue" ? { ...base, action, task: "" } : { ...base, action };
 }
 
 /** The declared values of `key`, over every sprout. Empty = nothing sets it. */
@@ -163,6 +165,33 @@ export function handoffPreview(target: string, routines: readonly Routine[], sta
   if (s?.standing?.blocked?.length) return { text: `On hold now (${guardsText(s.standing.blocked)}) — the start waits up to 24 hours.` };
   if ((s?.runningCount ?? 0) >= (t.maxParallel ?? 1)) return { text: "Running now — the start waits for it, up to 24 hours." };
   return { text: "Starts right after this one." };
+}
+
+/** What a task queued on `target` would do: refused, or when it runs (`todoRunHint` for the core's clock). */
+export function queuePreview(target: string, routines: readonly Routine[], states: Record<string, RoutineStateView>, now: Date, zone: ScheduleZone): HandoffPreview {
+  const t = routines.find((r) => r.name === target);
+  const s = states[target];
+  const bad = (text: string): HandoffPreview => ({ text, bad: true });
+  if (!t) return bad("That sprout doesn't exist, so nothing is queued.");
+  if (s?.ended) return bad(`${s.ended.text} — it takes no more tasks.`);
+  if (t.needsOwnerApproval) return bad("Needs your approval first — open it to review.");
+  if (!t.todoDriven) return bad("It doesn't take tasks — nothing is queued.");
+  if (needsReview(t, s)) return bad("Needs review first — open it to turn it on.");
+  if (coordinationOf(t).errors.length > 0) return bad("Needs fixing — it won't take tasks.");
+  // A watch is turned on from its own page: that checks the source first.
+  if (!t.enabled) return { text: "Off — won't take tasks from other sprouts", bad: true, ...(t.watch ? {} : { fix: "on" as const }) };
+  const queues = `Queues in ${target} — `;
+  const hold = s?.standing?.kind === "group" ? "once its group is resumed"
+    : s?.standing?.blocked?.length ? `once it's off hold (${guardsText(s.standing.blocked)})` : undefined;
+  // A scheduled run already waiting on the hold takes the task; otherwise a schedule's next slot does.
+  if (t.cron === undefined || s?.standing?.heldSlotAt) return { text: `${queues}runs ${hold ?? "when queued"}.` };
+  if (s?.pausedUntil) return { text: `${queues}${pausedText(s.pausedUntil, now, zone).replace(/^./, (c) => c.toLowerCase())}.` };
+  try {
+    const next = nextRun(t.cron, now, zone.timeZone);
+    return { text: `${queues}next runs ${whenLabel(next, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(next, zone)}${hold ? `, ${hold}` : ""}.` };
+  } catch {
+    return bad("Its schedule never comes up, so the task would wait.");
+  }
 }
 
 /** An off target turned on so that only other sprouts start it. */

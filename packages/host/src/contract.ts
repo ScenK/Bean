@@ -39,7 +39,7 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Optional features a shell announces on `attach` (`features`, #1531); the core keeps them per
  * connection. A name this core doesn't know is ignored. */
-export const SHELL_FEATURES = ["routineDrafts", "noteLink"] as const;
+export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards"] as const;
 export type ShellFeature = (typeof SHELL_FEATURES)[number];
 
 /** Additive v9 fields (#1531): a v9 peer that predates them ignores them, so no contract bump. */
@@ -171,6 +171,8 @@ export const boardSetGuard: Guard = either(
   shape({ action: oneOf("dismissRejection"), id: str }),
 );
 // Pausing or resuming a sprout group (#1671). `until` null = until resumed.
+/** A signal / group-pause card's answer (#1673): its id = confirm it, `{ cancel: id }` = drop it. */
+export const cardAnswerGuard: Guard = either(str, shape({ cancel: str }));
 export const groupHoldGuard: Guard = either(
   shape({ action: oneOf("pause"), group: str, version: num, until: guard.nullable(str), reason: opt(str) }),
   shape({ action: oneOf("resume"), group: str, version: num }),

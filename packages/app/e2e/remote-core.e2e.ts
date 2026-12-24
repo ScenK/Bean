@@ -109,6 +109,10 @@ process.stdin.on("data", (d) => {
         send({ type: "push", mountId: m.args[1], seq: ++pushSeq, kind: "delegate", payload: { taskId: "t1", type: "done", result: "ok", mountId: m.args[1] } });
         continue;
       }
+      if (text === "signal") {
+        send({ type: "result", id: m.id, ok: true, value: { reply: "Here:", coordinationCard: { id: "c-" + m.id, kind: "signal", action: "clear", title: "Clear ci", change: "red → not set", lines: ["Lets 1 sprout run: nightly"] } } });
+        continue;
+      }
       // #1440: the "work" turn takes a moment (the avatar's Thinking… bubble), then starts work in this chat
       // on the core — a live session (one turn, then waiting) and a delegate.
       if (text !== "work") { send({ type: "result", id: m.id, ok: true, value: { reply: "remote echo: " + text } }); continue; }
@@ -156,6 +160,7 @@ process.stdin.on("data", (d) => {
       : m.op === "groupHold" ? { conflict: true, current: { group: "Ops", pausedAt: ago, version: 2 } }
       : m.op === "boardSet" ? { conflict: true, current: { key: "ci", value: "red", setBy: "nightly", updatedAt: ago, version: 3 } }
       : m.op === "routinesDropHeld" ? true
+      : m.op === "chatBoardConfirm" ? { done: true }
       : m.op === "routinesAttempts" ? [{ stepIndex: 1, round: 0, kind: "delegate", cli: "claude", ok: false, output: "…the tail of a long run", truncated: true, resume: "claude --resume 0f8c2b1e-1111-4222-8333-944455556666" }]
       : m.op === "routinesBuilds" ? []
       : m.op === "getPersona" ? persona
@@ -411,6 +416,14 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
     await chat.keyboard.press("Control+`");
     await expect(chat.locator(".bean-term")).toHaveCount(0);
 
+    // #1673: a signal card is answered by its id on the core that made it.
+    await chat.locator(".bean-input--composer").fill("signal");
+    await chat.locator(".bean-send").click();
+    const signal = chat.locator(".bean-card", { hasText: "Clear ci" });
+    await signal.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect(signal.getByRole("status")).toHaveText("Cleared");
+    expect(await callsOf("chatBoardConfirm")).toEqual([[expect.stringMatching(/^c-/), expect.any(String)]]);
+
     // #1537: the skills live on the core — edit/save goes over the wire, and its retro proposal approves there.
     const skills = await open("skills");
     await expect(skills.locator(".bean-skills-path")).toHaveText("Skills on me@box");
@@ -425,7 +438,7 @@ test("remote core: capability-gated chat, key-preserving Settings, work bubbles"
 
     // #1541: the shell announced it keeps note links; Persona, memories and Notes are edited on the core.
     const attaches = (await readFile(`${log}.attach`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { features?: string[] });
-    expect(attaches.at(-1)!.features).toContain("noteLink");
+    expect(attaches.at(-1)!.features).toEqual(expect.arrayContaining(["noteLink", "coordinationCards"]));
     const persona = await open("persona");
     await expect(persona.locator(".bean-persona-name")).toHaveText("Pip");
     const memory = persona.locator('[data-memory-id="m1"] .bean-memory-input');

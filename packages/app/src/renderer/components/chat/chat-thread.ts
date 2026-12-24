@@ -173,6 +173,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
     }
     case "send": // main's pending proposal is gone after a reload; one in flight may have gone through (#1540)
     case "routine":
+    case "coordination":
       return it.state === "pending" ? { ...it, state: "expired" } : it.state === "sending" ? { ...it, state: "unknown" } : it;
     case "sprout":
       // An admitted run keeps its job id and stays running: the restore settles it from main's record
@@ -296,7 +297,7 @@ export function conversationKeys(items: readonly ChatItem[]): Set<string> {
     : []));
 }
 
-const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
+const KINDS = new Set(["user", "reply", "working", "proposal", "delegate", "note", "skill", "offer", "plan", "todo", "sprout", "send", "routine", "coordination", "status", "memory", "forgot", "continued", "task-link", "post", "summary", "dm"]);
 
 /** A saved transcript back into the window: well-formed items only, normalized again, fresh ids (a
  * restored `item-3` would collide with this load's counter), and user turns stripped of `source` —

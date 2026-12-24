@@ -37,7 +37,7 @@ test("setup mode (no owner) and a missing actor id fail closed", () => {
 });
 
 test("card actions: live-session and skill controls are owner-only, notes owner-only, todos/forget member, the rest admin", () => {
-  for (const a of ["start-live", "cancel-live", "resume-live", "live-mode", "live-editsubmit", "save-skill", "cancel-skill", "run-sprout", "cancel-sprout", "send-confirm", "send-cancel", "send-pick", "save-note", "cancel-note", "archive-note", "cancel-archive-note", "restore-note"]) {
+  for (const a of ["start-live", "cancel-live", "resume-live", "live-mode", "live-editsubmit", "save-skill", "cancel-skill", "run-sprout", "cancel-sprout", "send-confirm", "send-cancel", "send-pick", "save-note", "cancel-note", "archive-note", "cancel-archive-note", "restore-note", "confirm-signal", "cancel-signal", "confirm-group-pause", "cancel-group-pause"]) {
     expect(cardActionNeeds(a)).toBe("owner");
   }
   for (const a of ["queue-todo", "cancel-todo", "forget-memory", "cancel-reminder"]) {
@@ -75,4 +75,10 @@ test("role commands parse with an optional leading slash", () => {
   expect(parseRoleCommand("remove-admin @Ana")).toBe("remove-admin");
   expect(parseRoleCommand("admins are cool")).toBeUndefined();
   expect(parseRoleCommand("add-administrator")).toBeUndefined();
+});
+
+test("the owner's role line names no signal in a shared chat, and says where the details go (#1673)", () => {
+  const roles = makeRoles({ dbPath: db(), surface: "discord", ownerId: "o" });
+  expect(roleLine("owner", roles, undefined)).toBe("The current speaker is your owner.");
+  expect(roleLine("owner", roles, "chan")).toContain("Blocked — I'll give details in our DM");
 });

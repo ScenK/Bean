@@ -3,9 +3,9 @@ import { nextRun } from "./cron.js";
 import { randomUUID } from "node:crypto";
 import { coordinationOf, describeCoordinationErrors, type GroupHold, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
 import { judgeBatch, type RunSignals, type SignalWrite } from "./signal-writes.js";
-import { appendRunRecord, hasEnded, isArchived, isExpired, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
+import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
-import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
+import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, longestChain, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { evaluateGuards, groupHoldOf, groupPausedText, guardsText } from "./standing.js";
 import { takesAnswers } from "./sprout-answers.js";
 import { DONE_FOOTER, type RoutineRunResult } from "./routine-runner.js";
@@ -41,6 +41,8 @@ export interface HandoffDeps {
   recover: (now: Date) => boolean;
   due: () => HandoffRow[];
   claim: (id: string, now: Date) => "claimed" | "capped" | "gone";
+  /** Queues the handoff's task on its target and settles it, at once. */
+  queue: (e: HandoffRow, now: Date) => "queued" | "deduped" | "capped" | "gone";
   settle: (ids: string[], status: "held" | "delivered" | "deduped" | "refused" | "failed", reason: string | undefined, now: Date) => void;
 }
 
@@ -422,7 +424,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     const edges = deps.handoffs ? firedEdges(routine, result) : [];
     let handoffs: NewHandoff[] = [];
     try {
-      if (edges.length > 0) handoffs = newHandoffs(edges, result, lineage, await deps.loadRoutines());
+      if (edges.length > 0) handoffs = newHandoffs(routine.name, edges, result, longestChain(lineage, result.chain), await deps.loadRoutines());
     } catch (err) {
       console.error(`bean: routine "${routine.name}" couldn't hand off`, err);
     }
@@ -611,8 +613,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   /** Starts runs into the routine's free slots (maxParallel − live). The slots are taken
    * synchronously, before any await, so concurrent fills never overcommit. Resolves when the
    * started runs end, with one outcome per run they made. Each run/worker's Stop handle is
-   * registered here, with its slot. `forced` = the owner ran it past its guards: a todo-driven
-   * sprout takes one todo. A waiting cron slot is consumed first (this run is it); if that can't be
+   * registered here, with its slot. `forced` = the owner confirmed one run past its guards: a
+   * todo-driven sprout takes one todo, also when the hold has cleared by now. A waiting cron slot is consumed first (this run is it); if that can't be
    * saved it throws synchronously, so the caller's admission fails with nothing started. */
   function fill(routine: Routine, opts: RunOpts = {}, forced = false): Promise<FillResult> {
     consumeHeld(routine.name);
@@ -643,12 +645,12 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (live >= slots) return slots > 1 ? `${live}/${slots} running` : "already running";
     return undefined;
   };
-  /** `refuseRun`, then the guards unless `force`. `forced` = guards did block and `force` let it through. */
-  const refuse = (routine: Routine, force: boolean): { reason: string; blocked?: GuardRefusal } | { forced: boolean } => {
+  /** `refuseRun`, then the guards unless `force`. */
+  const refuse = (routine: Routine, force: boolean): { reason: string; blocked?: GuardRefusal } | undefined => {
     const reason = refuseRun(routine) ?? (force ? forceProblem(routine) : undefined);
     if (reason) return { reason };
-    const blocked = guardBlock(routine);
-    return blocked && !force ? { reason: blockReason(routine), blocked } : { forced: blocked !== undefined };
+    const blocked = force ? undefined : guardBlock(routine);
+    return blocked && { reason: blockReason(routine), blocked };
   };
   const noSuch = (name: string): string => `no sprout named "${name}"`;
 
@@ -896,8 +898,30 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     }
     if (byTarget.size === 0) return;
     const all = await deps.loadRoutines();
-    await Promise.all([...byTarget].map(([target, events]) => startFrom(outbox, target, events, all)
-      .catch((err: unknown) => console.error(`bean: handing off to "${target}" failed`, err))));
+    let queued = false;
+    await Promise.all([...byTarget].map(async ([target, events]) => {
+      try {
+        // Tasks first: a start on the same sprout then finds them.
+        for (const e of events) if (e.action === "queue" && await queueOn(outbox, e)) queued = true;
+        const starts = events.filter((e) => e.action === "start");
+        if (starts.length > 0) await startFrom(outbox, target, starts, all);
+      } catch (err) {
+        console.error(`bean: handing off to "${target}" failed`, err);
+      }
+    }));
+    // Not awaited: the tick waits for a pass of its own. A sprout on a schedule still waits for its slot.
+    if (queued) void tick().catch((err: unknown) => console.error("bean: running queued handoffs failed", err));
+  }
+
+  /** Queues one `then: queue` task, in the target's lane so an ending sprout can't get one after its
+   * queue is dropped. True = there's a new todo. What holds the target back holds its queue, not this. */
+  function queueOn(outbox: HandoffDeps, e: HandoffRow): Promise<boolean> {
+    return withSprout(e.target, async () => {
+      const v = await judgeHandoff(e, await deps.loadRoutines());
+      if ("go" in v) return outbox.queue(e, now()) === "queued";
+      if (e.status !== v.status || e.reason !== v.reason) outbox.settle([e.id], v.status, v.reason, now());
+      return false;
+    });
   }
 
   /** One start of `target` for all its waiting handoffs, on the longest chain among them. */
@@ -938,7 +962,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     }
   }
 
-  /** Whether a handoff may start its target now, has to wait, or never will. The source may be off: a
+  /** Whether a handoff may start (or queue on) its target now, has to wait, or never will. The source may be off: a
    * run that ended its sprout still hands off. */
   async function judgeHandoff(e: HandoffRow, all: Routine[]): Promise<{ go: Routine } | { status: "held" | "refused"; reason: string }> {
     const refused = (reason: string) => ({ status: "refused" as const, reason });
@@ -954,7 +978,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (!target.enabled) return refused(`${e.target} is off`);
     if (broken(target)) return refused(`${e.target} needs fixing`);
     if (target.steps.length === 0) return refused(`${e.target} has no steps to run`);
-    if (handoffHash(edge, target) !== e.definitionHash) return refused("the handoff or its target changed since");
+    const stale = refused("the handoff or its target changed since");
+    if (e.action === "queue") {
+      // Not the hash: the task was copied when the run ended, so other edits don't matter.
+      if (edge.action !== "queue" || edge.target !== e.target) return stale;
+      if (!target.todoDriven) return refused(`${e.target} doesn't take tasks`);
+      if (e.createdBy !== undefined && !memberTodoEligible(target)) return refused(`${e.target} ${MEMBER_TODO_REFUSAL}`);
+      return stopped || !mayFire() ? held("Bean isn't running sprouts right now") : { go: target };
+    }
+    if (handoffHash(edge, target) !== e.definitionHash) return stale;
     if (target.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(target.name))) return refused("nothing queued");
     const pausedUntil = target.cron !== undefined ? (await deps.loadStates())[target.name]?.pausedUntil : undefined;
     // Nothing below awaits: the caller takes the slot right after.
@@ -1068,9 +1100,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const routine = await find(name);
       if (!routine) return { reason: noSuch(name) };
       const verdict = refuse(routine, force);
-      if ("reason" in verdict) return verdict;
+      if (verdict) return verdict;
       checking.delete(name); // an in-flight tick's due decision for it is now stale
-      return { run: fill(routine, opts, verdict.forced) }; // no await between the check above and fill's synchronous slot grab
+      return { run: fill(routine, opts, force) }; // no await between the check above and fill's synchronous slot grab
     });
     return "run" in admitted ? { started: true, done: admitted.run } : { started: false, ...admitted };
   }
@@ -1088,9 +1120,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const check = retryLastEligible(routine, newest, deps.stepAttempts(runId));
       if (!check.ok) return { reason: check.reason };
       const verdict = refuse(routine, force); // after the awaits: nothing may take the slot before fill
-      if ("reason" in verdict) return verdict;
+      if (verdict) return verdict;
       checking.delete(name);
-      return { run: fill(routine, { retry: check.seed }, verdict.forced) }; // no await between the checks above and fill's slot grab
+      return { run: fill(routine, { retry: check.seed }, force) }; // no await between the checks above and fill's slot grab
     });
     return "run" in admitted ? { started: true, done: admitted.run } : { started: false, ...admitted };
   }
@@ -1225,9 +1257,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
           return { status: "refused", reason: "queue's empty now" };
         }
         const verdict = refuse(routine, force);
-        if ("reason" in verdict) return { status: "refused", ...verdict };
+        if (verdict) return { status: "refused", ...verdict };
         checking.delete(name);
-        return { status: "started", done: fill(routine, opts, verdict.forced).then((r) => triggerOutcome(r.runs)) }; // fill takes its slots synchronously
+        return { status: "started", done: fill(routine, opts, force).then((r) => triggerOutcome(r.runs)) }; // fill takes its slots synchronously
       });
     },
     /** Run now for one queued todo (#923, `todoId` already at the queue's front): runs only it in a
@@ -1242,7 +1274,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         // Already running = `next`: the answer waits for the run after this one.
         if (!routine.todoDriven && takesAnswers(routine)) {
           const verdict = refuse(routine, force);
-          if ("reason" in verdict) return isArchived(routine, now()) || verdict.blocked || (force && forceProblem(routine)) ? { status: "refused", ...verdict } : { status: "next" };
+          if (verdict) return isArchived(routine, now()) || verdict.blocked || (force && forceProblem(routine)) ? { status: "refused", ...verdict } : { status: "next" };
           checking.delete(name);
           return { status: "started", done: fill(routine).then((r) => triggerOutcome(r.runs)) };
         }

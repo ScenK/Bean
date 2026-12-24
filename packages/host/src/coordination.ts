@@ -62,7 +62,7 @@ export function buildBoardHandlers(deps: BoardDeps) {
       }
       if (section === "events") {
         const rows = deps.events({ ...(after !== undefined ? { after } : {}), limit: limit + 1 })
-          .map(({ correlationId: _c, definitionHash: _d, ...e }): HandoffEvent => e);
+          .map(({ correlationId: _c, definitionHash: _d, dedupeKey: _k, createdBy: _b, ...e }): HandoffEvent => e);
         return { section, ...fit(rows, limit, (e) => e.id) };
       }
       if (section === "groups") {

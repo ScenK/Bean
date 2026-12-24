@@ -109,7 +109,7 @@ export interface ConnectionLine { from?: string; via: string; to?: string }
 export function connectionLines(routines: readonly Routine[], filter = ""): ConnectionLine[] {
   const c = deriveConnections(routines);
   const lines: ConnectionLine[] = [
-    ...c.handoffs.map(({ source, edge }) => ({ from: source, via: typeof edge.on === "object" ? `on ${edge.on.route}` : "on ok", to: edge.target })),
+    ...c.handoffs.map(({ source, edge }) => ({ from: source, via: `${typeof edge.on === "object" ? `on ${edge.on.route}` : "on ok"}${edge.action === "queue" ? ", queues a task" : ""}`, to: edge.target })),
     ...c.signals.flatMap(({ key, writers, readers }) => {
       const from = [...new Set(writers.map((w) => w.routine))];
       const reads = readers.map(({ routine, guard }) => ({ to: routine, via: `${guard.mode === "needs" ? "runs only when" : "holds while"} ${key} = ${guard.is}` }));

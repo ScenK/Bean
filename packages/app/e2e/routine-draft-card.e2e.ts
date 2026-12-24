@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
@@ -17,6 +17,9 @@ test("sprout draft card: a commitment shows when it stops; Save writes it on wit
       route: { paths: [{ when: "found", goto: "done" }, { when: "nothing", goto: "quiet" }] } }],
     sinks: {},
   };
+  await writeFile(join(beanDir, "routines", "deployer.json"), JSON.stringify({
+    name: "deployer", group: "Ops", enabled: true, cron: "0 7 * * 1", steps: [{ kind: "chat", instruction: "ship it" }], sinks: {},
+  }), "utf8");
   const stub = await startStubOpenAI();
   stub.queue({ toolCall: { name: "propose_routine", args: { json: JSON.stringify(draft) } } });
   const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
@@ -46,6 +49,19 @@ test("sprout draft card: a commitment shows when it stops; Save writes it on wit
     const saved = JSON.parse(await readFile(join(beanDir, "routines", "album-watch.json"), "utf8")) as Record<string, unknown>;
     expect(saved).toMatchObject({ enabled: true, description: draft.description, feedBrain: true, sinks: {} });
     expect(saved.until).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    // #1673: a group pause lists the sprouts it stops; Cancel leaves them running.
+    for (const [button, settled] of [["Cancel", "Cancelled"], ["Pause", "Paused"]] as const) {
+      stub.queue({ toolCall: { name: "propose_group_pause", args: { action: "pause", group: "Ops", until: null } } });
+      await chat.locator(".bean-input--composer").fill("pause Ops");
+      await chat.locator(".bean-send").click();
+      const pause = chat.locator(".bean-card", { hasText: "Ops" }).last();
+      await expect(pause).toContainText("deployer");
+      await pause.getByRole("button", { name: button, exact: true }).click();
+      await expect(pause.getByRole("status")).toHaveText(settled);
+      const holds = await chat.evaluate(() => (window as unknown as { bean: { boardList: (q: object) => Promise<{ items: { group: string }[] }> } }).bean.boardList({ section: "groups" }));
+      expect(holds.items.map((h) => h.group)).toEqual(button === "Pause" ? ["Ops"] : []);
+    }
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

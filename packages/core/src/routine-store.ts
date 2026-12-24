@@ -673,8 +673,8 @@ export function todoRunHint(r: Routine, now: Date): string {
     });
     return `It runs next at ${at}.`;
   }
-  if (r.triggered) return "It runs when another sprout starts it.";
-  return r.watch ? "It runs within a minute or so." : "";
+  if (r.triggered && !r.todoDriven) return "It runs when another sprout starts it.";
+  return r.watch || r.triggered ? "It runs within a minute or so." : "";
 }
 
 /** The sprout as the owner enabled or saved it (#1254): any pending owner-approval marker dropped. */

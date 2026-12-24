@@ -5,7 +5,7 @@ import type { CloseTurn } from "@bean/host";
 import { AGENT_NAMES } from "../../shared/AgentAvatar.js";
 import { agentQuoted, quoteBlock } from "./quote.js";
 import { newId, userLiveFor, userTargets, withoutPending, type AgentCursor, type AgentId, type ChatItem, type UserItem } from "../../shared/chat-types.js";
-import { cardRecord, runEndState, type CardRecordState } from "@bean/core/card-record";
+import { cardRecord, COORDINATION_WORDS, runEndState, type CardRecordState } from "@bean/core/card-record";
 import { headTail, memoryLoopback, postTurn } from "@bean/core/prompt";
 import { HANDOFF_CAPS } from "@bean/core/handoff";
 import { documentMarker } from "@bean/core/text-document";
@@ -384,7 +384,7 @@ function dmDisplay(it: ChatItem, content: string): string | undefined {
 }
 
 const CARD_LINE = /^\[card: (.+) — ([^\]]+)\]$/;
-const CARD_DONE = new Set(["finished", "saved", "sent", "archived", "checked", "started"]);
+const CARD_DONE = new Set(["finished", "saved", "sent", "archived", "checked", "started", "set", "cleared", "paused", "resumed"]);
 const CARD_NOT_DONE = new Set(["failed", "needs attention", "interrupted", "didn't start", "cancelled", "dismissed", "expired"]);
 
 /** What a bound chat's Discord thread shows for a desk item (#1578): only a card's line — waiting on the
@@ -453,6 +453,9 @@ export function cardItemRecord(it: ChatItem): string | undefined {
       return cardRecord("plan", it.state !== "started" ? it.state : planRecordState(it.run?.state));
     case "send":
       return cardRecord("send", it.state);
+    case "coordination": // never the signal or group: a chat linked later shows this line to its thread
+      return cardRecord(it.card.kind === "signal" ? "signal" : "group pause",
+        it.state === "done" ? COORDINATION_WORDS[it.card.action].done.toLowerCase() as CardRecordState : it.state);
     case "routine":
       // A draft that can't be saved never waits on a tap: the brain must read it as failed.
       return cardRecord("sprout draft", it.card.problem ? "failed" : it.state, it.card.name);

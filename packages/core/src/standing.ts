@@ -57,7 +57,7 @@ const guardText = ({ guard: g, why }: GuardBlock): string =>
 export const guardsText = (blocked: readonly GuardBlock[]): string => blocked.map(guardText).join(", ");
 
 const timeText = (at: Date): string => at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-const whenText = (at: Date): string => `${at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}, ${timeText(at)}`;
+export const whenText = (at: Date): string => `${at.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}, ${timeText(at)}`;
 
 /** What standing reads of a sprout's runtime state: `.state.json` plus the host's live facts. */
 export type StandingState = Partial<RoutineState> & {
@@ -88,6 +88,17 @@ export function groupHoldOf(r: Routine, holds: readonly GroupHold[], now: Date):
 
 /** A paused group, in words. Names the group: owner only. */
 export const groupPausedText = (h: GroupHold): string => `${h.group} is paused${h.pausedUntil ? ` until ${whenText(new Date(h.pausedUntil))}` : ""}`;
+
+/** What keeps `r` from running at `now`, for a confirm card. `on` = the same in a few words ("deploy", "the
+ * iTester group"); `canForce` = the owner may still run it once anyway. Names signals: owner only. */
+export interface RunHold { text: string; on: string; canForce: boolean; group?: true }
+export function runHold(r: Routine, signals: readonly SignalEntry[], groupHolds: readonly GroupHold[], now: Date): RunHold | undefined {
+  const canForce = !r.needsOwnerApproval && !hasEnded(r, now);
+  const hold = groupHoldOf(r, groupHolds, now);
+  if (hold?.pausedAt !== undefined) return { text: groupPausedText(hold), on: `the ${hold.group} group`, canForce, group: true };
+  const { blocked } = evaluateGuards(coordinationOf(r).requires, signals, now);
+  return blocked.length > 0 ? { text: guardsText(blocked), on: [...new Set(blocked.map((b) => b.guard.key))].join(", "), canForce } : undefined;
+}
 
 /** One line on where `routine` stands, the first that applies: archived → ended → fix → review → off
  * → group → paused → blocked → pollError → empty → scheduled | triggered. `errors` = what stops its

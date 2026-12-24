@@ -679,6 +679,12 @@ export function openDb(file: string): DatabaseSync {
     // Member todos (#283): the non-owner chatops speaker who queued it; NULL = the owner's (desktop,
     // watch-created, legacy rows, or the owner on chat) — only NULL rows may reach delegate/command steps.
     ["todos", "created_by", "TEXT"],
+    // Todos another sprout queued (#1672): what repeats merge on while it's pending, the sprout it came
+    // from, and the handoff chain it carries on. NULL / 0 = queued by a person or a watch.
+    ["todos", "dedupe_key", "TEXT"],
+    ["todos", "source", "TEXT"],
+    ["todos", "correlation_id", "TEXT"],
+    ["todos", "hops", "INTEGER NOT NULL DEFAULT 0"],
     // Chime-in claim (#445), after #444's chatops_chatty.
     ["chatops_chatty", "inflight_until", "INTEGER"],
     // Channel memory capture (#463).
@@ -717,6 +723,9 @@ export function openDb(file: string): DatabaseSync {
   }
   // After the ALTERs: on an older bean.db turn_key only exists from here. NULLs never collide.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS chatops_turns_key ON chatops_turns(conversation_id, turn_key)");
+  // Pending only: a running todo may have read stale state, so its repeat must queue. Per author: merging
+  // a member's todo into the owner's would run it with the owner's rights.
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS todos_open_dedupe ON todos(routine, dedupe_key, COALESCE(created_by, '')) WHERE status = 'pending' AND dedupe_key IS NOT NULL");
   cache.set(file, db);
   if (isNew) migrateFromFiles(db, dirname(file));
   migrateNoteSearch(db);

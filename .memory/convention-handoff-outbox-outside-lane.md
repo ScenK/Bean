@@ -1,10 +1,10 @@
 # convention: handoffs are recorded with the run and delivered outside every lane
 
-`then: start` (#1663/#1667) goes through `bean.db` `handoff_events`, never a direct call to the target.
+`then` (#1663/#1667, `queue` #1672) goes through `bean.db` `handoff_events`, never a direct call to the target.
 
 - **Enqueue** is part of `commitRunOutcome`: one lease-checked transaction with the run's signals, before
-  the history record. `firedEdges` decides. A run that took a member's todo fires nothing, because the
-  target may be a sprout that member can't run; don't relax that without a per-target check.
+  the history record. `firedEdges` decides. A run that took a member's todo starts nothing, because the
+  target may be a sprout that member can't run; don't relax that without a per-target check, as `queue` has.
 - **Deliver** in `wakeHandoffs`, after the source's lane and slot are free. It takes the *target's* lane, so
   awaiting it inside any `withSprout` deadlocks an A↔B chain. Passes never overlap.
 - **A handoff isn't a run by hand.** `startRunNow` skips `enabled`, the lease and watch hours;
@@ -15,6 +15,15 @@
   else is `refused` with a reason. Only claims that didn't go back to `held` count toward the hourly cap.
 - Hops grow by one per handoff and carry the run's `lineage`. Work that arrives by a poll starts a new chain,
   so a loop through a watch is stopped only by the hourly cap.
+- **`queue` never holds or claims.** `enqueueHandoffTodo` inserts the todo and settles the row in one
+  transaction, whatever blocks the target (its queue waits, not the handoff), then a tick drains it. The literal
+  `task` is copied at enqueue, so later edits to the edge don't refuse it; it is never filled from output.
+- **Merging is pending-only and per author** (`todos_open_dedupe`): a running todo may have read stale state, and
+  merging a member's into the owner's would give it the owner's rights. `created_by` rides run → event → todo
+  (a drain's `on` route counts only the todos that took it; several members' is refused, never given to one), checked with `memberTodoEligible` at enqueue and again at
+  drain. Any new path back to `pending` must handle that index (`releaseTodo` drops the key, `retryTodo` refuses).
+- A drain's chain is the longest among its todos (`result.chain`), and a merge keeps the longer one, so loops still
+  reach the hop cap.
 - The source may be off at delivery: a `done` run ends its sprout and still hands off.
 - Deleting a sprout goes through `forgetSproutCoordination`, in its lane.
 
