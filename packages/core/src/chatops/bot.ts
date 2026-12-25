@@ -449,7 +449,7 @@ const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
 const SEND_KIND: Record<Destination["kind"], string> = { channel: "channel", thread: "thread", group: "group chat", meeting: "meeting chat", dm: "DM" };
 // A tap on a confirm card that can't be answered any more (#1720).
 const CARD_EXPIRED = "That card expired — ask me again.";
-const CARD_USED = "That card was already used. If it didn't go through, ask me again.";
+export const CARD_USED = "That card was already used. If it didn't go through, ask me again.";
 const CARD_FROM_BEFORE = "That card is from before I restarted, so its buttons don't work any more. Ask me again if you still want it.";
 const CARD_NOT_HERE = "That button doesn't belong to a card in this conversation.";
 /** The longest body a send card shows in full (Discord's embed description caps at 4096). */
@@ -508,6 +508,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   cardState: (id: string) => CardState;
   /** The surface is about to redraw a confirm card. False = it isn't open any more, so don't draw it. */
   cardRendered: (id: string, card: object) => boolean;
+  /** The deadline a redrawn confirm card must show (#1722). Undefined = it isn't open, so don't draw it. */
+  cardDeadline: (id: string) => number | undefined;
   /** One CHATOPS_COMMANDS command, for surfaces that invoke it directly (a slash menu) rather
    * than as typed text. true = handled (answered or refused); false = not a command. */
   onCommand: (msg: IncomingMessage, fx: BotEffects) => Promise<boolean>;
@@ -820,13 +822,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     log: (err) => console.error(`[cards] expiring a card failed: ${err instanceof Error ? err.message : String(err)}`),
   });
 
-  /** Posts one confirm card and tracks it. Call it in the same synchronous step as the store's `add`;
+  /** Posts one confirm card with its deadline and tracks it. Call it in the same synchronous step as the store's `add`;
    * `setActivityId` tells the store where the card landed. */
   async function postConfirmCard(c: Omit<OpenCard, "update">, fx: BotEffects, setActivityId: (activityId: string) => void): Promise<void> {
-    confirmCards.open({ ...c, update: (activityId, card) => fx.updateCard(activityId, card) });
+    const deadline = confirmCards.open({ ...c, update: (activityId, card) => fx.updateCard(activityId, card) });
     let activityId: string;
     try {
-      activityId = await fx.postCard(c.card);
+      const card = deps.cards.withDeadline(c.card, deadline);
+      confirmCards.rendered(c.id, card);
+      activityId = await fx.postCard(card);
     } catch (err) {
       void confirmCards.expire(c.id); // never shown: just drops the proposal
       throw err;
@@ -2352,8 +2356,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     if (kind === "toggle-routine") {
       if (!deps.cards.routineProposalCard) return;
       const proposal = { ...peek.proposal, routine: { ...peek.proposal.routine, enabled: !peek.proposal.routine.enabled } };
-      const card = deps.cards.routineProposalCard(routineCardInput({ ...peek, proposal }, recipients, deps.roles.ownerName));
       // It may have been answered or have expired while the recipients loaded.
+      const deadline = confirmCards.deadline(proposalId);
+      if (deadline === undefined) return lateTap(proposalId, action.conversationId, "sprout draft", fx);
+      const card = deps.cards.withDeadline(
+        deps.cards.routineProposalCard(routineCardInput({ ...peek, proposal }, recipients, deps.roles.ownerName)), deadline);
       if (!confirmCards.rendered(proposalId, card)) return lateTap(proposalId, action.conversationId, "sprout draft", fx);
       peek.proposal = proposal;
       await updateTo(card);
@@ -3051,6 +3058,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     onSproutFailure: sproutDiagnosis,
     cardState: (id) => confirmCards.state(id),
     cardRendered: (id, card) => confirmCards.rendered(id, card),
+    cardDeadline: (id) => confirmCards.deadline(id),
     async onDeskTurn(req, effects, ack): Promise<void> {
       const conv = req.conversationId;
       const text = req.text.trim();

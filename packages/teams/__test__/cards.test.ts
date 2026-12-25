@@ -432,3 +432,22 @@ test.each(confirmCards(teamsCards))("expired %s card: title, kept text and the c
   expect(flatten(expired)).not.toMatch(OPEN_ONLY);
   expect(teamsCards.expiredCard(expired)).toEqual(expired);
 });
+
+test.each(confirmCards(teamsCards))("%s card with its deadline: one more line, gone once expired (#1722)", (_kind, card) => {
+  type Card = { actions: object[]; body: { id?: string; text?: string }[] };
+  const open = teamsCards.withDeadline(card, Date.parse("2026-12-24T15:10:00.123Z")) as Card;
+  expect(open.body.at(-1)).toEqual({
+    type: "TextBlock", id: "open-only-deadline", isSubtle: true, wrap: true,
+    text: "Open until {{DATE(2026-12-24T15:10:00Z, SHORT)}} {{TIME(2026-12-24T15:10:00Z)}}",
+  });
+  expect(open.actions).toEqual((card as Card).actions);
+  const ids = open.body.flatMap((b) => b.id ?? []);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(flatten(card)).not.toContain("Open until");
+  expect(flatten(teamsCards.expiredCard(open))).not.toContain("Open until");
+});
+
+test("an expired card can close with another line", () => {
+  const card = teamsCards.expiredCard(teamsCards.coordinationCard!({ card: signalCard }), "I restarted.") as { body: { text?: string }[] };
+  expect(card.body.at(-1)!.text).toBe("I restarted.");
+});

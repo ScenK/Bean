@@ -49,6 +49,8 @@ file + exact title — never a substring):
   the 800 ms drag watchdog closed it first. Start the `dragover` interval in the same `evaluate`.
   Seen (#1701): `contrast.e2e.ts` grew to 26–28 s on arm64, so Intel (every PR's first attempt) always
   hit the 30 s default. The same spec red on several unrelated PRs is not a flake: compare its passing time.
+  Seen (#1722): state seeded before launch that the scheduler's next tick (30 s) cleans up — the spec passed only
+  when it got there first. Seed it right before it's read, and prove the fix with a 31 s wait in between.
 - No `retries` in `playwright.config.ts`: the avatar startup race
   ([project-e2e-ipc-ready-race.md](project-e2e-ipc-ready-race.md)) looked like a flake and was a
   real bug — quarantine keeps that signal as an issue instead of hiding it.

@@ -32,9 +32,17 @@ the same action, because a tool-only turn leaves no reply text.
   (Cancel too) calls `confirmCards.answer` in the same step; an empty claim, or a card that isn't `open`,
   goes to `lateTap` — after the role and conversation checks, before any check that needs the live
   proposal. A redraw asks `rendered` after its last await. A line that's only true while the card is
-  open goes where `expiredCard` drops it: Discord's footer or "How it works", an `open-only-<n>` id on Teams.
+  open goes where `expiredCard` drops it: Discord's footer or "How it works", an `open-only-…` id on Teams.
+- **Deadline (#1722):** the tracker sets it once in `open`; `withDeadline` draws it on the post and every redraw
+  (`postConfirmCard`, the draft toggle, Discord's `redrawCard` via `bot.cardDeadline`), never in a builder, so result and
+  reminder cards can't show one. A Discord builder must leave ~50 of the embed's 6,000 characters for the field.
 - After a bot restart an untapped card stays `pending` with its buttons (known limit): the tracker is
-  gone, so a tap gets the restart line and the card isn't touched — the bot can't read what it showed.
+  gone. On Teams a tap gets the restart line and the card isn't touched — the bot can't read what it showed.
+- **Discord settles late taps itself (#1721):** `discord/src/late-tap.ts` checks `cardState` for every control
+  in `CONFIRM_CONTROLS` before a window opens, a tap is acknowledged or a pick is stored, and rebuilds the
+  expired card from the tapped message (so it works after a restart). A new confirm-card control goes on that
+  list (a test compares it with the builders); a new on-card redraw goes through `redrawCard`. An edit submit
+  that comes too late gives its text back privately.
 - **Lead-in (#978):** every card arrives under one sentence of speech. `converse()`'s behavior
   instructions ask for it (not `AGENT_RULES` — that reaches routine steps and briefs too; with no
   chatops, propose_run is excluded since chat skills run in-line there; keyed on `liveSessionHost`

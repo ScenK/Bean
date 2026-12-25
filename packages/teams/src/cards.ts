@@ -6,11 +6,18 @@ import type {
   RoutineProposalCardInput, RoutineResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CardBuilders,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE, OPEN_UNTIL } from "@bean/core";
 
 /** The id of a line that's only true while its card can be answered: `expiredCard` drops it. Ids are
  * unique in a card, so number them. */
 const openOnly = (n: number): { id: string } => ({ id: `open-only-${n}` });
+
+/** Teams renders {{DATE()}}/{{TIME()}} in each viewer's timezone, in TextBlock text only (not a FactSet).
+ * They need RFC 3339 with a `Z` and no milliseconds, so normalise whatever comes in. */
+const localTime = (when: string | number): string => {
+  const at = new Date(when).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return `{{DATE(${at}, SHORT)}} {{TIME(${at})}}`;
+};
 
 const SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json";
 
@@ -470,10 +477,8 @@ export function routineResultCard(input: RoutineResultCardInput): object {
   };
 }
 
-/** Receipt for a set_reminder; Teams renders {{DATE()}}/{{TIME()}} in each viewer's timezone.
- * They need RFC 3339 with a `Z` and no milliseconds, so normalise whatever `at` the model gave. */
+/** Receipt for a set_reminder. */
 export function reminderCard(input: ReminderCardInput): object {
-  const at = new Date(input.at).toISOString().replace(/\.\d{3}Z$/, "Z");
   return {
     $schema: SCHEMA,
     type: "AdaptiveCard",
@@ -482,8 +487,7 @@ export function reminderCard(input: ReminderCardInput): object {
       { type: "TextBlock", weight: "bolder", text: input.schedule ? "⏰ Repeating reminder set" : "⏰ Reminder set" },
       { type: "TextBlock", text: input.text, wrap: true },
       ...(input.schedule ? [{ type: "TextBlock", text: `Repeats: ${input.schedule}`, isSubtle: true, wrap: true }] : []),
-      // TextBlock, not FactSet: DATE()/TIME() are documented for TextBlock text.
-      { type: "TextBlock", text: `${input.schedule ? "Next" : "When"}: {{DATE(${at}, SHORT)}} {{TIME(${at})}}`, isSubtle: true, wrap: true },
+      { type: "TextBlock", text: `${input.schedule ? "Next" : "When"}: ${localTime(input.at)}`, isSubtle: true, wrap: true },
     ],
     actions: [{ type: "Action.Submit", title: input.schedule ? "Stop repeating" : "Cancel", data: { beanAction: "cancel-reminder", proposalId: input.reminderId } }],
   };
@@ -572,8 +576,13 @@ export function liveSessionResultCard(input: LiveSessionResultCardInput): object
   };
 }
 
+export function withDeadline(card: object, expiresAt: number): object {
+  const { body = [], ...rest } = card as { body?: object[] };
+  return { ...rest, body: [...body, { type: "TextBlock", id: "open-only-deadline", text: `${OPEN_UNTIL} ${localTime(expiresAt)}`, isSubtle: true, wrap: true }] };
+}
+
 /** Any confirm card, expired: no actions or pickers, the prompt input as plain text. */
-export function expiredCard(card: object): object {
+export function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
   const { actions: _, body: [title, ...rest] = [], ...frame } =
     card as { actions?: object[]; body?: { type: string; id?: string; text?: string; value?: string }[] };
   if (!title || title.text?.startsWith(EXPIRED_TITLE)) return card;
@@ -586,13 +595,13 @@ export function expiredCard(card: object): object {
         if (b.type === "Input.Text") return b.value ? [{ type: "TextBlock", text: b.value, wrap: true }] : [];
         return [b];
       }),
-      { type: "TextBlock", text: EXPIRED_LINE, wrap: true, isSubtle: true },
+      { type: "TextBlock", text: lastLine, wrap: true, isSubtle: true },
     ],
   };
 }
 
 export const teamsCards: CardBuilders = {
-  expiredCard,
+  expiredCard, withDeadline,
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard, reminderCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,
   liveSessionProposalCard, liveSessionResultCard,

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { DELEGATE_GRANT_LINE, LiveSessionProposalStore, ProposalStore, SkillProposalStore, SproutRunProposalStore, TodoProposalStore } from "@bean/core";
 import type { CardBuilders, CoordinationCard } from "@bean/core";
 import { discordCards } from "../src/components.js";
+import { CONFIRM_CONTROLS } from "../src/late-tap.js";
 
 const models = [
   { id: "sonnet", label: "Sonnet", aliases: { claude: "sonnet" }, availableOn: ["claude" as const] },
@@ -596,7 +597,71 @@ test.each(confirmCards(discordCards))("expired %s card: title, kept text and the
   expect(discordCards.expiredCard(expired)).toEqual(expired);
 });
 
+test.each(confirmCards(discordCards))("%s card with its deadline: one more field, gone once expired (#1722)", (_kind, card) => {
+  const open = discordCards.withDeadline(card, 1_800_000_600_999) as { embeds: { fields: object[] }[]; components: object[] };
+  expect(open.embeds[0]!.fields.at(-1)).toEqual({ name: "Open until", value: "<t:1800000600:t> (<t:1800000600:R>)" });
+  expect(open.components).toEqual((card as { components: object[] }).components);
+  expect(JSON.stringify(card)).not.toContain("Open until");
+  expect(JSON.stringify(discordCards.expiredCard(open))).not.toMatch(/Open until|<t:1800000600/);
+});
+
+test("the largest cards stay within Discord's limits with the deadline, and once expired (#1722)", () => {
+  const long = "x".repeat(9000);
+  const change = { fromTitle: "Trip", fromVersion: 1, added: Array.from({ length: 300 }, () => "y".repeat(60)), removed: [] };
+  const draft = { ...draftInput, name: long, updating: true, description: long, schedule: long, steps: [long], sinks: [long], todoNote: long, warnings: [long] };
+  const cards = [
+    discordCards.noteProposalCard({ proposalId: "n", title: "Trip", body: long, updating: false, projectName: "bean", imageCount: 4 }),
+    discordCards.noteProposalCard({ proposalId: "n", title: "Trip", body: long, updating: true, projectName: "bean", change }),
+    discordCards.skillProposalCard({ proposalId: "s", name: "changelog", body: long, updating: true, browser: "on" }),
+    discordCards.sproutRunCard({ proposalId: "r", plan: { ...sproutPlan, routine: long, actionLine: long, resultsTo: long, paused: true, held: { text: long, canForce: true }, thenTargets: [long] } }),
+    discordCards.routineProposalCard!({ ...draft, changes: [long] }),
+    discordCards.routineProposalCard!({ ...draft, ownerEnables: long }),
+    discordCards.proposalCard({ ...proposalInput, instruction: long }),
+    discordCards.liveSessionProposalCard({ ...liveInput, instruction: long }),
+    discordCards.sendCard!({ proposalId: "s", body: long, options: [] }),
+    discordCards.coordinationCard!({ card: { ...signalCard, title: long, lines: [long] } }),
+  ];
+  for (const open of cards.map((c) => discordCards.withDeadline(c, 1_800_000_600_000))) {
+    expect(JSON.stringify(open)).toContain("Open until");
+    for (const c of [open, discordCards.expiredCard(open, "I restarted after posting this. Ask me again if you still want it.")]) {
+      const { title, description = "", fields = [], footer } = (c as { embeds: { title: string; description?: string; fields?: { name: string; value: string }[]; footer?: { text: string } }[] }).embeds[0]!;
+      expect(title.length + description.length + (footer?.text.length ?? 0) + fields.reduce((n, f) => n + f.name.length + f.value.length, 0), title.slice(0, 40)).toBeLessThanOrEqual(6000);
+      expect(fields.length).toBeLessThanOrEqual(25);
+    }
+  }
+});
+
 test("an expired card's title stays within Discord's 256 characters", () => {
   const card = discordCards.expiredCard(discordCards.coordinationCard!({ card: { ...signalCard, title: "x".repeat(300) } })) as { embeds: { title: string }[] };
   expect(card.embeds[0]!.title).toHaveLength(256);
+});
+
+test("an expired card can close with another line", () => {
+  const card = discordCards.expiredCard(discordCards.coordinationCard!({ card: signalCard }), "I restarted.") as { embeds: { footer: object }[] };
+  expect(card.embeds[0]!.footer).toEqual({ text: "I restarted." });
+});
+
+test("the late-tap list is exactly the confirm cards' controls plus the edit submits (#1721)", () => {
+  const controls = (card: object): string[] => [...JSON.stringify(card).matchAll(/"custom_id":"bean:([a-z-]+):/g)].map((m) => m[1]!);
+  const live = discordCards.liveSessionProposalCard({ ...liveInput, models: [{ id: "gpt", label: "GPT", aliases: {}, availableOn: ["codex" as const] }] });
+  const confirm = new Set([live, ...confirmCards(discordCards).map(([, card]) => card)].flatMap(controls));
+  expect([...confirm, "delegate-editsubmit", "live-editsubmit"].sort()).toEqual([...CONFIRM_CONTROLS].sort());
+
+  const run = { projectName: "bean", instruction: "x", startedBy: "scen" };
+  const others = [
+    discordCards.runningCard({ ...run, runId: "r" }),
+    discordCards.finishedCard({ ...run, outcome: "done", resumeLiveId: "s" }),
+    discordCards.liveSessionResultCard({ projectName: "bean", startedBy: "scen", outcome: "ended", resumeLiveId: "s" }),
+    discordCards.noteResultCard({ title: "Trip", savedBy: "scen", outcome: "saved" }),
+    discordCards.noteArchiveResultCard({ noteId: "n", title: "Trip", by: "scen", outcome: "archived" }),
+    discordCards.reminderCard!({ reminderId: "r", text: "bins", at: "2026-12-14T13:30:00.000Z" }),
+    discordCards.todoResultCard({ routine: "nightly", queuedBy: "scen", outcome: "queued" }),
+    discordCards.skillResultCard({ name: "changelog", savedBy: "scen", outcome: "saved" }),
+    discordCards.routineResultCard!({ name: "digest", by: "scen", outcome: "saved", enabled: true }),
+    discordCards.sproutRunCard({ proposalId: "p", plan: sproutPlan, result: "Started" }),
+    discordCards.coordinationCard!({ card: signalCard, result: "Set" }),
+    discordCards.sendCard!({ proposalId: "p", body: "x", options: [], result: "Sent" }),
+  ].flatMap(controls);
+  expect(others.sort()).toEqual(["cancel-reminder", "cancel-run", "restore-note", "resume-live", "resume-live"]);
+  expect(others.filter((c) => CONFIRM_CONTROLS.has(c))).toEqual([]);
 });
