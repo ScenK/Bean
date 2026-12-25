@@ -141,7 +141,9 @@ export interface NoteResultCardInput {
   title: string;
   savedBy: string;
   /** "stale" = the save was refused: the note changed since Bean read it (#1429). */
-  outcome: "saved" | "cancelled" | "stale";
+  outcome: "saved" | "cancelled" | "stale" | "failed";
+  /** On "failed": the draft that wasn't saved, so its text stays readable. */
+  draft?: Pick<NoteProposalCardInput, "body" | "change">;
 }
 
 export interface NoteArchiveProposalCardInput {
@@ -159,7 +161,7 @@ export interface NoteArchiveProposalCardInput {
 export interface NoteArchiveResultCardInput {
   title: string;
   by: string;
-  outcome: "archived" | "cancelled";
+  outcome: "archived" | "cancelled" | "failed";
   noteId?: string;
 }
 
@@ -249,7 +251,9 @@ export interface SendCardInput {
 export interface TodoResultCardInput {
   routine: string;
   queuedBy: string;
-  outcome: "queued" | "cancelled";
+  outcome: "queued" | "cancelled" | "failed";
+  /** On "failed": the todo that wasn't queued. */
+  text?: string;
   /** What happens next (#923): "Running only this task…", "Queued — I'll report here…". */
   note?: string;
 }
@@ -276,7 +280,9 @@ export interface SkillProposalCardInput {
 export interface SkillResultCardInput {
   name: string;
   savedBy: string;
-  outcome: "saved" | "cancelled";
+  outcome: "saved" | "cancelled" | "failed";
+  /** On "failed": the draft that wasn't saved. */
+  body?: string;
 }
 
 /** A drafted routine (#285), pre-rendered to plain lines so every surface shows the same text. */
@@ -345,7 +351,8 @@ export interface LiveSessionProposalCardInput {
 export interface LiveSessionResultCardInput {
   projectName: string;
   startedBy: string;
-  outcome: "started" | "cancelled" | "ended";
+  /** "failed" = refused: a session is already running there. */
+  outcome: "started" | "cancelled" | "ended" | "failed";
   /** A fresh session's opening prompt: this card replaces the proposal card that showed it (and a
    * Discord `/live-session` prompt is never a message of its own), so it would vanish otherwise. */
   prompt?: string;

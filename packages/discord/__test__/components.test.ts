@@ -512,3 +512,26 @@ test("signal and group cards show everything they do, then only the outcome (#16
   expect(JSON.stringify(held)).toContain("Then may start: after");
   expect(buttons(discordCards.sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
 });
+
+test("failed cards have no controls, say what didn't happen, and keep the draft (#1723)", () => {
+  const change = { fromTitle: "Trip", fromVersion: 3, added: ["renew passport"], removed: ["old line"] };
+  const long = "x".repeat(5000);
+  const failed = { by: "scen", savedBy: "scen", startedBy: "scen", queuedBy: "scen", outcome: "failed" as const };
+  for (const [card, ...texts] of [
+    [discordCards.noteResultCard({ ...failed, title: "Trip", draft: { body: "pack charger" } }), "Note not saved", "Trip", "pack charger"],
+    [discordCards.noteResultCard({ ...failed, title: "Trip", draft: { body: "SECRET", change } }), "Note not saved", "- old line", "+ renew passport"],
+    [discordCards.noteResultCard({ ...failed, title: "Trip", draft: { body: long } }), "Note not saved", "shortened"],
+    [discordCards.skillResultCard({ ...failed, name: "changelog", body: "# Steps" }), "Skill not saved", "changelog", "# Steps"],
+    [discordCards.skillResultCard({ ...failed, name: "changelog", body: long }), "Skill not saved", "shortened"],
+    [discordCards.todoResultCard({ ...failed, routine: "nightly", text: "check CI" }), "Todo not queued", "nightly", "check CI"],
+    [discordCards.todoResultCard({ ...failed, routine: "nightly", text: long }), "Todo not queued"],
+    [discordCards.noteArchiveResultCard({ ...failed, title: "Trip", noteId: "n-1" }), "Note not archived", "Trip"],
+    [discordCards.liveSessionResultCard({ ...failed, projectName: "bean", prompt: "fix it" }), "Live session not started in bean", "fix it"],
+  ] as [object, ...string[]][]) {
+    const { embeds, components } = card as { embeds: { title: string; description: string }[]; components: unknown[] };
+    expect(components).toEqual([]);
+    for (const t of texts) expect(`${embeds[0]!.title}\n${embeds[0]!.description}`).toContain(t);
+    expect(embeds[0]!.description.length).toBeLessThanOrEqual(4096);
+    expect(JSON.stringify(card)).not.toMatch(/is saved|SECRET/);
+  }
+});
