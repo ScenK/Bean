@@ -145,7 +145,7 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
   // Persona (#858) and the Dashboard's Remembered day (#860): a memory with a context label, so
   // its muted re: line is measured.
   await appendMemories(db, [{ id: "mem1", text: "Only in staging", context: "deploy cluster", createdAt: new Date().toISOString() }]);
-  // #1670: a sprout held on a pinned signal with its slot waiting, a refused write and a handoff, for the
+  // #1670: a sprout held on a pinned signal, a refused write and a handoff, for the
   // Dashboard's Signals pane.
   const seeded = new Date();
   await writeFile(join(home.homeDir, ".bean", "routines", "deployer.json"), JSON.stringify({
@@ -160,9 +160,6 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
     handoffs: [{ edgeId: "gone", target: "deployer", action: "start", correlationId: "c", hopCount: 1, definitionHash: "old" }],
   }, seeded);
   releaseSchedulerLease(db, "seed");
-  upsertHeldSlot(db, {
-    routine: "deployer", cron: "0 7 * * 1", tz: Intl.DateTimeFormat().resolvedOptions().timeZone, slotAt: seeded.toISOString(), blockedSince: seeded.toISOString(),
-  });
   // A fake claude that reads its turns and never picks one up, so the chat's live row stays
   // "Not read yet" (#746) for the scan below.
   const bin = join(home.homeDir, "fake-bin");
@@ -226,6 +223,9 @@ test("every component window clears WCAG AA text contrast in both themes", { tag
         await win.getByRole("button", { name: "Resume group Ops" }).click();
         await win.getByRole("button", { name: "Resume now" }).click();
         await expect(win.getByRole("button", { name: "Pause group Ops" })).toBeVisible();
+        // Its waiting run, only now: a group's resume skips earlier slots, so the scheduler's next tick (30 s) drops them.
+        const slotAt = new Date().toISOString();
+        upsertHeldSlot(db, { routine: "deployer", cron: "0 7 * * 1", tz: Intl.DateTimeFormat().resolvedOptions().timeZone, slotAt, blockedSince: slotAt });
         await win.locator(".bean-routines-row", { hasText: "weekly" }).click();
         await win.locator(".bean-routines-step").nth(1).locator(".bean-routines-step-row").click();
         for (const theme of ["hearth", "graphite"]) {
