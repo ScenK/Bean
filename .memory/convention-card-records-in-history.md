@@ -32,7 +32,10 @@ the same action, because a tool-only turn leaves no reply text.
   (Cancel too) calls `confirmCards.answer` in the same step; an empty claim, or a card that isn't `open`,
   goes to `lateTap` — after the role and conversation checks, before any check that needs the live
   proposal. A redraw asks `rendered` after its last await. A line that's only true while the card is
-  open goes where `expiredCard` drops it: Discord's footer or "How it works", an `open-only-<n>` id on Teams.
+  open goes where `expiredCard` drops it: Discord's footer or "How it works", an `open-only-…` id on Teams.
+- **Deadline (#1722):** the tracker sets it once in `open`; `withDeadline` draws it on the post and every redraw
+  (`postConfirmCard`, the draft toggle, Discord's `redrawCard` via `bot.cardDeadline`), never in a builder, so result and
+  reminder cards can't show one. A Discord builder must leave ~50 of the embed's 6,000 characters for the field.
 - After a bot restart an untapped card stays `pending` with its buttons (known limit): the tracker is
   gone. On Teams a tap gets the restart line and the card isn't touched — the bot can't read what it showed.
 - **Discord settles late taps itself (#1721):** `discord/src/late-tap.ts` checks `cardState` for every control

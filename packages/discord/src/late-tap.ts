@@ -48,6 +48,7 @@ export interface CardTap {
 export interface CardStates {
   cardState(id: string): CardState;
   cardRendered(id: string, card: object): boolean;
+  cardDeadline(id: string): number | undefined;
 }
 
 /** Changes the tapped card to expired, from the message itself: after a restart that's the only copy.
@@ -69,11 +70,14 @@ export async function answerLateTap(tap: CardTap, late: LateAnswer, forget: (mes
   else await tap.reply({ content: late.say, ephemeral: true });
 }
 
-/** Builds a changed card and draws it, unless the card stopped being open meanwhile (false). */
+/** Builds a changed card and draws it with its deadline, unless the card stopped being open meanwhile (false). */
 export async function redrawCard(
   cards: CardStates, id: string, build: () => Promise<object>, draw: (card: object) => Promise<unknown>,
 ): Promise<boolean> {
-  const card = await build();
+  const built = await build();
+  const deadline = cards.cardDeadline(id);
+  if (deadline === undefined) return false;
+  const card = discordCards.withDeadline(built, deadline);
   if (!cards.cardRendered(id, card)) return false;
   await draw(card);
   return true;

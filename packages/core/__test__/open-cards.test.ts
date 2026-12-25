@@ -99,6 +99,23 @@ test("a failed edit is retried without a second record; overlapping calls share 
   expect(t.h.dropped).toBe(1);
 });
 
+test("the deadline is set once, survives a redraw, and is gone once the card isn't open (#1722)", async () => {
+  const t = setup();
+  expect(t.open()).toBe(CARD_EXPIRY_MS);
+  t.cards.posted("a", "act");
+  t.sleep(60_000);
+  t.cards.rendered("a", { v: 2 });
+  expect(t.cards.deadline("a")).toBe(CARD_EXPIRY_MS);
+  t.sleep(CARD_EXPIRY_MS);
+  expect(t.cards.deadline("a")).toBeUndefined();
+
+  const answered = setup();
+  answered.open();
+  answered.cards.answer("a");
+  expect(answered.cards.deadline("a")).toBeUndefined();
+  expect(answered.cards.deadline("nope")).toBeUndefined();
+});
+
 test("a throwing history write is logged and doesn't stop the edit", async () => {
   const t = setup({ record: () => { throw new Error("db locked"); } });
   t.open();

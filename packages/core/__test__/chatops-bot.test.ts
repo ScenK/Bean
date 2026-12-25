@@ -60,6 +60,7 @@ import type { CliName } from "../src/launcher.js";
 
 const fakeCards = {
   expiredCard: (was: object) => ({ kind: "expired", was }),
+  withDeadline: (card: object, openUntil: number) => ({ ...card, openUntil }),
   proposalCard: (i: object) => ({ kind: "proposal", ...i }),
   runningCard: (i: object) => ({ kind: "running", ...i }),
   finishedCard: (i: object) => ({ kind: "finished", ...i }),
@@ -8160,6 +8161,36 @@ describe("confirm cards expire in place (#1720)", () => {
     expect(t.bot.cardState(id)).toBe("open");
     expect(t.records()).toEqual(["pending"]);
     expect(t.effects.updates).toEqual([]);
+  });
+
+  test.each(Object.keys(KINDS) as Kind[])("%s: posted with its deadline; the answered card has none (#1722)", async (kind) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
+    try {
+      const t = setup(kind);
+      const id = await t.ask();
+      expect(t.effects.cards).toHaveLength(1);
+      expect(t.effects.cards[0]).toMatchObject({ openUntil: 1_800_000_600_000 });
+      expect(t.bot.cardDeadline(id)).toBe(1_800_000_600_000);
+      await t.bot.onCardAction(tap(KINDS[kind].cancel, id), t.effects);
+      expect(t.bot.cardDeadline(id)).toBeUndefined();
+      expect(t.effects.updates).toHaveLength(1);
+      expect(JSON.stringify(t.effects.updates)).not.toContain("openUntil");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a sprout-draft toggle keeps the deadline it was posted with (#1722)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
+    try {
+      const t = setup("sprout draft");
+      const id = await t.ask();
+      vi.setSystemTime(1_800_000_300_000);
+      await t.bot.onCardAction(tap("toggle-routine", id), t.effects);
+      expect(t.effects.updates[0]!.card).toMatchObject({ enabled: false, openUntil: 1_800_000_600_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("two overlapping Run taps start one run, and the second hears it was used", async () => {

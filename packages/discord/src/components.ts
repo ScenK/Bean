@@ -4,7 +4,7 @@ import type {
   SkillProposalCardInput, SkillResultCardInput, RoutineProposalCardInput, RoutineResultCardInput, CoordinationCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CliName,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE, OPEN_UNTIL } from "@bean/core";
 
 // Raw Discord API component payloads (type 1 = action row, 2 = button, 3 = string select).
 // Plain JSON keeps the builders pure/testable and discord.js accepts them directly.
@@ -285,7 +285,8 @@ function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput): object
     ...(result !== undefined ? [{ name: "Result", value: clampField(result) }] : []),
   ];
   return {
-    embeds: [{ title: `Sprout "${plan.routine}"`.slice(0, 256), description: plan.actionLine.slice(0, 4096), fields }],
+    // 1000, not 4096: Discord also caps a whole embed at 6000 chars, and the fields take up to ~4.2k.
+    embeds: [{ title: `Sprout "${plan.routine}"`.slice(0, 256), description: clampField(plan.actionLine, 1000), fields }],
     components: result !== undefined ? [] : [row([
       { type: BUTTON, style: 3, label: sproutRunLabel(plan), custom_id: `bean:run-sprout:${proposalId}` },
       { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-sprout:${proposalId}` },
@@ -341,8 +342,8 @@ function skillResultCard(input: SkillResultCardInput): object {
 // CURRENT state. An invalid draft shows the reason and has nothing to tap.
 function routineProposalCard(input: RoutineProposalCardInput): object {
   const id = input.proposalId;
-  // What changes takes up to 1,000 of the embed's 6,000 characters, so the other texts get less beside it.
-  const small = input.changes ? 300 : FIELD_VALUE_LIMIT;
+  // The embed's 6,000 characters also hold What changes (up to 1,000) and the deadline, so these texts get less.
+  const small = 300;
   const fields = input.problem
     ? [{ name: "Can't save", value: clampField(input.problem) }]
     : [
@@ -526,6 +527,14 @@ function liveSessionResultCard(input: LiveSessionResultCardInput): object {
   };
 }
 
+// A field, because Discord doesn't render timestamps in titles or footers; it keeps the countdown current itself.
+function withDeadline(card: object, expiresAt: number): object {
+  const { embeds: [embed] = [], ...rest } = card as { embeds?: { fields?: object[] }[] };
+  if (!embed) return card;
+  const at = Math.floor(expiresAt / 1000);
+  return { ...rest, embeds: [{ ...embed, fields: [...(embed.fields ?? []), { name: OPEN_UNTIL, value: `<t:${at}:t> (<t:${at}:R>)` }] }] };
+}
+
 // `components: []`, not left out: an edit without the key keeps the old controls. The footer of a
 // confirm card only ever explains its controls, so the expired line replaces it.
 function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
@@ -536,7 +545,7 @@ function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
     embeds: [{
       ...rest,
       title: (EXPIRED_TITLE + title).slice(0, 256),
-      ...(fields ? { fields: fields.filter((f) => f.name !== HOW_IT_WORKS) } : {}),
+      ...(fields ? { fields: fields.filter((f) => f.name !== HOW_IT_WORKS && f.name !== OPEN_UNTIL) } : {}),
       footer: { text: lastLine },
     }],
     components: [],
@@ -544,7 +553,7 @@ function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
 }
 
 export const discordCards: CardBuilders = {
-  expiredCard,
+  expiredCard, withDeadline,
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard,
   reminderCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,

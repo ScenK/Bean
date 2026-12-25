@@ -20,8 +20,10 @@ export interface OpenCard {
 /** One bot's confirm cards (#1720), in memory only: an unanswered one changes to expired at its deadline,
  * and a late tap learns why it came too late. A card moves open → answered or open → expired, once. */
 export interface OpenCards {
-  /** Right after the store's add, before the post: starts the timer. */
-  open(c: OpenCard): void;
+  /** Right after the store's add, before the card is drawn: starts the timer. Returns the deadline (epoch ms). */
+  open(c: OpenCard): number;
+  /** Until when the card can be answered (epoch ms); it never moves. Undefined unless the card is open. */
+  deadline(id: string): number | undefined;
   /** The post went through: records `pending`. An empty activity id means the card can't be edited. */
   posted(id: string, activityId: string): void;
   /** A redraw is about to be sent. False = the card isn't open, so don't draw it. */
@@ -102,10 +104,11 @@ export function createOpenCards(deps: {
 
   return {
     open(c) {
-      held.set(c.id, {
-        ...c, expired: false, deadline: deps.now() + CARD_EXPIRY_MS, stop: deps.setTimer(() => { void expire(c.id); }, CARD_EXPIRY_MS),
-      });
+      const deadline = deps.now() + CARD_EXPIRY_MS;
+      held.set(c.id, { ...c, expired: false, deadline, stop: deps.setTimer(() => { void expire(c.id); }, CARD_EXPIRY_MS) });
+      return deadline;
     },
+    deadline: (id) => (state(id) === "open" ? held.get(id)?.deadline : undefined),
     posted(id, activityId) {
       const c = held.get(id);
       if (!c) return; // answered while it was posting
