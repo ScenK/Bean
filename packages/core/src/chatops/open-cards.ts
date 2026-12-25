@@ -12,6 +12,8 @@ export interface OpenCard {
   name?: string;
   /** The card as last drawn. */
   card: object;
+  /** The text its prompt input was posted with, on a card that has one. */
+  prompt?: string;
   /** Removes the proposal from its store. */
   drop: () => void;
   update: (activityId: string, card: object) => Promise<void>;
@@ -30,8 +32,12 @@ export interface OpenCards {
   rendered(id: string, card: object): boolean;
   /** In the same synchronous step as the claim. */
   answer(id: string): void;
-  /** True = the card now shows expired. On an expired card it only retries a failed edit. Never rejects. */
-  expire(id: string): Promise<boolean>;
+  /** What a late submit typed over the card's prompt: undefined when there's nothing to give back (no prompt
+   * input, blank or unedited text, another conversation or kind). */
+  typedOver(id: string, conversationId: string, kind: CardRecordKind, text: unknown): string | undefined;
+  /** True = the card now shows expired, with `typed` as its prompt when given. On an expired card it only
+   * retries a failed edit. The first typed text keeps the card: any other gets false. Never rejects. */
+  expire(id: string, typed?: string): Promise<boolean>;
   /** An open card past its deadline reads as expired, and starts expiring. */
   state(id: string): CardState;
   /** False = the card belongs to another conversation or is another kind. A settled card keeps only its id
@@ -43,22 +49,28 @@ interface Held extends OpenCard {
   deadline: number;
   stop: () => void;
   expired: boolean;
+  /** Replaces the prompt on the expired card. */
+  typed?: string;
   /** Undefined until posted. */
   activityId?: string;
   editing?: Promise<boolean>;
 }
 
+interface Settled extends Partial<Pick<OpenCard, "conversationId" | "kind" | "prompt">> {
+  state: "answered" | "expired";
+}
+
 export function createOpenCards(deps: {
   now: () => number;
   setTimer: (fn: () => void, ms: number) => () => void;
-  expiredCard: (card: object) => object;
+  expiredCard: (card: object, prompt?: string) => object;
   record: (c: Pick<OpenCard, "conversationId" | "kind" | "name">, state: "pending" | "expired") => void;
   log: (err: unknown) => void;
 }): OpenCards {
   /** Open cards, and expired ones whose edit hasn't gone through. */
   const held = new Map<string, Held>();
-  // shortcut: one short id per card until the bot restarts, prune when a bot posts millions.
-  const settled = new Map<string, "answered" | "expired">();
+  // shortcut: one short id per card (and an expired one's prompt) until the bot restarts, prune when a bot posts millions.
+  const settled = new Map<string, Settled>();
 
   const attempt = (fn: () => void): void => {
     try {
@@ -68,14 +80,19 @@ export function createOpenCards(deps: {
     }
   };
   const draw = async (c: Held, activityId: string): Promise<boolean> => {
+    let shown: string | undefined;
     try {
-      await c.update(activityId, deps.expiredCard(c.card));
+      // Again when a late submit's text arrived while the edit was in flight.
+      do {
+        shown = c.typed;
+        await c.update(activityId, deps.expiredCard(c.card, shown));
+      } while (c.typed !== shown);
     } catch (err) {
       deps.log(err);
       return false;
     }
     held.delete(c.id);
-    settled.set(c.id, "expired");
+    settled.set(c.id, { state: "expired", conversationId: c.conversationId, kind: c.kind, prompt: shown ?? c.prompt });
     return true;
   };
   const edit = (c: Held): Promise<boolean> => {
@@ -83,9 +100,10 @@ export function createOpenCards(deps: {
     c.editing ??= draw(c, c.activityId).finally(() => { c.editing = undefined; });
     return c.editing;
   };
-  const expire = (id: string): Promise<boolean> => {
+  const expire = async (id: string, typed?: string): Promise<boolean> => {
     const c = held.get(id);
-    if (!c) return Promise.resolve(settled.get(id) === "expired");
+    if (!c) return typed === undefined && settled.get(id)?.state === "expired";
+    if (typed !== undefined) c.typed ??= typed;
     if (!c.expired) {
       c.expired = true;
       c.stop();
@@ -93,11 +111,11 @@ export function createOpenCards(deps: {
       // Not posted yet: `posted` records and edits.
       if (c.activityId !== undefined) attempt(() => deps.record(c, "expired"));
     }
-    return edit(c);
+    return (await edit(c)) && (typed === undefined || c.typed === typed);
   };
   const state = (id: string): CardState => {
     const c = held.get(id);
-    if (!c) return settled.get(id) ?? "unknown";
+    if (!c) return settled.get(id)?.state ?? "unknown";
     if (!c.expired && deps.now() > c.deadline) void expire(id);
     return c.expired ? "expired" : "open";
   };
@@ -129,7 +147,13 @@ export function createOpenCards(deps: {
       if (!c || c.expired) return;
       c.stop();
       held.delete(id);
-      settled.set(id, "answered");
+      settled.set(id, { state: "answered" });
+    },
+    typedOver(id, conversationId, kind, text) {
+      const c = held.get(id) ?? settled.get(id);
+      const typed = typeof text === "string" ? text.trim() : "";
+      if (!typed || c?.prompt === undefined || c.conversationId !== conversationId || c.kind !== kind) return undefined;
+      return typed === c.prompt.trim() ? undefined : typed;
     },
     expire,
     state,

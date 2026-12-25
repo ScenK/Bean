@@ -449,6 +449,7 @@ const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
 const SEND_KIND: Record<Destination["kind"], string> = { channel: "channel", thread: "thread", group: "group chat", meeting: "meeting chat", dm: "DM" };
 // A tap on a confirm card that can't be answered any more (#1720).
 const CARD_EXPIRED = "That card expired — ask me again.";
+const CARD_EXPIRED_TYPED = "That card expired, so nothing ran. Here's your text:";
 export const CARD_USED = "That card was already used. If it didn't go through, ask me again.";
 const CARD_FROM_BEFORE = "That card is from before I restarted, so its buttons don't work any more. Ask me again if you still want it.";
 const CARD_NOT_HERE = "That button doesn't belong to a card in this conversation.";
@@ -817,7 +818,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   const confirmCards = createOpenCards({
     now: () => Date.now(),
     setTimer: deps.setTimer ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return () => clearTimeout(t); }),
-    expiredCard: deps.cards.expiredCard,
+    expiredCard: (card, prompt) => deps.cards.expiredCard(card, undefined, prompt),
     record: (c, state) => recordCard(c.conversationId, c.kind, state, c.name),
     log: (err) => console.error(`[cards] expiring a card failed: ${err instanceof Error ? err.message : String(err)}`),
   });
@@ -840,13 +841,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   }
 
   /** The one answer to a tap whose card isn't open or whose claim came back empty. `kind` is what the
-   * tapped button acts on: a mismatched submit must not expire someone else's card. */
-  async function lateTap(id: string, conversationId: string, kind: CardRecordKind, fx: BotEffects): Promise<void> {
+   * tapped button acts on: a mismatched submit must not expire someone else's card. `text`: the prompt a
+   * Run or Start submitted (Teams) — an edited one goes onto the expired card, else into a message (#1729). */
+  async function lateTap(id: string, conversationId: string, kind: CardRecordKind, fx: BotEffects, text?: string): Promise<void> {
     const state = confirmCards.state(id);
     if (state === "answered") await fx.post(CARD_USED);
     else if (state === "unknown") await fx.post(CARD_FROM_BEFORE);
     else if (!confirmCards.matches(id, conversationId, kind)) await fx.post(CARD_NOT_HERE);
-    else if (!(await confirmCards.expire(id))) await fx.post(CARD_EXPIRED);
+    else {
+      const typed = confirmCards.typedOver(id, conversationId, kind, text);
+      if (!(await confirmCards.expire(id, typed))) await fx.post(typed === undefined ? CARD_EXPIRED : `${CARD_EXPIRED_TYPED}\n\n${typed}`);
+    }
   }
 
   /** A run's audit identity: a card records its proposer and confirmer; a cardless continuation its
@@ -1739,7 +1744,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       cli,
       ...(live.resume ? { clis: [], continues: live.resume.instruction, agent: cli } : { clis }),
     });
-    await postConfirmCard({ id, conversationId, kind: "live session", card, drop: () => deps.liveSessionProposals.claim(id) },
+    await postConfirmCard({ id, conversationId, kind: "live session", card, ...(live.resume ? {} : { prompt: proposal.instruction ?? "" }), drop: () => deps.liveSessionProposals.claim(id) },
       fx, (activityId) => deps.liveSessionProposals.setCardActivityId(id, activityId));
   }
 
@@ -3920,7 +3925,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         });
         await postConfirmCard({
           id, conversationId: msg.conversationId, kind: "delegate", ...(proposal.skillName ? { name: proposal.skillName } : {}),
-          card, drop: () => deps.proposals.claim(id),
+          card, prompt: proposal.instruction, drop: () => deps.proposals.claim(id),
         }, fx, (activityId) => deps.proposals.setCardActivityId(id, activityId));
       } catch (err) {
         turnFailed = true;
@@ -4020,8 +4025,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           await fx.post("That proposal belongs to another conversation.");
           return;
         }
-        if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "live session", fx);
         const v = action.value;
+        const submitted = beanAction === "start-live" ? v.instruction : undefined;
+        if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "live session", fx, submitted);
         // Refused before the claim, so the card stays live for picking another skill or CLI.
         if (beanAction === "start-live") {
           const { refusal } = await liveSkill(liveCliOf(peek.proposal, v), liveSkillNameOf(peek.proposal, v));
@@ -4036,7 +4042,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           }
         }
         const pending = deps.liveSessionProposals.claim(proposalId);
-        if (!pending) return lateTap(proposalId, action.conversationId, "live session", fx);
+        if (!pending) return lateTap(proposalId, action.conversationId, "live session", fx, submitted);
         confirmCards.answer(proposalId);
         if (beanAction === "cancel-live") {
           recordCard(pending.conversationId, "live session", "cancelled");
@@ -4084,13 +4090,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         await fx.post("That proposal belongs to another conversation.");
         return;
       }
-      if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "delegate", fx);
+      const submitted = beanAction === "confirm" ? action.value.instruction : undefined;
+      if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "delegate", fx, submitted);
       // Edited instruction (Teams' Input.Text merges it into the Run submit). Client-supplied:
       // trim, blank keeps the proposal's text, over-cap is rejected before claim so the card
       // stays usable.
-      const edited = beanAction === "confirm" && typeof action.value.instruction === "string"
-        ? action.value.instruction.trim()
-        : "";
+      const edited = typeof submitted === "string" ? submitted.trim() : "";
       if (edited.length > MAX_INSTRUCTION_CHARS) {
         await fx.post(`That prompt is too long (${edited.length} chars, max ${MAX_INSTRUCTION_CHARS}) — shorten it and press Run again.`);
         return;
@@ -4121,7 +4126,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         }
       }
       const p = deps.proposals.claim(proposalId);
-      if (!p) return lateTap(proposalId, action.conversationId, "delegate", fx);
+      if (!p) return lateTap(proposalId, action.conversationId, "delegate", fx, submitted);
       confirmCards.answer(proposalId);
       if (beanAction === "cancel-proposal") {
         recordCard(p.conversationId, "delegate", "cancelled", p.proposal.skillName);

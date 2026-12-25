@@ -581,8 +581,8 @@ export function withDeadline(card: object, expiresAt: number): object {
   return { ...rest, body: [...body, { type: "TextBlock", id: "open-only-deadline", text: `${OPEN_UNTIL} ${localTime(expiresAt)}`, isSubtle: true, wrap: true }] };
 }
 
-/** Any confirm card, expired: no actions or pickers, the prompt input as plain text. */
-export function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
+/** Any confirm card, expired: no actions or pickers, the prompt input as plain text (`prompt`, else what it was posted with). */
+export function expiredCard(card: object, lastLine = EXPIRED_LINE, prompt?: string): object {
   const { actions: _, body: [title, ...rest] = [], ...frame } =
     card as { actions?: object[]; body?: { type: string; id?: string; text?: string; value?: string }[] };
   if (!title || title.text?.startsWith(EXPIRED_TITLE)) return card;
@@ -592,7 +592,10 @@ export function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
       { ...title, text: EXPIRED_TITLE + (title.text ?? ""), wrap: true },
       ...rest.flatMap((b): object[] => {
         if (b.type === "Input.ChoiceSet" || b.id?.startsWith("open-only")) return [];
-        if (b.type === "Input.Text") return b.value ? [{ type: "TextBlock", text: b.value, wrap: true }] : [];
+        if (b.type === "Input.Text") {
+          const text = (b.id === "instruction" ? prompt : undefined) ?? b.value;
+          return text ? [{ type: "TextBlock", text, wrap: true }] : [];
+        }
         return [b];
       }),
       { type: "TextBlock", text: lastLine, wrap: true, isSubtle: true },

@@ -33,6 +33,10 @@ the same action, because a tool-only turn leaves no reply text.
   goes to `lateTap` — after the role and conversation checks, before any check that needs the live
   proposal. A redraw asks `rendered` after its last await. A line that's only true while the card is
   open goes where `expiredCard` drops it: Discord's footer or "How it works", an `open-only-…` id on Teams.
+- **Late edits on Teams (#1729):** a late Run/Start carries the prompt typed on the card. `lateTap` puts an edited
+  one on the expired card in every chat (owner decision, an exception to "late text goes back privately"), or posts it
+  when the card can't take it: the edit failed, it already settled, or it shows someone else's late text.
+  Cancel, unedited text and a tap from another conversation give nothing back.
 - **Deadline (#1722):** the tracker sets it once in `open`; `withDeadline` draws it on the post and every redraw
   (`postConfirmCard`, the draft toggle, Discord's `redrawCard` via `bot.cardDeadline`), never in a builder, so result and
   reminder cards can't show one. A Discord builder must leave ~50 of the embed's 6,000 characters for the field.

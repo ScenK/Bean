@@ -7,11 +7,11 @@ function setup(opts: { record?: () => void } = {}) {
   const timers: { at: number; fn: () => void }[] = [];
   const log: string[] = [];
   const errors: string[] = [];
-  const h = { failEdit: false, dropped: 0 };
+  const h: { failEdit: boolean; dropped: number; gate?: Promise<void> } = { failEdit: false, dropped: 0 };
   const cards = createOpenCards({
     now: () => now,
     setTimer: (fn, ms) => { const t = { at: now + ms, fn }; timers.push(t); return () => { timers.splice(timers.indexOf(t), 1); }; },
-    expiredCard: (c) => ({ expired: c }),
+    expiredCard: (c, prompt) => ({ expired: c, prompt }),
     record: (_c, state) => { opts.record?.(); log.push(state); },
     log: (err) => { errors.push(String(err)); },
   });
@@ -19,8 +19,8 @@ function setup(opts: { record?: () => void } = {}) {
   return {
     cards, log, errors, h, timers, settle,
     open: () => cards.open({
-      id: "a", conversationId: "c1", kind: "note", card: { v: 1 }, drop: () => { h.dropped++; },
-      update: async (id, card) => { if (h.failEdit) throw new Error("edit failed"); log.push(`edit ${id} ${JSON.stringify(card)}`); },
+      id: "a", conversationId: "c1", kind: "note", card: { v: 1 }, prompt: "fix it", drop: () => { h.dropped++; },
+      update: async (id, card) => { await h.gate; if (h.failEdit) throw new Error("edit failed"); log.push(`edit ${id} ${JSON.stringify(card)}`); },
     }),
     sleep: (ms: number) => { now += ms; },
     tick: async (ms: number) => { now += ms; for (const t of timers.filter((x) => x.at <= now)) { timers.splice(timers.indexOf(t), 1); t.fn(); } await settle(); },
@@ -142,4 +142,56 @@ test("state past the deadline starts the expiry itself, on the card as last draw
   expect(noId.log).toEqual(["pending", "expired"]);
   expect(noId.cards.state("nope")).toBe("unknown");
   expect(await noId.cards.expire("nope")).toBe(false);
+});
+
+const typedEdit = (text: string): string => `edit act {"expired":{"v":1},"prompt":"${text}"}`;
+
+test("typed text goes on the expired card; a failed edit says no and keeps it for the retry (#1729)", async () => {
+  const t = setup();
+  t.open();
+  t.cards.posted("a", "act");
+  t.h.failEdit = true;
+  expect(await t.cards.expire("a", "mine")).toBe(false);
+  t.h.failEdit = false;
+  expect(await t.cards.expire("a")).toBe(true);
+  expect(t.log).toEqual(["pending", "expired", typedEdit("mine")]);
+  // Settled: the same text is what it shows, any other can't get on it any more.
+  expect(t.cards.typedOver("a", "c1", "note", "mine")).toBeUndefined();
+  expect(await t.cards.expire("a", "other")).toBe(false);
+  expect(t.log).toHaveLength(3);
+});
+
+test("typed text that arrives while the edit is in flight is drawn after it; a second person's is refused (#1729)", async () => {
+  const t = setup();
+  t.open();
+  t.cards.posted("a", "act");
+  let land = (): void => {};
+  t.h.gate = new Promise((done) => { land = done; });
+  const timer = t.cards.expire("a");
+  const mine = t.cards.expire("a", "mine");
+  const other = t.cards.expire("a", "other");
+  land();
+  expect(await Promise.all([timer, mine, other])).toEqual([true, true, false]);
+  expect(t.log).toEqual(["pending", "expired", EDIT, typedEdit("mine")]);
+});
+
+test("typedOver: only edited text, from the card's own conversation and kind, open or expired (#1729)", async () => {
+  const t = setup();
+  t.open();
+  t.cards.posted("a", "act");
+  const check = (): void => {
+    expect(t.cards.typedOver("a", "c1", "note", " mine\n")).toBe("mine");
+    for (const same of [" fix it ", "  ", undefined, 4]) expect(t.cards.typedOver("a", "c1", "note", same)).toBeUndefined();
+    expect(t.cards.typedOver("a", "c2", "note", "mine")).toBeUndefined();
+    expect(t.cards.typedOver("a", "c1", "skill", "mine")).toBeUndefined();
+  };
+  check();
+  await t.cards.expire("a");
+  check();
+  expect(t.cards.typedOver("nope", "c1", "note", "mine")).toBeUndefined();
+
+  const answered = setup();
+  answered.open();
+  answered.cards.answer("a");
+  expect(answered.cards.typedOver("a", "c1", "note", "mine")).toBeUndefined();
 });
