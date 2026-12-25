@@ -17,6 +17,7 @@ import { coreTooOld, isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from
 import { modKey } from "../../shared/mod-key.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
 import { FindBar } from "./FindBar.js";
+import { focusComposer } from "./focus-composer.js";
 
 /** A remote core's bar over the chat (#811): reconnecting (the composer is read-only meanwhile), taken
  * over by another machine, or another machine is using it (#1379). Nothing for a local core or an
@@ -330,6 +331,7 @@ export function ChatWindow() {
     // The Home bubble, the avatar with posts pending, or a sprout banner: show Home.
     window.bean.getPendingChatHome().then((h) => { if (h) openThreadRef.current("home"); }, () => {});
     window.bean.onChatShowHome(() => openThreadRef.current("home"));
+    window.bean.onChatFocusComposer(focusComposer);
     // A bot live session's bubble: show that Discord/Teams conversation.
     // Mount and push both claim the one stored target, so it opens exactly once whichever runs first.
     const claimSynced = (): void => {

@@ -141,3 +141,13 @@ tiles (starting with Chat) sit directly over a below-bean status bubble's text/p
 steal its clicks. Keep `pointer-events: auto` scoped to `.bean-menu--open button.bean-petal--menu`,
 keep `menu.inert = true` whenever closed, and guard the menu click handler and open-class `rAF`s on
 `mode === "menu"`.
+
+**Open chat from anywhere (#1733)** — the system-wide shortcut and the menu bar's Open Chat are one function,
+`openChat` in `main.ts`: an existing chat window comes back as it was left (never a jump to Home), no window opens
+Home, no core opens Add a core. It calls `app.focus({ steal: true })` on macOS so chat comes over another active
+app. Only an already-open window gets the `chatFocusComposer` push (`focus-composer.ts` skips
+dialogs, the terminal, find and read-only chats); a new one focuses its composer on mount. The registration
+(`chat-shortcut-registration.ts`) is synchronous on purpose so changes can't interleave, and lets go while Settings
+records — `main.ts` takes it back when that window closes, reloads or dies. A successful `register` doesn't prove no
+other app uses the key (macOS), so never promise conflict detection. Tests fake `globalShortcut.register` so a run
+never takes a key from the machine.

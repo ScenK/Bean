@@ -5,6 +5,7 @@ import type { Theme } from "../../../channels.js";
 import type { ChatopsBot, ChatopsState, SinkRecipients } from "@bean/host";
 import { PanelHeader } from "../../shared/Panel.js";
 import { ChannelProjectsList } from "./ChannelProjectsList.js";
+import { ChatShortcutRow } from "./ChatShortcutRow.js";
 import { DestinationsList } from "./DestinationsList.js";
 import { useCapabilities } from "../../shared/capabilities.js";
 import { coreOffline, coreStatusNow } from "../../shared/core-status.js";
@@ -518,6 +519,7 @@ export function SettingsWindow() {
               </button>
             </div>
           </div>
+          <ChatShortcutRow />
         </section>
 
         <section id="data" class="bean-settings-card">

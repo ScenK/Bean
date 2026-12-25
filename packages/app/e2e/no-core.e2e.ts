@@ -52,6 +52,8 @@ test("no core attached: boots without a data directory and shows Add a core", as
     for (const kind of ["chat", "skills", "persona", "projects", "notes", "settings", "routines", "dashboard"]) {
       await avatar.evaluate((k) => (window as unknown as Bean).bean.openComponent(k), kind);
     }
+    // So does the shortcut / the menu bar's Open Chat (#1733).
+    await app.evaluate(() => (globalThis as { beanOpenChat?: () => void }).beanOpenChat!());
     expect(app.windows()).toHaveLength(2);
     const [about] = await Promise.all([
       app.waitForEvent("window"),
