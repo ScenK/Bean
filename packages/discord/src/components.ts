@@ -528,7 +528,7 @@ function liveSessionResultCard(input: LiveSessionResultCardInput): object {
 
 // `components: []`, not left out: an edit without the key keeps the old controls. The footer of a
 // confirm card only ever explains its controls, so the expired line replaces it.
-function expiredCard(card: object): object {
+function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
   const { embeds: [embed] = [] } = card as { embeds?: { title?: string; fields?: { name: string }[] }[] };
   if (!embed || embed.title?.startsWith(EXPIRED_TITLE)) return card;
   const { title = "", fields, ...rest } = embed;
@@ -537,7 +537,7 @@ function expiredCard(card: object): object {
       ...rest,
       title: (EXPIRED_TITLE + title).slice(0, 256),
       ...(fields ? { fields: fields.filter((f) => f.name !== HOW_IT_WORKS) } : {}),
-      footer: { text: EXPIRED_LINE },
+      footer: { text: lastLine },
     }],
     components: [],
   };

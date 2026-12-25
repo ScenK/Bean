@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { DELEGATE_GRANT_LINE, LiveSessionProposalStore, ProposalStore, SkillProposalStore, SproutRunProposalStore, TodoProposalStore } from "@bean/core";
 import type { CardBuilders, CoordinationCard } from "@bean/core";
 import { discordCards } from "../src/components.js";
+import { CONFIRM_CONTROLS } from "../src/late-tap.js";
 
 const models = [
   { id: "sonnet", label: "Sonnet", aliases: { claude: "sonnet" }, availableOn: ["claude" as const] },
@@ -599,4 +600,34 @@ test.each(confirmCards(discordCards))("expired %s card: title, kept text and the
 test("an expired card's title stays within Discord's 256 characters", () => {
   const card = discordCards.expiredCard(discordCards.coordinationCard!({ card: { ...signalCard, title: "x".repeat(300) } })) as { embeds: { title: string }[] };
   expect(card.embeds[0]!.title).toHaveLength(256);
+});
+
+test("an expired card can close with another line", () => {
+  const card = discordCards.expiredCard(discordCards.coordinationCard!({ card: signalCard }), "I restarted.") as { embeds: { footer: object }[] };
+  expect(card.embeds[0]!.footer).toEqual({ text: "I restarted." });
+});
+
+test("the late-tap list is exactly the confirm cards' controls plus the edit submits (#1721)", () => {
+  const controls = (card: object): string[] => [...JSON.stringify(card).matchAll(/"custom_id":"bean:([a-z-]+):/g)].map((m) => m[1]!);
+  const live = discordCards.liveSessionProposalCard({ ...liveInput, models: [{ id: "gpt", label: "GPT", aliases: {}, availableOn: ["codex" as const] }] });
+  const confirm = new Set([live, ...confirmCards(discordCards).map(([, card]) => card)].flatMap(controls));
+  expect([...confirm, "delegate-editsubmit", "live-editsubmit"].sort()).toEqual([...CONFIRM_CONTROLS].sort());
+
+  const run = { projectName: "bean", instruction: "x", startedBy: "scen" };
+  const others = [
+    discordCards.runningCard({ ...run, runId: "r" }),
+    discordCards.finishedCard({ ...run, outcome: "done", resumeLiveId: "s" }),
+    discordCards.liveSessionResultCard({ projectName: "bean", startedBy: "scen", outcome: "ended", resumeLiveId: "s" }),
+    discordCards.noteResultCard({ title: "Trip", savedBy: "scen", outcome: "saved" }),
+    discordCards.noteArchiveResultCard({ noteId: "n", title: "Trip", by: "scen", outcome: "archived" }),
+    discordCards.reminderCard!({ reminderId: "r", text: "bins", at: "2026-12-14T13:30:00.000Z" }),
+    discordCards.todoResultCard({ routine: "nightly", queuedBy: "scen", outcome: "queued" }),
+    discordCards.skillResultCard({ name: "changelog", savedBy: "scen", outcome: "saved" }),
+    discordCards.routineResultCard!({ name: "digest", by: "scen", outcome: "saved", enabled: true }),
+    discordCards.sproutRunCard({ proposalId: "p", plan: sproutPlan, result: "Started" }),
+    discordCards.coordinationCard!({ card: signalCard, result: "Set" }),
+    discordCards.sendCard!({ proposalId: "p", body: "x", options: [], result: "Sent" }),
+  ].flatMap(controls);
+  expect(others.sort()).toEqual(["cancel-reminder", "cancel-run", "restore-note", "resume-live", "resume-live"]);
+  expect(others.filter((c) => CONFIRM_CONTROLS.has(c))).toEqual([]);
 });

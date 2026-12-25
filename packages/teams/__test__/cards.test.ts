@@ -432,3 +432,8 @@ test.each(confirmCards(teamsCards))("expired %s card: title, kept text and the c
   expect(flatten(expired)).not.toMatch(OPEN_ONLY);
   expect(teamsCards.expiredCard(expired)).toEqual(expired);
 });
+
+test("an expired card can close with another line", () => {
+  const card = teamsCards.expiredCard(teamsCards.coordinationCard!({ card: signalCard }), "I restarted.") as { body: { text?: string }[] };
+  expect(card.body.at(-1)!.text).toBe("I restarted.");
+});

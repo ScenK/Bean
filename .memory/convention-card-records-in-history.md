@@ -34,7 +34,12 @@ the same action, because a tool-only turn leaves no reply text.
   proposal. A redraw asks `rendered` after its last await. A line that's only true while the card is
   open goes where `expiredCard` drops it: Discord's footer or "How it works", an `open-only-<n>` id on Teams.
 - After a bot restart an untapped card stays `pending` with its buttons (known limit): the tracker is
-  gone, so a tap gets the restart line and the card isn't touched — the bot can't read what it showed.
+  gone. On Teams a tap gets the restart line and the card isn't touched — the bot can't read what it showed.
+- **Discord settles late taps itself (#1721):** `discord/src/late-tap.ts` checks `cardState` for every control
+  in `CONFIRM_CONTROLS` before a window opens, a tap is acknowledged or a pick is stored, and rebuilds the
+  expired card from the tapped message (so it works after a restart). A new confirm-card control goes on that
+  list (a test compares it with the builders); a new on-card redraw goes through `redrawCard`. An edit submit
+  that comes too late gives its text back privately.
 - **Lead-in (#978):** every card arrives under one sentence of speech. `converse()`'s behavior
   instructions ask for it (not `AGENT_RULES` — that reaches routine steps and briefs too; with no
   chatops, propose_run is excluded since chat skills run in-line there; keyed on `liveSessionHost`

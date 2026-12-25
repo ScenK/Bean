@@ -449,7 +449,7 @@ const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
 const SEND_KIND: Record<Destination["kind"], string> = { channel: "channel", thread: "thread", group: "group chat", meeting: "meeting chat", dm: "DM" };
 // A tap on a confirm card that can't be answered any more (#1720).
 const CARD_EXPIRED = "That card expired — ask me again.";
-const CARD_USED = "That card was already used. If it didn't go through, ask me again.";
+export const CARD_USED = "That card was already used. If it didn't go through, ask me again.";
 const CARD_FROM_BEFORE = "That card is from before I restarted, so its buttons don't work any more. Ask me again if you still want it.";
 const CARD_NOT_HERE = "That button doesn't belong to a card in this conversation.";
 /** The longest body a send card shows in full (Discord's embed description caps at 4096). */

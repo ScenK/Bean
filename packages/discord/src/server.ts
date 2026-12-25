@@ -24,6 +24,7 @@ import { sendChunks } from "./chunk.js";
 import { NOTIFY_CHUNK_LIMIT, notifySend, sameChannelReplyTo } from "./notify.js";
 import { renderStream } from "./tables.js";
 import { discordCards } from "./components.js";
+import { answerLateTap, lateAnswer, redrawCard, submitEdit } from "./late-tap.js";
 import { discordDestinations } from "./destinations.js";
 import { DEFAULT_ALLOWED_MENTIONS, linkableThread, openContinueThread, ownerOnly, quietPost } from "./desk-continue.js";
 import { deliverOutboxDm, sinkMembers, sproutSinkRefusal } from "./outbox-dm.js";
@@ -233,6 +234,12 @@ async function delegateCardFor(
 // separate interaction, and this is how its delegate result knows to be spoken too. Claimed
 // (deleted) on the card's first button click, like `selections`.
 const voiceCards = new Set<string>();
+
+/** A settled card's message needs neither any more. */
+const forgetCard = (messageId: string): void => {
+  selections.delete(messageId);
+  voiceCards.delete(messageId);
+};
 
 // `voiceReply`: the user spoke this turn, so each reply also carries a spoken mp3 — text stays
 // for reading where audio can't be played.
@@ -632,28 +639,34 @@ client.on("interactionCreate", async (interaction: Interaction) => {
     }
     // Edit-prompt modal submit: apply the new text, then re-render the card in place.
     if (interaction.isModalSubmit()) {
-      const d = /^bean:delegate-editsubmit:(.*)$/.exec(interaction.customId);
-      if (d?.[1] && interaction.isFromMessage()) {
-        const pending = proposals.get(d[1]);
-        if (!pending || pending.conversationId !== interaction.channelId) {
-          await interaction.reply({ content: "Already started or expired — edit not applied.", ephemeral: true });
-          return;
+      const m = /^bean:((?:delegate|live)-editsubmit):(.*)$/.exec(interaction.customId);
+      if (!m?.[1] || !m[2] || !interaction.isFromMessage()) return;
+      const edit = { action: m[1], id: m[2], text: interaction.fields.getTextInputValue("prompt") };
+      const text = edit.text.trim();
+      await submitEdit(bot, interaction, edit, () => {
+        if (edit.action === "live-editsubmit") {
+          const pending = liveProposalIn(edit.id, interaction.channelId);
+          if (!pending) return undefined;
+          if (text) liveSessionProposals.update(edit.id, { instruction: text });
+          return () => liveSessionCardFor(edit.id, pending.proposal);
         }
-        const text = interaction.fields.getTextInputValue("prompt").trim();
+        const pending = proposals.get(edit.id);
+        if (!pending || pending.conversationId !== interaction.channelId) return undefined;
         if (text && text.length <= MAX_INSTRUCTION_CHARS) proposals.updateInstruction(pending.id, text);
-        await interaction.update(await delegateCardFor(pending, selections.get(interaction.message.id) ?? {},
-          interaction.channel && !interaction.channel.isDMBased() ? scopeOf(interaction.channel) : undefined));
+        return () => delegateCardFor(pending, selections.get(interaction.message.id) ?? {},
+          interaction.channel && !interaction.channel.isDMBased() ? scopeOf(interaction.channel) : undefined);
+      }, forgetCard);
+      return;
+    }
+    // A confirm card that isn't open any more answers here (#1721), before anything opens a window,
+    // acknowledges the tap or stores a pick.
+    if (interaction.isButton() || interaction.isStringSelectMenu()) {
+      const [, control, id] = /^bean:([a-z-]+):(.*)$/.exec(interaction.customId) ?? [];
+      const late = control && id !== undefined ? lateAnswer(bot.cardState(id), control) : undefined;
+      if (late) {
+        await answerLateTap(interaction, late, forgetCard);
         return;
       }
-      const m = /^bean:live-editsubmit:(.*)$/.exec(interaction.customId);
-      if (!m?.[1] || !interaction.isFromMessage()) return;
-      const proposalId = m[1];
-      const pending = liveProposalIn(proposalId, interaction.channelId);
-      if (!pending) { await interaction.deferUpdate(); return; }
-      const text = interaction.fields.getTextInputValue("prompt").trim();
-      if (text) liveSessionProposals.update(proposalId, { instruction: text });
-      await interaction.update(await liveSessionCardFor(proposalId, pending.proposal));
-      return;
     }
     // Edit-prompt button: open the modal prefilled with the current prompt. MUST run before any
     // deferUpdate below — showModal has to be the interaction's first response.
@@ -709,7 +722,7 @@ client.on("interactionCreate", async (interaction: Interaction) => {
         liveSessionProposals.update(payload, {
           cli: liveValue, ...(pending.proposal.model && !offered.includes(pending.proposal.model) ? { model: undefined } : {}),
         });
-        await interaction.editReply(await liveSessionCardFor(payload, pending.proposal));
+        await redrawCard(bot, payload, () => liveSessionCardFor(payload, pending.proposal), (card) => interaction.editReply(card));
         return;
       }
       // The send card's destination pick goes through core, which refuses it outside the owner's DM
@@ -738,7 +751,7 @@ client.on("interactionCreate", async (interaction: Interaction) => {
       if (pending) {
         const next = pending.proposal.steering === "open" ? "restricted" : "open";
         liveSessionProposals.update(payload, { steering: next });
-        await interaction.editReply(await liveSessionCardFor(payload, { ...pending.proposal, steering: next }));
+        await redrawCard(bot, payload, () => liveSessionCardFor(payload, { ...pending.proposal, steering: next }), (card) => interaction.editReply(card));
       }
       return;
     }

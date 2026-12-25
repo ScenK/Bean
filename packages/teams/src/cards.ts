@@ -573,7 +573,7 @@ export function liveSessionResultCard(input: LiveSessionResultCardInput): object
 }
 
 /** Any confirm card, expired: no actions or pickers, the prompt input as plain text. */
-export function expiredCard(card: object): object {
+export function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
   const { actions: _, body: [title, ...rest] = [], ...frame } =
     card as { actions?: object[]; body?: { type: string; id?: string; text?: string; value?: string }[] };
   if (!title || title.text?.startsWith(EXPIRED_TITLE)) return card;
@@ -586,7 +586,7 @@ export function expiredCard(card: object): object {
         if (b.type === "Input.Text") return b.value ? [{ type: "TextBlock", text: b.value, wrap: true }] : [];
         return [b];
       }),
-      { type: "TextBlock", text: EXPIRED_LINE, wrap: true, isSubtle: true },
+      { type: "TextBlock", text: lastLine, wrap: true, isSubtle: true },
     ],
   };
 }
