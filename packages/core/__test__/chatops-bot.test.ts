@@ -2773,6 +2773,31 @@ test("read_sprout and background_work name signals in the owner's DM only, never
   expect(outs[1]).not.toContain("ci.main");
 });
 
+test("the owner's read_sprout says a sprout is running when the scheduler does (#1730)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-bot-running-"));
+  let out = "";
+  let call = 0;
+  const { deps } = withRoles({
+    chat: async (a) => {
+      if (++call === 1) return { content: "", toolCalls: [{ name: "read_sprout", args: { name: "triage" } }] };
+      out = String(a.messages.at(-1)?.content ?? "");
+      return { content: "ok", toolCalls: [] };
+    },
+  });
+  deps.backgroundWork = { file: join(dir, "bean.db"), stateFile: join(dir, ".state.json"), dispatches: () => [] };
+  deps.routines = {
+    transport: "teams", load: async () => [{ name: "triage", enabled: true, cron: "0 7 * * *", steps: [{ kind: "chat", instruction: "x" }], sinks: {} }],
+    save: async () => {}, create: async () => {},
+    unreadable: async () => [], notifyOwner: async () => {}, recipients: async () => [], proposals: new RoutineProposalStore(),
+    sprouts: {
+      trigger: async () => ({ status: "started" }), facts: async () => ({ pending: 0, seeded: true }),
+      proposals: new SproutRunProposalStore(), running: async () => [{ name: "triage", runs: 1 }],
+    },
+  };
+  await buildTeamsBot(deps).onMessage({ ...owner, direct: true, conversationId: "dm-owner" }, fx());
+  expect(out).toContain('"running":{"runs":1}');
+});
+
 test("read_sprout / read_skill / run_history are offered to the owner only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bean-bot-read-"));
   const offered: string[][] = [];

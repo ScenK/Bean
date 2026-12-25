@@ -2,6 +2,7 @@
 // sprout ("how often does it check?") or an edit to one (propose_routine/propose_skill replace the
 // whole thing) meant a delegate reading ~/.bean, or a blind rewrite that dropped what the model
 // couldn't see. Owner only — step instructions and skill bodies are the owner's.
+import type { BackgroundWorkDeps } from "./background-work.js";
 import type { ActionTool } from "./converse.js";
 import { quoteFence } from "./prompt.js";
 import { retroSession, type RetroDeps } from "./retro.js";
@@ -12,6 +13,7 @@ import type { Skill } from "./types.js";
 
 const SKILL_CAP = 20_000;
 const RECENT_RUNS = 5;
+const RUNS_NOTE = "recentRuns holds finished runs only, never one in progress; lastRun is not the start of its newest entry";
 
 export interface SproutReadDeps {
   routines: () => Promise<Routine[]>;
@@ -21,12 +23,14 @@ export interface SproutReadDeps {
   stateFile: string;
   /** bean.db — each run's step attempts. */
   dbFile: string;
+  /** The live run slots, as background_work reads them; absent, undefined or failing = unknown. */
+  running?: BackgroundWorkDeps["running"];
   /** Who reads the answer; absent = the owner in private. Anything else gets no signal and no wiring. */
   view?: AwarenessView;
 }
 
 /** A sprout and its recorded runs (newest first) with their step attempts — run_history's source. */
-export const sproutHistory = (deps: Omit<SproutReadDeps, "skills">): RetroDeps["history"] => async (name) => {
+export const sproutHistory = (deps: Omit<SproutReadDeps, "skills" | "running">): RetroDeps["history"] => async (name) => {
   const routine = (await deps.routines()).find((r) => r.name === name);
   if (!routine) return undefined;
   const history = (await loadRoutineStates(deps.stateFile))[name]?.history ?? [];
@@ -50,7 +54,9 @@ export function makeSproutReadTools(deps: SproutReadDeps): ActionTool[] {
     spec: {
       name: "read_sprout",
       description: "Read a saved sprout: its full definition (trigger/schedule, steps, sinks, until, enabled) and " +
-        "its last run and recent outcomes, and where it stands now (paused, blocked and by what, failing checks, what starts it). " +
+        "whether it is running now (`running`: false, how many runs and since when, or \"unknown\" — then say you can't tell, never that it isn't running), " +
+        "its recent finished runs (`recentRuns`: a run in progress is never in it, so never give an entry's outcome as that run's), " +
+        "when it last fired (`lastRun`: also moves when a run starts or a scheduled slot is skipped, so don't pair it with `recentRuns`), and where it stands now (paused, blocked and by what, failing checks, what starts it). " +
         "Use it to answer how a sprout is set up or why it didn't run, and before changing one with " +
         "propose_routine — that replaces the whole sprout, so start from this definition and change only what was asked.",
       parameters: { type: "object", properties: { name: { type: "string", description: "the sprout's name" } }, required: ["name"] },
@@ -61,14 +67,20 @@ export function makeSproutReadTools(deps: SproutReadDeps): ActionTool[] {
       const routines = await deps.routines();
       const routine = routines.find((r) => r.name === name);
       if (!routine) return `error: no sprout named ${JSON.stringify(name)}`;
+      // Live state first: a run ending in between then shows in recentRuns instead of vanishing from both.
+      const live = await deps.running?.().catch(() => undefined);
       const snap = await readStandings(routines, deps, new Date());
       const state = snap.states[name];
+      const runs = live?.find((r) => r.name === name)?.runs ?? 0;
       const hidden = view !== "owner" && signalText(routines, deps.dbFile).inSprout(routine);
       return JSON.stringify({
         definition: hidden ? outline(routine) : routine,
+        // A crash leaves runningSince behind: it dates a live run, never proves one.
+        running: !live ? "unknown" : runs > 0 && { runs, since: state?.runningSince },
         lastRun: state?.lastRun,
         missed: state?.missed,
         recentRuns: (state?.history ?? []).slice(0, RECENT_RUNS).map((r) => ({ startedAt: r.startedAt, status: r.status, quiet: hidden && r.quiet !== undefined ? true : r.quiet })),
+        note: RUNS_NOTE,
       }) + awarenessBlock("Where it stands now", sproutAwareness(routine, snap, view, deps.dbFile));
     },
   };

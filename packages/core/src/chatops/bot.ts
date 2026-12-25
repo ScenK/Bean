@@ -1292,7 +1292,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const result = await converse({
         skills, projects, persona, memories: [], cacheKey: "converse-chatops",
         deps: { chat: deps.chat, model: deps.model, rankByMeaning: deps.rankByMeaning },
-        actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, view: awarenessView(role, n.direct === true) }),
+        actions: makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, running: sprouts?.running, view: awarenessView(role, n.direct === true) }),
         history: await modelHistory(hid),
         latestUserText: sproutFailureAsk(n.sprout),
         delegateAvailable: false, noteAvailable: false, liveSessionAvailable: false,
@@ -3575,7 +3575,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         // them out is their gate); proposals are re-checked against the role below.
         // read_sprout / read_skill / run_history: owner only — step instructions and skill bodies are theirs.
         const readTools = isOwner && work && deps.routines
-          ? makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, view: awarenessView(role, msg.direct) })
+          ? makeSproutReadTools({ routines: deps.routines.load, skills: deps.loadSkills, stateFile: work.stateFile, dbFile: work.file, running: deps.routines.sprouts?.running, view: awarenessView(role, msg.direct) })
           : [];
         const actions = [
           ...(can(role, "notes") ? [noteTool] : []), ...(can(role, "systemControl") ? [systemTool] : []),
