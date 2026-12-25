@@ -59,7 +59,7 @@ import { GRANT_MISMATCH_TEXT } from "../src/delegate-grant.js";
 import type { CliName } from "../src/launcher.js";
 
 const fakeCards = {
-  expiredCard: (was: object) => ({ kind: "expired", was }),
+  expiredCard: (was: object, _lastLine?: string, prompt?: string) => ({ kind: "expired", was, ...(prompt === undefined ? {} : { prompt }) }),
   withDeadline: (card: object, openUntil: number) => ({ ...card, openUntil }),
   proposalCard: (i: object) => ({ kind: "proposal", ...i }),
   runningCard: (i: object) => ({ kind: "running", ...i }),
@@ -8265,6 +8265,73 @@ describe("confirm cards expire in place (#1720)", () => {
     expect(t.records()).toEqual(["pending", "expired"]);
     expect(t.savedNotes).toEqual([]);
     quiet.mockRestore();
+  });
+
+  describe.each([["delegate", "confirm"], ["live session", "start-live"]] as const)("%s: text edited on the card, submitted late (#1729)", (kind, go) => {
+    const typed = { instruction: " my own words\n" };
+    const RETURNED = "That card expired, so nothing ran. Here's your text:\n\nmy own words";
+    const last = (t: ReturnType<typeof setup>): object | undefined => t.effects.updates.at(-1)?.card;
+
+    test("deadline passed, no timer fired: it ends up on the expired card, silently", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const t = setup(kind);
+        const id = await t.ask();
+        const said = t.effects.posted.length;
+        vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+        await t.bot.onCardAction(tap(go, id, "dm-1", typed), t.effects);
+        expect(last(t)).toMatchObject({ kind: "expired", prompt: "my own words" });
+        expect(t.effects.posted).toHaveLength(said);
+        expect(t.records()).toEqual(["pending", "expired"]);
+        expect(t.delegateCalls).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("an earlier expiry edit was refused: the card takes it, or a message does while edits still fail", async () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      const t = setup(kind);
+      const id = await t.ask();
+      const edit = t.effects.updateCard;
+      t.effects.updateCard = async () => { throw new Error("refused"); };
+      t.fire();
+      await settle();
+      await t.bot.onCardAction(tap(go, id, "dm-1", typed), t.effects);
+      expect(t.effects.posted.at(-1)).toBe(RETURNED);
+      const said = t.effects.posted.length;
+      t.effects.updateCard = edit;
+      await t.bot.onCardAction(tap(go, id, "dm-1", typed), t.effects);
+      expect(last(t)).toMatchObject({ kind: "expired", prompt: "my own words" });
+      expect(t.effects.posted).toHaveLength(said);
+      quiet.mockRestore();
+    });
+
+    test("already expired: a message; nothing for Cancel, unedited or blank text, or another conversation", async () => {
+      const t = setup(kind);
+      const id = await t.ask();
+      t.fire();
+      await settle();
+      const said = t.effects.posted.length;
+      await t.bot.onCardAction(tap(KINDS[kind].cancel, id, "dm-1", typed), t.effects);
+      await t.bot.onCardAction(tap(go, id, "elsewhere", typed), t.effects);
+      for (const instruction of [KINDS[kind].call.args.instruction, "  ", undefined]) await t.bot.onCardAction(tap(go, id, "dm-1", { instruction }), t.effects);
+      expect(t.effects.posted).toHaveLength(said);
+      await t.bot.onCardAction(tap(go, id, "dm-1", typed), t.effects);
+      expect(t.effects.posted.slice(said)).toEqual([RETURNED]);
+      expect(t.effects.updates).toHaveLength(1);
+    });
+
+    test("an open card's submit from elsewhere, and a used card, never give the text back", async () => {
+      const t = setup(kind);
+      const id = await t.ask();
+      await t.bot.onCardAction(tap(go, id, "elsewhere", typed), t.effects);
+      expect(t.bot.cardState(id)).toBe("open");
+      await t.bot.onCardAction(tap(KINDS[kind].cancel, id), t.effects);
+      await t.bot.onCardAction(tap(go, id, "dm-1", typed), t.effects);
+      expect(t.effects.posted.at(-1)).toBe(USED);
+      expect(JSON.stringify([t.effects.posted, t.effects.updates])).not.toContain("my own words");
+    });
   });
 
   test("a post that fails drops the proposal and records nothing", async () => {

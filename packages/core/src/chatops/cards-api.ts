@@ -374,8 +374,9 @@ export const OPEN_UNTIL = "Open until";
 
 export interface CardBuilders {
   /** Any confirm card as its expired self: the text kept, no controls, nothing that's only true while it
-   * can be answered. Pure; an already expired card comes back unchanged. `lastLine` replaces EXPIRED_LINE. */
-  expiredCard: (card: object, lastLine?: string) => object;
+   * can be answered. Pure; an already expired card comes back unchanged. `lastLine` replaces EXPIRED_LINE;
+   * `prompt` replaces what the card's prompt input held (Teams only: Discord's cards have no input). */
+  expiredCard: (card: object, lastLine?: string, prompt?: string) => object;
   /** An open confirm card with the time it can still be answered until (epoch ms). `expiredCard` drops it. Pure. */
   withDeadline: (card: object, expiresAt: number) => object;
   proposalCard: (input: ProposalCardInput) => object;
