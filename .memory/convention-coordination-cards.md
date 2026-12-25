@@ -8,7 +8,7 @@
 - **The store decides, not the card.** A proposal is bound to its chat (mount, or conversation + person), the row's
   `version` and the effects the card listed. The tap re-reads both; if either moved, nothing is written and a new
   card comes back ("This changed — here's the new version"). Confirm and Cancel each use it up; Cancel travels as
-  `{ cancel: id }` on the same op. In memory only: a restart expires pending cards.
+  `{ cancel: id }` on the same op. In memory only: a card from before a restart can't be answered.
 - **`force` is frozen when the card is made** from the hold it showed. A sprout that becomes held later is refused;
   the desktop card goes back to waiting with *Run anyway*, a bot says it's on hold and the owner asks again. A
   forced tap on a queued todo sends its job id as `force`: that job runs or it's refused, never a match by text.

@@ -59,6 +59,8 @@ import { GRANT_MISMATCH_TEXT } from "../src/delegate-grant.js";
 import type { CliName } from "../src/launcher.js";
 
 const fakeCards = {
+  expiredCard: (was: object) => ({ kind: "expired", was }),
+  withDeadline: (card: object, openUntil: number) => ({ ...card, openUntil }),
   proposalCard: (i: object) => ({ kind: "proposal", ...i }),
   runningCard: (i: object) => ({ kind: "running", ...i }),
   finishedCard: (i: object) => ({ kind: "finished", ...i }),
@@ -379,6 +381,10 @@ test("proposedDelegate posts a proposal card", async () => {
   expect(effects.cards).toHaveLength(1);
   expect(JSON.stringify(effects.cards[0])).toContain("fix it");
 });
+
+const USED = "That card was already used. If it didn't go through, ask me again.";
+const FROM_BEFORE = "That card is from before I restarted, so its buttons don't work any more. Ask me again if you still want it.";
+const NOT_HERE = "That button doesn't belong to a card in this conversation.";
 
 async function proposeThenGetId(bot: ReturnType<typeof buildTeamsBot>, effects: ReturnType<typeof fx>): Promise<string> {
   await bot.onMessage(msg, effects);
@@ -931,7 +937,7 @@ describe("delegate card project picker (#556)", () => {
   });
 });
 
-test("confirm on an expired proposal posts an expiry message", async () => {
+test("confirm on a card from before a restart says so (#1720)", async () => {
   const { deps } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
   const bot = buildTeamsBot(deps);
@@ -939,7 +945,8 @@ test("confirm on an expired proposal posts an expiry message", async () => {
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: "prop-999" } },
     effects,
   );
-  expect(effects.posted.some((p) => p.includes("expired"))).toBe(true);
+  expect(effects.posted).toEqual([FROM_BEFORE]);
+  expect(effects.updates).toEqual([]);
 });
 
 test("a card from before a restart starts nothing and leaves the new card usable (#1719)", async () => {
@@ -1357,7 +1364,7 @@ test("cancel-note updates the card to cancelled without saving", async () => {
   expect(JSON.stringify(effects.updates.at(-1)?.card)).toContain("cancelled");
 });
 
-test("save-note on an expired draft posts a message and saves nothing", async () => {
+test("save-note on a card from before a restart says so and saves nothing (#1720)", async () => {
   const { deps, savedNotes } = makeDeps({ chat: noteChat });
   const effects = fx();
   const bot = buildTeamsBot(deps);
@@ -1366,7 +1373,7 @@ test("save-note on an expired draft posts a message and saves nothing", async ()
     effects,
   );
   expect(savedNotes).toHaveLength(0);
-  expect(effects.posted.some((p) => p.includes("expired"))).toBe(true);
+  expect(effects.posted).toEqual([FROM_BEFORE]);
 });
 
 // #1429: the owner updates a note retrieve_note read this turn.
@@ -1717,39 +1724,35 @@ test("skill proposal card's browser line comes from the parsed body against the 
 });
 
 test("save-skill action persists the skill and updates the card to saved", async () => {
-  const { deps, savedSkills } = makeDeps();
+  const { deps, savedSkills } = makeDeps({ converseResult: { reply: "Drafted.", proposedSkill: { name: "changelog", body: "# C", updating: false } } });
   const bot = buildTeamsBot(deps);
-  const pending = deps.skillProposals.add({
-    skill: { name: "changelog", body: "# C", updating: false }, conversationId: "c1", proposedBy: "alice",
-  });
-  deps.skillProposals.setCardActivityId(pending.id, "act-1");
   const effects = fx();
-  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-skill", proposalId: pending.id } }, effects);
+  await bot.onMessage(msg, effects);
+  const { proposalId } = effects.cards[0] as { proposalId: string };
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-skill", proposalId } }, effects);
   expect(savedSkills).toEqual([{ name: "changelog", body: "# C" }]);
   expect(effects.updates[0]?.card).toMatchObject({ kind: "skill-result", outcome: "saved", savedBy: "bob" });
-  expect(effects.posted[0]).toContain("changelog");
+  expect(effects.posted.at(-1)).toContain("changelog");
 });
 
 test("cancel-skill action updates the card to cancelled without saving", async () => {
-  const { deps, savedSkills } = makeDeps();
+  const { deps, savedSkills } = makeDeps({ converseResult: { reply: "Drafted.", proposedSkill: { name: "changelog", body: "# C", updating: false } } });
   const bot = buildTeamsBot(deps);
-  const pending = deps.skillProposals.add({
-    skill: { name: "changelog", body: "# C", updating: false }, conversationId: "c1", proposedBy: "alice",
-  });
-  deps.skillProposals.setCardActivityId(pending.id, "act-1");
   const effects = fx();
-  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-skill", proposalId: pending.id } }, effects);
+  await bot.onMessage(msg, effects);
+  const { proposalId } = effects.cards[0] as { proposalId: string };
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-skill", proposalId } }, effects);
   expect(savedSkills).toEqual([]);
   expect(effects.updates[0]?.card).toMatchObject({ kind: "skill-result", outcome: "cancelled" });
 });
 
-test("save-skill on an expired/unknown proposal posts an expiry message", async () => {
+test("save-skill on a card from before a restart says so (#1720)", async () => {
   const { deps, savedSkills } = makeDeps();
   const bot = buildTeamsBot(deps);
   const effects = fx();
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-skill", proposalId: "nope" } }, effects);
   expect(savedSkills).toEqual([]);
-  expect(effects.posted[0]).toContain("expired");
+  expect(effects.posted).toEqual([FROM_BEFORE]);
 });
 
 // propose_live_session fires when the model calls the tool with a project + instruction;
@@ -2027,13 +2030,13 @@ test("literal /live-session message routes verbatim, never touching converse", a
   expect(card).toContain("for bean project, do we have codex support?"); // verbatim, not an LLM rewrite
 });
 
-test("start-live on an expired/unknown proposal posts an expiry message", async () => {
+test("start-live on a card from before a restart says so (#1720)", async () => {
   const { deps } = makeDeps({ liveSessionsEnabled: () => true });
   const bot = buildTeamsBot(deps);
   const effects = fx();
   await bot.onCardAction({ conversationId: "c1", fromName: "sam", value: { beanAction: "start-live", proposalId: "live-999" } }, effects);
   expect(deps.liveSessions.has("c1")).toBe(false);
-  expect(effects.posted.some((p) => p.includes("expired"))).toBe(true);
+  expect(effects.posted).toEqual([FROM_BEFORE]);
 });
 
 // The registry is pre-bound to the channel directly (bypassing the propose/start card flow) —
@@ -3952,15 +3955,19 @@ describe("owner routines from chat (#285)", () => {
     expect(h.store.map((r) => r.name)).toEqual(["mia-summary"]);
   });
 
-  test("an invalid routine shows its reason on the card and never saves", async () => {
+  test("an invalid routine shows its reason on a card that's neither stored nor tracked: only `failed` is recorded (#1720)", async () => {
     const h = setup({ ...routineJson, cron: "weekdays" });
+    const timers: number[] = [];
+    h.deps.setTimer = (_fn, ms) => { timers.push(ms); return () => {}; };
+    h.bot = buildTeamsBot(h.deps);
     const effects = fx();
     await h.bot.onMessage({ ...msg, text: "make it" }, effects);
     const card = effects.cards[0] as { proposalId: string; problem?: string };
     expect(card.problem).toMatch(/not a valid 5-field cron/);
     await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
     expect(h.store).toEqual([]);
-    expect(effects.posted.at(-1)).toMatch(/Couldn't save the sprout/);
+    expect(timers).toEqual([]);
+    expect(cardRecords(h.deps)).toEqual(['[card: sprout draft "mia-summary" — failed]']);
   });
 
   test("a save that throws settles the card as failed, the raw error only in the reply (#1723)", async () => {
@@ -4002,11 +4009,11 @@ describe("owner routines from chat (#285)", () => {
     const h = setup({ ...channelJson, sinks: { ...channelJson.sinks, home: { ttlMinutes: 5 } } });
     const effects = fx();
     await h.bot.onMessage(adminMsg(), effects);
-    const card = effects.cards[0] as { proposalId: string; sinks: string[] };
+    const card = effects.cards[0] as { proposalId: string; sinks: string[]; problem?: string };
+    expect(card.problem).toMatch(/Home sink is retired/);
     expect(card.sinks).not.toContain("Home");
     await h.bot.onCardAction(tap("save-routine", card.proposalId, "ada"), effects);
     expect(h.store).toEqual([]);
-    expect(effects.posted.at(-1)).toMatch(/Home sink is retired/);
   });
 
   test("a draft whose end date has already passed isn't saved (#982)", async () => {
@@ -4527,7 +4534,7 @@ describe("owner routines from chat (#285)", () => {
       await refused.bot.onMessage(ownerDm, rfx);
       await refused.bot.onCardAction(dmTap("save-routine", (rfx.cards[0] as { proposalId: string }).proposalId), rfx);
       expect(refused.store).toEqual([]);
-      expect(rfx.posted.at(-1)).toMatch(why);
+      expect((rfx.cards[0] as { problem?: string }).problem).toMatch(why);
     }
     const h = setup({ ...routineJson, feedBrain: true, sinks: {} });
     h.deps.routines!.homeDms = async () => ({ discord: true, teams: false });
@@ -4562,7 +4569,7 @@ describe("owner routines from chat (#285)", () => {
     await owner.bot.onMessage({ ...msg, scopeId: "s1", text: "summary to me" }, ownerFx);
     await owner.bot.onCardAction(tap("save-routine", (ownerFx.cards[0] as { proposalId: string }).proposalId), ownerFx);
     expect(owner.store).toEqual([]);
-    expect(ownerFx.posted.at(-1)).toMatch(/DM-to-you sink is retired/);
+    expect((ownerFx.cards[0] as { problem?: string }).problem).toMatch(/DM-to-you sink is retired/);
     // A channel draft without it saves, feedBrain stripped — the owner's and an admin's alike.
     const inChannel = { ...forged, sinks: { chatops: [{ transport: "discord", channel: "s1" }] } };
     const owned = setup(inChannel);
@@ -4667,10 +4674,10 @@ test("archive: a guest or member is never offered the tool and can't tap either 
 test("archive: wrong-conversation, repeated and expired taps archive nothing", async () => {
   const h = await archiveHousehold();
   const id = archiveIdOf(await h.ask("u1"));
-  expect((await h.tap("u1", "archive-note", id, "elsewhere")).posted).toEqual(["That archive request expired — ask me again."]);
+  expect((await h.tap("u1", "archive-note", id, "elsewhere")).posted).toEqual([NOT_HERE]);
   expect(await h.notes.searchNotes(h.file, "groceries")).toHaveLength(1);
   await h.tap("u1", "cancel-archive-note", id);
-  expect((await h.tap("u1", "archive-note", id)).posted).toEqual(["That archive request expired — ask me again."]);
+  expect((await h.tap("u1", "archive-note", id)).posted).toEqual([USED]);
   expect(await h.notes.searchNotes(h.file, "groceries")).toHaveLength(1);
   let now = 0;
   h.deps.noteArchiveProposals = new NoteArchiveProposalStore(() => now);
@@ -5520,7 +5527,7 @@ describe("sprout runs from chat (#636)", () => {
     expect(t.triggered).toEqual([["pr-digest", "run", { channel: "c1", actor: "u1" }]]);
     expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "sprout-run", result: "Started — I'll post the result here." });
     await t.bot.onCardAction(tap("run-sprout", card.proposalId), effects);
-    expect(effects.posted.at(-1)).toBe("That sprout card expired — ask me again.");
+    expect(effects.posted.at(-1)).toBe(USED);
     expect(t.triggered).toHaveLength(1);
   });
 
@@ -5588,7 +5595,7 @@ describe("sprout runs from chat (#636)", () => {
     expect(effects.updates.at(-1)?.card).toMatchObject({ result: "Cancelled (by u1)" });
     t.h.now = 11 * 60_000;
     await t.bot.onCardAction(tap("run-sprout", b!), effects);
-    expect(effects.posted.at(-1)).toBe("That sprout card expired — ask me again.");
+    expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "expired" });
     expect(t.triggered).toEqual([]);
     // The expiry names its sprout; a replay of a consumed card records nothing (#941).
     await t.bot.onCardAction(tap("run-sprout", a!), effects);
@@ -5756,7 +5763,7 @@ describe("owner-DM send cards (#689)", () => {
     expect(t.queued).toEqual([{ transport: "discord", channel: "d-ops", body: "Deploy done.\n" }]);
     expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "send", result: "Queued → ops" });
     await t.bot.onCardAction(tap("send-confirm", c.proposalId), effects);
-    expect(effects.posted.at(-1)).toBe("That send card expired — ask me again.");
+    expect(effects.posted.at(-1)).toBe(USED);
     expect(t.queued).toHaveLength(1);
   });
 
@@ -5828,12 +5835,12 @@ describe("owner-DM send cards (#689)", () => {
   test("Cancel never sends; an expired card is refused", async () => {
     const t = setup();
     const { card: a, effects } = await card(t);
-    const { card: b } = await card(t);
+    const { card: b, effects: later } = await card(t);
     await t.bot.onCardAction(tap("send-cancel", a.proposalId), effects);
     expect(effects.updates.at(-1)?.card).toMatchObject({ result: "Cancelled (by u1)" });
     t.h.now = 11 * 60_000;
-    await t.bot.onCardAction(tap("send-confirm", b.proposalId), effects);
-    expect(effects.posted.at(-1)).toBe("That send card expired — ask me again.");
+    await t.bot.onCardAction(tap("send-confirm", b.proposalId), later);
+    expect(later.updates.at(-1)?.card).toMatchObject({ kind: "expired" });
     expect(t.queued).toEqual([]);
   });
 });
@@ -8046,5 +8053,279 @@ describe("holds, signal and group cards (#1673)", () => {
     await vi.waitFor(() => expect(t.notices).toEqual(["ship is held: deploy = busy\ndrain is held: deploy = busy"]));
     await t.bot.onMessage({ ...channel, fromId: "mia", fromName: "Mia" }, fx());
     expect(t.notices).toHaveLength(1);
+  });
+});
+
+describe("confirm cards expire in place (#1720)", () => {
+  const routine: Routine = { name: "drain", enabled: true, cron: "0 7 * * *", todoDriven: true, steps: [{ kind: "chat", instruction: "x" }], sinks: {} };
+  const draft = { name: "digest", enabled: true, cron: "0 7 * * 1-5", steps: [{ kind: "chat", instruction: "Sum up" }], sinks: { chatops: [{ transport: "discord", user: "mia" }] } };
+  const KINDS = {
+    delegate: { call: { name: "propose_delegate", args: { project: "/p/bean", instruction: "fix it" } }, cancel: "cancel-proposal" },
+    "live session": { call: { name: "propose_live_session", args: { project: "/p/bean", instruction: "look" } }, cancel: "cancel-live" },
+    skill: { call: { name: "propose_skill", args: { name: "changelog", body: "# C" } }, cancel: "cancel-skill" },
+    todo: { call: { name: "propose_todo", args: { routine: "drain", text: "fix it" } }, cancel: "cancel-todo" },
+    sprout: { call: { name: "propose_sprout_run", args: { routine: "ship" } }, cancel: "cancel-sprout" },
+    note: { call: { name: "propose_note", args: { title: "T", body: "B" } }, cancel: "cancel-note" },
+    "note archive": { call: { name: "propose_note_archive", args: { query: "groceries" } }, cancel: "cancel-archive-note" },
+    send: { call: { name: "propose_send", args: { destination: "ops", text: "Done." } }, cancel: "send-cancel" },
+    "sprout draft": { call: { name: "propose_routine", args: { json: JSON.stringify(draft) } }, cancel: "cancel-routine" },
+    signal: { call: { name: "propose_signal", args: { action: "set", key: "deploy", value: "idle", ttlMinutes: null } }, cancel: "cancel-signal" },
+    "group pause": { call: { name: "propose_group_pause", args: { action: "pause", group: "Work" } }, cancel: "cancel-group-pause" },
+  } as const;
+  type Kind = keyof typeof KINDS;
+  const dm = { conversationId: "dm-1", text: "do it", fromId: "u1", fromName: "Scen", direct: true };
+  const tap = (beanAction: string, proposalId: string, conversationId = "dm-1", value: object = {}) =>
+    ({ conversationId, fromId: "u1", fromName: "Scen", direct: true, value: { beanAction, proposalId, ...value } });
+
+  function setup(kind: Kind, overrides: Partial<TeamsBotDeps> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "bean-expire-"));
+    const file = dbFile(dir);
+    const timers: { fn: () => void; ms: number; stopped: boolean }[] = [];
+    const routines = async (): Promise<Routine[]> => [{ ...routine, group: "Work" }, { ...routine, name: "ship", todoDriven: false }];
+    const gate: { recipients?: Promise<void> } = {};
+    const sent: unknown[] = [];
+    const store: Routine[] = [];
+    const made = makeDeps({
+      chat: async ({ tools }) => ({ content: "On it.", toolCalls: (tools ?? []).some((t) => t.name === KINDS[kind].call.name) ? [KINDS[kind].call] : [] }),
+      setTimer: (fn, ms) => { const t = { fn, ms, stopped: false }; timers.push(t); return () => { t.stopped = true; }; },
+      cards: {
+        ...fakeCards, sproutRunCard: (i: object) => ({ kind: "sprout-run", ...i }), coordinationCard: (i: object) => ({ kind: "board", ...i }),
+        sendCard: (i: object) => ({ kind: "send", ...i }), routineProposalCard: (i: object) => ({ kind: "routine-proposal", ...i }),
+        routineResultCard: (i: object) => ({ kind: "routine-result", ...i }),
+      } as CardBuilders,
+      liveSessionsEnabled: () => true,
+      searchNotes: async () => [{ ...tripNote, slug: "g", title: "groceries" }],
+      coordination: createCoordinationCards({ dbFile: file, stateFile: join(dir, ".state.json"), routines }),
+      listTodoRoutines: async () => ["drain"],
+      send: {
+        transport: "discord", enqueue: async (m) => { sent.push(m); }, proposals: new SendProposalStore(),
+        destinations: () => [{ surface: "discord", conversationId: "d-ops", kind: "channel", alias: "ops", lastSeen: "2026-11-01T00:00:00.000Z" }],
+      },
+      routines: {
+        transport: "discord", load: routines, save: async (x) => { store.push(x); }, create: async () => {}, unreadable: async () => [], notifyOwner: async () => {},
+        recipients: async () => { await gate.recipients; return [{ id: "mia", name: "Mia" }]; }, proposals: new RoutineProposalStore(),
+        sprouts: { trigger: async () => ({ status: "started" }), facts: (r) => sproutRunFacts(file, r), proposals: new SproutRunProposalStore() },
+      },
+      ...overrides,
+    });
+    applyOwnerSignalMutation(file, { action: "set", key: "deploy", version: 0, value: "busy" }, new Date());
+    const effects = fx();
+    const bot = buildTeamsBot(made.deps);
+    const records = (): string[] => cardRecords(made.deps, "dm-1").map((r) => r.replace(/^.* — (.*)\]$/, "$1"));
+    const idOf = (c: object): string => { const x = c as { proposalId?: string; card?: { id: string } }; return x.proposalId ?? x.card!.id; };
+    return {
+      ...made, bot, effects, records, gate, store, file, value: () => listSignals(file).find((x) => x.key === "deploy")?.value,
+      /** The card timers (a DM's capture may use the same clock). */
+      fire: () => { for (const t of timers.filter((x) => !x.stopped)) t.fn(); },
+      ask: async (): Promise<string> => { await bot.onMessage(dm, effects); return idOf(effects.cards.at(-1)!); },
+      lastId: () => idOf(effects.cards.at(-1)!),
+    };
+  }
+  const settle = (): Promise<void> => new Promise((done) => { setTimeout(done, 0); });
+
+  test.each(Object.keys(KINDS) as Kind[])("%s: untouched, it expires once in place and posts nothing; answered, it never does", async (kind) => {
+    const t = setup(kind);
+    const id = await t.ask();
+    const said = t.effects.posted.length;
+    expect(t.bot.cardState(id)).toBe("open");
+    t.fire();
+    await settle();
+    t.fire();
+    await settle();
+    expect(t.records()).toEqual(["pending", "expired"]);
+    expect(t.effects.updates).toEqual([{ id: "act-1", card: { kind: "expired", was: t.effects.cards[0] } }]);
+    expect(t.effects.posted).toHaveLength(said);
+    // A late tap on the settled card changes nothing more.
+    await t.bot.onCardAction(tap(KINDS[kind].cancel, id), t.effects);
+    expect(t.records()).toEqual(["pending", "expired"]);
+    expect(t.effects.updates).toHaveLength(1);
+
+    const u = setup(kind);
+    const answered = await u.ask();
+    await u.bot.onCardAction(tap(KINDS[kind].cancel, answered), u.effects);
+    u.fire();
+    await settle();
+    expect(u.bot.cardState(answered)).toBe("answered");
+    expect(u.records()).toEqual(["pending", "cancelled"]);
+    expect(JSON.stringify(u.effects.updates)).not.toContain('"expired"');
+    await u.bot.onCardAction(tap(KINDS[kind].cancel, answered), u.effects);
+    expect(u.effects.posted.at(-1)).toBe(USED);
+  });
+
+  test.each(Object.keys(KINDS) as Kind[])("%s: a tap from another conversation is refused and leaves the card open", async (kind) => {
+    const t = setup(kind);
+    const id = await t.ask();
+    const said = t.effects.posted.length;
+    await t.bot.onCardAction(tap(KINDS[kind].cancel, id, "elsewhere"), t.effects);
+    expect(t.effects.posted).toHaveLength(said + 1);
+    expect(t.bot.cardState(id)).toBe("open");
+    expect(t.records()).toEqual(["pending"]);
+    expect(t.effects.updates).toEqual([]);
+  });
+
+  test.each(Object.keys(KINDS) as Kind[])("%s: posted with its deadline; the answered card has none (#1722)", async (kind) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
+    try {
+      const t = setup(kind);
+      const id = await t.ask();
+      expect(t.effects.cards).toHaveLength(1);
+      expect(t.effects.cards[0]).toMatchObject({ openUntil: 1_800_000_600_000 });
+      expect(t.bot.cardDeadline(id)).toBe(1_800_000_600_000);
+      await t.bot.onCardAction(tap(KINDS[kind].cancel, id), t.effects);
+      expect(t.bot.cardDeadline(id)).toBeUndefined();
+      expect(t.effects.updates).toHaveLength(1);
+      expect(JSON.stringify(t.effects.updates)).not.toContain("openUntil");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a sprout-draft toggle keeps the deadline it was posted with (#1722)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
+    try {
+      const t = setup("sprout draft");
+      const id = await t.ask();
+      vi.setSystemTime(1_800_000_300_000);
+      await t.bot.onCardAction(tap("toggle-routine", id), t.effects);
+      expect(t.effects.updates[0]!.card).toMatchObject({ enabled: false, openUntil: 1_800_000_600_000 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("two overlapping Run taps start one run, and the second hears it was used", async () => {
+    let release = (): void => {};
+    const t = setup("delegate");
+    const id = await t.ask();
+    // Both pass the checks before the claim: the picked project is looked up in between.
+    t.deps.loadProjects = async () => { await new Promise<void>((done) => { const prev = release; release = () => { prev(); done(); }; }); return [{ name: "bean", path: "/p/bean" }]; };
+    const run = () => t.bot.onCardAction(tap("confirm", id, "dm-1", { projectPath: "/p/bean", cli: "claude" }), t.effects);
+    const both = [run(), run()];
+    const pump = setInterval(() => release(), 1);
+    await Promise.all(both);
+    clearInterval(pump);
+    expect(t.delegateCalls).toHaveLength(1);
+    expect(t.effects.posted.filter((p) => p === USED)).toHaveLength(1);
+    expect(t.effects.posted.join("\n")).not.toContain("expired");
+  });
+
+  test("a note draft evicted by the image limit expires on its tap", async () => {
+    const t = setup("note", { noteProposals: new NoteProposalStore(undefined, 1), saveNoteImage: async () => "x" });
+    await t.bot.onMessage({ ...dm, images: [pic] }, t.effects);
+    await t.bot.onCardAction(tap("save-note", t.lastId()), t.effects);
+    expect(t.savedNotes).toEqual([]);
+    expect(t.records()).toEqual(["pending", "expired"]);
+    expect(t.effects.updates.map((u) => u.card)).toEqual([{ kind: "expired", was: t.effects.cards[0] }]);
+  });
+
+  test("a failed expiry edit is retried by the next tap, with no second record", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const t = setup("note");
+    const id = await t.ask();
+    const edit = t.effects.updateCard;
+    t.effects.updateCard = async () => { throw new Error("rate limited"); };
+    t.fire();
+    await settle();
+    await t.bot.onCardAction(tap("save-note", id), t.effects);
+    expect(t.effects.posted.at(-1)).toBe("That card expired — ask me again.");
+    // A submit whose action isn't this card's kind doesn't get to redraw it.
+    t.effects.updateCard = edit;
+    await t.bot.onCardAction(tap("cancel-skill", id), t.effects);
+    expect(t.effects.posted.at(-1)).toBe(NOT_HERE);
+    expect(t.effects.updates).toEqual([]);
+    const said = t.effects.posted.length;
+    await t.bot.onCardAction(tap("save-note", id), t.effects);
+    expect(t.effects.posted).toHaveLength(said);
+    expect(t.effects.updates).toHaveLength(1);
+    expect(t.records()).toEqual(["pending", "expired"]);
+    expect(t.savedNotes).toEqual([]);
+    quiet.mockRestore();
+  });
+
+  test("a post that fails drops the proposal and records nothing", async () => {
+    const t = setup("note");
+    let id = "";
+    t.effects.postCard = async (c) => { id = (c as { proposalId: string }).proposalId; throw new Error("no access"); };
+    await t.bot.onMessage(dm, t.effects);
+    expect(t.deps.noteProposals.peek(id)).toBeUndefined();
+    expect(t.records()).toEqual([]);
+  });
+
+  test("a submit whose action doesn't match the card's kind leaves it open", async () => {
+    const note = setup("note");
+    const id = await note.ask();
+    for (const action of ["confirm", "start-live", "save-skill", "queue-todo", "run-sprout", "archive-note", "send-confirm", "save-routine", "confirm-signal"]) {
+      await note.bot.onCardAction(tap(action, id), note.effects);
+      expect(note.effects.posted.at(-1), action).toBe(NOT_HERE);
+    }
+    expect(note.bot.cardState(id)).toBe("open");
+    const signal = setup("signal");
+    const sid = await signal.ask();
+    await signal.bot.onCardAction(tap("confirm-group-pause", sid), signal.effects);
+    expect(signal.effects.posted.at(-1)).toBe(NOT_HERE);
+    expect(signal.value()).toBe("busy");
+    await signal.bot.onCardAction(tap("confirm-signal", sid), signal.effects);
+    expect(signal.value()).toBe("idle");
+  });
+
+  test("a signal card tapped after its deadline, before the timer fires, changes nothing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const t = setup("signal");
+      const id = await t.ask();
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      await t.bot.onCardAction(tap("confirm-signal", id), t.effects);
+      expect(t.value()).toBe("busy");
+      expect(t.records()).toEqual(["pending", "expired"]);
+      expect(t.effects.updates.map((u) => (u.card as { kind: string }).kind)).toEqual(["expired"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a signal card tapped while it is still posting applies once, and never reads as pending", async () => {
+    const t = setup("signal");
+    let land = (_id: string): void => {};
+    t.effects.postCard = (c) => { t.effects.cards.push(c); return new Promise((done) => { land = done; }); };
+    const turn = t.bot.onMessage(dm, t.effects);
+    await vi.waitFor(() => expect(t.effects.cards).toHaveLength(1));
+    await t.bot.onCardAction(tap("confirm-signal", t.lastId()), t.effects);
+    land("act-1");
+    await turn;
+    expect(t.value()).toBe("idle");
+    expect(t.effects.posted.at(-1)).toBe("Set");
+    expect(t.records()).toEqual(["set"]);
+  });
+
+  test("a replaced signal card is tracked like any other", async () => {
+    const t = setup("signal");
+    const first = await t.ask();
+    applyOwnerSignalMutation(t.file, { action: "set", key: "deploy", version: listSignals(t.file)[0]!.version, value: "frozen" }, new Date());
+    await t.bot.onCardAction(tap("confirm-signal", first), t.effects);
+    const next = t.lastId();
+    expect(next).not.toBe(first);
+    expect(t.bot.cardState(first)).toBe("answered");
+    t.fire();
+    await settle();
+    expect(t.bot.cardState(next)).toBe("expired");
+    expect(t.effects.updates.at(-1)).toMatchObject({ id: "act-2", card: { kind: "expired" } });
+    await t.bot.onCardAction(tap("confirm-signal", next), t.effects);
+    expect(t.value()).toBe("frozen");
+  });
+
+  test("a sprout-draft toggle that finishes after the expiry doesn't draw; one in time is what expires", async () => {
+    const t = setup("sprout draft");
+    const id = await t.ask();
+    await t.bot.onCardAction(tap("toggle-routine", id), t.effects);
+    const toggled = t.effects.updates[0]!.card;
+    expect(toggled).toMatchObject({ kind: "routine-proposal", enabled: false });
+    let open = (): void => {};
+    t.gate.recipients = new Promise((done) => { open = done; });
+    const late = t.bot.onCardAction(tap("toggle-routine", id), t.effects);
+    t.fire();
+    await settle();
+    open();
+    await late;
+    expect(t.effects.updates.slice(1).map((u) => u.card)).toEqual([{ kind: "expired", was: toggled }]);
   });
 });
