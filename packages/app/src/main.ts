@@ -9,7 +9,7 @@ import { BOT_ORDER, awaySurfaces, botLabel, chatopsMenuRows, setTrayAway, trayAw
 import { installAvatarControls } from "./avatar-window.js";
 import { createAvatarLog } from "./avatar-log.js";
 import { createMainLog, teeConsole } from "./main-log.js";
-import { app, ipcMain, dialog, BrowserWindow, nativeTheme, Notification, Tray, Menu, nativeImage, shell, powerSaveBlocker, powerMonitor, screen, webContents } from "electron";
+import { app, globalShortcut, ipcMain, dialog, BrowserWindow, nativeTheme, Notification, Tray, Menu, nativeImage, shell, powerSaveBlocker, powerMonitor, screen, webContents } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
 import {
   beanDir, ensurePrivateBeanDir, avatarLogFile, projectBeanDir, dbFile, listSkillProposals,
@@ -26,6 +26,7 @@ import { createRemoteJobs, remoteWorking, type RemoteJobs } from "./remote-jobs.
 import { createRemoteTray, type RemoteBotRow, type RemoteTray } from "./remote-tray.js";
 import { coreSupportsOp, SHELL_REMOTE_OPS } from "@bean/host/legacy-ops";
 import { saveTheme, themeFile } from "./theme-store.js";
+import { chatShortcutFile, createChatShortcut } from "./chat-shortcut-registration.js";
 import {
   hasRequestedNotificationPermission, markNotificationPermissionRequested, notificationPermissionFile,
 } from "./notification-permission-store.js";
@@ -416,7 +417,25 @@ app.whenReady().then(async () => {
     menu.on("menu-will-close", () => { trayMenuOpen = false; });
     return menu;
   };
+  // Open chat from anywhere (#1733): held from the end of boot (`restore` below);
+  // the menu item is greyed until then.
+  const chatShortcut = createChatShortcut({
+    file: chatShortcutFile(userData),
+    mac: IS_MAC,
+    register: (accelerator) => globalShortcut.register(accelerator, () => openChat()),
+    unregister: (accelerator) => globalShortcut.unregister(accelerator),
+  });
+  app.on("will-quit", () => chatShortcut.release());
+  // Display only: `globalShortcut` owns the key.
+  const openChatRow = (): MenuItemConstructorOptions => {
+    const { choice, registered } = chatShortcut.state();
+    return {
+      label: "Open Chat", icon: symbol("bubble.left"), enabled: avatarReady, click: () => openChat(),
+      ...(choice !== null && registered ? { accelerator: choice, registerAccelerator: false } : {}),
+    };
+  };
   const buildTrayMenuTemplate = (): Menu => Menu.buildFromTemplate([
+    openChatRow(),
     { label: "Bring Bean Back", icon: symbol("location"), click: () => avatarControls.bringBack() },
     { label: coreRowLabel(), icon: symbol("server.rack"), submenu: buildCoreSubmenu() },
     ...proposalRows(),
@@ -605,6 +624,12 @@ app.whenReady().then(async () => {
         close.closed();
       });
     }
+    if (kind === "settings") {
+      // A recording that never got to say it ended: the window closed, reloaded or died.
+      win.on("closed", () => chatShortcut.restore());
+      win.webContents.on("did-navigate", () => chatShortcut.restore());
+      win.webContents.on("render-process-gone", () => chatShortcut.restore());
+    }
     if (droppedUrl && kind === "chat") {
       droppedUrlStore.set(droppedUrl);
       sendToWindow(win, IPC.componentDroppedUrl, droppedUrl);
@@ -620,6 +645,26 @@ app.whenReady().then(async () => {
     if (chat.webContents.isLoading()) pendingHome = true;
     sendToWindow(chat, IPC.chatShowHome, undefined);
   };
+  // The shortcut and the menu bar's Open Chat (#1733): the open chat as it was left, or Home in a new
+  // window, in front of whatever app is active and ready to type.
+  const openChat = (): void => {
+    if (!avatarReady) return; // still booting: no core yet doesn't mean none is picked
+    const open = (): BrowserWindow | undefined => componentWindows.get(host || remote ? "chat" : "cores");
+    const existing = open();
+    if (existing && !existing.isDestroyed()) openComponent("chat"); else openChatHome();
+    const win = open();
+    if (!win || win.isDestroyed()) return;
+    const front = (): void => {
+      if (win.isDestroyed()) return;
+      if (IS_MAC) app.focus({ steal: true }); // focus() alone doesn't bring Bean over another active app
+      win.focus();
+    };
+    front();
+    if (win !== existing) win.once("show", front); // a new window shows once painted
+    else if (host || remote) sendToWindow(win, IPC.chatFocusComposer, undefined);
+  };
+  // e2e hook, as beanBringBack: neither a system-wide key nor the menu bar is reachable from Playwright.
+  (globalThis as { beanOpenChat?: () => void }).beanOpenChat = openChat;
   // A bot live session bubble's click: the chat window on that synced chat. The target is stored and
   // the push only says "claim it" — a window whose mount effect hasn't subscribed yet claims it on
   // mount instead, so the click is never lost in between (.memory/project-e2e-ipc-ready-race.md).
@@ -952,6 +997,7 @@ app.whenReady().then(async () => {
       // tucked, which comes back on the chat it was hidden on; a drop still opens its chat.
       openComponent: (kind, payload) => (kind === "chat" && payload === undefined && !chatClose()?.tucked()
         ? openChatHome() : openComponent(kind, payload)),
+      chatShortcut,
       openChatHome,
       getPendingChatHome: () => { const h = pendingHome; pendingHome = false; return h; },
       getPendingDroppedUrl: droppedUrlStore.get,
@@ -998,6 +1044,7 @@ app.whenReady().then(async () => {
 
     await loadAvatarWindow(avatar);
     avatarReady = true;
+    chatShortcut.restore();
     // Jobs the host raised while the avatar was still loading (the Home bubble at boot, #961) were
     // pushed to nobody: hand it the current list once it listens.
     broadcastJobs();

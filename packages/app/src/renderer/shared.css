@@ -2404,6 +2404,10 @@ fieldset.bean-skills-detail { border: 0; margin: 0; min-inline-size: 0; }
   color: var(--bean-accent-ink);
   background: var(--bean-accent);
 }
+/* Four choices: they wrap under the label in a narrow window. The recorder keeps its width, so a click on
+   a neighbour that ends the recording still lands. */
+.bean-settings-shortcut { flex-wrap: wrap; }
+.bean-settings-shortcut-custom { min-width: 100px; }
 .bean-settings-footer {
   flex: none;
   display: flex;

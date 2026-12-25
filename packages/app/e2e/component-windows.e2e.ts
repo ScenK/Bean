@@ -4,12 +4,14 @@ import { makeBeanHome } from "./fixtures/bean-home.js";
 import { startStubOpenAI } from "./fixtures/stub-openai.js";
 import { appendMemories, dbFile } from "@bean/core";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 
 test("component windows: skills, projects, settings open and render their fixture data", async () => {
   const home = await makeBeanHome();
   const stub = await startStubOpenAI();
-  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url });
+  const userDataDir = await mkdtemp(join(tmpdir(), "bean-e2e-userdata-"));
+  const app = await launchBean({ HOME: home.homeDir, OPENAI_BASE_URL: stub.url }, userDataDir);
   try {
     const avatar = await app.firstWindow();
     const open = (kind: string) =>
@@ -39,6 +41,47 @@ test("component windows: skills, projects, settings open and render their fixtur
     const settings = await open("settings");
     await expect(settings.locator('input[placeholder="sk-…"]')).toBeVisible();
 
+    // #1733: a recorded combination is registered and saved at once, without Save. `globalShortcut` is
+    // faked, so a run never takes a key from the machine it runs on.
+    await app.evaluate(({ globalShortcut }) => {
+      const g = globalThis as { held?: Map<string, () => void> };
+      const held = g.held = new Map();
+      globalShortcut.register = (a, cb) => { held.set(a, cb); return true; };
+      globalShortcut.unregister = (a) => { held.delete(a); };
+    });
+    const held = (): Promise<string[]> => app.evaluate(() => [...(globalThis as { held?: Map<string, () => void> }).held!.keys()]);
+    const mac = process.platform === "darwin";
+    await settings.getByRole("button", { name: mac ? "⌥⇧Space" : "Ctrl+Shift+Space" }).click();
+    await expect.poll(held).toEqual([mac ? "Alt+Shift+Space" : "Control+Shift+Space"]);
+    await settings.getByRole("button", { name: "Custom…" }).click();
+    await expect.poll(held).toEqual([]); // let go while recording
+    await settings.keyboard.press("Control+Alt+KeyK");
+    await expect(settings.getByRole("button", { name: mac ? "⌃⌥K" : "Ctrl+Alt+K" })).toHaveAttribute("aria-pressed", "true");
+    expect(await held()).toEqual(["Control+Alt+K"]);
+    expect(JSON.parse(await readFile(join(userDataDir, "chat-shortcut.json"), "utf8"))).toEqual({ shortcut: "Control+Alt+K" });
+
+    // Pressing it: Home in a new chat window, then that window as it was left — open or tucked — with
+    // the cursor back in the message box.
+    const press = (): Promise<void> => app.evaluate(() => { (globalThis as { held?: Map<string, () => void> }).held!.get("Control+Alt+K")!(); });
+    const [chat] = await Promise.all([app.waitForEvent("window"), press()]);
+    await expect(chat.locator(".bean-chat-sidebar-home--active")).toBeVisible();
+    await chat.getByRole("button", { name: "New task chat" }).click();
+    const composer = chat.locator(".bean-chat:not([hidden]) textarea.bean-input--composer");
+    await expect(chat.locator(".bean-chat-sidebar-home--active")).toHaveCount(0);
+    await composer.fill("call the clinic");
+    await composer.blur();
+    await press();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue("call the clinic");
+    const chatVisible = (): Promise<boolean> => app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.isVisible());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/chat.html"))!.close());
+    await expect.poll(chatVisible).toBe(false);
+    await press();
+    await expect.poll(chatVisible).toBe(true);
+    await expect(composer).toHaveValue("call the clinic");
+    await expect(chat.locator(".bean-chat-sidebar-home--active")).toHaveCount(0);
+
     // #1669: a Sprouts deep link opens the sprout with the refused signal drafted, never saved.
     const target = { routine: "nightly", prefillWrite: { key: "quota", value: "low", sourceKind: "step", stepId: "check" } };
     const [sprouts] = await Promise.all([
@@ -50,7 +93,8 @@ test("component windows: skills, projects, settings open and render their fixtur
     await expect(sprouts.getByLabel("Signal 1 lasts")).toBeFocused();
     expect(await readFile(join(home.homeDir, ".bean", "routines", "nightly.json"), "utf8")).not.toContain("quota");
   } finally {
-    await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
+    await app.close().catch(() => {});
+    await Promise.allSettled([stub.close(), home.cleanup(), rm(userDataDir, { recursive: true, force: true })]);
   }
 });
 

@@ -1,4 +1,10 @@
 export type Theme = "hearth" | "graphite";
+
+/** Open chat from anywhere (#1733): the saved combination (an Electron accelerator; null = Off) and
+ * whether Bean holds one right now. */
+export interface ChatShortcutState { choice: string | null; registered: boolean }
+/** `refused`: the new combination couldn't be registered, so the saved one stays. */
+export type ChatShortcutResult = ChatShortcutState & { refused?: true };
 export type ComponentKind = "chat" | "skills" | "persona" | "projects" | "notes" | "settings" | "about" | "routines" | "dashboard" | "cores";
 /** Windows that need no core: with none attached, every other kind opens the Add a core panel instead. */
 export const SHELL_ONLY_KINDS: readonly ComponentKind[] = ["about", "cores"];
@@ -143,6 +149,11 @@ export const IPC = {
   getTheme: "bean:get-theme",
   setTheme: "bean:set-theme",
   themeChanged: "bean:theme-changed",
+  // Open chat from anywhere (#1733): the shell's system-wide shortcut, let go while Settings records one.
+  getChatShortcut: "bean:get-chat-shortcut",
+  setChatShortcut: "bean:set-chat-shortcut",
+  recordChatShortcut: "bean:record-chat-shortcut",
+  chatFocusComposer: "bean:chat-focus-composer",
   openComponent: "bean:open-component",
   componentDroppedUrl: "bean:component-dropped-url",
   getPendingDroppedUrl: "bean:get-pending-dropped-url",

@@ -5,6 +5,9 @@ Settings, Persona, About, and Exit live **only behind a left-click on the macOS 
 not on the tray, not on the avatar. The avatar's own left-click quick-actions menu
 (`QUICK_ACTIONS` in `renderer/avatar.ts`) is unrelated and only covers Chat/Skills/Projects/Notes/Routines.
 
+**Open Chat** (#1733) heads the menu and does what the "Open chat from anywhere" shortcut does; its
+accelerator is display only (`registerAccelerator: false`) and shown only while `globalShortcut` holds it.
+
 Each tray item has a leading icon and (except About) a `⌘` accelerator, matching how `role: "quit"`
 used to auto-decorate Exit before it was swapped for a plain `click` handler. Icons come from
 `nativeImage.createMenuSymbol(sfSymbolName)` — an SF Symbol rendered natively for macOS menu

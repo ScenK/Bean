@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { IPC, type Theme, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
+import { IPC, type Theme, type ChatShortcutState, type ChatShortcutResult, type ComponentKind, type DashboardTarget, type SproutsTarget, type ChatDrop, type AvatarMode, type ConfigView, type ConfigUpdate, type AppInfo, type UpdateStatus, type InstallUpdateResult, type CoreListing, type CoreStatus, type CoreSwitchOutcome, type CoreUpdateStatus, type RemoteUpdateResult, type ChatCloseRequest } from "./channels.js";
 import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
@@ -87,6 +87,10 @@ contextBridge.exposeInMainWorld("bean", {
   setTheme: (t: Theme): Promise<void> => ipcRenderer.invoke(IPC.setTheme, t),
   onThemeChanged: (cb: (t: Theme) => void) =>
     ipcRenderer.on(IPC.themeChanged, (_e, t: Theme) => cb(t)),
+  getChatShortcut: (): Promise<ChatShortcutState> => ipcRenderer.invoke(IPC.getChatShortcut),
+  setChatShortcut: (next: string | null): Promise<ChatShortcutResult> => ipcRenderer.invoke(IPC.setChatShortcut, next),
+  recordChatShortcut: (on: boolean): void => ipcRenderer.send(IPC.recordChatShortcut, on),
+  onChatFocusComposer: (cb: () => void) => ipcRenderer.on(IPC.chatFocusComposer, () => cb()),
   openComponent: (kind: ComponentKind, payload?: ChatDrop | DashboardTarget | SproutsTarget): Promise<void> =>
     ipcRenderer.invoke(IPC.openComponent, kind, payload),
   onComponentDroppedUrl: (cb: (drop: ChatDrop) => void) =>

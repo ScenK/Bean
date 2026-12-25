@@ -257,7 +257,7 @@ helpers live in `core/src/config.ts`.
   `delegate_runs` session log ([`.memory/project-delegate-session-receipts.md`](.memory/project-delegate-session-receipts.md)). Also holds the scheduler lease (`leases`; one scheduler per data dir — [`.memory/safety-one-scheduler-per-data-dir.md`](.memory/safety-one-scheduler-per-data-dir.md)). Other files: `persona.json`, `reminders.json`.
 
 The shell's own state lives in Electron `userData` (`cores.json` = the core list and selection,
-window sizes, theme). All path helpers live in `core/src/config.ts` — check there for the current set, don't
+window sizes, theme, chat shortcut). All path helpers live in `core/src/config.ts` — check there for the current set, don't
 hand-maintain the list here.
 
 ---
