@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, test, vi } from "vitest";
 import { buildChatHandler, buildModelsHandler, buildModelMemoryHandlers, type ChatHandlerDeps } from "../src/chat.js";
 import { buildMemoryHandlers } from "../src/memory.js";
@@ -55,6 +58,30 @@ test("signal and group cards are offered only where they show, never in a chat l
   await handler({ history: [], message: "clear ci", bindingGeneration: "g1" }, 7, "m1");
   expect(offered).toEqual([]);
   expect(propose).toHaveBeenCalledTimes(1);
+});
+
+test("the desktop chat's read_sprout reads the live scheduler state (#1730)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bean-chat-running-"));
+  const outs: string[] = [];
+  let live: { name: string; runs: number }[] | undefined = [{ name: "daily", runs: 1 }];
+  const handler = buildChatHandler({
+    loadSkills: async () => [], loadProjects: async () => [], loadPersona: async () => ({ name: "Bean", tags: [] }),
+    converse: async ({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role !== "tool") return { content: "", toolCalls: [{ id: "1", name: "read_sprout", args: { name: "daily" } }] };
+      outs.push(String(last.content));
+      return { content: "ok", toolCalls: [] };
+    },
+    getModel: () => "m", projectSkillsDir: "/b/ps", skillsDir: "/b/s", projectsFile: "/b/p.json", personaFile: "/b/persona.json", projectPersonaFile: "/b/pp.json",
+    loadMemories: async () => [], dbFile: join(dir, "bean.db"),
+    loadRoutines: async () => [{ name: "daily", enabled: true, cron: "0 9 * * *", steps: [], sinks: {} }],
+    backgroundWork: { stateFile: join(dir, ".state.json"), running: () => live, threadsOf: () => [] },
+  });
+  await handler({ history: [], message: "did daily run?" });
+  live = undefined;
+  await handler({ history: [], message: "did daily run?" });
+  expect(outs[0]).toContain('"running":{"runs":1}');
+  expect(outs[1]).toContain('"running":"unknown"');
 });
 
 test("chat handler offers the desktop hand-off only to a chat that can open a live session", async () => {

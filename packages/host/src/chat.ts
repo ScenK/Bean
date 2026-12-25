@@ -275,7 +275,7 @@ export function buildChatHandler(deps: ChatHandlerDeps) {
       : undefined;
     // The desktop is the owner's: read_sprout / read_skill / run_history over every sprout and skill.
     const readTools = work && deps.loadRoutines
-      ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile, view })
+      ? makeSproutReadTools({ routines: deps.loadRoutines, skills: async () => skills, stateFile: work.stateFile, dbFile: deps.dbFile, running: async () => work.running(), view })
       : [];
     // Like remember: only the owner's own typed words plant a seed — never a loopback or skill prompt.
     const seedTools = req.source === "typed" ? deps.seedTools?.(mountId) ?? [] : [];
