@@ -1860,7 +1860,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     });
     const runNow = can(role, "runRoutines") && deps.routines.sprouts !== undefined;
     const when = todoRunHint(target, now);
-    const lead = `I'll pass that to ${name} so it doesn't ask again — it reads your answer on its next run.`;
+    const lead = `Confirm below and I'll pass that to ${name} so it doesn't ask again — it reads your answer on its next run.`;
     appendHistory(msg.conversationId, { role: "user", content: speakerLine(msg.fromName, msg.text) }, hid);
     appendHistory(msg.conversationId, { role: "assistant", content: lead }, hid);
     await fx.reply(lead);
@@ -1958,8 +1958,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   ): Promise<void> {
     if (!proposalId) return;
     const actor = action.fromName;
-    // Before the claim, so a refused tap leaves the card usable for its requester. Proposal ids
-    // are sequential, so the conversation binding stops a forged id from another chat.
+    // Before the claim, so a refused tap leaves the card usable for its requester. The
+    // conversation binding stops an id submitted from another chat.
     const peeked = deps.todoProposals.peek(proposalId);
     // An answer to a sprout (#1135) is the owner's alone — refused before the claim.
     if (peeked?.answer && !isOwner && peeked.conversationId === action.conversationId) {
@@ -3959,7 +3959,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (beanAction === "start-live" || beanAction === "cancel-live") {
         if (!proposalId) return;
-        // Same conversation binding as delegate cards below: live ids are sequential too.
+        // Same conversation binding as delegate cards below.
         const peek = deps.liveSessionProposals.get(proposalId);
         if (peek && peek.conversationId !== action.conversationId) {
           await fx.post("That proposal belongs to another conversation.");
@@ -4023,7 +4023,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       if (!proposalId) return;
       if (beanAction !== "cancel-proposal" && beanAction !== "confirm") return;
-      // Bind the card to its conversation before claiming: ids are sequential, so a forged
+      // Bind the card to its conversation before claiming: a forged
       // submit from another conversation could otherwise launch (or inject text into) a
       // proposal whose run resumes this thread's agent session. Refused without consuming it.
       const held = deps.proposals.peek(proposalId);

@@ -635,7 +635,9 @@ function proposeSproutRunTool(sprouts: SproutCatalogEntry[]): ToolSpec {
       "(never write one yourself): when this chat's latest record for a sprout is pending or running " +
       "and no later line says how that run ended, " +
       "answer in text instead of proposing it again — point at the card, or say it is already running " +
-      "and its result will be posted here (also when asked to run it again)." +
+      "and its result will be posted here (also when asked to run it again). " +
+      "Exception, for a pending card only, never a running sprout: propose it again when the user says that card " +
+      "expired or is gone, or asks again after you pointed at it." +
       (sprouts.some((e) => e.takesTask)
         ? " For a heavy task, prefer a sprout marked (takes a task) whose description fits — hand it " +
           "the task with propose_todo; otherwise use propose_delegate when it's offered."

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { CliName } from "../launcher.js";
 import type { ProposedDelegate } from "../converse.js";
 
@@ -32,12 +33,12 @@ export const MAX_INSTRUCTION_CHARS = 4000;
  * tapping Run on the same card can't double-launch. */
 export class ProposalStore {
   private byId = new Map<string, PendingProposal>();
-  private seq = 0;
 
   constructor(private nowMs: () => number = () => Date.now()) {}
 
   add(p: Omit<PendingProposal, "id" | "createdAt">): PendingProposal {
-    const full: PendingProposal = { ...p, id: `prop-${++this.seq}`, createdAt: this.nowMs() };
+    // Random, not a counter: a card from before a bot restart must never claim a new proposal (#1719).
+    const full: PendingProposal = { ...p, id: `prop-${randomUUID()}`, createdAt: this.nowMs() };
     this.byId.set(full.id, full);
     return full;
   }

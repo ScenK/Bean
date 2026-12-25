@@ -553,8 +553,8 @@ client.on("messageCreate", async (message) => {
   }
 });
 
-// A pending live proposal, only if it belongs to this channel. Live ids are sequential
-// (`live-<n>`), so a forged customId from another channel could otherwise edit it.
+// A pending live proposal, only if it belongs to this channel: a forged customId from
+// another channel could otherwise edit it.
 function liveProposalIn(id: string, channelId: string | null): PendingLiveSession | undefined {
   const p = liveSessionProposals.get(id);
   return p?.conversationId === channelId ? p : undefined;

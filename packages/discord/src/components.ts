@@ -110,9 +110,9 @@ function runningCard(input: RunningCardInput): object {
   return {
     embeds: [{
       title: input.followUp
-        ? `⌛️ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
-        : input.continued ? `⌛️ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
-        : `⌛️ Running in ${input.projectName}… (started by ${input.startedBy})`,
+        ? `⏳ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
+        : input.continued ? `⏳ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
+        : `⏳ Running in ${input.projectName}… (started by ${input.startedBy})`,
       description: clampInstruction(input.instruction),
       ...(input.tail ? { fields: [{ name: "Progress", value: clampTail(input.tail) }] } : {}),
     }],
@@ -169,7 +169,7 @@ const SHORTENED = "\n\n…(shortened to fit; the draft wasn't saved)";
 
 // A long-but-valid note would likewise drop the whole Save/Cancel card. Clamp the *display*
 // only — NoteProposalStore keeps the full draft, so Save still writes every character.
-function noteDescription(title: string, body: string, suffix = "\n\n…(preview truncated; the full note is saved)"): string {
+function noteDescription(title: string, body: string, suffix = "\n\n…(preview cut to fit; saving keeps all of it)"): string {
   const full = `**${title}**\n\n${body}`;
   if (full.length <= EMBED_DESC_LIMIT) return full;
   return full.slice(0, EMBED_DESC_LIMIT - suffix.length) + suffix;

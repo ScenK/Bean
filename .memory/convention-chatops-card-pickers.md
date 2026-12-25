@@ -36,7 +36,8 @@ the running card's progress tail is often a delegate's whole final answer — mu
 **Edit prompt** on the delegate card edits the *instruction* only (skill still composed at
 launch). Teams sends it as an `Input.Text` in the Run submit; Discord uses a modal +
 `ProposalStore.updateInstruction`. Confirm peeks with `get()` and refuses a proposal from another
-`conversationId` (ids are sequential `prop-N`; a forged submit would inject into another thread's
+`conversationId` (ids are random UUIDs, so a card from before a restart
+claims nothing, but the check stays: a forged submit would inject into another thread's
 resumed session) and rejects >4000 chars — both *before* `claim()`, so the real card stays usable.
 
 **Project picker on the delegate card** (#556): a submitted `projectPath` is client-supplied, so

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { DELEGATE_GRANT_LINE } from "@bean/core";
+import { DELEGATE_GRANT_LINE, LiveSessionProposalStore, ProposalStore, SkillProposalStore, SproutRunProposalStore, TodoProposalStore } from "@bean/core";
 import { discordCards } from "../src/components.js";
 
 const models = [
@@ -186,7 +186,30 @@ test("note proposal clamps a long body to Discord's 4096-char embed description 
   }) as { embeds: { description: string }[] };
   const desc = card.embeds[0]?.description ?? "";
   expect(desc.length).toBeLessThanOrEqual(4096);
-  expect(desc).toContain("the full note is saved");
+  expect(desc).toContain("(preview cut to fit; saving keeps all of it)");
+  const skill = discordCards.skillProposalCard({ proposalId: "s", name: "web", body: "x".repeat(5000), updating: false });
+  expect(JSON.stringify(skill)).toContain("(preview cut to fit; saving keeps all of it)");
+});
+
+test("every custom_id built from a store's id fits Discord's 100 characters (#1719)", () => {
+  const id = (store: { add(p: never): { id: string } }) => store.add({} as never).id;
+  const plan = { routine: "pr-digest", action: "run" as const, actionLine: "Runs", resultsTo: "Discord", paused: false, queuesNew: false };
+  const live = id(new LiveSessionProposalStore());
+  const prop = id(new ProposalStore());
+  const cards = [
+    discordCards.proposalCard({ ...proposalInput, proposalId: prop }),
+    discordCards.liveSessionProposalCard({
+      proposalId: live, projectName: "bean", instruction: "go", projects: proposalInput.projects, skills: proposalInput.skills,
+      models: [{ id: "sonnet", label: "sonnet", availableOn: ["claude"] }], cli: "claude", clis: ["claude", "codex"],
+    }),
+    discordCards.skillProposalCard({ proposalId: id(new SkillProposalStore()), name: "web", body: "# W", updating: false }),
+    discordCards.todoProposalCard({ proposalId: id(new TodoProposalStore()), routine: "r", text: "t", runNow: true }),
+    discordCards.sproutRunCard({ proposalId: id(new SproutRunProposalStore()), plan }),
+  ];
+  const ids = [...JSON.stringify(cards).matchAll(/"custom_id":"([^"]+)"/g)].map((m) => m[1]!);
+  expect(ids).toHaveLength(7 + 8 + 2 + 3 + 2);
+  // The edit modals' ids are built in server.ts, not by a card.
+  for (const c of [...ids, `bean:delegate-editsubmit:${prop}`, `bean:live-editsubmit:${live}`]) expect(c.length).toBeLessThanOrEqual(100);
 });
 
 test("live-session card renders project/skill/cli/model dropdowns, edit+start+cancel, defaults selected", () => {
@@ -415,7 +438,7 @@ test("delegate proposal states its task grant; a continuation's compact card has
   expect(JSON.stringify(discordCards.proposalCard(proposalInput))).toContain(DELEGATE_GRANT_LINE);
   const base = { projectName: "bean", instruction: "and the tests too", startedBy: "scen", continued: true as const };
   const posted = discordCards.runningCard({ ...base, runId: "" }) as { embeds: { title: string }[]; components: unknown[] };
-  expect(posted.embeds[0]!.title).toBe("⌛️ ↻ Continuing in bean… (asked by scen)");
+  expect(posted.embeds[0]!.title).toBe("⏳ ↻ Continuing in bean… (asked by scen)");
   expect(posted.components).toEqual([]);
   expect(JSON.stringify(discordCards.runningCard({ ...base, runId: "run-2" }))).toContain("bean:cancel-run:run-2");
 });
@@ -423,9 +446,9 @@ test("delegate proposal states its task grant; a continuation's compact card has
 test("delegate card titles lead with a status glyph; an error reads as failed (#1296)", () => {
   const base = { projectName: "bean", instruction: "x", startedBy: "scen" };
   const title = (card: object): string => (card as { embeds: { title: string }[] }).embeds[0]?.title ?? "";
-  expect(title(discordCards.runningCard({ ...base, tail: "", runId: "r" }))).toBe("⌛️ Running in bean… (started by scen)");
-  expect(title(discordCards.runningCard({ ...base, tail: "", continued: true }))).toMatch(/^⌛️ ↻ Continuing/);
-  expect(title(discordCards.runningCard({ ...base, tail: "", followUp: 1 }))).toMatch(/^⌛️ ↻ Following up/);
+  expect(title(discordCards.runningCard({ ...base, tail: "", runId: "r" }))).toBe("⏳ Running in bean… (started by scen)");
+  expect(title(discordCards.runningCard({ ...base, tail: "", continued: true }))).toMatch(/^⏳ ↻ Continuing/);
+  expect(title(discordCards.runningCard({ ...base, tail: "", followUp: 1 }))).toMatch(/^⏳ ↻ Following up/);
   expect(title(discordCards.finishedCard({ ...base, outcome: "done" }))).toBe("✅ Run done in bean (started by scen)");
   expect(title(discordCards.finishedCard({ ...base, outcome: "error" }))).toBe("❌ Run failed in bean (started by scen)");
   expect(title(discordCards.finishedCard({ ...base, outcome: "cancelled" }))).toBe("⏹ Run cancelled in bean (started by scen)");

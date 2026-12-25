@@ -380,11 +380,10 @@ test("proposedDelegate posts a proposal card", async () => {
   expect(JSON.stringify(effects.cards[0])).toContain("fix it");
 });
 
-async function proposeThenGetId(deps: TeamsBotDeps, effects: ReturnType<typeof fx>): Promise<string> {
-  const bot = buildTeamsBot(deps);
+async function proposeThenGetId(bot: ReturnType<typeof buildTeamsBot>, effects: ReturnType<typeof fx>): Promise<string> {
   await bot.onMessage(msg, effects);
   const card = JSON.stringify(effects.cards[0]);
-  const match = /"proposalId":"(prop-\d+)"/.exec(card);
+  const match = /"proposalId":"(prop-[\w-]+)"/.exec(card);
   if (!match?.[1]) throw new Error("no proposal id in card");
   return match[1];
 }
@@ -397,8 +396,8 @@ const delegateResult: ConverseResult = {
 test("confirm starts the run, updates the card, and persists model memory", async () => {
   const { deps, delegateCalls, saved } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", model: "sonnet" } },
     effects,
@@ -426,8 +425,9 @@ test("a delegate that fails to launch records failed, never running after it (#9
   }, { dir, botKind: "discord" });
   const { deps } = makeDeps({ converseResult: delegateResult, runs });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
-  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   await vi.waitFor(() => expect(effects.posted.some((p) => p.startsWith("Delegate run failed"))).toBe(true));
   expect(cardRecords(deps)).toEqual(["[card: delegate — pending]", "[card: delegate — failed]"]);
   expect(effects.updates.some((u) => JSON.stringify(u.card).includes("running"))).toBe(false);
@@ -438,8 +438,9 @@ test("a delegate result goes through postResult when the surface supplies it", a
   const effects = fx();
   const results: string[] = [];
   effects.postResult = async (text) => { results.push(text); };
-  const id = await proposeThenGetId(deps, effects);
-  await buildTeamsBot(deps).onCardAction(
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } },
     effects,
   );
@@ -453,7 +454,7 @@ test("a thread's follow-up delegate resumes the same CLI's session; another CLI 
   const bot = buildTeamsBot(deps);
   const confirm = async (cli: string): Promise<void> => {
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli } }, effects);
   };
   await confirm("claude");
@@ -477,7 +478,7 @@ test("/new while a delegate runs: its session is not stored afterwards", async (
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const bot = buildTeamsBot(deps);
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   await bot.onMessage({ ...msg, text: "/new" }, fx());
   delegateCalls[0]?.cb.onDone("late result", "pre-reset-sess");
@@ -509,7 +510,7 @@ describe("task grant: the confirmer's follow-ups continue without a card (#1114)
     const bot = buildTeamsBot(made.deps);
     const effects = fx();
     await bot.onMessage(msg, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "alice", value: { beanAction: "confirm", proposalId: id, cli: "claude", ...pick } }, effects);
     made.delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
     made.delegateCalls[0]!.cb.onDone("first pass", "sess-1");
@@ -657,7 +658,7 @@ describe("task grant: the confirmer's follow-ups continue without a card (#1114)
     const bot = buildTeamsBot(made.deps);
     const effects = fx();
     await bot.onMessage(msg, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     // Hold startRun's project load: the tap is in, the run isn't launched yet.
     const load = made.deps.loadProjects;
     let release!: () => void;
@@ -720,10 +721,10 @@ describe("task grant: the confirmer's follow-ups continue without a card (#1114)
 test("confirm re-composes the prompt from the skill picked on the card", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   // The card offers every skill; picking one that converse() didn't choose must still frame the run.
   expect(JSON.stringify(effects.cards[0])).toContain("fix-bug");
-  const bot = buildTeamsBot(deps);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", skillName: "fix-bug" } },
     effects,
@@ -740,9 +741,9 @@ test("browser access comes only from the re-resolved skill's frontmatter", async
     ],
   });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
-  expect(JSON.stringify(effects.cards[0])).toContain("\"browser\":true");
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  expect(JSON.stringify(effects.cards[0])).toContain("\"browser\":true");
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", skillName: "web-post", browser: true } },
     effects,
@@ -753,8 +754,8 @@ test("browser access comes only from the re-resolved skill's frontmatter", async
 test("a submitted browser flag without a browser skill grants nothing", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", skillName: "fix-bug", browser: true } },
     effects,
@@ -765,8 +766,8 @@ test("a submitted browser flag without a browser skill grants nothing", async ()
 test("confirm with a skill that no longer exists refuses instead of running bare", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", skillName: "deleted-skill" } },
     effects,
@@ -780,8 +781,8 @@ test("confirm with the no-skill sentinel runs the bare instruction", async () =>
     converseResult: { ...delegateResult, proposedDelegate: { projectPath: "/p/bean", instruction: "fix it", skillName: "fix-bug", composedPrompt: "b\n\n## Task\nfix it" } },
   });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", skillName: "__none__" } },
     effects,
@@ -792,8 +793,9 @@ test("confirm with the no-skill sentinel runs the bare instruction", async () =>
 test("confirm applies an edited instruction, still composed with the card's skill pick", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
-  await buildTeamsBot(deps).onCardAction(
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", skillName: "fix-bug", instruction: "  fix it properly  " } },
     effects,
   );
@@ -804,8 +806,9 @@ test("confirm applies an edited instruction, still composed with the card's skil
 test("confirm with a blank edited instruction keeps the proposal's text", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
-  await buildTeamsBot(deps).onCardAction(
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", instruction: "   " } },
     effects,
   );
@@ -815,8 +818,8 @@ test("confirm with a blank edited instruction keeps the proposal's text", async 
 test("confirm rejects an over-4000-char instruction without consuming the proposal", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude", instruction: "x".repeat(4001) } },
     effects,
@@ -830,8 +833,8 @@ test("confirm rejects an over-4000-char instruction without consuming the propos
 test("confirm from another conversation is refused and leaves the proposal claimable", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c2", fromName: "eve", value: { beanAction: "confirm", proposalId: id, cli: "claude", instruction: "rm -rf" } },
     effects,
@@ -856,12 +859,13 @@ describe("delegate card project picker (#556)", () => {
   test("registered → no project runs in the scratch workspace, labelled, never by path", async () => {
     const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult, scratchPath: "/home/u/.bean/workspace", loadProjects: twoProjects });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
     expect(effects.cards[0]).toMatchObject({
       projectPath: "/p/bean", scratch: true,
       projects: [{ name: "bean", path: "/p/bean" }, { name: "web", path: "/p/web" }],
     });
-    await buildTeamsBot(deps).onCardAction(confirm(id, "__none__"), effects);
+    await bot.onCardAction(confirm(id, "__none__"), effects);
     expect(delegateCalls[0]?.req.projectPath).toBe("/home/u/.bean/workspace");
     expect(effects.updates[0]?.card).toMatchObject({ kind: "running", projectName: "No project (scratch)" });
   });
@@ -869,10 +873,11 @@ describe("delegate card project picker (#556)", () => {
   test("scratch → registered: the card defaults to the sentinel and Run takes the picked project", async () => {
     const { deps, delegateCalls } = makeDeps({ converseResult: scratchResult, scratchPath: "/home/u/.bean/workspace", loadProjects: twoProjects });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
     expect(effects.cards[0]).toMatchObject({ projectPath: "__none__", scratch: true });
     expect(JSON.stringify(effects.cards[0])).not.toContain("/home/u/.bean/workspace");
-    await buildTeamsBot(deps).onCardAction(confirm(id, "/p/web"), effects);
+    await bot.onCardAction(confirm(id, "/p/web"), effects);
     expect(delegateCalls[0]?.req.projectPath).toBe("/p/web");
   });
 
@@ -880,12 +885,12 @@ describe("delegate card project picker (#556)", () => {
     const { deps, delegateCalls } = makeDeps({ converseResult: scratchResult, scratchPath: "/home/u/.bean/workspace" });
     const effects = fx();
     const bot = buildTeamsBot(deps);
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     await bot.onCardAction(confirm(id, "__none__"), effects);
     expect(delegateCalls[0]?.req.projectPath).toBe("/home/u/.bean/workspace");
     const other = fx();
     await bot.onMessage(msg, other);
-    const id2 = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(other.cards[0]))?.[1] ?? "";
+    const id2 = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(other.cards[0]))?.[1] ?? "";
     await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-proposal", proposalId: id2 } }, other);
     expect(other.updates[0]?.card).toMatchObject({ kind: "finished", projectName: "No project (scratch)", outcome: "cancelled" });
   });
@@ -894,7 +899,7 @@ describe("delegate card project picker (#556)", () => {
     const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult, scratchPath: "/s" });
     const effects = fx();
     const bot = buildTeamsBot(deps);
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     await bot.onCardAction(confirm(id, "/etc"), effects);
     expect(delegateCalls).toHaveLength(0);
     expect(effects.posted.some((m) => m.includes("isn't registered any more"))).toBe(true);
@@ -906,7 +911,7 @@ describe("delegate card project picker (#556)", () => {
     const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
     const effects = fx();
     const bot = buildTeamsBot(deps);
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     expect(effects.cards[0]).toMatchObject({ scratch: false });
     await bot.onCardAction(confirm(id, "__none__"), effects);
     expect(delegateCalls).toHaveLength(0);
@@ -917,7 +922,7 @@ describe("delegate card project picker (#556)", () => {
     const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult, scratchPath: "/s" });
     const effects = fx();
     const bot = buildTeamsBot(deps);
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     await bot.onCardAction({ ...confirm(id, "__none__"), conversationId: "c2" }, effects);
     expect(delegateCalls).toHaveLength(0);
     expect(effects.posted.some((m) => m.includes("another conversation"))).toBe(true);
@@ -937,16 +942,30 @@ test("confirm on an expired proposal posts an expiry message", async () => {
   expect(effects.posted.some((p) => p.includes("expired"))).toBe(true);
 });
 
+test("a card from before a restart starts nothing and leaves the new card usable (#1719)", async () => {
+  const old = makeDeps({ converseResult: delegateResult });
+  const oldId = await proposeThenGetId(buildTeamsBot(old.deps), fx());
+  const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
+  const effects = fx();
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  const run = (proposalId: string) => bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId } }, effects);
+  await run(oldId);
+  expect(delegateCalls).toHaveLength(0);
+  await run(id);
+  expect(delegateCalls).toHaveLength(1);
+});
+
 test("a second confirm on a busy project starts a second run alongside the first", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id1 = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id1 = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "a", value: { beanAction: "confirm", proposalId: id1 } }, effects);
   // second proposal on the same project
   await bot.onMessage(msg, effects);
   const card2 = JSON.stringify(effects.cards[1]);
-  const id2 = /"proposalId":"(prop-\d+)"/.exec(card2)?.[1] ?? "";
+  const id2 = /"proposalId":"(prop-[\w-]+)"/.exec(card2)?.[1] ?? "";
   await bot.onCardAction({ conversationId: "c1", fromName: "b", value: { beanAction: "confirm", proposalId: id2 } }, effects);
   expect(delegateCalls).toHaveLength(2);
   expect(delegateCalls[1]?.req.projectPath).toBe(delegateCalls[0]?.req.projectPath);
@@ -956,8 +975,8 @@ test("a second confirm on a busy project starts a second run alongside the first
 test("cancel-proposal updates the card to cancelled", async () => {
   const { deps } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "a", value: { beanAction: "cancel-proposal", proposalId: id } }, effects);
   expect(JSON.stringify(effects.updates[0]?.card)).toContain("cancelled");
 });
@@ -965,8 +984,8 @@ test("cancel-proposal updates the card to cancelled", async () => {
 test("unrecognized beanAction with a valid proposalId does not consume the proposal", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "some-unknown-action", proposalId: id } },
     effects,
@@ -1084,8 +1103,7 @@ const noteChat: TeamsBotDeps["chat"] = async () => ({
   toolCalls: [{ name: "propose_note", args: { title: "Our chat", body: "## Summary\n\nwe talked" } }],
 });
 
-async function proposeNoteThenId(deps: TeamsBotDeps, effects: ReturnType<typeof fx>): Promise<string> {
-  const bot = buildTeamsBot(deps);
+async function proposeNoteThenId(bot: ReturnType<typeof buildTeamsBot>, effects: ReturnType<typeof fx>): Promise<string> {
   await bot.onMessage(msg, effects);
   const card = JSON.stringify(effects.cards[0]);
   const match = /"proposalId":"(note-[\w-]+)"/.exec(card);
@@ -1127,8 +1145,8 @@ test("a live-session card from the command (no converse) still gets the lead lin
 test("save-note saves the draft, updates the card, and confirms", async () => {
   const { deps, savedNotes } = makeDeps({ chat: noteChat });
   const effects = fx();
-  const id = await proposeNoteThenId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeNoteThenId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: id } },
     effects,
@@ -1145,8 +1163,8 @@ const cardRecords = (deps: TeamsBotDeps, conv = "c1"): string[] =>
 test("a note card leaves code-built records in history, never its title or body (#941)", async () => {
   const { deps } = makeDeps({ chat: noteChat });
   const effects = fx();
-  const id = await proposeNoteThenId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeNoteThenId(bot, effects);
   const save = (conversationId: string) => bot.onCardAction({ conversationId, fromName: "bob", value: { beanAction: "save-note", proposalId: id } }, effects);
   await save("c2"); // another conversation's tap claims nothing and records nothing
   await save("c1");
@@ -1160,9 +1178,10 @@ test("a note card held past its expiry records expired on tap (#941)", async () 
   let now = 0;
   const { deps } = makeDeps({ chat: noteChat, noteProposals: new NoteProposalStore(() => now) });
   const effects = fx();
-  const id = await proposeNoteThenId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeNoteThenId(bot, effects);
   now = 11 * 60_000;
-  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: id } }, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: id } }, effects);
   expect(cardRecords(deps)).toEqual(["[card: note — pending]", "[card: note — expired]"]);
 });
 
@@ -1170,16 +1189,18 @@ test("a failed card edit after a committed save or queue never records failed (#
   const brokenEdit = (effects: ReturnType<typeof fx>) => { effects.updateCard = async () => { throw new Error("card edit failed"); }; };
   const note = makeDeps({ chat: noteChat });
   const ne = fx();
-  const noteId = await proposeNoteThenId(note.deps, ne);
+  const noteBot = buildTeamsBot(note.deps);
+  const noteId = await proposeNoteThenId(noteBot, ne);
   brokenEdit(ne);
-  await buildTeamsBot(note.deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: noteId } }, ne);
+  await noteBot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "save-note", proposalId: noteId } }, ne);
   expect(cardRecords(note.deps)).toEqual(["[card: note — pending]", "[card: note — saved]"]);
 
   const todo = makeDeps({ chat: todoChat, listTodoRoutines: async () => ["nightly"] });
   const te = fx();
-  const todoId = await proposeTodoThenId(todo.deps, te);
+  const todoBot = buildTeamsBot(todo.deps);
+  const todoId = await proposeTodoThenId(todoBot, te);
   brokenEdit(te);
-  await buildTeamsBot(todo.deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "queue-todo", proposalId: todoId } }, te);
+  await todoBot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "queue-todo", proposalId: todoId } }, te);
   expect(todo.queuedTodos).toHaveLength(1);
   expect(cardRecords(todo.deps)).toEqual(['[card: todo "nightly" — pending]', '[card: todo "nightly" — queued]']);
 });
@@ -1326,8 +1347,8 @@ test("save-note tapped from another conversation saves nothing", async () => {
 test("cancel-note updates the card to cancelled without saving", async () => {
   const { deps, savedNotes } = makeDeps({ chat: noteChat });
   const effects = fx();
-  const id = await proposeNoteThenId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeNoteThenId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-note", proposalId: id } },
     effects,
@@ -1368,12 +1389,13 @@ const updateChat: TeamsBotDeps["chat"] = async ({ messages, tools }) => {
 test("owner: an update card names the note and versions and carries the line diff; save sends expectedVersion (#1429)", async () => {
   const { deps, savedNotes } = makeDeps({ chat: updateChat, searchNotes: async () => [tripNote] });
   const effects = fx();
-  const id = await proposeNoteThenId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeNoteThenId(bot, effects);
   expect(effects.cards[0]).toMatchObject({
     kind: "note-proposal", updating: true,
     change: { fromTitle: "Trip checklist", fromVersion: 3, added: ["- [ ] renew passport"], removed: [] },
   });
-  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "Scen", value: { beanAction: "save-note", proposalId: id } }, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "Scen", value: { beanAction: "save-note", proposalId: id } }, effects);
   expect(savedNotes[0]).toMatchObject({ slug: "trip-uuid", expectedVersion: 3, body: `${tripNote.body}\n- [ ] renew passport` });
 });
 
@@ -1383,8 +1405,9 @@ test("a note that changed since Bean read it: the save is refused on the card an
     saveNote: async (d) => { throw new NoteChangedError(d.slug ?? ""); },
   });
   const effects = fx();
-  const id = await proposeNoteThenId(deps, effects);
-  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "Scen", value: { beanAction: "save-note", proposalId: id } }, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeNoteThenId(bot, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "Scen", value: { beanAction: "save-note", proposalId: id } }, effects);
   expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "note-result", outcome: "stale" });
   expect(effects.posted).toContain('"Trip checklist" changed since Bean read it — ask again.');
   expect(cardRecords(deps)).toEqual(["[card: note — pending]", "[card: note — failed]"]);
@@ -1407,11 +1430,10 @@ const todoChat: TeamsBotDeps["chat"] = async () => ({
   toolCalls: [{ name: "propose_todo", args: { routine: "nightly", text: "fix it" } }],
 });
 
-async function proposeTodoThenId(deps: TeamsBotDeps, effects: ReturnType<typeof fx>): Promise<string> {
-  const bot = buildTeamsBot(deps);
+async function proposeTodoThenId(bot: ReturnType<typeof buildTeamsBot>, effects: ReturnType<typeof fx>): Promise<string> {
   await bot.onMessage(msg, effects);
   const card = JSON.stringify(effects.cards[0]);
-  const match = /"proposalId":"(todo-\d+)"/.exec(card);
+  const match = /"proposalId":"(todo-[\w-]+)"/.exec(card);
   if (!match?.[1]) throw new Error("no todo proposal id in card");
   return match[1];
 }
@@ -1430,8 +1452,8 @@ test("posts a todo proposal card when converse proposes a todo", async () => {
 test("queue-todo card action queues via deps.queueTodo; cancel-todo does not", async () => {
   const { deps, queuedTodos } = makeDeps({ chat: todoChat, listTodoRoutines: async () => ["nightly"] });
   const effects = fx();
-  const id = await proposeTodoThenId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeTodoThenId(bot, effects);
   await bot.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "queue-todo", proposalId: id } },
     effects,
@@ -1441,8 +1463,8 @@ test("queue-todo card action queues via deps.queueTodo; cancel-todo does not", a
 
   const { deps: deps2, queuedTodos: queuedTodos2 } = makeDeps({ chat: todoChat, listTodoRoutines: async () => ["nightly"] });
   const effects2 = fx();
-  const id2 = await proposeTodoThenId(deps2, effects2);
   const bot2 = buildTeamsBot(deps2);
+  const id2 = await proposeTodoThenId(bot2, effects2);
   await bot2.onCardAction(
     { conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-todo", proposalId: id2 } },
     effects2,
@@ -1522,8 +1544,8 @@ test("proposedDelegate with no CLI detected posts an error and no card", async (
 test("run onError posts the failure message and updates the card", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
   delegateCalls[0]?.cb.onError(new Error("boom"));
   await vi.waitFor(() => expect(effects.posted.some((p) => p.includes("Delegate run failed: boom"))).toBe(true));
@@ -1535,7 +1557,7 @@ test("a failed or cancelled run leaves its outcome and the agent's final message
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const bot = buildTeamsBot(deps);
   const effects = fx();
-  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: await proposeThenGetId(deps, effects) } }, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: await proposeThenGetId(bot, effects) } }, effects);
   delegateCalls[0]?.cb.onOutput("checking");
   delegateCalls[0]?.cb.onError(new Error("no token"), "FAILED: no token — fixed the bug, didn't push");
   await vi.waitFor(() => expect(deps.conversations.history("c1").some((t) => t.content.startsWith("[delegate failed for "))).toBe(true));
@@ -1546,18 +1568,20 @@ test("a failed or cancelled run leaves its outcome and the agent's final message
 
   const c = makeDeps({ converseResult: delegateResult });
   const bot2 = buildTeamsBot(c.deps);
-  await bot2.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: await proposeThenGetId(c.deps, effects) } }, effects);
-  const runId = (effects.updates.at(-1)?.card as { runId?: string }).runId;
-  await bot2.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-run", runId } }, effects);
+  const effects2 = fx();
+  await bot2.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: await proposeThenGetId(bot2, effects2) } }, effects2);
+  const runId = (effects2.updates.at(-1)?.card as { runId?: string }).runId;
+  await bot2.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "cancel-run", runId } }, effects2);
   await vi.waitFor(() => expect(c.deps.conversations.history("c1").at(-1)?.content).toBe('[delegate cancelled for "fix it"]: stopped before it finished.'));
 });
 
 test("a failed run's finished card carries the resume command; an unregistered project shows its folder name, never the path", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   deps.loadProjects = async () => []; // unregistered by launch time
-  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   delegateCalls[0]?.cb.onSessionStart?.(1, "sess-9");
   delegateCalls[0]?.cb.onError(new Error("boom"));
   await vi.waitFor(() => expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "error", resume: "claude --resume sess-9", projectName: "bean" }));
@@ -1579,8 +1603,8 @@ test("cancel-run from a card without a runId (or a finished run's) says the run 
 test("the running card's Cancel carries the run id, and a tap cancels that run", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   expect(delegateCalls).toHaveLength(1);
   const runId = (effects.updates.at(-1)?.card as { runId?: string }).runId;
@@ -1597,7 +1621,7 @@ test("a second same-thread, same-CLI run starts fresh with a notice; the thread 
   recordDelegateSession(dbFile(runsBeanDir), { surface: "teams", cli: "claude", sessionId: "sess-0", projectPath: "/p/bean", instruction: "earlier" });
   const confirm = async (): Promise<ReturnType<typeof fx>> => {
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     return effects;
   };
@@ -1632,8 +1656,8 @@ test("'Cancel' message cancels active runs without calling converse", async () =
   const chatSpy = vi.fn(deps.chat);
   const deps2 = { ...deps, chat: chatSpy };
   const effects = fx();
-  const id = await proposeThenGetId(deps2, effects);
   const bot = buildTeamsBot(deps2);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
   expect(delegateCalls).toHaveLength(1);
   chatSpy.mockClear();
@@ -1647,8 +1671,8 @@ test("'/cancel' works too — Teams has no slash-command infra, so the slash arr
   const chatSpy = vi.fn(deps.chat);
   const deps2 = { ...deps, chat: chatSpy };
   const effects = fx();
-  const id = await proposeThenGetId(deps2, effects);
   const bot = buildTeamsBot(deps2);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
   expect(delegateCalls).toHaveLength(1);
   chatSpy.mockClear();
@@ -1747,7 +1771,7 @@ function makeBotWithLiveSessionProposal() {
 
 function latestLiveProposalId(cards: object[]): string {
   const card = JSON.stringify(cards.at(-1));
-  const match = /"proposalId":"(live-\d+)"/.exec(card);
+  const match = /"proposalId":"(live-[\w-]+)"/.exec(card);
   if (!match?.[1]) throw new Error("no live-session proposal id in card");
   return match[1];
 }
@@ -2249,8 +2273,8 @@ test("images generated during a chat-target follow-up are still delivered", asyn
 test("a rejected card edit neither crashes the bot nor blocks posting the run's result", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
   effects.updateCard = async () => { throw new Error("Invalid Form Body"); };
   const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -2263,8 +2287,8 @@ test("a rejected card edit neither crashes the bot nor blocks posting the run's 
 test("a done run's agent images post after its result as the saved path where the surface can't upload (#1409)", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
   delegateCalls[0]?.cb.onDone("the answer", undefined, ["/a.png"]);
   const line = "(image saved to /a.png — this surface can't display it)";
@@ -2284,8 +2308,8 @@ test("a failed run's agent images upload after its result; a failed upload is lo
       uploads.push({ path, afterPosts: [...base.posted] });
     },
   };
-  const id = await proposeThenGetId(deps, effects);
   const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id } }, effects);
   const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   delegateCalls[0]?.cb.onError(new Error("FAILED: half done"), "half done", ["/bad.png", "/a.png"]);
@@ -2398,17 +2422,18 @@ test("Start re-checks eligibility: a run that became ineligible while the card s
 test("a finished Claude run offers Continue live; the ended resumed session re-offers it", async () => {
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult, liveSessionsEnabled: () => true });
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
-  await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
+  const bot = buildTeamsBot(deps);
+  const id = await proposeThenGetId(bot, effects);
+  await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   delegateCalls[0]?.cb.onSessionStart?.(1, "sess-9");
   delegateCalls[0]?.cb.onError(new Error("boom"));
   await vi.waitFor(() => expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "error", resumeLiveId: "sess-9" }));
 
   const r = resumeDeps();
-  const bot = buildTeamsBot(r.deps);
+  const bot2 = buildTeamsBot(r.deps);
   const fx2 = fx();
-  await bot.onCardAction({ conversationId: "c2", fromId: "u", fromName: "sam", value: { beanAction: "resume-live", proposalId: "sess-1" } }, fx2);
-  await bot.onCardAction({ conversationId: "c2", fromId: "u", fromName: "sam", value: { beanAction: "start-live", proposalId: latestLiveProposalId(fx2.cards) } }, fx2);
+  await bot2.onCardAction({ conversationId: "c2", fromId: "u", fromName: "sam", value: { beanAction: "resume-live", proposalId: "sess-1" } }, fx2);
+  await bot2.onCardAction({ conversationId: "c2", fromId: "u", fromName: "sam", value: { beanAction: "start-live", proposalId: latestLiveProposalId(fx2.cards) } }, fx2);
   r.deps.liveSessions.stop("c2");
   await vi.waitFor(() => expect(fx2.updates.at(-1)?.card).toMatchObject({ outcome: "ended", resumeLiveId: "sess-1" }));
 });
@@ -2420,8 +2445,9 @@ test("a finished run's card names the agent and its last line, and says why Cont
       converseResult: delegateResult, liveSessionsEnabled: () => o.enabled ?? true, detectClis: () => detected,
     });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
-    await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
+    await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     if (o.sessionId) delegateCalls[0]?.cb.onSessionStart?.(1, o.sessionId);
     if (o.uninstalled) detected = []; // claude uninstalled while the run went
     if (o.done) delegateCalls[0]?.cb.onDone?.("Summary\n\nAll green — merged.");
@@ -2442,8 +2468,9 @@ test("a finished opencode run offers Continue live only while opencode is detect
   const finish = async (detected: CliName[], sessionId: string): Promise<object | undefined> => {
     const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult, liveSessionsEnabled: () => true, detectClis: () => detected });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
-    await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "opencode" } }, effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
+    await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "opencode" } }, effects);
     delegateCalls[0]?.cb.onSessionStart?.(1, sessionId);
     delegateCalls[0]?.cb.onError(new Error("boom"));
     await vi.waitFor(() => expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "error" }));
@@ -2461,8 +2488,9 @@ test("a finished codex run offers Continue live only while codex is detected and
   const finish = async (detected: CliName[], sessionId: string): Promise<object | undefined> => {
     const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult, liveSessionsEnabled: () => true, detectClis: () => detected });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
-    await buildTeamsBot(deps).onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "codex" } }, effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
+    await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "codex" } }, effects);
     delegateCalls[0]?.cb.onSessionStart?.(1, sessionId);
     delegateCalls[0]?.cb.onError(new Error("boom"));
     await vi.waitFor(() => expect(effects.updates.at(-1)?.card).toMatchObject({ outcome: "error" }));
@@ -2656,7 +2684,7 @@ test("member todos: eligible-only catalog, stamped queue, requester-only taps ch
   const bot = buildTeamsBot(deps);
   await bot.onMessage({ ...member, direct: true, conversationId: "dm-mia" }, effects);
   expect(asked).toEqual([true]);
-  const id = /"proposalId":"(todo-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(todo-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   // Another member (forged id) and the right person in the wrong conversation are both refused.
   await bot.onCardAction({ conversationId: "dm-mia", fromId: "gus", fromName: "Gus", value: { beanAction: "queue-todo", proposalId: id } }, effects);
   await bot.onCardAction({ conversationId: "elsewhere", fromId: "mia", fromName: "Mia", value: { beanAction: "queue-todo", proposalId: id } }, effects);
@@ -2778,7 +2806,7 @@ test("a member can't tap a delegate or live card; the forged tap is refused befo
   const effects = fx();
   const bot = buildTeamsBot(deps);
   await bot.onMessage(owner, effects);
-  const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   const tap = { conversationId: "c1", scopeId: "s1", fromId: "mia", fromName: "Mia" };
   await bot.onCardAction({ ...tap, value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   await bot.onCardAction({ ...tap, value: { beanAction: "cancel-run", runId: "r" } }, effects);
@@ -2835,7 +2863,7 @@ test("a guest's card tap is refused once without consuming the card; an admin ca
   const effects = fx();
   const bot = buildTeamsBot(deps);
   await bot.onMessage(owner, effects);
-  const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   const tap = { conversationId: "c1", scopeId: "s1", value: { beanAction: "confirm", proposalId: id, cli: "claude" } };
   await bot.onCardAction({ ...tap, fromId: "gus", fromName: "Gus" }, effects);
   await bot.onCardAction({ ...tap, fromId: "gus", fromName: "Gus" }, effects);
@@ -2851,7 +2879,7 @@ test("admin scope carries across threads of one channel; a revoked admin is refu
   const bot = buildTeamsBot(deps);
   await bot.onMessage({ ...admin, conversationId: "thread-2" }, effects);
   expect(effects.cards).toHaveLength(1);
-  const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   roles.removeAdmins("s1", ["ana"]);
   await bot.onCardAction({ conversationId: "thread-2", scopeId: "s1", fromId: "ana", fromName: "Ana", value: { beanAction: "confirm", proposalId: id } }, effects);
   expect(delegateCalls).toHaveLength(0);
@@ -2862,7 +2890,7 @@ test("an admin can't cancel another conversation's run, or every run; the owner 
   const effects = fx();
   const bot = buildTeamsBot(deps);
   await bot.onMessage(owner, effects);
-  const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
+  const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))![1]!;
   await bot.onCardAction({ conversationId: "c1", scopeId: "s1", fromId: "u1", fromName: "Scen", value: { beanAction: "confirm", proposalId: id } }, effects);
   expect(delegateCalls).toHaveLength(1);
   const runId = (effects.updates.at(-1)?.card as { runId?: string }).runId;
@@ -4812,7 +4840,7 @@ test("onCommand new while a delegate runs: its session is not stored afterwards"
   const { deps, delegateCalls } = makeDeps({ converseResult: delegateResult });
   const bot = buildTeamsBot(deps);
   const effects = fx();
-  const id = await proposeThenGetId(deps, effects);
+  const id = await proposeThenGetId(bot, effects);
   await bot.onCardAction({ conversationId: "c1", fromName: "bob", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
   expect(await bot.onCommand({ ...msg, text: "new" }, fx())).toBe(true);
   delegateCalls[0]?.cb.onDone("late result", "pre-reset-sess");
@@ -6435,7 +6463,7 @@ describe("owner DMs share the main conversation's history (#998)", () => {
     deps.conversations.setThreadSession(MAIN_CONVERSATION_ID, "claude", "main-sess");
     const effects = fx();
     await bot.onMessage(ownerDm, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: "d1", fromId: "u1", fromName: "Scen", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     expect(delegateCalls[0]?.req.resume).toBeUndefined();
     delegateCalls[0]?.cb.onSessionStart?.(1, "sess-9");
@@ -6456,7 +6484,7 @@ describe("owner DMs share the main conversation's history (#998)", () => {
     const dm = surface === "discord" ? ownerDm : teamsOwnerDm;
     const effects = fx();
     await bot.onMessage(dm, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: dm.conversationId, fromId: dm.fromId, ...("fromAltId" in dm ? { fromAltId: dm.fromAltId } : {}), fromName: "Scen", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     expect(delegateCalls[0]?.req.resume).toBeUndefined();
     delegateCalls[0]!.cb.onSessionStart?.(1, "sess-9");
@@ -6475,7 +6503,7 @@ describe("owner DMs share the main conversation's history (#998)", () => {
     const { deps, delegateCalls, bot } = m.discord;
     const effects = fx();
     await bot.onMessage(ownerDm, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: "d1", fromId: "u1", fromName: "Scen", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     await bot.onMessage({ ...ownerDm, text: "/new" }, fx());
     delegateCalls[0]!.cb.onSessionStart?.(1, "sess-9");
@@ -6563,7 +6591,7 @@ describe("owner-DM exchanges mirror to the other owner DM (#1188)", () => {
     const { bot, delegateCalls } = m.teams;
     const effects = fx();
     await bot.onMessage(teamsOwnerDm, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: "a:dm", fromId: "29:abc", fromAltId: "aad-1", fromName: "Scen", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     delegateCalls[0]!.cb.onError(new Error("no access"), "partly checked");
     await vi.waitFor(() => expect(m.teams.mirrored).toHaveLength(2));
@@ -6675,7 +6703,7 @@ describe("Bean takes a turn on a delegate's end and may follow up (#1133)", () =
     const asked = fx();
     const proposed = fx();
     await bot.onMessage({ ...msg, scopeId: "s1", text: "unstar it" }, proposed);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(proposed.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(proposed.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "alice", scopeId: "s1", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, asked);
     made.delegateCalls[0]?.cb.onSessionStart?.(1, "sess-1");
     return { ...made, bot, asked, card: (proposed.cards[0] as { proposalId: string }) };
@@ -6893,7 +6921,7 @@ describe("answers to a sprout's post (#1135)", () => {
     const effects = fx();
     await t.bot.onMessage({ ...owner, text: "it's on autopay", repliedTo: post }, effects);
     expect(t.chats()).toBe(0);
-    expect(effects.posted[0]).toContain("I'll pass that to mail");
+    expect(effects.posted[0]).toBe("Confirm below and I'll pass that to mail so it doesn't ask again — it reads your answer on its next run.");
     const c = card(effects);
     expect(c).toMatchObject({ kind: "todo-proposal", routine: "mail", answer: true, runNow: true });
     expect(c.when).toMatch(/^It runs next at /);
@@ -7027,8 +7055,9 @@ describe("run_audit: who asked, confirmed and cancelled each chatops run (#1145)
       loadMemories: async () => [{ id: "m1", text: "SECRET-MEMORY", category: "You" } as never],
     });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
-    await buildTeamsBot(deps).onCardAction(confirm({ proposalId: id, instruction: "fix it properly", skillName: "fix-bug", model: "sonnet" }), effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
+    await bot.onCardAction(confirm({ proposalId: id, instruction: "fix it properly", skillName: "fix-bug", model: "sonnet" }), effects);
     expect(delegateCalls[0]!.req.prompt).toContain("SECRET-SKILL-BODY");
     delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
     delegateCalls[0]!.cb.onError(new Error("SECRET-ERROR"), "SECRET-FINAL");
@@ -7045,24 +7074,27 @@ describe("run_audit: who asked, confirmed and cancelled each chatops run (#1145)
   test("an unedited card records no proposed instruction", async () => {
     const { deps, runsBeanDir } = makeDeps({ converseResult: delegateResult });
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
-    await buildTeamsBot(deps).onCardAction(confirm({ proposalId: id, instruction: "fix it" }), effects);
+    const bot = buildTeamsBot(deps);
+    const id = await proposeThenGetId(bot, effects);
+    await bot.onCardAction(confirm({ proposalId: id, instruction: "fix it" }), effects);
     expect(audit(runsBeanDir)[0]).toMatchObject({ instruction: "fix it", instruction_proposed: null, outcome: "running" });
   });
 
   test("a missing skill and no CLI are refused before spawn", async () => {
     const a = makeDeps({ converseResult: delegateResult });
     let effects = fx();
-    let id = await proposeThenGetId(a.deps, effects);
-    await buildTeamsBot(a.deps).onCardAction(confirm({ proposalId: id, skillName: "gone" }), effects);
+    const aBot = buildTeamsBot(a.deps);
+    let id = await proposeThenGetId(aBot, effects);
+    await aBot.onCardAction(confirm({ proposalId: id, skillName: "gone" }), effects);
     expect(a.delegateCalls).toHaveLength(0);
     expect(audit(a.runsBeanDir)).toEqual([expect.objectContaining({ outcome: "refused", skill: "gone", confirmed_by_id: "u2" })]);
 
     const b = makeDeps({ converseResult: delegateResult });
     effects = fx();
-    id = await proposeThenGetId(b.deps, effects);
+    const bBot = buildTeamsBot(b.deps);
+    id = await proposeThenGetId(bBot, effects);
     b.deps.detectClis = () => [];
-    await buildTeamsBot(b.deps).onCardAction(confirm({ proposalId: id }), effects);
+    await bBot.onCardAction(confirm({ proposalId: id }), effects);
     expect(b.delegateCalls).toHaveLength(0);
     expect(audit(b.runsBeanDir)).toEqual([expect.objectContaining({ outcome: "refused", cli: "claude", asked_by_id: "u1", confirmed_by_id: "u2" })]);
   });
@@ -7071,12 +7103,12 @@ describe("run_audit: who asked, confirmed and cancelled each chatops run (#1145)
     const { deps, runsBeanDir } = makeDeps({ converseResult: delegateResult });
     const bot = buildTeamsBot(deps);
     const effects = fx();
-    await bot.onCardAction(confirm({ proposalId: await proposeThenGetId(deps, effects) }), effects);
+    await bot.onCardAction(confirm({ proposalId: await proposeThenGetId(bot, effects) }), effects);
     const runId = (effects.updates.at(-1)?.card as { runId?: string }).runId;
     await bot.onCardAction({ conversationId: "c1", fromId: "u3", fromName: "carol", value: { beanAction: "cancel-run", runId } }, effects);
     expect(audit(runsBeanDir)[0]).toMatchObject({ run_id: runId, outcome: "cancelled", cancelled_by_id: "u3", cancelled_by_name: "carol" });
     const again = fx();
-    await bot.onCardAction(confirm({ proposalId: await proposeThenGetId(deps, again) }), again);
+    await bot.onCardAction(confirm({ proposalId: await proposeThenGetId(bot, again) }), again);
     await bot.onMessage({ ...msg, text: "/cancel" }, fx());
     expect(audit(runsBeanDir).filter((r) => r.cancelled_by_id === "u1")).toHaveLength(1);
   });
@@ -7086,7 +7118,7 @@ describe("run_audit: who asked, confirmed and cancelled each chatops run (#1145)
     const bot = buildTeamsBot(made.deps);
     const effects = fx();
     await bot.onMessage(msg, effects);
-    const id = /"proposalId":"(prop-\d+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
+    const id = /"proposalId":"(prop-[\w-]+)"/.exec(JSON.stringify(effects.cards[0]))?.[1];
     await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "alice", value: { beanAction: "confirm", proposalId: id, cli: "claude" } }, effects);
     made.delegateCalls[0]!.cb.onSessionStart?.(1, "sess-1");
     made.delegateCalls[0]!.cb.onDone("first pass", "sess-1");
@@ -7104,7 +7136,7 @@ describe("run_audit: who asked, confirmed and cancelled each chatops run (#1145)
     const { deps, delegateCalls, runsBeanDir } = makeDeps({ converseResult: delegateResult });
     const bot = buildTeamsBot(deps);
     const effects = fx();
-    const id = await proposeThenGetId(deps, effects);
+    const id = await proposeThenGetId(bot, effects);
     let outcomes = 0;
     deps.chat = async ({ messages }) => {
       const all = messages.map((m) => String(m.content));

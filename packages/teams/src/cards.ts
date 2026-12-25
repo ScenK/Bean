@@ -80,9 +80,9 @@ export function runningCard(input: RunningCardInput): object {
     body: [
       {
         type: "TextBlock", weight: "bolder", text: input.followUp
-          ? `⌛️ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
-          : input.continued ? `⌛️ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
-          : `⌛️ Running in ${input.projectName}… (started by ${input.startedBy})`,
+          ? `⏳ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
+          : input.continued ? `⏳ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
+          : `⏳ Running in ${input.projectName}… (started by ${input.startedBy})`,
       },
       { type: "TextBlock", text: input.instruction, wrap: true, isSubtle: true },
       ...(input.tail ? [{ type: "TextBlock", text: input.tail, wrap: true }] : []),
