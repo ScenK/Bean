@@ -14,7 +14,7 @@ function openCard() {
   });
   cards.open({ id: "c", conversationId: "ch", kind: "delegate", card: card("old"), drop: () => {}, update: async () => {} });
   return {
-    cards: { cardState: cards.state, cardRendered: cards.rendered },
+    cards: { cardState: cards.state, cardRendered: cards.rendered, cardDeadline: cards.deadline },
     expire: () => { now += CARD_EXPIRY_MS + 1; }, answer: () => cards.answer("c"),
   };
 }
@@ -72,9 +72,9 @@ test("a tap on a used card gets a private line and leaves the card alone", async
 
 test.each(["live-cli", "live-mode"])("%s: a card that expires while its redraw is built isn't drawn", async () => {
   const t = openCard();
-  const draw = vi.fn(async () => {});
+  const draw = vi.fn(async (_: object) => {});
   expect(await redrawCard(t.cards, "c", async () => card("new"), draw)).toBe(true);
-  expect(draw).toHaveBeenCalledOnce();
+  expect(draw.mock.calls).toEqual([[discordCards.withDeadline(card("new"), CARD_EXPIRY_MS)]]);
   expect(await redrawCard(t.cards, "c", async () => { t.expire(); return card("newer"); }, draw)).toBe(false);
   expect(draw).toHaveBeenCalledOnce();
 });
@@ -84,7 +84,7 @@ test.each(["delegate-editsubmit", "live-editsubmit"])("%s in time: applied and r
   const tap = tapOn();
   await submitEdit(t.cards, tap, { action, id: "c", text: "new" }, () => async () => card("new"), vi.fn());
   expect(tap.deferUpdate).toHaveBeenCalledOnce();
-  expect(tap.editReply.mock.calls).toEqual([[card("new")]]);
+  expect(tap.editReply.mock.calls).toEqual([[discordCards.withDeadline(card("new"), CARD_EXPIRY_MS)]]);
   expect(tap.followUp).not.toHaveBeenCalled();
 });
 

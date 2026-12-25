@@ -597,6 +597,40 @@ test.each(confirmCards(discordCards))("expired %s card: title, kept text and the
   expect(discordCards.expiredCard(expired)).toEqual(expired);
 });
 
+test.each(confirmCards(discordCards))("%s card with its deadline: one more field, gone once expired (#1722)", (_kind, card) => {
+  const open = discordCards.withDeadline(card, 1_800_000_600_999) as { embeds: { fields: object[] }[]; components: object[] };
+  expect(open.embeds[0]!.fields.at(-1)).toEqual({ name: "Open until", value: "<t:1800000600:t> (<t:1800000600:R>)" });
+  expect(open.components).toEqual((card as { components: object[] }).components);
+  expect(JSON.stringify(card)).not.toContain("Open until");
+  expect(JSON.stringify(discordCards.expiredCard(open))).not.toMatch(/Open until|<t:1800000600/);
+});
+
+test("the largest cards stay within Discord's limits with the deadline, and once expired (#1722)", () => {
+  const long = "x".repeat(9000);
+  const change = { fromTitle: "Trip", fromVersion: 1, added: Array.from({ length: 300 }, () => "y".repeat(60)), removed: [] };
+  const draft = { ...draftInput, name: long, updating: true, description: long, schedule: long, steps: [long], sinks: [long], todoNote: long, warnings: [long] };
+  const cards = [
+    discordCards.noteProposalCard({ proposalId: "n", title: "Trip", body: long, updating: false, projectName: "bean", imageCount: 4 }),
+    discordCards.noteProposalCard({ proposalId: "n", title: "Trip", body: long, updating: true, projectName: "bean", change }),
+    discordCards.skillProposalCard({ proposalId: "s", name: "changelog", body: long, updating: true, browser: "on" }),
+    discordCards.sproutRunCard({ proposalId: "r", plan: { ...sproutPlan, routine: long, actionLine: long, resultsTo: long, paused: true, held: { text: long, canForce: true }, thenTargets: [long] } }),
+    discordCards.routineProposalCard!({ ...draft, changes: [long] }),
+    discordCards.routineProposalCard!({ ...draft, ownerEnables: long }),
+    discordCards.proposalCard({ ...proposalInput, instruction: long }),
+    discordCards.liveSessionProposalCard({ ...liveInput, instruction: long }),
+    discordCards.sendCard!({ proposalId: "s", body: long, options: [] }),
+    discordCards.coordinationCard!({ card: { ...signalCard, title: long, lines: [long] } }),
+  ];
+  for (const open of cards.map((c) => discordCards.withDeadline(c, 1_800_000_600_000))) {
+    expect(JSON.stringify(open)).toContain("Open until");
+    for (const c of [open, discordCards.expiredCard(open, "I restarted after posting this. Ask me again if you still want it.")]) {
+      const { title, description = "", fields = [], footer } = (c as { embeds: { title: string; description?: string; fields?: { name: string; value: string }[]; footer?: { text: string } }[] }).embeds[0]!;
+      expect(title.length + description.length + (footer?.text.length ?? 0) + fields.reduce((n, f) => n + f.name.length + f.value.length, 0), title.slice(0, 40)).toBeLessThanOrEqual(6000);
+      expect(fields.length).toBeLessThanOrEqual(25);
+    }
+  }
+});
+
 test("an expired card's title stays within Discord's 256 characters", () => {
   const card = discordCards.expiredCard(discordCards.coordinationCard!({ card: { ...signalCard, title: "x".repeat(300) } })) as { embeds: { title: string }[] };
   expect(card.embeds[0]!.title).toHaveLength(256);
