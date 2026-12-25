@@ -52,6 +52,7 @@ import { LIVE_CLIS, isLiveCli, type LiveCli } from "../live-session.js";
 import { TURN_QUEUE_FULL } from "../turn-live-session.js";
 import { LIVE_AGENT_NAMES } from "../handoff.js";
 import { CHATOPS_COMMANDS } from "./commands.js";
+import { createOpenCards, type CardState, type OpenCard } from "./open-cards.js";
 import { BLOCKED_IN_DM, lastSaidLine, skillBrowserChange, TODO_HELD_MEMBER, todoHeldOwner, type CardBuilders, type NoContinueReason, type NoteChange, type NoteResultCardInput } from "./cards-api.js";
 import { formatAmbientBlock, formatCarriedBlock, formatRepliedBlock, REPLIED_UNAVAILABLE, type AmbientMessage, type RepliedMessage } from "./ambient.js";
 import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
@@ -282,7 +283,7 @@ export interface TeamsBotDeps {
   /** Config `autoMemory`, read per turn (no restart): gates DM auto-capture only, never the
    * explicit remember/forget tools. Absent = off. */
   autoMemoryEnabled?: () => Promise<boolean>;
-  /** DM episode lull timers (#1213); tests inject one to fire them. Default setTimeout. */
+  /** DM episode lull timers (#1213) and confirm-card deadlines (#1720); tests inject one to fire them. Default setTimeout. */
   setTimer?: (fn: () => void, ms: number) => () => void;
   conversations: ConversationStore;
   /** The owner's continuable conversations (owner DMs, owner-started live sessions) for the
@@ -446,7 +447,11 @@ const SPROUT_BLOCKED: Record<SproutRunBlock, (name: string) => string> = {
 };
 
 const SEND_KIND: Record<Destination["kind"], string> = { channel: "channel", thread: "thread", group: "group chat", meeting: "meeting chat", dm: "DM" };
-const SEND_EXPIRED = "That send card expired — ask me again.";
+// A tap on a confirm card that can't be answered any more (#1720).
+const CARD_EXPIRED = "That card expired — ask me again.";
+const CARD_USED = "That card was already used. If it didn't go through, ask me again.";
+const CARD_FROM_BEFORE = "That card is from before I restarted, so its buttons don't work any more. Ask me again if you still want it.";
+const CARD_NOT_HERE = "That button doesn't belong to a card in this conversation.";
 /** The longest body a send card shows in full (Discord's embed description caps at 4096). */
 export const MAX_SEND_CHARS = 4000;
 
@@ -499,6 +504,10 @@ const EXPLICIT_CONTEXT = "[context only — already handled by remember/forget, 
 export function buildTeamsBot(deps: TeamsBotDeps): {
   onMessage: (msg: IncomingMessage, fx: BotEffects) => Promise<void>;
   onCardAction: (action: CardAction, fx: BotEffects) => Promise<void>;
+  /** Where a confirm card stands (#1720), for a surface that answers some of its controls itself. */
+  cardState: (id: string) => CardState;
+  /** The surface is about to redraw a confirm card. False = it isn't open any more, so don't draw it. */
+  cardRendered: (id: string, card: object) => boolean;
   /** One CHATOPS_COMMANDS command, for surfaces that invoke it directly (a slash menu) rather
    * than as typed text. true = handled (answered or refused); false = not a command. */
   onCommand: (msg: IncomingMessage, fx: BotEffects) => Promise<boolean>;
@@ -801,12 +810,40 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   const recordCard = (conversationId: string, kind: CardRecordKind, state: CardRecordState, name?: string): void => {
     appendHistory(conversationId, { role: "assistant", content: cardRecord(kind, state, name) });
   };
-  // A tap whose claim came back empty: `expired` only when the proposal was still held for this
-  // conversation (peeked raw before the claim). A consumed, forged or other-conversation id
-  // leaves no record.
-  const recordExpired = (held: { conversationId: string } | undefined, conversationId: string, kind: CardRecordKind, name?: string): void => {
-    if (held?.conversationId === conversationId) recordCard(conversationId, kind, "expired", name);
-  };
+  // Every confirm card from its post to its answer (#1720): an unanswered one changes to expired after
+  // 10 minutes. The timer never keeps the process alive.
+  const confirmCards = createOpenCards({
+    now: () => Date.now(),
+    setTimer: deps.setTimer ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return () => clearTimeout(t); }),
+    expiredCard: deps.cards.expiredCard,
+    record: (c, state) => recordCard(c.conversationId, c.kind, state, c.name),
+    log: (err) => console.error(`[cards] expiring a card failed: ${err instanceof Error ? err.message : String(err)}`),
+  });
+
+  /** Posts one confirm card and tracks it. Call it in the same synchronous step as the store's `add`;
+   * `setActivityId` tells the store where the card landed. */
+  async function postConfirmCard(c: Omit<OpenCard, "update">, fx: BotEffects, setActivityId: (activityId: string) => void): Promise<void> {
+    confirmCards.open({ ...c, update: (activityId, card) => fx.updateCard(activityId, card) });
+    let activityId: string;
+    try {
+      activityId = await fx.postCard(c.card);
+    } catch (err) {
+      void confirmCards.expire(c.id); // never shown: just drops the proposal
+      throw err;
+    }
+    setActivityId(activityId);
+    confirmCards.posted(c.id, activityId);
+  }
+
+  /** The one answer to a tap whose card isn't open or whose claim came back empty. `kind` is what the
+   * tapped button acts on: a mismatched submit must not expire someone else's card. */
+  async function lateTap(id: string, conversationId: string, kind: CardRecordKind, fx: BotEffects): Promise<void> {
+    const state = confirmCards.state(id);
+    if (state === "answered") await fx.post(CARD_USED);
+    else if (state === "unknown") await fx.post(CARD_FROM_BEFORE);
+    else if (!confirmCards.matches(id, conversationId, kind)) await fx.post(CARD_NOT_HERE);
+    else if (!(await confirmCards.expire(id))) await fx.post(CARD_EXPIRED);
+  }
 
   /** A run's audit identity: a card records its proposer and confirmer; a cardless continuation its
    * speaker; Bean's follow-up nobody — both carry the grant confirmer as `authorityId` instead. */
@@ -1311,16 +1348,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     if (result.proposedSkill) {
       if (!(await permitted("skillWrites", "save skills"))) return true;
       const skill = result.proposedSkill;
-      const pending = deps.skillProposals.add({ skill, conversationId: at.conversationId, proposedBy: at.fromName });
       // Every skill (built-ins and disabled ones too): a replacement overrides whichever exists.
       const existing = (await deps.loadSkills()).find((s) => s.name === skill.name);
       const browser = skillBrowserChange(skill.body, existing?.browser === true);
-      const activityId = await fx.postCard(deps.cards.skillProposalCard({
-        proposalId: pending.id, name: skill.name, body: skill.body, updating: skill.updating,
-        ...(browser ? { browser } : {}),
-      }));
-      deps.skillProposals.setCardActivityId(pending.id, activityId);
-      recordCard(at.conversationId, "skill", "pending", skill.name);
+      const { id } = deps.skillProposals.add({ skill, conversationId: at.conversationId, proposedBy: at.fromName });
+      await postConfirmCard({
+        id, conversationId: at.conversationId, kind: "skill", name: skill.name, drop: () => deps.skillProposals.claim(id),
+        card: deps.cards.skillProposalCard({
+          proposalId: id, name: skill.name, body: skill.body, updating: skill.updating,
+          ...(browser ? { browser } : {}),
+        }),
+      }, fx, (activityId) => deps.skillProposals.setCardActivityId(id, activityId));
       return true;
     }
     if (result.proposedSproutRun) {
@@ -1346,9 +1384,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         plan: out.plan, ...(out.plan.held?.canForce ? { force: true as const } : {}), conversationId: at.conversationId, proposedById: at.fromId,
         ...(at.direct ? {} : { channel: at.conversationId }),
       });
-      const activityId = await fx.postCard(deps.cards.sproutRunCard({ proposalId: p.id, plan: out.plan }));
-      sprouts.proposals.setCardActivityId(p.id, activityId);
-      recordCard(at.conversationId, "sprout", "pending", out.plan.routine);
+      await postConfirmCard({
+        id: p.id, conversationId: at.conversationId, kind: "sprout", name: out.plan.routine, drop: () => sprouts.proposals.claim(p.id),
+        card: deps.cards.sproutRunCard({ proposalId: p.id, plan: out.plan }),
+      }, fx, (activityId) => sprouts.proposals.setCardActivityId(p.id, activityId));
       return true;
     }
     if (result.proposedRoutine) {
@@ -1380,18 +1419,27 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         ...(proposal.routine.feedBrain && (await deps.routines.proactivity?.()) === "off" ? { checkInsOff: true } : {}),
         ...(proposal.routine.sinks?.notify && !deps.routines.notify ? { noNotify: true } : {}),
       };
-      const pending = deps.routines.proposals.add({
+      const { proposals } = deps.routines;
+      const draft = {
         proposal, conversationId: at.conversationId, proposedBy: at.fromName,
         proposedById: at.fromId, byOwner: isOwner, ...(at.direct === true ? { direct: true as const } : {}), ...(at.channelName ? { where: at.channelName } : {}),
         home: homeDestination(at.persona.name, await deps.routines.homeDms?.()),
         ...(routineAuthoring?.channelId ? { channelId: routineAuthoring.channelId } : {}),
         context,
-      });
-      const activityId = await fx.postCard(deps.cards.routineProposalCard(
-        routineCardInput(pending, routineAuthoring?.recipients ?? [], deps.roles.ownerName),
-      ));
-      deps.routines.proposals.setCardActivityId(pending.id, activityId);
-      recordCard(at.conversationId, "sprout draft", proposal.problem ? "failed" : "pending", String(proposal.routine.name));
+      };
+      const recipients = routineAuthoring?.recipients ?? [];
+      const name = String(proposal.routine.name);
+      if (proposal.problem) {
+        // Nothing to confirm: the card only says why it can't be saved, so it's neither stored nor tracked.
+        await fx.postCard(deps.cards.routineProposalCard(routineCardInput({ ...draft, id: "", createdAt: 0 }, recipients, deps.roles.ownerName)));
+        recordCard(at.conversationId, "sprout draft", "failed", name);
+        return true;
+      }
+      const pending = proposals.add(draft);
+      await postConfirmCard({
+        id: pending.id, conversationId: at.conversationId, kind: "sprout draft", name, drop: () => proposals.claim(pending.id),
+        card: deps.cards.routineProposalCard(routineCardInput(pending, recipients, deps.roles.ownerName)),
+      }, fx, (activityId) => proposals.setCardActivityId(pending.id, activityId));
       return true;
     }
     return false;
@@ -1676,9 +1724,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       ...(live.resume ? {} : { cli, skillName: onCard(live.skillName) ?? onCard(last(LIVE_SKILL)) }),
     };
     const projectName = await projectLabel(proposal.projectPath, !!live.resume);
-    const pending = deps.liveSessionProposals.add({ proposal, conversationId, proposedBy });
-    const activityId = await fx.postCard(deps.cards.liveSessionProposalCard({
-      proposalId: pending.id, projectName, instruction: proposal.instruction, model: proposal.model, skillName: proposal.skillName,
+    const { id } = deps.liveSessionProposals.add({ proposal, conversationId, proposedBy });
+    const card = deps.cards.liveSessionProposalCard({
+      proposalId: id, projectName, instruction: proposal.instruction, model: proposal.model, skillName: proposal.skillName,
       projects: projects.map((p) => ({ name: p.name, path: p.path })),
       // Every live CLI's models, tagged; the card shows those of the selected CLI (Discord) or
       // all of them (Teams, resolved within the CLI at Start).
@@ -1686,9 +1734,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       skills: pickable.map((s) => ({ name: s.name })),
       cli,
       ...(live.resume ? { clis: [], continues: live.resume.instruction, agent: cli } : { clis }),
-    }));
-    deps.liveSessionProposals.setCardActivityId(pending.id, activityId);
-    recordCard(conversationId, "live session", "pending");
+    });
+    await postConfirmCard({ id, conversationId, kind: "live session", card, drop: () => deps.liveSessionProposals.claim(id) },
+      fx, (activityId) => deps.liveSessionProposals.setCardActivityId(id, activityId));
   }
 
   // Display name for a delegate's project. Shared channel: the scratch workspace and an
@@ -1736,12 +1784,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   ): Promise<void> {
     if (!proposalId) return;
     const held = deps.noteProposals.peek(proposalId);
-    const pending = deps.noteProposals.claim(proposalId, conversationId);
-    if (!pending) {
-      recordExpired(held, conversationId, "note");
-      await fx.post("That note draft expired — ask me to take the note again.");
+    if (held && held.conversationId !== conversationId) {
+      await fx.post(CARD_NOT_HERE);
       return;
     }
+    const pending = confirmCards.state(proposalId) === "open" ? deps.noteProposals.claim(proposalId) : undefined;
+    if (!pending) return lateTap(proposalId, conversationId, "note", fx);
+    confirmCards.answer(proposalId);
     const resultCard = (outcome: NoteResultCardInput["outcome"], draft?: NoteResultCardInput["draft"]): object =>
       deps.cards.noteResultCard({ title: pending.note.title, savedBy: actor, outcome, ...(draft ? { draft } : {}) });
     const updateTo = async (card: object): Promise<void> => {
@@ -1788,12 +1837,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   ): Promise<void> {
     if (!proposalId) return;
     const held = deps.noteArchiveProposals.peek(proposalId);
-    const pending = deps.noteArchiveProposals.claim(proposalId, conversationId);
-    if (!pending) {
-      recordExpired(held, conversationId, "note archive");
-      await fx.post("That archive request expired — ask me again.");
+    if (held && held.conversationId !== conversationId) {
+      await fx.post(CARD_NOT_HERE);
       return;
     }
+    const pending = confirmCards.state(proposalId) === "open" ? deps.noteArchiveProposals.claim(proposalId) : undefined;
+    if (!pending) return lateTap(proposalId, conversationId, "note archive", fx);
+    confirmCards.answer(proposalId);
     const updateTo = async (card: object): Promise<void> => {
       if (pending.cardActivityId !== undefined) await fx.updateCard(pending.cardActivityId, card);
     };
@@ -1854,21 +1904,22 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return true;
     }
     const text = answerTodoText(answer, replied.text);
-    const pending = deps.todoProposals.add({
-      todo: { routine: name, text }, conversationId: msg.conversationId, proposedBy: msg.fromName, requesterId: msg.fromId,
-      member: false, report: msg.direct ? {} : { channel: msg.conversationId }, answer: true,
-    });
     const runNow = can(role, "runRoutines") && deps.routines.sprouts !== undefined;
     const when = todoRunHint(target, now);
     const lead = `Confirm below and I'll pass that to ${name} so it doesn't ask again — it reads your answer on its next run.`;
     appendHistory(msg.conversationId, { role: "user", content: speakerLine(msg.fromName, msg.text) }, hid);
     appendHistory(msg.conversationId, { role: "assistant", content: lead }, hid);
     await fx.reply(lead);
-    const activityId = await fx.postCard(deps.cards.todoProposalCard({
-      proposalId: pending.id, routine: name, text, answer: true, ...(when ? { when } : {}), ...(runNow ? { runNow: true } : {}),
-    }));
-    deps.todoProposals.setCardActivityId(pending.id, activityId);
-    recordCard(msg.conversationId, "todo", "pending", name);
+    const { id } = deps.todoProposals.add({
+      todo: { routine: name, text }, conversationId: msg.conversationId, proposedBy: msg.fromName, requesterId: msg.fromId,
+      member: false, report: msg.direct ? {} : { channel: msg.conversationId }, answer: true,
+    });
+    await postConfirmCard({
+      id, conversationId: msg.conversationId, kind: "todo", name, drop: () => deps.todoProposals.claim(id),
+      card: deps.cards.todoProposalCard({
+        proposalId: id, routine: name, text, answer: true, ...(when ? { when } : {}), ...(runNow ? { runNow: true } : {}),
+      }),
+    }, fx, (activityId) => deps.todoProposals.setCardActivityId(id, activityId));
     return true;
   }
 
@@ -1900,17 +1951,23 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
 
   // Signal and group-pause cards (#1673): the owner's DM only. The store keeps what was confirmed; this
   // keeps the posted card, to settle it in place.
-  const boardCards = new Map<string, { card: CoordinationCard; conversationId: string; fromId: string; activityId: string }>();
+  const boardCards = new Map<string, { card: CoordinationCard; conversationId: string; fromId: string; activityId?: string }>();
   const boardOwner = (conversationId: string, fromId: string): string => `${conversationId}|${fromId}`;
   const boardKind = (c: CoordinationCard): CardRecordKind => (c.kind === "signal" ? "signal" : "group pause");
   async function postBoardCard(card: CoordinationCard, at: { conversationId: string; fromId: string }, fx: BotEffects): Promise<void> {
-    const activityId = await fx.postCard(deps.cards.coordinationCard!({ card }));
-    boardCards.set(card.id, { card, conversationId: at.conversationId, fromId: at.fromId, activityId });
-    if (boardCards.size > 200) boardCards.delete(boardCards.keys().next().value!);
-    recordCard(at.conversationId, boardKind(card), "pending");
+    const { conversationId, fromId } = at;
+    const posted: { card: CoordinationCard; conversationId: string; fromId: string; activityId?: string } = { card, conversationId, fromId };
+    boardCards.set(card.id, posted); // before the post: a tap can beat its answer
+    await postConfirmCard({
+      id: card.id, conversationId, kind: boardKind(card), card: deps.cards.coordinationCard!({ card }),
+      drop: () => {
+        boardCards.delete(card.id);
+        deps.coordination?.cancel(card.id, card.kind, boardOwner(conversationId, fromId));
+      },
+    }, fx, (activityId) => { posted.activityId = activityId; });
   }
 
-  async function handleBoardAction(proposalId: string | undefined, confirm: boolean, action: CardAction, fx: BotEffects): Promise<void> {
+  async function handleBoardAction(proposalId: string | undefined, kind: "signal" | "group pause", confirm: boolean, action: CardAction, fx: BotEffects): Promise<void> {
     const store = deps.coordination;
     if (!proposalId || !store) return;
     const c = boardCards.get(proposalId);
@@ -1918,16 +1975,15 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post("Only whoever asked for that change can confirm it, in the chat they asked in.");
       return;
     }
-    if (!c) {
-      await fx.post("That card expired — ask me again.");
-      return;
-    }
+    if (!c || boardKind(c.card) !== kind || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, kind, fx);
+    confirmCards.answer(proposalId);
     boardCards.delete(proposalId);
     const { card } = c;
     const owner = boardOwner(c.conversationId, c.fromId);
     const settle = async (state: CardRecordState, result: string): Promise<void> => {
       recordCard(c.conversationId, boardKind(card), state);
-      await fx.updateCard(c.activityId, deps.cards.coordinationCard!({ card, result }));
+      if (c.activityId) await fx.updateCard(c.activityId, deps.cards.coordinationCard!({ card, result }));
+      else await fx.post(result); // tapped before its post answered: there's no card to settle yet
     };
     if (!confirm) {
       store.cancel(card.id, card.kind, owner);
@@ -1944,8 +2000,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       const word = COORDINATION_WORDS[card.action].done;
       await settle(word.toLowerCase() as CardRecordState, word);
     } else if ("changed" in a) {
-      await settle("expired", COORDINATION_CHANGED);
-      await postBoardCard(a.changed, c, fx);
+      // Together: the replacement is tracked from the moment it exists, however slow the old card's edit is.
+      await Promise.all([settle("expired", COORDINATION_CHANGED), postBoardCard(a.changed, c, fx)]);
     } else await settle("failed", a.problem);
   }
 
@@ -1970,6 +2026,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post("Only whoever asked for that todo (or the owner) can queue or cancel it.");
       return;
     }
+    if (!peeked || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "todo", fx);
     // Run now is the owner's alone (#923); the role gate already refused anyone else's tap.
     const sprouts = deps.routines?.sprouts;
     const queueDispatch = deps.queueTodoDispatch;
@@ -1978,11 +2035,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return;
     }
     const pending = deps.todoProposals.claim(proposalId);
-    if (!pending) {
-      recordExpired(peeked, action.conversationId, "todo", peeked?.todo.routine);
-      await fx.post("That todo draft expired — ask me to queue it again.");
-      return;
-    }
+    if (!pending) return lateTap(proposalId, action.conversationId, "todo", fx);
+    confirmCards.answer(proposalId);
     const resultCard = (outcome: "queued" | "cancelled", note?: string): object =>
       deps.cards.todoResultCard({ routine: pending.todo.routine, queuedBy: actor, outcome, ...(note ? { note } : {}) });
     const updateTo = async (card: object): Promise<void> => {
@@ -2059,12 +2113,13 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   ): Promise<void> {
     if (!proposalId) return;
     const held = deps.skillProposals.peek(proposalId);
-    const pending = deps.skillProposals.claim(proposalId);
-    if (!pending) {
-      recordExpired(held, conversationId, "skill", held?.skill.name);
-      await fx.post("That skill draft expired — ask me to draft it again.");
+    if (held && held.conversationId !== conversationId) {
+      await fx.post(CARD_NOT_HERE);
       return;
     }
+    const pending = confirmCards.state(proposalId) === "open" ? deps.skillProposals.claim(proposalId) : undefined;
+    if (!pending) return lateTap(proposalId, conversationId, "skill", fx);
+    confirmCards.answer(proposalId);
     const resultCard = (outcome: "saved" | "cancelled"): object =>
       deps.cards.skillResultCard({ name: pending.skill.name, savedBy: actor, outcome });
     const updateTo = async (card: object): Promise<void> => {
@@ -2128,9 +2183,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const p = send.proposals.add({
       conversationId: msg.conversationId, proposedById: msg.fromId, body: proposed.text, rows, ...(pickId ? { pick: pickId } : {}),
     });
-    const activityId = await fx.postCard(deps.cards.sendCard({ proposalId: p.id, body: proposed.text, options, ...(pickId ? { pick: pickId } : {}) }));
-    send.proposals.setCardActivityId(p.id, activityId);
-    recordCard(msg.conversationId, "send", "pending");
+    await postConfirmCard({
+      id: p.id, conversationId: msg.conversationId, kind: "send", drop: () => send.proposals.claim(p.id),
+      card: deps.cards.sendCard({ proposalId: p.id, body: proposed.text, options, ...(pickId ? { pick: pickId } : {}) }),
+    }, fx, (activityId) => send.proposals.setCardActivityId(p.id, activityId));
   }
 
   // Send / Cancel / (Discord) a destination pick on a send card. The role was checked before this
@@ -2149,14 +2205,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return;
     }
     const peek = send.proposals.peek(proposalId);
-    if (!peek) {
-      if (kind !== "send-pick") await fx.post(SEND_EXPIRED);
-      return;
-    }
-    if (peek.conversationId !== action.conversationId || ![action.fromId, action.fromAltId].includes(peek.proposedById)) {
+    if (peek && (peek.conversationId !== action.conversationId || ![action.fromId, action.fromAltId].includes(peek.proposedById))) {
       await fx.post("Only whoever asked for that send can confirm it, in the chat they asked in.");
       return;
     }
+    if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "send", fx);
     if (kind === "send-pick") {
       if (destination) send.proposals.setPick(proposalId, destination);
       return;
@@ -2168,9 +2221,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     };
     if (kind === "send-cancel") {
       const p = send.proposals.claim(proposalId);
-      recordCard(peek.conversationId, "send", p ? "cancelled" : "expired");
-      if (!p) await fx.post(SEND_EXPIRED);
-      else await settle(p, `Cancelled (by ${action.fromName})`);
+      if (!p) return lateTap(proposalId, action.conversationId, "send", fx);
+      confirmCards.answer(proposalId);
+      recordCard(p.conversationId, "send", "cancelled");
+      await settle(p, `Cancelled (by ${action.fromName})`);
       return;
     }
     // Teams submits its ChoiceSet (empty = nothing picked); Discord's select already set the pick.
@@ -2190,11 +2244,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       return;
     }
     const p = send.proposals.claim(proposalId);
-    if (!p) {
-      recordCard(peek.conversationId, "send", "expired");
-      await fx.post(SEND_EXPIRED);
-      return;
-    }
+    if (!p) return lateTap(proposalId, action.conversationId, "send", fx);
+    confirmCards.answer(proposalId);
     try {
       await send.enqueue({ transport: key.surface, channel: key.conversationId, body: p.body });
     } catch (err) {
@@ -2219,12 +2270,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post("Only whoever asked for that sprout run can confirm it, in the chat they asked in.");
       return;
     }
-    const pending = sprouts.proposals.claim(proposalId);
-    if (!pending) {
-      recordExpired(peek, action.conversationId, "sprout", peek?.plan.routine);
-      await fx.post("That sprout card expired — ask me again.");
-      return;
-    }
+    const pending = confirmCards.state(proposalId) === "open" ? sprouts.proposals.claim(proposalId) : undefined;
+    if (!pending) return lateTap(proposalId, action.conversationId, "sprout", fx);
+    confirmCards.answer(proposalId);
     const { plan } = pending;
     const settle = async (result: string): Promise<void> => {
       if (pending.cardActivityId !== undefined) await fx.updateCard(pending.cardActivityId, deps.cards.sproutRunCard({ proposalId, plan, result }));
@@ -2284,41 +2332,36 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
   ): Promise<void> {
     const r = deps.routines;
     if (!proposalId || !r) return;
-    const expired = "That sprout draft expired — ask me to draft it again.";
-    const held = r.proposals.peek(proposalId);
-    const peek = r.proposals.get(proposalId);
-    if (!peek) {
-      if (kind !== "toggle-routine") recordExpired(held, action.conversationId, "sprout draft", held ? String(held.proposal.routine.name) : undefined);
-      await fx.post(expired);
-      return;
-    }
-    if (peek.conversationId !== action.conversationId) {
+    const peek = r.proposals.peek(proposalId);
+    if (peek && peek.conversationId !== action.conversationId) {
       await fx.post("That draft belongs to another conversation.");
       return;
     }
     // Bound to the proposer (checked before claim, so the draft stays usable): another admin
     // in the same channel can't save or cancel it.
     const isOwner = role === "owner";
-    if (!isOwner && action.fromId !== peek.proposedById) {
+    if (peek && !isOwner && action.fromId !== peek.proposedById) {
       await fx.post(routineDraftRefusal(peek.proposedBy, deps.roles));
       return;
     }
+    if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "sprout draft", fx);
     const recipients = await r.recipients();
     const updateTo = async (card: object | undefined): Promise<void> => {
       if (card && peek.cardActivityId !== undefined) await fx.updateCard(peek.cardActivityId, card);
     };
     if (kind === "toggle-routine") {
-      if (peek.proposal.problem || !deps.cards.routineProposalCard) return;
-      peek.proposal = { ...peek.proposal, routine: { ...peek.proposal.routine, enabled: !peek.proposal.routine.enabled } };
-      await updateTo(deps.cards.routineProposalCard(routineCardInput(peek, recipients, deps.roles.ownerName)));
+      if (!deps.cards.routineProposalCard) return;
+      const proposal = { ...peek.proposal, routine: { ...peek.proposal.routine, enabled: !peek.proposal.routine.enabled } };
+      const card = deps.cards.routineProposalCard(routineCardInput({ ...peek, proposal }, recipients, deps.roles.ownerName));
+      // It may have been answered or have expired while the recipients loaded.
+      if (!confirmCards.rendered(proposalId, card)) return lateTap(proposalId, action.conversationId, "sprout draft", fx);
+      peek.proposal = proposal;
+      await updateTo(card);
       return;
     }
     const pending = r.proposals.claim(proposalId);
-    if (!pending) {
-      recordCard(peek.conversationId, "sprout draft", "expired", String(peek.proposal.routine.name));
-      await fx.post(expired);
-      return;
-    }
+    if (!pending) return lateTap(proposalId, action.conversationId, "sprout draft", fx);
+    confirmCards.answer(proposalId);
     // A non-owner's Save always lands switched off, whatever the draft (or a forged toggle) says.
     // Home only from the owner's own draft, saved in their 1:1 (the card is bound to its conversation).
     const drafted = pending.proposal.problem
@@ -3006,6 +3049,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     },
 
     onSproutFailure: sproutDiagnosis,
+    cardState: (id) => confirmCards.state(id),
+    cardRendered: (id, card) => confirmCards.rendered(id, card),
     async onDeskTurn(req, effects, ack): Promise<void> {
       const conv = req.conversationId;
       const text = req.text.trim();
@@ -3746,16 +3791,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           const images = deps.saveNoteImage
             ? (msg.images?.length ? msg.images : deps.noteProposals.recentImages(msg.conversationId))
             : undefined;
-          const pending = deps.noteProposals.add({
+          const { id } = deps.noteProposals.add({
             note, conversationId: msg.conversationId, proposedBy: msg.fromName, images,
           });
-          const activityId = await fx.postCard(deps.cards.noteProposalCard({
-            proposalId: pending.id, title: note.title, body: note.body, projectName, updating: note.slug !== undefined,
+          const card = deps.cards.noteProposalCard({
+            proposalId: id, title: note.title, body: note.body, projectName, updating: note.slug !== undefined,
             imageCount: images?.length,
             ...noteChangeOf(note),
-          }));
-          deps.noteProposals.setCardActivityId(pending.id, activityId);
-          recordCard(msg.conversationId, "note", "pending");
+          });
+          await postConfirmCard({ id, conversationId: msg.conversationId, kind: "note", card, drop: () => deps.noteProposals.claim(id) },
+            fx, (activityId) => deps.noteProposals.setCardActivityId(id, activityId));
           return;
         }
         if (result.proposedNoteArchive) {
@@ -3766,17 +3811,17 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
             await fx.post(`I couldn't find a note matching "${query}".`);
             return;
           }
-          const pending = deps.noteArchiveProposals.add({
+          const { id } = deps.noteArchiveProposals.add({
             slug: note.slug, title: note.title, conversationId: msg.conversationId, proposedBy: msg.fromName,
           });
-          const activityId = await fx.postCard(deps.cards.noteArchiveProposalCard({
-            proposalId: pending.id, title: note.title, updated: note.updated,
+          const card = deps.cards.noteArchiveProposalCard({
+            proposalId: id, title: note.title, updated: note.updated,
             projectName: note.project ? (projects.find((p) => p.path === note.project)?.name ?? note.project) : undefined,
             // First non-blank, non-heading line (note bodies open with "## Summary").
             snippet: (note.body.split("\n").find((l) => l.trim() && !l.trimStart().startsWith("#")) ?? "").trim().slice(0, 200),
-          }));
-          deps.noteArchiveProposals.setCardActivityId(pending.id, activityId);
-          recordCard(msg.conversationId, "note archive", "pending");
+          });
+          await postConfirmCard({ id, conversationId: msg.conversationId, kind: "note archive", card, drop: () => deps.noteArchiveProposals.claim(id) },
+            fx, (activityId) => deps.noteArchiveProposals.setCardActivityId(id, activityId));
           return;
         }
         if (result.proposedCoordination) {
@@ -3796,21 +3841,21 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           // Reported back where it was asked (#923) — except a member's DM: only the owner's DM is
           // a known destination.
           const report = isOwner || !msg.direct ? (msg.direct ? {} : { channel: msg.conversationId }) : undefined;
-          const pending = deps.todoProposals.add({
-            todo, conversationId: msg.conversationId, proposedBy: msg.fromName, requesterId: msg.fromId, member: !isOwner,
-            ...(report && deps.queueTodoDispatch ? { report } : {}),
-          });
           const ahead = await deps.pendingTodos?.(todo.routine).catch(() => undefined);
           const held = await todoHeld(todo.routine, isOwner, msg.direct === true);
           if (held?.line === BLOCKED_IN_DM) void sendHeldDetails((await deps.routines?.load())?.filter((r) => r.name === todo.routine) ?? []);
           const runNow = isOwner && deps.queueTodoDispatch !== undefined && can(role, "runRoutines") && deps.routines?.sprouts !== undefined;
-          if (held?.force) pending.force = true;
-          const activityId = await fx.postCard(deps.cards.todoProposalCard({
-            proposalId: pending.id, routine: todo.routine, text: todo.text, ...(held ? { held } : {}),
-            ...(ahead !== undefined ? { ahead } : {}), ...(runNow && (!held || held.force) ? { runNow: true } : {}),
-          }));
-          deps.todoProposals.setCardActivityId(pending.id, activityId);
-          recordCard(msg.conversationId, "todo", "pending", todo.routine);
+          const { id } = deps.todoProposals.add({
+            todo, conversationId: msg.conversationId, proposedBy: msg.fromName, requesterId: msg.fromId, member: !isOwner,
+            ...(report && deps.queueTodoDispatch ? { report } : {}), ...(held?.force ? { force: true as const } : {}),
+          });
+          await postConfirmCard({
+            id, conversationId: msg.conversationId, kind: "todo", name: todo.routine, drop: () => deps.todoProposals.claim(id),
+            card: deps.cards.todoProposalCard({
+              proposalId: id, routine: todo.routine, text: todo.text, ...(held ? { held } : {}),
+              ...(ahead !== undefined ? { ahead } : {}), ...(runNow && (!held || held.force) ? { runNow: true } : {}),
+            }),
+          }, fx, (activityId) => deps.todoProposals.setCardActivityId(id, activityId));
           return;
         }
         let proposal = result.proposedDelegate;
@@ -3851,22 +3896,24 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           const { skillName: _s, ...rest } = proposal;
           proposal = rest;
         }
-        const pending = deps.proposals.add({
+        const { id } = deps.proposals.add({
           proposal, conversationId: msg.conversationId, proposedBy: msg.fromName, proposedById: msg.fromId,
           ...(msg.channelName ? { channelName: msg.channelName } : {}),
           defaultCli: choice.cli, defaultModel: choice.model, ...(fresh ? { fresh: true as const } : {}),
           ...(msg.direct ? { direct: true as const } : msg.replyToId ? { replyToId: msg.replyToId } : {}),
         });
-        const activityId = await fx.postCard(deps.cards.proposalCard({
-          proposalId: pending.id, skillName: proposal.skillName,
+        const card = deps.cards.proposalCard({
+          proposalId: id, skillName: proposal.skillName,
           projectPath: proposal.projectPath === deps.scratchPath ? "__none__" : proposal.projectPath,
           projects: projects.map((p) => ({ name: p.name, path: p.path })), scratch: !channelScope && deps.scratchPath !== undefined,
           instruction: proposal.instruction, clis: detected,
           skills: pickable.map((s) => ({ name: s.name, ...(s.browser ? { browser: true } : {}) })),
           models: availableModels(deps.cliModels, detected), defaultCli: choice.cli, defaultModel: choice.model,
-        }));
-        deps.proposals.setCardActivityId(pending.id, activityId);
-        recordCard(msg.conversationId, "delegate", "pending", proposal.skillName);
+        });
+        await postConfirmCard({
+          id, conversationId: msg.conversationId, kind: "delegate", ...(proposal.skillName ? { name: proposal.skillName } : {}),
+          card, drop: () => deps.proposals.claim(id),
+        }, fx, (activityId) => deps.proposals.setCardActivityId(id, activityId));
       } catch (err) {
         turnFailed = true;
         await fx.reply(`Something went wrong: ${err instanceof Error ? err.message : String(err)}`);
@@ -3924,7 +3971,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         return;
       }
       if (beanAction === "confirm-signal" || beanAction === "cancel-signal" || beanAction === "confirm-group-pause" || beanAction === "cancel-group-pause") {
-        await handleBoardAction(proposalId, beanAction.startsWith("confirm-"), action, fx);
+        await handleBoardAction(proposalId, beanAction.endsWith("-signal") ? "signal" : "group pause", beanAction.startsWith("confirm-"), action, fx);
         return;
       }
       if (beanAction === "send-confirm" || beanAction === "send-cancel" || beanAction === "send-pick") {
@@ -3965,9 +4012,10 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           await fx.post("That proposal belongs to another conversation.");
           return;
         }
+        if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "live session", fx);
         const v = action.value;
         // Refused before the claim, so the card stays live for picking another skill or CLI.
-        if (beanAction === "start-live" && peek) {
+        if (beanAction === "start-live") {
           const { refusal } = await liveSkill(liveCliOf(peek.proposal, v), liveSkillNameOf(peek.proposal, v));
           if (refusal) {
             await fx.post(refusal);
@@ -3980,11 +4028,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           }
         }
         const pending = deps.liveSessionProposals.claim(proposalId);
-        if (!pending) {
-          recordExpired(peek, action.conversationId, "live session");
-          await fx.post("That live-session proposal expired — ask me to start one again.");
-          return;
-        }
+        if (!pending) return lateTap(proposalId, action.conversationId, "live session", fx);
+        confirmCards.answer(proposalId);
         if (beanAction === "cancel-live") {
           recordCard(pending.conversationId, "live session", "cancelled");
           const projectName = await projectLabel(pending.proposal.projectPath, !!pending.proposal.resume);
@@ -4026,12 +4071,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       // Bind the card to its conversation before claiming: a forged
       // submit from another conversation could otherwise launch (or inject text into) a
       // proposal whose run resumes this thread's agent session. Refused without consuming it.
-      const held = deps.proposals.peek(proposalId);
-      const peek = deps.proposals.get(proposalId);
+      const peek = deps.proposals.peek(proposalId);
       if (peek && peek.conversationId !== action.conversationId) {
         await fx.post("That proposal belongs to another conversation.");
         return;
       }
+      if (!peek || confirmCards.state(proposalId) !== "open") return lateTap(proposalId, action.conversationId, "delegate", fx);
       // Edited instruction (Teams' Input.Text merges it into the Run submit). Client-supplied:
       // trim, blank keeps the proposal's text, over-cap is rejected before claim so the card
       // stays usable.
@@ -4058,7 +4103,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       }
       // Channel scope (#1253): the tapper's, on the picks this Run would use (a forged project or skill
       // included), before the claim so a refused tap leaves the card usable. startRun re-checks.
-      if (beanAction === "confirm" && peek) {
+      if (beanAction === "confirm") {
         const v = action.value.skillName;
         const skillPick = v === undefined ? peek.proposal.skillName : v === "__none__" ? undefined : v || undefined;
         const blocked = outOfScope(await scopeFor(role, action.scopeId), projectPick ?? peek.proposal.projectPath, skillPick);
@@ -4068,20 +4113,16 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         }
       }
       const p = deps.proposals.claim(proposalId);
+      if (!p) return lateTap(proposalId, action.conversationId, "delegate", fx);
+      confirmCards.answer(proposalId);
       if (beanAction === "cancel-proposal") {
-        if (p) recordCard(p.conversationId, "delegate", "cancelled", p.proposal.skillName);
-        if (p?.cardActivityId !== undefined) {
+        recordCard(p.conversationId, "delegate", "cancelled", p.proposal.skillName);
+        if (p.cardActivityId !== undefined) {
           const projectName = delegateProjectLabel(p.proposal.projectPath, await deps.loadProjects());
           await fx.updateCard(p.cardActivityId, deps.cards.finishedCard({
             projectName, instruction: p.proposal.instruction, startedBy: action.fromName, outcome: "cancelled",
           }));
         }
-        return;
-      }
-      // beanAction === "confirm" (the only value the line-158 guard lets fall through here)
-      if (!p) {
-        recordExpired(held, action.conversationId, "delegate");
-        await fx.post("That proposal expired — ask me again.");
         return;
       }
       // On-card skill pick (same sentinel as the live-session card). Teams merges its

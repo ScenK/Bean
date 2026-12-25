@@ -6,7 +6,11 @@ import type {
   RoutineProposalCardInput, RoutineResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CardBuilders,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE } from "@bean/core";
+
+/** The id of a line that's only true while its card can be answered: `expiredCard` drops it. Ids are
+ * unique in a card, so number them. */
+const openOnly = (n: number): { id: string } => ({ id: `open-only-${n}` });
 
 const SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json";
 
@@ -57,7 +61,7 @@ export function proposalCard(input: ProposalCardInput): object {
         ...(input.defaultModel ? { value: input.defaultModel } : {}),
         choices: modelChoices.map((m) => ({ title: `${m.label} (${m.availableOn.join("/")})`, value: m.id })),
       },
-      { type: "TextBlock", text: DELEGATE_GRANT_LINE, wrap: true, isSubtle: true, size: "small" },
+      { type: "TextBlock", ...openOnly(1), text: DELEGATE_GRANT_LINE, wrap: true, isSubtle: true, size: "small" },
     ],
     actions: [
       {
@@ -259,7 +263,7 @@ export function todoProposalCard(input: TodoProposalCardInput): object {
     body: [
       { type: "TextBlock", size: "medium", weight: "bolder", text: todoCardTitle(input) },
       { type: "TextBlock", text: input.text, wrap: true },
-      ...todoCardLines(input).map((text) => ({ type: "TextBlock", text, wrap: true, isSubtle: true })),
+      ...todoCardLines(input).map((text, i) => ({ type: "TextBlock", ...openOnly(i + 1), text, wrap: true, isSubtle: true })),
     ],
     actions: [
       ...(input.runNow ? [{ type: "Action.Submit", title: todoRunLabel(input), data: { beanAction: "run-todo", proposalId: input.proposalId } }] : []),
@@ -341,7 +345,7 @@ export function sendCard({ proposalId, body, options, pick, result }: SendCardIn
         ...(pick ? { value: pick } : {}),
         choices: options.map((o) => ({ title: o.detail ? `${o.label} — ${o.detail}` : o.label, value: o.id })),
       }]),
-      { type: "TextBlock", text: "Posts as Bean · Missing one? Name it in Bean's Settings → ChatOps.", wrap: true, isSubtle: true },
+      { type: "TextBlock", ...openOnly(1), text: "Posts as Bean · Missing one? Name it in Bean's Settings → ChatOps.", wrap: true, isSubtle: true },
     ],
     actions: result !== undefined ? [] : [
       { type: "Action.Submit", title: "Send", style: "positive", data: { beanAction: "send-confirm", proposalId } },
@@ -408,7 +412,7 @@ export function skillResultCard(input: SkillResultCardInput): object {
 }
 
 // Mobile-first: When / Steps / Sends to as a FactSet; the toggle title shows the CURRENT state.
-// An invalid draft shows the reason and only Cancel.
+// An invalid draft shows the reason and has nothing to tap.
 export function routineProposalCard(input: RoutineProposalCardInput): object {
   const id = input.proposalId;
   const cancel = { type: "Action.Submit", title: "Cancel", data: { beanAction: "cancel-routine", proposalId: id } };
@@ -439,7 +443,7 @@ export function routineProposalCard(input: RoutineProposalCardInput): object {
           ]),
     ],
     // A non-owner's draft: no toggle (it always saves off).
-    actions: input.problem ? [cancel] : input.ownerEnables ? [
+    actions: input.problem ? [] : input.ownerEnables ? [
       { type: "Action.Submit", title: "Save draft", style: "positive", data: { beanAction: "save-routine", proposalId: id } },
       cancel,
     ] : [
@@ -505,7 +509,7 @@ export function liveSessionProposalCard(input: LiveSessionProposalCardInput): ob
       ...(input.agent ? [{ title: "Agent", value: input.agent }] : []),
     ] }] : []),
     resuming
-      ? { type: "TextBlock", text: "Picks up where it left off on your next message here — nothing runs until then.", wrap: true }
+      ? { type: "TextBlock", ...openOnly(1), text: "Picks up where it left off on your next message here — nothing runs until then.", wrap: true }
       : { type: "Input.Text", id: "instruction", label: "Prompt", isMultiline: true, value: input.instruction },
     ...(resuming ? [] : [projectPicker]),
   ];
@@ -568,7 +572,27 @@ export function liveSessionResultCard(input: LiveSessionResultCardInput): object
   };
 }
 
+/** Any confirm card, expired: no actions or pickers, the prompt input as plain text. */
+export function expiredCard(card: object): object {
+  const { actions: _, body: [title, ...rest] = [], ...frame } =
+    card as { actions?: object[]; body?: { type: string; id?: string; text?: string; value?: string }[] };
+  if (!title || title.text?.startsWith(EXPIRED_TITLE)) return card;
+  return {
+    ...frame,
+    body: [
+      { ...title, text: EXPIRED_TITLE + (title.text ?? ""), wrap: true },
+      ...rest.flatMap((b): object[] => {
+        if (b.type === "Input.ChoiceSet" || b.id?.startsWith("open-only")) return [];
+        if (b.type === "Input.Text") return b.value ? [{ type: "TextBlock", text: b.value, wrap: true }] : [];
+        return [b];
+      }),
+      { type: "TextBlock", text: EXPIRED_LINE, wrap: true, isSubtle: true },
+    ],
+  };
+}
+
 export const teamsCards: CardBuilders = {
+  expiredCard,
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard, reminderCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,
   liveSessionProposalCard, liveSessionResultCard,

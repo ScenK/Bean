@@ -4,7 +4,7 @@ import type {
   SkillProposalCardInput, SkillResultCardInput, RoutineProposalCardInput, RoutineResultCardInput, CoordinationCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CliName,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE } from "@bean/core";
 
 // Raw Discord API component payloads (type 1 = action row, 2 = button, 3 = string select).
 // Plain JSON keeps the builders pure/testable and discord.js accepts them directly.
@@ -338,7 +338,7 @@ function skillResultCard(input: SkillResultCardInput): object {
 }
 
 // Mobile-first: schedule, steps and destinations as short fields; the toggle label shows the
-// CURRENT state. An invalid draft shows the reason and only Cancel.
+// CURRENT state. An invalid draft shows the reason and has nothing to tap.
 function routineProposalCard(input: RoutineProposalCardInput): object {
   const id = input.proposalId;
   // What changes takes up to 1,000 of the embed's 6,000 characters, so the other texts get less beside it.
@@ -362,9 +362,7 @@ function routineProposalCard(input: RoutineProposalCardInput): object {
       fields,
     }],
     // A non-owner's draft: no toggle (it always saves off).
-    components: [row(input.problem
-      ? [{ type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-routine:${id}` }]
-      : input.ownerEnables ? [
+    components: input.problem ? [] : [row(input.ownerEnables ? [
           { type: BUTTON, style: 3, label: "Save draft", custom_id: `bean:save-routine:${id}` },
           { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-routine:${id}` },
         ] : [
@@ -438,6 +436,8 @@ function reminderCard(input: ReminderCardInput): object {
 // Discord embed description cap; also the modal text-input cap, so a stored prompt never
 // overflows what the Edit modal can hold.
 const LIVE_PROMPT_LIMIT = 4000;
+// An expired card drops this field: anything only true of an open card goes in it.
+const HOW_IT_WORKS = "How it works";
 const RESUME_LAZY_NOTE = "Picks up where it left off on your next message here — nothing runs until then.";
 
 function liveSessionProposalCard(input: LiveSessionProposalCardInput): object {
@@ -480,14 +480,14 @@ function liveSessionProposalCard(input: LiveSessionProposalCardInput): object {
   return {
     embeds: [{
       title: resuming ? "Bean proposes continuing a session live" : "Bean proposes a live agent session",
-      description: resuming ? RESUME_LAZY_NOTE : input.instruction.slice(0, LIVE_PROMPT_LIMIT),
+      ...(resuming ? {} : { description: input.instruction.slice(0, LIVE_PROMPT_LIMIT) }),
       fields: [
         ...(resuming ? [
           { name: "Continues", value: clampField(input.continues ?? "") },
           { name: "Project", value: input.projectName.slice(0, FIELD_VALUE_LIMIT), inline: true },
           ...(input.agent ? [{ name: "Agent", value: input.agent, inline: true }] : []),
         ] : []),
-        { name: "How it works", value: `Output streams here; each steering message becomes the agent's next turn. Say \`stop\` to end it.\n${steeringHelp}` },
+        { name: HOW_IT_WORKS, value: `${resuming ? `${RESUME_LAZY_NOTE}\n` : ""}Output streams here; each steering message becomes the agent's next turn. Say \`stop\` to end it.\n${steeringHelp}` },
       ],
     }],
     // Discord caps a message at 5 action rows: project, skill, cli, model, buttons.
@@ -526,7 +526,25 @@ function liveSessionResultCard(input: LiveSessionResultCardInput): object {
   };
 }
 
+// `components: []`, not left out: an edit without the key keeps the old controls. The footer of a
+// confirm card only ever explains its controls, so the expired line replaces it.
+function expiredCard(card: object): object {
+  const { embeds: [embed] = [] } = card as { embeds?: { title?: string; fields?: { name: string }[] }[] };
+  if (!embed || embed.title?.startsWith(EXPIRED_TITLE)) return card;
+  const { title = "", fields, ...rest } = embed;
+  return {
+    embeds: [{
+      ...rest,
+      title: (EXPIRED_TITLE + title).slice(0, 256),
+      ...(fields ? { fields: fields.filter((f) => f.name !== HOW_IT_WORKS) } : {}),
+      footer: { text: EXPIRED_LINE },
+    }],
+    components: [],
+  };
+}
+
 export const discordCards: CardBuilders = {
+  expiredCard,
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard,
   reminderCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,

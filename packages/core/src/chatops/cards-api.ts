@@ -366,7 +366,14 @@ export interface LiveSessionResultCardInput {
   noContinue?: NoContinueReason;
 }
 
+/** An expired confirm card (#1720): how its title starts, and its last line. */
+export const EXPIRED_TITLE = "⌛ Expired · ";
+export const EXPIRED_LINE = "Nothing was done. Ask me again if you still want it.";
+
 export interface CardBuilders {
+  /** Any confirm card as its expired self: the text kept, no controls, nothing that's only true while it
+   * can be answered. Pure; an already expired card comes back unchanged. */
+  expiredCard: (card: object) => object;
   proposalCard: (input: ProposalCardInput) => object;
   runningCard: (input: RunningCardInput) => object;
   finishedCard: (input: FinishedCardInput) => object;

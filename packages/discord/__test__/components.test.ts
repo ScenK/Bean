@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { DELEGATE_GRANT_LINE, LiveSessionProposalStore, ProposalStore, SkillProposalStore, SproutRunProposalStore, TodoProposalStore } from "@bean/core";
+import type { CardBuilders, CoordinationCard } from "@bean/core";
 import { discordCards } from "../src/components.js";
 
 const models = [
@@ -328,7 +329,7 @@ test("Continue live: a button on finished/ended cards only when the custom_id fi
   expect(card).not.toContain("bean:live-project:");
 });
 
-test("routine card: toggle shows the current state, an invalid draft offers only Cancel", () => {
+test("routine card: toggle shows the current state, an invalid draft has no controls", () => {
   const input = {
     proposalId: "routine-1", name: "mia-summary", updating: false, enabled: true,
     schedule: "Weekdays at 7:00 AM (America/Toronto)", steps: [], sinks: ["DM Mia"],
@@ -340,7 +341,7 @@ test("routine card: toggle shows the current state, an invalid draft offers only
   ]);
   expect(ok.components[0]!.components[0]!.label).toBe("Enabled: on");
   const bad = discordCards.routineProposalCard!({ ...input, problem: "bad cron" }) as typeof ok;
-  expect(bad.components[0]!.components.map((b) => b.custom_id)).toEqual(["bean:cancel-routine:routine-1"]);
+  expect(bad.components).toEqual([]);
   const draft = discordCards.routineProposalCard!({ ...input, enabled: false, ownerEnables: "Scen" }) as typeof ok;
   expect(draft.components[0]!.components.map((b) => b.label)).toEqual(["Save draft", "Cancel"]);
   expect(JSON.stringify(draft.embeds)).toContain("Scen turns it on.");
@@ -557,4 +558,45 @@ test("failed cards have no controls, say what didn't happen, and keep the draft 
     expect(embeds[0]!.description.length).toBeLessThanOrEqual(4096);
     expect(JSON.stringify(card)).not.toMatch(/is saved|SECRET/);
   }
+});
+
+const sproutPlan = { routine: "drain", action: "run" as const, actionLine: "Works through 2 queued todos", resultsTo: "this chat", paused: false, queuesNew: false, todoDriven: true as const };
+const signalCard: CoordinationCard = { id: "s1", kind: "signal", action: "set", title: "Set deploy", change: "busy → idle", lines: ["Lets 1 sprout run: ship"] };
+const liveInput = {
+  proposalId: "live-1", projectName: "bean", instruction: "look at auth", projects: [{ name: "bean", path: "/p/bean" }],
+  models: [], skills: [{ name: "review" }], cli: "codex", clis: ["codex"],
+};
+const draftInput = { proposalId: "routine-1", name: "digest", updating: false, enabled: true, schedule: "Weekdays", steps: ["1. chat"], sinks: ["DM Mia"] };
+/** Every confirm card: its builder's output, its title, and text the expired card must keep. */
+const confirmCards = (b: CardBuilders): [string, object, string, string][] => [
+  ["delegate", b.proposalCard(proposalInput), "Bean proposes a delegate run", "fix the <flaky> test"],
+  ["live session", b.liveSessionProposalCard(liveInput), "Bean proposes a live agent session", "look at auth"],
+  ["resumed live session", b.liveSessionProposalCard({ ...liveInput, instruction: "", clis: [], continues: "fix the tests", agent: "codex" }), "Bean proposes continuing a session live", "fix the tests"],
+  ["skill", b.skillProposalCard({ proposalId: "skill-1", name: "changelog", body: "# C", updating: false }), "Bean proposes a new skill", "changelog"],
+  ["todo", b.todoProposalCard({ proposalId: "todo-1", routine: "nightly", text: "fix it", ahead: 2, runNow: true }), 'Queue a todo on "nightly"', "fix it"],
+  ["held todo", b.todoProposalCard({ proposalId: "todo-1", routine: "nightly", text: "fix it", held: { line: "On hold now" }, runNow: true }), 'Queue a todo on "nightly"', "fix it"],
+  ["sprout", b.sproutRunCard({ proposalId: "sprout-1", plan: sproutPlan }), 'Sprout "drain"', "Works through 2 queued todos"],
+  ["note", b.noteProposalCard({ proposalId: "note-1", title: "Trip", body: "Pack a charger", updating: false }), "Bean proposes a note", "Pack a charger"],
+  ["note archive", b.noteArchiveProposalCard({ proposalId: "archive-1", title: "Trip", updated: "2026-12-01T00:00:00.000Z", snippet: "Pack" }), "Archive this note?", "Pack"],
+  ["send", b.sendCard!({ proposalId: "send-1", body: "Deploy done.", options: [{ id: "0", label: "ops", detail: "" }] }), "Send a message", "Deploy done."],
+  ["sprout draft", b.routineProposalCard!(draftInput), "Bean proposes sprout digest", "DM Mia"],
+  ["signal", b.coordinationCard!({ card: signalCard }), "Set deploy", "Lets 1 sprout run: ship"],
+  ["group pause", b.coordinationCard!({ card: { ...signalCard, kind: "group", action: "pause", title: "Pause Work" } }), "Pause Work", "Lets 1 sprout run: ship"],
+];
+// What's only true while a card can be answered: the grant, what its buttons do, where to pick.
+const OPEN_ONLY = /without a new card|Queue:|Run now|On hold now|Missing one|Picks up where|How it works/;
+
+test.each(confirmCards(discordCards))("expired %s card: title, kept text and the closing line; no controls or open-only text; twice is once", (_kind, card, title, kept) => {
+  const expired = discordCards.expiredCard(card) as { embeds: { title: string; footer: { text: string } }[]; components: unknown[] };
+  expect(expired.embeds[0]!.title).toBe(`⌛ Expired · ${title}`);
+  expect(expired.embeds[0]!.footer).toEqual({ text: "Nothing was done. Ask me again if you still want it." });
+  expect(expired.components).toEqual([]); // present, or an edit would keep the old buttons
+  expect(JSON.stringify(expired)).toContain(kept);
+  expect(JSON.stringify(expired)).not.toMatch(OPEN_ONLY);
+  expect(discordCards.expiredCard(expired)).toEqual(expired);
+});
+
+test("an expired card's title stays within Discord's 256 characters", () => {
+  const card = discordCards.expiredCard(discordCards.coordinationCard!({ card: { ...signalCard, title: "x".repeat(300) } })) as { embeds: { title: string }[] };
+  expect(card.embeds[0]!.title).toHaveLength(256);
 });

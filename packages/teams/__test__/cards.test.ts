@@ -2,9 +2,9 @@ import { expect, test } from "vitest";
 import {
   finishedCard, reminderCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard, proposalCard, runningCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, routineProposalCard, routineResultCard,
-  liveSessionProposalCard, liveSessionResultCard, sendCard, coordinationCard, sproutRunCard,
+  liveSessionProposalCard, liveSessionResultCard, sendCard, coordinationCard, sproutRunCard, teamsCards,
 } from "../src/cards.js";
-import { DELEGATE_GRANT_LINE } from "@bean/core";
+import { DELEGATE_GRANT_LINE, type CardBuilders, type CoordinationCard } from "@bean/core";
 
 const models = [
   { id: "sonnet", label: "Sonnet", aliases: { claude: "sonnet" }, availableOn: ["claude" as const] },
@@ -248,14 +248,14 @@ test("a non-owner's routine draft: Save draft + Cancel, no toggle, starts off", 
   expect(flatten(card)).toContain("Starts off — Scen turns it on.");
 });
 
-test("invalid routine draft shows the reason and Cancel only", () => {
+test("invalid routine draft shows the reason and has no controls", () => {
   const card = routineProposalCard({
     proposalId: "routine-2", name: "bad", updating: false, enabled: true,
     schedule: "", steps: [], sinks: [], problem: "command steps can't be set up from chat",
-  }) as { actions: { data: { beanAction: string } }[] };
+  }) as { actions: unknown[] };
   expect(flatten(card)).toContain("Can't save: command steps");
   expect(flatten(card)).not.toContain("FactSet");
-  expect(card.actions.map((a) => a.data.beanAction)).toEqual(["cancel-routine"]);
+  expect(card.actions).toEqual([]);
 });
 
 test("routine result card is a one-line receipt", () => {
@@ -388,4 +388,47 @@ test("failed cards have no actions, say what didn't happen, and keep the draft (
     for (const t of texts) expect(flatten(card)).toContain(t);
     expect(flatten(card)).not.toContain("SECRET");
   }
+});
+
+const sproutPlan = { routine: "drain", action: "run" as const, actionLine: "Works through 2 queued todos", resultsTo: "this chat", paused: false, queuesNew: false, todoDriven: true as const };
+const signalCard: CoordinationCard = { id: "s1", kind: "signal", action: "set", title: "Set deploy", change: "busy → idle", lines: ["Lets 1 sprout run: ship"] };
+const liveInput = {
+  proposalId: "live-1", projectName: "bean", instruction: "look at auth", projects: [{ name: "bean", path: "/p/bean" }],
+  models: [], skills: [{ name: "review" }], cli: "codex", clis: ["codex"],
+};
+const draftInput = { proposalId: "routine-1", name: "digest", updating: false, enabled: true, schedule: "Weekdays", steps: ["1. chat"], sinks: ["DM Mia"] };
+/** Every confirm card: its builder's output, its title, and text the expired card must keep. */
+const confirmCards = (b: CardBuilders): [string, object, string, string][] => [
+  ["delegate", b.proposalCard({
+    proposalId: "prop-1", projectPath: "/p/bean", projects: [{ name: "bean", path: "/p/bean" }], scratch: true, skillName: "fix-bug",
+    instruction: "fix the <flaky> test", clis: ["claude"], skills: [{ name: "fix-bug" }], models, defaultCli: "claude",
+  }), "Bean proposes a delegate run", "fix the <flaky> test"],
+  ["live session", b.liveSessionProposalCard(liveInput), "Bean proposes a live agent session", "look at auth"],
+  ["resumed live session", b.liveSessionProposalCard({ ...liveInput, instruction: "", clis: [], continues: "fix the tests", agent: "codex" }), "Bean proposes continuing a session live", "fix the tests"],
+  ["skill", b.skillProposalCard({ proposalId: "skill-1", name: "changelog", body: "# C", updating: false }), "Bean proposes a new skill", "changelog"],
+  ["todo", b.todoProposalCard({ proposalId: "todo-1", routine: "nightly", text: "fix it", ahead: 2, runNow: true }), 'Queue a todo on "nightly"', "fix it"],
+  ["held todo", b.todoProposalCard({ proposalId: "todo-1", routine: "nightly", text: "fix it", held: { line: "On hold now" }, runNow: true }), 'Queue a todo on "nightly"', "fix it"],
+  ["sprout", b.sproutRunCard({ proposalId: "sprout-1", plan: sproutPlan }), 'Sprout "drain"', "Works through 2 queued todos"],
+  ["note", b.noteProposalCard({ proposalId: "note-1", title: "Trip", body: "Pack a charger", updating: false }), "Bean proposes a note", "Pack a charger"],
+  ["note archive", b.noteArchiveProposalCard({ proposalId: "archive-1", title: "Trip", updated: "2026-12-01T00:00:00.000Z", snippet: "Pack" }), "Archive this note?", "Pack"],
+  ["send", b.sendCard!({ proposalId: "send-1", body: "Deploy done.", options: [{ id: "0", label: "ops", detail: "" }] }), "Send a message", "Deploy done."],
+  ["sprout draft", b.routineProposalCard!(draftInput), "Bean proposes sprout digest", "DM Mia"],
+  ["signal", b.coordinationCard!({ card: signalCard }), "Set deploy", "Lets 1 sprout run: ship"],
+  ["group pause", b.coordinationCard!({ card: { ...signalCard, kind: "group", action: "pause", title: "Pause Work" } }), "Pause Work", "Lets 1 sprout run: ship"],
+];
+// What's only true while a card can be answered: the grant, what its buttons do, where to pick.
+const OPEN_ONLY = /without a new card|Queue:|Run now|On hold now|Missing one|Picks up where|How it works/;
+
+test.each(confirmCards(teamsCards))("expired %s card: title, kept text and the closing line; no controls or open-only text; twice is once", (_kind, card, title, kept) => {
+  type Block = { type: string; id?: string; text?: string; wrap?: boolean };
+  const ids = (card as { body: Block[] }).body.flatMap((b) => b.id ?? []);
+  expect(new Set(ids).size).toBe(ids.length); // Teams rejects a card with a repeated id
+  const expired = teamsCards.expiredCard(card) as { actions?: unknown; body: Block[] };
+  expect(expired.body[0]).toMatchObject({ text: `⌛ Expired · ${title}`, wrap: true });
+  expect(expired.body.at(-1)!.text).toBe("Nothing was done. Ask me again if you still want it.");
+  expect(expired.actions).toBeUndefined();
+  expect(expired.body.filter((b) => b.type.startsWith("Input."))).toEqual([]);
+  expect(flatten(expired)).toContain(kept);
+  expect(flatten(expired)).not.toMatch(OPEN_ONLY);
+  expect(teamsCards.expiredCard(expired)).toEqual(expired);
 });
