@@ -11,6 +11,20 @@
 - 原生 iOS（SwiftUI）。不做 Android 和网页版。
 - 可以开 TCP 服务，前提是访问策略安全。
 
+## 出发点：Mac 上装的是完整版 Bean
+
+core 内置在 Mac app 里，不另外装 `bean-core`。因此：
+
+- **不多装一个服务端。** `@bean/ios` 打包进 `Bean.app`，和 Discord、Teams bot 一样由 app 启动、看管、随 app 退出。
+- **设置都在 Bean 里完成。** Settings 里一个「iPhone」开关，打开后显示配对二维码和已配对的设备，不用命令行。
+- **手机能不能用，取决于 Mac 是否醒着、Bean 是否开着。** 这和现在的 Discord bot 一样：
+  - 托盘里已有「登录时启动」和「Keep Mac Awake」，建议都打开。
+  - Keep Mac Awake 只防闲置睡眠；笔记本合盖仍可能睡眠。
+  - Bean 退出或更新重启时手机会断开，之后自动重连，按 `rev` 补齐。
+  - 连不上时，app 仍可看缓存的对话；消息先存在手机上，下次打开 app 且连上后再发，并标明「未送达」。
+
+`bean-core` 用的是同一个 host，以后想换成常开的机器也能用，但 v1 不为它做配对界面。
+
 ## 核心决定：手机是「第三个 owner 私信」，不是「第二个桌面 shell」
 
 Bean 现在有两种客户端：
@@ -25,8 +39,7 @@ Bean 现在有两种客户端：
 共用 `main` 日志，桌面通过 `mainSince` 拉取私信里的新消息。
 
 因此新增 `@bean/ios`（`packages/ios-server/`）：和 Discord、Teams bot 一样的独立 Node 进程，
-由 host 启动和看管，复用 core 的 `chatops/bot.ts`。这样 Mac app 内的 core 和 headless 的
-`bean-core` 都能用（`core.sock` 目前只有 `bean-core` 会监听）。
+由 host 启动和看管，复用 core 的 `chatops/bot.ts`。
 
 直接得到的能力：主对话历史、记忆、Seeds、提醒、sprout、delegate、live session、一次性确认卡片。
 adapter 只需实现 `BotEffects` 和 `CardBuilders`，卡片输出为 JSON，由 app 原生渲染。
@@ -79,8 +92,8 @@ at        时间
 
 ### 实时更新
 
-- 前台：WebSocket。桌面和 bot 在别的进程写库，所以在有手机连接时轮询 SQLite 的
-  `PRAGMA data_version`（约每秒一次），有变化才查 feed。
+- 前台：WebSocket。所有写入方都在同一个 host 之下，而 host 和 bot 之间已有 IPC，所以由 host 通知
+  `@bean/ios`「feed 有更新」，不需要轮询数据库。
 - 后台：断开连接；回到前台后按 `rev` 补齐。
 
 ### v1 的边界：卡片只能在发起的那一端确认
@@ -102,22 +115,28 @@ VPN 只是解决第一件事的一种办法。
 
 方案：app 只认一个 HTTPS 地址，不关心背后是什么。`@bean/ios` 只监听 `127.0.0.1`，由隧道提供这个地址。
 
-| 方式 | 手机要装东西吗 | 说明 |
+| 方式 | 手机要装东西吗 | Mac 上要准备什么 |
 |---|---|---|
-| **Tailscale Funnel（建议先试）** | 不用 | 只在 core 机器上装。公网 HTTPS，TLS 在自己机器上解密，中继看不到内容。目前是 beta，有带宽限制；macOS 上要用开源版 Tailscale |
-| Cloudflare Tunnel / dev tunnel | 不用 | 也可以用，但 TLS 在服务商那边解密 |
-| Tailscale 内网 | 要 | 最封闭，想更保险时可选 |
+| **dev tunnel** | 不用 | Bean 已会为 Teams 启动和看管它。已在用 Teams bot 的 dev tunnel 时，这是最省事的选择 |
+| **Cloudflare Tunnel** | 不用 | `cloudflared` 和一个自己的域名。官方说明支持 WebSocket |
+| Tailscale Funnel | 不用 | 官方的变体对照表写明，普通的 Mac 版 Tailscale 不支持 Funnel，要换成命令行的开源版，所以不建议 |
+| Tailscale 内网 | 要 | 普通 Mac 版即可。不公开地址，最封闭 |
 
-第 2 步先验证 Funnel 能否稳定承载 WebSocket（官方文档没有写明）；不行就换隧道，app 和协议都不用改。
+隧道由 Bean 启动和看管，不用手动开终端。
+
+dev tunnel 和 Cloudflare 会在服务商那边解密，所以服务商理论上能看到对话。这和现在 Discord 能看到私信内容
+是同一级别的信任；不能接受的话，选 Tailscale 内网。
+
+第 2 步先实测所选隧道能否稳定承载 WebSocket。
 
 ### 身份验证
 
 地址是公开的，而能给 Bean 发消息的人就能让它在你的电脑上跑 agent。所以安全不能依赖「别人不知道地址」：
 
-1. **配对**：桌面设置页或 `bean-core pair-ios` 显示二维码，内含地址和一次性配对码（高熵，5 分钟有效，用一次即失效）。
+1. **配对**：Settings 显示二维码，内含地址和一次性配对码（高熵，5 分钟有效，用一次即失效）。
    没有主动打开配对时，配对入口关闭。
 2. **设备密钥**：手机在 Secure Enclave 里生成私钥，私钥不离开手机；服务端只存公钥。每次连接，手机对服务端的
-   一次性随机数签名。即使隧道服务商能看到流量，也拿不到可以重复使用的凭证。每台设备可单独撤销，立即断开。
+   一次性随机数签名。隧道服务商即使看到流量，也拿不到可以重复使用的凭证。每台设备可单独撤销，立即断开。
 3. **未验证的请求**：除了配对和验证，一律拒绝；限制频率、大小和连接数，不返回任何 Bean 的信息。
 4. **操作白名单，默认拒绝**：同步、发消息、点卡片、停止任务、上传图片、登记推送。没有配置、API key、
    项目路径、终端或文件读取。
@@ -169,17 +188,21 @@ Discord 私信，所以不会漏。手机上发起的长任务结束时，也往
 5. **图片**。
 6. **推送**：有付费账号之后再做。
 
-第 1、2 步可以在 Linux 上开发和测试。第 3 步起需要 Mac 和 Xcode；CI 用 macOS runner 编译和跑单元测试。
+第 1、2 步的代码可以在 Linux 上开发和测试，但第 2 步还要在 Mac 上用打包后的 `Bean.app` 验证启动、退出和更新。第 3 步起需要 Mac 和 Xcode；CI 用 macOS runner 编译和跑单元测试。
 
 ## 主要风险
 
 - **surface 类型散落各处**：`"discord" | "teams"` 在源码里出现 45 处，有些逻辑还默认「另一个 bot」
   只有一个（如跨私信镜像）。第 2 步要逐处判断，不能只改类型。
-- **core 所在电脑睡眠时手机连不上**。app 要明确显示离线，并保留未发送的消息。长期在线建议用 `bean-core`。
+- **Mac 睡眠或 Bean 没开时手机用不了**，见「出发点」。真要全天可用，才需要一台常开的机器。
 - **两端同时发消息**：两个 turn 可能互相看不到对方刚说的话。Discord 和桌面之间今天就是这样，v1 接受。
 - **主对话切换**：手机依赖 `main` 日志已启用（`mainCutover`）；未启用时拒绝配对并说明原因。
 
 ## 决定
 
 - 已确认：v1 的卡片只在发起的那一端确认。
-- 按此设计：手机上不装 VPN；先用免费 Apple 账号自用和测试。
+- 按此设计：Mac 完整版内置 core；手机上不装 VPN；先用免费 Apple 账号自用和测试。
+
+## 待定
+
+- 用哪种隧道：取决于是否已在用 Teams 的 dev tunnel，或有没有自己的域名。
