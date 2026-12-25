@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ProposedLiveSession } from "../converse.js";
 
 /** A pending confirm-first live-session launch awaiting a Start/Cancel tap on its card. */
@@ -17,12 +18,12 @@ const EXPIRY_MS = 10 * 60_000;
  * can't double-launch. */
 export class LiveSessionProposalStore {
   private byId = new Map<string, PendingLiveSession>();
-  private seq = 0;
 
   constructor(private nowMs: () => number = () => Date.now()) {}
 
   add(p: Omit<PendingLiveSession, "id" | "createdAt">): PendingLiveSession {
-    const full: PendingLiveSession = { ...p, id: `live-${++this.seq}`, createdAt: this.nowMs() };
+    // Random, not a counter: a card from before a bot restart must never claim a new proposal (#1719).
+    const full: PendingLiveSession = { ...p, id: `live-${randomUUID()}`, createdAt: this.nowMs() };
     this.byId.set(full.id, full);
     return full;
   }

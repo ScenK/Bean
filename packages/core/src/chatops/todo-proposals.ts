@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ProposedTodo } from "../converse.js";
 
 /** A pending confirm-first todo draft awaiting a Queue/Cancel tap on its card. */
@@ -29,12 +30,12 @@ const EXPIRY_MS = 10 * 60_000;
  * claim() is one-shot so two members tapping Queue on the same card can't double-queue. */
 export class TodoProposalStore {
   private byId = new Map<string, PendingTodo>();
-  private seq = 0;
 
   constructor(private nowMs: () => number = () => Date.now()) {}
 
   add(p: Omit<PendingTodo, "id" | "createdAt">): PendingTodo {
-    const full: PendingTodo = { ...p, id: `todo-${++this.seq}`, createdAt: this.nowMs() };
+    // Random, not a counter: a card from before a bot restart must never claim a new proposal (#1719).
+    const full: PendingTodo = { ...p, id: `todo-${randomUUID()}`, createdAt: this.nowMs() };
     this.byId.set(full.id, full);
     return full;
   }

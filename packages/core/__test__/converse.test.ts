@@ -1215,6 +1215,24 @@ describe("propose_sprout_run", () => {
     expect(res.reply).toMatch(/running/);
     expect(seen.filter((m) => m.role === "system").some((m) => String(m.content).includes(record))).toBe(false);
     expect(spec!.description).toMatch(/\[card: sprout "<name>" — <state>\].*pending or running.*instead of proposing it again/s);
+    expect(spec!.description).toMatch(/already running.*also when asked to run it again\).*never a running sprout/s);
+  });
+
+  it("a pending card the user says is gone may be proposed again (#1719)", async () => {
+    let spec: ToolSpec | undefined;
+    const scripted: ConverseDeps = {
+      model: "m",
+      chat: async ({ tools }) => {
+        spec = tools.find((x) => x.name === "propose_sprout_run");
+        return { content: "", toolCalls: [{ name: "propose_sprout_run", args: { routine: "pr-digest" } }] };
+      },
+    };
+    const res = await conv({
+      latestUserText: "that card is gone", deps: scripted, sproutCatalog: catalog,
+      history: [{ role: "user", content: "run the pr digest" }, { role: "assistant", content: cardRecord("sprout", "pending", "pr-digest") }],
+    });
+    expect(res.proposedSproutRun).toBeDefined();
+    expect(spec!.description).toMatch(/for a pending card only.*propose it again when the user says that card expired or is gone, or asks again after you pointed at it/s);
   });
 
   it("skips the task-taking hint when no sprout takes a task", async () => {

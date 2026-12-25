@@ -4,7 +4,7 @@ import type {
   SkillProposalCardInput, SkillResultCardInput, RoutineProposalCardInput, RoutineResultCardInput, CoordinationCardInput, SproutRunCardInput, SendCardInput, TodoProposalCardInput, TodoResultCardInput,
   LiveSessionProposalCardInput, LiveSessionResultCardInput, CliName,
 } from "@bean/core";
-import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS } from "@bean/core";
+import { BROWSER_SKILL_NOTE, DELEGATE_GRANT_LINE, FOLLOW_UP_MAX, SKILL_BROWSER_NOTES, continueLiveLine, finishedCardTitle, noContinueLine, noteChangeHeader, noteChangeRows, noteCutLine, todoCardLines, todoCardTitle, todoRunLabel, sproutRunLabel, sproutRunLines, coordinationActions, COORDINATION_WORDS, EXPIRED_LINE, EXPIRED_TITLE, OPEN_UNTIL } from "@bean/core";
 
 // Raw Discord API component payloads (type 1 = action row, 2 = button, 3 = string select).
 // Plain JSON keeps the builders pure/testable and discord.js accepts them directly.
@@ -110,9 +110,9 @@ function runningCard(input: RunningCardInput): object {
   return {
     embeds: [{
       title: input.followUp
-        ? `⌛️ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
-        : input.continued ? `⌛️ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
-        : `⌛️ Running in ${input.projectName}… (started by ${input.startedBy})`,
+        ? `⏳ ↻ Following up (${input.followUp}/${FOLLOW_UP_MAX}) in ${input.projectName}…`
+        : input.continued ? `⏳ ↻ Continuing in ${input.projectName}… (asked by ${input.startedBy})`
+        : `⏳ Running in ${input.projectName}… (started by ${input.startedBy})`,
       description: clampInstruction(input.instruction),
       ...(input.tail ? { fields: [{ name: "Progress", value: clampTail(input.tail) }] } : {}),
     }],
@@ -169,7 +169,7 @@ const SHORTENED = "\n\n…(shortened to fit; the draft wasn't saved)";
 
 // A long-but-valid note would likewise drop the whole Save/Cancel card. Clamp the *display*
 // only — NoteProposalStore keeps the full draft, so Save still writes every character.
-function noteDescription(title: string, body: string, suffix = "\n\n…(preview truncated; the full note is saved)"): string {
+function noteDescription(title: string, body: string, suffix = "\n\n…(preview cut to fit; saving keeps all of it)"): string {
   const full = `**${title}**\n\n${body}`;
   if (full.length <= EMBED_DESC_LIMIT) return full;
   return full.slice(0, EMBED_DESC_LIMIT - suffix.length) + suffix;
@@ -285,7 +285,8 @@ function sproutRunCard({ proposalId, plan, result }: SproutRunCardInput): object
     ...(result !== undefined ? [{ name: "Result", value: clampField(result) }] : []),
   ];
   return {
-    embeds: [{ title: `Sprout "${plan.routine}"`.slice(0, 256), description: plan.actionLine.slice(0, 4096), fields }],
+    // 1000, not 4096: Discord also caps a whole embed at 6000 chars, and the fields take up to ~4.2k.
+    embeds: [{ title: `Sprout "${plan.routine}"`.slice(0, 256), description: clampField(plan.actionLine, 1000), fields }],
     components: result !== undefined ? [] : [row([
       { type: BUTTON, style: 3, label: sproutRunLabel(plan), custom_id: `bean:run-sprout:${proposalId}` },
       { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-sprout:${proposalId}` },
@@ -338,11 +339,11 @@ function skillResultCard(input: SkillResultCardInput): object {
 }
 
 // Mobile-first: schedule, steps and destinations as short fields; the toggle label shows the
-// CURRENT state. An invalid draft shows the reason and only Cancel.
+// CURRENT state. An invalid draft shows the reason and has nothing to tap.
 function routineProposalCard(input: RoutineProposalCardInput): object {
   const id = input.proposalId;
-  // What changes takes up to 1,000 of the embed's 6,000 characters, so the other texts get less beside it.
-  const small = input.changes ? 300 : FIELD_VALUE_LIMIT;
+  // The embed's 6,000 characters also hold What changes (up to 1,000) and the deadline, so these texts get less.
+  const small = 300;
   const fields = input.problem
     ? [{ name: "Can't save", value: clampField(input.problem) }]
     : [
@@ -362,9 +363,7 @@ function routineProposalCard(input: RoutineProposalCardInput): object {
       fields,
     }],
     // A non-owner's draft: no toggle (it always saves off).
-    components: [row(input.problem
-      ? [{ type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-routine:${id}` }]
-      : input.ownerEnables ? [
+    components: input.problem ? [] : [row(input.ownerEnables ? [
           { type: BUTTON, style: 3, label: "Save draft", custom_id: `bean:save-routine:${id}` },
           { type: BUTTON, style: 2, label: "Cancel", custom_id: `bean:cancel-routine:${id}` },
         ] : [
@@ -438,6 +437,8 @@ function reminderCard(input: ReminderCardInput): object {
 // Discord embed description cap; also the modal text-input cap, so a stored prompt never
 // overflows what the Edit modal can hold.
 const LIVE_PROMPT_LIMIT = 4000;
+// An expired card drops this field: anything only true of an open card goes in it.
+const HOW_IT_WORKS = "How it works";
 const RESUME_LAZY_NOTE = "Picks up where it left off on your next message here — nothing runs until then.";
 
 function liveSessionProposalCard(input: LiveSessionProposalCardInput): object {
@@ -480,14 +481,14 @@ function liveSessionProposalCard(input: LiveSessionProposalCardInput): object {
   return {
     embeds: [{
       title: resuming ? "Bean proposes continuing a session live" : "Bean proposes a live agent session",
-      description: resuming ? RESUME_LAZY_NOTE : input.instruction.slice(0, LIVE_PROMPT_LIMIT),
+      ...(resuming ? {} : { description: input.instruction.slice(0, LIVE_PROMPT_LIMIT) }),
       fields: [
         ...(resuming ? [
           { name: "Continues", value: clampField(input.continues ?? "") },
           { name: "Project", value: input.projectName.slice(0, FIELD_VALUE_LIMIT), inline: true },
           ...(input.agent ? [{ name: "Agent", value: input.agent, inline: true }] : []),
         ] : []),
-        { name: "How it works", value: `Output streams here; each steering message becomes the agent's next turn. Say \`stop\` to end it.\n${steeringHelp}` },
+        { name: HOW_IT_WORKS, value: `${resuming ? `${RESUME_LAZY_NOTE}\n` : ""}Output streams here; each steering message becomes the agent's next turn. Say \`stop\` to end it.\n${steeringHelp}` },
       ],
     }],
     // Discord caps a message at 5 action rows: project, skill, cli, model, buttons.
@@ -526,7 +527,33 @@ function liveSessionResultCard(input: LiveSessionResultCardInput): object {
   };
 }
 
+// A field, because Discord doesn't render timestamps in titles or footers; it keeps the countdown current itself.
+function withDeadline(card: object, expiresAt: number): object {
+  const { embeds: [embed] = [], ...rest } = card as { embeds?: { fields?: object[] }[] };
+  if (!embed) return card;
+  const at = Math.floor(expiresAt / 1000);
+  return { ...rest, embeds: [{ ...embed, fields: [...(embed.fields ?? []), { name: OPEN_UNTIL, value: `<t:${at}:t> (<t:${at}:R>)` }] }] };
+}
+
+// `components: []`, not left out: an edit without the key keeps the old controls. The footer of a
+// confirm card only ever explains its controls, so the expired line replaces it.
+function expiredCard(card: object, lastLine = EXPIRED_LINE): object {
+  const { embeds: [embed] = [] } = card as { embeds?: { title?: string; fields?: { name: string }[] }[] };
+  if (!embed || embed.title?.startsWith(EXPIRED_TITLE)) return card;
+  const { title = "", fields, ...rest } = embed;
+  return {
+    embeds: [{
+      ...rest,
+      title: (EXPIRED_TITLE + title).slice(0, 256),
+      ...(fields ? { fields: fields.filter((f) => f.name !== HOW_IT_WORKS && f.name !== OPEN_UNTIL) } : {}),
+      footer: { text: lastLine },
+    }],
+    components: [],
+  };
+}
+
 export const discordCards: CardBuilders = {
+  expiredCard, withDeadline,
   proposalCard, runningCard, finishedCard, noteProposalCard, noteResultCard, noteArchiveProposalCard, noteArchiveResultCard,
   reminderCard,
   skillProposalCard, skillResultCard, todoProposalCard, todoResultCard, sproutRunCard, coordinationCard, sendCard, routineProposalCard, routineResultCard,

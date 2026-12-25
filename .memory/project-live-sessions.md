@@ -133,7 +133,7 @@ Chat-bridged multi-turn Claude Code, Codex, opencode or agy sessions on Discord 
   test/call), and both server.ts files pass their real `beanDir()`. The record is released in
   `teardown()` (only reached once the child is confirmed dead) — NOT in `forceKillAll()`, which
   leaves it for boot cleanup, mirroring `RunRegistry.interruptAll()`.
-  Live proposal ids are sequential (`live-<n>`): every claim (bot Start/Cancel) and every
+  Every live proposal claim (bot Start/Cancel) and every
   Discord picker/edit/mode mutation checks `conversationId` against the acting channel first,
   same as delegate cards.
   Gotcha if you write a test for this: don't use pid `1` as a fake "alive" pid — `isLive()`'s

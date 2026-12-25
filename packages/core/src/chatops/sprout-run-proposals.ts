@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { SproutRunPlan } from "../sprout-trigger.js";
 
 /** A sprout-run card awaiting a Run/Check or Cancel tap (#636). The action is frozen in `plan`;
@@ -23,12 +24,12 @@ const EXPIRY_MS = 10 * 60_000;
 /** One-shot like TodoProposalStore: claim() removes, so a replayed tap can't run twice. */
 export class SproutRunProposalStore {
   private byId = new Map<string, PendingSproutRun>();
-  private seq = 0;
 
   constructor(private nowMs: () => number = () => Date.now()) {}
 
   add(p: Omit<PendingSproutRun, "id" | "createdAt">): PendingSproutRun {
-    const full: PendingSproutRun = { ...p, id: `sprout-${++this.seq}`, createdAt: this.nowMs() };
+    // Random, not a counter: a card from before a bot restart must never claim a new proposal (#1719).
+    const full: PendingSproutRun = { ...p, id: `sprout-${randomUUID()}`, createdAt: this.nowMs() };
     this.byId.set(full.id, full);
     return full;
   }
