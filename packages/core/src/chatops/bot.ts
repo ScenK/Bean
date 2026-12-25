@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import type { ChatopsActivitySink } from "./activity.js";
-import { converse, speakerLine, type ChatTurn, type ConverseDeps, type ConverseResult, type RoutineAuthoring, type ImageAttachment, type ProposedDelegate, type ProposedLiveSession, type ProposedSend } from "../converse.js";
+import { converse, speakerLine, type ChatTurn, type ConverseDeps, type ConverseResult, type RoutineAuthoring, type ImageAttachment, type ProposedDelegate, type ProposedLiveSession, type ProposedNote, type ProposedSend } from "../converse.js";
 import { makeGenerateImageTool, type ImageGenDeps } from "../image-gen.js";
 import { composePrompt, delegateOutcomeRecord, delegateOutcomeTurn, DESKTOP_DELEGATE_FINAL_MAX, sproutFailureAsk, trimDelegateFinal, type DelegateOutcome } from "../prompt.js";
 import { stageImages } from "../stage-images.js";
@@ -52,7 +52,7 @@ import { LIVE_CLIS, isLiveCli, type LiveCli } from "../live-session.js";
 import { TURN_QUEUE_FULL } from "../turn-live-session.js";
 import { LIVE_AGENT_NAMES } from "../handoff.js";
 import { CHATOPS_COMMANDS } from "./commands.js";
-import { BLOCKED_IN_DM, lastSaidLine, skillBrowserChange, TODO_HELD_MEMBER, todoHeldOwner, type CardBuilders, type NoContinueReason, type NoteResultCardInput } from "./cards-api.js";
+import { BLOCKED_IN_DM, lastSaidLine, skillBrowserChange, TODO_HELD_MEMBER, todoHeldOwner, type CardBuilders, type NoContinueReason, type NoteChange, type NoteResultCardInput } from "./cards-api.js";
 import { formatAmbientBlock, formatCarriedBlock, formatRepliedBlock, REPLIED_UNAVAILABLE, type AmbientMessage, type RepliedMessage } from "./ambient.js";
 import { memoryUpdatesFor, resolveCliModel } from "./resolve.js";
 import { insertTurn, type ConversationStore } from "./conversation.js";
@@ -1456,11 +1456,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const finish = async (answer: BoundAnswer, text?: string): Promise<DeskAckResult> => {
       const ok = "ok" in answer;
       if (fromCard) recordCard(conv, "live session", ok ? "started" : "didn't start");
+      if ("refused" in answer && !quiet) await fx.post(text ?? hostStartText(answer.refused));
       if (p.cardActivityId !== undefined) {
         const projectName = await projectLabel(resume?.projectPath ?? p.proposal.projectPath, !!resume);
-        await fx.updateCard(p.cardActivityId, deps.cards.liveSessionResultCard({ projectName, startedBy, outcome: ok ? "started" : "cancelled", ...shownPrompt(p.proposal) }));
+        const outcome = ok ? "started" : "refused" in answer && answer.refused === "busy" ? "failed" : "cancelled";
+        await fx.updateCard(p.cardActivityId, deps.cards.liveSessionResultCard({ projectName, startedBy, outcome, ...shownPrompt(p.proposal) }));
       }
-      if ("refused" in answer && !quiet) await fx.post(text ?? hostStartText(answer.refused));
       return hostStartAck(answer);
     };
     if (!linkOwner(link, starterId)) {
@@ -1513,8 +1514,9 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     const fromCard = p.id !== "desk";
     if (refusal) {
       if (fromCard) recordCard(p.conversationId, "live session", "didn't start");
-      await updateTo(deps.cards.liveSessionResultCard({ projectName: await projectLabel(resume?.projectPath ?? p.proposal.projectPath, !!resume), startedBy, outcome: "cancelled", ...shownPrompt(p.proposal) }));
       if (!quiet) await fx.post(refusal.text);
+      const outcome = refusal.refused === "channel-busy" ? "failed" : "cancelled";
+      await updateTo(deps.cards.liveSessionResultCard({ projectName: await projectLabel(resume?.projectPath ?? p.proposal.projectPath, !!resume), startedBy, outcome, ...shownPrompt(p.proposal) }));
       return { refused: refusal.refused };
     }
     if (resume) p.proposal.projectPath = resume.projectPath;
@@ -1603,6 +1605,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     if (started === "channel") {
       if (fromCard) recordCard(conv, "live session", "didn't start");
       if (!quiet) await fx.post("A live session is already running in this channel — say `stop` to end it first.");
+      await updateTo(deps.cards.liveSessionResultCard({ projectName, startedBy, outcome: "failed", ...shownPrompt(p.proposal) })).catch(logRunEffectError);
       return { refused: "channel-busy" };
     }
     // The opening prompt is a turn like any steering message (steerLive): saved before its answer,
@@ -1719,6 +1722,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     return undefined;
   }
 
+  /** What an update of a note Bean read changes (#1429), for its proposal and failed cards. */
+  const noteChangeOf = (note: ProposedNote): { change?: NoteChange } => (note.baseVersion === undefined ? {} : {
+    change: { fromTitle: note.originalTitle ?? note.title, fromVersion: note.baseVersion, added: note.added ?? [], removed: note.removed ?? [] },
+  });
+
   async function handleNoteAction(
     kind: "save-note" | "cancel-note",
     proposalId: string | undefined,
@@ -1734,8 +1742,8 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await fx.post("That note draft expired — ask me to take the note again.");
       return;
     }
-    const resultCard = (outcome: NoteResultCardInput["outcome"]): object =>
-      deps.cards.noteResultCard({ title: pending.note.title, savedBy: actor, outcome });
+    const resultCard = (outcome: NoteResultCardInput["outcome"], draft?: NoteResultCardInput["draft"]): object =>
+      deps.cards.noteResultCard({ title: pending.note.title, savedBy: actor, outcome, ...(draft ? { draft } : {}) });
     const updateTo = async (card: object): Promise<void> => {
       if (pending.cardActivityId !== undefined) await fx.updateCard(pending.cardActivityId, card);
     };
@@ -1767,6 +1775,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         return;
       }
       await fx.post(`Couldn't save the note: ${err instanceof Error ? err.message : String(err)}`);
+      if (!saved) await updateTo(resultCard("failed", { body: pending.note.body, ...noteChangeOf(pending.note) })).catch(logRunEffectError);
     }
   }
 
@@ -1793,11 +1802,14 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await updateTo(deps.cards.noteArchiveResultCard({ title: pending.title, by: actor, outcome: "cancelled" }));
       return;
     }
+    const failedCard = (): Promise<void> =>
+      updateTo(deps.cards.noteArchiveResultCard({ title: pending.title, by: actor, outcome: "failed" })).catch(logRunEffectError);
     let archived = false;
     try {
       if (!(await deps.archiveNote(pending.slug))) {
         recordCard(pending.conversationId, "note archive", "failed");
         await fx.post(`"${pending.title}" is already archived or gone.`);
+        await failedCard();
         return;
       }
       archived = true;
@@ -1806,6 +1818,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     } catch (err) {
       if (!archived) recordCard(pending.conversationId, "note archive", "failed");
       await fx.post(`Couldn't archive the note: ${err instanceof Error ? err.message : String(err)}`);
+      if (!archived) await failedCard();
     }
   }
 
@@ -2033,6 +2046,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     } catch (err) {
       if (!queued) recordCard(pending.conversationId, "todo", "failed", name);
       await fx.post(`Couldn't queue the todo: ${err instanceof Error ? err.message : String(err)}`);
+      if (!queued) await updateTo(deps.cards.todoResultCard({ routine: name, queuedBy: actor, outcome: "failed", text: pending.todo.text })).catch(logRunEffectError);
     }
   }
 
@@ -2071,6 +2085,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
     } catch (err) {
       if (!saved) recordCard(pending.conversationId, "skill", "failed", pending.skill.name);
       await fx.post(`Couldn't save the skill: ${err instanceof Error ? err.message : String(err)}`);
+      if (!saved) await updateTo(deps.cards.skillResultCard({ name: pending.skill.name, savedBy: actor, outcome: "failed", body: pending.skill.body })).catch(logRunEffectError);
     }
   }
 
@@ -2318,10 +2333,11 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       await updateTo(resultCard("cancelled"));
       return;
     }
-    const fail = async (problem: string): Promise<void> => {
+    // `onCard` false = a raw error: posted, never printed on the card.
+    const fail = async (problem: string, onCard = true): Promise<void> => {
       recordCard(pending.conversationId, "sprout draft", "failed", name);
-      await updateTo(resultCard("failed", problem));
       await fx.post(`Couldn't save the sprout: ${problem}`);
+      await updateTo(resultCard("failed", onCard ? problem : undefined)).catch(logRunEffectError);
     };
     // Re-validated at save: the household or clis.json may have changed while the card sat.
     // An admin's draft may DM nobody (#1222); the owner's own draft keeps the household.
@@ -2372,10 +2388,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
       } else await r.save(routine);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") await fail(nameTaken(name));
-      else {
-        recordCard(pending.conversationId, "sprout draft", "failed", name);
-        await fx.post(`Couldn't save the sprout: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      else await fail(err instanceof Error ? err.message : String(err), false);
       return;
     }
     recordCard(pending.conversationId, "sprout draft", "saved", name);
@@ -3739,9 +3752,7 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
           const activityId = await fx.postCard(deps.cards.noteProposalCard({
             proposalId: pending.id, title: note.title, body: note.body, projectName, updating: note.slug !== undefined,
             imageCount: images?.length,
-            ...(note.baseVersion !== undefined ? {
-              change: { fromTitle: note.originalTitle ?? note.title, fromVersion: note.baseVersion, added: note.added ?? [], removed: note.removed ?? [] },
-            } : {}),
+            ...noteChangeOf(note),
           }));
           deps.noteProposals.setCardActivityId(pending.id, activityId);
           recordCard(msg.conversationId, "note", "pending");
@@ -4098,6 +4109,12 @@ export function buildTeamsBot(deps: TeamsBotDeps): {
         });
         recordCard(p.conversationId, "delegate", "didn't start"); // the picked skill isn't resolved yet
         await fx.post(NO_CLI);
+        if (p.cardActivityId !== undefined) {
+          const projectName = delegateProjectLabel(p.proposal.projectPath, await deps.loadProjects());
+          await fx.updateCard(p.cardActivityId, deps.cards.finishedCard({
+            projectName, instruction: p.proposal.instruction, startedBy: action.fromName, outcome: "error",
+          })).catch(logRunEffectError);
+        }
         return;
       }
       // The requester (#1295), not the confirmer: an admin's tap still notifies who asked.

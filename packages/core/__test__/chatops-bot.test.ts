@@ -1184,6 +1184,92 @@ test("a failed card edit after a committed save or queue never records failed (#
   expect(cardRecords(todo.deps)).toEqual(['[card: todo "nightly" — pending]', '[card: todo "nightly" — queued]']);
 });
 
+describe("a failed action settles its card without buttons and posts the error (#1723)", () => {
+  const boom = async (): Promise<never> => { throw new Error("disk full"); };
+  const proposalIdOf = (effects: ReturnType<typeof fx>): string => (effects.cards[0] as { proposalId: string }).proposalId;
+  /** Propose, tap, then tap a fresh proposal whose card edit is broken: the error still posts once. */
+  async function check(make: () => TeamsBotDeps, beanAction: string, posted: RegExp, card: object, record: string): Promise<void> {
+    for (const brokenEdit of [false, true]) {
+      const deps = make();
+      const bot = buildTeamsBot(deps);
+      const effects = fx();
+      await bot.onMessage(msg, effects);
+      const id = proposalIdOf(effects);
+      const before = effects.posted.length;
+      if (brokenEdit) effects.updateCard = async () => { throw new Error("card edit failed"); };
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "bob", value: { beanAction, proposalId: id } }, effects);
+      log.mockRestore();
+      expect(effects.posted.slice(before)).toEqual([expect.stringMatching(posted)]);
+      expect(cardRecords(deps).slice(1)).toEqual([record]);
+      if (brokenEdit) continue;
+      expect(effects.updates.map((u) => u.card)).toEqual([expect.objectContaining(card)]);
+      expect(JSON.stringify(effects.updates)).not.toContain("disk full");
+    }
+  }
+
+  test("note, new and update", async () => {
+    await check(() => makeDeps({ chat: noteChat, saveNote: boom }).deps, "save-note", /^Couldn't save the note: disk full$/,
+      { kind: "note-result", outcome: "failed", title: "Our chat", draft: { body: expect.stringContaining("we talked") } }, "[card: note — failed]");
+    await check(() => makeDeps({ chat: updateChat, searchNotes: async () => [tripNote], saveNote: boom }).deps, "save-note", /^Couldn't save the note/,
+      { outcome: "failed", draft: expect.objectContaining({ change: { fromTitle: "Trip checklist", fromVersion: 3, added: ["- [ ] renew passport"], removed: [] } }) },
+      "[card: note — failed]");
+  });
+
+  test("todo", () => check(
+    () => makeDeps({ chat: todoChat, listTodoRoutines: async () => ["nightly"], queueTodo: boom }).deps, "queue-todo",
+    /^Couldn't queue the todo: disk full$/, { kind: "todo-result", outcome: "failed", routine: "nightly", text: "fix it" }, '[card: todo "nightly" — failed]'));
+
+  test("skill", () => check(
+    () => makeDeps({ converseResult: { reply: "ok", proposedSkill: { name: "changelog", body: "# Changelog", updating: false } }, saveSkill: boom }).deps,
+    "save-skill", /^Couldn't save the skill: disk full$/, { kind: "skill-result", outcome: "failed", name: "changelog", body: "# Changelog" }, '[card: skill "changelog" — failed]'));
+
+  test("note archive: an error, or already gone", async () => {
+    const make = (archiveNote: TeamsBotDeps["archiveNote"]) => () => makeDeps({
+      searchNotes: async () => [tripNote], archiveNote,
+      chat: async () => ({ content: "", toolCalls: [{ name: "propose_note_archive", args: { query: "trip" } }] }),
+    }).deps;
+    const card = { kind: "note-archive-result", outcome: "failed", title: "Trip checklist" };
+    await check(make(boom), "archive-note", /^Couldn't archive the note: disk full$/, card, "[card: note archive — failed]");
+    await check(make(async () => false), "archive-note", /already archived or gone/, card, "[card: note archive — failed]");
+  });
+
+  test("delegate with no CLI left", () => {
+    let calls = 0;
+    // The CLI is there for the proposal and gone at the tap.
+    return check(() => { calls = 0; return makeDeps({ converseResult: delegateResult, detectClis: () => (calls++ === 0 ? ["claude"] : []) }).deps; },
+      "confirm", /no supported CLI/, { kind: "finished", outcome: "error", projectName: "bean" }, "[card: delegate — didn't start]");
+  });
+
+  test("live session refused: one is already running here", () => check(() => {
+    const { deps } = makeBotWithLiveSessionProposal();
+    vi.spyOn(deps.liveSessions, "start").mockReturnValue("channel");
+    return deps;
+  }, "start-live", /already running in this channel/,
+  { kind: "live-session-result", outcome: "failed", prompt: "look at the auth module" }, "[card: live session — didn't start]"));
+
+  test("a card edit that throws after the action succeeded never draws a failed card", async () => {
+    for (const [overrides, beanAction] of [
+      [{ chat: noteChat }, "save-note"],
+      [{ chat: todoChat, listTodoRoutines: async () => ["nightly"] }, "queue-todo"],
+      [{ converseResult: { reply: "ok", proposedSkill: { name: "changelog", body: "# C", updating: false } } }, "save-skill"],
+      [{
+        searchNotes: async () => [tripNote], archiveNote: async () => true,
+        chat: async () => ({ content: "", toolCalls: [{ name: "propose_note_archive", args: { query: "trip" } }] }),
+      }, "archive-note"],
+    ] as [Parameters<typeof makeDeps>[0], string][]) {
+      const bot = buildTeamsBot(makeDeps(overrides).deps);
+      const effects = fx();
+      await bot.onMessage(msg, effects);
+      const drawn: object[] = [];
+      effects.updateCard = async (_id, card) => { drawn.push(card); throw new Error("card edit failed"); };
+      await bot.onCardAction({ conversationId: "c1", fromId: "u1", fromName: "bob", value: { beanAction, proposalId: proposalIdOf(effects) } }, effects);
+      expect(drawn).toHaveLength(1);
+      expect(JSON.stringify(drawn)).not.toContain('"failed"');
+    }
+  });
+});
+
 const pic = { data: "iVBORw0KGgo=", mimeType: "image/png" };
 const imageSaver = () => {
   const stored: string[] = [];
@@ -3847,6 +3933,24 @@ describe("owner routines from chat (#285)", () => {
     await h.bot.onCardAction(tap("save-routine", card.proposalId), effects);
     expect(h.store).toEqual([]);
     expect(effects.posted.at(-1)).toMatch(/Couldn't save the sprout/);
+  });
+
+  test("a save that throws settles the card as failed, the raw error only in the reply (#1723)", async () => {
+    for (const brokenEdit of [false, true]) {
+      const h = setup();
+      h.deps.routines!.save = async () => { throw new Error("disk full"); };
+      const effects = fx();
+      await h.bot.onMessage({ ...msg, text: "make it" }, effects);
+      if (brokenEdit) effects.updateCard = async () => { throw new Error("card edit failed"); };
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      await h.bot.onCardAction(tap("save-routine", (effects.cards[0] as { proposalId: string }).proposalId), effects);
+      log.mockRestore();
+      expect(effects.posted.at(-1)).toBe("Couldn't save the sprout: disk full");
+      expect(cardRecords(h.deps).filter((r) => r.includes("failed"))).toHaveLength(1);
+      if (brokenEdit) continue;
+      expect(effects.updates.at(-1)?.card).toMatchObject({ kind: "routine-result", outcome: "failed" });
+      expect(JSON.stringify(effects.updates)).not.toContain("disk full");
+    }
   });
 
   test("an admin's draft saves off (even when toggled on), create-only, and DMs the owner", async () => {

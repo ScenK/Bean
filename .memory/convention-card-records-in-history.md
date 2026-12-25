@@ -15,7 +15,9 @@ the same action, because a tool-only turn leaves no reply text.
   outcome, before the card edit is awaited; nothing for a tap refused before the claim;
   desk-moved live sessions (`p.id === "desk"`) have no card, so no line. `failed` means the action
   itself failed — once the save/queue/send committed, a failed card edit or receipt post never
-  records `failed` (a flag set right after the action). `expired` only via `recordExpired`: the
+  records `failed` (a flag set right after the action). The card follows the
+  same flag (#1723): a failed action posts its error, then settles the card as `failed` — no buttons,
+  draft text kept, raw error only in the post. `expired` only via `recordExpired`: the
   store's raw `peek` still held the proposal for this conversation before the empty claim — a
   replayed, forged or other-conversation id records nothing. A refusal before a picked skill
   resolves records no name. A delegate's

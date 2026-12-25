@@ -164,12 +164,14 @@ function finishedCard(input: FinishedCardInput): object {
   };
 }
 
+// noteDescription's cut notice on a failed card: nothing was saved.
+const SHORTENED = "\n\n…(shortened to fit; the draft wasn't saved)";
+
 // A long-but-valid note would likewise drop the whole Save/Cancel card. Clamp the *display*
 // only — NoteProposalStore keeps the full draft, so Save still writes every character.
-function noteDescription(title: string, body: string): string {
+function noteDescription(title: string, body: string, suffix = "\n\n…(preview truncated; the full note is saved)"): string {
   const full = `**${title}**\n\n${body}`;
   if (full.length <= EMBED_DESC_LIMIT) return full;
-  const suffix = "\n\n…(preview truncated; the full note is saved)";
   return full.slice(0, EMBED_DESC_LIMIT - suffix.length) + suffix;
 }
 
@@ -205,6 +207,13 @@ function noteProposalCard(input: NoteProposalCardInput): object {
 }
 
 function noteResultCard(input: NoteResultCardInput): object {
+  if (input.outcome === "failed") {
+    const { body = "", change } = input.draft ?? {};
+    return {
+      embeds: [{ title: "Note not saved", description: change ? noteChangeDescription(input.title, change) : noteDescription(input.title, body, SHORTENED) }],
+      components: [],
+    };
+  }
   return {
     embeds: [{
       title: input.outcome === "stale" ? "Note not updated — it changed since Bean read it" : `Note ${input.outcome} (by ${input.savedBy})`,
@@ -260,6 +269,9 @@ export function sendCard({ proposalId, body, options, pick, result }: SendCardIn
 }
 
 function todoResultCard(input: TodoResultCardInput): object {
+  if (input.outcome === "failed") {
+    return { embeds: [{ title: `Todo not queued on "${input.routine}"`, description: clampInstruction(input.text ?? "") }], components: [] };
+  }
   const title = input.outcome === "queued" ? `Queued by ${input.queuedBy}` : "Cancelled";
   return { embeds: [{ title, description: input.note ? `${input.routine}\n${input.note}` : input.routine }], components: [] };
 }
@@ -296,11 +308,13 @@ function coordinationCard({ card, result }: CoordinationCardInput): object {
   };
 }
 
+const skillBlock = (body: string): string => `\`\`\`markdown\n${body}\n\`\`\``;
+
 function skillProposalCard(input: SkillProposalCardInput): object {
   return {
     embeds: [{
       title: input.updating ? "Bean proposes a skill update" : "Bean proposes a new skill",
-      description: noteDescription(input.name, `\`\`\`markdown\n${input.body}\n\`\`\``),
+      description: noteDescription(input.name, skillBlock(input.body)),
       fields: [
         { name: "Skill", value: input.updating ? `${input.name} (replaces existing)` : input.name, inline: true },
         ...(input.browser ? [{ name: "Browser", value: SKILL_BROWSER_NOTES[input.browser], inline: true }] : []),
@@ -314,6 +328,9 @@ function skillProposalCard(input: SkillProposalCardInput): object {
 }
 
 function skillResultCard(input: SkillResultCardInput): object {
+  if (input.outcome === "failed") {
+    return { embeds: [{ title: "Skill not saved", description: noteDescription(input.name, skillBlock(input.body ?? ""), SHORTENED) }], components: [] };
+  }
   return {
     embeds: [{ title: `Skill ${input.outcome} (by ${input.savedBy})`, description: input.name }],
     components: [],
@@ -391,7 +408,7 @@ function noteArchiveResultCard(input: NoteArchiveResultCardInput): object {
   const customId = `bean:restore-note:${input.noteId}`;
   return {
     embeds: [{
-      title: `Note archive ${input.outcome === "archived" ? "done" : "cancelled"} (by ${input.by})`,
+      title: input.outcome === "failed" ? "Note not archived" : `Note archive ${input.outcome === "archived" ? "done" : "cancelled"} (by ${input.by})`,
       description: input.title.slice(0, 4096),
     }],
     components: input.outcome === "archived" && input.noteId && customId.length <= 100
@@ -497,6 +514,7 @@ function liveSessionResultCard(input: LiveSessionResultCardInput): object {
     ? `Live session started in ${input.projectName} (by ${input.startedBy})`
     : input.outcome === "cancelled"
       ? `Live session cancelled (by ${input.startedBy})`
+      : input.outcome === "failed" ? `Live session not started in ${input.projectName}`
       : `Live session in ${input.projectName} ended`;
   const description = input.prompt ? { description: input.prompt.slice(0, LIVE_PROMPT_LIMIT) } : {};
   if (input.outcome !== "ended") return { embeds: [{ title, ...description }], components: [] };

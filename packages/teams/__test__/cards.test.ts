@@ -372,3 +372,20 @@ test("signal and group cards show everything they do, then only the outcome (#16
   expect(JSON.stringify(held)).toContain("Then may start: after");
   expect(buttons(sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
 });
+
+test("failed cards have no actions, say what didn't happen, and keep the draft (#1723)", () => {
+  const change = { fromTitle: "Trip", fromVersion: 3, added: ["renew passport"], removed: ["old line"] };
+  const failed = { by: "bob", savedBy: "bob", startedBy: "bob", queuedBy: "bob", outcome: "failed" as const };
+  for (const [card, ...texts] of [
+    [noteResultCard({ ...failed, title: "Trip", draft: { body: "pack charger" } }), "Note not saved", "Trip", "pack charger"],
+    [noteResultCard({ ...failed, title: "Trip", draft: { body: "SECRET", change } }), "Note not saved", "v3 → v4", "- old line", "+ renew passport"],
+    [skillResultCard({ ...failed, name: "changelog", body: "# Steps" }), "Skill not saved", "changelog", "# Steps"],
+    [todoResultCard({ ...failed, routine: "nightly", text: "check CI" }), "Todo not queued", "nightly", "check CI"],
+    [noteArchiveResultCard({ ...failed, title: "Trip", noteId: "n-1" }), "Note not archived", "Trip"],
+    [liveSessionResultCard({ ...failed, projectName: "bean", prompt: "fix it" }), "Live session not started in bean", "fix it"],
+  ] as [object, ...string[]][]) {
+    expect((card as { actions?: unknown[] }).actions ?? []).toEqual([]);
+    for (const t of texts) expect(flatten(card)).toContain(t);
+    expect(flatten(card)).not.toContain("SECRET");
+  }
+});

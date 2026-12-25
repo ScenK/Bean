@@ -190,6 +190,7 @@ export function noteProposalCard(input: NoteProposalCardInput): object {
 }
 
 export function noteResultCard(input: NoteResultCardInput): object {
+  const { body, change } = input.draft ?? {};
   return {
     $schema: SCHEMA,
     type: "AdaptiveCard",
@@ -197,9 +198,11 @@ export function noteResultCard(input: NoteResultCardInput): object {
     body: [
       {
         type: "TextBlock", weight: "bolder", wrap: true,
-        text: input.outcome === "stale" ? "Note not updated — it changed since Bean read it" : `Note ${input.outcome} (by ${input.savedBy})`,
+        text: input.outcome === "stale" ? "Note not updated — it changed since Bean read it"
+          : input.outcome === "failed" ? "Note not saved" : `Note ${input.outcome} (by ${input.savedBy})`,
       },
-      { type: "TextBlock", text: input.title, wrap: true, isSubtle: true },
+      { type: "TextBlock", text: change ? noteChangeHeader(change, input.title) : input.title, wrap: true, isSubtle: true },
+      ...(change ? noteChangeBlocks(change) : body ? [{ type: "TextBlock", text: body, wrap: true }] : []),
     ],
     actions: [],
   };
@@ -237,7 +240,7 @@ export function noteArchiveResultCard(input: NoteArchiveResultCardInput): object
     type: "AdaptiveCard",
     version: "1.4",
     body: [
-      { type: "TextBlock", weight: "bolder", text: `Note archive ${input.outcome === "archived" ? "done" : "cancelled"} (by ${input.by})` },
+      { type: "TextBlock", weight: "bolder", text: input.outcome === "failed" ? "Note not archived" : `Note archive ${input.outcome === "archived" ? "done" : "cancelled"} (by ${input.by})` },
       { type: "TextBlock", text: input.title, wrap: true, isSubtle: true },
     ],
     actions: input.outcome === "archived" && input.noteId
@@ -350,7 +353,7 @@ export function sendCard({ proposalId, body, options, pick, result }: SendCardIn
 export function todoResultCard(input: TodoResultCardInput): object {
   const text = input.outcome === "queued"
     ? `Queued by ${input.queuedBy}`
-    : "Cancelled";
+    : input.outcome === "failed" ? "Todo not queued" : "Cancelled";
   return {
     $schema: SCHEMA,
     type: "AdaptiveCard",
@@ -358,6 +361,7 @@ export function todoResultCard(input: TodoResultCardInput): object {
     body: [
       { type: "TextBlock", weight: "bolder", text },
       { type: "TextBlock", text: input.routine, wrap: true, isSubtle: true },
+      ...(input.text ? [{ type: "TextBlock", text: input.text, wrap: true }] : []),
       ...(input.note ? [{ type: "TextBlock", text: input.note, wrap: true }] : []),
     ],
     actions: [],
@@ -395,8 +399,9 @@ export function skillResultCard(input: SkillResultCardInput): object {
     type: "AdaptiveCard",
     version: "1.4",
     body: [
-      { type: "TextBlock", weight: "bolder", text: `Skill ${input.outcome} (by ${input.savedBy})` },
+      { type: "TextBlock", weight: "bolder", text: input.outcome === "failed" ? "Skill not saved" : `Skill ${input.outcome} (by ${input.savedBy})` },
       { type: "TextBlock", text: input.name, wrap: true, isSubtle: true },
+      ...(input.body ? [{ type: "TextBlock", text: input.body, wrap: true, fontType: "monospace" }] : []),
     ],
     actions: [],
   };
@@ -550,6 +555,7 @@ export function liveSessionResultCard(input: LiveSessionResultCardInput): object
     ? `Live session started in ${input.projectName} (by ${input.startedBy})`
     : input.outcome === "cancelled"
       ? `Live session cancelled (by ${input.startedBy})`
+      : input.outcome === "failed" ? `Live session not started in ${input.projectName}`
       : `Live session in ${input.projectName} ended`;
   return {
     type: "AdaptiveCard", version: "1.4",
