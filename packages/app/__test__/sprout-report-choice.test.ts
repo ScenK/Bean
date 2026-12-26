@@ -357,6 +357,66 @@ describe("Then check a watch, read truthfully (#1741)", () => {
     expect(title(root)).toBe("other");
   });
 
+  it("authors a check from the watches there are, keeping a target that lost its watch (#1742)", async () => {
+    routines = [sprout(), sprout({ name: "next", enabled: true }), watch(), watch({ name: "old" })];
+    states = { old: { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Done" } } };
+    const root = await mountPanel();
+    await openRow(root, "report");
+    await press(root, "+ Then check a watch…");
+    const target = (i = 1): HTMLSelectElement => root.querySelector<HTMLSelectElement>(`select[aria-label="Handoff ${i} sprout"]`)!;
+    expect([...target().options].map((o) => o.value)).toEqual(["", "feed"]);
+    expect(target().hasAttribute("aria-describedby")).toBe(false);
+    pick(target(), "feed");
+    expect(document.getElementById(target().getAttribute("aria-describedby")!)!.textContent).toBe("Checks feed right after this one.");
+    await save(root);
+    expect(saves[0]!.then).toEqual([{ id: "then-1", target: "feed", action: "check" }]);
+
+    for (const el of [...document.body.children]) act(() => render(null, el));
+    routines = [sprout({ then: [{ id: "c", target: "next", action: "check" }] }), sprout({ name: "next", enabled: true })];
+    const stale = await mountPanel();
+    await openRow(stale, "report");
+    const kept = stale.querySelector<HTMLSelectElement>('select[aria-label="Handoff 1 sprout"]')!;
+    expect([kept.value, ...[...kept.options].map((o) => o.value)]).toEqual(["next", "", "next"]);
+    expect(stale.querySelector('[aria-label="Open next"]')!.textContent).toBe("Open it");
+    expect(stale.textContent).not.toContain("Then check a watch…"); // no watch left to pick
+  });
+
+  it("turns a start the watch can't take into a check, in the draft only, with the cursor on its target (#1742)", async () => {
+    const edge = { id: "keep", target: "feed", action: "start" as const, on: { route: "ship", stepId: "draft" }, includeQuiet: true };
+    const steps: Routine["steps"] = [{ kind: "chat", id: "draft", instruction: "x", route: { paths: [{ when: "ship", goto: "end" }] } }];
+    const root = document.createElement("div");
+    document.body.append(root);
+    let draft = sprout({ steps, then: [{ id: "s", target: "next", action: "start" }, edge] });
+    const fixed: string[] = [];
+    const all = [sprout({ name: "next", enabled: true }), watch({ steps: [], todoDriven: undefined })];
+    const show = (): void => render(h(HandoffsEditor, {
+      draft, setDraft: (r: Routine) => { draft = r; show(); }, selected: "report", routines: [draft, ...all], states: {}, board: "yes", handoffCheck: "yes",
+      zone: { timeZone: undefined, label: "local time", unknown: false, differs: false }, notifyOnly: false, canSave: false, fixTarget: (n: string) => fixed.push(n), openTarget: () => {},
+    }), root);
+    act(show);
+    const button = root.querySelector<HTMLButtonElement>(`[aria-label="Check feed's watch instead"]`)!;
+    expect([button.textContent, button.disabled]).toEqual(["Check its watch instead", false]);
+    button.focus();
+    act(() => button.click());
+    expect(draft.then).toEqual([{ id: "s", target: "next", action: "start" }, { ...edge, action: "check" }]);
+    expect(fixed).toEqual([]);
+    expect(document.activeElement!.getAttribute("aria-label")).toBe("Handoff 2 sprout");
+    expect((document.activeElement as HTMLSelectElement).value).toBe("feed");
+    expect(root.textContent).not.toContain("Check its watch instead");
+  });
+
+  it("a notify-only source with handoffs says they never happen, and only lets them go (#1742)", async () => {
+    routines = [watch({ name: "report", steps: [], todoDriven: undefined, then: [{ id: "c", target: "feed", action: "check" }] }), watch()];
+    const root = await mountPanel();
+    await openRow(root, "report");
+    const handoffs = root.querySelector<HTMLElement>(".bean-routines-handoffs")!;
+    expect(handoffs.textContent).toContain("It has no steps, so it never hands off");
+    expect(handoffs.textContent).not.toContain("right after this one");
+    expect(handoffs.textContent).not.toContain("+ Then");
+    act(() => handoffs.querySelector<HTMLButtonElement>('[aria-label="Remove handoff 1"]')!.click());
+    expect(handoffs.textContent).not.toContain("never hands off");
+  });
+
   it("until the core says what it runs, a check can only be removed, with no claim about the core", () => {
     const root = document.createElement("div");
     document.body.append(root);
@@ -383,6 +443,7 @@ describe("Then check a watch, read truthfully (#1741)", () => {
     expect(handoffs().textContent).toContain("When it finishes ok, checks feed");
     expect(handoffs().textContent).toContain("This core can't check other sprouts, so this sprout won't run by itself.");
     expect(handoffs().querySelector("select")).toBeNull();
+    expect(handoffs().textContent).not.toContain("Then check a watch…");
     describeIt(root);
     await act(async () => { root.querySelector<HTMLButtonElement>('.bean-routines-status-switch [role="switch"]')!.click(); });
     await flush();

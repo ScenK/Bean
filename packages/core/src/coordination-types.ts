@@ -193,7 +193,7 @@ export const describeCoordinationErrors = (r: Routine): string[] => coordination
  * though it stops no run. */
 export function coordinationCatalogProblems(routines: readonly Routine[]): CoordinationProblem[] {
   const all = routines.map((r) => ({ r, c: coordinationOf(r) }));
-  const targets = new Map(all.map(({ r, c }) => [r.name, [...new Set(c.then.map((e) => e.target))]]));
+  const targets = targetsOf(all);
   // A check polls a watch; it never starts a `triggered` sprout.
   const started = new Set(all.flatMap(({ c }) => c.then.filter((e) => e.action !== "check").map((e) => e.target)));
   const writers = new Map<string, Set<string>>();
@@ -221,6 +221,13 @@ export function coordinationCatalogProblems(routines: readonly Routine[]): Coord
     ];
   });
 }
+
+const targetsOf = (all: readonly { r: Routine; c: { then: HandoffEdge[] } }[]): Map<string, string[]> =>
+  new Map(all.map(({ r, c }) => [r.name, [...new Set(c.then.map((e) => e.target))]]));
+
+/** The loop `name` hands off in, as sprout names from it back to it, or undefined. */
+export const handoffLoop = (name: string, routines: readonly Routine[]): string[] | undefined =>
+  loopFrom(name, targetsOf(routines.map((r) => ({ r, c: coordinationOf(r) }))));
 
 /** The shortest handoff path from `name` back to itself, or undefined. */
 function loopFrom(name: string, targets: ReadonlyMap<string, string[]>): string[] | undefined {

@@ -8,7 +8,7 @@ import type { RoutineStateView } from "@bean/host";
 import { cadenceText } from "../src/renderer/components/routines/cadence.js";
 import { scheduleZone } from "../src/renderer/components/routines/core-zone.js";
 import {
-  bindWrite, checkedAfterText, checkersOf, checkPreview, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine, startersOf,
+  bindWrite, checkedAfterText, checkersOf, checkPreview, dependentsText, guardsSentence, handoffPreview, handoffSourceNotes, isOrphan, loopNote, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine, startersOf,
 } from "../src/renderer/components/routines/coordination-text.js";
 
 const p = (name: string, path = `/w/${name}`): Project => ({ name, path });
@@ -232,6 +232,44 @@ test("a queued task's preview says when it runs, on the core's clock, or why it 
   expect(text(r("b"))).toBe("It doesn't take tasks — nothing is queued.");
   expect(queuePreview("b", [{ ...b, enabled: false }], {}, now, tokyo)).toMatchObject({ bad: true, fix: "on" });
   expect(newEdge(b, "x", "queue")).toEqual({ id: "then-1", target: "x", action: "queue", task: "" });
+});
+
+test("a start that a watch can't take offers to check it instead, only where the core runs checks (#1742)", () => {
+  const w = r("w", [], { cron: undefined, todoDriven: true, watch: { kind: "command", command: "true" } });
+  const empty = { w: st({ queue: { pending: 0, claimed: 0, failed: 0 } as RoutineStateView["queue"] }) };
+  expect(handoffPreview("w", [w], empty, "yes")).toEqual({ text: "Nothing is queued on it now, so there'd be nothing to run.", fix: "check" });
+  expect(handoffPreview("w", [{ ...w, steps: [] }], {}, "yes")).toMatchObject({ bad: true, fix: "check" });
+  expect(handoffPreview("w", [w], {}, "yes").fix).toBeUndefined(); // tasks may be waiting
+  for (const support of ["no", "unknown"] as const) expect(handoffPreview("w", [w], empty, support).fix).toBeUndefined();
+  expect(handoffPreview("w", [{ ...w, watch: undefined, cron: "0 8 * * *" }], empty, "yes").fix).toBeUndefined();
+  expect(newEdge(w, "x", "check")).toEqual({ id: "then-1", target: "x", action: "check" });
+});
+
+test("a source says when it hands off and what it never does (#1742)", () => {
+  const steps: Routine["steps"] = [{ kind: "command", id: "s", command: "true", route: { paths: [{ when: "ship", goto: "end" }, { when: "stop", goto: "end" }] } }] as Routine["steps"];
+  const ok = { id: "a", target: "w", action: "check" as const };
+  const on = (id: string, route: string) => ({ ...ok, id, on: { route, stepId: "s" } });
+  const src = r("a", [], { todoDriven: true, steps, then: [ok] });
+  expect(handoffSourceNotes(src)).toEqual(["Hands off once, after its whole queue, if every task went ok."]);
+  expect(handoffSourceNotes({ ...src, then: [on("a", "ship"), on("b", "stop"), on("c", "ship")] })).toEqual(["Hands off once, after its whole queue, if any task chose ship or stop and none failed."]);
+  expect(handoffSourceNotes({ ...src, then: [ok, on("b", "ship")] })).toEqual(["Hands off once, after its whole queue: if every task went ok, or for a choice, if any task chose ship and none failed."]);
+  expect(handoffSourceNotes({ ...src, maxParallel: 3 })).toEqual(["Hands off after each task that goes ok."]);
+  const chat = { ...src, steps: [{ kind: "chat" as const, instruction: "x" }] };
+  expect(handoffSourceNotes(chat)).toEqual(["Hands off once, after its whole queue, if every task went ok.", "Tasks other people queue don't start or check anything."]);
+  // Nothing to say: no queue, no handoff, or only a row not filled in yet.
+  for (const quiet of [{ ...chat, todoDriven: undefined }, { ...chat, then: undefined }, { ...chat, then: [{ ...ok, target: "" }] }, r("a", [], { steps: [] })]) expect(handoffSourceNotes(quiet)).toEqual([]);
+  expect(handoffSourceNotes({ ...src, steps: [] })).toEqual(["It has no steps, so it never hands off."]);
+});
+
+test("a loop says what stops it: the chain's length, or a check that finds nothing new (#1742)", () => {
+  const to = (target: string, action: "start" | "check") => ({ then: [{ id: "t", target, action }] });
+  expect(loopNote("a", [r("a", [], to("b", "start")), r("b", [], to("a", "start"))])).toBe("This hands off in a loop: a → b → a. A chain stops after a few handoffs.");
+  for (const [x, y] of [["start", "check"], ["check", "start"]] as const) {
+    expect(loopNote("a", [r("a", [], to("b", x)), r("b", [], to("a", y))])).toBe("This hands off in a loop: a → b → a. It stops when a check finds nothing new, or after 20 checks in an hour.");
+  }
+  // A check beside the loop isn't in it.
+  expect(loopNote("a", [r("a", [], to("b", "start")), r("b", [], to("a", "start")), r("c", [], to("b", "check"))])).toContain("A chain stops");
+  expect(loopNote("a", [r("a", [], to("b", "check")), r("b")])).toBeUndefined();
 });
 
 test("deleting names who hands off to it and who waits on its signals", () => {

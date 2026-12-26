@@ -1,9 +1,10 @@
 import type { HandoffEdge, Routine, RoutineStep, SignalEntry, SignalGuard, SignalWriteDecl } from "@bean/core";
-import { coordinationOf } from "@bean/core/coordination-types";
+import { coordinationOf, handoffLoop } from "@bean/core/coordination-types";
 import { nextRun } from "@bean/core/cron";
 import { guardsText } from "@bean/core/standing";
 import { inWatchWindow, nextWindowStart } from "@bean/core/watch-window";
 import type { RoutineStateView } from "@bean/host";
+import type { Support } from "../../shared/capabilities.js";
 import { datedLabel, hereSuffix, pausedText, wallClock, whenLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
 import { agoText, everyMinutes, intervalText, needsReview } from "./watch-status.js";
 import { withStepIds } from "./step-ids.js";
@@ -159,24 +160,25 @@ export interface HandoffPreview {
   text: string; bad?: true;
   /** Not wrong, but worth saying outside the editor too. */
   warn?: true;
-  /** What a click can do about the target: turn it on, make it start after others, or open it. */
-  fix?: "on" | "switch" | "open";
+  /** What a click can do about the target: turn it on, make it start after others, open it, or check its watch instead. */
+  fix?: "on" | "switch" | "open" | "check";
 }
 
 /** What a handoff to `target` would do now, in the scheduler's order (`judgeHandoff`). */
-export function handoffPreview(target: string, routines: readonly Routine[], states: Record<string, RoutineStateView>): HandoffPreview {
+export function handoffPreview(target: string, routines: readonly Routine[], states: Record<string, RoutineStateView>, handoffCheck: Support = "unknown"): HandoffPreview {
   const t = routines.find((r) => r.name === target);
   const s = states[target];
   const bad = (text: string): HandoffPreview => ({ text, bad: true });
   if (!t) return bad("That sprout doesn't exist, so nothing starts.");
+  const check = t.watch && handoffCheck === "yes" ? { fix: "check" as const } : {};
   if (s?.ended) return bad(`${s.ended.text} — it won't start.`);
   if (t.needsOwnerApproval) return bad("Needs your approval first — open it to review.");
-  if (t.steps.length === 0) return bad("It only notifies — there are no steps to start.");
+  if (t.steps.length === 0) return { ...bad("It only notifies — there are no steps to start."), ...check };
   if (needsReview(t, s)) return bad("Needs review first — open it to turn it on.");
   if (coordinationOf(t).errors.length > 0) return bad("Needs fixing — it won't start.");
   // Switching a watch would delete it.
   if (!t.enabled) return { text: "Off — won't start from other sprouts", bad: true, fix: t.watch ? "open" : t.triggered ? "on" : "switch" };
-  if (t.todoDriven && s?.queue?.pending === 0) return { text: "Nothing is queued on it now, so there'd be nothing to run." };
+  if (t.todoDriven && s?.queue?.pending === 0) return { text: "Nothing is queued on it now, so there'd be nothing to run.", ...check };
   if (s?.pausedUntil) return { text: "Paused now — the start waits up to 24 hours." };
   if (s?.standing?.kind === "group") return { text: "Its group is paused — the start waits up to 24 hours." };
   if (s?.standing?.blocked?.length) return { text: `On hold now (${guardsText(s.standing.blocked)}) — the start waits up to 24 hours.` };
@@ -248,6 +250,29 @@ export function queuePreview(target: string, routines: readonly Routine[], state
   } catch {
     return bad("Its schedule never comes up, so the task would wait.");
   }
+}
+
+/** When a todo-driven source hands off, and what it never does. Empty until a handoff is filled in. */
+export function handoffSourceNotes(draft: Routine): string[] {
+  if (draft.steps.length === 0) return rowsOf<HandoffEdge>(draft.then).length > 0 ? ["It has no steps, so it never hands off."] : [];
+  const { then } = coordinationOf(draft);
+  if (!draft.todoDriven || then.length === 0) return [];
+  const routes = [...new Set(then.flatMap((e) => (typeof e.on === "object" ? [e.on.route] : [])))];
+  const chose = `if any task chose ${list(routes, "or")} and none failed`;
+  const drain = (draft.maxParallel ?? 1) > 1 ? "Hands off after each task that goes ok."
+    : routes.length === 0 ? "Hands off once, after its whole queue, if every task went ok."
+    : then.every((e) => typeof e.on === "object") ? `Hands off once, after its whole queue, ${chose}.`
+    : `Hands off once, after its whole queue: if every task went ok, or for a choice, ${chose}.`;
+  // Only a chat-only sprout takes other people's tasks (core's `memberTodoEligible`).
+  return [drain, ...(draft.steps.every((s) => s.kind === "chat") ? ["Tasks other people queue don't start or check anything."] : [])];
+}
+
+/** The loop `name` hands off in and what stops it: a poll starts a new chain, so a check in it never reaches the hop cap. */
+export function loopNote(name: string, routines: readonly Routine[]): string | undefined {
+  const loop = handoffLoop(name, routines);
+  if (!loop) return undefined;
+  const checks = loop.slice(1).some((to, i) => checkersOf(to, routines).includes(loop[i]!));
+  return `This hands off in a loop: ${loop.join(" → ")}. ${checks ? "It stops when a check finds nothing new, or after 20 checks in an hour." : "A chain stops after a few handoffs."}`;
 }
 
 /** An off target turned on so that only other sprouts start it. */

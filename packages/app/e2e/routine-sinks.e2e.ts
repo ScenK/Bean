@@ -95,7 +95,7 @@ test("routines: only-on-problems chat rule round-trips and hides for notify-only
 /** "Sum up as a short brief": checked by default with a chat sink; unchecking saves
  * `chatopsVerbatim: true`, re-checking removes it, and dropping the last chat sink drops it too.
  * The run report (#1397) is its own choice: "Use final step output" saves `finalStepDigest`,
- * survives a reload, and the default digest omits it. */
+ * survives a reload, and the default digest omits it. Then the queue and check handoffs, authored to delivered. */
 test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
   const home = await makeBeanHome();
   const dir = join(home.homeDir, ".bean", "routines");
@@ -114,6 +114,16 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
   }), "utf8");
   await writeFile(join(dir, "inbox.json"), JSON.stringify({
     name: "inbox", enabled: true, cron: "0 3 1 1 *", todoDriven: true, sinks: {}, steps: [{ kind: "command", command: "true" }],
+  }), "utf8");
+  // #1742: prober checks newsfeed, whose own timer doesn't come up during the test.
+  await writeFile(join(dir, "prober.json"), JSON.stringify({
+    name: "prober", enabled: false, cron: "0 6 * * *", sinks: {}, steps: [{ kind: "command", command: "echo done" }],
+  }), "utf8");
+  const feed = join(home.homeDir, "feed.jsonl");
+  const publish = (...ids: string[]): Promise<void> => writeFile(feed, ids.map((id) => JSON.stringify({ id, text: `Item ${id}` })).join("\n"), "utf8");
+  await publish("1");
+  await writeFile(join(dir, "newsfeed.json"), JSON.stringify({
+    name: "newsfeed", enabled: true, todoDriven: true, watch: { kind: "command", command: `cat '${feed}'`, everyMinutes: 60 }, sinks: {}, steps: [{ kind: "command", command: "true" }],
   }), "utf8");
   const saved = async (): Promise<Record<string, unknown>> =>
     (JSON.parse(await readFile(file, "utf8")) as { sinks: Record<string, unknown> }).sinks;
@@ -186,6 +196,36 @@ test("routines: chat brief switch round-trips chatopsVerbatim", async () => {
     await expect(waiting).toHaveCount(1);
     await expect(waiting).toContainText("Sort the feed");
     await expect(waiting).toContainText("from feeder");
+
+    // Then check a watch… (#1742): each run polls it right away. The first finds nothing new (it, or
+    // the tick the queueing woke, noted what's there), a new item is queued once, and the Dashboard says so.
+    await win.locator(".bean-routines-row", { hasText: "prober" }).click();
+    await win.getByRole("button", { name: "Edit the report" }).click();
+    await win.getByRole("button", { name: "+ Then check a watch…" }).click();
+    await win.getByLabel("Handoff 1 sprout").selectOption("newsfeed");
+    await win.getByRole("button", { name: "Save sprout" }).click();
+    await expect.poll(async () => (JSON.parse(await readFile(join(dir, "prober.json"), "utf8")) as { then?: unknown }).then)
+      .toEqual([{ id: "then-1", target: "newsfeed", action: "check" }]);
+    const outcomes = (): Promise<string[]> => win.evaluate(async () => {
+      const page = await (window as unknown as { bean: Window["bean"] }).bean.boardList({ section: "events" });
+      return (page.items as { target: string; status: string; reason?: string }[]).filter((e) => e.target === "newsfeed").map((e) => `${e.status}: ${e.reason}`);
+    });
+    const want: unknown[] = [];
+    for (const [ids, outcome] of [[["1"], /^delivered: (first check of this source|nothing new)/], [["1", "2"], /^delivered: 1 new, queued/], [["1", "2"], /^delivered: nothing new/]] as const) {
+      await publish(...ids);
+      want.unshift(expect.stringMatching(outcome));
+      await win.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.routinesRunNow("prober"));
+      await expect.poll(outcomes, { timeout: 10_000 }).toEqual(want);
+    }
+    expect((await win.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.todosList("newsfeed"))).map((t) => t.text)).toEqual(["Item 2"]);
+    const [dashboard] = await Promise.all([
+      app.waitForEvent("window"),
+      avatar.evaluate(() => (window as unknown as { bean: Window["bean"] }).bean.openComponent("dashboard", { view: "signals" })),
+    ]);
+    await expect(dashboard.locator("[data-connection]", { hasText: "newsfeed" })).toContainText("checks its watch");
+    const checked = dashboard.locator("[data-handoff]", { hasText: "newsfeed" }).nth(1);
+    await expect(checked).toContainText("checked");
+    await expect(checked).toContainText("1 new, queued");
   } finally {
     await app.close();
     await home.cleanup();

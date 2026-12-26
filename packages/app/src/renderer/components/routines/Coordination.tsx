@@ -1,11 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
 import type { HandoffEdge, Routine, SignalEntry, SignalGuard, SignalWriteDecl } from "@bean/core";
-import { coordinationCatalogProblems, coordinationOf, SIGNAL_KEY_RE } from "@bean/core/coordination-types";
+import { coordinationOf, SIGNAL_KEY_RE } from "@bean/core/coordination-types";
 import { evaluateGuards, guardsText } from "@bean/core/standing";
 import type { RoutineStateView } from "@bean/host";
 import type { Support } from "../../shared/capabilities.js";
 import {
-  addRow, bindWrite, checkPreview, declaredKeys, DEFAULT_TTL, guardsSentence, handoffPreview, newEdge, otherWriters, queuePreview, rowProblem, rowsOf,
+  addRow, bindWrite, checkPreview, declaredKeys, DEFAULT_TTL, guardsSentence, handoffPreview, handoffSourceNotes, loopNote, newEdge, otherWriters, queuePreview, rowProblem, rowsOf,
   setRow, shortTtlNote, signalSourceText, stepLabel, valuesOf, withDraft, type HandoffPreview,
 } from "./coordination-text.js";
 import type { ScheduleZone } from "./core-zone.js";
@@ -106,9 +106,9 @@ const onText = (e: Partial<HandoffEdge>, draft: Routine): string => {
 };
 
 /** A handoff's preview, by its action. */
-const previewOf = (action: HandoffEdge["action"] | undefined, target: string, routines: Routine[], states: Record<string, RoutineStateView>, zone: ScheduleZone): HandoffPreview =>
+const previewOf = (action: HandoffEdge["action"] | undefined, target: string, routines: Routine[], states: Record<string, RoutineStateView>, zone: ScheduleZone, handoffCheck: Support): HandoffPreview =>
   action === "queue" ? queuePreview(target, routines, states, new Date(), zone)
-    : action === "check" ? checkPreview(target, routines, states, new Date(), zone) : handoffPreview(target, routines, states);
+    : action === "check" ? checkPreview(target, routines, states, new Date(), zone) : handoffPreview(target, routines, states, handoffCheck);
 
 const Checks = ({ e, draft }: { e: Partial<HandoffEdge>; draft: Routine }) => <>When {onText(e, draft)}, checks <b>{text(e.target)}</b>{e.includeQuiet ? " — quiet runs too" : ""}</>;
 
@@ -121,7 +121,7 @@ const OldCoreCheckNotice = ({ draft, board, handoffCheck }: { draft: Routine; bo
 interface HandoffsProps { draft: Routine; routines: Routine[]; states: Record<string, RoutineStateView>; zone: ScheduleZone; board: Support; handoffCheck: Support; openTarget: (name: string) => void }
 
 const OpenIt = ({ name, openTarget }: { name: string; openTarget: (name: string) => void }) => (
-  <> · <button type="button" class="bean-routines-custom-link" onClick={() => openTarget(name)}>Open it</button></>
+  <> · <button type="button" class="bean-routines-custom-link" aria-label={`Open ${name}`} onClick={() => openTarget(name)}>Open it</button></>
 );
 
 /** Handoffs in words, for Report's read view and an older core. `removeCheck` = checks can still be removed. */
@@ -131,7 +131,7 @@ export function HandoffsRead({ draft, routines, states, zone, board, handoffChec
   return (
     <>
       {then.map((e) => {
-        const p = board !== "yes" || (e.action === "check" && handoffCheck !== "yes") ? undefined : previewOf(e.action, e.target, routines, states, zone);
+        const p = board !== "yes" || (e.action === "check" && handoffCheck !== "yes") ? undefined : previewOf(e.action, e.target, routines, states, zone, handoffCheck);
         return (
           <div key={e.id} class="bean-routines-handoff-line">
             {e.action === "check" ? <Checks e={e} draft={draft} />
@@ -148,7 +148,7 @@ export function HandoffsRead({ draft, routines, states, zone, board, handoffChec
   );
 }
 
-/** "Then start another sprout…" and "Then queue in…" in Report's edit panel. */
+/** "Then start another sprout…", "Then queue in…" and "Then check a watch…" in Report's edit panel. */
 export function HandoffsEditor(props: EditorProps & HandoffsProps & {
   notifyOnly: boolean; canSave: boolean; fixTarget: (name: string, fix: "on" | "switch") => void;
 }) {
@@ -161,7 +161,7 @@ export function HandoffsEditor(props: EditorProps & HandoffsProps & {
   const takers = targets.filter((r) => r.todoDriven);
   const watches = targets.filter((r) => r.watch);
   const routes = draft.steps.flatMap((s, i) => (s.id ? (s.route?.paths ?? []).map((p) => ({ route: p.when, stepId: s.id!, label: `${stepLabel(draft.steps, i)} chooses ${p.when}` })) : []));
-  const loops = coordinationCatalogProblems(withDraft(routines, draft, selected)).filter((p) => p.routine === draft.name && p.text.startsWith("hands off in a loop"));
+  const loop = loopNote(draft.name, withDraft(routines, draft, selected));
   return (
     <div class="bean-routines-coord bean-routines-handoffs">
       <BrokenField draft={draft} field="then" setDraft={setDraft} />
@@ -179,8 +179,10 @@ export function HandoffsEditor(props: EditorProps & HandoffsProps & {
         const on = typeof e.on === "object" && e.on !== null ? routes.findIndex((r) => r.route === (e.on as { route: string }).route && r.stepId === (e.on as { stepId: string }).stepId) : -2;
         const queue = e.action === "queue";
         const { task, dedupeKey } = e as { task?: unknown; dedupeKey?: unknown };
-        const preview = target ? previewOf(e.action, target, routines, states, zone) : undefined;
-        const fix = preview?.fix === "open" ? undefined : preview?.fix;
+        // One with no steps never hands off (said below), so what a handoff would do is moot.
+        const preview = target && !notifyOnly ? previewOf(e.action, target, routines, states, zone, handoffCheck) : undefined;
+        const fix = preview?.fix;
+        const noteId = `bean-handoff-note-${i}`;
         return (
           <div key={text(e.id) || i} class="bean-routines-coord-item">
             <div class="bean-routines-coord-row bean-routines-sentence">
@@ -203,7 +205,7 @@ export function HandoffsEditor(props: EditorProps & HandoffsProps & {
                   in
                 </>
               ) : e.action === "check" ? "check" : "start"}
-              <select class="bean-routines-chip-select" aria-label={`Handoff ${i + 1} sprout`} value={target}
+              <select class="bean-routines-chip-select" aria-label={`Handoff ${i + 1} sprout`} aria-describedby={preview ? noteId : undefined} data-handoff-target value={target}
                 onChange={(ev) => setDraft(setRow(draft, "then", i, { ...e, target: val(ev) }))}>
                 <option value="" disabled>choose a sprout…</option>
                 {[...new Set([...(queue ? takers : e.action === "check" ? watches : targets).map((r) => r.name), ...(target ? [target] : [])])].map((n) => <option key={n} value={n}>{n}</option>)}
@@ -231,9 +233,16 @@ export function HandoffsEditor(props: EditorProps & HandoffsProps & {
             ) : null}
             <RowProblem draft={draft} field="then" i={i} started={target !== "" && (!queue || text(task) !== "")} />
             {preview ? (
-              <div class={`bean-routines-coord-note${preview.bad ? " bean-routines-coord-note--bad" : ""}`} role="note">
+              <div id={noteId} class={`bean-routines-coord-note${preview.bad ? " bean-routines-coord-note--bad" : ""}`} role="note">
                 {preview.text}
-                {preview.fix === "open" ? <OpenIt name={target} openTarget={openTarget} /> : fix ? (
+                {fix === "open" ? <OpenIt name={target} openTarget={openTarget} /> : fix === "check" ? (
+                  <> · <button type="button" class="bean-routines-custom-link" aria-label={`Check ${target}'s watch instead`}
+                    onClick={(ev) => {
+                      // This button goes away with the edit: leave the cursor on the row.
+                      ev.currentTarget.closest(".bean-routines-coord-item")?.querySelector<HTMLElement>("[data-handoff-target]")?.focus();
+                      setDraft(setRow(draft, "then", i, { ...e, action: "check" }));
+                    }}>Check its watch instead</button></>
+                ) : fix ? (
                   <> · <button type="button" class="bean-routines-custom-link" disabled={!canSave} onClick={() => fixTarget(target, fix)}>
                     {fix === "on" ? "Turn it on" : "Switch to After another sprout"}
                   </button></>
@@ -244,11 +253,13 @@ export function HandoffsEditor(props: EditorProps & HandoffsProps & {
         );
       })}
       <OldCoreCheckNotice draft={draft} board={board} handoffCheck={handoffCheck} />
-      {loops.map((p) => <div key={p.text} class="bean-routines-coord-note" role="note">This {p.text}. A chain stops after a few handoffs.</div>)}
+      {handoffSourceNotes(draft).map((n) => <div key={n} class="bean-routines-coord-note" role="note">{n}</div>)}
+      {loop ? <div class="bean-routines-coord-note" role="note">{loop}</div> : null}
       {notifyOnly ? null : (
         <div class="bean-routines-coord-row">
           <button type="button" class="bean-routines-sink-add" onClick={() => setDraft(addRow(draft, "then", newEdge(draft, "")))}>+ Then start another sprout…</button>
           {takers.length > 0 ? <button type="button" class="bean-routines-sink-add" onClick={() => setDraft(addRow(draft, "then", newEdge(draft, "", "queue")))}>+ Then queue in…</button> : null}
+          {handoffCheck === "yes" && watches.length > 0 ? <button type="button" class="bean-routines-sink-add" onClick={() => setDraft(addRow(draft, "then", newEdge(draft, "", "check")))}>+ Then check a watch…</button> : null}
         </div>
       )}
     </div>
