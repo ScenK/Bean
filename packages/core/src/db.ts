@@ -5,6 +5,34 @@ import { parseFrontmatter } from "./frontmatter.js";
 import { isValidMemory } from "./memory/memory.js";
 import { cjkBigrams } from "./fts-text.js";
 
+// Shared by SCHEMA and migrateHandoffEvents, which rebuilds the table.
+const HANDOFF_EVENTS_BODY = `(
+  id              TEXT PRIMARY KEY,
+  source          TEXT NOT NULL,
+  run_id          TEXT NOT NULL,
+  edge_id         TEXT NOT NULL,
+  target          TEXT NOT NULL,
+  action          TEXT NOT NULL CHECK (action IN ('start', 'queue', 'check')),
+  task            TEXT,
+  source_todo_id  TEXT,
+  correlation_id  TEXT NOT NULL,
+  hop_count       INTEGER NOT NULL,
+  dedupe_key      TEXT,
+  created_by      TEXT,
+  definition_hash TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('pending', 'starting', 'held', 'delivered', 'deduped', 'refused', 'failed')),
+  reason          TEXT,
+  target_todo_id  TEXT,
+  hold_expires_at TEXT,
+  created_at      TEXT NOT NULL,
+  claimed_at      TEXT,
+  settled_at      TEXT,
+  UNIQUE (run_id, edge_id)
+)`;
+const HANDOFF_EVENTS_INDEXES = `CREATE INDEX IF NOT EXISTS he_due ON handoff_events(status, created_at);
+CREATE INDEX IF NOT EXISTS he_rate ON handoff_events(source, edge_id, claimed_at);
+`;
+
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
@@ -595,32 +623,8 @@ CREATE TABLE IF NOT EXISTS group_holds (
 
 -- What a run's \`then\` edges start, written with the run's signals and delivered later, outside its
 -- lane. task, dedupe_key, created_by and target_todo_id are for \`then: queue\` (#1672).
-CREATE TABLE IF NOT EXISTS handoff_events (
-  id              TEXT PRIMARY KEY,
-  source          TEXT NOT NULL,
-  run_id          TEXT NOT NULL,
-  edge_id         TEXT NOT NULL,
-  target          TEXT NOT NULL,
-  action          TEXT NOT NULL CHECK (action IN ('start', 'queue')),
-  task            TEXT,
-  source_todo_id  TEXT,
-  correlation_id  TEXT NOT NULL,
-  hop_count       INTEGER NOT NULL,
-  dedupe_key      TEXT,
-  created_by      TEXT,
-  definition_hash TEXT NOT NULL,
-  status          TEXT NOT NULL CHECK (status IN ('pending', 'starting', 'held', 'delivered', 'deduped', 'refused', 'failed')),
-  reason          TEXT,
-  target_todo_id  TEXT,
-  hold_expires_at TEXT,
-  created_at      TEXT NOT NULL,
-  claimed_at      TEXT,
-  settled_at      TEXT,
-  UNIQUE (run_id, edge_id)
-);
-CREATE INDEX IF NOT EXISTS he_due ON handoff_events(status, created_at);
-CREATE INDEX IF NOT EXISTS he_rate ON handoff_events(source, edge_id, claimed_at);
-`;
+CREATE TABLE IF NOT EXISTS handoff_events ${HANDOFF_EVENTS_BODY};
+${HANDOFF_EVENTS_INDEXES}`;
 
 const cache = new Map<string, DatabaseSync>();
 
@@ -727,10 +731,46 @@ export function openDb(file: string): DatabaseSync {
   // Pending only: a running todo may have read stale state, so its repeat must queue. Per author: merging
   // a member's todo into the owner's would run it with the owner's rights.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS todos_open_dedupe ON todos(routine, dedupe_key, COALESCE(created_by, '')) WHERE status = 'pending' AND dedupe_key IS NOT NULL");
+  migrateHandoffEvents(db);
   cache.set(file, db);
   if (isNew) migrateFromFiles(db, dirname(file));
   migrateNoteSearch(db);
   return db;
+}
+
+const HANDOFF_EVENTS_COLUMNS = `id, source, run_id, edge_id, target, action, task, source_todo_id, correlation_id, hop_count,
+  dedupe_key, created_by, definition_hash, status, reason, target_todo_id, hold_expires_at, created_at, claimed_at, settled_at`;
+
+/** `then: check` (#1738) widened handoff_events' CHECK on `action`, which SQLite can't alter in place, so
+ * an older table is rebuilt, rowids included (they order handoffs made at the same time). Re-checked
+ * under BEGIN IMMEDIATE because the app and the bot servers can open the same file at once. A failure
+ * closes `db`: every check handoff would fail on it. */
+function migrateHandoffEvents(db: DatabaseSync): void {
+  const legacy = (): boolean => {
+    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'handoff_events'").get() as { sql: string };
+    return !/action\b[^)]*'check'/i.test(sql);
+  };
+  try {
+    if (!legacy()) return;
+    db.exec("BEGIN IMMEDIATE");
+    if (legacy()) {
+      db.exec(
+        `CREATE TABLE handoff_events_new ${HANDOFF_EVENTS_BODY};
+         INSERT INTO handoff_events_new (rowid, ${HANDOFF_EVENTS_COLUMNS}) SELECT rowid, ${HANDOFF_EVENTS_COLUMNS} FROM handoff_events;
+         DROP TABLE handoff_events;
+         ALTER TABLE handoff_events_new RENAME TO handoff_events;
+         ${HANDOFF_EVENTS_INDEXES}`,
+      );
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } finally {
+      db.close(); // also rolls back
+    }
+    throw err;
+  }
 }
 
 /** Note search moved from the trigger-backed notes_fts to notes_search (#572). Runs after

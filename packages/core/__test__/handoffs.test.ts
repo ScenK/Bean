@@ -1,12 +1,13 @@
 // `then: start` handoffs (#1667): what a run enqueues, and the scheduler delivering it from the real outbox.
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  addTodo, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
+  addTodo, claimChecks, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
   handoffHash, handoffProblems, HOP_CAP_REASON, listHandoffs, listSignalRejections, listSignals, RATE_CAP_REASON, recoverHandoffs, runRoutine,
-  settleHandoffs, upsertHeldSlot,
+  settleCheckSuccess, settleHandoffs, upsertHeldSlot,
   type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
@@ -87,6 +88,9 @@ describe("firedEdges", () => {
     expect(ids(okRun("1", { stopped: true }))).toEqual([]);
     expect(ids(okRun("1", { members: ["mia"], routes: [{ stepId: "s1", route: "ship" }] }))).toEqual([]);
     expect(ids(okRun("1", {}, { steps: [] }))).toEqual([]);
+    const checks = sprout("a", { then: [edge("b", { action: "check" })] });
+    expect(ids(okRun("1"), checks)).toEqual(["to-b"]);
+    expect(ids(okRun("1", { members: [] }), checks)).toEqual([]);
   });
 
   it("skips quiet runs unless the edge includes them", () => {
@@ -98,6 +102,25 @@ describe("firedEdges", () => {
     expect(ids(okRun("1", { routes: [{ stepId: "s1", route: "ship" }] }, { status: "needs-attention" }))).toEqual(["r"]);
     expect(ids(okRun("1", { routes: [{ stepId: "s1", route: "stop" }] }))).toEqual(["to-b"]);
     expect(ids(okRun("1", { routes: [{ stepId: "s1", route: "ship", quiet: true }] }))).toEqual(["to-b"]);
+  });
+});
+
+describe("handoffHash", () => {
+  const watch = { kind: "feed", url: "https://x/a" } as const;
+  const b = sprout("b", { triggered: undefined, watch });
+
+  it("of a start or a queue is what it was before checks", () => {
+    const sha = (json: string): string => createHash("sha256").update(json).digest("hex");
+    expect(handoffHash(edge("b"), b)).toBe(sha('["b","start","ok",false,["watch",false]]'));
+    expect(handoffHash(edge("b", { includeQuiet: true, on: { route: "r", stepId: "s" } }), undefined)).toBe(sha('["b","start",["r","s"],true,null]'));
+    expect(handoffHash(edge("b", { action: "queue", task: "t" }), sprout("b", { todoDriven: true }))).toBe(sha('["b","queue","ok",false,["triggered",true]]'));
+  });
+
+  it("of a check changes with the target's source and notify-only mode, not its other settings", () => {
+    const of = (t: Routine | undefined): string => handoffHash(edge("b", { action: "check" }), t);
+    const others = [{ ...b, watch: { kind: "feed" as const, url: "https://x/b" } }, { ...b, watch: { kind: "command" as const, command: "https://x/a" } }, { ...b, steps: [] }, sprout("b"), undefined];
+    expect(new Set([b, ...others].map(of)).size).toBe(6);
+    expect(of({ ...b, group: "g", steps: [...b.steps, ...b.steps] })).toBe(of(b));
   });
 });
 
@@ -537,6 +560,90 @@ describe("then: queue (#1672)", () => {
     await claimTodo(file, "b");
     await retryTodo(file, first.id);
     expect((await listTodos(file, "b"))[0]).toMatchObject({ status: "pending", createdBy: "mia", dedupeKey: "k" });
+  });
+});
+
+describe("then: check claims (#1738)", () => {
+  /** Puts one handoff per run id; returns its id. */
+  const add = (run: string, over: Partial<NewHandoff> = {}, source = "a", now = at(0)): string => {
+    put(sprout(source, { then: [edge(over.target ?? "w")] }), sprout("w"), { action: "check", ...over }, run, now);
+    return listHandoffs(file).find((h) => h.runId === run)!.id;
+  };
+  const of = (id: string) => {
+    const { status, reason, claimed_at, settled_at } = openDb(file).prepare("SELECT * FROM handoff_events WHERE id = ?").get(id) as Record<string, string | null>;
+    return [status, reason, claimed_at, settled_at];
+  };
+  const t = (min: number): string => at(min).toISOString();
+
+  it("claims the lead and the waiting checks of its target, charging only the lead", () => {
+    const [lead, pending, held] = [add("r1"), add("r2", {}, "c"), add("r3")];
+    claimChecks(file, "me", held, [], at(1));
+    settleHandoffs(file, "me", [held], "held", "busy", at(1));
+    const [start, other, done] = [add("r4", { action: "start" }), add("r5", { target: "x" }), add("r6")];
+    settleHandoffs(file, "me", [done], "refused", "no", at(1));
+    expect(claimChecks(file, "me", lead, [held, start, lead, other, done, "nope", pending, held], at(2))).toEqual({ status: "claimed", ids: [lead, held, pending] });
+    expect(of(lead)).toEqual(["starting", null, t(2), null]);
+    for (const id of [held, pending]) expect(of(id)).toEqual(["starting", null, null, null]);
+    for (const id of [start, other]) expect(of(id)[0]).toBe("pending");
+    expect(of(done)[0]).toBe("refused");
+  });
+
+  it("is gone without the lease, or when the lead isn't a waiting check", () => {
+    const [lead, start, next] = [add("r1"), add("r2", { action: "start" }), add("r3")];
+    expect(claimChecks(file, "other", lead, [next], at(0))).toEqual({ status: "gone" });
+    expect(claimChecks(file, "me", start, [next], at(0))).toEqual({ status: "gone" });
+    expect(claimChecks(file, "me", "nope", [next], at(0))).toEqual({ status: "gone" });
+    expect(claimChecks(file, "me", lead, [], at(0)).status).toBe("claimed");
+    expect(claimChecks(file, "me", lead, [next], at(0))).toEqual({ status: "gone" });
+    expect(of(next)[0]).toBe("pending");
+  });
+
+  it("the hourly cap counts each check once, not its followers or one that went back to held", () => {
+    for (let i = 0; i < 19; i++) {
+      const [lead, follower] = [add(`l${i}`), add(`f${i}`)];
+      expect(claimChecks(file, "me", lead, [follower], at(0)).status).toBe("claimed");
+      settleCheckSuccess(file, "me", lead, undefined, [follower], at(0));
+    }
+    const [back, last, over, waiting] = [add("back"), add("last"), add("over"), add("waiting")];
+    claimChecks(file, "me", back, [], at(1));
+    settleHandoffs(file, "me", [back], "held", "busy", at(1));
+    expect(claimChecks(file, "me", last, [], at(1)).status).toBe("claimed");
+    expect(claimChecks(file, "me", over, [waiting, back], at(2))).toEqual({ status: "capped" });
+    expect(of(over).slice(0, 2)).toEqual(["refused", RATE_CAP_REASON]);
+    expect(of(waiting)).toEqual(["pending", null, null, null]);
+    expect(of(back).slice(0, 2)).toEqual(["held", "busy"]);
+    expect(claimChecks(file, "me", waiting, [back], at(62)).status).toBe("claimed");
+  });
+
+  it("settles the lead and followers together, only what was claimed, under the lease", () => {
+    const [lead, follower, late] = [add("r1"), add("r2"), add("r3")];
+    claimChecks(file, "me", lead, [follower], at(0));
+    settleCheckSuccess(file, "other", lead, "2 new", [follower], at(1));
+    expect([of(lead)[0], of(follower)[0]]).toEqual(["starting", "starting"]);
+    openDb(file).exec("CREATE TEMP TRIGGER boom BEFORE UPDATE ON handoff_events WHEN NEW.status = 'deduped' BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    expect(() => settleCheckSuccess(file, "me", lead, "2 new", [follower], at(1))).toThrow("boom");
+    expect([of(lead)[0], of(follower)[0]]).toEqual(["starting", "starting"]);
+    openDb(file).exec("DROP TRIGGER boom");
+    settleCheckSuccess(file, "me", lead, "2 new", [follower, late], at(1));
+    expect(of(lead)).toEqual(["delivered", "2 new", t(0), t(1)]);
+    expect(of(follower)).toEqual(["deduped", "another handoff checked it at the same time", null, t(1)]);
+    expect(of(late)[0]).toBe("pending");
+    settleCheckSuccess(file, "me", lead, "again", [follower], at(2));
+    expect(of(lead)).toEqual(["delivered", "2 new", t(0), t(1)]);
+  });
+
+  it("recovery after a restart fails what was in the middle, but not the excluded", () => {
+    const [lead, follower, start, live] = [add("r1"), add("r2"), add("r3", { action: "start" }), add("r4")];
+    claimChecks(file, "me", lead, [follower], at(0));
+    claimHandoff(file, "me", start, at(0));
+    claimChecks(file, "me", live, [], at(0));
+    closeDb(file);
+    expect(recoverHandoffs(file, "me", at(1), [live])).toBe(true);
+    for (const id of [lead, follower]) expect(of(id).slice(0, 2)).toEqual(["failed", "interrupted while checking · its next timed check still runs"]);
+    expect(of(start).slice(0, 2)).toEqual(["failed", "interrupted while starting — not re-run automatically"]);
+    expect(of(live)[0]).toBe("starting");
+    recoverHandoffs(file, "me", at(2));
+    expect(of(live)[0]).toBe("failed");
   });
 });
 

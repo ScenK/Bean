@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { coordinationOf, type HandoffEdge, type HandoffEvent } from "./coordination-types.js";
 import type { RoutineRunResult } from "./routine-runner.js";
 import type { Routine } from "./routine-store.js";
+import { watchSourceKey } from "./watch.js";
 
 /** Handoffs one chain may make in a row. */
 export const HANDOFF_MAX_HOPS = 5;
@@ -24,7 +25,7 @@ export interface HandoffLineage { correlationId: string; hopCount: number }
 interface HandoffTask { task?: string; dedupeKey?: string; createdBy?: string }
 
 /** A handoff to record with its run. */
-export interface NewHandoff extends HandoffLineage, HandoffTask { edgeId: string; target: string; action: "start" | "queue"; definitionHash: string; sourceTodoId?: string;
+export interface NewHandoff extends HandoffLineage, HandoffTask { edgeId: string; target: string; action: HandoffEdge["action"]; definitionHash: string; sourceTodoId?: string;
   /** Recorded as refused, with this reason. */
   refused?: string;
 }
@@ -39,19 +40,21 @@ export const longestChain = (a: HandoffLineage | undefined, b: HandoffLineage | 
 export function handoffHash(edge: HandoffEdge, target: Routine | undefined): string {
   const on = typeof edge.on === "object" ? [edge.on.route, edge.on.stepId] : "ok";
   const trigger = target && (target.watch ? "watch" : target.cron !== undefined ? "cron" : target.triggered ? "triggered" : "none");
+  // Only for a check: rows already waiting carry hashes of the others without it.
+  const checked = edge.action === "check" ? [target?.watch ? watchSourceKey(target.watch) : null, target ? target.steps.length === 0 : null] : [];
   return createHash("sha256")
-    .update(JSON.stringify([edge.target, edge.action, on, edge.includeQuiet === true, target ? [trigger, target.todoDriven === true] : null]))
+    .update(JSON.stringify([edge.target, edge.action, on, edge.includeQuiet === true, target ? [trigger, target.todoDriven === true] : null, ...checked]))
     .digest("hex");
 }
 
 /** The edges `result` fires. A stopped, failed or empty run fires none. One that took a member's todo
- * starts nothing, since the target may be a sprout that member can't run; it may queue, and the task
+ * starts and checks nothing, since the target may be a sprout that member can't run; it may queue, and the task
  * stays that member's (`judgeHandoff` refuses it where a member can't queue). */
 export function firedEdges(routine: Routine, result: RoutineRunResult): HandoffEdge[] {
   const { record } = result;
   if (record.id === undefined || result.stopped || record.status === "failed" || record.steps.length === 0) return [];
   return coordinationOf(routine).then.filter((e) => {
-    if (result.members !== undefined && e.action === "start") return false;
+    if (result.members !== undefined && (e.action === "start" || e.action === "check")) return false;
     if (record.quiet !== undefined && !e.includeQuiet) return false;
     const on = e.on;
     if (on === undefined || on === "ok") return record.status === "ok";

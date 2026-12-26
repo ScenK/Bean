@@ -9,7 +9,8 @@ edit must neither hide the sprout nor make `expire()` repost its notice every ti
 - After a load the typed fields may hold anything: read them only through `coordinationOf(r)`.
 - An error stops automatic runs (scheduler `broken()`; a cron slot is consumed, so fixing it catches
   nothing up) but not a run by hand or expiry. Cross-sprout findings (`coordinationCatalogProblems`)
-  block nothing: warnings, except a task queued on a sprout that takes none, an error so it lists in Needs fixing.
+  block nothing: warnings, except a task queued on a sprout that takes none and a `check` of a sprout without a
+  `watch`, errors so they list in Needs fixing. A `check` counts for loops but starts no `triggered` sprout.
 - Error texts name no signal key or value: they reach shared channels. Warnings and
   `sproutStanding` text do, so those are owner-only.
 - The chat draft tool doesn't offer these fields. `inheritRoutineFields` carries them over once,

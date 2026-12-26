@@ -12,11 +12,11 @@ export type SignalWriteDecl =
  * is (missing or expired blocks). All of a sprout's guards must pass. */
 export interface SignalGuard { mode: "blockIf" | "needs"; key: string; is: string }
 
-/** What to start (or queue on) when a run ends. `on` absent = "ok"; `includeQuiet` = quiet runs too.
+/** What to start, queue on or check (poll its watch now) when a run ends. `on` absent = "ok"; `includeQuiet` = quiet runs too.
  * `task` is the owner's literal text: never filled in from a run's output. `dedupeKey` = what a repeat
  * merges on while the first is pending; absent = this edge. */
 export type HandoffEdge = { id: string; target: string; includeQuiet?: boolean; on?: "ok" | { route: string; stepId: string } }
-  & ({ action: "start" } | { action: "queue"; task: string; dedupeKey?: string });
+  & ({ action: "start" } | { action: "check" } | { action: "queue"; task: string; dedupeKey?: string });
 
 /** One signal as stored. All times ISO. While `pinned` the owner's value holds (until `pinExpiresAt`;
  * absent = until unpinned) and automated writes land in `shadow`. */
@@ -46,7 +46,7 @@ export interface GroupHold { group: string; pausedAt?: string; pausedUntil?: str
 export interface HeldCronSlot { routine: string; cron: string; tz: string; slotAt: string; blockedSince?: string }
 
 export interface HandoffEvent {
-  id: string; source: string; runId: string; edgeId: string; target: string; action: "start" | "queue"; task?: string;
+  id: string; source: string; runId: string; edgeId: string; target: string; action: HandoffEdge["action"]; task?: string;
   hopCount: number; status: "pending" | "starting" | "held" | "delivered" | "deduped" | "refused" | "failed"; reason?: string;
   createdAt: string; settledAt?: string; holdExpiresAt?: string;
 }
@@ -173,7 +173,7 @@ export function coordinationOf(r: Routine): { writes: SignalWriteDecl[]; require
       if (e.dedupeKey !== undefined && !isLine(e.dedupeKey, DEDUPE_KEY_MAX)) return `needs its dedupe key to be 1 to ${DEDUPE_KEY_MAX} characters on one line`;
       return extra(e, ["id", "target", "includeQuiet", "on", "action", "task", "dedupeKey"]);
     }
-    if (e.action !== "start") return 'needs action: "start" or "queue"';
+    if (e.action !== "start" && e.action !== "check") return 'needs action: "start", "queue" or "check"';
     return extra(e, ["id", "target", "includeQuiet", "on", "action"]);
   });
   return { writes, requires, then, errors };
@@ -189,11 +189,13 @@ export const describeCoordinationErrors = (r: Routine): string[] => coordination
 
 /** Every sprout's own errors, plus what only shows across sprouts, as warnings: several writers of
  * one signal, a guard on a signal nobody sets, a handoff loop or one to a missing sprout, and a sprout
- * nothing starts. A task queued on a sprout that takes none is an error, though it stops no run. */
+ * nothing starts. A task queued on a sprout that takes none, or a check of one without a watch, is an error,
+ * though it stops no run. */
 export function coordinationCatalogProblems(routines: readonly Routine[]): CoordinationProblem[] {
   const all = routines.map((r) => ({ r, c: coordinationOf(r) }));
   const targets = new Map(all.map(({ r, c }) => [r.name, [...new Set(c.then.map((e) => e.target))]]));
-  const started = new Set([...targets.values()].flat());
+  // A check polls a watch; it never starts a `triggered` sprout.
+  const started = new Set(all.flatMap(({ c }) => c.then.filter((e) => e.action !== "check").map((e) => e.target)));
   const writers = new Map<string, Set<string>>();
   for (const { r, c } of all) for (const w of c.writes) writers.set(w.key, (writers.get(w.key) ?? new Set()).add(r.name));
   return all.flatMap(({ r, c }) => {
@@ -207,8 +209,12 @@ export function coordinationCatalogProblems(routines: readonly Routine[]): Coord
     const loop = loopFrom(r.name, targets);
     if (loop) warnings.push(`hands off in a loop: ${loop.join(" → ")}`);
     if (r.triggered === true && !started.has(r.name)) warnings.push("nothing starts this yet");
-    const errors = [...new Set(c.then.filter((e) => e.action === "queue").map((e) => e.target))]
-      .filter((t) => all.some((x) => x.r.name === t && x.r.todoDriven !== true)).map((t) => `queues tasks on ${t}, which doesn't take tasks`);
+    const wrongTargets = (action: HandoffEdge["action"], wrong: (t: Routine) => boolean): string[] =>
+      [...new Set(c.then.filter((e) => e.action === action).map((e) => e.target))].filter((t) => all.some((x) => x.r.name === t && wrong(x.r)));
+    const errors = [
+      ...wrongTargets("queue", (t) => t.todoDriven !== true).map((t) => `queues tasks on ${t}, which doesn't take tasks`),
+      ...wrongTargets("check", (t) => !t.watch).map((t) => `checks ${t}, which has no watch`),
+    ];
     return [
       ...[...c.errors, ...errors].map((text) => ({ routine: r.name, severity: "error" as const, text })),
       ...warnings.map((text) => ({ routine: r.name, severity: "warning" as const, text })),

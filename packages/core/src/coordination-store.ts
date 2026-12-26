@@ -337,7 +337,7 @@ export function applyGroupHold(file: string, m: GroupHoldMutation, now: Date): G
 }
 
 interface HandoffDbRow {
-  id: string; source: string; run_id: string; edge_id: string; target: string; action: "start" | "queue"; task: string | null; dedupe_key: string | null; created_by: string | null;
+  id: string; source: string; run_id: string; edge_id: string; target: string; action: HandoffEvent["action"]; task: string | null; dedupe_key: string | null; created_by: string | null;
   correlation_id: string; hop_count: number; definition_hash: string; status: HandoffEvent["status"]; reason: string | null;
   hold_expires_at: string | null; created_at: string; settled_at: string | null;
 }
@@ -363,13 +363,17 @@ export function dueHandoffs(file: string): HandoffRow[] {
     .all() as unknown as HandoffDbRow[]).map(fromHandoffRow);
 }
 
-/** Before each delivery pass: a start left in the middle (a crash, a lost lease) may have happened, so
- * it is never repeated. False = `leaseHolder` doesn't hold the lease; nothing changed. */
-export function recoverHandoffs(file: string, leaseHolder: string, now: Date): boolean {
+/** Before each delivery pass: a start or check left in the middle (a crash, a lost lease) may have
+ * happened, so it is never repeated. `excludeIds` = those still being delivered. False = `leaseHolder` doesn't hold the lease; nothing changed. */
+export function recoverHandoffs(file: string, leaseHolder: string, now: Date, excludeIds: readonly string[] = []): boolean {
   return transact(file, (db) => {
     if (!holdsLease(db, leaseHolder, now)) return false;
-    db.prepare("UPDATE handoff_events SET status = 'failed', reason = 'interrupted while starting — not re-run automatically', settled_at = ? WHERE status = 'starting'")
-      .run(now.toISOString());
+    db.prepare(
+      `UPDATE handoff_events SET status = 'failed', settled_at = ?, reason = CASE action
+         WHEN 'check' THEN 'interrupted while checking · its next timed check still runs'
+         ELSE 'interrupted while starting — not re-run automatically' END
+       WHERE status = 'starting' AND id NOT IN (SELECT value FROM json_each(?))`,
+    ).run(now.toISOString(), JSON.stringify(excludeIds));
     return true;
   });
 }
@@ -384,6 +388,39 @@ export function claimHandoff(file: string, leaseHolder: string, id: string, now:
     if (overHourlyCap(db, id, e.source, e.edge_id, now)) return "capped";
     db.prepare("UPDATE handoff_events SET status = 'starting', reason = NULL, claimed_at = ? WHERE id = ?").run(now.toISOString(), id);
     return "claimed";
+  });
+}
+
+/** Reserves one check of the lead's target for the lead and every follower still waiting for the same
+ * check, so a crash can't replay any of them. Only the lead counts toward its hourly cap. "capped" = the
+ * lead was refused, the followers still wait; "gone" as in `claimHandoff`. */
+export function claimChecks(
+  file: string, leaseHolder: string, leadId: string, followerIds: readonly string[], now: Date,
+): { status: "claimed"; ids: string[] } | { status: "capped" | "gone" } {
+  return transact(file, (db) => {
+    if (!holdsLease(db, leaseHolder, now)) return { status: "gone" };
+    const lead = db.prepare("SELECT source, edge_id, target FROM handoff_events WHERE id = ? AND status IN ('pending', 'held') AND action = 'check'")
+      .get(leadId) as { source: string; edge_id: string; target: string } | undefined;
+    if (!lead) return { status: "gone" };
+    if (overHourlyCap(db, leadId, lead.source, lead.edge_id, now)) return { status: "capped" };
+    const claim = db.prepare(
+      "UPDATE handoff_events SET status = 'starting', reason = NULL, claimed_at = ? WHERE id = ? AND status IN ('pending', 'held') AND action = 'check' AND target = ?",
+    );
+    claim.run(now.toISOString(), leadId, lead.target);
+    // The lead and a repeated id are `starting` by now, so neither is admitted twice.
+    return { status: "claimed", ids: [leadId, ...followerIds.filter((id) => claim.run(null, id, lead.target).changes > 0)] };
+  });
+}
+
+/** The check `claimChecks` reserved happened: the lead is delivered and its followers deduped, together. */
+export function settleCheckSuccess(
+  file: string, leaseHolder: string, leadId: string, leadReason: string | undefined, followerIds: readonly string[], now: Date,
+): void {
+  transact(file, (db) => {
+    if (!holdsLease(db, leaseHolder, now)) return;
+    const settle = db.prepare("UPDATE handoff_events SET status = ?, reason = ?, settled_at = ? WHERE id = ? AND status = 'starting'");
+    settle.run("delivered", leadReason ?? null, now.toISOString(), leadId);
+    for (const id of followerIds) settle.run("deduped", "another handoff checked it at the same time", now.toISOString(), id);
   });
 }
 

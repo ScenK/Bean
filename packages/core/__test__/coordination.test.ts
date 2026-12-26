@@ -29,6 +29,7 @@ describe("strict coordination validator", () => {
       raw({ writes: [{ key: "k", values: ["v"], ttlMinutes: 525_600, on: "poll" }] }, watch),
       raw({ requires: [{ mode: "needs", key: "quota", is: "ok" }, { mode: "blockIf", key: "a.b_c-1", is: "LOW" }] }),
       raw({ then: [edge, { ...edge, id: "f", on: "ok", includeQuiet: true }, { ...edge, id: "g", on: { stepId: "check", route: "low" } }] }),
+      raw({ then: [{ ...edge, action: "check" }, { ...edge, id: "f", action: "check", includeQuiet: true, on: { stepId: "check", route: "low" } }] }),
     ]) expect(describeCoordinationErrors(r)).toEqual([]);
   });
 
@@ -65,6 +66,10 @@ describe("strict coordination validator", () => {
     ["long task", raw({ then: [{ ...edge, action: "queue", task: "x".repeat(513) }] }), /needs a task/],
     ["control char in a task", raw({ then: [{ ...edge, action: "queue", task: "a\nb" }] }), /needs a task/],
     ["empty dedupe key", raw({ then: [{ ...edge, action: "queue", task: "x", dedupeKey: "" }] }), /dedupe key/],
+    ["task on a check", raw({ then: [{ ...edge, action: "check", task: "x" }] }), /unknown field "task"/],
+    ["dedupe key on a check", raw({ then: [{ ...edge, action: "check", dedupeKey: "x" }] }), /unknown field "dedupeKey"/],
+    ["extra check field", raw({ then: [{ ...edge, action: "check", text: "y" }] }), /unknown field "text"/],
+    ["unknown action", raw({ then: [{ ...edge, action: "poke" }] }), /needs action: "start", "queue" or "check"$/],
     ["extra queue field", raw({ then: [{ ...edge, action: "queue", task: "x", text: "y" }] }), /unknown field "text"/],
   ])("refuses %s", (_label, r, want) => {
     expect(describeCoordinationErrors(r)[0]).toMatch(want);
@@ -195,6 +200,17 @@ describe("coordinationCatalogProblems", () => {
     expect(texts([queue, named("b", { todoDriven: true })], "error")).toEqual([]);
     expect(texts([queue, named("b", {})], "error")).toEqual(["a: queues tasks on b, which doesn't take tasks"]);
     expect(texts([named("a", { then: [edge] }), named("b", {}, triggered)], "warning")).toEqual([]);
+  });
+  it("a check needs a watch, counts for loops, and starts nothing", () => {
+    const named = (name: string, over: object, base = cron): Routine => raw({ name, ...over }, base);
+    const check = (target: string) => ({ then: [{ ...edge, target, action: "check" }] });
+    expect(texts([named("a", check("b")), named("b", {})], "error")).toEqual(["a: checks b, which has no watch"]);
+    const loop = [named("a", check("b"), watch), named("b", check("a"), watch)];
+    expect(texts(loop, "error")).toEqual([]);
+    expect(texts(loop, "warning")).toEqual(["a: hands off in a loop: a → b → a", "b: hands off in a loop: b → a → b"]);
+    expect(texts([named("a", check("gone"))], "error")).toEqual([]);
+    expect(texts([named("a", check("gone"))], "warning")).toEqual(["a: hands off to gone, which doesn't exist"]);
+    expect(texts([named("a", check("b")), named("b", {}, triggered)], "warning")).toEqual(["b: nothing starts this yet"]);
   });
 });
 
