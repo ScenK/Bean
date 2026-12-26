@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  boardOutDir, claimSchedulerLease, createRoutineScheduler, createRoutineWiring, dbFile, execWatchCommand, judgeSignalLines, listSignalRejections, listSignals,
-  makeRoutineSteps, parseBoardOut, releaseSchedulerLease, retryLastEligible, runRoutine, saveRoutine, splitSignalLines, stepsHash, sweepBoardOut,
+  boardOutDir, claimSchedulerLease, createRoutineScheduler, createRoutineWiring, dbFile, execWatchCommand, judgeSignalLines, listSignalRejections, listSignals, loadRoutineStates,
+  makeRoutineSteps, parseBoardOut, releaseSchedulerLease, retryLastEligible, routineStateFile, runRoutine, saveRoutine, splitSignalLines, stepsHash, sweepBoardOut,
   type DelegateStepRequest, type Routine, type RoutineRunnerDeps, type RoutineState, type RoutineStep, type SignalWriteDecl, type StepAttempt, type TodoItem,
 } from "../src/index.js";
 import { closeDb } from "../src/db.js";
+import { LOST_NO_LEASE } from "../src/routine-scheduler.js";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "bean-board-")); vi.spyOn(console, "warn").mockImplementation(() => {}); });
@@ -254,12 +255,29 @@ describe("signals through the scheduler", () => {
     await saveRoutine(join(dir, "routines"), routine([{ kind: "command", id: "c", command: `echo '${SET}' > "$BEAN_BOARD_OUT"` }], { writes: [decl("c")] }));
     const { scheduler } = wire();
     lease("someone else");
-    await scheduler.runNow("r");
+    expect(await scheduler.runNow("r")).toMatchObject({ status: "needs-attention" });
     expect(signal()).toBeUndefined();
+    const [lost] = (await loadRoutineStates(routineStateFile(dir))).r!.history;
+    expect(lost!.digest.endsWith(`\n\n⚠ ${LOST_NO_LEASE}`)).toBe(true);
+    expect(lost!.digest).not.toContain("quota");
     releaseSchedulerLease(dbFile(dir), "someone else");
     lease(holder);
     const ran = await scheduler.runNow("r");
     expect(signal()).toMatchObject({ value: "low", setBy: "r", runId: ran.runs![0]!.id });
+    expect(ran.status).toBe("ok");
+  });
+
+  it("lost signals leave a failed run failed, and a run whose writes were all refused as it was", async () => {
+    const { scheduler } = wire();
+    lease("someone else");
+    const newest = async () => (await loadRoutineStates(routineStateFile(dir))).r!.history[0]!;
+    const report = (text: string): RoutineStep => ({ kind: "command", id: "c", command: `echo '${text}' > "$BEAN_BOARD_OUT"` });
+    await saveRoutine(join(dir, "routines"), routine([report(SET), { kind: "command", id: "d", command: "exit 1" }], { writes: [decl("c")] }));
+    await scheduler.runNow("r");
+    expect(await newest()).toMatchObject({ status: "failed", digest: expect.stringContaining(LOST_NO_LEASE) });
+    await saveRoutine(join(dir, "routines"), routine([report("nope")], { writes: [decl("c")] }));
+    await scheduler.runNow("r");
+    expect(await newest()).toMatchObject({ status: "ok", digest: expect.not.stringContaining("⚠") });
   });
 
   it("a command watch reports on every live poll, even with nothing new — never on its seed or a preview", async () => {

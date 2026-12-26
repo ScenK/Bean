@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createRoutineHost } from "../src/routine-host.js";
 import { outboxDir } from "../src/config.js";
 import { claimOutbox } from "../src/outbox.js";
-import { createRoutineScheduler, type RoutineSchedulerDeps } from "../src/routine-scheduler.js";
+import { createRoutineScheduler, LOST_NO_LEASE, type RoutineSchedulerDeps } from "../src/routine-scheduler.js";
 import { runRoutine, type RoutineRunnerDeps } from "../src/routine-runner.js";
 import type { Routine, RoutineRunResult, RoutineState, TodoItem, TodoStatus } from "../src/index.js";
 
@@ -67,6 +67,25 @@ async function drain(runs: ReturnType<typeof gatedRuns>, done: Promise<unknown>)
 }
 
 describe("maxParallel workers", () => {
+  it.each(["a drain", "an exact-todo run"])("%s marks each run whose signals couldn't be saved", async (kind) => {
+    const deliverDigest = vi.fn<RoutineSchedulerDeps["deliverDigest"]>(async () => {});
+    const t = setup(cronQueue(), [todo("1"), todo("2")], {
+      runRoutine: async (_r, td) => ({
+        record: { id: `run-${td!.id}`, startedAt: "x", finishedAt: "x", status: "ok", digest: "d", steps: [] }, digest: "d", results: [],
+        signals: { signals: [{ op: "clear", key: "quota" }], rejected: [] },
+      }),
+      claimTodoById: async (id) => todo(id), deliverDigest, commitSignals: () => false,
+    });
+    if (kind === "a drain") await t.sched.runNow("q");
+    else await t.sched.runTodo("q", "1");
+    const n = kind === "a drain" ? 2 : 1;
+    await vi.waitFor(() => expect(deliverDigest).toHaveBeenCalledTimes(n));
+    const marked = Array(n).fill({ status: "needs-attention", digest: `d\n\n⚠ ${LOST_NO_LEASE}` });
+    expect(t.states().q?.history).toMatchObject(marked);
+    expect(deliverDigest.mock.calls.map(([, r]) => r.record)).toMatchObject(marked);
+    t.sched.stop();
+  });
+
   it("pausing mid-drain (#1234) lets the admitted runs finish but claims no more; a run by hand on a paused sprout still drains", async () => {
     const runs = gatedRuns();
     const queue = ["1", "2", "3", "4", "5"].map((id) => todo(id));

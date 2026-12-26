@@ -12,6 +12,7 @@ Shared signals (#1663/#1665) live in `bean.db` `coordination_signals`; refused w
 - **Commit.** The runner only collects (`RoutineRunResult.signals`: completed steps, latest round, never a
   stopped run or a member's todo); the scheduler hands it to `commitRunOutcome` before the run record is
   saved. That transaction re-checks the scheduler lease itself, so don't add another write path.
+  A refusal or a failed write marks the run ([[convention-handoff-outbox-outside-lane]]); a poll has no run to mark.
   Previews and seeding checks pass no `onWrites`, which is what drops their signals.
 - **`version` is what the owner's edit is checked against.** It is the AUTOINCREMENT key: `INSERT OR REPLACE`
   gives a new one, an explicit one keeps it. Keep it on a same-value refresh and on shadow updates — watches
