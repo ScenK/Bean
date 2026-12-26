@@ -84,6 +84,28 @@ describe("useCapabilities().support", () => {
     expect(caps.textDocuments).toBe("yes");
   });
 
+  it("handoffCheck (#1740): follows the attached core through an upgrade and a downgrade", async () => {
+    const reattach = async (h: object): Promise<void> => {
+      await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "reconnecting" }); });
+      await act(async () => { statusCb!({ kind: "remote", host: "me@box", state: "attached" }); });
+      handshakes.at(-1)!(h);
+      await flush();
+    };
+    expect(caps.handoffCheck).toBe("unknown");
+    answerStatus({ kind: "remote", host: "me@box", state: "attached" });
+    await flush();
+    expect(caps.handoffCheck).toBe("unknown");
+    handshakes[0]!(hs("1.0.0", ["boardList"]));
+    await flush();
+    expect(caps.handoffCheck).toBe("no"); // boardList alone doesn't mean it takes checks
+    await reattach({ ...hs("2.0.0", ["boardList"]), handoffCheck: true });
+    expect(caps.handoffCheck).toBe("yes");
+    await reattach(hs("1.0.0", ["boardList"]));
+    expect(caps.handoffCheck).toBe("no");
+    await act(async () => { statusCb!({ kind: "local" }); });
+    expect(caps.handoffCheck).toBe("yes");
+  });
+
   it("a stale handshake answer is dropped; a local core runs everything", async () => {
     answerStatus({ kind: "remote", host: "me@box", state: "attached" });
     await flush();

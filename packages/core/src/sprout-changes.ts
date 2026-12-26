@@ -64,7 +64,7 @@ const ROUTINE: Fields = {
   group: { label: "Group" },
   requires: { label: "Runs only if" },
   writes: { label: "Can set" },
-  then: { label: "Then starts" },
+  then: { label: "Then" },
 };
 const WATCH: Fields = {
   command: { label: "Watch command", text: "code" },

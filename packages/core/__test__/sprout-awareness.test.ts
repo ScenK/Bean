@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
-  addTodo, applyGroupHold, applyOwnerSignalMutation, awarenessView, claimSchedulerLease, commitRunOutcome, listHandoffs, makeBackgroundWorkTool, makeSproutReadTools, upsertHeldSlot,
+  addTodo, applyGroupHold, applyOwnerSignalMutation, awarenessView, claimSchedulerLease, commitRunOutcome, listHandoffs, listHandoffsForSprout, makeBackgroundWorkTool, makeSproutReadTools, upsertHeldSlot,
   type AwarenessView, type Routine,
 } from "../src/index.js";
 import { closeDb } from "../src/db.js";
@@ -164,6 +164,53 @@ it("listHandoffs pages newest first, and a pruned marker ends the list", () => {
   expect(first?.runId).toBe("r3");
   expect(listHandoffs(dbFile, { after: first!.id }).map((h) => h.runId)).toEqual(["r2", "r1"]);
   expect(listHandoffs(dbFile, { after: "gone" })).toEqual([]);
+});
+
+it("the owner reads what checks a watch, when it was last checked and what became of its handoffs; nobody else does (#1740)", async () => {
+  const wired: Routine[] = [
+    sprout("ship", { then: [
+      { id: "s", target: "after", action: "start" }, { id: "c", target: "inbox", action: "check" }, { id: "q", target: "drain", action: "queue", task: "Look" },
+    ] }),
+    sprout("after"), sprout("drain", { todoDriven: true }),
+    { ...sprout("inbox", { watch: { kind: "feed", url: "https://f" }, steps: [] }), cron: undefined },
+  ];
+  writeFileSync(stateFile, JSON.stringify({ inbox: { history: [], lastPoll: "2026-12-01T00:00:00.000Z" } }));
+  const base = Date.now();
+  claimSchedulerLease(dbFile, "me", "test", base, 60_000);
+  const hand = (n: number, routine: string, target: string, refused?: string): void => {
+    commitRunOutcome(dbFile, "me", { routine, runId: `r${n}`, signals: [], rejected: [], handoffs: [
+      { edgeId: `e${n}`, target, action: "check", definitionHash: "h", correlationId: `r${n}`, hopCount: 1, ...(refused ? { refused } : {}) },
+    ] }, new Date(base + n));
+  };
+  hand(0, "ship", "inbox", "x".repeat(400));
+  hand(1, "inbox", "late");
+  for (let n = 2; n < 12; n++) hand(n, "noisy", "other"); // filtered out before the limit
+  const now = async (name: string, view?: AwarenessView): Promise<Record<string, unknown>> => {
+    const raw = await readTools(view, wired)[0]!.run({ name });
+    return JSON.parse(raw.split("<<<\n")[1]!.split("\n>>>")[0]!) as Record<string, unknown>;
+  };
+
+  const inbox = await now("inbox");
+  expect(inbox).toMatchObject({ checkedBy: [{ sprout: "ship", on: "ok" }], lastChecked: "2026-12-01T00:00:00.000Z" });
+  expect(inbox.recentHandoffs).toEqual([
+    { direction: "to", sprout: "late", action: "check", status: "pending", at: new Date(base + 1).toISOString() },
+    { direction: "from", sprout: "ship", action: "check", status: "refused", reason: `${"x".repeat(300)}…`, at: new Date(base).toISOString() },
+  ]);
+  for (const key of ["startedBy", "starts", "checks"]) expect(inbox).not.toHaveProperty(key);
+  const ship = await now("ship");
+  expect(ship).toMatchObject({ starts: [{ sprout: "after", on: "ok" }, { sprout: "drain", on: "ok", queues: "Look" }], checks: [{ sprout: "inbox", on: "ok" }] });
+  expect(ship).not.toHaveProperty("lastChecked");
+  expect(await now("after")).not.toHaveProperty("recentHandoffs");
+  for (const view of ["admin", "member"] as const) {
+    for (const name of ["inbox", "ship"]) expect(Object.keys(await now(name, view))).toEqual(["standing"]);
+  }
+
+  const fleet = await makeBackgroundWorkTool({ file: dbFile, stateFile, dispatches: () => [], routines: async () => wired, view: "owner" }).run({});
+  expect(JSON.parse(fleet.split("<<<\n")[1]!.split("\n>>>")[0]!).handoffs).toEqual([
+    { from: "ship", to: "after", on: "ok" }, { from: "ship", to: "inbox", on: "ok", checks: true }, { from: "ship", to: "drain", on: "ok", queues: "Look" },
+  ]);
+  for (let n = 12; n < 18; n++) hand(n, "ship", "inbox");
+  expect(listHandoffsForSprout(dbFile, "inbox").map((h) => h.runId)).toEqual(["r17", "r16", "r15", "r14", "r13"]);
 });
 
 it("a paused group: the owner reads which and since when, never the note; others get the bare word (#1671)", async () => {

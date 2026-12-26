@@ -56,7 +56,7 @@ export function makeSproutReadTools(deps: SproutReadDeps): ActionTool[] {
       description: "Read a saved sprout: its full definition (trigger/schedule, steps, sinks, until, enabled) and " +
         "whether it is running now (`running`: false, how many runs and since when, or \"unknown\" — then say you can't tell, never that it isn't running), " +
         "its recent finished runs (`recentRuns`: a run in progress is never in it, so never give an entry's outcome as that run's), " +
-        "when it last fired (`lastRun`: also moves when a run starts or a scheduled slot is skipped, so don't pair it with `recentRuns`), and where it stands now (paused, blocked and by what, failing checks, what starts it). " +
+        "when it last fired (`lastRun`: also moves when a run starts or a scheduled slot is skipped, so don't pair it with `recentRuns`), and where it stands now (paused, blocked and by what, failing checks, what starts or checks it). " +
         "Use it to answer how a sprout is set up or why it didn't run, and before changing one with " +
         "propose_routine — that replaces the whole sprout, so start from this definition and change only what was asked.",
       parameters: { type: "object", properties: { name: { type: "string", description: "the sprout's name" } }, required: ["name"] },

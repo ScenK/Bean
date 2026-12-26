@@ -45,6 +45,11 @@ describe("boardList", () => {
     expect(seen).toEqual(rows.filter((_, i) => i !== 3).map((r) => r.id));
   });
 
+  it("lists a check handoff as one (#1740)", async () => {
+    const h = board({ events: () => [{ ...event("c1"), action: "check" }] });
+    expect(await h.list({ section: "events" })).toMatchObject({ section: "events", items: [{ id: "c1", source: "a", target: "t", action: "check" }] });
+  });
+
   it("pages rejections by time, so one that repeats meanwhile doesn't lose the others", async () => {
     let rows: SignalRejection[] = ["1", "2", "3"].map((n) => ({ id: n, routine: "r", op: "set", key: "k", value: "v", sourceKind: "chat", count: 1, lastAt: `2026-12-0${n}T00:00:00.000Z` }));
     const h = board({ rejections: () => rows });

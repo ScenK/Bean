@@ -357,6 +357,12 @@ export function listHandoffs(file: string, page: { after?: string; limit?: numbe
   ).all(page.after ?? null, page.limit ?? -1) as unknown as HandoffDbRow[]).map(fromHandoffRow);
 }
 
+/** The newest handoffs `routine` made or received. */
+export function listHandoffsForSprout(file: string, routine: string, limit = 5): HandoffRow[] {
+  return (openDb(file).prepare("SELECT * FROM handoff_events WHERE source = ?1 OR target = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2")
+    .all(routine, limit) as unknown as HandoffDbRow[]).map(fromHandoffRow);
+}
+
 /** The handoffs still to deliver, oldest first. */
 export function dueHandoffs(file: string): HandoffRow[] {
   return (openDb(file).prepare("SELECT * FROM handoff_events WHERE status IN ('pending', 'held') ORDER BY created_at, rowid")

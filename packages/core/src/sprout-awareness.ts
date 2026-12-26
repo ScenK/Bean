@@ -2,7 +2,7 @@
 // read-only, computed in code, bounded. Signal keys, values, writers and wiring are the owner's, and
 // only on the desktop or in their own DM; every other view gets a bare word.
 import { atLeast, type Role } from "./chatops/roles.js";
-import { getHeldSlot, handoffProblems, listGroupHolds, listSignals } from "./coordination-store.js";
+import { getHeldSlot, handoffProblems, listGroupHolds, listHandoffsForSprout, listSignals } from "./coordination-store.js";
 import { coordinationCatalogProblems, coordinationOf, type GroupHold, type HandoffEdge, type SignalEntry, type SproutStanding, type StandingKind } from "./coordination-types.js";
 import { quoteFence } from "./prompt.js";
 import { isCoordinated, loadRoutineStates, type Routine, type RoutineState } from "./routine-store.js";
@@ -104,10 +104,16 @@ const activeSignals = (snap: StandingSnapshot, only?: ReadonlySet<string>): unkn
 
 const when = (e: HandoffEdge): string =>
   `${typeof e.on === "object" ? `step ${clip(e.on.stepId, 80)} answers ${clip(e.on.route, 80)}` : "ok"}${e.includeQuiet ? " (quiet runs too)" : ""}`;
-const edges = (snap: StandingSnapshot): { from: string; to: string; on: string; queues?: string }[] =>
+const edges = (snap: StandingSnapshot): { from: string; to: string; on: string; queues?: string; checks?: true }[] =>
   deriveConnections(snap.routines).handoffs.map(({ source, edge }) => ({
-    from: source, to: clip(edge.target, 100), on: when(edge), ...(edge.action === "queue" ? { queues: clip(edge.task) } : {}),
+    from: source, to: clip(edge.target, 100), on: when(edge), ...(edge.action === "queue" ? { queues: clip(edge.task) } : edge.action === "check" ? { checks: true as const } : {}),
   }));
+
+/** What became of its latest handoffs, made and received. A stored reason never names a signal. */
+const recentHandoffs = (dbFile: string, name: string): unknown[] => listHandoffsForSprout(dbFile, name, 5).map((h) => ({
+  ...(h.source === name ? { direction: "to", sprout: clip(h.target, 100) } : { direction: "from", sprout: h.source }),
+  action: h.action, status: h.status, ...(h.reason ? { reason: clip(h.reason) } : {}), at: h.createdAt,
+}));
 
 /** The paused groups, with their sprouts. Never the reason: like a signal's note, it's free text. */
 const pausedGroups = (snap: StandingSnapshot, only?: Routine): unknown[] => snap.groupHolds.flatMap((h) => {
@@ -122,12 +128,20 @@ export function sproutAwareness(r: Routine, snap: StandingSnapshot, view: Awaren
   if (view !== "owner") return standing;
   const c = coordinationOf(r);
   const all = edges(snap);
+  const into = all.filter((e) => e.to === r.name).map(({ from, to: _, ...e }) => ({ sprout: from, ...e }));
+  const out = all.filter((e) => e.from === r.name).map(({ to, from: _, ...e }) => ({ sprout: to, ...e }));
+  const checks = (es: typeof into) => es.filter((e) => e.checks).map(({ sprout, on }) => ({ sprout, on }));
+  const lastChecked = snap.states[r.name]?.lastPoll;
   return {
     ...standing,
     ...capped("pausedGroup", pausedGroups(snap, r), 1),
     ...capped("signals", activeSignals(snap, new Set([...c.requires, ...c.writes].map((x) => x.key))), MAX_SIGNALS),
-    ...capped("startedBy", all.filter((e) => e.to === r.name).map(({ from, to: _, ...e }) => ({ sprout: from, ...e })), MAX_EDGES),
-    ...capped("starts", all.filter((e) => e.from === r.name).map(({ to, from: _, ...e }) => ({ sprout: to, ...e })), MAX_EDGES),
+    ...capped("startedBy", into.filter((e) => !e.checks), MAX_EDGES),
+    ...capped("starts", out.filter((e) => !e.checks), MAX_EDGES),
+    ...capped("checkedBy", checks(into), MAX_EDGES),
+    ...capped("checks", checks(out), MAX_EDGES),
+    ...(lastChecked !== undefined ? { lastChecked } : {}),
+    ...capped("recentHandoffs", recentHandoffs(dbFile, r.name), 5),
     ...capped("problems", [...coordinationCatalogProblems(snap.routines), ...handoffProblems(dbFile, snap.now)]
       .filter((p) => p.routine === r.name).map((p) => clip(p.text)), 10),
   };
@@ -137,7 +151,7 @@ export function sproutAwareness(r: Routine, snap: StandingSnapshot, view: Awaren
 const HELD_BACK: readonly StandingKind[] = ["fix", "blocked", "group", "pollError", "review", "paused", "off"];
 
 /** Every sprout for `background_work`: those that won't run by themselves now and, for the owner, the
- * signals in force and who starts whom. */
+ * signals in force and who starts or checks whom. */
 export function fleetAwareness(snap: StandingSnapshot, view: AwarenessView): Record<string, unknown> {
   const rank = (r: Routine): number => HELD_BACK.indexOf(snap.standings.get(r.name)!.kind);
   const back = snap.routines.filter((r) => rank(r) >= 0).sort((a, b) => rank(a) - rank(b)).map((r) => ({ sprout: r.name, ...standingFor(r, snap, view) }));
