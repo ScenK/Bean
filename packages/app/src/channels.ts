@@ -299,6 +299,7 @@ export const IPC = {
   routinesRunNow: "bean:routines-run-now",
   routinesRetryLast: "bean:routines-retry-last",
   routinesPause: "bean:routines-pause",
+  routinesRunOnce: "bean:routines-run-once",
   routineStop: "bean:routine-stop",
   routinesState: "bean:routines-state",
   routinesAttempts: "bean:routines-attempts",

@@ -67,6 +67,8 @@ export const SHELL_REMOTE_OPS: readonly string[] = [
   "groupHold",
   // A chat's signal and group-pause cards (#1673).
   "chatBoardConfirm", "chatGroupPauseConfirm",
+  // A sprout's one-time run (#1760).
+  "routinesRunOnce",
 ];
 
 /** Whether the core behind `handshake` runs `op` (its advertised `ops`, else LEGACY_V9_OPS) — and, with

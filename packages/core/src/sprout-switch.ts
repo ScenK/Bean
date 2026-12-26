@@ -131,6 +131,64 @@ export function pauseText(asked: string, r: SproutPauseResult): string {
     : `Paused "${r.name}" until ${pauseLabel(r.until)} — it picks up on schedule after that.`;
 }
 
+/** A one-time run (#1760): set it for `at`, or cancel the one waiting. `replaces` / `cancel` = the pending
+ * time the caller saw; when another one is pending by now, nothing changes. */
+export type SproutRunOnceRequest = { at: string; replaces?: string } | { cancel: string };
+export type SproutRunOnceResult =
+  | { status: "scheduled"; name: string; at: string }
+  | { status: "cancelled"; name: string; at: string }
+  | { status: "refused"; reason: "missing" | "invalid" | "standby" | "failed" | "unavailable" | "unsupported" | "changed"; detail?: string };
+
+/** A full ISO instant (its own offset, a real day), normalized — or undefined. */
+function isoInstant(v: unknown): string | undefined {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v)) return undefined;
+  if (untilTime(v.slice(0, 10)) === undefined || Number.isNaN(Date.parse(v))) return undefined;
+  return new Date(v).toISOString();
+}
+
+/** A renderer/bridge payload as a one-time-run request — exactly one form, its times normalized — or why not. */
+export function parseRunOnceRequest(v: unknown, now: Date): SproutRunOnceRequest | { problem: string } {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort().join();
+  if (keys === "cancel") {
+    const cancel = isoInstant(o.cancel);
+    return cancel ? { cancel } : { problem: "cancel must be the pending run's time" };
+  }
+  if (keys !== "at" && keys !== "at,replaces") return { problem: "pass at (with replaces when a run is already pending) or cancel" };
+  const at = isoInstant(o.at);
+  if (!at) return { problem: "the time must be an ISO date and time with its offset" };
+  if (Date.parse(at) <= now.getTime()) return { problem: "the time must be in the future" };
+  const limit = new Date(now);
+  limit.setFullYear(limit.getFullYear() + 1);
+  if (Date.parse(at) > limit.getTime()) return { problem: "the time can be at most a year out" };
+  if (o.replaces === undefined) return { at };
+  const replaces = isoInstant(o.replaces);
+  return replaces ? { at, replaces } : { problem: "replaces must be the pending run's time" };
+}
+
+/** Whether a sprout can be started once at a set time: it has steps, and neither a watch nor a queue decides what it runs. */
+export const canRunOnce = (r: Routine): boolean => !r.watch && !r.todoDriven && r.steps.length > 0;
+
+/** Why a one-time run didn't start (#1760). Never carries a signal or group name. */
+export type RunOnceSkipReason = "running" | "held" | "late" | "changed" | "failed";
+export interface RunOnceSkip { name: string; at: string; reason: RunOnceSkipReason }
+
+const RUN_ONCE_SKIP_TEXT: Record<RunOnceSkipReason, string> = {
+  running: "it was already running",
+  held: "it was on hold",
+  late: "I was closed or asleep at that time",
+  changed: "it changed and can't be started this way any more",
+  failed: "it couldn't be started",
+};
+
+/** The owner's notice for a skipped one-time run, in Bean's words. An earlier day's time carries its date. */
+export function runOnceSkipText(s: RunOnceSkip, now: Date): string {
+  const at = new Date(s.at);
+  const day = at.toDateString() === now.toDateString() ? "" : `on ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} `;
+  return `I didn't run **${s.name}** ${day}at ${slotTime(at)} because ${RUN_ONCE_SKIP_TEXT[s.reason]}.` +
+    (s.reason === "changed" ? "" : " Use **Run now** in the Sprouts window to start it.");
+}
+
 /** Why the scheduler host refused an extension (#1236) — a fixed set the bots word themselves. */
 export const SPROUT_EXTEND_REFUSALS = ["missing", "invalid", "standby", "failed", "unavailable"] as const;
 export type SproutExtendRefusal = (typeof SPROUT_EXTEND_REFUSALS)[number];

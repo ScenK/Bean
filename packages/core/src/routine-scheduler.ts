@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { coordinationOf, describeCoordinationErrors, type GroupHold, type HandoffEdge, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
 import { judgeBatch, type RunSignals, type BoardReport } from "./signal-writes.js";
 import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
-import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
+import type { Routine, RoutineState, RoutineWatch, RunOnce, RunOnceOrigin, RunRecord, RunStatus } from "./routine-store.js";
+import { canRunOnce, type RunOnceSkip, type RunOnceSkipReason } from "./sprout-switch.js";
 import { firedEdges, HANDOFF_MAX_HOPS, handoffHash, HOP_CAP_REASON, longestChain, newHandoffs, type HandoffLineage, type HandoffRow, type NewHandoff } from "./handoffs.js";
 import { evaluateGuards, groupHoldOf, groupPausedText, guardsText } from "./standing.js";
 import { takesAnswers } from "./sprout-answers.js";
@@ -53,6 +54,7 @@ export interface HandoffDeps {
 /** Its guards or its group's pause refused it. `text` names the signals or the group, so it's for the owner only; the `reason` beside it doesn't. */
 export interface GuardRefusal { text: string; canForce: boolean }
 /** Key-free: a refusal's reason can reach a shared channel. */
+export const RUNNING_REASON = "already running";
 export const BLOCKED_REASON = "it's on hold — waiting on a signal";
 export const GROUP_PAUSED_REASON = "it's on hold — its group is paused";
 
@@ -114,6 +116,13 @@ export interface RoutineSchedulerDeps {
   /** Fired once at start(), after their failed records were saved, with every sprout whose run the
    * last Bean left unfinished (same path to the owner as `onMissed`). */
   onInterrupted?: (interrupted: InterruptedSprout[]) => void;
+  /** One-time runs (#1760). Absent = a pending one stays pending. */
+  runOnce?: {
+    /** Starts it like Run now, outside its lane, and answers at admission; the result also goes to `origin`. */
+    start: (name: string, origin: RunOnceOrigin) => Promise<TriggerResult>;
+    /** Its time passed and it wasn't started; its pending run is already cleared. */
+    skipped: (skip: RunOnceSkip) => void;
+  };
 }
 
 /** A sprout that missed a slot while Bean was closed: `at` = its first missed slot (ISO). */
@@ -274,6 +283,8 @@ const CHANGED_REASON = "the handoff or its target changed since";
 const NOT_RUNNING_REASON = "Bean isn't running sprouts right now";
 
 const TICK_MS = 30_000;
+/** How late a one-time run may still start. */
+export const RUN_ONCE_GRACE_MS = 10 * 60_000;
 export const ALARM_AFTER = 3;
 
 /** Due = the routine's next fire time after its schedule base has passed. The base is
@@ -764,7 +775,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (routine.watch && routine.steps.length === 0) return "a notify-only watch has no steps to run — use Check now";
     const slots = deps.claimTodo ? parallelSlots(routine) : 1;
     const live = count(routine.name);
-    if (live >= slots) return slots > 1 ? `${live}/${slots} running` : "already running";
+    if (live >= slots) return slots > 1 ? `${live}/${slots} running` : RUNNING_REASON;
     return undefined;
   };
   /** `refuseRun`, then the guards unless `force`. */
@@ -903,6 +914,40 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     }
   }
 
+  /** Starts, or skips and reports, one pending one-time run whose time has come (#1760). True = started.
+   * It's saved as cleared first, so a crash can't start it twice; a failed save throws with nothing started. */
+  async function startOnce(name: string, once: NonNullable<RoutineSchedulerDeps["runOnce"]>, at: Date): Promise<boolean> {
+    const taken = await withSprout(name, async () => {
+      const routine = await find(name);
+      let run: RunOnce | undefined;
+      await withStates((all) => {
+        const s = all[name];
+        if (!mayFire() || !s?.runOnce || Date.parse(s.runOnce.at) > at.getTime()) return undefined;
+        run = s.runOnce;
+        return { ...all, [name]: { ...s, runOnce: undefined } };
+      });
+      return run && { run, routine };
+    });
+    if (!taken) return false;
+    const { run, routine } = taken;
+    let reason: RunOnceSkipReason;
+    if (at.getTime() - Date.parse(run.at) > RUN_ONCE_GRACE_MS) reason = "late";
+    else if (!routine || isArchived(routine, now()) || !canRunOnce(routine)) reason = "changed";
+    else if (!mayFire()) reason = "failed"; // the lease went while saving: another Bean may be running it
+    else {
+      try {
+        const t = await once.start(name, run.origin);
+        if (t.status === "started") return true;
+        reason = t.status !== "refused" ? "failed" : t.blocked ? "held" : t.reason === RUNNING_REASON ? "running" : "failed";
+      } catch (err) {
+        console.error(`bean: sprout "${name}"'s one-time run failed to start`, err);
+        reason = "failed";
+      }
+    }
+    once.skipped({ name, at: run.at, reason });
+    return false;
+  }
+
   async function tick(): Promise<void> {
     if (sweeping) await sweeping;
     if (!mayFire()) return;
@@ -922,8 +967,22 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try {
       const states = await deps.loadStates();
       const nowT = now();
+      // One-time runs first, judged at the same instant as the slots below: one that starts covers a
+      // slot due in this tick.
+      const once = deps.runOnce;
+      const ranOnce = new Set<string>();
+      if (once) {
+        await Promise.all(Object.entries(states).filter(([, s]) => s.runOnce && Date.parse(s.runOnce.at) <= nowT.getTime()).map(async ([name]) => {
+          try {
+            if (await startOnce(name, once, nowT)) ranOnce.add(name);
+          } catch (err) {
+            console.error(`bean: sprout "${name}"'s one-time run wasn't started; trying again on the next tick`, err);
+          }
+        }));
+      }
       // Runs start only after every poll in this pass, so one long run can't stall other watches.
       for (const routine of candidates) {
+        if (ranOnce.has(routine.name)) continue;
         try {
           await consider(routine, states[routine.name], nowT);
         } catch (err) {
@@ -1489,6 +1548,21 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       checking.delete(routine.name);
       seenOff.delete(routine.name);
       return out;
+    },
+    /** Sets (or, `next` undefined, cancels) the pending one-time run (#1760), state only — the host checks the
+     * request, in its lane. `seen` = the pending time the caller saw; false = another one is pending now, nothing written. */
+    async setRunOnce(name: string, next: RunOnce | undefined, seen: string | undefined): Promise<boolean> {
+      let ok = false;
+      await withStates((all) => {
+        const pending = all[name]?.runOnce?.at;
+        ok = pending === undefined || seen === undefined ? pending === seen : Date.parse(pending) === Date.parse(seen);
+        return ok ? { ...all, [name]: { ...(all[name] ?? { history: [] }), runOnce: next } } : undefined;
+      });
+      return ok;
+    },
+    /** Drops a deleted sprout's pending one-time run, so a new sprout of that name doesn't inherit it. */
+    async clearRunOnce(name: string): Promise<void> {
+      await withStates((all) => (all[name]?.runOnce ? { ...all, [name]: { ...all[name], runOnce: undefined } } : undefined));
     },
     /** Resolves once every queued .state.json write has landed (shutdown: stop(), then await this). */
     settle: (): Promise<void> => stateChain.then(() => {}),

@@ -60,6 +60,7 @@ export interface RoutineWiringDeps {
   alarm: NonNullable<RoutineSchedulerDeps["alarm"]>;
   onMissed?: RoutineSchedulerDeps["onMissed"];
   onInterrupted?: RoutineSchedulerDeps["onInterrupted"];
+  runOnce?: RoutineSchedulerDeps["runOnce"];
   /** Posts a closed sprout dispatch's result at its origin (#919). False = this host can't reach
    * that origin; the row stays owed. Absent = owed results wait. */
   deliverDispatch?: (d: Dispatch) => Promise<boolean>;
@@ -173,6 +174,7 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     alarm: deps.alarm,
     ...(deps.onMissed ? { onMissed: deps.onMissed } : {}),
     ...(deps.onInterrupted ? { onInterrupted: deps.onInterrupted } : {}),
+    ...(deps.runOnce ? { runOnce: deps.runOnce } : {}),
   });
   const sweep = async (): Promise<void> => {
     const deliver = deps.deliverDispatch;
