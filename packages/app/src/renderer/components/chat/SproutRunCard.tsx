@@ -37,7 +37,7 @@ export function SproutRunCard({
         <>
           <div class="bean-delegate-task">{plan.actionLine}</div>
           {plan.held ? <div class="bean-delegate-ask" role="note">{`On hold: ${plan.held.text}`}</div> : null}
-          {plan.thenTargets ? <div class="bean-delegate-ask">{`Then may start: ${plan.thenTargets.join(", ")}`}</div> : null}
+          {plan.thenTargets ? <div class="bean-delegate-ask">{`Then hands off to: ${plan.thenTargets.join(", ")}`}</div> : null}
           <div class="bean-delegate-ask">{`Results go to ${plan.resultsTo}`}</div>
           <div class="bean-card-actions">
             <button type="button" class="bean-btn" onClick={onTrigger}>{plan.held?.canForce && canForce ? runAnywayLabel(plan) : check ? "Check now" : "Run"}</button>

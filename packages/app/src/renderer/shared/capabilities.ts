@@ -64,6 +64,8 @@ export interface Capabilities {
   desktopNotify: boolean | undefined;
   /** Whether the core reads text files attached to a chat: a local core does, a remote one says so in its handshake. */
   textDocuments: Support;
+  /** Whether a sprout can check a watch when it ends (`then` with `action: "check"`): a local core does, a remote one says so in its handshake. */
+  handoffCheck: Support;
   /** The remote core's host (`user@host`); undefined for a local core. */
   host: string | undefined;
 }
@@ -83,6 +85,12 @@ export function supportNow(op: string): Support {
   return supportFor(coreStatusNow(), op);
 }
 
+/** An optional feature the handshake announces; a local core has them all. */
+function announced(core: CoreStatus, feature: "textDocuments" | "handoffCheck"): Support {
+  const remote = core.kind === "remote";
+  return !coreStatusKnown() || (remote && !handshake) ? "unknown" : !remote || handshake?.[feature] ? "yes" : "no";
+}
+
 export function useCapabilities(): Capabilities {
   const core = useCoreStatus();
   const [, rerender] = useState(0);
@@ -100,7 +108,8 @@ export function useCapabilities(): Capabilities {
     platform: handshake?.platform,
     tz: handshake?.tz,
     desktopNotify: handshake?.desktopNotify,
-    textDocuments: !coreStatusKnown() || (remote && !handshake) ? "unknown" : !remote ? "yes" : handshake?.textDocuments ? "yes" : "no",
+    textDocuments: announced(core, "textDocuments"),
+    handoffCheck: announced(core, "handoffCheck"),
     host: remote ? core.host : undefined,
   };
 }

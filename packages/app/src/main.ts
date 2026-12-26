@@ -840,7 +840,7 @@ app.whenReady().then(async () => {
         // In-process host on this Mac: everything; off macOS there's no Terminal.app or system controls.
         handshake: buildHandshake(pkg.version, process.platform, process.platform === "darwin"
           ? ["systemControls", "terminalHandoff", "pty", "pathOpen"] : ["pty", "pathOpen"],
-        { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: true, textDocuments: true }),
+        { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, desktopNotify: true, textDocuments: true, handoffCheck: true }),
         shell: shellOps,
         terminalTasks: terminals,
         isChatClient,

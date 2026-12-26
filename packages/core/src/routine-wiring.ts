@@ -5,7 +5,7 @@ import type { CliName } from "./launcher.js";
 import { dbFile, outboxDir, personaFile, remindersFile, routinesDir, routineStateFile, skillsDir } from "./config.js";
 import type { DelegateSpawnFn } from "./delegate.js";
 import {
-  claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, enqueueHandoffTodo, getHeldSlot, listGroupHolds, listSignals, recoverHandoffs, settleHandoffs, upsertHeldSlot,
+  claimChecks, claimHandoff, commitRunOutcome, consumeHeldSlot, deleteHeldSlot, dropHeldSlot, dueHandoffs, enqueueHandoffTodo, getHeldSlot, listGroupHolds, listSignals, recoverHandoffs, settleCheckSuccess, settleHandoffs, upsertHeldSlot,
 } from "./coordination-store.js";
 import { deliverDispatches, interruptOpenDispatches, type Dispatch } from "./dispatch-store.js";
 import { loadMemories } from "./memory/store.js";
@@ -140,7 +140,9 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     commitSignals: (routine, runId, signals, handoffs = []) => {
       if (!commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs }, new Date())) {
         console.warn(`bean: dropped sprout "${routine}"'s signals and handoffs — this Bean doesn't hold the scheduler lease`);
+        return false;
       }
+      return signals.signals.length > 0;
     },
     signals: () => listSignals(db),
     groupHolds: (now) => listGroupHolds(db, now),
@@ -152,9 +154,11 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
       delete: (r) => deleteHeldSlot(db, r),
     },
     handoffs: {
-      recover: (now) => recoverHandoffs(db, deps.leaseHolder(), now),
+      recover: (now, excludeIds) => recoverHandoffs(db, deps.leaseHolder(), now, excludeIds),
       due: () => dueHandoffs(db),
       claim: (id, now) => claimHandoff(db, deps.leaseHolder(), id, now),
+      claimChecks: (leadId, followerIds, now) => claimChecks(db, deps.leaseHolder(), leadId, followerIds, now),
+      settleCheckSuccess: (leadId, reason, followerIds, now) => settleCheckSuccess(db, deps.leaseHolder(), leadId, reason, followerIds, now),
       queue: (e, now) => enqueueHandoffTodo(db, deps.leaseHolder(), e, now),
       settle: (ids, status, reason, now) => settleHandoffs(db, deps.leaseHolder(), ids, status, reason, now),
     },

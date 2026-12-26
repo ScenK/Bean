@@ -221,10 +221,10 @@ export interface SproutRunCardInput {
   result?: string;
 }
 
-/** A sprout-run card's lines under what it does: what holds it, and what may start after it. */
+/** A sprout-run card's lines under what it does: what holds it, and what it hands off to. */
 export const sproutRunLines = (p: SproutRunPlan): string[] => [
   ...(p.held ? [`On hold: ${p.held.text}`] : []),
-  ...(p.thenTargets ? [`Then may start: ${p.thenTargets.join(", ")}`] : []),
+  ...(p.thenTargets ? [`Then hands off to: ${p.thenTargets.join(", ")}`] : []),
 ];
 export const sproutRunLabel = (p: SproutRunPlan): string =>
   p.held?.canForce ? runAnywayLabel(p) : p.action === "check" ? "Check now" : "Run";

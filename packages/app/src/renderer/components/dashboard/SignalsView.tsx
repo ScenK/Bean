@@ -15,7 +15,7 @@ import { holdText, membersOf, resumeChange, resumeNote } from "../routines/group
 import { wallClock, whenLabel, type ScheduleZone } from "../routines/core-zone.js";
 import { agoText } from "../routines/watch-status.js";
 import {
-  allowTarget, blockedCauses, connectionLines, heldSlotText, impactText, isUnreadable, ownerChange, PIN_FOR, rejectionText, runOf,
+  allowTarget, blockedCauses, connectionLines, handoffStatusText, heldSlotText, impactText, isQuietHandoff, isUnreadable, ownerChange, PIN_FOR, rejectionText, runOf,
   shadowValue, sortSignals, type SignalEditKind,
 } from "./signals.js";
 
@@ -140,9 +140,9 @@ export function SignalsView(props: {
     }
   };
 
-  const runLink = (routine: string, runId: string | undefined) => {
+  const runLink = (routine: string, runId: string | undefined, label?: string) => {
     const run = runOf(states, routine, runId);
-    return run ? <> · <button type="button" class="bean-dash-link" aria-label={`Open the run of ${routine}`} onClick={() => openRun({ routine, startedAt: run.startedAt })}>Run</button></> : null;
+    return run ? <> · <button type="button" class="bean-dash-link" aria-label={label ? undefined : `Open the run of ${routine}`} onClick={() => openRun({ routine, startedAt: run.startedAt })}>{label ?? "Run"}</button></> : null;
   };
   const sproutLink = (name: string) => routines.some((r) => r.name === name)
     ? <button type="button" class="bean-dash-link" onClick={() => openSprout(name)}>{name}</button>
@@ -353,11 +353,11 @@ export function SignalsView(props: {
         <section class="bean-dash-signals-section" aria-label="Recent handoffs">
           <div class="bean-field-label">RECENT HANDOFFS</div>
           {data.events.length === 0 ? <div class="bean-routines-coord-note">No sprout has handed off to another yet.</div> : data.events.map((e) => (
-            <div key={e.id} class="bean-routines-coord-row" data-handoff={e.status}>
+            <div key={e.id} class={`bean-routines-coord-row${isQuietHandoff(e) ? " bean-dash-handoff--quiet" : ""}`} data-handoff={e.status}>
               {sproutLink(e.source)} → {sproutLink(e.target)}
-              <span class={e.status === "refused" || e.status === "failed" ? "bean-routines-coord-note--bad" : ""}>{e.status}</span>
+              <span class={e.status === "refused" || e.status === "failed" ? "bean-routines-coord-note--bad" : ""}>{handoffStatusText(e)}</span>
               {e.action === "queue" ? <span>“{e.task}”</span> : null}
-              <span class="bean-routines-hold-source">{e.reason ? `${e.reason} · ` : ""}{agoText(e.createdAt, now)}{runLink(e.source, e.runId)}</span>
+              <span class="bean-routines-hold-source">{e.reason ? `${e.reason} · ` : ""}{agoText(e.createdAt, now)}{runLink(e.source, e.runId, `${e.source}'s run`)}</span>
             </div>
           ))}
           {data.moreEvents ? <button type="button" class="bean-routines-todo-link" disabled={read.refreshing || Boolean(away)} onClick={() => setEventPages((n) => n + 1)}>Show more</button> : null}

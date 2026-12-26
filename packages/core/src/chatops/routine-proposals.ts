@@ -139,7 +139,10 @@ function coordinationLines(r: Routine): string[] {
     ...(r.group ? [`In group ${r.group}`] : []),
     ...requires.map((g) => `${g.mode === "blockIf" ? "Holds while" : "Only runs when"} ${g.key} = ${g.is}`),
     ...(writes.length > 0 ? [`Can set ${names(writes.map((w) => w.key))}`] : []),
-    ...(then.length > 0 ? [`Then starts ${names(then.map((e) => e.target))}`] : []),
+    ...([["start", "Then starts"], ["check", "Then checks"], ["queue", "Then queues in"]] as const).flatMap(([action, label]) => {
+      const targets = then.filter((e) => e.action === action).map((e) => e.target);
+      return targets.length > 0 ? [`${label} ${names(targets)}`] : [];
+    }),
   ];
 }
 
