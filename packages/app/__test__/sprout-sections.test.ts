@@ -162,6 +162,7 @@ test("what a check of a watch would do, first match first (#1741)", () => {
   expect(p(w)).toEqual({ text: "Checks w right after this one." }); // `seeded` unknown: no warning
   // Starting an off watch never offers to replace the watch.
   expect(handoffPreview("w", [off], {})).toEqual({ text: "Off — won't start from other sprouts", bad: true, fix: "open" });
+  expect(handoffPreview("w", [off], { w: st({ seeded: false }) })).toEqual(open("Needs review first — open it to turn it on."));
 });
 
 test("guards, sources and problems read in words, never a raw step id", () => {
