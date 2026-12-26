@@ -1,4 +1,4 @@
-import type { GuardBlock, OwnerSignalMutation, Routine, RunRecord, SignalEntry, SignalRejection } from "@bean/core";
+import type { GuardBlock, HandoffEvent, OwnerSignalMutation, Routine, RunRecord, SignalEntry, SignalRejection } from "@bean/core";
 import { coordinationOf, SIGNAL_TOKEN_RE } from "@bean/core/coordination-types";
 import { nextRun } from "@bean/core/cron";
 import { deriveConnections, guardsText, signalImpact, signalValue } from "@bean/core/standing";
@@ -110,10 +110,24 @@ export const allowTarget = (r: SignalRejection): SproutsTarget => ({
 /** One line of the wiring: a missing end = no sprout there. */
 export interface ConnectionLine { from?: string; via: string; to?: string }
 
+const DOES: Record<HandoffEvent["action"], string> = { start: "starts it", queue: "queues a task", check: "checks its watch" };
+const DID: Record<HandoffEvent["action"], string> = { start: "started", queue: "queued", check: "checked" };
+
+/** What a handoff did: past tense only once it was delivered. */
+export function handoffStatusText(e: Pick<HandoffEvent, "action" | "status">): string {
+  if (e.status === "delivered") return DID[e.action];
+  if (e.status === "starting") return e.action === "check" ? "checking" : "starting";
+  return `${e.action} ${e.status}`;
+}
+
+/** A handoff that changed nothing: merged into another, or a check that found nothing new. */
+export const isQuietHandoff = (e: Pick<HandoffEvent, "action" | "status" | "reason">): boolean =>
+  e.status === "deduped" || (e.action === "check" && e.status === "delivered" && e.reason?.startsWith("nothing new") === true);
+
 export function connectionLines(routines: readonly Routine[], filter = ""): ConnectionLine[] {
   const c = deriveConnections(routines);
   const lines: ConnectionLine[] = [
-    ...c.handoffs.map(({ source, edge }) => ({ from: source, via: `${typeof edge.on === "object" ? `on ${edge.on.route}` : "on ok"}${edge.action === "queue" ? ", queues a task" : ""}`, to: edge.target })),
+    ...c.handoffs.map(({ source, edge }) => ({ from: source, via: `${typeof edge.on === "object" ? `on ${edge.on.route}` : "on ok"}, ${DOES[edge.action]}`, to: edge.target })),
     ...c.signals.flatMap(({ key, writers, readers }) => {
       const from = [...new Set(writers.map((w) => w.routine))];
       const reads = readers.map(({ routine, guard }) => ({ to: routine, via: `${guard.mode === "needs" ? "runs only when" : "holds while"} ${key} = ${guard.is}` }));

@@ -8,7 +8,7 @@ import type { RoutineStateView } from "@bean/host";
 import { cadenceText } from "../src/renderer/components/routines/cadence.js";
 import { scheduleZone } from "../src/renderer/components/routines/core-zone.js";
 import {
-  bindWrite, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine,
+  bindWrite, checkedAfterText, checkersOf, checkPreview, dependentsText, guardsSentence, handoffPreview, isOrphan, newEdge, plainProblem, prefillWrite, queuePreview, rowProblem, setRow, shortTtlNote, signalSourceText, standingLine, startersOf,
 } from "../src/renderer/components/routines/coordination-text.js";
 
 const p = (name: string, path = `/w/${name}`): Project => ({ name, path });
@@ -116,6 +116,54 @@ test("the rail's extra line says blocked, waiting, running-then-blocked or unsta
   expect([cadenceText(next, ["first"]), cadenceText(next), cadenceText(first)]).toEqual(["After first", "After another sprout", "Daily 8:00"]);
 });
 
+test("a check handoff doesn't start its target, but the target says who checks it (#1741)", () => {
+  const next = r("next", [], { cron: undefined, triggered: true });
+  const a = r("a", [], { then: [{ id: "x", target: "next", action: "check" }] });
+  const b = r("b", [], { enabled: false, then: [{ id: "x", target: "next", action: "check" }, { id: "y", target: "other", action: "queue", task: "t" }] });
+  const list = [a, b, next];
+  expect([startersOf("next", list), checkersOf("next", list), startersOf("other", list), checkersOf("other", list)]).toEqual([[], ["a", "b"], ["b"], []]);
+  expect(isOrphan(next, list)).toBe(true);
+  expect(checkedAfterText("next", list)).toBe("Also checked after a, b (off)");
+  expect(checkedAfterText("other", list)).toBeUndefined();
+  expect(dependentsText("next", list)).toBe("\n\nChecked after: a, b. Those handoffs will do nothing.");
+});
+
+test("what a check of a watch would do, first match first (#1741)", () => {
+  const now = new Date("2026-12-20T12:00:00Z"); // 21:00 in Tokyo
+  const w = r("w", [], { cron: undefined, todoDriven: true, watch: { kind: "command", command: "true" } });
+  const notify = { ...w, todoDriven: undefined, steps: [] };
+  const closed: Routine = { ...w, watch: { kind: "command", command: "true", window: { from: "09:00", to: "17:00" } } };
+  const p = (t: Routine | undefined, s: Partial<RoutineStateView> = {}) => {
+    const view = checkPreview("w", t ? [t] : [], { w: st(s) }, now, tokyo);
+    return { ...view, text: view.text.replace(/\(\d\d:\d\d here\)/, "(HH:MM here)") }; // this machine's own clock
+  };
+  const group = (clearsAt?: string) => ({ standing: { kind: "group" as const, text: "", runningCount: 0, ...(clearsAt ? { clearsAt } : {}) } });
+  const open = (text: string) => ({ text, bad: true, fix: "open" });
+  const off = { ...w, enabled: false };
+  const bad = { then: "x" as never };
+  // Each case also has the causes of later ones, so the order is what's tested.
+  expect(p(undefined)).toEqual({ text: "That sprout doesn't exist, so nothing is checked.", bad: true });
+  expect(p({ ...off, needsOwnerApproval: true }, { ended: { archived: true, text: "Nothing by Dec 1" } })).toEqual(open("Archived · Nothing by Dec 1 — it won't be checked."));
+  expect(p(off, { ended: { archived: false, text: "Paused — nothing by Dec 18 · archives Dec 25" } })).toEqual(open("Ended · nothing by Dec 18 · archives Dec 25 — it won't be checked."));
+  expect(p({ ...off, ...bad, needsOwnerApproval: true }, { seeded: false })).toEqual(open("Needs your approval first."));
+  expect(p({ ...off, ...bad }, { seeded: false })).toEqual(open("Needs review first."));
+  expect(p({ ...off, ...bad })).toEqual(open("Needs fixing — it won't be checked."));
+  expect(p(r("w", [], { enabled: false }))).toEqual(open("Off — it won't be checked."));
+  expect(p(r("w"), group())).toEqual(open("It has no watch, so there's nothing to check."));
+  expect(p(closed, group())).toEqual({ text: "Its group is paused — the check waits up to 24 hours." });
+  expect(p(closed, group("2026-12-21T12:00:01.000Z"))).toEqual({ text: "Its group is paused until Mon, Dec 21 devbox time (Asia/Tokyo) — too long to wait, so this check is dropped.", bad: true });
+  expect(p(closed, group("2026-12-21T12:00:00.000Z"))).toEqual({ text: "Its group is paused — waits until tomorrow 21:00 devbox time (Asia/Tokyo) (HH:MM here)." });
+  expect(p(w, group("2026-12-20T11:00:00.000Z")).text).toBe("Checks w right after this one."); // already over
+  expect(p({ ...closed, steps: [] }, { standing: held() }).text).toBe("Waits until tomorrow 09:00 devbox time (Asia/Tokyo) (HH:MM here), when its watch hours start.");
+  expect(p(notify, { standing: held(), seeded: false })).toEqual({ text: "On hold now (quota = low) — the check waits up to 24 hours." });
+  expect(p(w, { standing: held(), seeded: false, pollError: "x" })).toEqual({ text: "Its first check only notes what's already there — nothing counts as new.", warn: true });
+  expect(p(w, { standing: held(), pollError: "x" })).toEqual({ text: "Its last check failed — this one may too.", fix: "open" });
+  expect(p(w, { standing: held() })).toEqual({ text: "Checks right away; new items wait until it's off hold (quota = low)." });
+  expect(p(w)).toEqual({ text: "Checks w right after this one." }); // `seeded` unknown: no warning
+  // Starting an off watch never offers to replace the watch.
+  expect(handoffPreview("w", [off], {})).toEqual({ text: "Off — won't start from other sprouts", bad: true, fix: "open" });
+});
+
 test("guards, sources and problems read in words, never a raw step id", () => {
   expect(guardsSentence([{ mode: "blockIf", key: "A", is: "low" }, { mode: "blockIf", key: "B", is: "red" }, { mode: "needs", key: "C", is: "green" }]))
     .toBe("Holds while A = low or B = red. Also needs C = green.");
@@ -126,6 +174,7 @@ test("guards, sources and problems read in words, never a raw step id", () => {
   expect(signalSourceText({ ...s, setBy: "owner", pinned: true }, now, tokyo)).toBe("pinned by you 12m ago · until you unpin it");
   const steps: Routine["steps"] = [{ kind: "chat", id: "secret-id", skill: "triage", instruction: "x" }];
   expect(plainProblem('then 2 needs a route label that step "secret-id" declares', steps)).toBe("handoff 2 needs a route label that step 1 · triage declares");
+  expect(plainProblem('sprout "a": then 1 needs action: "start" or "queue"', steps)).toBe("This core can't check other sprouts yet. Update it in About.");
   const gone = r("a", [], { writes: [{ key: "k", values: ["v"], ttlMinutes: null, on: "step", stepId: 'old "id"' }] });
   expect(rowProblem(gone, "writes", 0)).toBe("uses a step that's gone — pick another");
 });

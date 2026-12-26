@@ -4,6 +4,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import type { Routine, RoutineBrief } from "@bean/core";
 import { RoutinesPanel } from "../src/renderer/components/routines/RoutinesPanel.js";
+import { HandoffsEditor } from "../src/renderer/components/routines/Coordination.js";
 import { DescribePane } from "../src/renderer/components/routines/RoutineBuilder.js";
 import { StepsEditor } from "../src/renderer/components/routines/StepsEditor.js";
 
@@ -15,11 +16,14 @@ const sprout = (extra: Partial<Routine> = {}): Routine => ({
 });
 
 let routines: Routine[] = [];
+let states: Record<string, object> = {};
+let core: { status: object; handshake: object } = { status: { kind: "local" }, handshake: { capabilities: [] } };
 const saves: Routine[] = [];
+let pushStatus: ((s: object) => void) | undefined;
 const stubBean = (): void => {
   const fixed: Record<string, unknown> = {
-    routinesList: routines, routinesState: {}, routinesBuilds: [], listSkills: [], listProjects: [],
-    getConfig: {}, destinationsList: [], todosList: [], routinesSinkRecipients: {}, handshake: { capabilities: [] }, coreStatus: { kind: "local" },
+    routinesList: routines, routinesState: states, routinesBuilds: [], listSkills: [], listProjects: [],
+    getConfig: {}, destinationsList: [], todosList: [], routinesSinkRecipients: {}, handshake: core.handshake, coreStatus: core.status,
   };
   // Real keys for the ones a hook spreads (`{ ...window.bean }` drops proxy-only keys).
   const own = { availableClis: async () => ["claude"], availableModels: async () => [] };
@@ -28,6 +32,7 @@ const stubBean = (): void => {
       if (key in t) return t[key as keyof typeof t];
       if (key === "routinesSave") return async (r: Routine) => { saves.push(r); routines = routines.some((x) => x.name === r.name) ? routines.map((x) => (x.name === r.name ? r : x)) : [r]; };
       if (key === "routinesList") return async () => routines;
+      if (key === "onCoreStatus") return (fn: (s: object) => void) => { pushStatus = fn; };
       if (key.startsWith("on")) return () => () => {};
       return async () => fixed[key];
     },
@@ -283,5 +288,110 @@ describe("Then start another sprout (#1669)", () => {
     const root = await mountPanel();
     await openRow(root, "report");
     expect(root.textContent).not.toContain("Then start another sprout");
+  });
+});
+
+describe("Then check a watch, read truthfully (#1741)", () => {
+  const press = async (root: HTMLElement, text: string): Promise<void> => {
+    await act(async () => { [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click(); });
+    await flush();
+  };
+  const click = async (root: HTMLElement, name: string): Promise<void> => {
+    act(() => [...root.querySelectorAll<HTMLElement>(".bean-routines-row")].find((r) => r.querySelector(".bean-skills-row-name")!.textContent === name)!.click());
+    await flush();
+  };
+  const describeIt = (root: HTMLElement): void => act(() => {
+    const desc = root.querySelector<HTMLTextAreaElement>(".bean-routines-desc-text")!;
+    desc.value = "edited"; desc.dispatchEvent(new Event("input"));
+  });
+  const title = (root: HTMLElement): string | undefined => root.querySelector(".bean-routines-name-text")?.textContent ?? undefined;
+  const watch = (extra: Partial<Routine> = {}): Routine => sprout({ name: "feed", cron: undefined, enabled: true, todoDriven: true, watch: { kind: "feed", url: "https://example.invalid/feed.xml" }, ...extra });
+  const checks = (extra: Partial<Routine> = {}): Routine => sprout({ enabled: true, then: [{ id: "c", target: "feed", action: "check" }], ...extra });
+  const attach = async (handshake: object): Promise<void> => {
+    core = { status: { kind: "remote", host: "me@box", state: "attached" }, handshake: { contract: 10, core: "1.0.0", platform: "linux", capabilities: [], ...handshake } };
+    act(() => pushStatus?.({ kind: "remote", host: "me@box", state: "reconnecting" }));
+    await flush();
+  };
+  afterEach(() => {
+    core = { status: { kind: "local" }, handshake: { capabilities: [] } };
+    states = {};
+    act(() => pushStatus?.({ kind: "local" }));
+    for (const el of [...document.body.children]) act(() => render(null, el));
+  });
+
+  it("the report says it checks the watch and warns before its first check; the watch says who checks it, reading and editing", async () => {
+    routines = [checks(), watch()];
+    states = { feed: { history: [], running: false, runningCount: 0, seeded: false } };
+    const root = await mountPanel();
+    await click(root, "report");
+    expect(root.querySelector(".bean-routines-handoff-line")!.textContent).toBe("When it finishes ok, checks feed · Its first check only notes what's already there — nothing counts as new.");
+    await click(root, "feed");
+    const when = (): string => root.querySelector(".bean-routines-when")!.textContent!;
+    expect(when()).toContain("Also checked after report");
+    act(() => root.querySelector<HTMLButtonElement>('[data-recipe-edit="when"]')!.click());
+    await flush();
+    expect(when()).toContain("Also checked after report");
+  });
+
+  it("Open it and the rail ask before dropping unsaved edits; a never-enabled watch lands on its review card", async () => {
+    routines = [checks(), watch({ enabled: false }), sprout({ name: "other" })];
+    states = { feed: { history: [], running: false, runningCount: 0, seeded: false } };
+    const root = await mountPanel();
+    await openRow(root, "report");
+    describeIt(root);
+    const asked: string[] = [];
+    let yes = false;
+    window.confirm = (m) => { asked.push(m!); return yes; };
+    await press(root, "Open it");
+    await click(root, "other");
+    await click(root, "report"); // the open one: nothing to ask
+    expect(asked.map((m) => m.split("\n")[0])).toEqual(['Open "feed"?', 'Open "other"?']);
+    expect(title(root)).toBe("report");
+    expect(root.querySelector<HTMLTextAreaElement>(".bean-routines-desc-text")!.value).toBe("edited");
+    yes = true;
+    await press(root, "Open it");
+    expect(asked).toHaveLength(3);
+    expect([...root.querySelectorAll("button")].some((b) => b.textContent === "Open in editor")).toBe(true);
+    await click(root, "other"); // nothing unsaved any more
+    expect(asked).toHaveLength(3);
+    expect(title(root)).toBe("other");
+  });
+
+  it("until the core says what it runs, a check can only be removed, with no claim about the core", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const drafts: Routine[] = [];
+    const draft = checks({ then: [{ id: "s", target: "other", action: "start" }, { id: "c", target: "feed", action: "check" }] });
+    act(() => render(h(HandoffsEditor, {
+      draft, setDraft: (r: Routine) => drafts.push(r), selected: "report", routines: [draft, watch()], states: {}, board: "unknown", handoffCheck: "unknown",
+      zone: { timeZone: undefined, label: "local time", unknown: false, differs: false }, notifyOnly: false, canSave: true, fixTarget: () => {}, openTarget: () => {},
+    }), root));
+    expect(root.textContent).toBe("When it finishes ok, starts otherWhen it finishes ok, checks feed ×");
+    expect(root.querySelector("select")).toBeNull();
+    act(() => root.querySelector<HTMLButtonElement>('[aria-label="Remove the check of feed"]')!.click());
+    expect(drafts[0]!.then).toEqual([{ id: "s", target: "other", action: "start" }]);
+  });
+
+  it("a core that refuses checks: the row only goes away, and switching off sends the saved copy", async () => {
+    await attach({ ops: ["boardList", "routinesSave"] });
+    routines = [checks(), watch()];
+    const root = await mountPanel();
+    act(() => pushStatus!(core.status));
+    await flush();
+    await openRow(root, "report");
+    const handoffs = (): HTMLElement => root.querySelector(".bean-routines-handoffs")!;
+    expect(handoffs().textContent).toContain("When it finishes ok, checks feed");
+    expect(handoffs().textContent).toContain("This core can't check other sprouts, so this sprout won't run by itself.");
+    expect(handoffs().querySelector("select")).toBeNull();
+    describeIt(root);
+    await act(async () => { root.querySelector<HTMLButtonElement>('.bean-routines-status-switch [role="switch"]')!.click(); });
+    await flush();
+    expect(saves).toEqual([{ ...checks(), enabled: false }]);
+    act(() => handoffs().querySelector<HTMLButtonElement>('[aria-label="Remove handoff 1"]')!.click());
+    expect(handoffs().textContent).not.toContain("can't check");
+    await save(root);
+    expect(saves.at(-1)!.then).toBeUndefined();
+    await click(root, "feed");
+    expect(root.querySelector(".bean-routines-when")!.textContent).not.toContain("Also checked after");
   });
 });

@@ -2,6 +2,7 @@ import type { HandoffEdge, Routine, RoutineStep, SignalEntry, SignalGuard, Signa
 import { coordinationOf } from "@bean/core/coordination-types";
 import { nextRun } from "@bean/core/cron";
 import { guardsText } from "@bean/core/standing";
+import { inWatchWindow, nextWindowStart } from "@bean/core/watch-window";
 import type { RoutineStateView } from "@bean/host";
 import { datedLabel, hereSuffix, pausedText, wallClock, whenLabel, zoneTail, type ScheduleZone } from "./core-zone.js";
 import { agoText, everyMinutes, intervalText, needsReview } from "./watch-status.js";
@@ -10,12 +11,23 @@ import { withStepIds } from "./step-ids.js";
 // Wording and draft edits for what sprouts share (#1669): signals, guards and handoffs. Pure, so it's
 // unit-tested; Coordination.tsx only renders it.
 
-/** Which sprouts hand off to `name`. */
-export const sourcesOf = (name: string, routines: readonly Routine[]): string[] =>
-  routines.filter((r) => coordinationOf(r).then.some((e) => e.target === name)).map((r) => r.name);
+const handingOff = (name: string, routines: readonly Routine[], check: boolean): Routine[] =>
+  routines.filter((r) => coordinationOf(r).then.some((e) => e.target === name && (e.action === "check") === check));
+
+/** Which sprouts start `name`, or queue a task on it. */
+export const startersOf = (name: string, routines: readonly Routine[]): string[] => handingOff(name, routines, false).map((r) => r.name);
+
+/** Which sprouts make `name` check its watch; that starts nothing by itself. */
+export const checkersOf = (name: string, routines: readonly Routine[]): string[] => handingOff(name, routines, true).map((r) => r.name);
+
+/** "Also checked after A, B (off)", for a watch's When. Undefined = nothing checks it. */
+export function checkedAfterText(name: string, routines: readonly Routine[]): string | undefined {
+  const from = handingOff(name, routines, true);
+  return from.length > 0 ? `Also checked after ${from.map((r) => `${r.name}${r.enabled ? "" : " (off)"}`).join(", ")}` : undefined;
+}
 
 /** A sprout that starts after another one, when no saved sprout hands off to it. */
-export const isOrphan = (r: Routine, routines: readonly Routine[]): boolean => r.triggered === true && sourcesOf(r.name, routines).length === 0;
+export const isOrphan = (r: Routine, routines: readonly Routine[]): boolean => r.triggered === true && startersOf(r.name, routines).length === 0;
 
 export const NOTHING_STARTS = "Nothing starts this yet";
 
@@ -63,6 +75,8 @@ const FIELD: Record<string, string> = { writes: "signal", requires: "condition",
 
 /** A coordination error in the panel's words: rows by what the panel calls them, steps by label, never a raw id. */
 export function plainProblem(text: string, steps: readonly RoutineStep[]): string {
+  // A core from before `check` words its refusal like this; the current one names all three.
+  if (text.includes('needs action: "start" or "queue"')) return "This core can't check other sprouts yet. Update it in About.";
   return text
     .replace(/names step "(?:[^"\\]|\\.)*", which doesn't exist/, "uses a step that's gone — pick another")
     .replace(/step "([^"]*)" declares/, (_m, id: string) => `${stepLabel(steps, steps.findIndex((s) => s.id === id))} declares`)
@@ -143,8 +157,10 @@ export function bindWrite(r: Routine, i: number, step: number | "poll"): Routine
 
 export interface HandoffPreview {
   text: string; bad?: true;
-  /** The off target a click can fix: turn it on, or make it start after others. */
-  fix?: "on" | "switch";
+  /** Not wrong, but worth saying outside the editor too. */
+  warn?: true;
+  /** What a click can do about the target: turn it on, make it start after others, or open it. */
+  fix?: "on" | "switch" | "open";
 }
 
 /** What a handoff to `target` would do now, in the scheduler's order (`judgeHandoff`). */
@@ -158,13 +174,51 @@ export function handoffPreview(target: string, routines: readonly Routine[], sta
   if (t.steps.length === 0) return bad("It only notifies — there are no steps to start.");
   if (needsReview(t, s)) return bad("Needs review first — open it to turn it on.");
   if (coordinationOf(t).errors.length > 0) return bad("Needs fixing — it won't start.");
-  if (!t.enabled) return { text: "Off — won't start from other sprouts", bad: true, fix: t.triggered ? "on" : "switch" };
+  // Switching a watch would delete it.
+  if (!t.enabled) return { text: "Off — won't start from other sprouts", bad: true, fix: t.watch ? "open" : t.triggered ? "on" : "switch" };
   if (t.todoDriven && s?.queue?.pending === 0) return { text: "Nothing is queued on it now, so there'd be nothing to run." };
   if (s?.pausedUntil) return { text: "Paused now — the start waits up to 24 hours." };
   if (s?.standing?.kind === "group") return { text: "Its group is paused — the start waits up to 24 hours." };
   if (s?.standing?.blocked?.length) return { text: `On hold now (${guardsText(s.standing.blocked)}) — the start waits up to 24 hours.` };
   if ((s?.runningCount ?? 0) >= (t.maxParallel ?? 1)) return { text: "Running now — the start waits for it, up to 24 hours." };
   return { text: "Starts right after this one." };
+}
+
+const HOLD_MS = 24 * 60 * 60_000; // mirrors the outbox's hold limit
+
+/** What a check of `target`'s watch would do now, in the scheduler's order (`judgeCheck`). */
+export function checkPreview(target: string, routines: readonly Routine[], states: Record<string, RoutineStateView>, now: Date, zone: ScheduleZone): HandoffPreview {
+  const t = routines.find((r) => r.name === target);
+  const s = states[target];
+  const open = (text: string): HandoffPreview => ({ text, bad: true, fix: "open" });
+  if (!t) return { text: "That sprout doesn't exist, so nothing is checked.", bad: true };
+  if (s?.ended) return open(`${s.ended.archived ? "Archived" : "Ended"} · ${s.ended.text.replace(/^Paused — /, "")} — it won't be checked.`);
+  if (t.needsOwnerApproval) return open("Needs your approval first.");
+  if (needsReview(t, s)) return open("Needs review first.");
+  if (coordinationOf(t).errors.length > 0) return open("Needs fixing — it won't be checked.");
+  if (!t.enabled) return open("Off — it won't be checked.");
+  if (!t.watch) return open("It has no watch, so there's nothing to check.");
+  const standing = s?.standing;
+  if (standing?.kind === "group") {
+    if (!standing.clearsAt) return { text: "Its group is paused — the check waits up to 24 hours." };
+    const until = new Date(standing.clearsAt);
+    const left = until.getTime() - now.getTime();
+    if (left > HOLD_MS) {
+      const day = until.toLocaleDateString("en-US", { timeZone: zone.timeZone, weekday: "short", month: "short", day: "numeric" });
+      return { text: `Its group is paused until ${day}${zoneTail(zone)} — too long to wait, so this check is dropped.`, bad: true };
+    }
+    if (left > 0) return { text: `Its group is paused — waits until ${whenLabel(until, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(until, zone)}.` };
+  }
+  if (!inWatchWindow(t.watch.window, now, zone.timeZone)) {
+    const at = nextWindowStart(t.watch.window, now, zone.timeZone);
+    return { text: `Waits until ${whenLabel(at, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(at, zone)}, when its watch hours start.` };
+  }
+  const hold = standing?.blocked?.length ? guardsText(standing.blocked) : undefined;
+  if (hold && t.steps.length === 0) return { text: `On hold now (${hold}) — the check waits up to 24 hours.` };
+  if (s?.seeded === false) return { text: "Its first check only notes what's already there — nothing counts as new.", warn: true };
+  if (s?.pollError) return { text: "Its last check failed — this one may too.", fix: "open" };
+  if (hold) return { text: `Checks right away; new items wait until it's off hold (${hold}).` };
+  return { text: `Checks ${target} right after this one.` };
 }
 
 /** What a task queued on `target` would do: refused, or when it runs (`todoRunHint` for the core's clock). */
@@ -207,13 +261,15 @@ export function dependentsText(name: string, routines: readonly Routine[]): stri
   const others = routines.filter((r) => r.name !== name);
   const self = routines.find((r) => r.name === name);
   const keys = new Set(self ? coordinationOf(self).writes.map((w) => w.key) : []);
-  const from = sourcesOf(name, others);
+  const from = startersOf(name, others);
+  const checkers = checkersOf(name, others);
   const readers = others.flatMap((r) => {
     const used = [...new Set(coordinationOf(r).requires.filter((g) => keys.has(g.key)).map((g) => g.key))];
     return used.length > 0 ? [`${r.name} (${used.join(", ")})`] : [];
   });
   return [
     ...(from.length > 0 ? [`Started by: ${from.join(", ")}. Those handoffs will do nothing.`] : []),
+    ...(checkers.length > 0 ? [`Checked after: ${checkers.join(", ")}. Those handoffs will do nothing.`] : []),
     ...(readers.length > 0 ? [`Waiting on signals it sets: ${readers.join(", ")}.`] : []),
   ].map((l) => `\n\n${l}`).join("");
 }
