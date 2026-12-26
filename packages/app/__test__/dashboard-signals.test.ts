@@ -7,7 +7,7 @@ import type { BoardQuery, BoardSetResult, RoutineStateView } from "@bean/host";
 import type { CoreStatus, DashboardTarget } from "../src/channels.js";
 import { DashboardPanel } from "../src/renderer/components/dashboard/DashboardPanel.js";
 import {
-  allowTarget, blockedCauses, connectionLines, heldSlotText, impactText, ownerChange, rejectionText, signalsBadge,
+  allowTarget, blockedCauses, connectionLines, handoffStatusText, heldSlotText, impactText, isQuietHandoff, ownerChange, rejectionText, signalsBadge,
 } from "../src/renderer/components/dashboard/signals.js";
 
 // #1670: the Dashboard's Signals pane. Generic fixtures only.
@@ -53,9 +53,22 @@ describe("signals.ts", () => {
   });
   it("lists the wiring, ends without a sprout included, and filters it", () => {
     expect(connectionLines([deploy, probe, report])).toEqual([
-      { from: "deploy", via: "on ok", to: "report" }, { from: "probe", via: "holds while ci = red", to: "deploy" }, { via: "runs only when disk = ok", to: "report" },
+      { from: "deploy", via: "on ok, starts it", to: "report" }, { from: "probe", via: "holds while ci = red", to: "deploy" }, { via: "runs only when disk = ok", to: "report" },
     ]);
     expect(connectionLines([deploy, probe, report], "disk")).toHaveLength(1);
+    const checker = sprout("checker", { steps: [{ kind: "chat", instruction: "x", id: "s1", route: { paths: [{ when: "ship", goto: "end" }] } }], then: [{ id: "c", target: "probe", action: "check", on: { route: "ship", stepId: "s1" } }] });
+    expect(connectionLines([deploy, checker, report], "checks its")).toEqual([{ from: "checker", via: "on ship, checks its watch", to: "probe" }]);
+  });
+  it("a handoff reads in the past tense only once delivered; one that changed nothing is quiet (#1741)", () => {
+    const text = (action: HandoffEvent["action"], status: HandoffEvent["status"]): string => handoffStatusText({ action, status });
+    expect((["start", "queue", "check"] as const).map((a) => text(a, "delivered"))).toEqual(["started", "queued", "checked"]);
+    expect((["pending", "held", "deduped", "refused", "failed", "starting"] as const).map((s) => text("check", s)))
+      .toEqual(["check pending", "check held", "check deduped", "check refused", "check failed", "checking"]);
+    expect([text("start", "held"), text("queue", "refused"), text("start", "starting")]).toEqual(["start held", "queue refused", "starting"]);
+    expect(isQuietHandoff({ action: "start", status: "deduped" })).toBe(true);
+    expect(isQuietHandoff({ action: "check", status: "delivered", reason: "nothing new · 3 already seen" })).toBe(true);
+    expect(isQuietHandoff({ action: "check", status: "delivered", reason: "2 new, queued" })).toBe(false);
+    expect(isQuietHandoff({ action: "check", status: "held", reason: "nothing new" })).toBe(false);
   });
 });
 
@@ -105,12 +118,16 @@ const attach = async (state: string, ops?: string[]): Promise<void> => {
 describe("Signals in the Dashboard", () => {
   test("recent handoffs show a queued task and whether it merged (#1672)", async () => {
     const event = { source: "a", target: "b", runId: "r", edgeId: "q", action: "queue" as const, task: "Triage it", hopCount: 1, createdAt: ago(5) };
-    board.events = [{ ...event, id: "2", status: "deduped", reason: "the same task was already waiting" }, { ...event, id: "1", status: "delivered" }];
-    const root = await mount([sprout("a", { then: [{ id: "q", target: "b", action: "queue", task: "Triage it" }] }), sprout("b")], {});
+    board.events = [{ ...event, id: "2", status: "deduped", reason: "the same task was already waiting" }, { ...event, id: "1", status: "delivered" },
+      { ...event, id: "0", action: "check", task: undefined, status: "delivered", reason: "2 new, queued" }];
+    const root = await mount([sprout("a", { then: [{ id: "q", target: "b", action: "queue", task: "Triage it" }] }), sprout("b")], { a: state({ history: [{ ...run, id: "r" }] as RoutineStateView["history"] }) });
     await settle(40); await open(root);
     const rows = [...root.querySelectorAll("[data-handoff]")].map((el) => el.textContent);
-    expect(rows[0]).toMatch(/deduped.*Triage it.*already waiting/);
-    expect(rows[1]).toMatch(/delivered.*Triage it/);
+    expect(rows[0]).toMatch(/queue deduped.*Triage it.*already waiting/);
+    expect(rows[1]).toMatch(/queued.*Triage it/);
+    expect(rows[2]).toMatch(/checked2 new, queued · .*a's run$/);
+    expect([...root.querySelectorAll("[data-handoff]")].map((el) => [el.getAttribute("data-handoff"), el.classList.contains("bean-dash-handoff--quiet")]))
+      .toEqual([["deduped", true], ["delivered", false], ["delivered", false]]);
     expect(root.querySelector("[data-connection]")!.textContent).toContain("on ok, queues a task");
   });
 

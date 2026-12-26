@@ -6,7 +6,7 @@ import { homeDmNames, type HomeDms } from "@bean/core/sprout-trigger";
 import type { DestinationView, RoutineStateView } from "@bean/host";
 import type { Capabilities } from "../../shared/capabilities.js";
 import { GuardsEditor, GuardsRead, HandoffsEditor, HandoffsRead } from "./Coordination.js";
-import { NOTHING_STARTS, plainProblem, sourcesOf } from "./coordination-text.js";
+import { checkedAfterText, NOTHING_STARTS, plainProblem, startersOf } from "./coordination-text.js";
 import { StepsEditor } from "./StepsEditor.js";
 import { chatTargets, isDmSink } from "./chat-sinks.js";
 import { DestinationPicker } from "./DestinationPicker.js";
@@ -58,6 +58,8 @@ export interface RecipeTabProps {
   states: Record<string, RoutineStateView>;
   /** Turns on an off handoff target, or makes it start after others. */
   fixTarget: (name: string, fix: "on" | "switch") => void;
+  /** Goes to a handoff's target. */
+  openTarget: (name: string) => void;
   /** Open on Report's edit panel ("Choose a sprout…" came here to finish a handoff). */
   startOnReport: boolean;
 }
@@ -67,11 +69,14 @@ export function RecipeTab(props: RecipeTabProps) {
   const {
     draft, setDraft, selected, creating, savedRoutine, selectedState, status, notifyOnly, checking, canWrite, checkNow,
     caps, zone, customCron, setCustomCron, setTrigger, setWatch, setWatchKind, setWatchWindow, skills, projects, catalogReady,
-    clis, models, beanName, proactivity, homeDms, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations, states, fixTarget, startOnReport,
+    clis, models, beanName, proactivity, homeDms, canNotify, chatDestinations, routines, sinkId, sameSink, refresh, reloadDestinations, states, fixTarget, openTarget, startOnReport,
   } = props;
   const board = caps.support("boardList");
   const coordination = { draft, setDraft, selected, routines, board };
-  const sources = draft.triggered ? sourcesOf(draft.name, routines) : [];
+  const handoffs = { states, zone, handoffCheck: caps.handoffCheck, openTarget };
+  const checkedAfter = draft.watch && draft.enabled && caps.handoffCheck === "yes" ? checkedAfterText(draft.name, routines) : undefined;
+  const checkedAfterLine = checkedAfter ? <div class="bean-routines-coord-note">{checkedAfter}</div> : null;
+  const sources = draft.triggered ? startersOf(draft.name, routines) : [];
   // --- cadence derivations --------------------------------------------------
   const sentence = toSentence(draft.cron ?? "");
   const cadenceCustom = customCron || sentence === null;
@@ -312,6 +317,7 @@ export function RecipeTab(props: RecipeTabProps) {
             </div>
             </>
           )}
+              {checkedAfterLine}
               <GuardsEditor {...coordination} />
               {doneRow}
             </div>
@@ -347,6 +353,7 @@ export function RecipeTab(props: RecipeTabProps) {
                   <span class={`bean-routines-next bean-routines-next--${nrv.ok ? "ok" : "bad"}`}><span class="bean-routines-next-dot" />{nrv.text}</span>
                 </>
               )}
+              {checkedAfterLine}
               <GuardsRead draft={draft} board={board} />
             </>
           )}
@@ -561,7 +568,7 @@ export function RecipeTab(props: RecipeTabProps) {
           ) : null}
                 </div>
               </div>
-              <HandoffsEditor {...coordination} states={states} zone={zone} notifyOnly={notifyOnly} canSave={canWrite("routinesSave")} fixTarget={fixTarget} />
+              <HandoffsEditor {...coordination} {...handoffs} notifyOnly={notifyOnly} canSave={canWrite("routinesSave")} fixTarget={fixTarget} />
               <div class="bean-routines-report-summary">{digestLine}</div>
               {doneRow}
             </div>
@@ -573,7 +580,7 @@ export function RecipeTab(props: RecipeTabProps) {
                 {editLink("report", "the report")}
               </div>
               {digestLine}
-              <HandoffsRead draft={draft} routines={routines} states={states} zone={zone} board={board} />
+              <HandoffsRead draft={draft} routines={routines} board={board} {...handoffs} />
               {selectedState?.sinkProblems?.length ? (
                 <div class="bean-routines-report-warn" role="note">
                   {selectedState.sinkProblems.map((p) => <div key={p}>⚠ {plainProblem(p, (savedRoutine ?? draft).steps)}</div>)}

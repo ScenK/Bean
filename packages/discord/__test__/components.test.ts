@@ -534,7 +534,7 @@ test("signal and group cards show everything they do, then only the outcome (#16
   const held = discordCards.sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "deploy = busy", canForce: true } } });
   expect(buttons(held)).toEqual(["Run 1 task anyway", "Cancel"]);
   expect(JSON.stringify(held)).toContain("On hold: deploy = busy");
-  expect(JSON.stringify(held)).toContain("Then may start: after");
+  expect(JSON.stringify(held)).toContain("Then hands off to: after");
   expect(buttons(discordCards.sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
 });
 

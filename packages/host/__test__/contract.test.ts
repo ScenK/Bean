@@ -67,6 +67,17 @@ describe("additive v9 handshake fields (#1531)", () => {
     expect(check({ textDocuments: "yes" })).toMatchObject({ ok: false, reason: "malformed" });
   });
 
+  it("handoffCheck (#1740): round-trips true and false, absent stays absent, anything else is malformed", () => {
+    for (const handoffCheck of [true, false]) {
+      const h = buildHandshake("1", "linux", [], { handoffCheck });
+      expect(h).toEqual({ ...base, handoffCheck });
+      expect(checkHandshake(JSON.parse(JSON.stringify(h)))).toEqual({ ok: true, handshake: h });
+    }
+    expect(base).not.toHaveProperty("handoffCheck");
+    expect(check({})).toEqual({ ok: true, handshake: base });
+    for (const handoffCheck of ["yes", 1, null]) expect(check({ handoffCheck })).toMatchObject({ ok: false, reason: "malformed" });
+  });
+
   it("coreSupportsOp: advertised ops, else the legacy v9 set; [] grants none; the shell's allowlist narrows", () => {
     expect(coreSupportsOp(undefined, "getModel")).toBe(false);
     expect(coreSupportsOp(base, "translate")).toBe(true);
