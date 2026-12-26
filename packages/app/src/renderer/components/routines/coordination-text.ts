@@ -174,7 +174,7 @@ export function handoffPreview(target: string, routines: readonly Routine[], sta
   if (s?.ended) return bad(`${s.ended.text} — it won't start.`);
   if (t.needsOwnerApproval) return bad("Needs your approval first — open it to review.");
   if (t.steps.length === 0) return { ...bad("It only notifies — there are no steps to start."), ...check };
-  if (needsReview(t, s)) return bad("Needs review first — open it to turn it on.");
+  if (needsReview(t, s)) return { ...bad("Needs review first — open it to turn it on."), fix: "open" };
   if (coordinationOf(t).errors.length > 0) return bad("Needs fixing — it won't start.");
   // Switching a watch would delete it.
   if (!t.enabled) return { text: "Off — won't start from other sprouts", bad: true, fix: t.watch ? "open" : t.triggered ? "on" : "switch" };
