@@ -19,6 +19,9 @@
   read-only with ×, no notice. Switching such a sprout off sends the saved copy, like malformed wiring.
 - **`startersOf` vs `checkersOf`:** a check never starts its target, so only `startersOf` decides "Nothing starts this
   yet" and "After …"; a watch lists its `checkersOf` in When and the delete dialog. Don't merge them back.
+- **Authoring a check (#1742):** *Check its watch instead* edits the draft row (never `fixTarget`: that saves the *target*),
+  so it isn't gated on `canSave`. `handoffSourceNotes` words when a todo-driven source fires, mirroring `firedEdges`;
+  `loopNote` asks core's `handoffLoop`, since a loop through a check is stopped by its hourly cap, not the hop cap.
 - An off **watch** target offers *Open it*, never *Switch to After another sprout*: that deletes the watch.
 - **Unsaved edits:** rail clicks and *Open it* ask first (`leaveDraft`); restore, pause and error paths call `select` directly.
 - **Malformed wiring** still lists (Needs fixing) and can be switched off: that save sends the saved
