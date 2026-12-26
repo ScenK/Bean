@@ -1,6 +1,6 @@
 # convention: handoffs are recorded with the run and delivered outside every lane
 
-`then` (#1663/#1667, `queue` #1672) goes through `bean.db` `handoff_events`, never a direct call to the target.
+`then` (#1663/#1667, `queue` #1672, `check` #1739) goes through `bean.db` `handoff_events`, never a direct call to the target.
 
 - **Enqueue** is part of `commitRunOutcome`: one lease-checked transaction with the run's signals, before
   the history record. `firedEdges` decides. A run that took a member's todo starts nothing, because the
@@ -22,6 +22,16 @@
   merging a member's into the owner's would give it the owner's rights. `created_by` rides run → event → todo
   (a drain's `on` route counts only the todos that took it; several members' is refused, never given to one), checked with `memberTodoEligible` at enqueue and again at
   drain. Any new path back to `pending` must handle that index (`releaseTodo` drops the key, `retryTodo` refuses).
+- **`check` is claimed as a batch and polled outside the pass.** `claimChecks` reserves the longest chain (the lead) and
+  every other waiting check of that target; one poll answers them all and only the lead is charged. The pass launches
+  `runCheckPoll` and moves on, because a source can take a minute and a pass delivers everyone's handoffs.
+  - Its rows stay `starting` across passes, so `recoverHandoffs` must get `inFlightChecks` as exclusions; without them
+    the next pass fails a live check. Settling happens after the poll, never awaited by a pass or a lane.
+  - `runCheckPoll` alone holds and releases `polling` for it (`reserved`), also when settling throws. Every
+    release of `polling` must call `wakeRecheck`, or checks held as "already checking" wait for the next tick.
+  - Verdict and reservation share one synchronous stretch in the target's lane: `poll()` takes `polling` without the lane.
+  - A busy target or empty queue doesn't hold a check. A stopped or lease-less host settles nothing; recovery fails the rows.
+    Reasons never carry the poll's error or a signal's name.
 - A drain's chain is the longest among its todos (`result.chain`), and a merge keeps the longer one, so loops still
   reach the hop cap.
 - The source may be off at delivery: a `done` run ends its sprout and still hands off.
