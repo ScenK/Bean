@@ -201,7 +201,8 @@ and start **outside** the lane via the host's `triggerSprout`, never `force`. Mo
 archived / stepless sprout, busy or on hold = skipped with one `deliverOwnerNotice` (Home + owner DMs) that names no
 signal; never retried or caught up. `enabled` and `pausedUntil` neither stop it nor change. Deleting the sprout clears it; a standby host refuses that delete. Result: usual sinks plus the
 asking chat — bots through `withDispatch`; desktop as a Home post, **not** a desktop dispatch (no card holds the job, so
-`applySproutEnd` would drop it).
+`applySproutEnd` would drop it). Panel (#1761): `runOnceText` (core-zone) in the row and header, beside the pause, never
+instead of it; the dot doesn't change. Cancel sends the time shown and needs `support("routinesRunOnce") === "yes"`.
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in
 `describeGroupErrors`; turns on graph mode). The runner starts every member at once on ONE frozen
 prior block (the group's own earlier attempts left out) and one feedback string, awaits all, and
