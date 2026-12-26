@@ -792,9 +792,17 @@ export async function deleteRoutine(dir: string, name: string): Promise<void> {
   await rm(join(dir, `${name}.json`), { force: true });
 }
 
+/** A full ISO instant (its own offset, a real day), normalized — or undefined. */
+export function isoInstant(v: unknown): string | undefined {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v)) return undefined;
+  if (untilTime(v.slice(0, 10)) === undefined || Number.isNaN(Date.parse(v))) return undefined;
+  return new Date(v).toISOString();
+}
+
 function parseRunOnce(v: unknown): RunOnce | undefined {
-  const { at, origin } = (v ?? {}) as { at?: unknown; origin?: { surface?: unknown; actor?: unknown } | null };
-  if (!str(at) || Number.isNaN(Date.parse(at))) return undefined;
+  const { at: time, origin } = (v ?? {}) as { at?: unknown; origin?: { surface?: unknown; actor?: unknown } | null };
+  const at = isoInstant(time);
+  if (!at) return undefined;
   const surface = origin?.surface;
   if (surface === "desktop") return { at, origin: { surface } };
   if (surface !== "discord" && surface !== "teams") return undefined;

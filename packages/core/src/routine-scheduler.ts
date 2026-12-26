@@ -968,21 +968,22 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       const states = await deps.loadStates();
       const nowT = now();
       // One-time runs first, judged at the same instant as the slots below: one that starts covers a
-      // slot due in this tick.
+      // slot due in this tick. One that couldn't be cleared is still pending, so its slot waits for the next tick too.
       const once = deps.runOnce;
-      const ranOnce = new Set<string>();
+      const slotWaits = new Set<string>();
       if (once) {
         await Promise.all(Object.entries(states).filter(([, s]) => s.runOnce && Date.parse(s.runOnce.at) <= nowT.getTime()).map(async ([name]) => {
           try {
-            if (await startOnce(name, once, nowT)) ranOnce.add(name);
+            if (await startOnce(name, once, nowT)) slotWaits.add(name);
           } catch (err) {
+            slotWaits.add(name);
             console.error(`bean: sprout "${name}"'s one-time run wasn't started; trying again on the next tick`, err);
           }
         }));
       }
       // Runs start only after every poll in this pass, so one long run can't stall other watches.
       for (const routine of candidates) {
-        if (ranOnce.has(routine.name)) continue;
+        if (slotWaits.has(routine.name)) continue;
         try {
           await consider(routine, states[routine.name], nowT);
         } catch (err) {

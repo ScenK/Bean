@@ -1,6 +1,6 @@
 import type { ActionTool } from "./converse.js";
 import { describeCoordinationErrors } from "./coordination-types.js";
-import { draftNames, hasEnded, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
+import { draftNames, hasEnded, isoInstant, SCHEDULE_PENDING_TEXT, isArchived, ownerApproved, todoRunHint, untilLabel, untilTime, type Routine } from "./routine-store.js";
 
 /** A live (non-archived) sprout by the name the owner gave: exact, else a unique case-insensitive
  * match (phones capitalize the first letter). Archived reads as gone. */
@@ -138,13 +138,6 @@ export type SproutRunOnceResult =
   | { status: "scheduled"; name: string; at: string }
   | { status: "cancelled"; name: string; at: string }
   | { status: "refused"; reason: "missing" | "invalid" | "standby" | "failed" | "unavailable" | "unsupported" | "changed"; detail?: string };
-
-/** A full ISO instant (its own offset, a real day), normalized — or undefined. */
-function isoInstant(v: unknown): string | undefined {
-  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v)) return undefined;
-  if (untilTime(v.slice(0, 10)) === undefined || Number.isNaN(Date.parse(v))) return undefined;
-  return new Date(v).toISOString();
-}
 
 /** A renderer/bridge payload as a one-time-run request — exactly one form, its times normalized — or why not. */
 export function parseRunOnceRequest(v: unknown, now: Date): SproutRunOnceRequest | { problem: string } {

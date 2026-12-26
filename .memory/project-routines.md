@@ -196,10 +196,10 @@ its +1 ms (slot + 1 ms) from a dated pause (core-local midnight); `dotKind` `pau
 **One-time run (#1760).** `RoutineState.runOnce` = `{ at, origin }`, runtime state only, one per sprout, set or
 cancelled by `handlers.routines.runOnce` (lane + lease; `replaces`/`cancel` = the pending time the caller saw, else
 `changed`). `tick()` handles due ones before it picks slots, at the same instant, so a slot due then is covered.
-Order is load-bearing: **save it cleared, then start** (a crash never starts it twice; a failed save starts nothing),
+Order is load-bearing: **save it cleared, then start** (a crash never starts it twice; a failed save starts nothing, its regular slot included),
 and start **outside** the lane via the host's `triggerSprout`, never `force`. More than 10 min late, a watch / todo-driven /
 archived / stepless sprout, busy or on hold = skipped with one `deliverOwnerNotice` (Home + owner DMs) that names no
-signal; never retried or caught up. `enabled` and `pausedUntil` neither stop it nor change. Result: usual sinks plus the
+signal; never retried or caught up. `enabled` and `pausedUntil` neither stop it nor change. Deleting the sprout clears it; a standby host refuses that delete. Result: usual sinks plus the
 asking chat — bots through `withDispatch`; desktop as a Home post, **not** a desktop dispatch (no card holds the job, so
 `applySproutEnd` would drop it).
 **Parallel groups (#416/#417).** `alongside: true` joins a step to the one above (group ≤4, rules in

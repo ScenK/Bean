@@ -91,6 +91,22 @@ describe("a pending one-time run (#1760)", () => {
     expect(t.skipped).toEqual([]);
   });
 
+  it("one failed save with a regular slot due in the same tick: neither starts, then the next tick starts one run", async () => {
+    let fails = 1;
+    const t = rig({ cron: "0 22 * * *" }, { saveStates: async (s) => { if (fails-- > 0) throw new Error("disk full"); t.w.states = s; } });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await t.sched.tick();
+    err.mockRestore();
+    expect(t.runs).not.toHaveBeenCalled();
+    expect(t.w.states.s!.runOnce).toBeDefined();
+    expect(t.sched.isRunning("s")).toBe(false);
+    await t.sched.tick();
+    await vi.waitFor(() => expect(t.w.states.s!.history).toHaveLength(1));
+    await t.sched.tick();
+    expect(t.runs).toHaveBeenCalledTimes(1);
+    expect(t.skipped).toEqual([]);
+  });
+
   it("doesn't hold up the tick until the run ends", async () => {
     const t = rig({}, { runRoutine: vi.fn(() => new Promise<RoutineRunResult>(() => {})) });
     await t.sched.tick();
@@ -158,7 +174,8 @@ describe("a pending one-time run (#1760)", () => {
 it("a pending run survives the state file; a malformed one is dropped", async () => {
   const file = join(await mkdtemp(join(tmpdir(), "bean-once-")), ".state.json");
   const good = { at: iso(22), origin: { surface: "teams", actor: "u" } };
-  const bad = [{ at: "soon", origin: { surface: "desktop" } }, { at: iso(22) }, { at: iso(22), origin: { surface: "sms" } }, "x", null];
+  const bad = [{ at: "soon", origin: { surface: "desktop" } }, { at: iso(22) }, { at: "2026-07-12T22:00:00", origin: { surface: "desktop" } },
+    { at: "2026-02-30T22:00:00Z", origin: { surface: "desktop" } }, { at: iso(22), origin: { surface: "sms" } }, "x", null];
   await writeFile(file, JSON.stringify({ good: { history: [], runOnce: good }, ...Object.fromEntries(bad.map((runOnce, i) => [`b${i}`, { history: [], runOnce }])) }));
   const states = await loadRoutineStates(file);
   expect(states.good?.runOnce).toEqual(good);

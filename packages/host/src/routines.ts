@@ -291,6 +291,10 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
       // In the lane, so no admission in flight writes the sprout's rows back.
       const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
       await lane(name, async () => {
+        // Only the lease holder writes the state its pending run is in; left behind, a new sprout of that name would inherit it.
+        if (deps.held && !deps.held() && (await deps.loadStates())[name]?.runOnce) {
+          throw new Error(`"${name}" has a one-time run pending, and another Bean process runs the sprouts for this data directory — delete it there`);
+        }
         await deps.deleteRoutine(name);
         await deps.runOnce?.clear(name);
         await deps.onRoutineDeleted?.(name);

@@ -72,6 +72,19 @@ test("deleting a sprout clears its pending run (#1760)", async () => {
   expect(s.w.states.brief?.runOnce).toBeUndefined();
 });
 
+test("a standby host refuses to delete a sprout with a pending run, touching neither; others still delete (#1760)", async () => {
+  let held = true;
+  const list = [sprout(), sprout({ name: "other" })];
+  const s = setup(list, { held: () => held });
+  await s.h.runOnce("brief", { at: inMs(HOUR) }, home);
+  held = false;
+  const before = JSON.stringify(s.w.states);
+  await expect(s.h.remove("brief")).rejects.toThrow(/one-time run pending/);
+  await s.h.remove("other");
+  expect(list.map((r) => r.name)).toEqual(["brief"]);
+  expect(JSON.stringify(s.w.states)).toBe(before);
+});
+
 test("over the wire the origin is the host's own: Home (#1760)", async () => {
   const runOnce = vi.fn();
   await REMOTE_OPS.routinesRunOnce!.run({ handlers: { routines: { runOnce } } } as never, -1 as never, "brief", { at: "x" });
