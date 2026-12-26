@@ -5,6 +5,8 @@
 - **Enqueue** is part of `commitRunOutcome`: one lease-checked transaction with the run's signals, before
   the history record. `firedEdges` decides. A run that took a member's todo starts nothing, because the
   target may be a sprout that member can't run; don't relax that without a per-target check, as `queue` has.
+- **A lost save shows on the run** (#1751). Run now works without the lease, so `commitRun` returns the run as recorded and
+  delivered: `needs-attention` plus one fixed `⚠` line that names no sprout or signal. Use its result, not the runner's. Nothing is kept for later.
 - **Deliver** in `wakeHandoffs`, after the source's lane and slot are free. It takes the *target's* lane, so
   awaiting it inside any `withSprout` deadlocks an A↔B chain. Passes never overlap.
 - **A handoff isn't a run by hand.** `startRunNow` skips `enabled`, the lease and watch hours;

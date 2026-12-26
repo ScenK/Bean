@@ -11,6 +11,7 @@ import {
   type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem, type WatchItem,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
+import { LOST_NO_LEASE, LOST_SAVE_FAILED } from "../src/routine-scheduler.js";
 
 const T0 = Date.parse("2026-12-01T12:00:00Z");
 const MIN = 60_000;
@@ -50,7 +51,7 @@ function rig(defs: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
     deliverDigest: async () => {}, now: () => w.clock, signals: () => w.signals,
     saveRoutine: async (r) => { w.defs = w.defs.map((d) => (d.name === r.name ? r : d)); },
     hasPendingTodos: async (r) => w.pending.includes(r),
-    commitSignals: (routine, runId, s, handoffs = []) => commitRunOutcome(file, "me", { ...s, routine, ...(runId ? { runId } : {}), handoffs }, w.clock) && s.signals.length > 0,
+    commitSignals: (routine, runId, s, handoffs = []) => commitRunOutcome(file, "me", { ...s, routine, ...(runId ? { runId } : {}), handoffs }, w.clock),
     handoffs: {
       recover: (t, live) => recoverHandoffs(file, "me", t, live), due: () => dueHandoffs(file),
       queue: (e, t) => enqueueHandoffTodo(file, "me", e, t),
@@ -248,8 +249,45 @@ describe("delivery", () => {
     const { w, sched } = rig([sprout("a", { then: [edge("b")] }), sprout("b")], { loadRoutines: async () => { if (fail) { fail = false; throw new Error("disk"); } return w.defs; } });
     w.results.a = (id) => { fail = true; return okRun(id); };
     await sched.runNow("a");
-    expect(w.states.a?.history).toHaveLength(1);
+    expect(w.states.a?.history).toMatchObject([{ status: "needs-attention", digest: `d\n\n⚠ ${LOST_SAVE_FAILED}` }]);
     expect(rows()).toEqual([]);
+  });
+
+  it.each(["start", "queue", "check"] as const)("a run by hand without the lease says its %s wasn't passed along, and nothing is delivered later", async (action) => {
+    const target = action === "check" ? sprout("zebra", { triggered: undefined, watch: { kind: "command", command: "x" } }) : sprout("zebra", { todoDriven: action === "queue" });
+    const deliverDigest = vi.fn<RoutineSchedulerDeps["deliverDigest"]>(async () => {});
+    const pollWatch = vi.fn(async () => []);
+    const { w, sched, tick } = rig([sprout("a", { then: [edge("zebra", { action, ...(action === "queue" ? { task: "t" } : {}) } as Partial<HandoffEdge>)] }), target], { deliverDigest, pollWatch });
+    lease("other");
+    expect(await sched.runNow("a")).toMatchObject({ started: true, status: "needs-attention" });
+    const digest = `d\n\n⚠ ${LOST_NO_LEASE}`;
+    expect(w.states.a?.history).toMatchObject([{ status: "needs-attention", digest }]);
+    expect(deliverDigest.mock.calls.map(([, r]) => [r.digest, r.record.status])).toEqual([[digest, "needs-attention"]]);
+    expect(digest).not.toContain("zebra");
+    lease("me");
+    if (action !== "check") await tick(1); // a tick polls the watch itself
+    expect([rows(), w.ran, await listTodos(file, "zebra"), pollWatch.mock.calls]).toEqual([[], ["a"], [], []]);
+  });
+
+  it("without the lease a quiet run keeps the line in its history and stays quiet; a run with nothing to hand on is unchanged", async () => {
+    const { w, sched } = rig([sprout("a", { then: [edge("b", { includeQuiet: true })] }), sprout("b"), sprout("c", { then: [edge("b")] })]);
+    w.results.a = w.results.c = (id) => okRun(id, {}, { quiet: "nothing" });
+    lease("other");
+    await sched.runNow("a");
+    await sched.runNow("b");
+    await sched.runNow("c"); // its edge skips quiet runs
+    expect(w.states.a?.history[0]).toMatchObject({ status: "needs-attention", quiet: "nothing", digest: `d\n\n⚠ ${LOST_NO_LEASE}` });
+    for (const n of ["b", "c"]) expect(w.states[n]?.history[0]).toMatchObject({ status: "ok", digest: "d" });
+  });
+
+  it("a write that throws marks the run without blaming the lease; a saved one leaves it as it was", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const bad = rig([sprout("a", { then: [edge("b")] }), sprout("b")], { commitSignals: () => { throw new Error("disk full"); } });
+    await bad.sched.runNow("a");
+    expect(bad.w.states.a?.history).toMatchObject([{ status: "needs-attention", digest: `d\n\n⚠ ${LOST_SAVE_FAILED}` }]);
+    const good = rig([sprout("a", { then: [edge("b")] }), sprout("b")]);
+    await good.sched.runNow("a");
+    expect(good.w.states.a?.history[0]).toEqual(okRun("run1").record);
   });
 
   it("starts a target once for handoffs that come together, on the longest chain", async () => {

@@ -87,8 +87,7 @@ export interface RoutineSchedulerDeps {
   /** `onWrites` gets the signals a live poll's command reported; checks that must commit none omit it. */
   pollWatch?: (watch: RoutineWatch, onWrites?: (writes: BoardReport) => void) => Promise<WatchItem[]>;
   /** Commits what a run or a live poll (`runId` absent) reported and hands off, at once and only while
-   * this host holds the scheduler lease. True = accepted signals were saved (not just refusals or
-   * handoffs). Absent = both are dropped. */
+   * this host holds the scheduler lease. False = it doesn't, and nothing was saved. Absent = both are dropped. */
   commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => boolean;
   /** Absent = nothing is handed off. */
   handoffs?: HandoffDeps;
@@ -208,11 +207,18 @@ export function triggerOutcome(perRun: RunOutcome[]): TriggerOutcome {
 /** Appends undeliverable-sink lines to a run and raises an ok run to needs-attention. */
 export function withSinkProblems(result: RoutineRunResult, problems: string[]): RoutineRunResult {
   // A quiet run delivers nothing, so an undeliverable sink changes nothing about it.
-  if (problems.length === 0 || result.record.quiet !== undefined) return result;
+  return problems.length === 0 || result.record.quiet !== undefined ? result : withProblems(result, problems);
+}
+
+function withProblems(result: RoutineRunResult, problems: string[]): RoutineRunResult {
   const digest = `${result.digest}\n\n${problems.map((p) => `⚠ ${p}`).join("\n")}`;
   const status: RunStatus = result.record.status === "ok" ? "needs-attention" : result.record.status;
   return { ...result, digest, record: { ...result.record, digest, status } };
 }
+
+/** On a run whose signals or handoffs weren't saved. Names no sprout or signal: chats may be shared. */
+export const LOST_NO_LEASE = "what this run reports or hands on to other sprouts wasn't passed along: this Bean wasn't running sprouts by itself at the time. Run it again once it is.";
+export const LOST_SAVE_FAILED = "not everything this run reports or hands on to other sprouts was passed along: it couldn't be saved. Run it again.";
 
 /** One live run's id, also its status bubble's: the sprout, plus its todo when it runs just one. */
 export const routineRunId = (routine: string, todoId?: string): string => (todoId === undefined ? `routine:${routine}` : `routine:${routine}:${todoId}`);
@@ -503,25 +509,32 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   };
 
   /** Before the run's record is saved. A failed write loses the signals and handoffs, never the run.
-   * True = accepted signals were saved. */
-  const commitSignals = (routine: string, runId: string | undefined, s: RunSignals = { signals: [], rejected: [] }, handoffs: NewHandoff[] = []): boolean => {
-    if (s.signals.length + s.rejected.length + handoffs.length === 0) return false;
+   * Undefined = there was nothing to save. */
+  const commitSignals = (routine: string, runId: string | undefined, s: RunSignals = { signals: [], rejected: [] }, handoffs: NewHandoff[] = []): "saved" | "no-lease" | "failed" | undefined => {
+    if (!deps.commitSignals || s.signals.length + s.rejected.length + handoffs.length === 0) return undefined;
     try {
-      return deps.commitSignals?.(routine, runId, s, ...(handoffs.length > 0 ? [handoffs] : [])) ?? false;
+      return deps.commitSignals(routine, runId, s, ...(handoffs.length > 0 ? [handoffs] : [])) ? "saved" : "no-lease";
     } catch (err) {
       console.error(`bean: routine "${routine}" couldn't save its signals and handoffs`, err);
-      return false;
+      return "failed";
     }
   };
-  const commitRun = async (routine: Routine, result: RoutineRunResult, lineage: HandoffLineage | undefined): Promise<void> => {
+  /** The run as it's to be recorded and delivered: marked when what it reports or hands on was lost. */
+  const commitRun = async (routine: Routine, result: RoutineRunResult, lineage: HandoffLineage | undefined): Promise<RoutineRunResult> => {
     const edges = deps.handoffs ? firedEdges(routine, result) : [];
     let handoffs: NewHandoff[] = [];
+    let unbuilt = false;
     try {
       if (edges.length > 0) handoffs = newHandoffs(routine.name, edges, result, longestChain(lineage, result.chain), await deps.loadRoutines());
     } catch (err) {
       console.error(`bean: routine "${routine.name}" couldn't hand off`, err);
+      unbuilt = true;
     }
-    commitSignals(routine.name, result.record.id, result.signals, handoffs);
+    const saved = commitSignals(routine.name, result.record.id, result.signals, handoffs);
+    // Only refused writes: running it again would pass nothing along either.
+    if (edges.length === 0 && !result.signals?.signals.length) return result;
+    if (saved === "no-lease") return withProblems(result, [LOST_NO_LEASE]);
+    return unbuilt || saved === "failed" ? withProblems(result, [LOST_SAVE_FAILED]) : result;
   };
 
   // Consecutive poll failures, in memory (resets on restart — the alarm is a nudge, not a log).
@@ -570,11 +583,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     const live = beginRun(routine.name);
     try {
       await stamp(routine.name);
-      const result = await checkSinks(routine, await named(routine.name, ctl, undefined, () =>
+      const ran = await checkSinks(routine, await named(routine.name, ctl, undefined, () =>
         deps.runRoutine(routine, undefined, ctl.signal, deps.claimTodo ? laneClaim(routine, deps.claimTodo, grace, budget) : undefined, opts.retry)));
+      stoppedRun = ran.stopped === true;
+      const result = await commitRun(routine, ran, opts.lineage);
       run = outcomeOf(result);
-      stoppedRun = result.stopped === true;
-      await commitRun(routine, result, opts.lineage);
       const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, false, live);
       if (result.record.done && !stoppedRun) await settleDone(routine, result, run, opts, save);
       else {
@@ -621,15 +634,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         const at = runs.push({ status: "failed" }) - 1; // replaced by the record's once the run returns
         const live = beginRun(routine.name);
         try {
-          const result = await checkSinks(routine, await named(routine.name, ctl, todo, async () => {
+          const ran = await checkSinks(routine, await named(routine.name, ctl, todo, async () => {
             // The todo is claimed: it runs even if the mark can't be saved.
             if (live) await updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), ...marker(routine.name) }))
               .catch((err: unknown) => console.error(`bean: routine "${routine.name}" couldn't save its running mark`, err));
             return deps.runRoutine(routine, todo, ctl.signal);
           }));
+          if (ran.stopped) stoppedRun = true;
+          const result = await commitRun(routine, ran, opts.lineage);
           runs[at] = outcomeOf(result);
-          if (result.stopped) stoppedRun = true;
-          await commitRun(routine, result, opts.lineage);
           const save = (record: RunRecord): Promise<void> => appendAndPrune(routine.name, record, undefined, true, live);
           if (result.record.done && !result.stopped) await settleDone(routine, result, runs[at]!, opts, save);
           else {
@@ -882,7 +895,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       deps.watchSeen.markNew(routine.name, notifyBlocked ? ids.filter((id) => !unseen.has(id)) : ids);
       await polled();
       // Every live poll, new items or not — last, so a poll that failed anywhere above commits none.
-      const signalsCommitted = commitSignals(routine.name, runId, signals);
+      const signalsCommitted = commitSignals(routine.name, runId, signals) === "saved" && signals.signals.length > 0;
       const alreadySeen = unique.length - fresh.length;
       if (notifyBlocked) return { kind: "polled", newItems: 0, alreadySeen, notifyBlocked, signalsCommitted, ...onHold };
       const handed = fresh.length === 0 ? {} : notifyOnly ? { notified: true } : { queued: true };

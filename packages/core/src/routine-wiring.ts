@@ -138,11 +138,9 @@ export function createRoutineWiring(deps: RoutineWiringDeps): RoutineWiring {
     claimTodoById: (id) => claimTodoById(db, id),
     pollWatch: (w, onWrites) => pollWatch(w, watchPoll, onWrites),
     commitSignals: (routine, runId, signals, handoffs = []) => {
-      if (!commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs }, new Date())) {
-        console.warn(`bean: dropped sprout "${routine}"'s signals and handoffs — this Bean doesn't hold the scheduler lease`);
-        return false;
-      }
-      return signals.signals.length > 0;
+      const saved = commitRunOutcome(db, deps.leaseHolder(), { ...signals, routine, ...(runId ? { runId } : {}), handoffs }, new Date());
+      if (!saved) console.warn(`bean: dropped sprout "${routine}"'s signals and handoffs — this Bean doesn't hold the scheduler lease`);
+      return saved;
     },
     signals: () => listSignals(db),
     groupHolds: (now) => listGroupHolds(db, now),
