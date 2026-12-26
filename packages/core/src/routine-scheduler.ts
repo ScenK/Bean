@@ -1,7 +1,7 @@
 // packages/core/src/routine-scheduler.ts
 import { nextRun } from "./cron.js";
 import { randomUUID } from "node:crypto";
-import { coordinationOf, describeCoordinationErrors, type GroupHold, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
+import { coordinationOf, describeCoordinationErrors, type GroupHold, type HandoffEdge, type HeldCronSlot, type SignalEntry } from "./coordination-types.js";
 import { judgeBatch, type RunSignals, type BoardReport } from "./signal-writes.js";
 import { appendRunRecord, hasEnded, isArchived, isExpired, MEMBER_TODO_REFUSAL, memberTodoEligible, parallelSlots, untilLabel, untilTime, watchEveryMinutes } from "./routine-store.js";
 import type { Routine, RoutineState, RoutineWatch, RunRecord, RunStatus } from "./routine-store.js";
@@ -37,10 +37,14 @@ export interface HeldSlotDeps {
 
 /** The handoff outbox (`handoff_events` in bean.db). Every write checks the scheduler lease itself. */
 export interface HandoffDeps {
-  /** Fails starts that were left half-done. False = the lease isn't ours. */
-  recover: (now: Date) => boolean;
+  /** Fails starts and checks that were left half-done, except `excludeIds` (still going here). False = the lease isn't ours. */
+  recover: (now: Date, excludeIds?: readonly string[]) => boolean;
   due: () => HandoffRow[];
   claim: (id: string, now: Date) => "claimed" | "capped" | "gone";
+  /** Reserves one check for the lead and the followers still waiting. "capped" = the lead was refused. */
+  claimChecks: (leadId: string, followerIds: readonly string[], now: Date) => { status: "claimed"; ids: string[] } | { status: "capped" | "gone" };
+  /** The reserved check happened: the lead is delivered, its followers deduped. */
+  settleCheckSuccess: (leadId: string, leadReason: string, followerIds: readonly string[], now: Date) => void;
   /** Queues the handoff's task on its target and settles it, at once. */
   queue: (e: HandoffRow, now: Date) => "queued" | "deduped" | "capped" | "gone";
   settle: (ids: string[], status: "held" | "delivered" | "deduped" | "refused" | "failed", reason: string | undefined, now: Date) => void;
@@ -83,8 +87,9 @@ export interface RoutineSchedulerDeps {
   /** `onWrites` gets the signals a live poll's command reported; checks that must commit none omit it. */
   pollWatch?: (watch: RoutineWatch, onWrites?: (writes: BoardReport) => void) => Promise<WatchItem[]>;
   /** Commits what a run or a live poll (`runId` absent) reported and hands off, at once and only while
-   * this host holds the scheduler lease. Absent = both are dropped. */
-  commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => void;
+   * this host holds the scheduler lease. True = accepted signals were saved (not just refusals or
+   * handoffs). Absent = both are dropped. */
+  commitSignals?: (routine: string, runId: string | undefined, signals: RunSignals, handoffs?: NewHandoff[]) => boolean;
   /** Absent = nothing is handed off. */
   handoffs?: HandoffDeps;
   /** Every signal now, for the `requires` guards. Absent = guards aren't checked. */
@@ -126,6 +131,36 @@ export type SchedulerPauseOutcome = { pausedUntil: string; skipped?: string } | 
 /** `blocked` = guards keep its items from being delivered or run, though it was checked; or its group is
  * paused, and it wasn't. */
 export interface WatchCheckResult { newItems: number; error?: string; blocked?: GuardRefusal }
+
+/** What one poll did. `WatchCheckResult` is what callers outside the scheduler see of it. */
+type PollOutcome =
+  /** First sight of the source: `noted` items recorded as already there. */
+  | { kind: "seeded"; noted: number; blocked?: GuardRefusal }
+  /** `notifyBlocked` = a notify-only watch on hold left its new items unseen. */
+  | { kind: "polled"; newItems: number; alreadySeen: number; queued?: boolean; notified?: boolean; notifyBlocked?: boolean; signalsCommitted?: boolean; blocked?: GuardRefusal }
+  /** Its group is paused. */
+  | { kind: "paused"; blocked?: GuardRefusal }
+  /** The definition changed while it was checking: the results were dropped. */
+  | { kind: "stale" }
+  /** This host stopped, or lost the lease: the results were dropped. */
+  | { kind: "lost" }
+  | { kind: "busy" }
+  | { kind: "error"; error: string };
+
+const ALREADY_CHECKING = "already checking";
+
+function checkResult(o: PollOutcome): WatchCheckResult {
+  if (o.kind === "busy") return { newItems: 0, error: ALREADY_CHECKING };
+  if (o.kind === "error") return { newItems: 0, error: o.error };
+  return { newItems: o.kind === "polled" ? o.newItems : 0, ...("blocked" in o && o.blocked ? { blocked: o.blocked } : {}) };
+}
+
+/** What a check that handed its items off says in the outbox. Names no signal. */
+function checkedReason(o: Extract<PollOutcome, { kind: "polled" }>): string {
+  if (o.notified) return `${o.newItems} new, sent`;
+  if (o.queued) return `${o.newItems} new, queued${o.blocked ? " · waiting: it's on hold" : ""}`;
+  return o.alreadySeen > 0 ? `nothing new · ${o.alreadySeen} already seen` : "nothing new";
+}
 
 /** The chat conversation a triggered run was started from (`channel` absent = the owner's DM). */
 export interface RunOrigin { transport: "discord" | "teams"; channel?: string }
@@ -224,6 +259,13 @@ function asOrdinary(result: RoutineRunResult): RoutineRunResult {
 
 /** How many todos a forced run may still claim past the guards. */
 interface ForceBudget { left: number }
+
+/** Why a handoff waits (`held`) or never will be delivered. */
+interface Verdict { status: "held" | "refused"; reason: string }
+const refused = (reason: string): Verdict => ({ status: "refused", reason });
+const held = (reason: string): Verdict => ({ status: "held", reason });
+const CHANGED_REASON = "the handoff or its target changed since";
+const NOT_RUNNING_REASON = "Bean isn't running sprouts right now";
 
 const TICK_MS = 30_000;
 export const ALARM_AFTER = 3;
@@ -460,13 +502,15 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     try { deps.pruneAttempts?.(name, keep); } catch (err) { console.warn("bean: step attempt prune failed", err instanceof Error ? err.name : err); }
   };
 
-  /** Before the run's record is saved. A failed write loses the signals and handoffs, never the run. */
-  const commitSignals = (routine: string, runId: string | undefined, s: RunSignals = { signals: [], rejected: [] }, handoffs: NewHandoff[] = []): void => {
-    if (s.signals.length + s.rejected.length + handoffs.length === 0) return;
+  /** Before the run's record is saved. A failed write loses the signals and handoffs, never the run.
+   * True = accepted signals were saved. */
+  const commitSignals = (routine: string, runId: string | undefined, s: RunSignals = { signals: [], rejected: [] }, handoffs: NewHandoff[] = []): boolean => {
+    if (s.signals.length + s.rejected.length + handoffs.length === 0) return false;
     try {
-      deps.commitSignals?.(routine, runId, s, ...(handoffs.length > 0 ? [handoffs] : []));
+      return deps.commitSignals?.(routine, runId, s, ...(handoffs.length > 0 ? [handoffs] : [])) ?? false;
     } catch (err) {
       console.error(`bean: routine "${routine}" couldn't save its signals and handoffs`, err);
+      return false;
     }
   };
   const commitRun = async (routine: Routine, result: RoutineRunResult, lineage: HandoffLineage | undefined): Promise<void> => {
@@ -483,6 +527,11 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   // Consecutive poll failures, in memory (resets on restart — the alarm is a nudge, not a log).
   const failures = new Map<string, number>();
   const polling = new Set<string>();
+  // Handoff ids whose check is being made now: `starting` in the outbox, but not left behind.
+  const inFlightChecks = new Set<string>();
+  // Watches a check handoff found already checking: the end of that poll wakes it.
+  const recheckWanted = new Set<string>();
+  const wakeRecheck = (name: string): void => { if (recheckWanted.delete(name)) void wakeHandoffs(); };
 
   /** Stamp lastRun at start so a crash mid-run doesn't refire the same slot forever. */
   const stamp = async (name: string): Promise<void> => {
@@ -736,27 +785,43 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
 
   /** One poll: seed on first sight (fires nothing), otherwise diff against the seen-set.
    * Todo-driven watches only queue — the queue is the due signal tick() drains. */
-  /** `auto` = a scheduled/post-run poll: a lease lost mid-poll drops its results with no side
-   * effects (nothing marked seen, so the new holder's next poll re-offers them). Check now isn't. */
-  async function poll(routine: Routine, auto = false, force = false): Promise<WatchCheckResult> {
+  /** `auto` = a scheduled, post-run or handed-off poll: a lease lost or a shutdown mid-poll drops its
+   * results with no side effects (nothing marked seen, so the new holder's next poll re-offers them).
+   * Check now isn't. `reserved` = the caller (`runCheckPoll`) already holds `polling` and releases it. */
+  async function poll(routine: Routine, auto = false, force = false, reserved = false): Promise<PollOutcome> {
     const watch = routine.watch;
-    const lost = (): boolean => auto && !mayFire();
-    if (!watch || !deps.pollWatch || !deps.watchSeen) return { newItems: 0, error: "watch polling isn't available" };
-    if (auto && groupBlock(routine)) return { newItems: 0 }; // a paused group's watches aren't checked
-    if (polling.has(routine.name)) return { newItems: 0, error: "already checking" };
+    const lost = (): boolean => auto && (stopped || !mayFire());
+    if (!watch || !deps.pollWatch || !deps.watchSeen) return { kind: "error", error: "watch polling isn't available" };
+    if (auto && groupBlock(routine)) return { kind: "paused" }; // a paused group's watches aren't checked
+    if (!reserved && polling.has(routine.name)) return { kind: "busy" };
     const at = now().toISOString();
+    /** Why this poll's results no longer count against `current`, or undefined. */
+    const dropped = (current: Routine | undefined): PollOutcome | undefined => {
+      if (lost()) return { kind: "lost" };
+      // Edited while this poll was in flight: these results belong to the old source — drop
+      // them rather than seeding/stamping the new one with them. Ended, or restored (`until`
+      // changed) since the poll started: stale — dropped, nothing marked seen.
+      if (!current?.watch || watchSourceKey(current.watch) !== watchSourceKey(watch) || ended(current) || current.until !== routine.until) return { kind: "stale" };
+      // Switched off, broken, or turned to or from notify-only: nothing automatic may act on it.
+      if (auto && (!current.enabled || broken(current) || (current.steps.length === 0) !== (routine.steps.length === 0))) return { kind: "stale" };
+      // Paused while this poll was in flight: dropped whole — nothing seen, seeded, or written to a signal.
+      const paused = force ? undefined : groupBlock(current);
+      return paused && { kind: "paused", blocked: paused };
+    };
     // A failed check OR a failed hand-off (todo insert, digest delivery) is one failure: it
     // shows on the status line and counts toward the alarm, and nothing gets marked seen.
-    const fail = async (err: unknown): Promise<WatchCheckResult> => {
+    // An automatic one whose definition changed meanwhile isn't: the old source's error isn't the new one's.
+    const fail = (err: unknown): Promise<PollOutcome> => withSprout(routine.name, async () => {
       const error = err instanceof Error ? err.message : String(err);
-      if (lost()) return { newItems: 0, error };
+      const gone = auto ? dropped(await find(routine.name).catch(() => routine)) : undefined;
+      if (gone) return gone;
       const count = (failures.get(routine.name) ?? 0) + 1;
       failures.set(routine.name, count);
       if (count === ALARM_AFTER) deps.alarm?.(routine, error);
       await updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: error })).catch(() => {});
-      return { newItems: 0, error };
-    };
-    polling.add(routine.name);
+      return { kind: "error", error };
+    });
+    if (!reserved) polling.add(routine.name);
     try {
       let items: WatchItem[];
       let writes: BoardReport = [];
@@ -771,57 +836,57 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       console.error(`bean: watch "${routine.name}" poll failed`, err);
       return await fail(err);
     } finally {
-      polling.delete(routine.name);
+      if (!reserved) {
+        polling.delete(routine.name);
+        wakeRecheck(routine.name);
+      }
     }
 
-    async function handOff(items: WatchItem[], writes: BoardReport): Promise<WatchCheckResult> {
-      if (!watch || !deps.watchSeen) return { newItems: 0 };
-      // Edited while this poll was in flight: these results belong to the old source — drop
-      // them rather than seeding/stamping the new one with them. Ended, or restored (`until`
-      // changed) since the poll started: stale — dropped, nothing marked seen.
+    async function handOff(items: WatchItem[], writes: BoardReport): Promise<PollOutcome> {
       const current = await find(routine.name);
-      if (!current?.watch || watchSourceKey(current.watch) !== watchSourceKey(watch)) return { newItems: 0 };
-      if (ended(current) || current.until !== routine.until) return { newItems: 0 };
-      if (lost()) return { newItems: 0 };
-      // Paused while this poll was in flight: dropped whole — nothing seen, seeded, or written to a signal.
-      const paused = force ? undefined : groupBlock(current);
-      if (paused) return { newItems: 0, blocked: paused };
+      const gone = dropped(current);
+      if (gone || !current || !watch || !deps.watchSeen) return gone ?? { kind: "stale" };
       const unique = [...new Map(items.map((i) => [i.id, i])).values()];
       const ids = unique.map((i) => i.id);
       const source = watchSourceKey(watch);
-      let fresh: WatchItem[] = [];
-      let runId: string | undefined;
       const blocked = force ? undefined : guardBlock(current);
-      let signals: RunSignals | undefined; // stays unset on a seeding poll
+      const onHold = blocked ? { blocked } : {};
+      const polled = (): Promise<void> => {
+        failures.delete(routine.name);
+        return updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: undefined }));
+      };
       if (!deps.watchSeen.isSeeded(routine.name, source)) {
         deps.watchSeen.seed(routine.name, source, ids);
-      } else {
-        const unseen = new Set(deps.watchSeen.unseen(routine.name, ids));
-        fresh = unique.filter((i) => unseen.has(i.id));
-        signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
-        // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
-        // crash or failed insert re-offers it next poll instead of silently dropping it.
-        if (blocked && fresh.length > 0 && routine.steps.length === 0) {
-          fresh = []; // on hold: left unseen, so the first poll after it delivers them
-        } else if (fresh.length > 0 && routine.steps.length === 0) {
-          runId = await fireNotify(routine, fresh, at, lost);
-          if (runId === undefined) return { newItems: 0 };
-        } else {
-          for (const item of fresh) {
-            if (lost()) return { newItems: 0 }; // the rest stay unseen for the new holder
-            await deps.addTodo?.(routine.name, watchTodoText(item));
-            deps.watchSeen.markNew(routine.name, [item.id]);
-          }
-        }
-        // Refresh seen_at for everything still there, except what's held back above.
-        const handed = new Set(fresh.map((i) => i.id));
-        deps.watchSeen.markNew(routine.name, ids.filter((id) => handed.has(id) || !unseen.has(id)));
+        await polled();
+        return { kind: "seeded", noted: ids.length, ...onHold };
       }
-      failures.delete(routine.name);
-      await updateState(routine.name, (s) => ({ ...(s ?? { history: [] }), lastPoll: at, pollError: undefined }));
+      const notifyOnly = routine.steps.length === 0;
+      const unseen = new Set(deps.watchSeen.unseen(routine.name, ids));
+      const fresh = unique.filter((i) => unseen.has(i.id));
+      const signals = judgeBatch(coordinationOf(current).writes.filter((d) => d.on === "poll"), writes, { sourceKind: "watch" });
+      let runId: string | undefined;
+      const notifyBlocked = blocked !== undefined && notifyOnly && fresh.length > 0; // left unseen, so the first poll after the hold delivers them
+      // At-least-once: an item is marked seen only after its todo/digest is handed off, so a
+      // crash or failed insert re-offers it next poll instead of silently dropping it.
+      if (notifyOnly && fresh.length > 0 && !notifyBlocked) {
+        runId = await fireNotify(routine, fresh, at, lost);
+        if (runId === undefined) return { kind: "lost" };
+      } else if (!notifyOnly) {
+        for (const item of fresh) {
+          if (lost()) return { kind: "lost" }; // the rest stay unseen for the new holder
+          await deps.addTodo?.(routine.name, watchTodoText(item));
+          deps.watchSeen.markNew(routine.name, [item.id]);
+        }
+      }
+      // Refresh seen_at for everything still there, except what's held back above.
+      deps.watchSeen.markNew(routine.name, notifyBlocked ? ids.filter((id) => !unseen.has(id)) : ids);
+      await polled();
       // Every live poll, new items or not — last, so a poll that failed anywhere above commits none.
-      commitSignals(routine.name, runId, signals);
-      return { newItems: fresh.length, ...(blocked ? { blocked } : {}) };
+      const signalsCommitted = commitSignals(routine.name, runId, signals);
+      const alreadySeen = unique.length - fresh.length;
+      if (notifyBlocked) return { kind: "polled", newItems: 0, alreadySeen, notifyBlocked, signalsCommitted, ...onHold };
+      const handed = fresh.length === 0 ? {} : notifyOnly ? { notified: true } : { queued: true };
+      return { kind: "polled", newItems: fresh.length, alreadySeen, ...handed, signalsCommitted, ...onHold };
     }
   }
 
@@ -948,8 +1013,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
   async function deliverHandoffs(outbox: HandoffDeps): Promise<void> {
     if (sweeping) await sweeping;
     if (stopped || !mayFire()) return;
-    // Passes never overlap, so a row still `starting` here was left by a dead holder or a lost lease.
-    if (!outbox.recover(now())) return;
+    // Passes never overlap, so a row still `starting` here was left by a dead holder or a lost lease —
+    // unless its check is still being made: those outlive the pass that launched them.
+    if (!outbox.recover(now(), [...inFlightChecks])) return;
     const byTarget = new Map<string, HandoffRow[]>();
     for (const e of outbox.due()) {
       if (e.holdExpiresAt !== undefined && Date.parse(e.holdExpiresAt) <= now().getTime()) outbox.settle([e.id], "refused", "held too long", now());
@@ -963,6 +1029,8 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       try {
         // Tasks first: a start on the same sprout then finds them.
         for (const e of events) if (e.action === "queue" && await queueOn(outbox, e)) queued = true;
+        const checks = events.filter((e) => e.action === "check");
+        if (checks.length > 0) await checkFrom(outbox, target, checks, all);
         const starts = events.filter((e) => e.action === "start");
         if (starts.length > 0) await startFrom(outbox, target, starts, all);
       } catch (err) {
@@ -982,6 +1050,79 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
       if (e.status !== v.status || e.reason !== v.reason) outbox.settle([e.id], v.status, v.reason, now());
       return false;
     });
+  }
+
+  /** The checks of one target that may go ahead now, longest chain first; the others are settled. Synchronous. */
+  function openChecks(outbox: HandoffDeps, events: HandoffRow[], all: Routine[]): { e: HandoffRow; routine: Routine }[] {
+    return [...events].sort((a, b) => b.hopCount - a.hopCount).flatMap((e) => {
+      const v = judgeCheck(e, all);
+      if ("go" in v) return [{ e, routine: v.go }];
+      if (e.status !== v.status || e.reason !== v.reason) outbox.settle([e.id], v.status, v.reason, now());
+      return [];
+    });
+  }
+
+  /** One check of `target` for all its waiting handoffs. Resolves once it's launched, not made: a
+   * source can take a minute, and the pass delivers everyone's handoffs. */
+  async function checkFrom(outbox: HandoffDeps, target: string, events: HandoffRow[], all: Routine[]): Promise<void> {
+    // Judged before the lane too: a poll handing its items off may hold it, and those only wait.
+    const waitingChecks = openChecks(outbox, events, all).map((o) => o.e);
+    if (waitingChecks.length === 0) return;
+    const claimed = await withSprout(target, async () => {
+      const open = openChecks(outbox, waitingChecks, await deps.loadRoutines());
+      // Nothing below awaits, so no other poll can get in between the verdicts and the reservation.
+      for (let lead = open.shift(); lead; lead = open.shift()) {
+        const claim = outbox.claimChecks(lead.e.id, open.map((o) => o.e.id), now());
+        if (claim.status === "gone") return undefined;
+        if (claim.status !== "claimed") continue; // over its hourly cap: the next one may still go
+        polling.add(target);
+        for (const id of claim.ids) inFlightChecks.add(id);
+        return { routine: lead.routine, ids: claim.ids };
+      }
+      return undefined;
+    });
+    if (claimed) void runCheckPoll(outbox, claimed.routine, claimed.ids);
+  }
+
+  /** Makes the check `checkFrom` reserved, outside the pass and the lane, and settles its handoffs
+   * (`ids`, the lead first). Never rejects. */
+  async function runCheckPoll(outbox: HandoffDeps, routine: Routine, ids: string[]): Promise<void> {
+    const { name } = routine;
+    let out: PollOutcome | undefined;
+    try {
+      out = await poll(routine, true, false, true);
+      settleChecks(outbox, routine, ids, out);
+    } catch (err) {
+      console.error(`bean: settling the handed-off check of "${name}" failed`, err); // the next pass fails the rows
+    } finally {
+      for (const id of ids) inFlightChecks.delete(id);
+      polling.delete(name);
+    }
+    if (out?.kind === "polled" && (out.queued || out.signalsCommitted)) {
+      void tick().catch((err: unknown) => console.error(`bean: running what the check of "${name}" found failed`, err));
+    }
+    wakeRecheck(name);
+  }
+
+  function settleChecks(outbox: HandoffDeps, routine: Routine, ids: string[], out: PollOutcome): void {
+    const [lead, ...followers] = ids;
+    if (lead === undefined) return;
+    switch (out.kind) {
+      case "seeded": return outbox.settleCheckSuccess(lead, `first check of this source · noted ${out.noted} as already there`, followers, now());
+      case "polled":
+        if (out.notifyBlocked) return outbox.settle(ids, "held", blockReason(routine), now());
+        return outbox.settleCheckSuccess(lead, checkedReason(out), followers, now());
+      case "paused": return outbox.settle(ids, "held", GROUP_PAUSED_REASON, now());
+      case "busy": return outbox.settle(ids, "held", ALREADY_CHECKING, now());
+      case "stale":
+        // Each follower is judged again against the new definition; only the lead's check was spent.
+        outbox.settle([lead], "refused", CHANGED_REASON, now());
+        if (followers.length > 0) outbox.settle(followers, "held", "re-checking after target change", now());
+        recheckWanted.add(routine.name);
+        return;
+      case "lost": return; // the next holder's recovery fails them
+      case "error": return outbox.settle(ids, "failed", `couldn't check its source · open ${routine.name} for the error`, now()); // never the error itself: it can carry a command's output
+    }
   }
 
   /** One start of `target` for all its waiting handoffs, on the longest chain among them. */
@@ -1022,11 +1163,9 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     }
   }
 
-  /** Whether a handoff may start (or queue on) its target now, has to wait, or never will. The source may be off: a
-   * run that ended its sprout still hands off. */
-  async function judgeHandoff(e: HandoffRow, all: Routine[]): Promise<{ go: Routine } | { status: "held" | "refused"; reason: string }> {
-    const refused = (reason: string) => ({ status: "refused" as const, reason });
-    const held = (reason: string) => ({ status: "held" as const, reason });
+  /** The part of a handoff's verdict every action shares: its edge and target, or why it never will. The source
+   * may be off: a run that ended its sprout still hands off. */
+  function judgeTarget(e: HandoffRow, all: Routine[]): { edge: HandoffEdge; target: Routine } | Verdict {
     const source = all.find((r) => r.name === e.source);
     const edge = source && coordinationOf(source).then.find((x) => x.id === e.edgeId);
     if (!edge) return refused("this handoff was removed");
@@ -1037,20 +1176,47 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (target.needsOwnerApproval) return refused(`${e.target} needs your approval first`);
     if (!target.enabled) return refused(`${e.target} is off`);
     if (broken(target)) return refused(`${e.target} needs fixing`);
+    return { edge, target };
+  }
+
+  /** Whether a `check` may poll its target now, has to wait, or never will. A busy target or an empty
+   * queue doesn't matter: a poll only queues. Synchronous, so the caller can reserve the poll right after. */
+  function judgeCheck(e: HandoffRow, all: Routine[]): { go: Routine } | Verdict {
+    const found = judgeTarget(e, all);
+    if ("status" in found) return found;
+    const { edge, target } = found;
+    if (!target.watch) return refused(`${e.target} has no watch`);
+    if (edge.action !== "check" || edge.target !== e.target || handoffHash(edge, target) !== e.definitionHash) return refused(CHANGED_REASON);
+    if (stopped || !mayFire()) return held(NOT_RUNNING_REASON);
+    if (groupBlock(target)) return held(GROUP_PAUSED_REASON);
+    if (!inWatchWindow(target.watch.window, now())) return held(`outside ${e.target}'s hours`);
+    if (target.steps.length === 0 && guardBlock(target)) return held(blockReason(target));
+    if (polling.has(target.name)) {
+      recheckWanted.add(target.name);
+      return held(ALREADY_CHECKING);
+    }
+    return { go: target };
+  }
+
+  /** Whether a `start` or `queue` may go to its target now, has to wait, or never will. */
+  async function judgeHandoff(e: HandoffRow, all: Routine[]): Promise<{ go: Routine } | Verdict> {
+    const found = judgeTarget(e, all);
+    if ("status" in found) return found;
+    const { edge, target } = found;
     if (target.steps.length === 0) return refused(`${e.target} has no steps to run`);
-    const stale = refused("the handoff or its target changed since");
+    const stale = refused(CHANGED_REASON);
     if (e.action === "queue") {
       // Not the hash: the task was copied when the run ended, so other edits don't matter.
       if (edge.action !== "queue" || edge.target !== e.target) return stale;
       if (!target.todoDriven) return refused(`${e.target} doesn't take tasks`);
       if (e.createdBy !== undefined && !memberTodoEligible(target)) return refused(`${e.target} ${MEMBER_TODO_REFUSAL}`);
-      return stopped || !mayFire() ? held("Bean isn't running sprouts right now") : { go: target };
+      return stopped || !mayFire() ? held(NOT_RUNNING_REASON) : { go: target };
     }
     if (handoffHash(edge, target) !== e.definitionHash) return stale;
     if (target.todoDriven && deps.hasPendingTodos && !(await deps.hasPendingTodos(target.name))) return refused("nothing queued");
     const pausedUntil = target.cron !== undefined ? (await deps.loadStates())[target.name]?.pausedUntil : undefined;
     // Nothing below awaits: the caller takes the slot right after.
-    if (stopped || !mayFire()) return held("Bean isn't running sprouts right now");
+    if (stopped || !mayFire()) return held(NOT_RUNNING_REASON);
     if (pausedUntil !== undefined && Date.parse(pausedUntil) > now().getTime()) return held(`${e.target} is paused`);
     if (target.watch && !inWatchWindow(target.watch.window, now())) return held(`outside ${e.target}'s hours`);
     if (guardBlock(target)) return held(blockReason(target));
@@ -1174,7 +1340,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
     if (problem) return { newItems: 0, error: problem };
     const paused = force ? undefined : groupBlock(routine);
     if (paused) return { newItems: 0, blocked: paused };
-    const result = await poll(routine, false, force);
+    const result = checkResult(await poll(routine, false, force));
     if (routine.steps.length === 0) return result;
     const failed = (err: unknown): void => console.error(`bean: watch "${name}" post-check run failed`, err);
     if (!force) {
@@ -1445,6 +1611,7 @@ export function createRoutineScheduler(deps: RoutineSchedulerDeps) {
         });
       } finally {
         polling.delete(name);
+        wakeRecheck(name);
       }
     },
   };

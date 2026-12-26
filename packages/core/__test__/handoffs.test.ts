@@ -1,13 +1,14 @@
 // `then: start` handoffs (#1667): what a run enqueues, and the scheduler delivering it from the real outbox.
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  addTodo, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
+  addTodo, claimChecks, claimHandoff, claimSchedulerLease, claimTodo, enqueueHandoffTodo, listTodos, MIXED_MEMBERS_REASON, retryTodo, updateTodoStatus, commitRunOutcome, createRoutineScheduler, dueHandoffs, firedEdges, forgetSproutCoordination, getHeldSlot, GROUP_PAUSED_REASON,
   handoffHash, handoffProblems, HOP_CAP_REASON, listHandoffs, listSignalRejections, listSignals, RATE_CAP_REASON, recoverHandoffs, runRoutine,
-  settleHandoffs, upsertHeldSlot,
-  type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem,
+  settleCheckSuccess, settleHandoffs, upsertHeldSlot,
+  type GroupHold, type HandoffEdge, type NewHandoff, type Routine, type RoutineRunResult, type RoutineSchedulerDeps, type RoutineState, type SignalEntry, type TodoItem, type WatchItem,
 } from "../src/index.js";
 import { closeDb, openDb } from "../src/db.js";
 
@@ -49,10 +50,12 @@ function rig(defs: Routine[], over: Partial<RoutineSchedulerDeps> = {}) {
     deliverDigest: async () => {}, now: () => w.clock, signals: () => w.signals,
     saveRoutine: async (r) => { w.defs = w.defs.map((d) => (d.name === r.name ? r : d)); },
     hasPendingTodos: async (r) => w.pending.includes(r),
-    commitSignals: (routine, runId, s, handoffs = []) => { commitRunOutcome(file, "me", { ...s, routine, ...(runId ? { runId } : {}), handoffs }, w.clock); },
+    commitSignals: (routine, runId, s, handoffs = []) => commitRunOutcome(file, "me", { ...s, routine, ...(runId ? { runId } : {}), handoffs }, w.clock) && s.signals.length > 0,
     handoffs: {
-      recover: (t) => recoverHandoffs(file, "me", t), due: () => dueHandoffs(file),
+      recover: (t, live) => recoverHandoffs(file, "me", t, live), due: () => dueHandoffs(file),
       queue: (e, t) => enqueueHandoffTodo(file, "me", e, t),
+      claimChecks: (lead, rest, t) => claimChecks(file, "me", lead, rest, t),
+      settleCheckSuccess: (lead, why, rest, t) => settleCheckSuccess(file, "me", lead, why, rest, t),
       claim: (id, t) => claimHandoff(file, "me", id, t), settle: (ids, s, why, t) => settleHandoffs(file, "me", ids, s, why, t),
     },
     ...over,
@@ -87,6 +90,9 @@ describe("firedEdges", () => {
     expect(ids(okRun("1", { stopped: true }))).toEqual([]);
     expect(ids(okRun("1", { members: ["mia"], routes: [{ stepId: "s1", route: "ship" }] }))).toEqual([]);
     expect(ids(okRun("1", {}, { steps: [] }))).toEqual([]);
+    const checks = sprout("a", { then: [edge("b", { action: "check" })] });
+    expect(ids(okRun("1"), checks)).toEqual(["to-b"]);
+    expect(ids(okRun("1", { members: [] }), checks)).toEqual([]);
   });
 
   it("skips quiet runs unless the edge includes them", () => {
@@ -98,6 +104,25 @@ describe("firedEdges", () => {
     expect(ids(okRun("1", { routes: [{ stepId: "s1", route: "ship" }] }, { status: "needs-attention" }))).toEqual(["r"]);
     expect(ids(okRun("1", { routes: [{ stepId: "s1", route: "stop" }] }))).toEqual(["to-b"]);
     expect(ids(okRun("1", { routes: [{ stepId: "s1", route: "ship", quiet: true }] }))).toEqual(["to-b"]);
+  });
+});
+
+describe("handoffHash", () => {
+  const watch = { kind: "feed", url: "https://x/a" } as const;
+  const b = sprout("b", { triggered: undefined, watch });
+
+  it("of a start or a queue is what it was before checks", () => {
+    const sha = (json: string): string => createHash("sha256").update(json).digest("hex");
+    expect(handoffHash(edge("b"), b)).toBe(sha('["b","start","ok",false,["watch",false]]'));
+    expect(handoffHash(edge("b", { includeQuiet: true, on: { route: "r", stepId: "s" } }), undefined)).toBe(sha('["b","start",["r","s"],true,null]'));
+    expect(handoffHash(edge("b", { action: "queue", task: "t" }), sprout("b", { todoDriven: true }))).toBe(sha('["b","queue","ok",false,["triggered",true]]'));
+  });
+
+  it("of a check changes with the target's source and notify-only mode, not its other settings", () => {
+    const of = (t: Routine | undefined): string => handoffHash(edge("b", { action: "check" }), t);
+    const others = [{ ...b, watch: { kind: "feed" as const, url: "https://x/b" } }, { ...b, watch: { kind: "command" as const, command: "https://x/a" } }, { ...b, steps: [] }, sprout("b"), undefined];
+    expect(new Set([b, ...others].map(of)).size).toBe(6);
+    expect(of({ ...b, group: "g", steps: [...b.steps, ...b.steps] })).toBe(of(b));
   });
 });
 
@@ -375,8 +400,8 @@ describe("delivery", () => {
     const { w, tick } = rig([a, sprout("b")], {
       canSchedule: () => held,
       handoffs: {
-        recover: (t) => recoverHandoffs(file, "me", t), due: () => dueHandoffs(file),
-        queue: () => "gone",
+        recover: (t, live) => recoverHandoffs(file, "me", t, live), due: () => dueHandoffs(file),
+        queue: () => "gone", claimChecks: () => ({ status: "gone" }), settleCheckSuccess: () => {},
         claim: (id, t) => { const out = claimHandoff(file, "me", id, t); if (held) { held = false; lease("other"); } return out; },
         settle: (ids, s, why, t) => settleHandoffs(file, "me", ids, s, why, t),
       },
@@ -537,6 +562,467 @@ describe("then: queue (#1672)", () => {
     await claimTodo(file, "b");
     await retryTodo(file, first.id);
     expect((await listTodos(file, "b"))[0]).toMatchObject({ status: "pending", createdBy: "mia", dedupeKey: "k" });
+  });
+});
+
+describe("then: check claims (#1738)", () => {
+  /** Puts one handoff per run id; returns its id. */
+  const add = (run: string, over: Partial<NewHandoff> = {}, source = "a", now = at(0)): string => {
+    put(sprout(source, { then: [edge(over.target ?? "w")] }), sprout("w"), { action: "check", ...over }, run, now);
+    return listHandoffs(file).find((h) => h.runId === run)!.id;
+  };
+  const of = (id: string) => {
+    const { status, reason, claimed_at, settled_at } = openDb(file).prepare("SELECT * FROM handoff_events WHERE id = ?").get(id) as Record<string, string | null>;
+    return [status, reason, claimed_at, settled_at];
+  };
+  const t = (min: number): string => at(min).toISOString();
+
+  it("claims the lead and the waiting checks of its target, charging only the lead", () => {
+    const [lead, pending, held] = [add("r1"), add("r2", {}, "c"), add("r3")];
+    claimChecks(file, "me", held, [], at(1));
+    settleHandoffs(file, "me", [held], "held", "busy", at(1));
+    const [start, other, done] = [add("r4", { action: "start" }), add("r5", { target: "x" }), add("r6")];
+    settleHandoffs(file, "me", [done], "refused", "no", at(1));
+    expect(claimChecks(file, "me", lead, [held, start, lead, other, done, "nope", pending, held], at(2))).toEqual({ status: "claimed", ids: [lead, held, pending] });
+    expect(of(lead)).toEqual(["starting", null, t(2), null]);
+    for (const id of [held, pending]) expect(of(id)).toEqual(["starting", null, null, null]);
+    for (const id of [start, other]) expect(of(id)[0]).toBe("pending");
+    expect(of(done)[0]).toBe("refused");
+  });
+
+  it("is gone without the lease, or when the lead isn't a waiting check", () => {
+    const [lead, start, next] = [add("r1"), add("r2", { action: "start" }), add("r3")];
+    expect(claimChecks(file, "other", lead, [next], at(0))).toEqual({ status: "gone" });
+    expect(claimChecks(file, "me", start, [next], at(0))).toEqual({ status: "gone" });
+    expect(claimChecks(file, "me", "nope", [next], at(0))).toEqual({ status: "gone" });
+    expect(claimChecks(file, "me", lead, [], at(0)).status).toBe("claimed");
+    expect(claimChecks(file, "me", lead, [next], at(0))).toEqual({ status: "gone" });
+    expect(of(next)[0]).toBe("pending");
+  });
+
+  it("the hourly cap counts each check once, not its followers or one that went back to held", () => {
+    for (let i = 0; i < 19; i++) {
+      const [lead, follower] = [add(`l${i}`), add(`f${i}`)];
+      expect(claimChecks(file, "me", lead, [follower], at(0)).status).toBe("claimed");
+      settleCheckSuccess(file, "me", lead, undefined, [follower], at(0));
+    }
+    const [back, last, over, waiting] = [add("back"), add("last"), add("over"), add("waiting")];
+    claimChecks(file, "me", back, [], at(1));
+    settleHandoffs(file, "me", [back], "held", "busy", at(1));
+    expect(claimChecks(file, "me", last, [], at(1)).status).toBe("claimed");
+    expect(claimChecks(file, "me", over, [waiting, back], at(2))).toEqual({ status: "capped" });
+    expect(of(over).slice(0, 2)).toEqual(["refused", RATE_CAP_REASON]);
+    expect(of(waiting)).toEqual(["pending", null, null, null]);
+    expect(of(back).slice(0, 2)).toEqual(["held", "busy"]);
+    expect(claimChecks(file, "me", waiting, [back], at(62)).status).toBe("claimed");
+  });
+
+  it("settles the lead and followers together, only what was claimed, under the lease", () => {
+    const [lead, follower, late] = [add("r1"), add("r2"), add("r3")];
+    claimChecks(file, "me", lead, [follower], at(0));
+    settleCheckSuccess(file, "other", lead, "2 new", [follower], at(1));
+    expect([of(lead)[0], of(follower)[0]]).toEqual(["starting", "starting"]);
+    openDb(file).exec("CREATE TEMP TRIGGER boom BEFORE UPDATE ON handoff_events WHEN NEW.status = 'deduped' BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    expect(() => settleCheckSuccess(file, "me", lead, "2 new", [follower], at(1))).toThrow("boom");
+    expect([of(lead)[0], of(follower)[0]]).toEqual(["starting", "starting"]);
+    openDb(file).exec("DROP TRIGGER boom");
+    settleCheckSuccess(file, "me", lead, "2 new", [follower, late], at(1));
+    expect(of(lead)).toEqual(["delivered", "2 new", t(0), t(1)]);
+    expect(of(follower)).toEqual(["deduped", "another handoff checked it at the same time", null, t(1)]);
+    expect(of(late)[0]).toBe("pending");
+    settleCheckSuccess(file, "me", lead, "again", [follower], at(2));
+    expect(of(lead)).toEqual(["delivered", "2 new", t(0), t(1)]);
+  });
+
+  it("recovery after a restart fails what was in the middle, but not the excluded", () => {
+    const [lead, follower, start, live] = [add("r1"), add("r2"), add("r3", { action: "start" }), add("r4")];
+    claimChecks(file, "me", lead, [follower], at(0));
+    claimHandoff(file, "me", start, at(0));
+    claimChecks(file, "me", live, [], at(0));
+    closeDb(file);
+    expect(recoverHandoffs(file, "me", at(1), [live])).toBe(true);
+    for (const id of [lead, follower]) expect(of(id).slice(0, 2)).toEqual(["failed", "interrupted while checking · its next timed check still runs"]);
+    expect(of(start).slice(0, 2)).toEqual(["failed", "interrupted while starting — not re-run automatically"]);
+    expect(of(live)[0]).toBe("starting");
+    recoverHandoffs(file, "me", at(2));
+    expect(of(live)[0]).toBe("failed");
+  });
+});
+
+describe("then: check (#1739)", () => {
+  const src = { kind: "command", command: "list", everyMinutes: 60 } as const;
+  const watcher = (over: Partial<Routine> = {}): Routine => sprout("w", { triggered: undefined, watch: src, todoDriven: true, ...over });
+  const notifier = (over: Partial<Routine> = {}): Routine => watcher({ steps: [], todoDriven: undefined, ...over });
+  const from = (name = "a", over: Partial<Routine> = {}): Routine => sprout(name, { then: [edge("w", { action: "check" })], ...over });
+  const lowSignal = { key: "quota", value: "low", setBy: "x", updatedAt: at(0).toISOString(), version: 1 } as SignalEntry;
+  const okSignal = { ...lowSignal, value: "ok", version: 2 };
+  const needsOk: Partial<Routine> = { requires: [{ mode: "needs", key: "quota", is: "ok" }] };
+  const STALE = "the handoff or its target changed since";
+
+  /** `rig` with a watchable source. `gate` holds the next fetches open; `seeded` = the source was seen before. */
+  function watched(defs: Routine[], opts: { seeded?: string[] | false; over?: Partial<RoutineSchedulerDeps> } = {}) {
+    const s = {
+      items: [] as string[], polls: 0, gate: undefined as Promise<void> | undefined, error: undefined as string | undefined,
+      writes: undefined as Parameters<NonNullable<Parameters<NonNullable<RoutineSchedulerDeps["pollWatch"]>>[1]>>[0] | undefined,
+      seen: new Set(opts.seeded === false ? [] : opts.seeded ?? []), seeded: opts.seeded !== false, todos: [] as string[], digests: [] as string[], alarms: 0,
+    };
+    const t = rig(defs, {
+      pollWatch: async (_w, onWrites) => {
+        s.polls++;
+        const items = s.items.map((id): WatchItem => ({ id, title: id }));
+        await s.gate;
+        if (s.error) throw new Error(s.error);
+        if (s.writes) onWrites?.(s.writes);
+        return items;
+      },
+      watchSeen: {
+        isSeeded: () => s.seeded, seed: (_r, _s, ids) => { s.seeded = true; ids.forEach((i) => s.seen.add(i)); },
+        unseen: (_r, ids) => ids.filter((i) => !s.seen.has(i)),
+        markNew: (_r, ids) => ids.filter((i) => !s.seen.has(i) && s.seen.add(i)),
+      },
+      addTodo: async (r, text) => { s.todos.push(text); t.w.pending.push(r); },
+      deliverDigest: async (r, res) => { if (r.name === "w") s.digests.push(res.digest); },
+      alarm: () => { s.alarms++; },
+      ...opts.over,
+    });
+    t.w.results.w = (id) => { t.w.pending = t.w.pending.filter((n) => n !== "w"); return okRun(id); };
+    // Its timer isn't due: only a handoff makes it poll.
+    t.w.states.w = { history: [], lastPoll: at(0).toISOString() };
+    const hold = (): (() => void) => { let open = (): void => {}; s.gate = new Promise((r) => { open = () => { s.gate = undefined; r(); }; }); return open; };
+    const polling = (n = 1) => vi.waitFor(() => { expect(s.polls).toBe(n); });
+    return { ...t, s, hold, polling };
+  }
+  const check = (over: Partial<NewHandoff> = {}, run = "r0", target = watcher(), source = "a", now = at(0)): void => put(from(source), target, { action: "check", ...over }, run, now);
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
+
+  it("polls at once when the source ends, and drains what's new on a chain of its own", async () => {
+    const w0 = watcher({ then: [edge("c")] });
+    const { w, s, sched } = watched([from(), w0, sprout("c")], { seeded: ["old"] });
+    s.items = ["old", "new"];
+    await sched.runNow("a");
+    await vi.waitFor(() => { expect(w.ran).toEqual(["a", "w", "c"]); });
+    await vi.waitFor(() => { expect(rows()).toEqual([["w", "c", "delivered"], ["a", "w", "delivered", "1 new, queued"]]); });
+    expect(listHandoffs(file).map((h) => [h.source, h.hopCount, h.correlationId])).toEqual([["w", 1, "run2"], ["a", 1, "run1"]]);
+    expect(w.defs.find((r) => r.name === "w")?.watch?.everyMinutes).toBe(60);
+    expect(s.todos).toHaveLength(1);
+  });
+
+  it("a notify-only watch sends its digest", async () => {
+    const { w, s, sched } = watched([from(), notifier()]);
+    s.items = ["x", "y"];
+    await sched.runNow("a");
+    await settledRows(1);
+    expect(rows()).toEqual([["a", "w", "delivered", "2 new, sent"]]);
+    expect([s.digests.length, w.ran]).toEqual([1, ["a"]]);
+  });
+
+  it("the timer and a check never hand off the same item twice, and an empty check runs nothing", async () => {
+    const { w, s, sched, tick } = watched([from(), watcher()]);
+    await sched.runNow("a");
+    await settledRows(1);
+    expect(rows()).toEqual([["a", "w", "delivered", "nothing new"]]);
+    s.items = ["x"];
+    await tick(61); // the timer first
+    await vi.waitFor(() => { expect(w.ran).toEqual(["a", "w"]); });
+    await sched.runNow("a");
+    await settledRows(2);
+    expect(rows()[0]).toEqual(["a", "w", "delivered", "nothing new · 1 already seen"]);
+    s.items = ["x", "y"];
+    await sched.runNow("a"); // the check first
+    await vi.waitFor(() => { expect(w.ran.filter((n) => n === "w")).toHaveLength(2); });
+    await tick(200);
+    expect(s.todos).toHaveLength(2);
+  });
+
+  it("seeds a source it never saw, without firing", async () => {
+    const { w, s, sched } = watched([from(), watcher()], { seeded: false });
+    s.items = ["x", "y"];
+    await sched.runNow("a");
+    await settledRows(1);
+    expect(rows()).toEqual([["a", "w", "delivered", "first check of this source · noted 2 as already there"]]);
+    expect([w.ran, s.todos, [...s.seen]]).toEqual([["a"], [], ["x", "y"]]);
+  });
+
+  it("checks a target that's running", async () => {
+    const { w, s, sched, tick } = watched([from(), watcher()]);
+    let done = (): void => {};
+    w.gates.w = new Promise((r) => { done = r; });
+    void sched.runNow("w");
+    await vi.waitFor(() => { expect(w.ran).toEqual(["w"]); });
+    s.items = ["x"];
+    check();
+    await tick(1);
+    await settledRows(1);
+    expect(rows()).toEqual([["a", "w", "delivered", "1 new, queued"]]);
+    expect(w.ran).toEqual(["w"]);
+    done();
+  });
+
+  it.each(["a check", "checkNow", "enableWatch"])("checks that come while %s is polling wait, then share one", async (by) => {
+    const { w, s, sched, tick, hold, polling } = watched([from("a"), from("b"), from("c"), from("d"), watcher()]);
+    const open = hold();
+    if (by === "a check") { check({}, "first", watcher(), "d"); await tick(1); }
+    const other = by === "checkNow" ? sched.checkNow("w") : by === "enableWatch" ? sched.enableWatch("w", false, null) : undefined;
+    await polling();
+    for (const n of ["a", "b", "c"]) check({ hopCount: n === "b" ? 3 : 1 }, `r-${n}`, watcher(), n);
+    await tick(1);
+    await tick(1);
+    const waiting = listHandoffs(file).filter((h) => h.source !== "d");
+    expect(waiting.map((h) => [h.status, h.reason])).toEqual(Array(3).fill(["held", "already checking"]));
+    expect((await sched.checkNow("w")).error).toBe("already checking"); // still reserved
+    expect(s.polls).toBe(1);
+    open();
+    await other;
+    await vi.waitFor(() => { expect(listHandoffs(file).filter((h) => h.status === "deduped").map((h) => h.source).sort()).toEqual(["a", "c"]); });
+    expect(listHandoffs(file).find((h) => h.source === "b")?.status).toBe("delivered");
+    await flush();
+    expect([s.polls, w.ran]).toEqual([2, []]);
+  });
+
+  it("a slow check blocks neither other sprouts' handoffs nor ticks, and recovery leaves it alone", async () => {
+    const x = watcher({ name: "x", watch: { ...src, command: "x" } });
+    const { w, s, tick, hold, polling } = watched([
+      from("a"), sprout("p", { then: [edge("q")] }), sprout("q"), sprout("m", { then: [edge("n", { action: "queue", task: "t" })] }), sprout("n", { todoDriven: true }),
+      sprout("y", { then: [edge("x", { action: "check" })] }), watcher(), x,
+    ]);
+    w.states.x = w.states.w!;
+    const open = hold();
+    check();
+    await tick(1);
+    await polling();
+    s.gate = undefined; // later fetches are quick
+    put(w.defs[1]!, w.defs[2]!, {}, "r1");
+    put(w.defs[3]!, w.defs[4]!, { action: "queue", task: "t", dedupeKey: "k" }, "r2");
+    put(w.defs[5]!, x, { action: "check" }, "r3");
+    await tick(2);
+    await vi.waitFor(() => { expect(rows().slice(0, 3).map((r) => r[2])).toEqual(["delivered", "delivered", "delivered"]); });
+    expect(w.ran).toContain("q");
+    await tick(3);
+    expect(rows()[3]).toEqual(["a", "w", "starting"]);
+    open();
+    await vi.waitFor(() => { expect(rows()[3]).toEqual(["a", "w", "delivered", "nothing new"]); });
+  });
+
+  it("goes to one target as queue, then check, then start", async () => {
+    const order: string[] = [];
+    const target = watcher();
+    const a = sprout("a", { then: [edge("w", { id: "s" }), edge("w", { id: "c", action: "check" }), edge("w", { id: "q", action: "queue", task: "t" })] });
+    const { tick } = watched([a, target], { over: {
+      runRoutine: async (r) => { order.push(`run ${r.name}`); return okRun("z"); },
+      hasPendingTodos: async (r) => (await listTodos(file, r)).some((t) => t.status === "pending"),
+      pollWatch: async () => { order.push(`poll with ${(await listTodos(file, "w")).length} queued`); return []; },
+    } });
+    const [s1, c1, q1] = a.then!;
+    commitRunOutcome(file, "me", { routine: "a", runId: "r0", signals: [], rejected: [], handoffs: [s1!, c1!, q1!].map((e): NewHandoff => ({
+      edgeId: e.id, target: "w", action: e.action, definitionHash: handoffHash(e, target), correlationId: "c", hopCount: 1, ...(e.action === "queue" ? { task: "t", dedupeKey: "k" } : {}),
+    })) }, at(0));
+    await tick(1);
+    await vi.waitFor(() => { expect(order.slice(0, 2)).toEqual(["poll with 1 queued", "run w"]); });
+  });
+
+  it("releases the watch even when settling throws; the next pass fails the row", async () => {
+    let boom = true;
+    const { s, sched, tick } = watched([from(), watcher()], { over: {
+      handoffs: {
+        recover: (t, live) => recoverHandoffs(file, "me", t, live), due: () => dueHandoffs(file), queue: () => "gone", claim: () => "gone",
+        claimChecks: (lead, rest, t) => claimChecks(file, "me", lead, rest, t),
+        settleCheckSuccess: () => { if (boom) throw new Error("locked"); },
+        settle: (ids, st, why, t) => settleHandoffs(file, "me", ids, st, why, t),
+      },
+    } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    check();
+    await tick(1);
+    await vi.waitFor(() => { expect(s.polls).toBe(1); });
+    await flush();
+    expect(await sched.checkNow("w")).toEqual({ newItems: 0 });
+    boom = false;
+    await tick(2);
+    expect(rows()).toEqual([["a", "w", "failed", "interrupted while checking · its next timed check still runs"]]);
+  });
+
+  describe("when the target changes mid-poll", () => {
+    const edits: [string, (r: Routine) => Routine | undefined, string][] = [
+      ["switched off", (r) => ({ ...r, enabled: false }), "w is off"],
+      ["broken", (r) => ({ ...r, then: "nope" as never }), "w needs fixing"],
+      ["made notify-only", (r) => ({ ...r, steps: [] }), STALE],
+      ["deleted", () => undefined, "w doesn't exist"],
+      ["given another source", (r) => ({ ...r, watch: { ...src, command: "other" } }), STALE],
+    ];
+    for (const failing of [false, true]) {
+      it.each(edits)(`${failing ? "and the fetch fails" : "drops what it found"}: %s`, async (_n, change, followerReason) => {
+        const { w, s, tick, hold, polling } = watched([from("a"), from("b"), watcher()]);
+        s.items = ["x"];
+        const open = hold();
+        check({ hopCount: 2 });
+        check({}, "r1", watcher(), "b");
+        await tick(1);
+        await polling();
+        w.defs = w.defs.flatMap((r) => (r.name === "w" ? change(r) ?? [] : [r]));
+        if (failing) s.error = "old source is down";
+        open();
+        await settledRows(2);
+        await vi.waitFor(() => { expect(rows()).toEqual([["b", "w", "refused", followerReason], ["a", "w", "refused", STALE]]); });
+        expect([s.polls, s.seen.size, s.todos, s.digests, w.states.w]).toEqual([1, 0, [], [], { history: [], lastPoll: at(0).toISOString() }]);
+      });
+    }
+
+    it("checks again for a follower that's still good", async () => {
+      const { w, s, tick, hold, polling } = watched([from("a"), from("b"), watcher()]);
+      const open = hold();
+      check({ hopCount: 2 });
+      check({}, "r1", watcher(), "b");
+      await tick(1);
+      await polling();
+      w.defs = w.defs.map((r) => (r.name === "w" ? { ...r, until: at(9999).toISOString() } : r));
+      open();
+      await vi.waitFor(() => { expect(rows()).toEqual([["b", "w", "delivered", "nothing new"], ["a", "w", "refused", STALE]]); });
+      expect(s.polls).toBe(2);
+    });
+  });
+
+  it("a group paused mid-poll drops it and holds the batch, without spinning", async () => {
+    let holds: GroupHold[] = [];
+    const target = watcher({ group: "g" });
+    const { s, tick, hold, polling } = watched([from("a"), from("b"), target], { over: { groupHolds: () => holds } });
+    s.items = ["x"];
+    const open = hold();
+    check({ hopCount: 2 }, "r0", target);
+    check({}, "r1", target, "b");
+    await tick(1);
+    await polling();
+    holds = [{ group: "g", version: 1, pausedAt: at(1).toISOString() }];
+    open();
+    await settledRows(2);
+    await tick(2);
+    await flush();
+    expect(rows()).toEqual([["b", "w", "held", GROUP_PAUSED_REASON], ["a", "w", "held", GROUP_PAUSED_REASON]]);
+    expect([s.polls, s.seen.size]).toEqual([1, 0]);
+    holds = [];
+    await tick(3);
+    await vi.waitFor(() => { expect(rows().map((r) => r[2])).toEqual(["deduped", "delivered"]); });
+  });
+
+  it.each(["stop", "lease"])("a %s mid-poll drops it and settles nothing", async (how) => {
+    let holder = true;
+    const { w, s, sched, tick, hold, polling } = watched([from(), watcher()], { over: { canSchedule: () => holder } });
+    s.items = ["x"];
+    const open = hold();
+    check();
+    await tick(1);
+    await polling();
+    if (how === "stop") sched.stop();
+    else holder = false;
+    open();
+    await flush();
+    expect(rows()).toEqual([["a", "w", "starting"]]);
+    expect([s.seen.size, s.todos, w.states.w?.lastPoll]).toEqual([0, [], at(0).toISOString()]);
+    recoverHandoffs(file, "me", at(2)); // the next holder
+    expect(rows()[0]![2]).toBe("failed");
+  });
+
+  it("a hold that starts mid-poll keeps a notify-only watch's items unseen, but the poll counts", async () => {
+    const target = notifier({ ...needsOk, writes: [{ key: "quota", values: ["ok", "low"], ttlMinutes: null, on: "poll" }] });
+    const { w, s, tick, hold, polling } = watched([from(), target]);
+    w.signals = [okSignal];
+    s.items = ["x"];
+    s.writes = [{ op: "set", key: "quota", value: "low" }] as never;
+    const open = hold();
+    check({}, "r0", target);
+    await tick(5);
+    await polling();
+    w.signals = [lowSignal];
+    open();
+    await settledRows(1);
+    await flush();
+    expect(rows()).toEqual([["a", "w", "held", "it's on hold — waiting on a signal"]]);
+    expect([s.polls, s.seen.size, s.digests, w.states.w?.lastPoll]).toEqual([1, 0, [], at(5).toISOString()]);
+    expect(listSignals(file).map((x) => [x.key, x.value])).toEqual([["quota", "low"]]);
+    w.signals = [okSignal];
+    await tick(6);
+    await vi.waitFor(() => { expect(rows()).toEqual([["a", "w", "delivered", "1 new, sent"]]); });
+  });
+
+  it("a todo-driven watch on hold is still checked: its queue waits", async () => {
+    const target = watcher(needsOk);
+    const { w, s, tick } = watched([from(), target]);
+    w.signals = [lowSignal];
+    s.items = ["x"];
+    check({}, "r0", target);
+    await tick(1);
+    await settledRows(1);
+    await flush();
+    expect(rows()).toEqual([["a", "w", "delivered", "1 new, queued · waiting: it's on hold"]]);
+    expect([w.ran, w.pending]).toEqual([[], ["w"]]);
+  });
+
+  it("a signal the poll saved starts what waited on it at once", async () => {
+    const target = watcher({ writes: [{ key: "quota", values: ["ok"], ttlMinutes: null, on: "poll" }] });
+    const { w, s, tick } = watched([from(), target, sprout("g", { ...needsOk, todoDriven: true })], { over: { signals: () => listSignals(file) } });
+    w.pending = ["g"];
+    w.results.g = (id) => { w.pending = []; return okRun(id); };
+    s.writes = [{ op: "set", key: "quota", value: "ok" }] as never;
+    check({}, "r0", target);
+    await tick(1);
+    await vi.waitFor(() => { expect(w.ran).toEqual(["g"]); });
+  });
+
+  it("a failed check fails the batch without the error's text, and counts toward the alarm", async () => {
+    const { w, s, tick } = watched([from("a"), from("b"), watcher()]);
+    s.error = "token sk-123 rejected";
+    for (let i = 0; i < 3; i++) {
+      check({}, `a${i}`);
+      check({}, `b${i}`, watcher(), "b");
+      await tick(1);
+      await settledRows(2 * (i + 1));
+    }
+    expect(new Set(rows().map((r) => r.slice(2).join(": ")))).toEqual(new Set(["failed: couldn't check its source · open w for the error"]));
+    expect([w.states.w?.pollError, s.alarms, s.polls]).toEqual([s.error, 1, 3]);
+  });
+
+  it("caps hops, and the hour by checks made; a capped lead leaves the next one to go", async () => {
+    const { s, tick } = watched([from("a"), from("b"), watcher()]);
+    check({ hopCount: 6 }, "far");
+    await tick(0);
+    expect(rows()).toEqual([["a", "w", "refused", HOP_CAP_REASON]]);
+    for (let i = 0; i < 20; i++) {
+      check({ hopCount: 2 }, `lead${i}`);
+      check({}, `follower${i}`);
+      await tick(1);
+      await settledRows(2 * i + 3);
+    }
+    expect(s.polls).toBe(20);
+    check({ hopCount: 2 }, "over");
+    check({}, "rb", watcher(), "b");
+    await tick(1);
+    await settledRows(43);
+    expect(rows().slice(0, 2)).toEqual([["b", "w", "delivered", "nothing new"], ["a", "w", "refused", RATE_CAP_REASON]]);
+  });
+
+  it("waits for the target's hours, for 24 h at most", async () => {
+    vi.stubEnv("TZ", "UTC");
+    const target = watcher({ watch: { ...src, window: { from: "01:00", to: "02:00" } as never } });
+    const { s, tick } = watched([from(), target]);
+    check({}, "r0", target);
+    await tick(1);
+    await flush();
+    expect(rows()).toEqual([["a", "w", "held", "outside w's hours"]]);
+    await tick(24 * 60 + 1);
+    expect(rows()).toEqual([["a", "w", "refused", "held too long"]]);
+    expect(s.polls).toBe(0);
+    vi.unstubAllEnvs();
+  });
+
+  it("refuses a target with no watch, one that's off, and an edge changed since", async () => {
+    const refusal = async (a: Routine, target: Routine, run: string): Promise<string | undefined> => {
+      check({}, run);
+      await watched([a, target]).tick(1);
+      return rows()[0]![3];
+    };
+    expect(await refusal(from(), sprout("w"), "1")).toBe("w has no watch");
+    expect(await refusal(from(), watcher({ enabled: false }), "2")).toBe("w is off");
+    expect(await refusal(from("a", { then: [edge("w", { action: "start" })] }), watcher(), "3")).toBe(STALE);
+    expect(await refusal(from("a", { then: [] }), watcher(), "4")).toBe("this handoff was removed");
   });
 });
 

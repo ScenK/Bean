@@ -23,7 +23,7 @@ type Bean = { bean: { openComponent: (k: string) => Promise<void>; coreStatus: (
 // never answered: the second one drops the tunnel, and the next attach's resume replays their `started`.
 // #1532: strict like a real core — an op it doesn't run is refused, never answered `undefined`. A current
 // core advertises its ops in the handshake; mode "old" omits them (the shell assumes the v9 set) and runs
-// that set minus the update ops it predates.
+// that set minus the update ops it predates. Mode "v10" runs every op but doesn't know `then: check` (#1741).
 const fakeSsh = (log: string): string => `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const orphanFile = ${JSON.stringify(log)} + ".orphans";
@@ -36,6 +36,7 @@ const runs = (op) => (core().mode === "old" ? LEGACY : OPS).includes(op) && !(co
 // #1534: a new core's sprout with a failed run whose last step can retry; an old core has only old-ask.
 const ago = new Date(Date.now() - 60000).toISOString();
 const nightly = { name: "nightly", enabled: false, cron: "0 3 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "a" }, { kind: "delegate", instruction: "b" }] };
+const chain = { name: "chain", enabled: true, cron: "0 4 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "a" }], then: [{ id: "c", target: "nightly", action: "check" }] };
 const nightlyRun = { id: "rec-1", startedAt: ago, finishedAt: ago, status: "failed", digest: "", steps: [{ kind: "chat", ok: true, summary: "one" }, { kind: "delegate", ok: false, summary: "boom" }] };
 if (core().down) process.exit(1);
 const send = (m, then) => { const b = Buffer.from(JSON.stringify(m)); const h = Buffer.alloc(4); h.writeUInt32BE(b.length); process.stdout.write(Buffer.concat([h, b]), then); };
@@ -67,7 +68,7 @@ process.stdin.on("data", (d) => {
       if (other && m.takeoverGeneration !== other.generation) { send({ type: "busy", ...other }, () => process.exit(0)); continue; }
       if (other) { const c = core(); delete c.other; writeFileSync(coreFile, JSON.stringify(c)); }
     }
-    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
+    if (m.type === "attach") setTimeout(() => send({ type: "attached", handshake: { contract: ${CONTRACT_VERSION}, core: core().version ?? "test", platform: "linux", capabilities: [], ...(core().mode === "old" ? {} : { ops: OPS, ...(core().mode === "v10" ? {} : { handoffCheck: true }) }) }, generation: 1, clientId: -1 }), core().attachDelay ?? 0);
     if (m.type === "detach") process.exit(0);
     if (m.type === "resume") {
       let starts = [];
@@ -88,7 +89,7 @@ process.stdin.on("data", (d) => {
       const busy = c.busy ?? [];
       if (m.op === "coreUpdateStatus") { send({ type: "result", id: m.id, ok: true, value: { current: c.version, latest: c.latest, busy } }); continue; }
       if (busy.length > 0 && !m.args[0]) { send({ type: "result", id: m.id, ok: true, value: { status: "busy", version: c.latest, busy } }); continue; }
-      writeFileSync(coreFile, JSON.stringify(c.mode === "gone" ? { ...c, down: true } : { version: c.latest }));
+      writeFileSync(coreFile, JSON.stringify(c.mode === "gone" ? { ...c, down: true } : { version: c.latest, ...(c.next ? { mode: c.next } : {}) }));
       send({ type: "result", id: m.id, ok: true, value: { status: "updated", from: c.version, version: c.latest, stopped: busy } }, () => process.exit(0));
       continue;
     }
@@ -152,7 +153,7 @@ process.stdin.on("data", (d) => {
     };
     const value = m.op === "getModel" ? "gpt-remote" : m.op === "getConfig" ? config
       : m.op === "listSkills" ? [{ name: "remote-skill", description: "On the core.", body: "Do it." }]
-      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", group: "Ops", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly])]
+      : m.op === "routinesList" ? [{ name: "old-ask", description: "ping me when it lands", enabled: false, until: "2020-01-02", group: "Ops", cron: "0 9 * * *", sinks: {}, steps: [{ kind: "chat", instruction: "x" }] }, ...(core().mode === "old" ? [] : [nightly]), ...(core().mode === "v10" ? [chain] : [])]
       : m.op === "routinesState" ? { "old-ask": { history: [], running: false, runningCount: 0, ended: { archived: true, text: "Nothing by Jan 2" } },
         ...(core().mode === "old" ? {} : { nightly: { history: [nightlyRun], running: false, runningCount: 0, retryLast: "rec-1" } }) }
       : m.op === "routinesRunNow" || m.op === "routinesRetryLast" ? { started: true }
@@ -789,7 +790,7 @@ test("remote core: update the core from About", async () => {
     await expect(section).toContainText("This core predates remote update — run install.sh on it once.");
 
     // Busy: the list, then Stop them and update → the core restarts on the new version.
-    await setCore({ version: "1.0.0", latest: "1.1.0", busy: ["delegate bean", "delegate api", "sprout Morning"] });
+    await setCore({ version: "1.0.0", latest: "1.1.0", busy: ["delegate bean", "delegate api", "sprout Morning"], next: "v10" });
     await section.getByRole("button", { name: "Check again" }).click();
     await expect(section).toContainText("Core version 1.1.0 is available.");
     await expect(section).toContainText("Running on the core: 2 delegates, sprout Morning");
@@ -800,6 +801,21 @@ test("remote core: update the core from About", async () => {
     const applies = (await readFile(`${log}.calls`, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { op: string; args: unknown[] })
       .filter((c) => c.op === "coreUpdateApply");
     expect(applies.map((c) => c.args)).toEqual([[true]]);
+
+    // #1741: that one runs handoffs but not `then: check`: no button to add one, and a saved one can be removed.
+    await sprouts.locator(".bean-routines-row", { hasText: "chain" }).click();
+    await sprouts.locator('[data-recipe-edit="report"]').click();
+    const handoffs = sprouts.locator(".bean-routines-handoffs");
+    await expect(handoffs).toContainText("checks nightly");
+    await expect(handoffs).toContainText("This core can't check other sprouts");
+    await expect(handoffs.getByRole("button", { name: "+ Then start another sprout…" })).toBeVisible();
+    await expect(handoffs.getByRole("button", { name: "+ Then check a watch…" })).toHaveCount(0);
+    await handoffs.getByRole("button", { name: "Remove handoff 1" }).click();
+    await sprouts.getByRole("button", { name: "Save sprout" }).click();
+    const savedSprouts = async (): Promise<{ name: string; then?: unknown }[]> => (await readFile(`${log}.calls`, "utf8")).trim().split("\n")
+      .map((l) => JSON.parse(l) as { op: string; args: { name: string; then?: unknown }[] }).filter((c) => c.op === "routinesSave").map((c) => c.args[0]!);
+    await expect.poll(async () => (await savedSprouts()).map((r) => r.name)).toEqual(["chain"]);
+    expect((await savedSprouts())[0]!.then).toBeUndefined();
 
     // A core that doesn't come back within two minutes: the rollback command.
     await setCore({ version: "1.1.0", latest: "1.2.0", mode: "gone" });

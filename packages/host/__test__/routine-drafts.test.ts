@@ -137,12 +137,15 @@ describe("desktop sprout drafts (#982)", () => {
     const chained: Routine = {
       name: "album", enabled: true, triggered: true, group: "Nightly", steps: [check], sinks: {},
       requires: [{ mode: "blockIf", key: "quota", is: "low" }], writes: [{ key: "album", values: ["out"], ttlMinutes: null, on: "step", stepId: "check" }],
-      then: [{ id: "a", target: "notify-me", action: "start" }],
+      then: [
+        { id: "a", target: "notify-me", action: "start" }, { id: "b", target: "feed", action: "check" },
+        { id: "c", target: "inbox", action: "queue", task: "Look" },
+      ],
     };
     const { cron: _cron, feedBrain: _feed, until: _until, webSearch: _web, ...untimed } = cron;
     const s = setup([chained]);
     const kept = await s.propose({ ...untimed, description: "new" });
-    expect(kept.how).toEqual(["After another sprout", "1. chat: Is it out?", "In group Nightly", "Holds while quota = low", "Can set album", "Then starts notify-me"]);
+    expect(kept.how).toEqual(["After another sprout", "1. chat: Is it out?", "In group Nightly", "Holds while quota = low", "Can set album", "Then starts notify-me", "Then checks feed", "Then queues in inbox"]);
     expect(await s.confirm("d1")).toEqual({ ok: true, name: "album" });
     expect(s.store).toEqual([{ ...chained, description: "new" }]);
 

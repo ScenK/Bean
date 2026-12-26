@@ -52,7 +52,7 @@ test("a held card says why; the run past it is offered only where the core takes
   const held = { text: "deploy = busy", on: "deploy", canForce: true };
   const root = mount("pending", undefined, undefined, { held, thenTargets: ["after"] });
   expect(root.querySelector("[role=note]")?.textContent).toBe("On hold: deploy = busy");
-  expect(root.textContent).toContain("Then may start: after");
+  expect(root.textContent).toContain("Then hands off to: after");
   expect(first(root)).toBe("Run anyway");
   expect(first(mount("pending", undefined, undefined, { held, todoDriven: true }))).toBe("Run 1 task anyway");
   expect(first(mount("pending", undefined, undefined, { held: { ...held, canForce: false } }))).toBe("Run");

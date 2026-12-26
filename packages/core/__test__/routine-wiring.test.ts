@@ -1,9 +1,13 @@
 // packages/core/__test__/routine-wiring.test.ts
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dbFile } from "../src/config.js";
+import { dbFile, routinesDir } from "../src/config.js";
+import { commitRunOutcome, listHandoffs } from "../src/coordination-store.js";
+import { handoffHash } from "../src/handoffs.js";
+import { saveRoutine, type Routine } from "../src/routine-store.js";
+import { claimSchedulerLease } from "../src/scheduler-lease.js";
 import { createRoutineWiring, type RoutineWiringDeps } from "../src/routine-wiring.js";
 import { addTodo, claimTodo, listTodos } from "../src/todo-store.js";
 import { getDispatch, openDispatch, type Dispatch } from "../src/dispatch-store.js";
@@ -48,4 +52,29 @@ describe("createRoutineWiring start", () => {
     expect(sent.map((d) => [d.id, d.status])).toEqual([[id, "interrupted"]]);
     expect(getDispatch(dbFile(dir), id)?.deliveredAt).toBeDefined();
   });
+});
+
+it("a then: check in progress outlives other delivery passes, and settles in bean.db (#1739)", async () => {
+  const db = dbFile(dir);
+  const go = join(dir, "go");
+  const target = {
+    name: "w", enabled: true, todoDriven: true, sinks: {}, steps: [{ kind: "command", command: "true" }],
+    watch: { kind: "command", command: `until [ -f '${go}' ]; do /bin/sleep 0.02; done; echo '{"id":"1","text":"one"}'`, everyMinutes: 60 },
+  } as Routine;
+  const source = { name: "a", enabled: true, triggered: true, sinks: {}, steps: target.steps, then: [{ id: "e", target: "w", action: "check" }] } as Routine;
+  for (const r of [source, target]) await saveRoutine(routinesDir(dir), r);
+  claimSchedulerLease(db, "me", "test", Date.now(), 60_000);
+  const w = wiring(() => true);
+  // Off its timer: only the handoff polls it.
+  writeFileSync(join(routinesDir(dir), ".state.json"), JSON.stringify({ w: { history: [], lastPoll: new Date().toISOString() } }));
+  commitRunOutcome(db, "me", { routine: "a", runId: "r", signals: [], rejected: [], handoffs: [
+    { edgeId: "e", target: "w", action: "check", definitionHash: handoffHash(source.then![0]!, target), correlationId: "c", hopCount: 1 },
+  ] }, new Date());
+  const row = (): unknown[] => listHandoffs(db).map((h) => [h.status, h.reason]);
+  await w.scheduler.tick();
+  await w.scheduler.tick();
+  expect(row()).toEqual([["starting", undefined]]);
+  writeFileSync(go, "");
+  await vi.waitFor(() => { expect(row()).toEqual([["delivered", "first check of this source · noted 1 as already there"]]); }, 4_000);
+  await w.scheduler.settle();
 });

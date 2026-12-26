@@ -26,7 +26,7 @@ import { pauseDayRange, pausedText, scheduleZone, wallClock } from "./core-zone.
 import { cadenceText } from "./cadence.js";
 import { NO_NOTIFY, RecipeTab, type TriggerKind } from "./RecipeTab.js";
 import { HoldBanner, type HoldRefusal } from "./Coordination.js";
-import { addRow, asTriggered, dependentsText, isOrphan, newEdge, NOTHING_STARTS, plainProblem, prefillWrite, rowFixes, sourcesOf, standingLine } from "./coordination-text.js";
+import { addRow, asTriggered, dependentsText, isOrphan, newEdge, NOTHING_STARTS, plainProblem, prefillWrite, rowFixes, startersOf, standingLine } from "./coordination-text.js";
 import { coordinationOf, describeCoordinationErrors } from "@bean/core/coordination-types";
 import type { SproutsTarget } from "../../../channels.js";
 import { QueueTab } from "./QueueTab.js";
@@ -432,8 +432,7 @@ export function RoutinesPanel() {
     if (!deepLink || !listLoaded) return;
     setDeepLink(undefined);
     const { routine: name } = deepLink;
-    const unsaved = creating ? JSON.stringify(draft) !== JSON.stringify(emptyRoutine()) : Boolean(selected) && JSON.stringify(draft) !== savedJson;
-    if (name !== selected && unsaved && !confirm(`Open "${name}"?\n\nYour unsaved changes to ${draft.name ? `"${draft.name}"` : "the new sprout"} will be lost.`)) return;
+    if (!leaveDraft(name)) return;
     if (!routines.some((r) => r.name === name)) { setError(`There's no sprout named "${name}".`); return; }
     const to = deepLink.tab ?? (deepLink.prefillWrite ? "settings" : "recipe");
     select(name);
@@ -517,8 +516,14 @@ export function RoutinesPanel() {
     setSelected(name); setCreating(false); setDescribing(false); setSelectedBuild(undefined); setEditorFor(undefined); setError(""); setInterrupted(undefined);
     setRefusal(undefined); setFocusTtl(undefined);
   };
+  // A sprout that went away leaves a blank draft behind (no name): nothing to lose.
+  const unsaved = creating ? JSON.stringify(draft) !== JSON.stringify(emptyRoutine()) : selected !== undefined && draft.name === selected && JSON.stringify(draft) !== savedJson;
+  /** Asks before going to `name` drops unsaved edits. Only for what the owner clicks to navigate: restore, pause and errors go through `select`. */
+  const leaveDraft = (name: string): boolean =>
+    name === selected || !unsaved || confirm(`Open "${name}"?\n\nYour unsaved changes to ${draft.name ? `"${draft.name}"` : "the new sprout"} will be lost.`);
+  const openSprout = (name: string): void => { if (leaveDraft(name)) select(name); };
   // Listed under lives in the editor, so a needs-review sprout skips its review card here.
-  const pickProjects = (name: string): void => { select(name); setEditorFor(name); setPickFor(name); setTab("settings"); };
+  const pickProjects = (name: string): void => { if (!leaveDraft(name)) return; select(name); setEditorFor(name); setPickFor(name); setTab("settings"); };
   const restore = (name: string): void => { select(name); setEditorFor(name); setRestoreFor(name); setTab("settings"); };
   // Re-read the registry right before appending, so a project added elsewhere since this window
   // loaded isn't overwritten.
@@ -699,7 +704,9 @@ export function RoutinesPanel() {
     if (saved && restoring) { setDraft(saved); return; }
     const next = { ...draft, enabled: !draft.enabled };
     // Broken wiring refuses a save except a plain switch-off of the saved copy: send that, and keep the edits here.
-    if (saved && draft.enabled && describeCoordinationErrors(saved).length > 0) {
+    // So does a check handoff on a core that doesn't know them.
+    const refused = saved && (describeCoordinationErrors(saved).length > 0 || (caps.handoffCheck === "no" && coordinationOf(saved).then.some((e) => e.action === "check")));
+    if (saved && draft.enabled && refused) {
       setDraft(next);
       try {
         await window.bean.routinesSave({ ...saved, enabled: false });
@@ -861,7 +868,7 @@ export function RoutinesPanel() {
     <div
       key={`${sectionKey}:${r.name}`}
       class={`bean-skills-row bean-routines-row bean-routines-row--off${selected === r.name ? " bean-skills-row--selected" : ""}`}
-      onClick={() => select(r.name)}
+      onClick={() => openSprout(r.name)}
     >
       <div class="bean-skills-row-main">
         <div class="bean-skills-row-name">{r.name}</div>
@@ -878,7 +885,7 @@ export function RoutinesPanel() {
     <div
       key={`${sectionKey}:${r.name}`}
       class={`bean-skills-row bean-routines-row${r.enabled || !(r.watch || r.triggered || states[r.name]?.ended) ? "" : " bean-routines-row--off"}${needsReview(r, states[r.name]) ? " bean-routines-row--review" : ""}${selected === r.name ? " bean-skills-row--selected" : ""}`}
-      onClick={() => select(r.name)}
+      onClick={() => openSprout(r.name)}
     >
       <button
         type="button"
@@ -888,8 +895,8 @@ export function RoutinesPanel() {
         // A graduated plan's placeholder schedule (#1456) never turns on: its toggle opens the editor to pick one.
         onClick={(e) => {
           e.stopPropagation();
-          if (r.schedulePending && !r.enabled) { select(r.name); setEditorFor(r.name); }
-          else if (needsReview(r, states[r.name])) select(r.name);
+          if (r.schedulePending && !r.enabled) { if (leaveDraft(r.name)) { select(r.name); setEditorFor(r.name); } }
+          else if (needsReview(r, states[r.name])) openSprout(r.name);
           else void toggleEnabled(r);
         }}
         disabled={!canWrite("routinesSave")}
@@ -908,7 +915,7 @@ export function RoutinesPanel() {
           ) : (
             <>
               {/* A disabled schedule sprout runs only when started (chat card, Run now): on demand. */}
-              {r.enabled ? cadenceText(r, sourcesOf(r.name, routines)) : r.triggered ? "Paused" : "On demand"} · {r.steps.length} step{r.steps.length === 1 ? "" : "s"}
+              {r.enabled ? cadenceText(r, startersOf(r.name, routines)) : r.triggered ? "Paused" : "On demand"} · {r.steps.length} step{r.steps.length === 1 ? "" : "s"}
               {r.todoDriven ? " · ⚡ todo-driven" : ""}
             </>
           )}
@@ -994,7 +1001,7 @@ export function RoutinesPanel() {
     <div
       key={`build:${b.name}`}
       class={`bean-skills-row bean-routines-row bean-routines-row--build${selectedBuild === b.name ? " bean-skills-row--selected" : ""}`}
-      onClick={() => selectBuild(b.name)}
+      onClick={() => { if (leaveDraft(b.name)) selectBuild(b.name); }}
     >
       <span class={`bean-routines-build-mark${b.status === "failed" ? " bean-routines-build-mark--failed" : ""}`}>{b.status === "failed" ? "!" : ""}</span>
       <div class="bean-skills-row-main">
@@ -1313,7 +1320,7 @@ export function RoutinesPanel() {
             </span>
             {draft.watch ? (
               <span class={watchRowSub(draft, selectedState).bad ? "bean-routines-status-bad" : undefined}>{watchRowSub(draft, selectedState).text}</span>
-            ) : draft.enabled ? <span>{cadenceText(draft, sourcesOf(draft.name, routines))}</span> : null}
+            ) : draft.enabled ? <span>{cadenceText(draft, startersOf(draft.name, routines))}</span> : null}
             {!selected ? <span>Not saved yet</span>
               : runningCount > 0 ? <span class="bean-routines-status-running">● {slotsText}</span>
               : pausedUntil ? <span class="bean-routines-paused">{pausedText(pausedUntil, new Date(), zone)}</span>
@@ -1378,7 +1385,7 @@ export function RoutinesPanel() {
           skills={skills} projects={projects} catalogReady={catalogReady} clis={clis} models={models} beanName={beanName} proactivity={proactivity}
           homeDms={homeDms} canNotify={canNotify} chatDestinations={chatDestinations} routines={routines}
           sinkId={sinkId} sameSink={sameSink} refresh={refresh} reloadDestinations={reloadDestinations}
-          states={states} fixTarget={(name, fix) => void fixTarget(name, fix)} startOnReport={reportFor !== undefined && reportFor === selected}
+          states={states} fixTarget={(name, fix) => void fixTarget(name, fix)} openTarget={openSprout} startOnReport={reportFor !== undefined && reportFor === selected}
         />
         ) : shownTab === "queue" ? (
         <QueueTab

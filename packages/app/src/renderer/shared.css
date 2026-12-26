@@ -3452,7 +3452,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-coord-row .bean-input.bean-routines-coord-task { width: 220px; }
 .bean-routines-coord-row .bean-routines-sink-add { align-self: auto; font-size: 12.5px; }
 .bean-routines-coord-note, .bean-routines-handoff-line { font-size: 12px; line-height: 1.5; color: var(--bean-text-dim); overflow-wrap: anywhere; }
-.bean-routines-coord-note .bean-routines-custom-link { margin-left: 0; font-size: 12px; }
+.bean-routines-coord-note .bean-routines-custom-link, .bean-routines-handoff-line .bean-routines-custom-link { margin-left: 0; font-size: 12px; }
 .bean-routines-coord-note--bad { color: var(--bean-error); }
 .bean-routines-handoff-line b { color: var(--bean-text); }
 .bean-routines-hold { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; color: var(--bean-text); background: var(--bean-surface-2); }
@@ -4705,6 +4705,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-dash-signals { gap: 18px; outline: none; }
 .bean-dash-signals-section { gap: 6px; }
 .bean-dash-signals .bean-dash-link, .bean-dash-signals .bean-routines-todo-link { align-self: auto; font-size: 12px; }
+.bean-dash-handoff--quiet, .bean-dash-handoff--quiet .bean-dash-link { color: var(--bean-text-dim); }
 .bean-dash-signals-fold > summary { font-size: 12.5px; color: var(--bean-text); cursor: pointer; overflow-wrap: anywhere; }
 .bean-dash-signals-fold > .bean-routines-coord-row { padding: 4px 0 4px 16px; }
 .bean-dash-signal { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-top: 1px solid var(--bean-border); }

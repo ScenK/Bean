@@ -48,7 +48,7 @@ export interface SproutRunPlan {
   held?: { text: string; canForce: boolean };
   /** Works through its queue: a run past a hold takes one task. */
   todoDriven?: true;
-  /** The sprouts that may start when this run ends. Names the wiring: owner only. */
+  /** The sprouts this run may hand off to (start, check or queue in) when it ends. Names the wiring: owner only. */
   thenTargets?: string[];
 }
 

@@ -3,6 +3,13 @@
 **Keep migrations additive** (add tables/columns, never drop, rename or retype): `bean-core rollback`
 (#836/#837) runs the previous build against a `bean.db` the newer one already migrated.
 
+**One deliberate exception:** `migrateHandoffEvents` (#1738) rebuilds `handoff_events`, because SQLite can't
+widen a `CHECK` in place. It is safe for a rollback: same name, columns, rowids and indexes, and the older
+build's `CREATE … IF NOT EXISTS` keeps the wider table; its scheduler ignores `check` rows. The rebuild is one
+`BEGIN IMMEDIATE` transaction before the handle is cached; a failure rolls back, closes the handle and throws,
+so the next `openDb()` tries again. A column added to that table later must also reach
+`HANDOFF_EVENTS_COLUMNS`, or the rebuild drops its data. Prefer validating in code over a new `CHECK (… IN …)`.
+
 `db.ts`'s `SCHEMA` is `CREATE TABLE IF NOT EXISTS`, so a column added to a table that already
 shipped **never reaches an existing `~/.bean/bean.db`** — the CREATE is skipped wholesale. The
 column needs its own `ALTER TABLE` in `openDb()`, and that migration has two traps:

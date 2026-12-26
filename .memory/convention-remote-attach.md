@@ -21,7 +21,7 @@
   typed path is an absolute directory on the core. A new remote op = one entry + its guards (same order
   as the IPC channel) — and its name in `legacy-ops.ts` `SHELL_REMOTE_OPS` (a test holds them equal).
 - **Additive discovery, still v9 (#1531):** the handshake may carry `ops` (what this core runs), `tz`,
-  `desktopNotify`, `textDocuments` (#1628); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
+  `desktopNotify`, `textDocuments` (#1628), `handoffCheck` (#1740); `attach` may carry `features` (`SHELL_FEATURES`, ≤32, unknown ignored, replaced on
   every attach). A handshake without `ops` = an older v9 core → frozen `LEGACY_V9_OPS` (never edit it);
   `ops: []` = none. The shell gates per call on the live handshake (`coreSupportsOp`), refusing only while
   attached so offline/busy/revoked errors win. New features ride these fields instead of a contract bump.
