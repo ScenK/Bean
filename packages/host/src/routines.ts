@@ -1,7 +1,7 @@
-import { coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, resumeOnProblem, sproutStanding } from "@bean/core";
+import { canRunOnce, coordinationCatalogProblems, describeCoordinationErrors, endedView, extendUntilProblem, findLiveSprout, hasEnded, ownerApproved, parsePauseRequest, parseRunOnceRequest, resumeOnProblem, sproutStanding } from "@bean/core";
 import type {
   CoordinationProblem, GroupHold, GuardRefusal, HeldCronSlot, SignalEntry, SignalRejection, SproutStanding,
-  SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
+  SchedulerPause, SchedulerPauseOutcome, SproutExtendResult, SproutPauseResult, SproutRunOnceResult, RunOnce, RunOnceOrigin, BuildStage, Routine, RoutineBrief, RoutineState, RoutineWatch, RunRecord, StepKind, WatchCheckResult, WatchItem,
 } from "@bean/core";
 import { boundStanding } from "./coordination.js";
 
@@ -32,6 +32,8 @@ export interface RoutineStateView {
   ended?: { archived: boolean; text: string };
   /** In-force dated pause (#1565), ISO: no run before it. */
   pausedUntil?: string;
+  /** The pending one-time run's time (#1760), ISO. */
+  runOnce?: { at: string };
   /** The id of the newest run when its last step alone can be retried (#1499, `retryLastEligible`). */
   retryLast?: string;
   /** Sinks that won't deliver (#1221: a retired owner-DM or Home sink, a DM or unknown destination,
@@ -125,6 +127,11 @@ export interface RoutineHandlerDeps {
   settleHeld?: (routine: Routine) => Promise<void>;
   /** A dated pause's state change (#1565): the scheduler's `pause`, called in the sprout's lane. */
   pause?: (routine: Routine, req: SchedulerPause) => Promise<SchedulerPauseOutcome>;
+  /** The pending one-time run (#1760): the scheduler's `setRunOnce` and `clearRunOnce`, called in the sprout's lane. */
+  runOnce?: {
+    set: (name: string, next: RunOnce | undefined, seen: string | undefined) => Promise<boolean>;
+    clear: (name: string) => Promise<void>;
+  };
   /** This host holds the scheduler lease: a conversational extension (#1236) commits only here. Absent = yes. */
   held?: () => boolean;
 }
@@ -253,11 +260,43 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
         return { status: "refused", reason: "failed", detail: err instanceof Error ? err.message : String(err) };
       }
     },
+    /** Sets or cancels a sprout's one pending one-time run (#1760). Runtime state only: its schedule, switch
+     * and pause stay as they are. `origin` = where the result also goes — the host's word, never the shell's. */
+    runOnce: async (name: unknown, request: unknown, origin: RunOnceOrigin): Promise<SproutRunOnceResult> => {
+      if (typeof name !== "string" || !name) return { status: "refused", reason: "invalid", detail: "pass a sprout name" };
+      const req = parseRunOnceRequest(request, new Date());
+      if ("problem" in req) return { status: "refused", reason: "invalid", detail: req.problem };
+      const standby: SproutRunOnceResult = { status: "refused", reason: "standby" };
+      if (deps.held && !deps.held()) return standby;
+      if (!deps.runOnce) return { status: "refused", reason: "unavailable" };
+      const { set } = deps.runOnce;
+      const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
+      try {
+        const canonical = findLiveSprout(await deps.loadRoutines(), name, new Date())?.name ?? name;
+        return await lane(canonical, async (): Promise<SproutRunOnceResult> => {
+          const cur = findLiveSprout(await deps.loadRoutines(), canonical, new Date());
+          if (!cur) return { status: "refused", reason: "missing" };
+          if (deps.held && !deps.held()) return standby;
+          if ("cancel" in req) {
+            return await set(cur.name, undefined, req.cancel) ? { status: "cancelled", name: cur.name, at: req.cancel } : { status: "refused", reason: "changed" };
+          }
+          if (!canRunOnce(cur)) return { status: "refused", reason: "unsupported" };
+          return await set(cur.name, { at: req.at, origin }, req.replaces) ? { status: "scheduled", name: cur.name, at: req.at } : { status: "refused", reason: "changed" };
+        });
+      } catch (err) {
+        return { status: "refused", reason: "failed", detail: err instanceof Error ? err.message : String(err) };
+      }
+    },
     remove: async (name: string): Promise<void> => {
       // In the lane, so no admission in flight writes the sprout's rows back.
       const lane = deps.withSprout ?? (<T>(_: string, fn: () => Promise<T>) => fn());
       await lane(name, async () => {
+        // Only the lease holder writes the state its pending run is in; left behind, a new sprout of that name would inherit it.
+        if (deps.held && !deps.held() && (await deps.loadStates())[name]?.runOnce) {
+          throw new Error(`"${name}" has a one-time run pending, and another Bean process runs the sprouts for this data directory — delete it there`);
+        }
         await deps.deleteRoutine(name);
+        await deps.runOnce?.clear(name);
         await deps.onRoutineDeleted?.(name);
       });
     },
@@ -285,6 +324,7 @@ export function buildRoutineHandlers(deps: RoutineHandlerDeps) {
           ...(retryLast ? { retryLast } : {}),
           ...(ended ? { ended } : {}),
           ...(s?.pausedUntil && Date.parse(s.pausedUntil) > now.getTime() ? { pausedUntil: s.pausedUntil } : {}),
+          ...(s?.runOnce ? { runOnce: { at: s.runOnce.at } } : {}),
           ...(sinkProblems.length > 0 ? { sinkProblems } : {}),
           ...(coordinationProblems.length > 0 ? { coordinationProblems } : {}),
           ...(rejectedWrites > 0 ? { rejectedWrites } : {}),

@@ -136,7 +136,7 @@ export function markDispatchDelivered(file: string, id: string, now: () => Date 
 }
 
 /** The line a closed dispatch posts at its origin: the fixed finish line, then its brief. */
-export function dispatchNotice(d: Dispatch): string {
+export function dispatchNotice(d: Pick<Dispatch, "routine" | "status" | "brief">): string {
   const line = sproutFinishText(d.routine, d.status ?? "failed");
   return d.brief ? `${line}\n\n${d.brief}` : line;
 }

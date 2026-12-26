@@ -425,42 +425,53 @@ export const reminderPostBody = (r: Reminder): string => {
   return `⏰ ${r.text} · due ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 };
 
-/** An untargeted reminder: the owner's main channel — desktop Home and every chatops DM are one
- * channel, so it fires as a lasting Home post (`kind: "reminder"`, #1344), the desktop
- * `notification` (a click opens Home) plus a DM on each reachable owner DM. The DM copies share the
- * post's `post:<id>` main-log key, so the main history holds one Bean turn for it. A failed Home
- * insert still sends the notification and DMs (unkeyed, as before), reported as a `home` outcome.
- * `notificationIsDm` (headless: `notification` is itself an owner DM) = only the fallback when no
- * DM copy goes out. An unreadable reach is no DMs, never a lost notification. */
-export async function deliverUntargeted(r: Reminder, d: {
+interface OwnerPostDeps {
   reach: () => Promise<{ discord?: number; teams?: number }>;
   enqueue: ReminderDelivery["enqueue"];
-  notification: Transport;
-  notificationIsDm: boolean;
   /** The Home post: `dbFile` is `bean.db`, `name` the persona (the post's author label), `onHomePost` the bubble recount. */
   home: { dbFile: string; name: () => string; onHomePost: () => void };
-}): Promise<DeliverOutcome[]> {
-  const body = homePostBody(reminderPostBody(r));
+}
+
+/** Posts `text` in Home as Bean's own words and answers one transport per reachable owner DM for its
+ * copy. The copies share the post's `post:<id>` main-log key, so the main history holds one Bean turn
+ * for it; when the Home insert failed (`failed`) they go out unkeyed, as `unkeyed`. An unreadable
+ * reach is no DMs. */
+async function postToOwner(text: string, d: OwnerPostDeps, unkeyed: { title?: string; body: string }, reminderId?: string): Promise<{ failed: DeliverOutcome[]; dms: Transport[] }> {
+  const body = homePostBody(text);
+  const ref = reminderId !== undefined ? { reminderId } : {};
   const failed: DeliverOutcome[] = [];
   let mainTurnKey: string | undefined;
   try {
-    mainTurnKey = postTurnKey(insertHomePost(d.home.dbFile, { sprout: d.home.name(), body, kind: "reminder", reminderId: r.id }));
+    mainTurnKey = postTurnKey(insertHomePost(d.home.dbFile, { sprout: d.home.name(), body, kind: "reminder", ...ref }));
     d.home.onHomePost();
   } catch (err) {
     failed.push({ name: "home", ok: false, error: err });
   }
   const reach = await d.reach().catch(() => ({} as { discord?: number; teams?: number }));
-  const dms = (["discord", "teams"] as const).filter((t) => reach[t]);
-  const transports: Transport[] = [
-    ...dms.map((transport): Transport => ({
-      name: transport, available: () => true,
-      send: async () => {
-        await d.enqueue(mainTurnKey
-          ? { transport, body, context: true, mainTurnKey, kind: "reminder", reminderId: r.id }
-          : { transport, title: "⏰ Reminder", body: r.text, reminderId: r.id });
-      },
-    })),
-    ...(d.notificationIsDm && dms.length > 0 ? [] : [d.notification]),
-  ];
-  return [...failed, ...await deliver({ title: "⏰ Reminder", body: r.text, meta: { open: "home" } }, transports)];
+  const dms = (["discord", "teams"] as const).filter((t) => reach[t]).map((transport): Transport => ({
+    name: transport, available: () => true,
+    send: async () => {
+      await d.enqueue(mainTurnKey ? { transport, body, context: true, mainTurnKey, kind: "reminder", ...ref } : { transport, ...unkeyed, ...ref });
+    },
+  }));
+  return { failed, dms };
+}
+
+/** A notice in Bean's own words to Home and every reachable owner DM. */
+export async function deliverOwnerNotice(text: string, d: OwnerPostDeps): Promise<DeliverOutcome[]> {
+  const { failed, dms } = await postToOwner(text, d, { body: text });
+  return [...failed, ...await deliver({ body: text }, dms)];
+}
+
+/** An untargeted reminder: the owner's main channel — desktop Home and every chatops DM are one
+ * channel, so it fires as a lasting Home post (`kind: "reminder"`, #1344), the desktop
+ * `notification` (a click opens Home) plus a DM on each reachable owner DM. A failed Home
+ * insert still sends the notification and DMs (unkeyed, as before), reported as a `home` outcome.
+ * `notificationIsDm` (headless: `notification` is itself an owner DM) = only the fallback when no
+ * DM copy goes out. An unreadable reach is no DMs, never a lost notification. */
+export async function deliverUntargeted(r: Reminder, d: OwnerPostDeps & { notification: Transport; notificationIsDm: boolean }): Promise<DeliverOutcome[]> {
+  const msg = { title: "⏰ Reminder", body: r.text };
+  const { failed, dms } = await postToOwner(reminderPostBody(r), d, msg, r.id);
+  const transports = [...dms, ...(d.notificationIsDm && dms.length > 0 ? [] : [d.notification])];
+  return [...failed, ...await deliver({ ...msg, meta: { open: "home" } }, transports)];
 }

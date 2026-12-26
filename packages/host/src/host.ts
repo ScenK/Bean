@@ -15,11 +15,11 @@ import {
   listAllTodos, editTodoText, deleteTodo, reorderTodo, clearFinishedTodos, retryTodo, deleteTodosForRoutine, sweepDeadRuns, reconcileAuditRuns,
   isWatchSeeded, clearWatch, watchSourceKey, briefMessages, parseBrief, isLiveCli, findDelegateRun, saveDesktopChat, getDesktopChat,
   deleteDesktopChat, starDesktopChat, renameDesktopChat, groupDesktopChats, renameDesktopChatGroup, listDesktopChats, searchDesktopChats, listPendingHomePosts, insertHomePost, saveDesktopChatDraining, countPendingHomePosts, nextHomePostExpiry, detectTools,
-  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
+  fetchText, createRoutineWiring, startReminderLoop, deliverUntargeted, deliverOwnerNotice, dispatchNotice, runOnceSkipText, sinkRecipients, reachableHomeDms, ownerSubjectIds, chatopsOwnerSync, listDestinations, destinationLabel,
   matchDestination, ambientSpeakers, setAlias, clearAlias, retargetAlias, sinkSaveProblem, coordinationSaveProblem, describeRoutineError, loadChatopsOwners, loadModelMemory, listChatopsConversations, chatopsConversationTurns,
   saveModelMemory, getBinding, bindingFor, ConversationCatalog, turnAt, type BoundLive, type BoundLiveEvent, resolveDelegateSelection, cliOffersModel, resolveWireModel, liveRuns, ConversationStore, mainCutover, runMainCutover, HOME_THREAD_ID,
   activeSeeds, loadPulseSchedule, muteEventTool, plantMindItem, plantSeedTool, resolveMindItemByTopic, resolveSeedTool, runProactivePulse, setEventMuted, snoozeMindItemByTopic, snoozeSeedTool, type Proactivity,
-  type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RoutineTrigger,
+  type SignalEntry, type CliModels, type CliName, type InterruptedSprout, type MissedSprout, type ChatopsSurface, type DreamDigest, type Reminder, type Routine, type RunOnceOrigin, type RoutineTrigger, type TriggerResult,
   type RoutineTriggerAnswer, type SchedulerAdmission, type Transport, createRoutine, runShellCommand, spawnEnv, evaluatePlanStep, summarizePlanNote,
   type LiveCli,
 } from "@bean/core";
@@ -230,16 +230,16 @@ export async function createHost(deps: HostDeps) {
   // The avatar's Home bubble (#961); set once the chat threads exist. Declared before the reminder
   // loop, whose Home posts (#1344) recount it; one landing earlier is counted by the bubble's boot refresh.
   let homeBubble: ReturnType<typeof createHomeBubble> | undefined;
+  // Lease holder only (the reminder loop's canRun, the scheduler), like Pulse's posts.
+  const ownerPost = {
+    reach: () => sinkRecipients(dir),
+    enqueue: (msg: Parameters<typeof enqueueOutbox>[1]) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
+    home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), onHomePost: () => homeBubble?.refresh() },
+  };
   startReminderLoop({
     dir, canRun: schedulerLease.held,
     untargeted: (r) => {
-      void deliverUntargeted(r, {
-        reach: () => sinkRecipients(dir),
-        enqueue: (msg) => enqueueOutbox(outboxDir(dir), msg, randomUUID),
-        notification: deps.notification, notificationIsDm: deps.headless !== undefined,
-        // Lease holder only (the loop's canRun), like Pulse's posts.
-        home: { dbFile: db, name: () => loadPersonaNameSync(personaFile(dir), personaFile(projectDir)), onHomePost: () => homeBubble?.refresh() },
-      }).then((outcomes) => {
+      void deliverUntargeted(r, { ...ownerPost, notification: deps.notification, notificationIsDm: deps.headless !== undefined }).then((outcomes) => {
         for (const o of outcomes) if (!o.ok) reminderFailed(r, `${o.name}: ${o.error instanceof Error ? o.error.message : String(o.error)}`);
       });
     },
@@ -459,6 +459,14 @@ export async function createHost(deps: HostDeps) {
     onInterrupted: deps.headless
       ? (cut) => { void deps.notification.send({ body: interruptedNotice(cut) }); }
       : (cut) => postHomeNotice(interruptedHomeNotice(cut, new Date())),
+    runOnce: {
+      start: (name, origin) => startSproutOnce(name, origin),
+      skipped: (skip) => {
+        void deliverOwnerNotice(runOnceSkipText(skip, new Date()), ownerPost).then((outcomes) => {
+          for (const o of outcomes) if (!o.ok) console.error(`bean: notice of "${skip.name}"'s skipped run failed (${o.name})`, o.error);
+        });
+      },
+    },
   });
   const routineScheduler = routines.scheduler;
   const SPROUTS_STANDBY = "Sprouts are paused on this Bean — another Bean process runs them for this data directory.";
@@ -473,6 +481,23 @@ export async function createHost(deps: HostDeps) {
     const admitted = routineScheduler.trigger(name, action, opts, force).then((t) => { if (t.status === "started") finished = t.done; return t; });
     void track(admitted.then(() => finished)).catch(() => {});
     return admitted;
+  };
+  /** A one-time run whose time has come (#1760). Its result also goes to the chat that scheduled it: a bot's
+   * owner DM as a recorded dispatch, the desktop as a Home post — no card holds a desktop job by then. */
+  const startSproutOnce = async (name: string, origin: RunOnceOrigin): Promise<TriggerResult> => {
+    if (origin.surface !== "desktop") {
+      const trigger = withDispatch(triggerSprout, { file: db, surface: origin.surface, deliver: routines.deliverDispatches });
+      return trigger(name, "run", origin.actor !== undefined ? { actor: origin.actor } : {});
+    }
+    const t = await triggerSprout(name, "run", { brief: true });
+    if (t.status === "started") {
+      void t.done.then((o) => {
+        const brief = o.perRun[0]?.brief;
+        insertHomePost(db, { sprout: name, body: dispatchNotice({ routine: name, status: o.status, ...(brief ? { brief } : {}) }), kind: "sprout" });
+        homeBubble?.refresh();
+      }).catch((err: unknown) => console.error(`bean: posting "${name}"'s one-time run in Home failed`, err));
+    }
+    return t;
   };
   // Run now for one queued todo (#923): busy like a sprout run, until that run ends.
   const runTodoNow = (name: string, todoId: string, force = false): ReturnType<typeof routineScheduler.runTodo> => {
@@ -941,6 +966,7 @@ export async function createHost(deps: HostDeps) {
       withSprout: routineScheduler.withSprout,
       rebase: (name) => routineScheduler.rebase(name),
       pause: (r, req) => routineScheduler.pause(r, req),
+      runOnce: { set: routineScheduler.setRunOnce, clear: routineScheduler.clearRunOnce },
       held: () => schedulerLease.held(),
       queueCounts: async (name) => {
         const todos = await listTodos(db, name);
