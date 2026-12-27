@@ -1,5 +1,6 @@
 import type { LiveCli } from "@bean/core";
 import { sproutFailureAsk } from "@bean/core/prompt";
+import { RUN_ONCE_UNKNOWN } from "@bean/core/sprout-trigger";
 import { documentMarker } from "@bean/core/text-document";
 import { hasPending, newId, type AgentCursor, type AgentId, type ChatItem, type ChatQuote, type LiveStamp, type PerLive, type ReactionName, type UserItem } from "../../shared/chat-types.js";
 import { isReportFile } from "../../shared/report-file.js";
@@ -180,6 +181,7 @@ function normalizeItem(it: ChatItem): ChatItem | undefined {
       // An admitted run keeps its job id and stays running: the restore settles it from main's record
       // (settleRestoredSprouts). Anything else running (a check, a start never answered) can't say.
       return it.state === "pending" ? { ...it, state: "expired" }
+        : it.state === "sending" ? { ...it, state: "done", result: RUN_ONCE_UNKNOWN }
         : it.state === "running" && !it.jobId ? { ...it, state: "done", result: SPROUT_UNKNOWN } : it;
     case "status": {
       // The child is long gone; a restored turn has lost its images, so it offers no retry (nor a fan-out leg's: plain text after reload).

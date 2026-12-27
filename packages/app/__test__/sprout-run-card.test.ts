@@ -7,7 +7,7 @@ import type { CardRecordState } from "@bean/core/card-record";
 import { SproutRunCard } from "../src/renderer/components/chat/SproutRunCard.js";
 
 const plan = { routine: "Bean Release", action: "run", actionLine: "Runs its steps once now", resultsTo: "this chat", paused: true, queuesNew: false } as SproutRunPlan;
-const mount = (state: "pending" | "running" | "done" | "dismissed", result?: string, outcome?: CardRecordState, over: Partial<SproutRunPlan> = {}, canForce = true): HTMLElement => {
+const mount = (state: "pending" | "sending" | "scheduled" | "running" | "done" | "dismissed", result?: string, outcome?: CardRecordState, over: Partial<SproutRunPlan> = {}, canForce = true): HTMLElement => {
   const root = document.createElement("div");
   act(() => render(h(SproutRunCard, { plan: { ...plan, ...over }, state, result, outcome, canForce, onTrigger: () => {}, onDismiss: () => {} }), root));
   return root;
@@ -57,4 +57,18 @@ test("a held card says why; the run past it is offered only where the core takes
   expect(first(mount("pending", undefined, undefined, { held, todoDriven: true }))).toBe("Run 1 task anyway");
   expect(first(mount("pending", undefined, undefined, { held: { ...held, canForce: false } }))).toBe("Run");
   expect(first(mount("pending", undefined, undefined, { held }, false))).toBe("Run");
+});
+
+test("a set-time card spells out the time and offers Schedule, then says when (#1762)", () => {
+  const when = "Fri, Dec 25, 10:00 PM (America/Toronto)";
+  const over = { actionLine: `Runs once ${when}`, once: { at: "2026-12-26T03:00:00.000Z", when }, notes: ["Replaces the run set for Sat, Dec 26, 9:00 AM"] };
+  const root = mount("pending", undefined, undefined, over);
+  expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Schedule", "Cancel"]);
+  expect(root.textContent).toContain(over.actionLine);
+  expect(root.textContent).toContain(over.notes[0]);
+  const done = mount("scheduled", `Scheduled for ${when}`, undefined, over);
+  expect(status(done)).toBe("Scheduled (done)");
+  expect(done.textContent).toContain(`Scheduled for ${when}`);
+  expect(done.querySelectorAll("button")).toHaveLength(0);
+  expect(status(mount("sending", undefined, undefined, over))).toBe("Scheduling (running)");
 });

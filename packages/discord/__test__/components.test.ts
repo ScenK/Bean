@@ -538,6 +538,22 @@ test("signal and group cards show everything they do, then only the outcome (#16
   expect(buttons(discordCards.sproutRunCard({ proposalId: "p", plan: { ...plan, held: { text: "x", canForce: false } } }))).toEqual(["Run", "Cancel"]);
 });
 
+test("a set-time sprout card spells out its time and offers Schedule (#1762)", () => {
+  const buttons = (c: object): string[] => (c as { components: { components: { label: string }[] }[] }).components.flatMap((r) => r.components.map((b) => b.label));
+  const when = "Fri, Dec 25, 10:00 PM (America/Toronto)";
+  const plan = {
+    routine: "ship", action: "run" as const, actionLine: `Runs once ${when}`, resultsTo: "this chat", paused: true, queuesNew: false,
+    once: { at: "2026-12-26T03:00:00.000Z", when }, notes: ["Replaces the run set for Sat, Dec 26, 9:00 AM"],
+  };
+  const open = discordCards.sproutRunCard({ proposalId: "p", plan });
+  expect(buttons(open)).toEqual(["Schedule", "Cancel"]);
+  for (const text of [plan.actionLine, plan.notes[0]!]) expect(JSON.stringify(open)).toContain(text);
+  expect(JSON.stringify(open)).not.toMatch(/once now/);
+  const done = discordCards.sproutRunCard({ proposalId: "p", plan, result: `Scheduled for ${when}` });
+  expect(buttons(done)).toEqual([]);
+  expect(JSON.stringify(done)).toContain(`Scheduled for ${when}`);
+});
+
 test("failed cards have no controls, say what didn't happen, and keep the draft (#1723)", () => {
   const change = { fromTitle: "Trip", fromVersion: 3, added: ["renew passport"], removed: ["old line"] };
   const long = "x".repeat(5000);

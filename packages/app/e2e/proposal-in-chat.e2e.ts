@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchBean } from "./fixtures/launch-app.js";
 import { makeBeanHome } from "./fixtures/bean-home.js";
@@ -58,6 +58,17 @@ test("proposal (in-chat target): confirming sends the composed prompt in chat", 
     await ship.getByRole("button", { name: "Run anyway" }).click();
     await expect(ship.getByRole("status")).toHaveText("Finished");
     expect(stub.requests.some((r) => JSON.stringify(r).includes("ship it"))).toBe(true);
+
+    // #1762: the same sprout at a set time: the card names it, and the tap schedules it instead of running it.
+    const at = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    stub.queue({ toolCall: { name: "propose_sprout_run", args: { routine: "ship", at } } });
+    await ask("run ship in two hours");
+    const timed = chat.locator(".bean-card", { hasText: "Runs once" });
+    await expect(timed.getByRole("button")).toHaveText(["Schedule", "Cancel"]);
+    await timed.getByRole("button", { name: "Schedule" }).click();
+    await expect(chat.locator(".bean-card", { hasText: "Scheduled for" }).getByRole("status")).toContainText("Scheduled");
+    const states = JSON.parse(await readFile(join(home.homeDir, ".bean", "routines", ".state.json"), "utf8")) as Record<string, { runOnce?: unknown }>;
+    expect(states.ship?.runOnce).toEqual({ at, origin: { surface: "desktop" } });
   } finally {
     await Promise.allSettled([app.close(), stub.close(), home.cleanup()]);
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { IMAGE_PLACEHOLDER, isOutcomeTurn, THREAD_ITEMS_MAX, THREAD_LIVE_SLACK, TRIM_NOTICE, boundLive, applySproutEnd, newPostItems, settleRestoredSprouts, THREAD_MAX_BYTES, THREAD_TEXT_MAX, continuedTo, conversationKeys, dividerLabel, GAP_MS, normalizeForSave, resumesAfterGap, timeDividers, pdfAskAgain, restoreItems, restoredPdf, threadTitle, bindingEndedItems } from "../src/renderer/components/chat/chat-thread.js";
 import { applyDelegateEventToItems, closeTranscript } from "../src/renderer/components/chat/ChatSession.js";
-import { canContinueLive, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
+import { canContinueLive, cardItemRecord, chatTurns, modelHistory, placeSummary } from "../src/renderer/components/chat/agent-mode.js";
 import { newId, userLiveFor, userTargets, type ChatItem } from "../src/renderer/shared/chat-types.js";
 import { sproutFailureAsk } from "@bean/core/prompt";
 
@@ -117,6 +117,15 @@ describe("normalizeForSave", () => {
     expect(pending!.state).toBe("expired");
     expect(running).toMatchObject({ state: "done", result: "Started — see the Dashboard for how it went" });
     expect(done).toMatchObject({ state: "done", result: "Finished" });
+  });
+
+  it("a set-time card stays scheduled through a save; one in flight may have been scheduled (#1762)", () => {
+    const plan = { routine: "digest", action: "run", actionLine: "x", resultsTo: "this chat", paused: false, queuesNew: false, once: { at: "2026-12-26T03:00:00.000Z", when: "x" } };
+    const items = restoreItems(JSON.parse(JSON.stringify([
+      { kind: "sprout", id: "s1", plan, state: "scheduled", result: "Scheduled for x" }, { kind: "sprout", id: "s2", plan, state: "sending" },
+    ])));
+    expect(items).toMatchObject([{ state: "scheduled", result: "Scheduled for x" }, { state: "done", result: "May have been scheduled, check Sprouts" }]);
+    expect(items.map(cardItemRecord)).toEqual(['[card: sprout "digest" — scheduled]', '[card: sprout "digest" — unknown]']);
   });
 
   it("an admitted sprout run keeps its job id and stays running through a save, for the restore to settle", () => {

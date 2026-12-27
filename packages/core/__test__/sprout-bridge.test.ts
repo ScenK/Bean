@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerRoutineTrigger, answerTodoRun, parentSproutExtend, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult, sproutRunFacts,
+  answerRoutineTrigger, answerTodoRun, parentSproutExtend, parentSproutOnce, parentSproutPause, parentSproutReplace, parentSproutTrigger, parseRoutineTrigger, parseRoutineTriggerResult, sproutRunFacts,
   type ParentPort, type RoutineTrigger,
 } from "../src/chatops/sprout-bridge.js";
 import { closeDb, openDb } from "../src/db.js";
@@ -283,6 +283,63 @@ describe("pause (#1565)", () => {
     await expect(gone).resolves.toEqual({ status: "refused", reason: "unavailable" });
     connected = false;
     await expect(pause("brief", { resume: true }, {})).resolves.toEqual({ status: "refused", reason: "unavailable" });
+  });
+});
+
+describe("once (#1762)", () => {
+  const base = { type: "routine-trigger", requestId: "q", name: "brief", origin: { actor: "u1" } };
+  const at = "2026-12-26T03:00:00.000Z";
+  const replaces = "2026-12-27T03:00:00.000Z";
+
+  it("the wire carries only full instants; the answer only fixed codes and the time", () => {
+    for (const over of [{ at }, { at, replaces }]) expect(parseRoutineTrigger({ ...base, action: "once", ...over })).toEqual({ ...base, action: "once", ...over });
+    for (const bad of [
+      { action: "once" }, { action: "once", at: "2026-12-26" }, { action: "once", at: "2026-12-26T03:00" }, { action: "once", at, replaces: "soon" },
+      { action: "once", at, force: true }, { action: "run", at }, { action: "pause", pause: "skip", replaces },
+    ]) expect(parseRoutineTrigger({ ...base, ...bad }), JSON.stringify(bad)).toBeUndefined();
+    const r = { type: "routine-trigger-result", requestId: "q" };
+    expect(parseRoutineTriggerResult({ ...r, status: "scheduled", name: "brief", at, extra: 1 })).toEqual({ ...r, status: "scheduled", name: "brief", at });
+    expect(parseRoutineTriggerResult({ ...r, status: "scheduled", name: "brief", at: "soon" })).toBeUndefined();
+    expect(parseRoutineTriggerResult({ ...r, status: "refused", reason: "unsupported" })).toEqual({ ...r, status: "refused", reason: "unsupported" });
+  });
+
+  it("the host answers through its runOnce seam and never triggers; standby or no seam refuses; its detail never crosses", async () => {
+    const d = { load: async () => [schedule], facts: async () => ({ pending: 0, seeded: true }), trigger: vi.fn(), held: () => true, file: "x", runTodo: vi.fn() };
+    const req = parseRoutineTrigger({ ...base, action: "once", at, replaces })!;
+    const runOnce = vi.fn(async () => ({ status: "scheduled" as const, name: "brief", at }));
+    expect(await answerRoutineTrigger(req, { ...d, runOnce })).toEqual({ status: "scheduled", name: "brief", at });
+    expect(runOnce).toHaveBeenLastCalledWith("brief", { at, replaces }, "u1");
+    const changed = async () => ({ status: "refused" as const, reason: "changed" as const, detail: "at /private" });
+    expect(await answerRoutineTrigger(req, { ...d, runOnce: changed })).toEqual({ status: "refused", reason: "changed" });
+    expect(await answerRoutineTrigger(req, { ...d, held: () => false, runOnce })).toEqual({ status: "refused", reason: "standby" });
+    expect(await answerRoutineTrigger(req, d)).toEqual({ status: "refused", reason: "unavailable" });
+    expect(runOnce).toHaveBeenCalledTimes(1);
+    expect(d.trigger).not.toHaveBeenCalled();
+  });
+
+  it("the bot side refuses with no host, and says unknown when the answer is lost after sending", async () => {
+    const sent: unknown[] = [];
+    let onMessage: (raw: unknown) => void = () => {};
+    let onDisconnect: () => void = () => {};
+    let connected = true;
+    const port: ParentPort = {
+      connected: () => connected, send: (m) => { sent.push(m); },
+      onMessage: (cb) => { onMessage = cb; }, onDisconnect: (cb) => { onDisconnect = cb; },
+    };
+    let n = 0;
+    const once = parentSproutOnce(port, 1_000, () => `r${++n}`);
+    const ok = once("brief", { at, replaces }, { actor: "u1" });
+    expect(sent).toEqual([{ type: "routine-trigger", requestId: "r1", name: "brief", action: "once", origin: { actor: "u1" }, at, replaces }]);
+    onMessage({ type: "routine-trigger-result", requestId: "r1", status: "scheduled", name: "brief", at });
+    await expect(ok).resolves.toEqual({ status: "scheduled", name: "brief", at });
+    const changed = once("brief", { at }, {});
+    onMessage({ type: "routine-trigger-result", requestId: "r2", status: "refused", reason: "changed" });
+    await expect(changed).resolves.toEqual({ status: "refused", reason: "changed" });
+    const lost = once("brief", { at }, {});
+    onDisconnect();
+    await expect(lost).resolves.toEqual({ status: "unknown" });
+    connected = false;
+    await expect(once("brief", { at }, {})).resolves.toEqual({ status: "refused", reason: "unavailable" });
   });
 });
 

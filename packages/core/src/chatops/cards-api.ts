@@ -223,11 +223,12 @@ export interface SproutRunCardInput {
 
 /** A sprout-run card's lines under what it does: what holds it, and what it hands off to. */
 export const sproutRunLines = (p: SproutRunPlan): string[] => [
+  ...(p.notes ?? []),
   ...(p.held ? [`On hold: ${p.held.text}`] : []),
   ...(p.thenTargets ? [`Then hands off to: ${p.thenTargets.join(", ")}`] : []),
 ];
 export const sproutRunLabel = (p: SproutRunPlan): string =>
-  p.held?.canForce ? runAnywayLabel(p) : p.action === "check" ? "Check now" : "Run";
+  p.once ? "Schedule" : p.held?.canForce ? runAnywayLabel(p) : p.action === "check" ? "Check now" : "Run";
 
 /** A signal or group-pause card (#1673), only ever in the owner's DM. `result` set = answered: shown in
  * place with no buttons. */

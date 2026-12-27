@@ -5,7 +5,7 @@
 // the tapper's id — never message text. A todo card's Run now (#923) carries the job id of the
 // todo + dispatch the bot queued, never the task text. `force` (#1673) carries the owner's "run anyway". `extend` (#1236) carries a validated YYYY-MM-DD
 // end date; `pause` (#1565) a validated resume day, `skip` or `resume`; `replace` (#1664) a confirmed
-// sprout definition and the one it replaces. App → bot carries a status, a fixed
+// sprout definition and the one it replaces; `once` (#1762) a run's set time and the pending one it replaces. App → bot carries a status, a fixed
 // refusal code, a check's count, an extension's dates, or a pause's times.
 import { randomUUID } from "node:crypto";
 import type { Routine } from "../routine-store.js";
@@ -17,10 +17,10 @@ import { runHold, type RunHold } from "../standing.js";
 import { listTodos } from "../todo-store.js";
 import { isWatchSeeded } from "../watch-store.js";
 import { watchSourceKey } from "../watch.js";
-import { untilTime } from "../routine-store.js";
+import { isoInstant, untilTime } from "../routine-store.js";
 import {
   SPROUT_EXTEND_REFUSALS, SPROUT_PAUSE_REFUSALS, type SproutExtendRefusal, type SproutExtendResult, type SproutPauseRefusal,
-  type SproutPauseRequest, type SproutPauseResult,
+  type SproutPauseRequest, type SproutPauseResult, type SproutRunOnceResult,
 } from "../sprout-switch.js";
 
 /** What a bot's card tap gets back: TriggerResult minus the run's `done` (which stays with the
@@ -29,10 +29,10 @@ export type SproutTriggerAnswer = { status: "started" } | Exclude<TriggerResult,
 /** A bot's sprout action: run/check a sprout, or `todo` = Run now for the todo queued as `job`. */
 export type SproutAction = "run" | "check" | "todo";
 /** On the wire also `extend` (#1236): a later end date for the owner's DM — its own client, `parentSproutExtend`. */
-type BridgeAction = SproutAction | "extend" | "pause" | "replace";
+type BridgeAction = SproutAction | "extend" | "pause" | "replace" | "once";
 
 /** Why the app refused a bridged trigger. A fixed set: the bot words each itself. */
-export const ROUTINE_TRIGGER_REFUSALS = ["missing", "changed", "off", "review", "empty", "busy", "unavailable", "standby", "invalid", "failed", "watch", "triggered", "ended", "unscheduled", "unpaused", "blocked"] as const;
+export const ROUTINE_TRIGGER_REFUSALS = ["missing", "changed", "off", "review", "empty", "busy", "unavailable", "standby", "invalid", "failed", "watch", "triggered", "ended", "unscheduled", "unpaused", "blocked", "unsupported"] as const;
 export type RoutineTriggerRefusal = (typeof ROUTINE_TRIGGER_REFUSALS)[number];
 
 export type RoutineTrigger = {
@@ -47,6 +47,9 @@ export type RoutineTrigger = {
    * none), both JSON. */
   draft?: string;
   prior?: string;
+  /** `once` only (#1762): the run's time, and the pending one its card said it replaces. */
+  at?: string;
+  replaces?: string;
   /** `run` / `check` / `todo` only (#1673): the owner confirmed running it once past what holds it. */
   force?: true;
 };
@@ -58,7 +61,8 @@ export type RoutineTriggerAnswer =
   | { status: "extended"; name: string; until: string; prior?: string }
   | { status: "paused"; name: string; until: string; skipped?: string }
   | { status: "resumed"; name: string }
-  | { status: "replaced" };
+  | { status: "replaced" }
+  | { status: "scheduled"; name: string; at: string };
 export type RoutineTriggerResult = { type: "routine-trigger-result"; requestId: string } & RoutineTriggerAnswer;
 
 // Transport ceilings: past these a message is malformed and dropped.
@@ -76,17 +80,19 @@ const day = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-
 // A prior end may be a date or the done ending's ISO date-time.
 const end = (v: unknown): v is string => id(v) && untilTime(v) !== undefined;
 const iso = (v: unknown): v is string => id(v) && !Number.isNaN(Date.parse(v));
+const instant = (v: unknown): v is string => isoInstant(v) !== undefined;
 const definition = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= MAX_DEFINITION;
 const pauseArg = (v: unknown): v is string => v === "skip" || v === "resume" || day(v);
 
 /** Bot → app, validated in the app. */
 export function parseRoutineTrigger(v: unknown): RoutineTrigger | undefined {
   const o = fields(v, "routine-trigger");
-  if (!o || !id(o.requestId) || !id(o.name) || !["run", "check", "todo", "extend", "pause", "replace"].includes(o.action as string)) return undefined;
+  if (!o || !id(o.requestId) || !id(o.name) || !["run", "check", "todo", "extend", "pause", "replace", "once"].includes(o.action as string)) return undefined;
   if (o.action === "todo" ? !id(o.job) : o.job !== undefined) return undefined;
   if (o.action === "extend" ? !day(o.until) : o.until !== undefined) return undefined;
   if (o.action === "pause" ? !pauseArg(o.pause) : o.pause !== undefined) return undefined;
   if (o.action === "replace" ? !definition(o.draft) || (o.prior !== undefined && !definition(o.prior)) : o.draft !== undefined || o.prior !== undefined) return undefined;
+  if (o.action === "once" ? !instant(o.at) || (o.replaces !== undefined && !instant(o.replaces)) : o.at !== undefined || o.replaces !== undefined) return undefined;
   if (o.force !== undefined && (o.force !== true || !["run", "check", "todo"].includes(o.action as string))) return undefined;
   if (typeof o.origin !== "object" || o.origin === null) return undefined;
   const { channel, actor } = o.origin as Record<string, unknown>;
@@ -99,6 +105,8 @@ export function parseRoutineTrigger(v: unknown): RoutineTrigger | undefined {
     ...(typeof o.pause === "string" ? { pause: o.pause } : {}),
     ...(typeof o.draft === "string" ? { draft: o.draft } : {}),
     ...(typeof o.prior === "string" ? { prior: o.prior } : {}),
+    ...(typeof o.at === "string" ? { at: o.at } : {}),
+    ...(typeof o.replaces === "string" ? { replaces: o.replaces } : {}),
     ...(o.force === true ? { force: true as const } : {}),
   };
 }
@@ -123,6 +131,7 @@ export function parseRoutineTriggerResult(v: unknown): RoutineTriggerResult | un
     return { ...base, status: "paused", name: o.name, until: o.until, ...(typeof o.skipped === "string" ? { skipped: o.skipped } : {}) };
   }
   if (o.status === "resumed" && id(o.name)) return { ...base, status: "resumed", name: o.name };
+  if (o.status === "scheduled" && id(o.name) && instant(o.at)) return { ...base, status: "scheduled", name: o.name, at: o.at };
   return undefined;
 }
 
@@ -154,6 +163,8 @@ export async function answerRoutineTrigger(req: RoutineTrigger, deps: {
   extend?: (name: string, until: string) => Promise<SproutExtendResult>;
   /** A dated pause / skip / resume (#1565): the host's `routines.pause`. Absent = refused as unavailable. */
   pause?: (name: string, req: SproutPauseRequest) => Promise<SproutPauseResult>;
+  /** A run at a set time (#1762), its result going to the tapper's own DM: the host's `routines.runOnce`. Absent = refused as unavailable. */
+  runOnce?: (name: string, req: { at: string; replaces?: string }, actor: string | undefined) => Promise<SproutRunOnceResult>;
   /** A confirmed replacement (#1664), saved in the sprout's lane only while its saved definition is
    * still `prior`: the host's `routines.replace`. Absent = refused as unavailable. */
   replace?: (draft: unknown, prior: string | undefined) => Promise<"saved" | "changed">;
@@ -171,6 +182,13 @@ export async function answerRoutineTrigger(req: RoutineTrigger, deps: {
     if (!deps.pause || req.pause === undefined) return { status: "refused", reason: "unavailable" };
     const r = await deps.pause(req.name, req.pause === "skip" ? { skipNext: true } : req.pause === "resume" ? { resume: true } : { resumeOn: req.pause });
     return r.status === "refused" ? { status: "refused", reason: r.reason } : r;
+  }
+  if (req.action === "once") {
+    if (!deps.held()) return { status: "refused", reason: "standby" };
+    if (!deps.runOnce || req.at === undefined) return { status: "refused", reason: "unavailable" };
+    const r = await deps.runOnce(req.name, { at: req.at, ...(req.replaces !== undefined ? { replaces: req.replaces } : {}) }, req.origin.actor);
+    if (r.status === "scheduled") return r;
+    return { status: "refused", reason: r.status === "refused" ? r.reason : "failed" };
   }
   if (req.action === "replace") {
     if (!deps.held()) return { status: "refused", reason: "standby" };
@@ -241,6 +259,7 @@ const REFUSAL_TEXT: Record<RoutineTriggerRefusal, (name: string) => string> = {
   unscheduled: (name) => `${name} isn't scheduled yet`,
   unpaused: (name) => `${name} isn't paused`,
   blocked: (name) => `${name} is on hold right now`,
+  unsupported: (name) => `${name} can't run at a set time`,
 };
 
 /** Bot → app (#924): which sprouts have a run going now — background_work's live counts. Carries
@@ -397,6 +416,24 @@ export function parentSproutPause(port: ParentPort = processParentPort, timeoutM
 
 export type SproutPauseClient = (name: string, req: SproutPauseRequest, origin: SproutOrigin) => Promise<SproutPauseResult>;
 
+/** Bot side (#1762): sets a run for a time, committed by the scheduler host like `pause`. No host = `unavailable`;
+ * an answer lost after sending = `unknown`, since it may have been scheduled. */
+export function parentSproutOnce(port: ParentPort = processParentPort, timeoutMs = ROUTINE_TRIGGER_TIMEOUT_MS, newId: () => string = randomUUID): SproutOnceClient {
+  const ask = parentAsk(port, timeoutMs, newId);
+  return async (name, req, origin) => {
+    if (!port.connected()) return { status: "refused", reason: "unavailable" };
+    const a = await ask({ name, action: "once", origin, at: req.at, ...(req.replaces !== undefined ? { replaces: req.replaces } : {}) });
+    if (typeof a === "string") return { status: "unknown" };
+    if (a.status === "scheduled") return { status: "scheduled", name: a.name, at: a.at };
+    return { status: "refused", reason: a.status === "refused" && isOnceRefusal(a.reason) ? a.reason : "failed" };
+  };
+}
+
+export type SproutOnceClient = (name: string, req: { at: string; replaces?: string }, origin: SproutOrigin) => Promise<SproutRunOnceResult | { status: "unknown" }>;
+type OnceRefusal = Extract<SproutRunOnceResult, { status: "refused" }>["reason"];
+const ONCE_REFUSALS: readonly string[] = ["missing", "invalid", "standby", "failed", "unavailable", "unsupported", "changed"] satisfies OnceRefusal[];
+const isOnceRefusal = (v: string): v is OnceRefusal => ONCE_REFUSALS.includes(v);
+
 /** Bot side (#1664): saves a confirmed draft through the scheduler host, in the sprout's lane. Resolves
  * with why it wasn't saved, or undefined. */
 export function parentSproutReplace(port: ParentPort = processParentPort, timeoutMs = ROUTINE_TRIGGER_TIMEOUT_MS, newId: () => string = randomUUID): SproutReplaceClient {
@@ -417,7 +454,7 @@ export type SproutTriggerClient = (name: string, action: SproutAction, origin: S
 const answerText = (name: string, a: RoutineTriggerAnswer): SproutTriggerAnswer => {
   if (a.status === "started" || a.status === "next") return { status: a.status };
   if (a.status === "refused") return { status: "refused", reason: REFUSAL_TEXT[a.reason](name) };
-  if (a.status === "extended" || a.status === "paused" || a.status === "resumed" || a.status === "replaced") return { status: "refused", reason: REFUSAL_TEXT.changed(name) }; // never answers run/check
+  if (a.status === "extended" || a.status === "paused" || a.status === "resumed" || a.status === "replaced" || a.status === "scheduled") return { status: "refused", reason: REFUSAL_TEXT.changed(name) }; // never answers run/check
   const result: WatchCheckResult = { newItems: a.newItems, ...(a.error ? { error: a.error } : {}) };
   return { status: "checked", result };
 };

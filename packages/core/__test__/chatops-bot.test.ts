@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import type { ConverseResult, RepliedMessage } from "../src/index.js";
+import type { SproutRunPlan } from "../src/sprout-trigger.js";
 import { buildTeamsBot, HOSTED_ENDED, parseResumeArg, type BotEffects, type TeamsBotDeps } from "../src/chatops/bot.js";
 import { CHATOPS_COMMANDS } from "../src/chatops/commands.js";
 import { findDelegateRun, recordDelegateSession, type ResumableRun } from "../src/delegate-runs.js";
@@ -8055,6 +8056,68 @@ describe("holds, signal and group cards (#1673)", () => {
     expect(JSON.stringify(shared.cards)).not.toMatch(/deploy|after/);
     expect(JSON.stringify(shared.cards)).toContain("Blocked — I'll give details in our DM");
     await vi.waitFor(() => expect(t.notices).toEqual(["ship is held: deploy = busy"]));
+  });
+
+  describe("a run at a set time (#1762)", () => {
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const pending = new Date(Date.now() + 7_200_000).toISOString();
+    const once = (name = "ship") => {
+      const t = setup({ name: "propose_sprout_run", args: { routine: name, at } });
+      const asked: unknown[][] = [];
+      const answer: { r: Awaited<ReturnType<NonNullable<NonNullable<TeamsBotDeps["routines"]>["runOnce"]>>> } = { r: { status: "scheduled", name, at } };
+      t.deps.routines!.runOnce = async (...a) => { asked.push(a); return answer.r; };
+      t.deps.routines!.loadStates = async () => ({ ship: { history: [], runOnce: { at: pending, origin: { surface: "desktop" } } } });
+      const records = () => t.deps.conversations.history("dm-1").map((x) => x.content).filter((c) => c.startsWith("[card: "));
+      return { ...t, asked, answer, records };
+    };
+
+    test("the owner's DM schedules exactly the card's time; a stranger's tap and another chat's are refused before the claim", async () => {
+      const t = once();
+      const effects = fx();
+      await t.bot.onMessage(dm, effects);
+      const { proposalId, plan } = effects.cards.at(-1) as { proposalId: string; plan: SproutRunPlan };
+      expect(plan).toMatchObject({ once: { at, replaces: pending }, actionLine: expect.stringMatching(/^Runs once .+ \(.+\)$/) });
+      expect(plan.held).toBeUndefined();
+      expect(plan.notes).toEqual([expect.stringMatching(/^Replaces the run set for /), "On hold now: deploy = busy. If it's still on hold then, this run is skipped."]);
+      await t.bot.onCardAction(tap(dm, "run-sprout", proposalId, "mia"), effects);
+      await t.bot.onCardAction(tap(channel, "run-sprout", proposalId), effects);
+      expect(t.asked).toEqual([]);
+      await t.bot.onCardAction(tap(dm, "run-sprout", proposalId), effects);
+      await t.bot.onCardAction(tap(dm, "run-sprout", proposalId), effects);
+      expect(t.asked).toEqual([["ship", { at, replaces: pending }, { actor: "u1" }]]);
+      expect(t.triggered).toEqual([]);
+      expect(effects.updates.at(-1)?.card).toMatchObject({ result: `Scheduled for ${plan.once!.when}` });
+      expect(t.records()).toEqual(['[card: sprout "ship" — pending]', '[card: sprout "ship" — scheduled]']);
+    });
+
+    test("a refusal or a lost answer says so and starts nothing; Cancel schedules nothing", async () => {
+      const t = once();
+      const effects = fx();
+      const go = async (action: string): Promise<unknown> => {
+        await t.bot.onMessage(dm, effects);
+        await t.bot.onCardAction(tap(dm, action, (effects.cards.at(-1) as { proposalId: string }).proposalId), effects);
+        return (effects.updates.at(-1)?.card as { result: string }).result;
+      };
+      t.answer.r = { status: "refused", reason: "changed" };
+      expect(await go("run-sprout")).toMatch(/^Not scheduled: its pending run changed.*Ask me again/);
+      t.answer.r = { status: "unknown" };
+      expect(await go("run-sprout")).toBe("May have been scheduled, check Sprouts");
+      expect(await go("cancel-sprout")).toMatch(/^Cancelled/);
+      expect(t.asked).toHaveLength(2);
+      expect(t.triggered).toEqual([]);
+      expect(t.records().filter((r) => !r.includes("pending"))).toEqual(["didn't start", "unknown", "cancelled"].map((s) => `[card: sprout "ship" — ${s}]`));
+    });
+
+    test("a shared channel gets no card, and a todo-driven sprout a plain refusal", async () => {
+      const shared = fx();
+      const t = once();
+      await t.bot.onMessage(channel, shared);
+      expect(shared.cards).toEqual([]);
+      const own = fx();
+      await once("drain").bot.onMessage(dm, own);
+      expect(own.cards).toEqual([]);
+      expect(own.posted.join()).toContain("Only ordinary sprouts can run at a set time, and drain works through its queue");
+    });
   });
 
   test("a held todo's card: the owner sees the key and one forced task; a member only that it's on hold", async () => {
