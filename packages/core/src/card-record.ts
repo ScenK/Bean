@@ -18,7 +18,7 @@ export type CardRecordKind =
 export type CardRecordState =
   | "pending" | "starting" | "running" | "queued" | "sending" | "started" | "saved" | "sent" | "archived"
   | "finished" | "needs attention" | "failed" | "interrupted" | "checked" | "didn't start" | "unknown"
-  | "set" | "cleared" | "paused" | "resumed" | "cancelled" | "dismissed" | "expired";
+  | "scheduled" | "set" | "cleared" | "paused" | "resumed" | "cancelled" | "dismissed" | "expired";
 
 /** A signal / group-pause card's button, and the word it settles with. */
 export const COORDINATION_WORDS = {

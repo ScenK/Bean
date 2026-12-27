@@ -341,6 +341,30 @@ describe("ChatWindow switches chats in place", () => {
     expect(bean.chatRelease!.mock.calls.map((c) => c[0])).toEqual([mounts("chatAttach")[1]]);
   });
 
+  it("a set-time sprout card schedules its frozen time once and never runs now; a refusal or a lost answer isn't offered again (#1762)", async () => {
+    const once = { at: "2026-12-26T03:00:00.000Z", replaces: "2026-12-27T03:00:00.000Z", when: "Fri, Dec 25, 10:00 PM (America/Toronto)" };
+    const plan = { routine: "digest", action: "run", actionLine: `Runs once ${once.when}`, resultsTo: "this chat", paused: false, queuesNew: false, once };
+    bean.chatSproutRun = vi.fn();
+    bean.routinesRunOnce = vi.fn();
+    await act(async () => { render(h(ChatWindow, {}), root); });
+    await flush();
+    const ask = async (answer: () => Promise<unknown>): Promise<string> => {
+      bean.routinesRunOnce!.mockImplementationOnce(answer);
+      bean.chat!.mockResolvedValueOnce({ reply: "want me to?", model: "m", sproutRun: plan });
+      await send("run digest at 10");
+      await clickEl(button("Schedule", shownChat()));
+      await flush();
+      expect(button("Schedule", shownChat())).toBeUndefined();
+      return [...shownChat().querySelectorAll(".bean-card")].at(-1)!.textContent!;
+    };
+    expect(await ask(async () => ({ status: "scheduled", name: "digest", at: once.at }))).toContain(`Scheduled for ${once.when}`);
+    expect(bean.routinesRunOnce).toHaveBeenLastCalledWith("digest", { at: once.at, replaces: once.replaces });
+    expect(await ask(async () => ({ status: "refused", reason: "changed" }))).toContain("Not scheduled: its pending run changed since this card. Ask me again");
+    expect(await ask(async () => ({ status: "refused", reason: "invalid" }))).toContain("that time has passed");
+    expect(await ask(async () => { throw new Error("Lost the connection to mac — reconnecting"); })).toContain("May have been scheduled, check Sprouts");
+    expect(bean.chatSproutRun).not.toHaveBeenCalled();
+  });
+
   it("a sprout card answers at admission; the chat stays mounted and the result turn lands there, after a busy turn (#921)", async () => {
     const plan = { routine: "digest", action: "run", actionLine: "Runs its steps once now", resultsTo: "a note", paused: false, queuesNew: false };
     bean.chatSproutRun = vi.fn(async () => ({ jobId: "job1" }));

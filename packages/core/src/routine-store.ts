@@ -178,6 +178,11 @@ export interface RunRecord {
   stepsHash?: string;
 }
 
+/** Where a one-time run was asked for, and so where its result also goes: Bean's own chat (Home), or the owner's DM. */
+export type RunOnceOrigin = { surface: "desktop" } | { surface: "discord" | "teams"; actor?: string };
+/** A one-time run waiting for its time (#1760). `at` = ISO instant. */
+export interface RunOnce { at: string; origin: RunOnceOrigin }
+
 export interface RoutineState {
   lastRun?: string; // ISO of the last started run (schedule base)
   missed?: boolean; // a scheduled fire time passed while Bean was closed
@@ -186,6 +191,8 @@ export interface RoutineState {
   pollError?: string; // last poll's error; absent when the last poll succeeded
   /** ISO (#1565): a cron sprout's slots before this are consumed without a run; past = inert. */
   pausedUntil?: string;
+  /** The one pending one-time run (#1760); cleared before it starts. */
+  runOnce?: RunOnce;
   /** ISO start of the earliest run in progress. Still set at the next start = Bean died mid-run. */
   runningSince?: string;
 }
@@ -785,6 +792,23 @@ export async function deleteRoutine(dir: string, name: string): Promise<void> {
   await rm(join(dir, `${name}.json`), { force: true });
 }
 
+/** A full ISO instant (its own offset, a real day), normalized — or undefined. */
+export function isoInstant(v: unknown): string | undefined {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v)) return undefined;
+  if (untilTime(v.slice(0, 10)) === undefined || Number.isNaN(Date.parse(v))) return undefined;
+  return new Date(v).toISOString();
+}
+
+function parseRunOnce(v: unknown): RunOnce | undefined {
+  const { at: time, origin } = (v ?? {}) as { at?: unknown; origin?: { surface?: unknown; actor?: unknown } | null };
+  const at = isoInstant(time);
+  if (!at) return undefined;
+  const surface = origin?.surface;
+  if (surface === "desktop") return { at, origin: { surface } };
+  if (surface !== "discord" && surface !== "teams") return undefined;
+  return { at, origin: { surface, ...(str(origin?.actor) ? { actor: origin.actor } : {}) } };
+}
+
 /** `strict` = throw on an unreadable or malformed file instead of returning `{}` (a missing file is
  * still `{}`: no runs yet) — for a reader that must not mistake a failed read for "nothing ran". */
 export async function loadRoutineStates(file: string, strict = false): Promise<Record<string, RoutineState>> {
@@ -798,6 +822,7 @@ export async function loadRoutineStates(file: string, strict = false): Promise<R
     for (const [name, s] of Object.entries(parsed as Record<string, unknown>)) {
       const st = s as Partial<RoutineState> | null;
       if (typeof st !== "object" || st === null) continue;
+      const runOnce = parseRunOnce(st.runOnce);
       out[name] = {
         lastRun: str(st.lastRun) ? st.lastRun : undefined,
         missed: st.missed === true ? true : undefined,
@@ -805,6 +830,7 @@ export async function loadRoutineStates(file: string, strict = false): Promise<R
         lastPoll: str(st.lastPoll) ? st.lastPoll : undefined,
         pollError: str(st.pollError) ? st.pollError : undefined,
         ...(str(st.pausedUntil) && !Number.isNaN(Date.parse(st.pausedUntil)) ? { pausedUntil: st.pausedUntil } : {}),
+        ...(runOnce ? { runOnce } : {}),
         ...(str(st.runningSince) && !Number.isNaN(Date.parse(st.runningSince)) ? { runningSince: st.runningSince } : {}),
       };
     }

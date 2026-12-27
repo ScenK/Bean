@@ -3487,6 +3487,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-status-switch .bean-skills-toggle-knob { width: 14px; height: 14px; }
 .bean-routines-status-switch .bean-skills-toggle--on .bean-skills-toggle-knob { transform: translateX(12px); }
 .bean-routines-status-label { color: var(--bean-text); font-weight: 600; }
+.bean-routines-status-line .bean-routines-todo-link { font-size: 12px; padding: 2px; }
 .bean-routines-status-running, .bean-routines-status-line .bean-routines-paused { color: var(--bean-accent-text); font-weight: 600; }
 .bean-routines-status-bad { color: var(--bean-error); font-weight: 600; }
 .bean-routines-head .bean-routines-step-missing { align-self: flex-start; margin-top: 4px; }
@@ -4733,7 +4734,7 @@ button.bean-routines-history-time:hover { color: var(--bean-accent-text); text-d
 .bean-routines-row-line { margin-top: 2px; font-size: 11.5px; line-height: 1.4; color: var(--bean-text-dim); overflow-wrap: anywhere; }
 .bean-routines-row-line--bad, .bean-routines-row .bean-routines-fix-text { color: var(--bean-error); font-size: 11.5px; }
 .bean-routines-row .bean-routines-fix-btn { font-size: 11.5px; }
-.bean-routines-row-standing { color: var(--bean-accent-text); }
+.bean-routines-row-standing, .bean-routines-row-runonce, .bean-routines-runonce { color: var(--bean-accent-text); }
 .bean-routines-row--file { display: flex; padding: 7px 10px; }
 .bean-routines-row-mark { flex: none; width: 30px; text-align: center; color: var(--bean-accent-text); }
 .bean-routines-row--build .bean-routines-build-mark { margin: 2px 8px 0; }

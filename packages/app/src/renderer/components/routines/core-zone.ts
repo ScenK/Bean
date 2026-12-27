@@ -118,3 +118,9 @@ export function pausedText(pausedUntil: string, now: Date, zone: ScheduleZone): 
   const day = new Date(t).toLocaleDateString("en-US", { timeZone: zone.timeZone, weekday: "short", month: "short", day: "numeric" });
   return `Paused until ${day}${zoneTail(zone)}`;
 }
+
+/** A pending one-time run's line (#1761): "Also runs once today 22:00"; `also` = the sprout runs by itself too. */
+export function runOnceText(at: string, also: boolean, now: Date, zone: ScheduleZone): string {
+  const t = new Date(at);
+  return `${also ? "Also runs" : "Runs"} once ${datedLabel(t, now, zone.timeZone)}${zoneTail(zone)}${hereSuffix(t, zone)}`;
+}

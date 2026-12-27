@@ -2,7 +2,7 @@ import type {
   ChatRequest, ConverseResult, Skill, Project, Persona, LaunchRequest, CliName,
   Memory, ChatTurn, DreamDigest, Note, NoteDraft, AvailableModel, Routine, TodoItem, ImageAttachment,
   RoutineBrief, RoutineWatch, WatchItem, ProposalOutcome, MindItem, DismissReason, ReminderShiftResult, ReminderView,
-  TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult,
+  TaskAnchor, TaskContext, SproutPauseRequest, SproutPauseResult, SproutRunOnceRequest, SproutRunOnceResult,
 } from "@bean/core";
 import type { Theme, ChatShortcutState, ChatShortcutResult, ComponentKind, DashboardTarget, SproutsTarget, ChatDrop, AvatarMode, ConfigView, ConfigUpdate, AppInfo, UpdateStatus, InstallUpdateResult, CoreListing, CoreStatus, CoreSwitchOutcome, CoreUpdateStatus, RemoteUpdateResult, ChatCloseRequest } from "../channels.js";
 import type { Handshake, DelegateEvent, DelegateStartRequest, HandoffItem, LiveBoundSnapshot, LiveEvent, ThreadAgent, LiveResumeResult, LiveSendResult, LiveStartRequest, LiveStartResult, TaskJob, ChatThreadSaveRequest, ChatThreadAck, PendingChatThread, MainPull, BoundPull, UnbindReply, ReconnectReply, SproutPush, TodoDispatchAnswer, ChatReactRequest } from "@bean/host";
@@ -213,6 +213,8 @@ declare global {
       routinesRunNow(name: string, force?: boolean): Promise<Admission>;
       routinesRetryLast(name: string, runId: string, force?: boolean): Promise<Admission>;
       routinesPause(name: string, opts: SproutPauseRequest): Promise<SproutPauseResult>;
+      /** Sets or cancels its one pending one-time run. Call it only when `support("routinesRunOnce")` is "yes". */
+      routinesRunOnce(name: string, request: SproutRunOnceRequest): Promise<SproutRunOnceResult>;
       /** `run` = one run's bubble id (`TaskJob.id`); absent = every live run. */
       routineStop(name: string, run?: string): Promise<void>;
       routinesCheckNow(name: string, force?: boolean): Promise<WatchCheckResult>;

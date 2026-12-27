@@ -9,7 +9,7 @@ import {
   type PendingProposal, type ProposedLiveSession, threadTitle, makeOpenAISpeak, makeOpenAITranscribe,
   MAX_IMAGES_PER_MESSAGE, SUPPORTED_IMAGE_MIMES, type ImageAttachment, makeRoles, makeTurnCap, makeChunkGroups,
   localDay, localTimeZone, DAILY_TURN_CAP, atLeast, cardActionNeeds, cardTapRefusal, dmAllowed, parseRoleCommand,
-  parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutReplace, parentSproutPause, processParentPort,
+  parseRoutineCommand, parseChatterCommand, parseAwayCommand, SproutRunProposalStore, type Role, parentSproutTrigger, parentSproutRunning, parentSproutExtend, parentSproutReplace, parentSproutPause, parentSproutOnce, processParentPort,
   sproutRunFacts, recordDestination, forgetDestination, sharedBotDeps, parseExposeCommand, scopedOptions,
   CHIME_EMOJI, outboxBeanMessage, bindingFor, parentMirrorStatus, parentBindingEnded,
 } from "@bean/core";
@@ -118,6 +118,7 @@ const bot = buildTeamsBot({
     // Standalone or once the host is gone it refuses (#1236): no raw end-date writes from a bot.
     extend: parentSproutExtend(),
     pause: parentSproutPause(),
+    runOnce: parentSproutOnce(),
     replace: parentSproutReplace(),
     ...(appSprouts ? {
       sprouts: { trigger: appSprouts, facts: (r) => sproutRunFacts(dbFile(dir), r), proposals: new SproutRunProposalStore(), running: parentSproutRunning() },

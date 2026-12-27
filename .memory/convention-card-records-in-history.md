@@ -11,6 +11,8 @@ the same action, because a tool-only turn leaves no reply text.
   sprout/todo `done` splits by its settled outcome line (finished / needs attention / failed /
   interrupted / checked / didn't start / unknown) — keep `runEndState` in step with
   `sproutResultLine`/`sproutFinishText` wording.
+- **`scheduled` (#1762):** a sprout card set for a time. Neither pending nor running, so asking again proposes a new card; the
+  run's end is a Home post or a dispatch notice, never this card's.
 - **Chatops (`bot.ts` `recordCard`):** one append after each card post and one per authorized
   outcome, before the card edit is awaited; nothing for a tap refused before the claim;
   desk-moved live sessions (`p.id === "desk"`) have no card, so no line. `failed` means the action

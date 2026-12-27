@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { GroupHold, GroupHoldMutation, Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, TodoItem, WatchWindow } from "@bean/core";
+import type { GroupHold, GroupHoldMutation, Proactivity, Routine, RoutineBrief, RoutineChatopsSink, RoutineWatch, Skill, Project, SproutPauseRequest, SproutPauseResult, SproutRunOnceResult, TodoItem, WatchWindow } from "@bean/core";
 import { watchWindowText } from "@bean/core/watch-window";
 import { isFolderProblem } from "@bean/core/usage-sections";
 import { sproutTriggerAction, type HomeDms } from "@bean/core/sprout-trigger";
@@ -22,7 +22,7 @@ import { groupOf } from "@bean/core/standing";
 import { readBoard } from "../../shared/board.js";
 import { failureCount, needsReview, watchRowSub, watchStatusLine } from "./watch-status.js";
 import { useNewShortcut } from "../../shared/new-shortcut.js";
-import { pauseDayRange, pausedText, scheduleZone, wallClock } from "./core-zone.js";
+import { pauseDayRange, pausedText, runOnceText, scheduleZone, wallClock } from "./core-zone.js";
 import { cadenceText } from "./cadence.js";
 import { NO_NOTIFY, RecipeTab, type TriggerKind } from "./RecipeTab.js";
 import { HoldBanner, type HoldRefusal } from "./Coordination.js";
@@ -71,7 +71,7 @@ export function dotKind(r: Routine, state: RoutineStateView | undefined): DotKin
 }
 
 // The refusals a panel click can meet; the rest say their code (the host's detail wins when it has one).
-const pauseRefusalText = (r: Extract<SproutPauseResult, { status: "refused" }>): string =>
+const refusalText = (r: Extract<SproutPauseResult | SproutRunOnceResult, { status: "refused" }>): string =>
   r.detail ?? (r.reason === "standby" ? "another Bean process runs sprouts for this data directory"
     : r.reason === "unpaused" ? "it isn't paused" : `refused (${r.reason})`);
 
@@ -160,6 +160,7 @@ export function RoutinesPanel() {
   const [notice, setNotice] = useState("");
   // Save button feedback, like Settings' Save: "Saving…" while in flight, "Saved ✓" until the next edit.
   const [saving, setSaving] = useState(false);
+  const [cancellingRun, setCancellingRun] = useState(false);
   const [savedName, setSavedName] = useState<string | undefined>(undefined);
   // Catalogs that back the per-step skill / project / model pickers (same sources the
   // DelegateCard chips use).
@@ -634,19 +635,36 @@ export function RoutinesPanel() {
     await refresh();
   };
 
-  // A dated pause / skip / resume (#1566): a refusal shows like the toggle's error.
-  const pause = async (name: string, req: SproutPauseRequest): Promise<void> => {
+  /** Runs a state change that answers why it was refused, then re-reads; a refusal shows like the toggle's error. */
+  const changeState = async (name: string, verb: string, call: () => Promise<string | undefined>): Promise<void> => {
     let failed: string | undefined;
     try {
-      const r = await window.bean.routinesPause(name, req);
-      if (r.status === "refused") failed = pauseRefusalText(r);
+      failed = await call();
     } catch (e) {
       failed = ipcErrorMessage(e) ?? "couldn't change it";
     }
     // Selecting a sprout resets its editor's error, so the error lands after the re-read.
     if (failed) select(name);
     await refresh();
-    if (failed) setError(`Couldn't ${"resume" in req ? "resume" : "pause"} it: ${failed}`);
+    if (failed) setError(`Couldn't ${verb} it: ${failed}`);
+  };
+  // A dated pause / skip / resume (#1566).
+  const pause = (name: string, req: SproutPauseRequest): Promise<void> =>
+    changeState(name, "resume" in req ? "resume" : "pause", async () => {
+      const r = await window.bean.routinesPause(name, req);
+      return r.status === "refused" ? refusalText(r) : undefined;
+    });
+  // Cancels the pending one-time run (#1761) the owner sees: another time pending by now stays, and is named.
+  const cancelRunOnce = async (r: Routine, at: string): Promise<void> => {
+    setCancellingRun(true);
+    await changeState(r.name, "cancel", async () => {
+      const res = await window.bean.routinesRunOnce(r.name, { cancel: at });
+      if (res.status !== "refused") return undefined;
+      if (res.reason !== "changed") return refusalText(res);
+      const next = (await window.bean.routinesState())[r.name]?.runOnce;
+      return next ? `its time changed. ${runOnceText(next.at, r.enabled, new Date(), zone)}` : "it already started or was cancelled";
+    });
+    setCancellingRun(false);
   };
   // Only a scheduled sprout that's on has runs to pause; watch, on-demand and ended ones don't.
   const canPause = (r: Routine): boolean =>
@@ -920,6 +938,7 @@ export function RoutinesPanel() {
             </>
           )}
         </div>
+        {states[r.name]?.runOnce ? <div class="bean-routines-row-line bean-routines-row-runonce">{runOnceText(states[r.name]!.runOnce!.at, r.enabled, new Date(), zone)}</div> : null}
         {rowStanding(r) ? <div class="bean-routines-row-line bean-routines-row-standing">{rowStanding(r)}</div> : null}
         {also.length > 0 ? <div class="bean-routines-row-line bean-routines-row-note">also: {also.join(", ")}</div> : null}
         {problems.filter((p) => p.kind === "missing-skill").map((p) => (
@@ -1023,6 +1042,7 @@ export function RoutinesPanel() {
   // one), and an edit typed into that frame would be overwritten — so the editor waits for it.
   const draftStale = Boolean(selected && savedRoutine && draft.name !== selected);
   const dirty = Boolean(selected) && JSON.stringify(draft) !== savedJson;
+  const runOnceAt = selectedState?.runOnce?.at;
   const pausedUntil = savedRoutine?.enabled && !restoring ? selectedState?.pausedUntil : undefined;
   // Queue: a saved todo-driven sprout. History: a saved one. A new sprout has Recipe and Settings.
   const tabs: SproutTab[] = ["recipe", ...(selected && draft.todoDriven ? ["queue" as const] : []), ...(selected ? ["history" as const] : []), "settings"];
@@ -1325,6 +1345,25 @@ export function RoutinesPanel() {
               : runningCount > 0 ? <span class="bean-routines-status-running">● {slotsText}</span>
               : pausedUntil ? <span class="bean-routines-paused">{pausedText(pausedUntil, new Date(), zone)}</span>
               : <span>{statusText(selectedState)}</span>}
+            {savedRoutine && runOnceAt ? (
+              <span class="bean-routines-runonce">
+                {runOnceText(runOnceAt, savedRoutine.enabled, new Date(), zone)}
+                {caps.support("routinesRunOnce") === "yes" ? (
+                  <>
+                    {" · "}
+                    <button
+                      type="button"
+                      class="bean-routines-todo-link"
+                      aria-label={`Cancel the one-time run of ${savedRoutine.name}`}
+                      disabled={cancellingRun || !canWrite("routinesRunOnce")}
+                      onClick={() => void cancelRunOnce(savedRoutine, runOnceAt)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            ) : null}
             {selected && draft.todoDriven && todosSupported ? <span>{pendingCount > 0 ? `${pendingCount} queued` : "nothing queued"}</span> : null}
             {selected && !notifyOnly && runNowNote && !(runningCount > 0 && runNowNote === slotsText) ? <span class="bean-routines-run-note">{runNowNote}</span> : null}
           </div>

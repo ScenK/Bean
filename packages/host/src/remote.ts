@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Attachments } from "./attachments.js";
 import { busyLabel, type CoreUpdateResult, type CoreUpdateStatus } from "./core-update.js";
 import {
-  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, SHELL_FEATURES, watchGuard,
+  argsOk, boardListGuard, boardSetGuard, briefGuard, cardAnswerGuard, coRecipientsGuard, CONTRACT_VERSION, groupHoldGuard, guard as g, nameList, pauseGuard, routineGuard, runOnceGuard, SHELL_FEATURES, watchGuard,
   type Guard, type Handshake, type ShellFeature,
 } from "./contract.js";
 import type { HostHandlers } from "./host.js";
@@ -428,6 +428,8 @@ export const REMOTE_OPS: Readonly<Record<string, RemoteOp>> = {
   routinesRetryLast: op((h, _c, name, runId, force) => h.routines.retryLast(name, runId, force), str, str, opt(bool)),
   // A dated pause (#1565): a state change in the sprout's lane, refused on a standby host.
   routinesPause: op((h, _c, name, opts) => h.routines.pause(name, opts), str, pauseGuard),
+  // A one-time run (#1760): set or cancelled in the sprout's lane; its result goes to Home.
+  routinesRunOnce: op((h, _c, name, request) => h.routines.runOnce(name, request, { surface: "desktop" }), str, runOnceGuard),
   // Signals, handoffs and refused writes in bounded pages, the owner's edit, a held run's Drop (#1668).
   boardList: op((h, _c, query) => h.board.list(query), boardListGuard),
   boardSet: op((h, _c, change) => h.board.set(change), boardSetGuard),

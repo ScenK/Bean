@@ -39,7 +39,7 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Optional features a shell announces on `attach` (`features`, #1531); the core keeps them per
  * connection. A name this core doesn't know is ignored. */
-export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards"] as const;
+export const SHELL_FEATURES = ["routineDrafts", "noteLink", "coordinationCards", "sproutRunOnce"] as const;
 export type ShellFeature = (typeof SHELL_FEATURES)[number];
 
 /** Additive v9 fields (#1531): a v9 peer that predates them ignores them, so no contract bump. */
@@ -160,6 +160,8 @@ export const routineGuard: Guard = shape({
 });
 // A dated pause (#1565): the handler takes exactly one of these (`parsePauseRequest`).
 export const pauseGuard: Guard = shape({ resumeOn: opt(str), skipNext: opt(bool), resume: opt(bool) });
+// A one-time run (#1760): set or cancel; the handler checks the times (`parseRunOnceRequest`).
+export const runOnceGuard: Guard = either(shape({ at: str, replaces: opt(str) }), shape({ cancel: str }));
 export const briefGuard: Guard = shape({
   name: str, description: opt(str), trigger: oneOf("schedule", "watch"), cron: opt(str), source: opt(str),
   sourceKind: opt(oneOf("feed", "command")), everyMinutes: opt(num), notifyOnly: opt(bool), steps: arr(anObj), sinks: anObj,
