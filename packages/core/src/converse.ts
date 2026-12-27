@@ -1362,7 +1362,9 @@ export async function converse(input: ConverseInput): Promise<ConverseResult> {
         return card({ proposedTodo: { routine: args.routine, text } });
       }
     }
-    const sproutCall = toolCalls.find((c) => c.name === "propose_sprout_run");
+    // One with a set time is judged first: a second call without it must not offer to run now.
+    const sproutCalls = toolCalls.filter((c) => c.name === "propose_sprout_run");
+    const sproutCall = sproutCalls.find((c) => (c.args as { at?: unknown } | undefined)?.at !== undefined) ?? sproutCalls[0];
     let sproutProblem = "unknown sprout.";
     if (sproutCall) {
       const { routine, at } = (sproutCall.args ?? {}) as { routine?: unknown; at?: unknown };

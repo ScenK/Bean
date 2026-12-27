@@ -55,9 +55,13 @@ test("proposal (in-chat target): confirming sends the composed prompt in chat", 
     const ship = chat.locator(".bean-card", { hasText: 'Sprout "ship"' });
     await expect(ship).toContainText("On hold: deploy = busy");
     stub.queue({ content: "Shipped past the hold." });
+    stub.queue({ content: "It shipped." }); // the run's brief
+    stub.queue({ content: "Ship is done." }); // then the result's own Bean turn
     await ship.getByRole("button", { name: "Run anyway" }).click();
     await expect(ship.getByRole("status")).toHaveText("Finished");
     expect(stub.requests.some((r) => JSON.stringify(r).includes("ship it"))).toBe(true);
+    // Before the next ask: that turn would take its queued reply.
+    await expect(chat.locator(".bean-bubble--bean").last()).toContainText("Ship is done.");
 
     // #1762: the same sprout at a set time: the card names it, and the tap schedules it instead of running it.
     const at = new Date(Date.now() + 2 * 3_600_000).toISOString();

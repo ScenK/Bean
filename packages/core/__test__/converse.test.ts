@@ -1291,6 +1291,10 @@ describe("propose_sprout_run", () => {
       expect(errors[0]).toMatch(why);
     }
     expect((await run([{ ...retry, at: good }], true)).res.proposedSproutRun).toEqual({ routine: "pr-digest", at: "2026-12-26T03:00:00.000Z" });
+    for (const [at, proposed] of [[good, { routine: "pr-digest", at: "2026-12-26T03:00:00.000Z" }], ["later", undefined]] as const) {
+      const both = depsReturning("hm", [{ name: "propose_sprout_run", args: retry }, { name: "propose_sprout_run", args: { ...retry, at } }]);
+      expect((await conv({ latestUserText: "run it at 10", deps: both, sproutCatalog: catalog, sproutOnceAvailable: true, now })).proposedSproutRun).toEqual(proposed);
+    }
     expect((await run([{ routine: "nope", at: good }], true)).res.proposedSproutRun).toBeUndefined();
   });
 });
