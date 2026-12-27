@@ -342,6 +342,34 @@ describe("chat thread IPC", () => {
     writeFileSync(join(proj, "a.sh"), "echo hi");
     emit(IPC.chatOpenPath, chat, "a.sh", A);
     await vi.waitFor(() => expect(reveal.mock.calls).toEqual([[join(proj, "a.sh")]]));
+    // HTML opens in its default app; the preview's Open in Editor never does (no editor here: revealed).
+    openPath.mockClear();
+    reveal.mockClear();
+    writeFileSync(join(proj, "r.html"), "");
+    emit(IPC.chatOpenPath, chat, "r.html", A, true);
+    await vi.waitFor(() => expect(reveal.mock.calls).toEqual([[join(proj, "r.html")]]));
+    expect(openPath).not.toHaveBeenCalled();
+    emit(IPC.chatOpenPath, chat, "r.html", A);
+    await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[join(proj, "r.html")]]));
+  });
+
+  it("dashboardOpenPath: only the Dashboard window, validated in main like a chat path, with no project for relative ones", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bean-dash-open-")));
+    const report = join(dir, "report.html");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(report, "");
+    const { chat, other, emit } = ipcHarness({ getEditorApp: () => "", getTerminalApp: () => "", isDashboardClient: (id) => id === 2 });
+    const { reveal, openPath } = shell;
+    reveal.mockClear();
+    openPath.mockClear();
+    for (const bad of [`vscode://file${report}`, `file://evil.example${report}`, "package.json", "./package.json", 42]) emit(IPC.dashboardOpenPath, other, bad);
+    emit(IPC.dashboardOpenPath, chat, `file://${report}`); // another window
+    await new Promise((r) => setTimeout(r, 20));
+    expect([openPath.mock.calls.length, reveal.mock.calls.length]).toEqual([0, 0]);
+    emit(IPC.dashboardOpenPath, other, `file://${report}`);
+    await vi.waitFor(() => expect(openPath.mock.calls).toEqual([[report]]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect([openPath.mock.calls.length, reveal.mock.calls.length]).toEqual([1, 0]);
   });
 
   it("two mounts in one window: separate threads, per-mount incognito, delete refuses both, release frees them", async () => {

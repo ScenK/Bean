@@ -120,6 +120,7 @@ export const IPC = {
   terminalRunning: "bean:terminal-running",
   terminalOpenLink: "bean:terminal-open-link",
   chatOpenPath: "bean:chat-open-path",
+  dashboardOpenPath: "bean:dashboard-open-path",
   chatPreviewFile: "bean:chat-preview-file",
   terminalEvent: "bean:terminal-event",
   availableClis: "bean:available-clis",

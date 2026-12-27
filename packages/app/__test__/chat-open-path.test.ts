@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +50,17 @@ describe("chooseOpen", () => {
   });
 });
 
+describe("chooseOpen default-app types (#1771)", () => {
+  it("only HTML and common video files, unless the editor was asked for", () => {
+    for (const f of ["/a.html", "/a.HTML", "/a.mp4", "/a.MP4", "/a.mov", "/a.MOV", "/a.webm", "/a.WebM"]) {
+      expect(chooseOpen("file", f, "", ""), f).toBe("default");
+      expect(chooseOpen("file", f, "Zed", "", true), f).toBe("editor");
+      expect(chooseOpen("dir", f, "Zed", ""), f).toBe("reveal");
+    }
+    for (const f of ["/a.sh", "/a.command", "/a.xyz", "/a", "/a.html.command", "/.html"]) expect(chooseOpen("file", f, "Zed", ""), f).toBe("editor");
+  });
+});
+
 describe("openChatPath", () => {
   const deps = (over: Partial<OpenPathDeps> & { kind?: "dir" | "file" | "missing" } = {}) => {
     const kind = over.kind ?? "file";
@@ -60,7 +71,7 @@ describe("openChatPath", () => {
         return { isDirectory: () => kind === "dir", isFile: () => kind === "file" };
       }),
       editorApp: "Zed", terminalApp: "",
-      openDir: vi.fn(async () => {}), reveal: vi.fn(), openInEditor: vi.fn(async () => {}),
+      openDir: vi.fn(async () => {}), openDefault: vi.fn(async () => {}), reveal: vi.fn(), openInEditor: vi.fn(async () => {}),
       ...over,
     };
   };
@@ -91,6 +102,21 @@ describe("openChatPath", () => {
     expect(d.reveal.mock.calls).toEqual([[join(dir, "Evil.app")]]);
     expect(await openChatPath(join(dir, "plain-link"), d)).toBe("finder");
     expect(d.openDir.mock.calls).toEqual([[join(dir, "plain")]]);
+  });
+
+  it("opens HTML in its default app, by the real target's type; a failed open reveals it", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bean-open-html-")));
+    writeFileSync(join(dir, "report.html"), "");
+    writeFileSync(join(dir, "run.command"), "");
+    symlinkSync(join(dir, "run.command"), join(dir, "x.html"));
+    const d = deps({ realpath, stat });
+    expect(await openChatPath(join(dir, "x.html"), d)).toBe("editor");
+    expect(d.openDefault).not.toHaveBeenCalled();
+    expect(await openChatPath(join(dir, "report.html"), d)).toBe("default");
+    expect(d.openDefault.mock.calls).toEqual([[join(dir, "report.html")]]);
+    const failing = deps({ openDefault: vi.fn(async () => { throw new Error("no app"); }) });
+    expect(await openChatPath("/a.html", failing)).toBe("reveal");
+    expect(failing.reveal.mock.calls).toEqual([["/a.html"]]);
   });
 
   it("a failed editor launch reveals the file instead of opening it elsewhere", async () => {

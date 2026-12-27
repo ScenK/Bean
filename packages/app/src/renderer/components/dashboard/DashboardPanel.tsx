@@ -27,6 +27,8 @@ import { isRemoteUnsupported, stripIpcPrefix, unsupportedCopy } from "../../shar
 import { reportDrop } from "../../shared/report-file.js";
 import { rememberedDays, type RememberedDay } from "./remembered.js";
 
+const LOCAL_FILE_HREF = /^file:\/\/(?:localhost)?\//i;
+
 // Renderer-only view prefs (see .memory/convention-renderer-view-prefs-in-localstorage.md):
 // which runs you've marked reviewed, and which day headers are folded. Nothing in main or
 // another surface needs either.
@@ -161,6 +163,8 @@ export function DashboardPanel() {
   const [openOutputs, setOpenOutputs] = useState<string[]>([]);
   const loading = useRef(new Set<string>());
   const [copied, setCopied] = useState("");
+  // The run whose report had a local link clicked while its file is on another machine.
+  const [elsewhere, setElsewhere] = useState("");
   const [loaded, setLoaded] = useState(false);
   // A run Bean was asked to open (notification / avatar bubble click), held until it shows up in
   // the history: the bubble finishes before the scheduler writes the record, so a fast click can
@@ -264,7 +268,7 @@ export function DashboardPanel() {
     const live = selectedKey === SIGNALS_KEY || buckets.some((b) => b.key === selectedKey) || remembered.some((d) => d.key === selectedKey);
     if (!pending && fallback && !live) setSelectedKey(fallback);
   }, [buckets, remembered, selectedKey, pending, loaded, loadError]);
-  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setRefused(undefined); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); }, [selectedKey]);
+  useEffect(() => { setOpenResolved([]); setFlippedDigests([]); setNotice(""); setRefused(undefined); setQueued([]); setAttempts({}); setAttemptErrors({}); setOpenOutputs([]); setForgetError(""); setElsewhere(""); }, [selectedKey]);
 
   // Bucket-level landing: the target's day for that routine, whose newest run reads on top with its
   // digest open. No startedAt means the run itself wasn't recorded — show the routine's latest.
@@ -443,6 +447,14 @@ export function DashboardPanel() {
   const isQueued = (run: DashRun, step: DashStep | undefined): boolean => {
     const todoId = step && run.recordId ? stepAttempt(step, run.steps.length, attempts[run.recordId])?.todoId : undefined;
     return todoId !== undefined && queued.includes(todoId);
+  };
+
+  // Main validates and opens the link; Markdown already stopped it from navigating the window.
+  const openReportLink = (e: MouseEvent, run: DashRun): void => {
+    const href = (e.target as Element | null)?.closest?.("a[href]")?.getAttribute("href") ?? "";
+    if (!LOCAL_FILE_HREF.test(href)) return;
+    if (caps.has("pathOpen")) window.bean.dashboardOpenPath(href);
+    else setElsewhere(run.id);
   };
 
   const cardNotice = (at: string, run: DashRun, step: DashStep | undefined) => {
@@ -786,7 +798,14 @@ export function DashboardPanel() {
                 </button>
                 <button type="button" class="bean-btn bean-btn--ghost" aria-label={`Discuss run ${ordinal}'s report`} title="Attach this report to a new chat" onClick={() => discuss(run)}>Discuss</button>
               </div>
-              {digestOpen ? <div class="bean-dash-digest-body"><Markdown text={run.digest} /></div> : null}
+              {digestOpen ? (
+                <div class="bean-dash-digest-body" onClick={(e) => openReportLink(e, run)}>
+                  <Markdown text={run.digest} />
+                  {elsewhere === run.id && !caps.has("pathOpen") ? (
+                    <div class="bean-dash-notice" role="status">That file is on {caps.host ?? "another machine"} — it can&apos;t be opened here.</div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ))]
         : []),

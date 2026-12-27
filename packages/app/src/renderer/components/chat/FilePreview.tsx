@@ -202,7 +202,7 @@ export function FilePreview({
               <button type="button" class="bean-btn bean-btn--ghost" onClick={() => void window.bean.revealInFinder(path)}>
                 Show in Finder
               </button>
-              <button type="button" class="bean-btn" onClick={() => window.bean.chatOpenPath(path, mountId)}>
+              <button type="button" class="bean-btn" onClick={() => window.bean.chatOpenPath(path, mountId, true)}>
                 Open in Editor
               </button>
             </>
