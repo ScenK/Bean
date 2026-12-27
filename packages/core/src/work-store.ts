@@ -1,0 +1,393 @@
+// packages/core/src/work-store.ts
+// A piece of work (#1776): what groups the sprout runs of one ticket. Its state is derived from its
+// entries, never set by a caller. Every writer runs on the caller's handle and opens no transaction,
+// so an entry can share the one that changes its todo or run.
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+
+export type WorkState = "moving" | "waiting" | "closed";
+export type WorkAsk = "decide" | "stuck" | "accept" | "read";
+export type WorkCloseReason = "accepted" | "read" | "auto" | "dismissed" | "replaced" | "combined";
+export type LegStatus = "queued" | "running" | SettledLegStatus;
+export type SettledLegStatus = "ok" | "quiet" | "failed" | "needs-attention" | "stopped" | "interrupted" | "cancelled";
+/** What a sprout's successful run asks for. */
+export type LegAsk = "accept" | "read" | "close" | "pass";
+
+export interface Work {
+  id: string;
+  title: string;
+  project?: string;
+  state: WorkState;
+  ask?: WorkAsk;
+  closeReason?: WorkCloseReason;
+  parentId?: string;
+  /** The closed work this one picks up again. */
+  followsId?: string;
+  origin: "sprout" | "chat";
+  routine?: string;
+  threadId?: string;
+  combinedInto?: string;
+  createdAt: string;
+  updatedAt: string;
+  closedAt?: string;
+}
+
+export interface LegOutlineStep { who: string; label: string; ok: boolean; verdict?: string; round?: number }
+export interface LegPayload {
+  /** The value in force; absent = the sprout declares nothing. */
+  asks?: LegAsk;
+  handoff?: "pending" | "sent" | "none";
+  summary?: string;
+  outline?: LegOutlineStep[];
+  /** Why the leg needs the owner, even when its run went well (a refused handoff). */
+  problem?: string;
+  notKept?: { name: string; reason: string }[];
+}
+export interface QuestionSettlement { by: "desk" | "ticket"; at: string; choices?: number[]; note?: string }
+export interface QuestionPayload {
+  title: string;
+  questions: { text: string; options: string[]; recommended?: number }[];
+  defaultAt?: string;
+  settled?: QuestionSettlement;
+}
+export interface VerdictPayload {
+  action: "accepted" | "read" | "dismissed" | "sent-back" | "reopened";
+  text?: string;
+  /** The sprout a send-back went to. */
+  to?: string;
+  /** The entry it responds to. */
+  answers?: string;
+}
+
+interface EntryBase { id: string; workId: string; runId?: string; todoId?: string; routine?: string; startedAt: string; finishedAt?: string }
+export type WorkLeg = EntryBase & { kind: "leg"; status: LegStatus; payload: LegPayload };
+export type WorkQuestion = EntryBase & { kind: "question"; payload: QuestionPayload };
+export type WorkVerdict = EntryBase & { kind: "verdict"; payload: VerdictPayload };
+export type WorkEntry = WorkLeg | WorkQuestion | WorkVerdict;
+
+export interface DerivedState {
+  state: WorkState;
+  ask?: WorkAsk;
+  closeReason?: WorkCloseReason;
+  /** The leg or question that asks. */
+  entryId?: string;
+  reason?: string;
+  /** A leg is queued or running. */
+  live: boolean;
+  /** When a work that is `moving` with no live leg last moved; absent = when it was made. */
+  since?: string;
+}
+
+/** A work between steps shows as stuck after this long. */
+export const WORK_STALL_MS = 48 * 3_600_000;
+export const LEG_SUMMARY_MAX = 2_000;
+export const LEG_OUTLINE_MAX = 40;
+
+const isLive = (l: WorkLeg): boolean => l.status === "queued" || l.status === "running";
+const isStuck = (l: WorkLeg): boolean => !isLive(l) && l.status !== "quiet" && (l.status !== "ok" || l.payload.problem !== undefined);
+
+/** Strongest first. */
+const STRENGTH = ["stuck", "decide", "accept", "read", "pass", "close"] as const;
+type Result = (typeof STRENGTH)[number];
+
+/** `entries` in the order they were added. That order, not the finishing order, decides what is later. */
+export function deriveState(entries: readonly WorkEntry[]): DerivedState {
+  const verdicts = entries.filter((e) => e.kind === "verdict");
+  const last = verdicts.at(-1);
+  const action = last?.payload.action;
+  if (action === "accepted" || action === "read" || action === "dismissed") return { state: "closed", closeReason: action, live: false };
+
+  // Outstanding: added after the last verdict, or a leg that was still going when it was given.
+  const from = last ? entries.indexOf(last) : -1;
+  // Reopening also brings back what the undone verdict answered. After an automatic close there is none.
+  const undone = action === "reopened" ? verdicts.at(-2)?.payload : undefined;
+  const broughtBack = undone && undone.action !== "sent-back" ? undone.answers : undefined;
+  const outstanding = entries.filter((e, i) => i > from || e.id === broughtBack
+    || (e.kind === "leg" && (e.finishedAt === undefined || e.finishedAt > last!.startedAt)));
+  const legs = outstanding.filter((e) => e.kind === "leg").filter((l) => l.status !== "quiet");
+  const live = legs.some(isLive);
+  // Only reopening follows a closing verdict, so a send-back stays in force until the work closes.
+  const sentBack = verdicts.some((v) => v.payload.action === "sent-back");
+
+  const results: { result: Result; entry: WorkLeg | WorkQuestion }[] = [];
+  for (const q of outstanding) if (q.kind === "question" && !q.payload.settled) results.push({ result: "decide", entry: q });
+  for (const routine of new Set(legs.map((l) => l.routine))) {
+    const own = legs.filter((l) => l.routine === routine);
+    let leg = own.at(-1)!;
+    if (isLive(leg)) {
+      // A retry under way doesn't clear a failure; any other earlier result is superseded.
+      const settled = own.findLast((l) => !isLive(l));
+      if (!settled || !isStuck(settled)) continue;
+      leg = settled;
+    }
+    if (isStuck(leg)) { results.push({ result: "stuck", entry: leg }); continue; }
+    let result: Result = leg.payload.asks ?? "close";
+    if (result === "close") {
+      if (leg.payload.handoff === "pending" || leg.payload.handoff === "sent") result = "pass";
+      else if (sentBack) result = "accept";
+    }
+    if (result === "pass" && legs.indexOf(leg) < legs.findLastIndex((l) => l.routine !== routine)) continue;
+    results.push({ result, entry: leg });
+  }
+
+  const strongest = STRENGTH.find((s) => results.some((r) => r.result === s));
+  const top = results.findLast((r) => r.result === strongest)?.entry;
+  if (strongest && strongest !== "pass" && strongest !== "close") {
+    const reason = top?.kind === "leg" ? top.payload.problem : undefined;
+    return { state: "waiting", ask: strongest, entryId: top!.id, ...(reason ? { reason } : {}), live };
+  }
+  if (live) return { state: "moving", live };
+  if (strongest === "close") return { state: "closed", closeReason: "auto", live };
+  if (strongest === "pass") return { state: "moving", live, ...(top!.finishedAt ? { since: top!.finishedAt } : {}) };
+  if (action === "reopened") return { state: "waiting", ask: "stuck", reason: "Reopened", live };
+  // A used-up pass or a settled question leaves nothing outstanding but did move the work.
+  const since = outstanding.findLast((e) => e.kind !== "leg" || e.status !== "quiet")?.finishedAt ?? last?.startedAt;
+  return { state: "moving", live, ...(since ? { since } : { reason: "Not started" }) };
+}
+
+interface WorkRow {
+  id: string; title: string; project: string | null; state: string; ask: string | null; close_reason: string | null;
+  parent_id: string | null; follows_id: string | null; origin: string; routine: string | null; thread_id: string | null;
+  combined_into: string | null; created_at: string; updated_at: string; closed_at: string | null;
+}
+interface EntryRow {
+  id: string; work_id: string; kind: string; run_id: string | null; todo_id: string | null; routine: string | null;
+  status: string | null; started_at: string; finished_at: string | null; payload: string;
+}
+
+function toWork(r: WorkRow): Work {
+  return {
+    id: r.id, title: r.title, state: r.state as WorkState, origin: r.origin as Work["origin"], createdAt: r.created_at, updatedAt: r.updated_at,
+    ...(r.project !== null ? { project: r.project } : {}), ...(r.ask !== null ? { ask: r.ask as WorkAsk } : {}),
+    ...(r.close_reason !== null ? { closeReason: r.close_reason as WorkCloseReason } : {}),
+    ...(r.parent_id !== null ? { parentId: r.parent_id } : {}), ...(r.follows_id !== null ? { followsId: r.follows_id } : {}),
+    ...(r.routine !== null ? { routine: r.routine } : {}), ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
+    ...(r.combined_into !== null ? { combinedInto: r.combined_into } : {}), ...(r.closed_at !== null ? { closedAt: r.closed_at } : {}),
+  };
+}
+
+function toEntry(r: EntryRow): WorkEntry {
+  return {
+    id: r.id, workId: r.work_id, kind: r.kind, startedAt: r.started_at, payload: JSON.parse(r.payload),
+    ...(r.run_id !== null ? { runId: r.run_id } : {}), ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
+    ...(r.routine !== null ? { routine: r.routine } : {}), ...(r.status !== null ? { status: r.status } : {}),
+    ...(r.finished_at !== null ? { finishedAt: r.finished_at } : {}),
+  } as WorkEntry;
+}
+
+function workRow(db: DatabaseSync, id: string): Work | undefined {
+  const row = db.prepare("SELECT * FROM works WHERE id = ?").get(id) as unknown as WorkRow | undefined;
+  return row && toWork(row);
+}
+
+function entriesOf(db: DatabaseSync, workId: string): WorkEntry[] {
+  return (db.prepare("SELECT * FROM work_entries WHERE work_id = ? ORDER BY rowid").all(workId) as unknown as EntryRow[]).map(toEntry);
+}
+
+/** The open work that holds `ref`. */
+function openWorkFor(db: DatabaseSync, ref: string): string | undefined {
+  return (db.prepare("SELECT work_id FROM work_refs WHERE ref = ? AND open = 1").get(ref) as { work_id: string } | undefined)?.work_id;
+}
+
+/** Stores the derived state. A closed work stays closed whatever settles on it; only `reopen` lifts that. */
+function recompute(db: DatabaseSync, workId: string, at: string, reopen = false): void {
+  const work = workRow(db, workId);
+  if (!work || (work.state === "closed" && !reopen)) return;
+  const d = deriveState(entriesOf(db, workId));
+  const closed = d.state === "closed";
+  db.prepare("UPDATE works SET state = ?, ask = ?, close_reason = ?, updated_at = ?, closed_at = ? WHERE id = ?")
+    .run(d.state, d.ask ?? null, d.closeReason ?? null, at, closed ? at : null, workId);
+  if (closed || reopen) db.prepare("UPDATE work_refs SET open = ? WHERE work_id = ?").run(closed ? 0 : 1, workId);
+}
+
+export interface WorkBinding {
+  ref?: string;
+  title: string;
+  url?: string;
+  parent?: { ref: string; title: string; url?: string };
+  routine?: string;
+  project?: string;
+}
+
+/** The open work for `ref`, or a new one. A ref whose last work closed gets a new work that follows it. */
+export function bindWork(db: DatabaseSync, b: WorkBinding, now: () => Date = () => new Date()): Work {
+  const parentId = b.parent && b.parent.ref !== b.ref
+    ? bindWork(db, { ...b.parent, ...(b.routine ? { routine: b.routine } : {}), ...(b.project ? { project: b.project } : {}) }, now).id
+    : undefined;
+  const at = now().toISOString();
+  const openId = b.ref ? openWorkFor(db, b.ref) : undefined;
+  if (openId) {
+    if (parentId && !hasAncestor(db, parentId, openId)) {
+      db.prepare("UPDATE works SET parent_id = ?, updated_at = ? WHERE id = ? AND parent_id IS NOT ?").run(parentId, at, openId, parentId);
+    }
+    return workRow(db, openId)!;
+  }
+  const follows = b.ref
+    ? (db.prepare("SELECT w.id FROM works w JOIN work_refs r ON r.work_id = w.id WHERE r.ref = ? ORDER BY w.rowid DESC LIMIT 1").get(b.ref) as { id: string } | undefined)?.id
+    : undefined;
+  const id = randomUUID();
+  db.prepare(
+    "INSERT INTO works (id, title, project, state, parent_id, follows_id, origin, routine, created_at, updated_at) VALUES (?, ?, ?, 'moving', ?, ?, 'sprout', ?, ?, ?)",
+  ).run(id, b.title, b.project ?? null, parentId ?? null, follows ?? null, b.routine ?? null, at, at);
+  if (b.ref) db.prepare("INSERT INTO work_refs (ref, work_id, url) VALUES (?, ?, ?)").run(b.ref, id, b.url ?? null);
+  return workRow(db, id)!;
+}
+
+/** `id` is `ancestor` or below it. */
+function hasAncestor(db: DatabaseSync, id: string, ancestor: string): boolean {
+  return db.prepare(
+    "WITH RECURSIVE up(id) AS (SELECT ? UNION SELECT w.parent_id FROM works w JOIN up ON w.id = up.id WHERE w.parent_id IS NOT NULL) SELECT 1 FROM up WHERE id = ?",
+  ).get(id, ancestor) !== undefined;
+}
+
+function addEntry(
+  db: DatabaseSync, workId: string, at: string,
+  e: { kind: WorkEntry["kind"]; status?: LegStatus; runId?: string; todoId?: string; routine?: string; finished?: boolean; payload: object },
+): string {
+  if (!workRow(db, workId)) throw new Error(`no work ${workId}`);
+  const id = randomUUID();
+  db.prepare("INSERT INTO work_entries (id, work_id, kind, run_id, todo_id, routine, status, started_at, finished_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, workId, e.kind, e.runId ?? null, e.todoId ?? null, e.routine ?? null, e.status ?? null, at, e.finished ? at : null, JSON.stringify(e.payload));
+  return id;
+}
+
+/** Adds a leg, queued or already running. Returns its id. */
+export function openLeg(
+  db: DatabaseSync, workId: string,
+  leg: { routine: string; status?: "queued" | "running"; runId?: string; todoId?: string; asks?: LegAsk },
+  now: () => Date = () => new Date(),
+): string {
+  const at = now().toISOString();
+  const { asks, status = "queued", ...rest } = leg;
+  const id = addEntry(db, workId, at, { ...rest, kind: "leg", status, payload: asks ? { asks } : {} });
+  recompute(db, workId, at);
+  return id;
+}
+
+/** A queued leg's run began. False = it wasn't queued any more. */
+export function startLeg(db: DatabaseSync, id: string, start: { runId?: string; asks?: LegAsk } = {}, now: () => Date = () => new Date()): boolean {
+  const at = now().toISOString();
+  const row = db.prepare(
+    "UPDATE work_entries SET status = 'running', run_id = COALESCE(?, run_id), started_at = ?, payload = json_patch(payload, ?) WHERE id = ? AND kind = 'leg' AND status = 'queued' RETURNING work_id",
+  ).get(start.runId ?? null, at, JSON.stringify({ asks: start.asks }), id) as { work_id: string } | undefined;
+  if (row) recompute(db, row.work_id, at);
+  return row !== undefined;
+}
+
+/** Ends a leg and merges `payload` into what it holds. Settling again (a late result, a handoff that is
+ * decided after the run) keeps the first `finished_at`, so it can't outlive a verdict given in between;
+ * a new status drops the old one's `problem`.
+ * False = no such leg. */
+export function settleLeg(db: DatabaseSync, id: string, status: SettledLegStatus, payload: LegPayload = {}, now: () => Date = () => new Date()): boolean {
+  const at = now().toISOString();
+  const patch: LegPayload = {
+    ...payload,
+    ...(payload.summary !== undefined ? { summary: payload.summary.slice(0, LEG_SUMMARY_MAX) } : {}),
+    // The end of a run is where it failed or finished.
+    ...(payload.outline ? { outline: payload.outline.slice(-LEG_OUTLINE_MAX) } : {}),
+  };
+  const row = db.prepare(
+    "UPDATE work_entries SET status = ?, finished_at = COALESCE(finished_at, ?), payload = json_patch(CASE WHEN status = ? THEN payload ELSE json_remove(payload, '$.problem') END, ?) WHERE id = ? AND kind = 'leg' RETURNING work_id",
+  ).get(status, at, status, JSON.stringify(patch), id) as { work_id: string } | undefined;
+  if (row) recompute(db, row.work_id, at);
+  return row !== undefined;
+}
+
+export function addQuestion(
+  db: DatabaseSync, workId: string, question: Omit<QuestionPayload, "settled">,
+  from: { routine?: string; runId?: string; todoId?: string } = {}, now: () => Date = () => new Date(),
+): string {
+  const at = now().toISOString();
+  const id = addEntry(db, workId, at, { ...from, kind: "question", payload: question });
+  recompute(db, workId, at);
+  return id;
+}
+
+/** The first caller wins. False = already settled, or no such question. */
+export function settleQuestion(db: DatabaseSync, id: string, settled: Omit<QuestionSettlement, "at">, now: () => Date = () => new Date()): boolean {
+  const at = now().toISOString();
+  const row = db.prepare(
+    "UPDATE work_entries SET finished_at = ?, payload = json_set(payload, '$.settled', json(?)) WHERE id = ? AND kind = 'question' AND finished_at IS NULL RETURNING work_id",
+  ).get(at, JSON.stringify({ ...settled, at }), id) as { work_id: string } | undefined;
+  if (row) recompute(db, row.work_id, at);
+  return row !== undefined;
+}
+
+/** Records the owner's verdict. Throws, writing nothing, when it doesn't fit: only a closed work can be
+ * reopened, only an open one takes the others, and reopening needs the work's refs to be free. */
+export function addVerdict(db: DatabaseSync, workId: string, verdict: VerdictPayload, now: () => Date = () => new Date()): string {
+  const reopen = verdict.action === "reopened";
+  const work = workRow(db, workId);
+  if (!work) throw new Error(`no work ${workId}`);
+  if ((work.state === "closed") !== reopen) throw new Error(reopen ? "this work is already open" : "this work is closed");
+  const refs = db.prepare("SELECT ref FROM work_refs WHERE work_id = ?").all(workId) as { ref: string }[];
+  if (reopen && refs.some((r) => openWorkFor(db, r.ref))) throw new Error("another open work has this ref");
+  const at = now().toISOString();
+  const id = addEntry(db, workId, at, { kind: "verdict", finished: true, payload: verdict });
+  recompute(db, workId, at, reopen);
+  return id;
+}
+
+/** A work as shown: with the stall applied, and what asks for the owner. */
+export type WorkView = Work & Pick<DerivedState, "entryId" | "reason">;
+
+function groupBy<T>(items: T[], keyOf: (item: T) => string | undefined): Map<string | undefined, T[]> {
+  const groups = new Map<string | undefined, T[]>();
+  for (const item of items) {
+    const group = groups.get(keyOf(item));
+    if (group) group.push(item);
+    else groups.set(keyOf(item), [item]);
+  }
+  return groups;
+}
+
+/** Every open work with the 48-hour stall applied. */
+function openWorks(db: DatabaseSync, now: Date): Map<string, WorkView> {
+  const works = (db.prepare("SELECT * FROM works WHERE state <> 'closed'").all() as unknown as WorkRow[]).map(toWork);
+  const entries = groupBy(
+    (db.prepare("SELECT * FROM work_entries WHERE work_id IN (SELECT id FROM works WHERE state <> 'closed') ORDER BY rowid").all() as unknown as EntryRow[]).map(toEntry),
+    (e) => e.workId,
+  );
+  const children = groupBy(works, (w) => w.parentId);
+  const views = new Map<string, WorkView>();
+  const view = (w: Work): WorkView => {
+    const known = views.get(w.id);
+    if (known) return known;
+    const { live, since = w.createdAt, entryId, reason } = deriveState(entries.get(w.id) ?? []);
+    const v: WorkView = { ...w, ...(entryId ? { entryId } : {}), ...(reason ? { reason } : {}) };
+    views.set(w.id, v);
+    if (w.state === "moving" && !live && now.getTime() - Date.parse(since) >= WORK_STALL_MS
+      && !(children.get(w.id) ?? []).some((c) => view(c).state === "moving")) {
+      Object.assign(v, { state: "waiting", ask: "stuck", reason: "Nothing has picked this up for 2 days" } satisfies Partial<WorkView>);
+    }
+    return v;
+  };
+  for (const w of works) view(w);
+  return views;
+}
+
+export interface WorkFilter { state?: WorkState; project?: string }
+export const WORK_PAGE = 100;
+
+/** Newest first, by when it was made: a work that moves or closes between two pages keeps its place.
+ * `cursor` is the previous page's `next`; `total` counts every match. */
+export function listWorks(db: DatabaseSync, filter: WorkFilter = {}, cursor?: string, now: Date = new Date()): { items: WorkView[]; total: number; next?: string } {
+  const open = openWorks(db, now);
+  // shortcut: reads every matching row per page, move the filter into SQL when closed works reach tens of thousands
+  const all = (db.prepare("SELECT * FROM works WHERE (? IS NULL OR project = ?) ORDER BY created_at DESC, id DESC")
+    .all(filter.project ?? null, filter.project ?? null) as unknown as WorkRow[])
+    .map((r): WorkView => open.get(r.id) ?? toWork(r))
+    .filter((w) => !filter.state || w.state === filter.state);
+  const key = (w: Work): string => `${w.createdAt}|${w.id}`;
+  const rest = cursor ? all.filter((w) => key(w) < cursor) : all;
+  const items = rest.slice(0, WORK_PAGE);
+  return { items, total: all.length, ...(rest.length > items.length ? { next: key(items.at(-1)!) } : {}) };
+}
+
+export function getWork(db: DatabaseSync, id: string, now: Date = new Date()): { work: WorkView; refs: { ref: string; url?: string }[]; entries: WorkEntry[] } | undefined {
+  const work = openWorks(db, now).get(id) ?? workRow(db, id);
+  if (!work) return undefined;
+  const refs = (db.prepare("SELECT ref, url FROM work_refs WHERE work_id = ? ORDER BY rowid").all(id) as { ref: string; url: string | null }[])
+    .map((r) => ({ ref: r.ref, ...(r.url !== null ? { url: r.url } : {}) }));
+  return { work, refs, entries: entriesOf(db, id) };
+}
