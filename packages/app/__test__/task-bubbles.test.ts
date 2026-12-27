@@ -90,6 +90,27 @@ test("the stack holds still under the pointer: a vanished memory bubble's click 
   expect(ids()).toEqual(["delegate:1", "memory:batch"]);
 });
 
+test("a finished sprout bubble opens its run by routine, not by the queued task's text it shows", () => {
+  const box = document.createElement("div");
+  document.body.append(box);
+  const onRun = vi.fn();
+  const b = createTaskBubbles(box, () => {}, () => {}, () => {}, onRun);
+  const startedAt = "2026-01-01T14:00:00.000Z";
+  const click = (patch: Partial<TaskJob>): void => {
+    b.update([job("routine:r:1", { state: "done", ...patch })]);
+    const bubble = box.querySelector<HTMLElement>(".bean-bubble")!;
+    expect(bubble.textContent).toContain(patch.name);
+    bubble.click();
+  };
+  click({ name: "fix the login bug", routine: "r", runStartedAt: startedAt });
+  expect(onRun).toHaveBeenLastCalledWith({ routine: "r", startedAt });
+  click({ name: "fix the login bug", routine: "r" });
+  expect(onRun).toHaveBeenLastCalledWith({ routine: "r" });
+  click({ name: "nightly", runStartedAt: startedAt });
+  expect(onRun).toHaveBeenLastCalledWith({ routine: "nightly", startedAt });
+  expect(onRun).toHaveBeenCalledTimes(3);
+});
+
 test("a bot live session bubble opens its synced chat; a finished one is dismissed by the click", () => {
   const box = document.createElement("div");
   document.body.append(box);

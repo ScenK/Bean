@@ -20,7 +20,7 @@ one control: a running sprout's **Stop** (no Pause — a routine has no pause st
 - **A finished routine bubble navigates (#379).** Done/failed/needs-attention routine bubbles don't
   expand: one click dismisses and opens that run in the Dashboard (`openComponent("dashboard",
   { routine, startedAt })`). `TaskJob.runStartedAt` is the run record's `startedAt`, carried on core's
-  `finish` event; the bubble id is reused per routine, so `start` and `finish` set it explicitly
+  `finish` event; the sprout is `TaskJob.routine`, not `name` (may be a queued task's text, #1772); the bubble id is reused per routine, so `start` and `finish` set it explicitly
   (never inherit the previous run's). Absent = the run wasn't recorded (threw).
 - **A chat's delegate/live bubble opens its chat.** `TaskJob.mountId` (set by the host from the
   delegate/live event) makes the click call `openChatMount` → main focuses the chat window and pushes
